@@ -324,6 +324,8 @@ pub(crate) enum Node {
         sources: Vec<(NodeId, u32)>,
         /// Whether the effect waits in the flush queue.
         queued: bool,
+        /// Whether the effect evaluates a mounted widget property.
+        widget_binding: bool,
         /// How many times the effect ran in the flush `generation`.
         runs: u32,
         /// The flush the run counter belongs to.
@@ -497,8 +499,8 @@ pub(crate) fn new_memo(run: Rc<dyn Fn()>) -> NodeId {
 /// Creates an effect node that runs `cell` and wakes `scope`, under the
 /// current owner.
 #[inline(never)]
-pub(crate) fn new_effect(cell: Rc<EffectCell>, scope: Rc<Scope>) -> NodeId {
-    with_runtime(|runtime| runtime.new_effect(cell, scope))
+pub(crate) fn new_effect(cell: Rc<EffectCell>, scope: Rc<Scope>, widget_binding: bool) -> NodeId {
+    with_runtime(|runtime| runtime.new_effect(cell, scope, widget_binding))
 }
 
 /// Marks the node `id` as changed, wakes its subscribers and runs the wake
@@ -671,12 +673,18 @@ impl Runtime {
     }
 
     /// Creates an effect node and returns its id.
-    pub(crate) fn new_effect(&mut self, cell: Rc<EffectCell>, scope: Rc<Scope>) -> NodeId {
+    pub(crate) fn new_effect(
+        &mut self,
+        cell: Rc<EffectCell>,
+        scope: Rc<Scope>,
+        widget_binding: bool,
+    ) -> NodeId {
         let owner = self.current.upgrade().as_ref().map(Rc::downgrade);
         let id = self.arena.insert(Node::Effect {
             cell,
             sources: Vec::new(),
             queued: false,
+            widget_binding,
             runs: 0,
             generation: u64::MAX,
             scope,
@@ -1155,6 +1163,24 @@ pub(crate) fn track_read(source: NodeId) {
 pub(crate) fn observer_owner() -> Option<Rc<OwnerData>> {
     let observer = OBSERVER.with(Cell::get)?;
     with_runtime(|runtime| runtime.creation_owner(observer))
+}
+
+#[inline(never)]
+pub(crate) fn widget_binding_owner() -> Option<Rc<OwnerData>> {
+    let observer = OBSERVER.with(Cell::get)?;
+    with_runtime(|runtime| {
+        if matches!(
+            runtime.node(observer),
+            Some(Node::Effect {
+                widget_binding: true,
+                ..
+            })
+        ) {
+            runtime.creation_owner(observer)
+        } else {
+            None
+        }
+    })
 }
 
 /// Returns the owner the running code belongs to: the creation owner of the

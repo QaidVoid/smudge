@@ -548,7 +548,15 @@ impl RenderEffect {
     /// This is for Smudge's own effects, whose closures are compiled into
     /// this crate and never patched, so a lookup would add work per run and
     /// change nothing.
-    pub(crate) fn new_unwrapped<T>(mut run: impl FnMut() -> T + 'static) -> RenderEffect {
+    pub(crate) fn new_unwrapped<T>(run: impl FnMut() -> T + 'static) -> RenderEffect {
+        Self::create(run, false)
+    }
+
+    pub(crate) fn new_widget_binding<T>(run: impl FnMut() -> T + 'static) -> RenderEffect {
+        Self::create(run, true)
+    }
+
+    fn create<T>(mut run: impl FnMut() -> T + 'static, widget_binding: bool) -> RenderEffect {
         let owned = runtime::current_owner().is_some();
         let scope = runtime::current_scope();
         let cell = Rc::new(EffectCell {
@@ -556,7 +564,7 @@ impl RenderEffect {
                 run();
             }))),
         });
-        let node = runtime::new_effect(Rc::clone(&cell), scope);
+        let node = runtime::new_effect(Rc::clone(&cell), scope, widget_binding);
         let mut guard = runtime::DisposeOnUnwind {
             node,
             armed: !owned,
@@ -607,6 +615,16 @@ impl Owner {
     /// creates alive for as long as that owner lives.
     pub fn current() -> Option<Owner> {
         runtime::current_owner().map(|inner| Owner { inner })
+    }
+
+    /// Returns the live owner of a mounted widget property binding.
+    ///
+    /// A dynamic value passed to [`Element::bind`](crate::element::Element::bind)
+    /// sees its widget's owner on the first read and later reads. Use it to
+    /// scope work to the widget's lifetime. Returns `None` in event handlers,
+    /// ordinary effects and memo computations.
+    pub fn widget_binding() -> Option<Owner> {
+        runtime::widget_binding_owner().map(|inner| Owner { inner })
     }
 
     /// Returns the root owner of the application running this code.

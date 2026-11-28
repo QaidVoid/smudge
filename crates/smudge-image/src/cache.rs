@@ -6,11 +6,9 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::SystemTime;
 
-use smudge_core::image::Image;
-
 #[cfg(not(target_arch = "wasm32"))]
 use crate::FileFormat;
-use crate::{LoadResult, Waiter};
+use crate::{Decoded, LoadResult, Waiter};
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum Key {
@@ -56,13 +54,13 @@ enum Entry {
 }
 
 struct Ready {
-    image: Weak<Image>,
-    retained: Option<Arc<Image>>,
+    image: Weak<Decoded>,
+    retained: Option<Arc<Decoded>>,
     recent: u64,
 }
 
 pub(super) enum Request {
-    Hit(Arc<Image>, Waiter),
+    Hit(Arc<Decoded>, Waiter),
     Pending,
     Decode,
 }
@@ -72,7 +70,7 @@ impl Cache {
         Key::Bytes(self.hash.hash_one(bytes), bytes.len())
     }
 
-    pub(super) fn get(&self, key: &Key) -> Option<Arc<Image>> {
+    pub(super) fn get(&self, key: &Key) -> Option<Arc<Decoded>> {
         self.state().get(key)
     }
 
@@ -140,7 +138,7 @@ impl Cache {
 }
 
 impl State {
-    fn get(&mut self, key: &Key) -> Option<Arc<Image>> {
+    fn get(&mut self, key: &Key) -> Option<Arc<Decoded>> {
         let Some(Entry::Ready(ready)) = self.entries.get_mut(key) else {
             return None;
         };
@@ -150,9 +148,9 @@ impl State {
         Some(image)
     }
 
-    fn insert(&mut self, key: Key, image: &Arc<Image>) {
+    fn insert(&mut self, key: Key, image: &Arc<Decoded>) {
         self.clock += 1;
-        let size = image.pixels().len();
+        let size = image.bytes();
         let retained = self.capacity.checked_sub(size).and_then(|target| {
             self.trim_to(target, false);
             (self.retained_bytes <= target).then(|| Arc::clone(image))
@@ -193,7 +191,7 @@ impl State {
             let Some(image) = oldest.and_then(|ready| ready.retained.take()) else {
                 break;
             };
-            self.retained_bytes -= image.pixels().len();
+            self.retained_bytes -= image.bytes();
         }
         self.prune();
     }

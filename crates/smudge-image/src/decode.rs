@@ -1,6 +1,7 @@
+#[cfg(any(feature = "png", feature = "jpeg", feature = "gif"))]
 use smudge_core::image::Image;
 
-use crate::{ImageError, MAX_INPUT_BYTES};
+use crate::{Decoded, ImageError, MAX_INPUT_BYTES};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 const JPEG: &[u8] = b"\xff\xd8";
@@ -18,23 +19,23 @@ pub(super) const MAX_SIDE: u32 = 16_384;
     feature = "gif",
     all(feature = "svg", not(target_arch = "wasm32"))
 ))]
-const MAX_RGBA_BYTES: usize = 64 * 1024 * 1024;
+pub(super) const MAX_RGBA_BYTES: usize = 64 * 1024 * 1024;
 
-pub(super) fn decode(bytes: &[u8]) -> Result<Image, ImageError> {
+pub(super) fn decode(bytes: &[u8]) -> Result<Decoded, ImageError> {
     if bytes.len() > MAX_INPUT_BYTES {
         return Err(ImageError::TooLarge);
     }
     if bytes.starts_with(PNG) {
         #[cfg(feature = "png")]
-        return decode_png(bytes);
+        return decode_png(bytes).map(Decoded::from);
     }
     if bytes.starts_with(JPEG) {
         #[cfg(feature = "jpeg")]
-        return decode_jpeg(bytes);
+        return decode_jpeg(bytes).map(Decoded::from);
     }
     if bytes.starts_with(GIF) {
         #[cfg(feature = "gif")]
-        return decode_gif(bytes);
+        return crate::animation::decode(bytes);
     }
     Err(ImageError::UnsupportedFormat)
 }
@@ -100,7 +101,7 @@ fn expand(mut samples: Vec<u8>, channels: usize, len: usize) -> Result<Vec<u8>, 
 }
 
 #[cfg(any(feature = "png", feature = "jpeg", feature = "gif"))]
-fn image(width: u32, height: u32, pixels: Vec<u8>) -> Result<Image, ImageError> {
+pub(super) fn image(width: u32, height: u32, pixels: Vec<u8>) -> Result<Image, ImageError> {
     Image::from_straight_rgba(width, height, pixels).map_err(|_| ImageError::Corrupt)
 }
 
@@ -175,54 +176,6 @@ fn decode_jpeg(bytes: &[u8]) -> Result<Image, ImageError> {
 fn jpeg_error(err: jpeg::errors::DecodeErrors) -> ImageError {
     match err {
         jpeg::errors::DecodeErrors::Unsupported(_) => ImageError::UnsupportedFormat,
-        _ => ImageError::Corrupt,
-    }
-}
-
-#[cfg(feature = "gif")]
-fn decode_gif(bytes: &[u8]) -> Result<Image, ImageError> {
-    use gif::{ColorOutput, DecodeOptions, MemoryLimit};
-    let mut options = DecodeOptions::new();
-    options.set_color_output(ColorOutput::RGBA);
-    options.check_frame_consistency(true);
-    options.set_memory_limit(MemoryLimit::Bytes(
-        std::num::NonZeroU64::new(MAX_RGBA_BYTES as u64).ok_or(ImageError::TooLarge)?,
-    ));
-    let mut decoder = options.read_info(bytes).map_err(gif_error)?;
-    let (width, height) = (u32::from(decoder.width()), u32::from(decoder.height()));
-    let len = rgba_len(width, height)?;
-    let frame = decoder
-        .next_frame_info()
-        .map_err(gif_error)?
-        .ok_or(ImageError::Corrupt)?;
-    let (frame_width, frame_height, left, top) = (
-        u32::from(frame.width),
-        u32::from(frame.height),
-        u32::from(frame.left),
-        u32::from(frame.top),
-    );
-    let size = rgba_len(frame_width, frame_height)?;
-    if left + frame_width > width || top + frame_height > height {
-        return Err(ImageError::Corrupt);
-    }
-    let mut pixels = buffer(size)?;
-    decoder.read_into_buffer(&mut pixels).map_err(gif_error)?;
-    if size == len {
-        return image(width, height, pixels);
-    }
-    let mut canvas = buffer(len)?;
-    let row_len = frame_width as usize * 4;
-    for (row, pixels) in pixels.chunks_exact(row_len).enumerate() {
-        let start = ((top as usize + row) * width as usize + left as usize) * 4;
-        canvas[start..start + row_len].copy_from_slice(pixels);
-    }
-    image(width, height, canvas)
-}
-
-#[cfg(feature = "gif")]
-fn gif_error(err: gif::DecodingError) -> ImageError {
-    match err {
-        gif::DecodingError::MemoryLimit | gif::DecodingError::OutOfMemory => ImageError::TooLarge,
         _ => ImageError::Corrupt,
     }
 }

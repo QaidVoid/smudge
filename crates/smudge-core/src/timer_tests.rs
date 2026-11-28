@@ -323,3 +323,32 @@ fn a_timer_too_far_off_for_the_clock_never_fires() {
     app.frame();
     assert_eq!(fired.get(), 0);
 }
+
+#[test]
+fn a_cancellable_one_shot_drops_its_deadline_and_never_repeats() {
+    let (mut app, clock) = timed(Instant::now(), || {});
+    let calls = Rc::new(Cell::new(0));
+    let schedule = || {
+        let calls = Rc::clone(&calls);
+        app.root().with(|| {
+            timer::after_cancellable(Duration::from_millis(20), move || {
+                calls.set(calls.get() + 1)
+            })
+        })
+    };
+    let cancel = schedule();
+    assert!(app.next_deadline().is_some());
+    drop(cancel);
+    assert_eq!(app.next_deadline(), None);
+    let _fire = schedule();
+    clock.advance(Duration::from_millis(19));
+    app.frame();
+    assert_eq!(calls.get(), 0);
+    clock.advance(Duration::from_millis(1));
+    app.frame();
+    assert_eq!(calls.get(), 1);
+    clock.advance(Duration::from_secs(1));
+    app.frame();
+    assert_eq!(calls.get(), 1);
+    assert_eq!(app.next_deadline(), None);
+}

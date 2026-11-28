@@ -797,7 +797,7 @@ impl Binding {
             key: Some(key),
             install: Box::new(move |id, queue| {
                 let queue = queue.clone();
-                RenderEffect::new_unwrapped(move || {
+                RenderEffect::new_widget_binding(move || {
                     let value = get();
                     let queue = queue.clone();
                     queue.push(Box::new(move |tree| {

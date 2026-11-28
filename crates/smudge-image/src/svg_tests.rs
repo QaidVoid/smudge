@@ -135,16 +135,16 @@ fn obsolete_svg_delivery_cannot_replace_the_active_image() {
             send: send.clone(),
             live: source.live.clone(),
         }
-        .deliver(Ok(Arc::new(
+        .deliver(Ok(Arc::new(Decoded::from(
             Image::from_straight_rgba(2, 1, vec![255; 8]).expect("valid pixels"),
-        )));
+        ))));
         Waiter {
             send,
             live: Arc::downgrade(&obsolete),
         }
-        .deliver(Ok(Arc::new(
+        .deliver(Ok(Arc::new(Decoded::from(
             Image::from_straight_rgba(1, 1, vec![255; 4]).expect("valid pixels"),
-        )));
+        ))));
         drop(obsolete);
         ImageSource(Some(source))
     });

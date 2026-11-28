@@ -846,3 +846,28 @@ fn a_cleaned_up_owner_cannot_find_its_apps_root() {
         });
     });
 }
+
+#[test]
+fn a_memo_computed_inside_a_widget_binding_does_not_share_its_binding_owner() {
+    struct Probe;
+
+    let ran = Rc::new(Cell::new(false));
+    let record = Rc::clone(&ran);
+    let mut app = App::new(config(), || {
+        panel().bind(
+            Probe,
+            move || {
+                assert!(Owner::widget_binding().is_some());
+                let memo = Memo::new(|| Owner::widget_binding().is_some());
+                assert!(!memo.get());
+                assert!(Owner::widget_binding().is_some());
+                record.set(true);
+                false
+            },
+            |_, _| smudge_core::tree::Dirty::Clean,
+        )
+    });
+    app.frame();
+    assert!(ran.get());
+    assert!(Owner::widget_binding().is_none());
+}

@@ -7,9 +7,11 @@
 //! the application's frame processing.
 //!
 //! The default feature is `png`. Enable `jpeg` or `gif` to load those formats.
-//! GIF and animated PNG show only the first image. Raster loaders identify a
-//! format from its bytes, not a filename extension. Enable `svg` for sized
-//! SVG file loads on native targets.
+//! GIF supports animation. Playback advances on the app clock while a
+//! mounted image binding reads the source. Animated PNG shows only the
+//! first image. Raster loaders identify a format from its bytes, not a
+//! filename extension. Enable `svg` for sized SVG file loads on native
+//! targets.
 //!
 //! Each application shares a decoded image cache across its loads. Identical
 //! byte loads reuse cached pixels immediately, and file loads check the path
@@ -43,6 +45,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "gif")]
+mod animation;
 mod cache;
 mod decode;
 #[cfg(not(target_arch = "wasm32"))]
@@ -70,7 +74,7 @@ use cache::{Cache, Key, Request};
 #[cfg(fuzzing)]
 /// Decodes bytes using the same limits as the loader, without catching panics.
 pub fn fuzz_decode(bytes: &[u8]) -> Result<Image, ImageError> {
-    decode::decode(bytes)
+    decode::decode(bytes).map(|decoded| decoded.first)
 }
 
 const MAX_INPUT_BYTES: usize = 64 * 1024 * 1024;
@@ -144,29 +148,45 @@ struct Source {
     owner: Owner,
     state: RwSignal<Option<LoadResult>>,
     live: Weak<()>,
+    #[cfg(feature = "gif")]
+    position: RwSignal<usize>,
 }
 
 impl ImageSource {
     /// Reads the current state and tracks it in a reactive binding.
-    /// Returns [`ImageError::NoApp`] as a failure after the source's owner
-    /// has been cleaned up.
+    /// An animated source reports its current frame without starting a
+    /// timer. Returns [`ImageError::NoApp`] as a failure after the source's
+    /// owner has been cleaned up.
     pub fn state(&self) -> LoadState {
+        self.read(false)
+    }
+
+    fn read(&self, _play: bool) -> LoadState {
         self.0
             .as_ref()
             .filter(|source| source.live.strong_count() != 0)
             .map_or(LoadState::Failed(ImageError::NoApp), |source| {
                 source.state.with(|state| match state {
                     None => LoadState::Loading,
-                    Some(Ok(image)) => LoadState::Ready((**image).clone()),
+                    Some(Ok(decoded)) => {
+                        #[cfg(feature = "gif")]
+                        if let Some(animation) = &decoded.animation {
+                            return LoadState::Ready(animation.read(source, _play));
+                        }
+                        LoadState::Ready(decoded.first.clone())
+                    }
                     Some(Err(error)) => LoadState::Failed(*error),
                 })
             })
     }
 
     /// Reads and tracks the decoded image. Returns `None` while loading or
-    /// after a failure.
+    /// after a failure. Reading an animated source in a mounted widget
+    /// property binding plays the animation. A read outside one observes
+    /// the current frame without starting a timer. Reduced motion shows
+    /// the first frame and pauses playback.
     pub fn image(&self) -> Option<Image> {
-        match self.state() {
+        match self.read(true) {
             LoadState::Ready(image) => Some(image),
             _ => None,
         }
@@ -320,7 +340,33 @@ fn app_cache(root: &Owner) -> Arc<Cache> {
     })
 }
 
-type LoadResult = Result<Arc<Image>, ImageError>;
+struct Decoded {
+    first: Image,
+    #[cfg(feature = "gif")]
+    animation: Option<animation::Animation>,
+}
+
+impl From<Image> for Decoded {
+    fn from(first: Image) -> Self {
+        Self {
+            first,
+            #[cfg(feature = "gif")]
+            animation: None,
+        }
+    }
+}
+
+impl Decoded {
+    fn bytes(&self) -> usize {
+        #[cfg(feature = "gif")]
+        if let Some(animation) = &self.animation {
+            return animation.bytes();
+        }
+        self.first.pixels().len()
+    }
+}
+
+type LoadResult = Result<Arc<Decoded>, ImageError>;
 
 impl Source {
     fn new(root: &Owner, initial: Option<LoadResult>) -> Rc<Self> {
@@ -332,6 +378,8 @@ impl Source {
             RwSignal::new(initial)
         });
         Rc::new(Self {
+            #[cfg(feature = "gif")]
+            position: owner.with(|| RwSignal::new(0)),
             owner,
             state,
             live: weak,
@@ -403,11 +451,11 @@ impl FileFormat {
         }
     }
 
-    fn decode(self, bytes: &[u8]) -> Result<Image, ImageError> {
+    fn decode(self, bytes: &[u8]) -> Result<Decoded, ImageError> {
         match self {
             Self::Raster => decode::decode(bytes),
             #[cfg(feature = "svg")]
-            Self::Svg(pixels) => svg::render(bytes, pixels),
+            Self::Svg(pixels) => svg::render(bytes, pixels).map(Decoded::from),
         }
     }
 }
@@ -420,7 +468,7 @@ enum Job {
     UnsupportedPath(Waiter),
     #[cfg(test)]
     Test(
-        Box<dyn FnOnce() -> Result<Image, ImageError> + Send>,
+        Box<dyn FnOnce() -> Result<Decoded, ImageError> + Send>,
         Waiter,
     ),
 }
@@ -461,7 +509,7 @@ impl Job {
     }
 }
 
-fn catch_decode(run: impl FnOnce() -> Result<Image, ImageError>) -> LoadResult {
+fn catch_decode(run: impl FnOnce() -> Result<Decoded, ImageError>) -> LoadResult {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
         .unwrap_or(Err(ImageError::Corrupt))
         .map(Arc::new)
@@ -483,3 +531,7 @@ mod tests;
 #[cfg(all(test, feature = "svg", not(target_arch = "wasm32")))]
 #[path = "svg_tests.rs"]
 mod svg_tests;
+
+#[cfg(all(test, feature = "gif"))]
+#[path = "animation_tests.rs"]
+mod animation_tests;

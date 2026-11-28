@@ -19,7 +19,7 @@ pub(super) fn wake_when_done(harness: &mut Harness) -> Receiver<()> {
     done
 }
 
-fn start_test(run: impl FnOnce() -> Result<Image, ImageError> + Send + 'static) -> ImageSource {
+fn start_test(run: impl FnOnce() -> Result<Decoded, ImageError> + Send + 'static) -> ImageSource {
     let root = Owner::app_root().expect("inside the app");
     let source = Source::new(&root, None);
     submit(&root, Job::Test(Box::new(run), source.waiter()));
@@ -234,7 +234,7 @@ fn wasm_queue_uses_one_timer_per_frame_even_when_extra_timer_rounds_run() {
                     }),
                     Waiter {
                         send: channel(move |Delivery { result, .. }| {
-                            assert_eq!(result, Err(ImageError::Corrupt));
+                            assert!(matches!(result, Err(ImageError::Corrupt)));
                             completed.borrow_mut().push(n);
                         }),
                         live: Arc::downgrade(&live),
@@ -257,14 +257,14 @@ fn wasm_queue_uses_one_timer_per_frame_even_when_extra_timer_rounds_run() {
     assert_eq!(harness.app().next_deadline(), None);
 }
 
-#[cfg(any(feature = "png", feature = "svg"))]
+#[cfg(any(feature = "png", feature = "svg", feature = "gif"))]
 pub(super) fn in_app<T>(harness: &mut Harness, run: impl FnOnce() -> T) -> T {
     let mut value = None;
     harness.app().configure(|_| value = Some(run()));
     value.expect("configure ran")
 }
 
-#[cfg(any(feature = "png", feature = "svg"))]
+#[cfg(any(feature = "png", feature = "svg", feature = "gif"))]
 pub(super) fn wait_for_images(harness: &mut Harness, done: &Receiver<()>, sources: &[ImageSource]) {
     let deadline = std::time::Instant::now() + WAIT;
     while sources

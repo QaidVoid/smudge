@@ -17,7 +17,7 @@ default = ["png"]
 png = ["dep:png"]
 # Decodes JPEG images.
 jpeg = ["dep:jpeg"]
-# Decodes the first frame of a GIF.
+# Decodes GIF images and animations.
 gif = ["dep:gif"]
 # Renders SVG vector artwork from files.
 svg = ["dep:resvg", "dep:roxmltree"]

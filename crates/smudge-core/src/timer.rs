@@ -390,6 +390,18 @@ pub fn after(duration: Duration, fun: impl FnMut() + 'static) {
     register(None, duration, Box::new(crate::hot::wrap_mut(fun)));
 }
 
+/// Runs `fun` once on the app's clock, unless the returned handle is dropped.
+///
+/// The timing and owner lifetime are the same as for [`after`]. Drop the
+/// handle to cancel the callback before it runs, or keep it while the
+/// callback should remain scheduled.
+pub fn after_cancellable(duration: Duration, fun: impl FnMut() + 'static) -> TimerHandle {
+    let entry = register(None, duration, Box::new(crate::hot::wrap_mut(fun)));
+    TimerHandle {
+        entry: Some(entry.unwrap_or_else(|| inactive_entry(duration))),
+    }
+}
+
 /// Runs `fun` every `period` on the app's clock, until the returned handle is
 /// dropped or the creating owner is cleaned up.
 ///
