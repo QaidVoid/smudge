@@ -10,6 +10,12 @@
 //! GIF and animated PNG show only the first image. The loaders identify a
 //! format from its bytes, not a filename extension.
 //!
+//! Each application shares a decoded image cache across its loads. Identical
+//! byte loads reuse cached pixels immediately, and file loads check the path
+//! and modification time on a worker before reusing pixels. Concurrent loads
+//! share the decode. The cache retains up to 64 MiB of decoded pixels by
+//! default. Use [`set_cache_capacity`] to change the budget.
+//!
 //! # Examples
 //!
 //! Give the source directly to an image widget. The background shows until
@@ -36,6 +42,7 @@
 
 #![forbid(unsafe_code)]
 
+mod cache;
 mod decode;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
@@ -44,7 +51,9 @@ mod web;
 
 use std::error::Error;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
@@ -52,6 +61,8 @@ use smudge_core::channel::{UiSender, channel};
 use smudge_core::element::Value;
 use smudge_core::image::Image;
 use smudge_core::reactive::{Owner, RwSignal, prelude::*};
+
+use cache::{Cache, Key, Request};
 
 #[cfg(fuzzing)]
 /// Decodes bytes using the same limits as the loader, without catching panics.
@@ -119,17 +130,24 @@ pub struct ImageSource(Option<Rc<Source>>);
 
 struct Source {
     owner: Owner,
-    state: RwSignal<LoadState>,
-    live: Arc<()>,
+    state: RwSignal<Option<LoadResult>>,
+    live: Weak<()>,
 }
 
 impl ImageSource {
     /// Reads the current state and tracks it in a reactive binding.
+    /// Returns [`ImageError::NoApp`] as a failure after the source's owner
+    /// has been cleaned up.
     pub fn state(&self) -> LoadState {
         self.0
             .as_ref()
+            .filter(|source| source.live.strong_count() != 0)
             .map_or(LoadState::Failed(ImageError::NoApp), |source| {
-                source.state.get()
+                source.state.with(|state| match state {
+                    None => LoadState::Loading,
+                    Some(Ok(image)) => LoadState::Ready((**image).clone()),
+                    Some(Err(error)) => LoadState::Failed(*error),
+                })
             })
     }
 
@@ -152,117 +170,216 @@ impl From<ImageSource> for Value<Option<Image>> {
 /// Starts loading a local file in the current application.
 ///
 /// Call from a view builder or handler. See the [module example](self).
-/// File reading and decoding run on background workers. On wasm, where local
-/// paths are unavailable, an in-app call reports [`ImageError::Unreadable`].
-/// A call without an application owner reports [`ImageError::NoApp`].
+/// File metadata checks, reading, and decoding run on background workers.
+/// The source starts in [`LoadState::Loading`] even on a cache hit. The worker
+/// checks the file's path, modification time, and size before reusing pixels.
+/// Paths are not watched or canonicalized. Edits that preserve size and
+/// modification time can reuse old pixels.
+///
+/// On wasm, where local paths are unavailable, an in-app call reports
+/// [`ImageError::Unreadable`]. A call without an application owner reports
+/// [`ImageError::NoApp`].
 ///
 /// Pass paths to regular files. The loader checks the path before opening
 /// it, but replacing it with a named pipe during that interval can block
 /// the worker that opens it. It does not block the UI thread.
 pub fn load_image(path: impl AsRef<Path>) -> ImageSource {
-    start(Input::Path(path.as_ref().to_path_buf()))
+    let Some(root) = Owner::app_root() else {
+        return ImageSource(None);
+    };
+    let source = Source::new(&root, None);
+    #[cfg(not(target_arch = "wasm32"))]
+    let job = Job::File(
+        app_cache(&root),
+        path.as_ref().to_path_buf(),
+        source.waiter(),
+    );
+    #[cfg(target_arch = "wasm32")]
+    let job = {
+        drop(path);
+        Job::UnsupportedPath(source.waiter())
+    };
+    submit(&root, job);
+    ImageSource(Some(source))
 }
 
 /// Starts loading owned encoded bytes in the current application.
 ///
 /// Call from a view builder or handler, for example
 /// `image(load_image_bytes(include_bytes!("avatar.png").as_slice()))`.
-/// Bytes can come from an asset or be fetched by the application. A `Vec<u8>`
-/// is moved into the request. A slice is copied before the call returns.
+/// Bytes can come from an asset or be fetched by the application. The loader
+/// hashes the entire input on the calling thread even on a cache hit. For
+/// repeated use of a large asset, keep and clone its [`ImageSource`] instead.
+/// A hit returns [`LoadState::Ready`] immediately. On a miss a `Vec<u8>` is
+/// moved into the request, and a slice is copied before the call returns.
 /// A call without an application owner reports [`ImageError::NoApp`].
 ///
 /// Both loaders accept at most 64 MiB of encoded input, and at most 64 MiB of
 /// RGBA pixels with neither dimension exceeding 16,384 pixels.
 pub fn load_image_bytes(bytes: impl AsRef<[u8]> + Into<Vec<u8>>) -> ImageSource {
-    if bytes.as_ref().len() > MAX_INPUT_BYTES {
-        return start(Input::TooLarge);
+    let Some(root) = Owner::app_root() else {
+        return ImageSource(None);
+    };
+    let encoded = bytes.as_ref();
+    if encoded.len() > MAX_INPUT_BYTES {
+        return ImageSource(Some(Source::new(&root, Some(Err(ImageError::TooLarge)))));
     }
-    start(Input::Bytes(bytes.into()))
+    let cache = app_cache(&root);
+    let key = cache.bytes_key(encoded);
+    if let Some(image) = cache.get(&key) {
+        return ImageSource(Some(Source::new(&root, Some(Ok(image)))));
+    }
+    let bytes = bytes.into();
+    let source = Source::new(&root, None);
+    match cache.request(&key, source.waiter()) {
+        Request::Hit(image, waiter) => {
+            drop(waiter);
+            source.state.set(Some(Ok(image)));
+        }
+        Request::Pending => (),
+        Request::Decode => submit(&root, Job::Bytes(cache, key, bytes)),
+    }
+    ImageSource(Some(source))
 }
 
-enum Input {
-    Path(PathBuf),
-    Bytes(Vec<u8>),
-    TooLarge,
-    #[cfg(test)]
-    Test(Box<dyn FnOnce() -> Result<Image, ImageError> + Send>),
+/// Sets the current application's decoded image cache capacity in bytes.
+///
+/// Call in an application builder or in `App::configure`, for example
+/// `app.configure(|_| smudge_image::set_cache_capacity(16 * 1024 * 1024));`.
+/// Calls outside a live application have no effect. The default is 64 MiB.
+/// The budget counts decoded pixels retained by the cache, not pixels held by
+/// live sources or renderers. Least recently used images that no source holds
+/// are discarded first. New images do not displace held entries. When an
+/// image cannot fit in the cache, a live source keeps its pixels and can
+/// still share them with new loads. A capacity of zero keeps only this
+/// sharing and does not retain unused images.
+pub fn set_cache_capacity(bytes: usize) {
+    if let Some(root) = Owner::app_root() {
+        app_cache(&root).set_capacity(bytes);
+    }
 }
 
-struct Job {
-    input: Input,
-    send: UiSender<Result<Image, ImageError>>,
+fn app_cache(root: &Owner) -> Arc<Cache> {
+    root.with(|| {
+        root.local_context::<Arc<Cache>>().unwrap_or_else(|| {
+            let cache = Arc::new(Cache::default());
+            provide_context(Arc::clone(&cache));
+            cache
+        })
+    })
+}
+
+type LoadResult = Result<Arc<Image>, ImageError>;
+
+impl Source {
+    fn new(root: &Owner, initial: Option<LoadResult>) -> Rc<Self> {
+        let owner = Owner::current().unwrap_or_else(|| root.clone()).child();
+        let live = Arc::new(());
+        let weak = Arc::downgrade(&live);
+        let state = owner.with(|| {
+            Owner::on_cleanup(move || drop(live));
+            RwSignal::new(initial)
+        });
+        Rc::new(Self {
+            owner,
+            state,
+            live: weak,
+        })
+    }
+
+    fn waiter(self: &Rc<Self>) -> Waiter {
+        let weak = Rc::downgrade(self);
+        let send = self.owner.with(|| {
+            channel(move |result| {
+                if let Some(source) = weak.upgrade() {
+                    source.state.set(Some(result));
+                }
+            })
+        });
+        Waiter {
+            send,
+            live: self.live.clone(),
+        }
+    }
+}
+
+struct Waiter {
+    send: UiSender<LoadResult>,
     live: Weak<()>,
 }
 
-impl Job {
-    fn run(self) {
-        if self.live.strong_count() != 0 {
-            let result = catch_decode(|| load(self.input));
+impl Waiter {
+    fn is_live(&self) -> bool {
+        self.live.strong_count() != 0
+    }
+
+    fn deliver(self, result: LoadResult) {
+        if self.is_live() {
             let _ = self.send.send(result);
         }
     }
 }
 
-fn catch_decode(run: impl FnOnce() -> Result<Image, ImageError>) -> Result<Image, ImageError> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or(Err(ImageError::Corrupt))
+enum Job {
+    Bytes(Arc<Cache>, Key, Vec<u8>),
+    #[cfg(not(target_arch = "wasm32"))]
+    File(Arc<Cache>, PathBuf, Waiter),
+    #[cfg(target_arch = "wasm32")]
+    UnsupportedPath(Waiter),
+    #[cfg(test)]
+    Test(
+        Box<dyn FnOnce() -> Result<Image, ImageError> + Send>,
+        Waiter,
+    ),
 }
 
-fn load(input: Input) -> Result<Image, ImageError> {
-    match input {
-        Input::Bytes(bytes) => decode::decode(&bytes),
-        Input::TooLarge => Err(ImageError::TooLarge),
-        #[cfg(test)]
-        Input::Test(run) => run(),
-        Input::Path(path) => {
+impl Job {
+    fn run(self) {
+        match self {
+            Self::Bytes(cache, key, bytes) => {
+                if cache.needed(&key) {
+                    let result = catch_decode(|| decode::decode(&bytes));
+                    cache.finish(key, result, true);
+                }
+            }
             #[cfg(not(target_arch = "wasm32"))]
-            {
-                decode::decode(&native::read_file(&path)?)
-            }
+            Self::File(cache, path, waiter) => native::load_file(&cache, path, waiter),
             #[cfg(target_arch = "wasm32")]
-            {
-                drop(path);
-                Err(ImageError::Unreadable)
+            Self::UnsupportedPath(waiter) => waiter.deliver(Err(ImageError::Unreadable)),
+            #[cfg(test)]
+            Self::Test(run, waiter) => {
+                if waiter.is_live() {
+                    waiter.deliver(catch_decode(run));
+                }
             }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn unavailable(self) {
+        let error = Err(ImageError::WorkerUnavailable);
+        match self {
+            Self::Bytes(cache, key, _) => cache.finish(key, error, false),
+            Self::File(_, _, waiter) => waiter.deliver(error),
+            #[cfg(test)]
+            Self::Test(_, waiter) => waiter.deliver(error),
         }
     }
 }
 
-fn start(input: Input) -> ImageSource {
-    let Some(root) = Owner::app_root() else {
-        return ImageSource(None);
-    };
-    let owner = Owner::current().unwrap_or_else(|| root.clone()).child();
-    let state = owner.with(|| RwSignal::new(LoadState::Loading));
-    let source = Rc::new(Source {
-        owner,
-        state,
-        live: Arc::new(()),
-    });
-    let weak = Rc::downgrade(&source);
-    let send = source.owner.with(|| {
-        channel(move |result| {
-            if let Some(source) = weak.upgrade() {
-                source.state.set(match result {
-                    Ok(image) => LoadState::Ready(image),
-                    Err(error) => LoadState::Failed(error),
-                });
-            }
-        })
-    });
-    let job = Job {
-        input,
-        send,
-        live: Arc::downgrade(&source.live),
-    };
+fn catch_decode(run: impl FnOnce() -> Result<Image, ImageError>) -> LoadResult {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+        .unwrap_or(Err(ImageError::Corrupt))
+        .map(Arc::new)
+}
+
+fn submit(_root: &Owner, job: Job) {
     #[cfg(not(target_arch = "wasm32"))]
-    if !native::submit(job) {
-        source
-            .state
-            .set(LoadState::Failed(ImageError::WorkerUnavailable));
+    if let Err(job) = native::submit(job) {
+        job.unavailable();
     }
     #[cfg(target_arch = "wasm32")]
-    web::submit(&root, job);
-    ImageSource(Some(source))
+    web::submit(_root, job);
 }
 
 #[cfg(test)]

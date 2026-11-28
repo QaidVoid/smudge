@@ -609,6 +609,20 @@ fn context_is_visible_to_descendants_and_not_to_siblings() {
     );
 }
 
+#[test]
+fn local_context_reads_only_the_selected_owner() {
+    let _owner = setup();
+    let parent = Owner::new();
+    parent.with(|| provide_context(7u32));
+    let child = parent.child();
+
+    assert_eq!(child.with(use_context::<u32>), Some(7));
+    assert_eq!(child.local_context::<u32>(), None);
+
+    child.with(|| provide_context(9u32));
+    parent.with(|| assert_eq!(child.local_context::<u32>(), Some(9)));
+}
+
 /// The settings for a one-window app in these tests.
 fn config() -> AppConfig {
     AppConfig {

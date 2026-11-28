@@ -1,15 +1,16 @@
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
-use crate::{ImageError, Job, MAX_INPUT_BYTES};
+use crate::cache::{Cache, Key, Request, Revision};
+use crate::{ImageError, Job, MAX_INPUT_BYTES, Waiter, catch_decode, decode};
 
 static WORKERS: OnceLock<Sender<Job>> = OnceLock::new();
 
-pub(super) fn submit(job: Job) -> bool {
+pub(super) fn submit(job: Job) -> Result<(), Job> {
     WORKERS
         .get_or_init(|| {
             let (send, recv) = mpsc::channel::<Job>();
@@ -32,14 +33,61 @@ pub(super) fn submit(job: Job) -> bool {
             send
         })
         .send(job)
-        .is_ok()
+        .map_err(|error| error.0)
 }
 
-pub(super) fn read_file(path: &Path) -> Result<Vec<u8>, ImageError> {
-    if !std::fs::metadata(path).map_err(file_error)?.is_file() {
+pub(super) fn load_file(cache: &Cache, path: PathBuf, waiter: Waiter) {
+    if !waiter.is_live() {
+        return;
+    }
+    let (path, revision) = match locate(path) {
+        Ok(file) => file,
+        Err(error) => return waiter.deliver(Err(error)),
+    };
+    let Some(revision) = revision else {
+        return waiter.deliver(catch_decode(|| decode::decode(&read_file(&path, None)?.0)));
+    };
+    let key = Key::File(path.clone(), revision);
+    match cache.request(&key, waiter) {
+        Request::Hit(image, waiter) => waiter.deliver(Ok(image)),
+        Request::Pending => (),
+        Request::Decode => {
+            let mut reusable = false;
+            let result = catch_decode(|| {
+                let (bytes, unchanged) = read_file(&path, Some(revision))?;
+                reusable = unchanged;
+                decode::decode(&bytes)
+            });
+            cache.finish(key, result, reusable);
+        }
+    }
+}
+
+fn locate(path: PathBuf) -> Result<(PathBuf, Option<Revision>), ImageError> {
+    #[cfg(unix)]
+    let path = if path.is_relative() && !path.as_os_str().is_empty() {
+        std::env::current_dir().map_err(file_error)?.join(path)
+    } else {
+        path
+    };
+    #[cfg(not(unix))]
+    let path = std::path::absolute(path).map_err(file_error)?;
+    let metadata = std::fs::metadata(&path).map_err(file_error)?;
+    if !metadata.is_file() {
         return Err(ImageError::Unreadable);
     }
-    let file = File::open(path).map_err(file_error)?;
+    Ok((path, revision(&metadata)))
+}
+
+fn revision(metadata: &Metadata) -> Option<Revision> {
+    Some(Revision {
+        modified: metadata.modified().ok()?,
+        len: metadata.len(),
+    })
+}
+
+fn read_file(path: &Path, expected: Option<Revision>) -> Result<(Vec<u8>, bool), ImageError> {
+    let mut file = File::open(path).map_err(file_error)?;
     let metadata = file.metadata().map_err(file_error)?;
     if !metadata.is_file() {
         return Err(ImageError::Unreadable);
@@ -48,13 +96,21 @@ pub(super) fn read_file(path: &Path) -> Result<Vec<u8>, ImageError> {
         return Err(ImageError::TooLarge);
     }
     let mut bytes = Vec::new();
-    file.take(MAX_INPUT_BYTES as u64 + 1)
+    (&mut file)
+        .take(MAX_INPUT_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(file_error)?;
     if bytes.len() > MAX_INPUT_BYTES {
         return Err(ImageError::TooLarge);
     }
-    Ok(bytes)
+    let unchanged = expected.is_some()
+        && expected == revision(&metadata)
+        && expected
+            == file
+                .metadata()
+                .ok()
+                .and_then(|metadata| revision(&metadata));
+    Ok((bytes, unchanged))
 }
 
 fn file_error(error: io::Error) -> ImageError {

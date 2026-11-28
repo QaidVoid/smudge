@@ -19,6 +19,13 @@ fn wake_when_done(harness: &mut Harness) -> Receiver<()> {
     done
 }
 
+fn start_test(run: impl FnOnce() -> Result<Image, ImageError> + Send + 'static) -> ImageSource {
+    let root = Owner::app_root().expect("inside the app");
+    let source = Source::new(&root, None);
+    submit(&root, Job::Test(Box::new(run), source.waiter()));
+    ImageSource(Some(source))
+}
+
 fn load_and_wait(start: impl FnOnce() -> ImageSource) -> LoadState {
     let source = RefCell::new(None);
     let mut harness = Harness::new(4.0, 4.0, 1.0, panel);
@@ -60,7 +67,7 @@ fn missing_and_unreadable_paths_are_distinct() {
 
 #[test]
 fn a_decode_panic_is_delivered_as_corrupt() {
-    let result = load_and_wait(|| start(Input::Test(Box::new(|| panic!("decoder panicked")))));
+    let result = load_and_wait(|| start_test(|| panic!("decoder panicked")));
     assert_eq!(result, LoadState::Failed(ImageError::Corrupt));
 }
 
@@ -92,15 +99,15 @@ fn frames_do_not_wait_for_decode_and_the_next_frame_draws_the_pixels() {
     let done = wake_when_done(&mut harness);
     let source = RefCell::new(None);
     harness.app().remount(|| {
-        let loading = start(Input::Test(Box::new(move || {
+        let loading = start_test(move || {
             begin
                 .send(())
                 .expect("the test receives the start notification");
             wait.recv_timeout(WAIT)
                 .expect("the test releases the decoder");
             let pixels = [255, 0, 0, 255].repeat(1024 * 1024);
-            load(Input::Bytes(png_bytes(1024, 1024, Some(&pixels))))
-        })));
+            decode::decode(&png_bytes(1024, 1024, Some(&pixels)))
+        });
         *source.borrow_mut() = Some(loading.clone());
         image(loading)
             .width(px(4.0))
@@ -220,17 +227,19 @@ fn wasm_queue_uses_one_timer_per_frame_even_when_extra_timer_rounds_run() {
             let start = start.clone();
             web::submit(
                 &root,
-                Job {
-                    input: Input::Test(Box::new(move || {
+                Job::Test(
+                    Box::new(move || {
                         start.send(n).expect("the test is still running");
                         Err(ImageError::Corrupt)
-                    })),
-                    send: channel(move |result| {
-                        assert_eq!(result, Err(ImageError::Corrupt));
-                        completed.borrow_mut().push(n);
                     }),
-                    live: Arc::downgrade(&live),
-                },
+                    Waiter {
+                        send: channel(move |result| {
+                            assert_eq!(result, Err(ImageError::Corrupt));
+                            completed.borrow_mut().push(n);
+                        }),
+                        live: Arc::downgrade(&live),
+                    },
+                ),
             );
         }
     });
@@ -246,4 +255,329 @@ fn wasm_queue_uses_one_timer_per_frame_even_when_extra_timer_rounds_run() {
     assert!(started.try_recv().is_err());
     assert!(!harness.app().needs_frame());
     assert_eq!(harness.app().next_deadline(), None);
+}
+
+#[cfg(feature = "png")]
+fn in_app<T>(harness: &mut Harness, run: impl FnOnce() -> T) -> T {
+    let mut value = None;
+    harness.app().configure(|_| value = Some(run()));
+    value.expect("configure ran")
+}
+
+#[cfg(feature = "png")]
+fn wait_for_images(harness: &mut Harness, done: &Receiver<()>, sources: &[ImageSource]) {
+    let deadline = std::time::Instant::now() + WAIT;
+    while sources
+        .iter()
+        .any(|source| source.state() == LoadState::Loading)
+    {
+        done.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+            .expect("the worker notified the app");
+        harness.frame();
+    }
+}
+
+#[cfg(feature = "png")]
+fn load_bytes_in(harness: &mut Harness, done: &Receiver<()>, bytes: &[u8]) -> ImageSource {
+    let source = in_app(harness, || load_image_bytes(bytes));
+    wait_for_images(harness, done, std::slice::from_ref(&source));
+    source
+}
+
+#[cfg(feature = "png")]
+struct TestImageFile(PathBuf);
+
+#[cfg(feature = "png")]
+impl TestImageFile {
+    fn new(bytes: &[u8]) -> Self {
+        let dir = std::env::temp_dir();
+        for index in 0..100 {
+            let path = dir.join(format!(
+                "smudge-image-test-{}-{index}.png",
+                std::process::id()
+            ));
+            match std::fs::File::create_new(&path) {
+                Ok(mut file) => {
+                    let file_path = Self(path);
+                    Self::write(&mut file, bytes, 1_000_000);
+                    return file_path;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+                Err(e) => panic!("could not create test image file: {e}"),
+            }
+        }
+        panic!("all test image file names are taken");
+    }
+
+    fn write(file: &mut std::fs::File, bytes: &[u8], seconds: u64) {
+        use std::io::Write;
+        file.write_all(bytes).expect("write test image");
+        file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(seconds))
+            .expect("set test image modification time");
+    }
+}
+
+#[cfg(feature = "png")]
+impl Drop for TestImageFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(feature = "png")]
+#[test]
+fn a_thousand_file_loads_reuse_one_decode_after_worker_validation() {
+    let bytes = png_bytes(1, 1, Some(&[42, 0, 0, 255]));
+    let file = TestImageFile::new(&bytes);
+    let mut harness = Harness::new(4.0, 4.0, 1.0, panel);
+    let done = wake_when_done(&mut harness);
+    let sources: Vec<_> = in_app(&mut harness, || {
+        (0..1000).map(|_| load_image(&file.0)).collect()
+    });
+    assert!(
+        sources
+            .iter()
+            .all(|source| source.state() == LoadState::Loading)
+    );
+    wait_for_images(&mut harness, &done, &sources);
+    let image = sources[0].image().expect("the file loaded");
+    assert!(
+        sources
+            .iter()
+            .all(|source| source.image().as_ref() == Some(&image))
+    );
+    drop(sources);
+    let cached = in_app(&mut harness, || load_image(&file.0));
+    assert_eq!(cached.state(), LoadState::Loading);
+    wait_for_images(&mut harness, &done, std::slice::from_ref(&cached));
+    assert_eq!(cached.image(), Some(image));
+}
+
+#[cfg(feature = "png")]
+#[test]
+fn changing_only_the_modification_time_invalidates_a_file_entry() {
+    let bytes = png_bytes(1, 1, Some(&[43, 0, 0, 255]));
+    let file = TestImageFile::new(&bytes);
+    let mut harness = Harness::new(4.0, 4.0, 1.0, panel);
+    let done = wake_when_done(&mut harness);
+    let first = in_app(&mut harness, || load_image(&file.0));
+    wait_for_images(&mut harness, &done, std::slice::from_ref(&first));
+    let first = first.image().expect("initial image");
+    TestImageFile::write(
+        &mut std::fs::File::create(&file.0).expect("open test image"),
+        &bytes,
+        1_000_120,
+    );
+    let second = in_app(&mut harness, || load_image(&file.0));
+    wait_for_images(&mut harness, &done, std::slice::from_ref(&second));
+    let second = second.image().expect("image decoded again");
+    assert_ne!(first, second);
+    assert_eq!(first.pixels(), second.pixels());
+}
+
+#[cfg(feature = "png")]
+#[test]
+fn pending_byte_loads_finish_for_other_owners_after_the_first_is_cleaned_up() {
+    let bytes = png_bytes(1, 1, Some(&[44, 0, 0, 255]));
+    let mut harness = Harness::new(4.0, 4.0, 1.0, panel);
+    let (first, second, third) = in_app(&mut harness, || {
+        let root = Owner::app_root().expect("inside the app");
+        let cache = app_cache(&root);
+        let owner = root.child();
+        let source = owner.with(|| Source::new(&root, None));
+        let key = cache.bytes_key(&bytes);
+        assert!(matches!(
+            cache.request(&key, source.waiter()),
+            Request::Decode
+        ));
+        web::submit(&root, Job::Bytes(cache, key, bytes.clone()));
+        let second = load_image_bytes(bytes.as_slice());
+        let third = load_image_bytes(bytes.as_slice());
+        owner.cleanup();
+        (ImageSource(Some(source)), second, third)
+    });
+    assert_eq!(first.state(), LoadState::Failed(ImageError::NoApp));
+    assert_eq!(second.state(), LoadState::Loading);
+    assert_eq!(third.state(), LoadState::Loading);
+    harness.app().run_due_timers();
+    harness.frame();
+    assert_eq!(first.state(), LoadState::Failed(ImageError::NoApp));
+    let image = second
+        .image()
+        .expect("remaining owner got the decoded image");
+    assert_eq!(image.pixels(), &[44, 0, 0, 255]);
+    assert_eq!(third.image(), Some(image));
+}
+
+#[cfg(feature = "png")]
+#[test]
+fn a_cached_byte_hit_is_immediate_and_refreshes_the_lru_order() {
+    let [old, other, new] = [45, 46, 47].map(|red| png_bytes(1, 1, Some(&[red, 0, 0, 255])));
+    let mut harness = Harness::new(4.0, 4.0, 1.0, panel);
+    let done = wake_when_done(&mut harness);
+    in_app(&mut harness, || set_cache_capacity(8));
+    let old_id = load_bytes_in(&mut harness, &done, &old)
+        .image()
+        .expect("old image")
+        .id();
+    let other_id = load_bytes_in(&mut harness, &done, &other)
+        .image()
+        .expect("other image")
+        .id();
+    let hit = in_app(&mut harness, || load_image_bytes(old.as_slice()));
+    assert_eq!(hit.image().expect("ready at once").id(), old_id);
+    drop(hit);
+    drop(load_bytes_in(&mut harness, &done, &new));
+    let still_cached = in_app(&mut harness, || load_image_bytes(old.as_slice()));
+    assert_eq!(
+        still_cached.image().expect("recent image survived").id(),
+        old_id
+    );
+    let evicted = in_app(&mut harness, || load_image_bytes(other.as_slice()));
+    assert_eq!(evicted.state(), LoadState::Loading);
+    wait_for_images(&mut harness, &done, std::slice::from_ref(&evicted));
+    assert_ne!(evicted.image().expect("image decoded again").id(), other_id);
+}
+
+#[cfg(feature = "png")]
+#[test]
+fn eviction_prefers_unheld_images_over_older_held_images() {
+    let [held, unused, new] = [48, 49, 50].map(|red| png_bytes(1, 1, Some(&[red, 0, 0, 255])));
+    let mut harness = Harness::new(4.0, 4.0, 1.0, panel);
+    let done = wake_when_done(&mut harness);
+    in_app(&mut harness, || set_cache_capacity(8));
+    let source = load_bytes_in(&mut harness, &done, &held);
+    let id = source.image().expect("held image").id();
+    drop(load_bytes_in(&mut harness, &done, &unused));
+    drop(load_bytes_in(&mut harness, &done, &new));
+    drop(source);
+    let hit = in_app(&mut harness, || load_image_bytes(held.as_slice()));
+    assert_eq!(hit.image().expect("held entry was retained").id(), id);
+    let evicted = in_app(&mut harness, || load_image_bytes(unused.as_slice()));
+    assert_eq!(evicted.state(), LoadState::Loading);
+}
+
+#[cfg(feature = "png")]
+#[test]
+fn a_capacity_of_zero_shares_only_while_a_source_holds_the_image() {
+    let bytes = png_bytes(1, 1, Some(&[51, 0, 0, 255]));
+    let mut harness = Harness::new(4.0, 4.0, 1.0, panel);
+    let done = wake_when_done(&mut harness);
+    let source = load_bytes_in(&mut harness, &done, &bytes);
+    let id = source.image().expect("held image").id();
+    in_app(&mut harness, || set_cache_capacity(0));
+    let hit = in_app(&mut harness, || load_image_bytes(bytes.as_slice()));
+    assert_eq!(
+        hit.image().expect("live source still shares pixels").id(),
+        id
+    );
+    drop((source, hit));
+    let miss = in_app(&mut harness, || load_image_bytes(bytes.as_slice()));
+    assert_eq!(miss.state(), LoadState::Loading);
+    wait_for_images(&mut harness, &done, std::slice::from_ref(&miss));
+    drop(miss);
+    assert_eq!(
+        in_app(&mut harness, || load_image_bytes(bytes.as_slice())).state(),
+        LoadState::Loading
+    );
+}
+
+#[cfg(feature = "png")]
+#[test]
+fn cached_pixels_survive_remounts_but_do_not_cross_applications() {
+    let bytes = png_bytes(1, 1, Some(&[52, 0, 0, 255]));
+    let mut first = Harness::new(4.0, 4.0, 1.0, panel);
+    let done = wake_when_done(&mut first);
+    let id = load_bytes_in(&mut first, &done, &bytes)
+        .image()
+        .expect("first app image")
+        .id();
+    first.app().remount(panel);
+    let cached = in_app(&mut first, || load_image_bytes(bytes.as_slice()));
+    assert_eq!(cached.image().expect("survived remount").id(), id);
+    let mut second = in_app(&mut first, || Harness::new(4.0, 4.0, 1.0, panel));
+    let different_app = in_app(&mut second, || load_image_bytes(bytes.as_slice()));
+    assert_eq!(different_app.state(), LoadState::Loading);
+}
+
+#[cfg(feature = "png")]
+#[test]
+fn a_new_image_cannot_displace_a_held_entry_when_the_cache_is_full() {
+    let [old, new] = [53, 54].map(|red| png_bytes(1, 1, Some(&[red, 0, 0, 255])));
+    let mut harness = Harness::new(4.0, 4.0, 1.0, panel);
+    let done = wake_when_done(&mut harness);
+    in_app(&mut harness, || set_cache_capacity(4));
+    let held = load_bytes_in(&mut harness, &done, &old);
+    let old_id = held.image().expect("held image").id();
+    let not_retained = load_bytes_in(&mut harness, &done, &new);
+    let new_id = not_retained.image().expect("new image").id();
+    let shared = in_app(&mut harness, || load_image_bytes(new.as_slice()));
+    assert_eq!(
+        shared
+            .image()
+            .expect("sharing did not require eviction")
+            .id(),
+        new_id
+    );
+    drop((held, shared, not_retained));
+    let hit = in_app(&mut harness, || load_image_bytes(old.as_slice()));
+    assert_eq!(
+        hit.image().expect("held entry was not displaced").id(),
+        old_id
+    );
+    assert_eq!(
+        in_app(&mut harness, || load_image_bytes(new.as_slice())).state(),
+        LoadState::Loading
+    );
+}
+
+#[cfg(all(feature = "png", unix))]
+#[test]
+fn a_directory_suffix_on_a_file_is_not_a_cache_hit() {
+    let bytes = png_bytes(1, 1, Some(&[55, 0, 0, 255]));
+    let file = TestImageFile::new(&bytes);
+    let mut harness = Harness::new(4.0, 4.0, 1.0, panel);
+    let done = wake_when_done(&mut harness);
+    let first = in_app(&mut harness, || load_image(&file.0));
+    wait_for_images(&mut harness, &done, std::slice::from_ref(&first));
+    assert!(first.image().is_some());
+    let invalid = in_app(&mut harness, || load_image(file.0.join(".")));
+    wait_for_images(&mut harness, &done, std::slice::from_ref(&invalid));
+    assert_eq!(invalid.state(), LoadState::Failed(ImageError::Unreadable));
+}
+
+#[test]
+fn a_nested_apps_wasm_queue_does_not_wait_for_the_outer_apps_frame() {
+    fn queue_test_work(harness: &mut Harness) -> ImageSource {
+        let mut handle = None;
+        harness.app().configure(|_| {
+            let root = Owner::app_root().expect("inside the app");
+            let source = Source::new(&root, None);
+            web::submit(
+                &root,
+                Job::Test(
+                    Box::new(|| Err(ImageError::UnsupportedFormat)),
+                    source.waiter(),
+                ),
+            );
+            handle = Some(ImageSource(Some(source)));
+        });
+        handle.expect("the app started a load")
+    }
+
+    let mut outer = Harness::new(4.0, 4.0, 1.0, panel);
+    let outer_source = queue_test_work(&mut outer);
+    let mut inner = None;
+    outer.app().configure(|_| {
+        inner = Some(Harness::new(4.0, 4.0, 1.0, panel));
+    });
+    let mut inner = inner.expect("nested app created");
+    let inner_source = queue_test_work(&mut inner);
+    inner.app().run_due_timers();
+    inner.frame();
+    assert_eq!(
+        inner_source.state(),
+        LoadState::Failed(ImageError::UnsupportedFormat)
+    );
+    assert_eq!(outer_source.state(), LoadState::Loading);
 }

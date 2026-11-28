@@ -634,6 +634,14 @@ impl Owner {
         }
     }
 
+    /// Clones the context of type `T` provided directly on this owner.
+    ///
+    /// Unlike [`use_context`], this does not look at parent owners. Use it
+    /// for state that belongs to a specific owner and must not be inherited.
+    pub fn local_context<T: Clone + 'static>(&self) -> Option<T> {
+        clone_local_context(&self.inner)
+    }
+
     /// Creates an owner under the current owner, when there is one.
     ///
     /// With no current owner the new owner starts a new root scope, which
@@ -784,22 +792,25 @@ pub fn provide_context<T: 'static>(value: T) {
 ///
 /// Returns `None` when neither has one.
 pub fn use_context<T: Clone + 'static>() -> Option<T> {
-    let key = TypeId::of::<T>();
     let mut current = Owner::current_data();
     while let Some(owner) = current {
-        let found = owner
-            .state
-            .borrow()
-            .contexts
-            .iter()
-            .find(|(existing, _)| *existing == key)
-            .map(|(_, value)| Rc::clone(value));
-        if let Some(value) = found
-            && let Ok(value) = value.downcast::<T>()
-        {
-            return Some(T::clone(&value));
+        if let Some(value) = clone_local_context(&owner) {
+            return Some(value);
         }
         current = owner.parent.as_ref().and_then(Weak::upgrade);
     }
     None
+}
+
+fn clone_local_context<T: Clone + 'static>(owner: &OwnerData) -> Option<T> {
+    let key = TypeId::of::<T>();
+    let value = owner
+        .state
+        .borrow()
+        .contexts
+        .iter()
+        .find(|(existing, _)| *existing == key)
+        .map(|(_, value)| Rc::clone(value))?;
+    let value = value.downcast::<T>().ok()?;
+    Some(T::clone(&value))
 }

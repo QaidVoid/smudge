@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use smudge_core::channel::{UiSender, channel};
-use smudge_core::reactive::{Owner, provide_context, use_context};
+use smudge_core::reactive::{Owner, provide_context};
 use smudge_core::timer;
 
 use crate::Job;
@@ -18,7 +18,7 @@ struct Queue {
 
 pub(super) fn submit(root: &Owner, job: Job) {
     root.with(|| {
-        let queue = use_context::<Rc<Queue>>().unwrap_or_else(|| {
+        let queue = root.local_context::<Rc<Queue>>().unwrap_or_else(|| {
             let queue = Rc::new(Queue::default());
             provide_context(Rc::clone(&queue));
             queue

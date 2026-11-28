@@ -1,0 +1,205 @@
+use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::SystemTime;
+
+use smudge_core::image::Image;
+
+use crate::{LoadResult, Waiter};
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) enum Key {
+    Bytes(u64, usize),
+    #[cfg(not(target_arch = "wasm32"))]
+    File(PathBuf, Revision),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct Revision {
+    pub(super) modified: SystemTime,
+    pub(super) len: u64,
+}
+
+#[derive(Default)]
+pub(super) struct Cache {
+    hash: RandomState,
+    state: Mutex<State>,
+}
+
+struct State {
+    entries: HashMap<Key, Entry>,
+    capacity: usize,
+    retained_bytes: usize,
+    clock: u64,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            capacity: 64 * 1024 * 1024,
+            retained_bytes: 0,
+            clock: 0,
+        }
+    }
+}
+
+enum Entry {
+    Loading(Vec<Waiter>),
+    Ready(Ready),
+}
+
+struct Ready {
+    image: Weak<Image>,
+    retained: Option<Arc<Image>>,
+    recent: u64,
+}
+
+pub(super) enum Request {
+    Hit(Arc<Image>, Waiter),
+    Pending,
+    Decode,
+}
+
+impl Cache {
+    pub(super) fn bytes_key(&self, bytes: &[u8]) -> Key {
+        Key::Bytes(self.hash.hash_one(bytes), bytes.len())
+    }
+
+    pub(super) fn get(&self, key: &Key) -> Option<Arc<Image>> {
+        self.state().get(key)
+    }
+
+    pub(super) fn request(&self, key: &Key, waiter: Waiter) -> Request {
+        let mut state = self.state();
+        if let Some(image) = state.get(key) {
+            return Request::Hit(image, waiter);
+        }
+        if let Some(Entry::Loading(waiters)) = state.entries.get_mut(key) {
+            waiters.push(waiter);
+            return Request::Pending;
+        }
+        state
+            .entries
+            .insert(key.clone(), Entry::Loading(vec![waiter]));
+        Request::Decode
+    }
+
+    pub(super) fn needed(&self, key: &Key) -> bool {
+        let removed = {
+            let mut state = self.state();
+            if let Some(Entry::Loading(waiters)) = state.entries.get(key)
+                && waiters.iter().any(Waiter::is_live)
+            {
+                return true;
+            }
+            state.entries.remove(key)
+        };
+        drop(removed);
+        false
+    }
+
+    pub(super) fn finish(&self, key: Key, result: LoadResult, reusable: bool) {
+        let mut waiters = {
+            let mut state = self.state();
+            let Some(Entry::Loading(waiters)) = state.entries.remove(&key) else {
+                return;
+            };
+            if let Ok(image) = &result
+                && reusable
+            {
+                state.insert(key, image);
+            }
+            waiters
+        };
+        if let Some(last) = waiters.pop() {
+            for waiter in waiters {
+                waiter.deliver(result.clone());
+            }
+            last.deliver(result);
+        }
+    }
+
+    pub(super) fn set_capacity(&self, bytes: usize) {
+        let mut state = self.state();
+        state.capacity = bytes;
+        state.trim_to(bytes, true);
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl State {
+    fn get(&mut self, key: &Key) -> Option<Arc<Image>> {
+        let Some(Entry::Ready(ready)) = self.entries.get_mut(key) else {
+            return None;
+        };
+        let image = ready.image.upgrade()?;
+        self.clock += 1;
+        ready.recent = self.clock;
+        Some(image)
+    }
+
+    fn insert(&mut self, key: Key, image: &Arc<Image>) {
+        self.clock += 1;
+        let size = image.pixels().len();
+        let retained = self.capacity.checked_sub(size).and_then(|target| {
+            self.trim_to(target, false);
+            (self.retained_bytes <= target).then(|| Arc::clone(image))
+        });
+        if retained.is_some() {
+            self.retained_bytes += size;
+        } else {
+            self.prune();
+        }
+        self.entries.insert(
+            key,
+            Entry::Ready(Ready {
+                image: Arc::downgrade(image),
+                retained,
+                recent: self.clock,
+            }),
+        );
+    }
+
+    fn trim_to(&mut self, bytes: usize, include_held: bool) {
+        if self.retained_bytes <= bytes {
+            return;
+        }
+        while self.retained_bytes > bytes {
+            let oldest = self
+                .entries
+                .values_mut()
+                .filter_map(|entry| match entry {
+                    Entry::Ready(ready) if ready.retained.is_some() => Some(ready),
+                    _ => None,
+                })
+                .filter_map(|ready| {
+                    let held = ready.image.strong_count() > 1;
+                    (include_held || !held).then_some(((held, ready.recent), ready))
+                })
+                .min_by_key(|(order, _)| *order)
+                .map(|(_, ready)| ready);
+            let Some(image) = oldest.and_then(|ready| ready.retained.take()) else {
+                break;
+            };
+            self.retained_bytes -= image.pixels().len();
+        }
+        self.prune();
+    }
+
+    fn prune(&mut self) {
+        self.entries.retain(|_, entry| match entry {
+            Entry::Loading(_) => true,
+            Entry::Ready(ready) => ready.image.strong_count() != 0,
+        });
+    }
+}
