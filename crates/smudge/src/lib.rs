@@ -92,6 +92,9 @@
 pub mod prelude;
 
 pub use smudge_core as core;
+/// Reactive image loading, available with the `image` feature.
+#[cfg(feature = "image")]
+pub use smudge_image as image;
 pub use smudge_text as text;
 pub use smudge_widgets as widgets;
 

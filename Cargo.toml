@@ -10,6 +10,7 @@ members = [
   "crates/smudge-cpu",
   "crates/smudge-devtools",
   "crates/smudge-gpu",
+  "crates/smudge-image",
   "crates/smudge-markdown",
   "crates/smudge-platform",
   "crates/smudge-test",

@@ -609,6 +609,31 @@ impl Owner {
         runtime::current_owner().map(|inner| Owner { inner })
     }
 
+    /// Returns the root owner of the application running this code.
+    ///
+    /// This also works during a binding rerun, using the binding's owner.
+    /// Returns `None` outside an application. The root can hold context and
+    /// schedule work that needs to survive a remount. Cleaned-up owners
+    /// cannot schedule new work.
+    pub fn app_root() -> Option<Owner> {
+        let mut inner = runtime::running_owner()?;
+        loop {
+            if inner.cleaned.get() {
+                return None;
+            }
+            if inner
+                .channel_book
+                .borrow()
+                .as_ref()
+                .and_then(std::rc::Weak::upgrade)
+                .is_some()
+            {
+                return Some(Owner { inner });
+            }
+            inner = inner.parent.as_ref()?.upgrade()?;
+        }
+    }
+
     /// Creates an owner under the current owner, when there is one.
     ///
     /// With no current owner the new owner starts a new root scope, which

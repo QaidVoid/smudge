@@ -785,3 +785,50 @@ fn effects_created_by_reruns_do_not_accumulate() {
          so more reruns leave no more effects behind"
     );
 }
+
+#[test]
+fn a_rerunning_binding_can_find_its_apps_root_context() {
+    let (trigger, set_trigger) = signal_local(false);
+    let found = Rc::new(Cell::new(None::<u32>));
+    let mut app = App::new(config(), panel);
+    let mut held = None;
+    app.configure(|_| {
+        reactive::provide_context(42u32);
+        let child = Owner::new();
+        let found = Rc::clone(&found);
+        let effect = child.with(|| {
+            reactive::provide_context(7u32);
+            RenderEffect::new(move || {
+                if trigger.get() {
+                    found.set(Owner::app_root().and_then(|root| root.with(reactive::use_context)));
+                }
+            })
+        });
+        held = Some((child, effect));
+    });
+    let _held = held.expect("the app created an effect with a child owner");
+    assert_eq!(
+        found.get(),
+        None,
+        "the binding has not looked up the root yet"
+    );
+    set_trigger.set(true);
+    app.frame();
+    assert_eq!(found.get(), Some(42), "the rerun reads the root's context");
+}
+
+#[test]
+fn a_cleaned_up_owner_cannot_find_its_apps_root() {
+    let mut app = App::new(config(), panel);
+    app.configure(|_| {
+        let child = Owner::new();
+        child.with(|| assert!(Owner::app_root().is_some()));
+        child.cleanup();
+        child.with(|| {
+            assert!(
+                Owner::app_root().is_none(),
+                "the cleaned-up owner cannot schedule work"
+            );
+        });
+    });
+}

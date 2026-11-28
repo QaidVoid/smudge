@@ -1,0 +1,31 @@
+[package]
+name = "smudge-image"
+description = "Asynchronous image loading for the Smudge GUI library"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# PNG is the only default decoder. The CPU renderer already uses it.
+default = ["png"]
+# Decodes PNG images.
+png = ["dep:png"]
+# Decodes JPEG images.
+jpeg = ["dep:jpeg"]
+# Decodes the first frame of a GIF.
+gif = ["dep:gif"]
+
+[dependencies]
+gif = { version = "0.14.2", default-features = false, features = ["std"], optional = true }
+jpeg = { version = "0.5.15", package = "zune-jpeg", default-features = false, optional = true }
+png = { version = "0.18.1", default-features = false, optional = true }
+smudge-core = { version = "0.4.0", path = "../smudge-core", default-features = false }
+
+[dev-dependencies]
+smudge-test = { path = "../smudge-test", default-features = false }
+smudge-widgets = { path = "../smudge-widgets", default-features = false, features = ["bundled-fonts"] }

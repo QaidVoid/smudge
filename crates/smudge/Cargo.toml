@@ -14,6 +14,7 @@ workspace = true
 smudge-core = { version = "0.4.0", path = "../smudge-core" }
 smudge-devtools = { version = "0.4.0", path = "../smudge-devtools", default-features = false, optional = true }
 smudge-gpu = { version = "0.4.0", path = "../smudge-gpu", optional = true }
+smudge-image = { version = "0.4.0", path = "../smudge-image", default-features = false, features = ["png"], optional = true }
 smudge-markdown = { version = "0.4.0", path = "../smudge-markdown", default-features = false, optional = true }
 smudge-platform = { version = "0.4.0", path = "../smudge-platform", optional = true, default-features = false }
 smudge-text = { version = "0.4.0", path = "../smudge-text", default-features = false }
@@ -59,6 +60,12 @@ devtools = ["window", "dep:smudge-devtools", "smudge-platform/_devtools"]
 # The development setup: the devtools and hot reload together, so the
 # devtools show each patch as it lands.
 dev = ["devtools", "hot-reload"]
+# Reactive image loading with the PNG decoder, through the image module.
+image = ["dep:smudge-image"]
+# Adds the JPEG decoder and enables the image feature.
+image-jpeg = ["image", "smudge-image/jpeg"]
+# Adds the GIF decoder and enables the image feature.
+image-gif = ["image", "smudge-image/gif"]
 
 [dev-dependencies]
 rfd = "0.17.2"

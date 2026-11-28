@@ -18,7 +18,7 @@ target="${CARGO_TARGET_DIR:-$root/target}"
 logs="$target/gates"
 mkdir -p "$logs"
 
-wasm_crates=(smudge-core smudge-cpu smudge-platform smudge-text smudge-widgets smudge-markdown smudge-devtools smudge)
+wasm_crates=(smudge-core smudge-cpu smudge-image smudge-platform smudge-text smudge-widgets smudge-markdown smudge-devtools smudge)
 
 # The files the change touches: the working copy's change against its parent
 # with jj, or the uncommitted and staged changes against HEAD with git.
@@ -178,7 +178,7 @@ check_wasm() {
         args+=(-p "$crate")
     done
     CARGO_TARGET_DIR="$target/gate-wasm" CARGO_BUILD_JOBS=4 RUSTFLAGS="-D warnings" \
-        cargo check --target wasm32-unknown-unknown --features smudge/devtools "${args[@]}"
+        cargo check --target wasm32-unknown-unknown --features smudge/devtools,smudge/image-jpeg,smudge/image-gif "${args[@]}"
 }
 
 step tests run_tests &
