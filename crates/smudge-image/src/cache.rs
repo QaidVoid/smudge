@@ -8,13 +8,15 @@ use std::time::SystemTime;
 
 use smudge_core::image::Image;
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::FileFormat;
 use crate::{LoadResult, Waiter};
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum Key {
     Bytes(u64, usize),
     #[cfg(not(target_arch = "wasm32"))]
-    File(PathBuf, Revision),
+    File(PathBuf, Revision, FileFormat),
 }
 
 #[cfg(not(target_arch = "wasm32"))]

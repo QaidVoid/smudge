@@ -7,8 +7,9 @@
 //! the application's frame processing.
 //!
 //! The default feature is `png`. Enable `jpeg` or `gif` to load those formats.
-//! GIF and animated PNG show only the first image. The loaders identify a
-//! format from its bytes, not a filename extension.
+//! GIF and animated PNG show only the first image. Raster loaders identify a
+//! format from its bytes, not a filename extension. Enable `svg` for sized
+//! SVG file loads on native targets.
 //!
 //! Each application shares a decoded image cache across its loads. Identical
 //! byte loads reuse cached pixels immediately, and file loads check the path
@@ -46,6 +47,8 @@ mod cache;
 mod decode;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
+#[cfg(all(feature = "svg", not(target_arch = "wasm32")))]
+mod svg;
 #[cfg(any(target_arch = "wasm32", test))]
 mod web;
 
@@ -71,6 +74,12 @@ pub fn fuzz_decode(bytes: &[u8]) -> Result<Image, ImageError> {
 }
 
 const MAX_INPUT_BYTES: usize = 64 * 1024 * 1024;
+
+#[cfg(all(fuzzing, feature = "svg", not(target_arch = "wasm32")))]
+/// Renders SVG input with the loader's limits, without catching panics.
+pub fn fuzz_svg(bytes: &[u8]) -> Result<Image, ImageError> {
+    svg::render(bytes, 32)
+}
 
 /// The current result of loading an image.
 #[derive(Clone, Debug, PartialEq)]
@@ -98,6 +107,8 @@ pub enum ImageError {
     Corrupt,
     /// The encoded input or decoded image exceeds a size limit.
     TooLarge,
+    /// The requested SVG size or application scale is not positive and finite.
+    InvalidSize,
     /// The load was started outside a live application scope.
     NoApp,
     /// A background worker could not accept the request.
@@ -112,6 +123,7 @@ impl fmt::Display for ImageError {
             Self::UnsupportedFormat => "unsupported image format",
             Self::Corrupt => "invalid image data",
             Self::TooLarge => "image exceeds the loader's size limits",
+            Self::InvalidSize => "image size must be positive and finite",
             Self::NoApp => "an image load needs a running application scope",
             Self::WorkerUnavailable => "no image loading worker is available",
         })
@@ -192,6 +204,7 @@ pub fn load_image(path: impl AsRef<Path>) -> ImageSource {
     let job = Job::File(
         app_cache(&root),
         path.as_ref().to_path_buf(),
+        FileFormat::Raster,
         source.waiter(),
     );
     #[cfg(target_arch = "wasm32")]
@@ -201,6 +214,44 @@ pub fn load_image(path: impl AsRef<Path>) -> ImageSource {
     };
     submit(&root, job);
     ImageSource(Some(source))
+}
+
+/// Renders a local SVG with its longest side sized in logical pixels.
+///
+/// The worker preserves the document's aspect ratio. The longest side is
+/// rounded up after multiplying by the current application scale. A change
+/// that produces a different pixel size starts a new request, sets the
+/// source back to [`LoadState::Loading`], and replaces the pixels when the
+/// result reaches a frame. Each pixel size has its own file cache entry.
+/// A nonpositive or nonfinite size or scale fails with
+/// [`ImageError::InvalidSize`]. A raster over 64 MiB of RGBA pixels or
+/// over 16,384 pixels on either side fails with [`ImageError::TooLarge`].
+///
+/// Only uncompressed UTF-8 SVG vector artwork is supported. Text and image
+/// references are not rendered. XML document types are not supported. Input
+/// is limited to 4 MiB, 100,000 XML nodes and 64 levels of SVG nesting.
+/// Pass a regular file as with [`load_image`]. On wasm this reports
+/// [`ImageError::Unreadable`], since the browser cannot read local paths.
+/// A call outside a live application reports [`ImageError::NoApp`].
+///
+/// ```
+/// use smudge_core::style::px;
+/// use smudge_image::load_svg;
+/// use smudge_widgets::image;
+///
+/// let build = || image(load_svg("assets/save.svg", 24.0))
+///     .width(px(24.0)).height(px(24.0));
+/// # let _ = build;
+/// ```
+#[cfg(feature = "svg")]
+pub fn load_svg(path: impl AsRef<Path>, size: f32) -> ImageSource {
+    #[cfg(not(target_arch = "wasm32"))]
+    return svg::load(path.as_ref(), size);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = size;
+        load_image(path)
+    }
 }
 
 /// Starts loading owned encoded bytes in the current application.
@@ -287,24 +338,35 @@ impl Source {
         })
     }
 
-    fn waiter(self: &Rc<Self>) -> Waiter {
+    fn receiver(self: &Rc<Self>) -> UiSender<Delivery> {
         let weak = Rc::downgrade(self);
-        let send = self.owner.with(|| {
-            channel(move |result| {
-                if let Some(source) = weak.upgrade() {
+        self.owner.with(|| {
+            channel(move |Delivery { live, result }| {
+                if live.strong_count() != 0
+                    && let Some(source) = weak.upgrade()
+                    && source.live.strong_count() != 0
+                {
                     source.state.set(Some(result));
                 }
             })
-        });
+        })
+    }
+
+    fn waiter(self: &Rc<Self>) -> Waiter {
         Waiter {
-            send,
+            send: self.receiver(),
             live: self.live.clone(),
         }
     }
 }
 
+struct Delivery {
+    live: Weak<()>,
+    result: LoadResult,
+}
+
 struct Waiter {
-    send: UiSender<LoadResult>,
+    send: UiSender<Delivery>,
     live: Weak<()>,
 }
 
@@ -315,7 +377,37 @@ impl Waiter {
 
     fn deliver(self, result: LoadResult) {
         if self.is_live() {
-            let _ = self.send.send(result);
+            let _ = self.send.send(Delivery {
+                live: self.live,
+                result,
+            });
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum FileFormat {
+    Raster,
+    #[cfg(feature = "svg")]
+    Svg(u32),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl FileFormat {
+    fn max_input(self) -> usize {
+        match self {
+            Self::Raster => MAX_INPUT_BYTES,
+            #[cfg(feature = "svg")]
+            Self::Svg(_) => svg::MAX_INPUT_BYTES,
+        }
+    }
+
+    fn decode(self, bytes: &[u8]) -> Result<Image, ImageError> {
+        match self {
+            Self::Raster => decode::decode(bytes),
+            #[cfg(feature = "svg")]
+            Self::Svg(pixels) => svg::render(bytes, pixels),
         }
     }
 }
@@ -323,7 +415,7 @@ impl Waiter {
 enum Job {
     Bytes(Arc<Cache>, Key, Vec<u8>),
     #[cfg(not(target_arch = "wasm32"))]
-    File(Arc<Cache>, PathBuf, Waiter),
+    File(Arc<Cache>, PathBuf, FileFormat, Waiter),
     #[cfg(target_arch = "wasm32")]
     UnsupportedPath(Waiter),
     #[cfg(test)]
@@ -343,7 +435,9 @@ impl Job {
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]
-            Self::File(cache, path, waiter) => native::load_file(&cache, path, waiter),
+            Self::File(cache, path, format, waiter) => {
+                native::load_file(&cache, path, format, waiter)
+            }
             #[cfg(target_arch = "wasm32")]
             Self::UnsupportedPath(waiter) => waiter.deliver(Err(ImageError::Unreadable)),
             #[cfg(test)]
@@ -360,7 +454,7 @@ impl Job {
         let error = Err(ImageError::WorkerUnavailable);
         match self {
             Self::Bytes(cache, key, _) => cache.finish(key, error, false),
-            Self::File(_, _, waiter) => waiter.deliver(error),
+            Self::File(_, _, _, waiter) => waiter.deliver(error),
             #[cfg(test)]
             Self::Test(_, waiter) => waiter.deliver(error),
         }
@@ -385,3 +479,7 @@ fn submit(_root: &Owner, job: Job) {
 #[cfg(test)]
 #[path = "lib_tests.rs"]
 mod tests;
+
+#[cfg(all(test, feature = "svg", not(target_arch = "wasm32")))]
+#[path = "svg_tests.rs"]
+mod svg_tests;

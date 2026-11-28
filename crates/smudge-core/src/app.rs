@@ -276,7 +276,7 @@ impl App {
         root.data()
             .channel_book
             .replace(Some(Rc::downgrade(&channels)));
-        let window = crate::window::new_book(&root);
+        let window = crate::window::new_book(&root, config.scale);
         root.data()
             .window_book
             .replace(Some(Rc::downgrade(&window)));
@@ -545,6 +545,7 @@ impl App {
         self.config.scale = scale;
         self.tree.set_scale(scale);
         self.force_full = true;
+        crate::window::set_scale(&self.window, scale);
     }
 
     /// Changes how much of the surface each frame repaints, and makes the next

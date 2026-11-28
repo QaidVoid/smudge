@@ -11,7 +11,7 @@ use super::*;
 
 const WAIT: Duration = Duration::from_secs(10);
 
-fn wake_when_done(harness: &mut Harness) -> Receiver<()> {
+pub(super) fn wake_when_done(harness: &mut Harness) -> Receiver<()> {
     let (wake, done) = mpsc::channel();
     harness.app().set_remote_waker(move || {
         let _ = wake.send(());
@@ -26,7 +26,7 @@ fn start_test(run: impl FnOnce() -> Result<Image, ImageError> + Send + 'static) 
     ImageSource(Some(source))
 }
 
-fn load_and_wait(start: impl FnOnce() -> ImageSource) -> LoadState {
+pub(super) fn load_and_wait(start: impl FnOnce() -> ImageSource) -> LoadState {
     let source = RefCell::new(None);
     let mut harness = Harness::new(4.0, 4.0, 1.0, panel);
     let done = wake_when_done(&mut harness);
@@ -233,7 +233,7 @@ fn wasm_queue_uses_one_timer_per_frame_even_when_extra_timer_rounds_run() {
                         Err(ImageError::Corrupt)
                     }),
                     Waiter {
-                        send: channel(move |result| {
+                        send: channel(move |Delivery { result, .. }| {
                             assert_eq!(result, Err(ImageError::Corrupt));
                             completed.borrow_mut().push(n);
                         }),
@@ -257,15 +257,15 @@ fn wasm_queue_uses_one_timer_per_frame_even_when_extra_timer_rounds_run() {
     assert_eq!(harness.app().next_deadline(), None);
 }
 
-#[cfg(feature = "png")]
-fn in_app<T>(harness: &mut Harness, run: impl FnOnce() -> T) -> T {
+#[cfg(any(feature = "png", feature = "svg"))]
+pub(super) fn in_app<T>(harness: &mut Harness, run: impl FnOnce() -> T) -> T {
     let mut value = None;
     harness.app().configure(|_| value = Some(run()));
     value.expect("configure ran")
 }
 
-#[cfg(feature = "png")]
-fn wait_for_images(harness: &mut Harness, done: &Receiver<()>, sources: &[ImageSource]) {
+#[cfg(any(feature = "png", feature = "svg"))]
+pub(super) fn wait_for_images(harness: &mut Harness, done: &Receiver<()>, sources: &[ImageSource]) {
     let deadline = std::time::Instant::now() + WAIT;
     while sources
         .iter()
@@ -284,16 +284,20 @@ fn load_bytes_in(harness: &mut Harness, done: &Receiver<()>, bytes: &[u8]) -> Im
     source
 }
 
-#[cfg(feature = "png")]
-struct TestImageFile(PathBuf);
+#[cfg(any(feature = "png", feature = "svg"))]
+pub(super) struct TestImageFile(pub(super) PathBuf);
 
-#[cfg(feature = "png")]
+#[cfg(any(feature = "png", feature = "svg"))]
 impl TestImageFile {
-    fn new(bytes: &[u8]) -> Self {
+    pub(super) fn new(bytes: &[u8]) -> Self {
+        Self::with_extension(bytes, "asset")
+    }
+
+    pub(super) fn with_extension(bytes: &[u8], extension: &str) -> Self {
         let dir = std::env::temp_dir();
         for index in 0..100 {
             let path = dir.join(format!(
-                "smudge-image-test-{}-{index}.png",
+                "smudge-image-test-{}-{index}.{extension}",
                 std::process::id()
             ));
             match std::fs::File::create_new(&path) {
@@ -317,7 +321,7 @@ impl TestImageFile {
     }
 }
 
-#[cfg(feature = "png")]
+#[cfg(any(feature = "png", feature = "svg"))]
 impl Drop for TestImageFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);

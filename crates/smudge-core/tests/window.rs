@@ -676,3 +676,34 @@ fn taking_the_icon_away_reaches_the_windowing_layer() {
 
     assert!(matches!(app.take_window_icon(), Some(None)));
 }
+
+#[test]
+fn bindings_follow_app_scale_but_ignore_resizes_at_the_same_scale() {
+    let observed = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&observed);
+    let mut app = App::new(
+        AppConfig {
+            scale: 1.5,
+            ..config()
+        },
+        move || {
+            panel().hidden(move || {
+                seen.borrow_mut().push(window::scale());
+                false
+            })
+        },
+    );
+    app.frame();
+    assert_eq!(&*observed.borrow(), &[1.5]);
+
+    let viewport = Size {
+        width: 80.0,
+        height: 40.0,
+    };
+    app.set_viewport(viewport, 2.0);
+    app.frame();
+    assert_eq!(&*observed.borrow(), &[1.5, 2.0]);
+    app.set_viewport(config().viewport, 2.0);
+    app.frame();
+    assert_eq!(&*observed.borrow(), &[1.5, 2.0]);
+}

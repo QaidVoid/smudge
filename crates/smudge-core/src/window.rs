@@ -23,7 +23,8 @@
 //! [`App::set_window_state`](crate::App::set_window_state). [`focused`]
 //! reports whether the window holds the operating system's input focus, and
 //! reruns its readers when the windowing layer reports a
-//! [`WindowFocus`](crate::input::InputEvent::WindowFocus) event.
+//! [`WindowFocus`](crate::input::InputEvent::WindowFocus) event. [`scale`] is
+//! a reactive read of the physical pixels per logical pixel.
 //!
 //! [`Cursor`] chooses the pointer's look over a node, set with the
 //! [`cursor`](crate::element::Element::cursor) builder. The cursor shows
@@ -32,7 +33,8 @@
 //!
 //! Code that runs with no live application above it, such as an owner whose
 //! application was dropped, queues nothing: the commands do nothing there,
-//! [`maximized`] reads `false` and [`focused`] reads `true`.
+//! [`maximized`] reads `false`, [`focused`] reads `true` and [`scale`]
+//! reads `1.0`.
 //!
 //! On the web target the windowing layer applies no commands and reports the
 //! state as never maximized, so these functions queue and read without
@@ -277,6 +279,23 @@ pub fn focused() -> bool {
     book.borrow().focused.get()
 }
 
+/// Returns the current application's physical pixels per logical pixel.
+///
+/// A binding that reads this runs again when the scale changes through
+/// [`App::set_viewport`](crate::App::set_viewport), not on a resize at the
+/// same scale. Headless apps start at their configured scale. Outside a
+/// live application this returns `1.0`.
+///
+/// ```
+/// use smudge_core::window;
+///
+/// let icon_pixels = || (24.0 * window::scale()).ceil();
+/// assert_eq!(icon_pixels(), 24.0);
+/// ```
+pub fn scale() -> f32 {
+    running_book().map_or(1.0, |book| book.borrow().scale.get())
+}
+
 /// Reports whether the running application reduces motion, as the last
 /// [`App::set_reduced_motion`](crate::app::App::set_reduced_motion) or
 /// [`App::set_system_reduced_motion`](crate::app::App::set_system_reduced_motion)
@@ -358,6 +377,14 @@ pub(crate) fn set_reduced_motion(book: &Rc<RefCell<WindowBook>>, reduced: bool) 
     }
 }
 
+/// Records a scale change without waking bindings on same-scale resizes.
+pub(crate) fn set_scale(book: &Rc<RefCell<WindowBook>>, scale: f32) {
+    let signal = book.borrow().scale.clone();
+    if signal.read(|previous| previous.to_bits() != scale.to_bits()) {
+        signal.set(scale);
+    }
+}
+
 /// Takes the title set since the windowing layer last looked, if any.
 pub(crate) fn take_title(book: &Rc<RefCell<WindowBook>>) -> Option<String> {
     book.borrow_mut().title.take()
@@ -373,15 +400,14 @@ pub(crate) fn take_commands(book: &Rc<RefCell<WindowBook>>) -> Vec<WindowCommand
     std::mem::take(&mut book.borrow_mut().commands)
 }
 
-/// Creates the book of a new application, whose [`maximized`], [`focused`]
-/// and [`reduced_motion`] signals are created under the application's root
-/// owner so they die with it.
-pub(crate) fn new_book(root: &Owner) -> Rc<RefCell<WindowBook>> {
-    let (maximized, focused, reduced_motion) = root.with(|| {
+/// Creates the book of a new application with signals that live under its root.
+pub(crate) fn new_book(root: &Owner, scale: f32) -> Rc<RefCell<WindowBook>> {
+    let (maximized, focused, reduced_motion, scale) = root.with(|| {
         (
             RwSignal::new(false),
             RwSignal::new(true),
             RwSignal::new(false),
+            RwSignal::new(scale),
         )
     });
     Rc::new(RefCell::new(WindowBook {
@@ -391,6 +417,7 @@ pub(crate) fn new_book(root: &Owner) -> Rc<RefCell<WindowBook>> {
         maximized,
         focused,
         reduced_motion,
+        scale,
     }))
 }
 
@@ -416,6 +443,8 @@ pub(crate) struct WindowBook {
     /// [`App::set_reduced_motion`](crate::app::App::set_reduced_motion)
     /// last set it. A binding that reads it runs again when it flips.
     reduced_motion: RwSignal<bool>,
+    /// The physical pixels per logical pixel the window last reported.
+    scale: RwSignal<f32>,
 }
 
 /// Returns the window book of the application `owner` belongs to, walking up

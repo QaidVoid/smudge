@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
 use crate::cache::{Cache, Key, Request, Revision};
-use crate::{ImageError, Job, MAX_INPUT_BYTES, Waiter, catch_decode, decode};
+use crate::{FileFormat, ImageError, Job, Waiter, catch_decode};
 
 static WORKERS: OnceLock<Sender<Job>> = OnceLock::new();
 
@@ -36,7 +36,7 @@ pub(super) fn submit(job: Job) -> Result<(), Job> {
         .map_err(|error| error.0)
 }
 
-pub(super) fn load_file(cache: &Cache, path: PathBuf, waiter: Waiter) {
+pub(super) fn load_file(cache: &Cache, path: PathBuf, format: FileFormat, waiter: Waiter) {
     if !waiter.is_live() {
         return;
     }
@@ -45,18 +45,23 @@ pub(super) fn load_file(cache: &Cache, path: PathBuf, waiter: Waiter) {
         Err(error) => return waiter.deliver(Err(error)),
     };
     let Some(revision) = revision else {
-        return waiter.deliver(catch_decode(|| decode::decode(&read_file(&path, None)?.0)));
+        return waiter.deliver(catch_decode(|| {
+            format.decode(&read_file(&path, None, format.max_input())?.0)
+        }));
     };
-    let key = Key::File(path.clone(), revision);
+    let key = Key::File(path.clone(), revision, format);
     match cache.request(&key, waiter) {
         Request::Hit(image, waiter) => waiter.deliver(Ok(image)),
         Request::Pending => (),
         Request::Decode => {
+            if !cache.needed(&key) {
+                return;
+            }
             let mut reusable = false;
             let result = catch_decode(|| {
-                let (bytes, unchanged) = read_file(&path, Some(revision))?;
+                let (bytes, unchanged) = read_file(&path, Some(revision), format.max_input())?;
                 reusable = unchanged;
-                decode::decode(&bytes)
+                format.decode(&bytes)
             });
             cache.finish(key, result, reusable);
         }
@@ -86,21 +91,25 @@ fn revision(metadata: &Metadata) -> Option<Revision> {
     })
 }
 
-fn read_file(path: &Path, expected: Option<Revision>) -> Result<(Vec<u8>, bool), ImageError> {
+fn read_file(
+    path: &Path,
+    expected: Option<Revision>,
+    max_input: usize,
+) -> Result<(Vec<u8>, bool), ImageError> {
     let mut file = File::open(path).map_err(file_error)?;
     let metadata = file.metadata().map_err(file_error)?;
     if !metadata.is_file() {
         return Err(ImageError::Unreadable);
     }
-    if metadata.len() > MAX_INPUT_BYTES as u64 {
+    if metadata.len() > max_input as u64 {
         return Err(ImageError::TooLarge);
     }
     let mut bytes = Vec::new();
     (&mut file)
-        .take(MAX_INPUT_BYTES as u64 + 1)
+        .take(max_input as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(file_error)?;
-    if bytes.len() > MAX_INPUT_BYTES {
+    if bytes.len() > max_input {
         return Err(ImageError::TooLarge);
     }
     let unchanged = expected.is_some()

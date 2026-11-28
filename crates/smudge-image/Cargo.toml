@@ -19,6 +19,8 @@ png = ["dep:png"]
 jpeg = ["dep:jpeg"]
 # Decodes the first frame of a GIF.
 gif = ["dep:gif"]
+# Renders SVG vector artwork from files.
+svg = ["dep:resvg", "dep:roxmltree"]
 
 [dependencies]
 gif = { version = "0.14.2", default-features = false, features = ["std"], optional = true }
@@ -29,3 +31,7 @@ smudge-core = { version = "0.4.0", path = "../smudge-core", default-features = f
 [dev-dependencies]
 smudge-test = { path = "../smudge-test", default-features = false }
 smudge-widgets = { path = "../smudge-widgets", default-features = false, features = ["bundled-fonts"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+resvg = { version = "0.50.0", default-features = false, optional = true }
+roxmltree = { version = "0.21.2", default-features = false, optional = true }
