@@ -438,7 +438,13 @@ fn spans_keep_their_weight_in_the_default_family_of_an_app_fonts_build() {
         family: crate::style::default_family(false),
         ..TextStyle::default()
     };
-    let layout = RichLayout::new(text, &style, &[(0..6, plain), (6..text.len(), bold)], None);
+    let layout = RichLayout::new(
+        text,
+        &style,
+        &[(0..6, plain), (6..text.len(), bold)],
+        None,
+        Default::default(),
+    );
     let (runs, _) = crate::glyphs::rich_glyph_runs(&layout, Point { x: 0.0, y: 0.0 }, &[]);
 
     let first = runs.first().expect("the plain span draws");

@@ -114,7 +114,13 @@ fn a_slanted_bold_run_claims_the_ink_of_its_widened_sheared_outlines() {
         monospace: false,
         underline: false,
     };
-    let layout = RichLayout::new(text, &mono, &[(0..text.len(), font)], None);
+    let layout = RichLayout::new(
+        text,
+        &mono,
+        &[(0..text.len(), font)],
+        None,
+        Default::default(),
+    );
     let (runs, _) = crate::glyphs::rich_glyph_runs(&layout, Point { x: 10.0, y: 10.0 }, &[]);
 
     assert!(!runs.is_empty());
@@ -191,10 +197,17 @@ fn a_link_span_underlines_its_runs_before_the_hanging_whitespace() {
             ..Default::default()
         },
     )];
-    let width = crate::layout::RichLayout::new(&span.text, &style, &fonts, None)
-        .size()
-        .width;
-    let layout = crate::layout::RichLayout::new(&span.text, &style, &fonts, Some(width / 2.0));
+    let width =
+        crate::layout::RichLayout::new(&span.text, &style, &fonts, None, Default::default())
+            .size()
+            .width;
+    let layout = crate::layout::RichLayout::new(
+        &span.text,
+        &style,
+        &fonts,
+        Some(width / 2.0),
+        Default::default(),
+    );
     let origin = Point { x: 3.0, y: 4.0 };
 
     let (runs, underlines) = super::rich_glyph_runs(&layout, origin, &[]);

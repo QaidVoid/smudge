@@ -11,11 +11,13 @@ use std::ops::Range;
 use crate::glyphs::ellipsis_glyph;
 use crate::style::TextStyle;
 use crate::system::TextSystem;
-use parley::PositionedLayoutItem;
 use parley::StyleProperty;
 use parley::fontique::Synthesis;
+use parley::layout::{Affinity, ClusterSide, YieldData};
 use parley::style::LineHeight;
+use parley::{Alignment, BaseDirection, Brush, Cluster, Cursor, PositionedLayoutItem};
 use smudge_core::geometry::{Point, Rect, Size};
+use smudge_core::style::WritingDirection;
 
 /// A block of text laid out in logical pixels against one style.
 ///
@@ -132,19 +134,31 @@ impl TextLayout {
     /// Panics under the conditions of [`TextSystem::with`], in particular
     /// when called from inside another `with` call on the same thread.
     pub fn new(text: &str, style: &TextStyle, max_width: Option<f32>) -> TextLayout {
+        Self::new_directed(text, style, max_width, WritingDirection::LeftToRight)
+    }
+
+    /// Lays out widget text with the base direction of its node.
+    pub(crate) fn new_directed(
+        text: &str,
+        style: &TextStyle,
+        max_width: Option<f32>,
+        direction: WritingDirection,
+    ) -> TextLayout {
         TextSystem::with(|system| {
-            Self::build(
+            let mut layout = Self::build(
                 text,
                 style,
-                max_width,
+                direction,
                 &mut system.fonts,
                 &mut system.layouts,
-            )
+            );
+            layout.rebreak(max_width);
+            layout
         })
     }
 
-    /// Lays out `text` with `style` against `max_width` using the font and
-    /// layout contexts the caller already holds.
+    /// Shapes `text` with `style` and the node direction, using the font
+    /// and layout contexts the caller already holds.
     ///
     /// [`TextLayout::new`] is this over the current thread's [`TextSystem`].
     /// The editor keeps one `with` call open across its work and builds its
@@ -152,7 +166,7 @@ impl TextLayout {
     pub(crate) fn build(
         text: &str,
         style: &TextStyle,
-        max_width: Option<f32>,
+        direction: WritingDirection,
         fonts: &mut parley::FontContext,
         layouts: &mut parley::LayoutContext<()>,
     ) -> TextLayout {
@@ -162,6 +176,9 @@ impl TextLayout {
         #[cfg(test)]
         SHAPES.with(|shapes| shapes.set(shapes.get() + 1));
         let mut builder = layouts.ranged_builder(fonts, text, 1.0, false);
+        if direction == WritingDirection::RightToLeft {
+            builder.set_base_direction(BaseDirection::Rtl);
+        }
         builder.push_default(StyleProperty::FontFamily(style.family.clone()));
         builder.push_default(StyleProperty::FontSize(style.size));
         builder.push_default(StyleProperty::FontWeight(style.weight));
@@ -169,10 +186,8 @@ impl TextLayout {
             style.line_height,
         )));
 
-        let mut layout = builder.build(text);
-        layout.break_all_lines(max_width);
         TextLayout {
-            layout,
+            layout: builder.build(text),
             truncation: None,
             fallback_ellipsis: None,
         }
@@ -188,6 +203,15 @@ impl TextLayout {
     pub(crate) fn rebreak(&mut self, max_width: Option<f32>) {
         self.layout.break_all_lines(max_width);
         self.truncation = None;
+    }
+
+    /// Breaks editor lines and aligns them without reshaping.
+    pub(crate) fn rebreak_editor(&mut self, wrap: Option<f32>, alignment: Option<f32>) {
+        if let Some(width) = alignment {
+            break_rtl(&mut self.layout, wrap, width);
+        } else {
+            self.rebreak(wrap);
+        }
     }
 
     /// Cuts the layout to at most `max_lines` lines, ending the last kept
@@ -577,6 +601,203 @@ thread_local! {
     pub(crate) static SHAPES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Breaks RTL lines with independent widths for wrapping and placement.
+/// All lines share a right edge. Content wider than the box overflows to
+/// the left, where a field can reveal it with a negative scroll offset.
+pub(crate) fn break_rtl<B: Brush>(layout: &mut parley::Layout<B>, wrap: Option<f32>, width: f32) {
+    let advance = wrap.unwrap_or(f32::MAX);
+    let mut lines = layout.break_lines();
+    lines.state_mut().set_layout_max_advance(advance);
+    lines.state_mut().set_line_max_advance(advance);
+    while let Some(YieldData::LineBreak(_)) = lines.break_next() {
+        lines.set_prior_line_width(width);
+    }
+    lines.finish();
+    layout.align(Alignment::Start, Default::default());
+}
+
+/// The cluster and physical edge named by the caret's logical affinity.
+pub(crate) fn rtl_caret_cluster<'a, B: parley::Brush>(
+    layout: &'a parley::Layout<B>,
+    cursor: Cursor,
+) -> Option<(Cluster<'a, B>, bool)> {
+    let [before, after] = cursor.logical_clusters(layout);
+    if cursor.affinity() == Affinity::Upstream
+        && let Some(before) = before
+        && !before.is_hard_line_break()
+    {
+        return Some((before, !before.is_rtl()));
+    }
+    after.map(|cluster| (cluster, cluster.is_rtl()))
+}
+
+/// The visual line named by the caret, including an empty row after a break.
+pub(crate) fn rtl_line_index<B: parley::Brush>(
+    layout: &parley::Layout<B>,
+    cursor: Cursor,
+) -> Option<usize> {
+    let last = layout.len().checked_sub(1)?;
+    if let Some((cluster, _)) = rtl_caret_cluster(layout, cursor) {
+        return Some(cluster.path().line_index());
+    }
+    Some(cursor.upstream_cluster(layout).map_or(last, |cluster| {
+        (cluster.path().line_index() + usize::from(cluster.is_hard_line_break())).min(last)
+    }))
+}
+
+/// Resolves the caret using its cluster, not a visual neighbor that may
+/// be on a different line.
+pub(crate) fn caret_rect<B: Brush>(
+    layout: &parley::Layout<B>,
+    cursor: Cursor,
+    width: f32,
+    aligned: bool,
+) -> Rect {
+    if aligned && let Some(line) = rtl_line_index(layout, cursor).and_then(|row| layout.get(row)) {
+        let metrics = line.metrics();
+        let x = rtl_caret_cluster(layout, cursor)
+            .and_then(|(cluster, right)| {
+                let start = cluster.visual_offset()?;
+                Some(if right {
+                    start + cluster.advance()
+                } else {
+                    start
+                })
+            })
+            .unwrap_or(metrics.offset + metrics.advance);
+        return Rect::new(
+            x,
+            metrics.block_min_coord.min(metrics.content_block_min_coord),
+            x + width,
+            metrics.block_max_coord.max(metrics.content_block_max_coord),
+        );
+    }
+    let area = cursor.geometry(layout, width);
+    Rect::new(
+        area.x0 as f32,
+        area.y0 as f32,
+        area.x1 as f32,
+        area.y1 as f32,
+    )
+}
+
+/// The logical start or end of the visual row containing the RTL caret.
+pub(crate) fn rtl_logical_end<B: Brush>(
+    layout: &parley::Layout<B>,
+    cursor: Cursor,
+    end: bool,
+) -> Cursor {
+    let Some(line) = rtl_line_index(layout, cursor).and_then(|row| layout.get(row)) else {
+        return cursor;
+    };
+    let bytes = line.text_range();
+    let (byte, side) = if !end {
+        (bytes.start, Affinity::Downstream)
+    } else if line.break_reason() == parley::BreakReason::Explicit
+        && let Some(br) = bytes
+            .end
+            .checked_sub(1)
+            .and_then(|end| Cluster::from_byte_index(layout, end))
+    {
+        (br.text_range().start, Affinity::Downstream)
+    } else {
+        (bytes.end, Affinity::Upstream)
+    };
+    Cursor::from_byte_index(layout, byte, side)
+}
+
+/// Whether the layout uses the forced base and placement of an RTL node.
+pub(crate) fn aligned_rtl<B: Brush>(layout: &parley::Layout<B>) -> bool {
+    layout.is_rtl() && layout.alignment() == Some(Alignment::Start)
+}
+
+/// The cursor at a physical edge of a cluster. A separator itself marks
+/// the end of its line, never the start of the next one.
+pub(crate) fn rtl_cluster_edge<B: Brush>(
+    layout: &parley::Layout<B>,
+    cluster: Cluster<'_, B>,
+    right: bool,
+) -> Cursor {
+    let bytes = cluster.text_range();
+    let (byte, affinity) = if right != cluster.is_rtl() && !cluster.is_hard_line_break() {
+        (bytes.end, Affinity::Upstream)
+    } else {
+        (bytes.start, Affinity::Downstream)
+    };
+    Cursor::from_byte_index(layout, byte, affinity)
+}
+
+/// Uses the same cluster edges for hit testing and navigation, so a hit
+/// on a hard separator stays on the row whose space the user pointed at.
+pub(crate) fn cursor_at_point<B: Brush>(layout: &parley::Layout<B>, x: f32, y: f32) -> Cursor {
+    if aligned_rtl(layout)
+        && let Some((cluster, side)) = Cluster::from_point(layout, x, y)
+    {
+        return rtl_cluster_edge(layout, cluster, side == ClusterSide::Right);
+    }
+    Cursor::from_point(layout, x, y)
+}
+
+/// Returns the width of the highlight at a selected explicit line break.
+pub(crate) fn rtl_break_cue<B: Brush>(line: &parley::Line<'_, B>, range: &Range<usize>) -> f32 {
+    let bytes = line.text_range();
+    if line.break_reason() == parley::BreakReason::Explicit
+        && range.start < bytes.end
+        && range.end >= bytes.end
+    {
+        let metrics = line.metrics();
+        (metrics.content_block_max_coord - metrics.content_block_min_coord) * 0.25
+    } else {
+        0.0
+    }
+}
+
+/// Emits the selected pieces of an RTL layout, using the logical byte
+/// ranges of its lines rather than the visual positions of its endpoints.
+pub(crate) fn rtl_range_rects<B: Brush>(
+    layout: &parley::Layout<B>,
+    range: Range<usize>,
+    mut emit: impl FnMut(Rect),
+) {
+    for line in layout.lines() {
+        let bytes = line.text_range();
+        if bytes.start >= range.end {
+            break;
+        }
+        if bytes.end <= range.start {
+            continue;
+        }
+        let metrics = line.metrics();
+        let top = metrics.block_min_coord.min(metrics.content_block_min_coord);
+        let bottom = metrics.block_max_coord.max(metrics.content_block_max_coord);
+        let mut piece = |left, right| {
+            if left < right {
+                emit(Rect::new(left, top, right, bottom));
+            }
+        };
+        let left = metrics.offset;
+        piece(left - rtl_break_cue(&line, &range), left);
+        if range.start <= bytes.start && range.end >= bytes.end {
+            piece(left, left + metrics.advance);
+            continue;
+        }
+        let mut x = left;
+        let mut start = None;
+        for cluster in line.runs().flat_map(|run| run.visual_clusters()) {
+            let bytes = cluster.text_range();
+            if range.start < bytes.end && bytes.start < range.end {
+                start.get_or_insert(x);
+            } else if let Some(start) = start.take() {
+                piece(start, x);
+            }
+            x += cluster.advance();
+        }
+        if let Some(start) = start {
+            piece(start, x);
+        }
+    }
+}
+
 /// The font style one span of a [`RichLayout`] sets over the base style.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct SpanFont {
@@ -618,12 +839,16 @@ impl RichLayout {
         base: &TextStyle,
         spans: &[(Range<usize>, SpanFont)],
         max_width: Option<f32>,
+        direction: WritingDirection,
     ) -> RichLayout {
         TextSystem::with(|system| {
             let mut builder =
                 system
                     .rich_layouts
                     .ranged_builder(&mut system.fonts, text, 1.0, false);
+            if direction == WritingDirection::RightToLeft {
+                builder.set_base_direction(BaseDirection::Rtl);
+            }
             builder.push_default(StyleProperty::FontFamily(base.family.clone()));
             builder.push_default(StyleProperty::FontSize(base.size));
             builder.push_default(StyleProperty::FontWeight(base.weight));

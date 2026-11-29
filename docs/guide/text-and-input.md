@@ -2,6 +2,8 @@
 
 <p class="lead">Labels and the text input share one text system: shaped text, font fallback from the bundled fonts, and an editor that understands graphemes, words and input methods.</p>
 
+In a right-to-left subtree, labels, rich text, text fields, and placeholders use a right-to-left paragraph base and start at the right edge. Latin runs still read left to right. In a left-to-right subtree, text stays left-aligned and its first strong character determines the paragraph base. See the [truncation limit](/reference/limits#text) for right-to-left paragraphs.
+
 ## Labels
 
 ```rust
@@ -17,11 +19,11 @@ let hint = label("Changes save automatically").text_color(ColorToken::TEXT_MUTED
 | `text_color(...)` | Glyph color, a `Color`, a token or a closure. |
 | `weight(FontWeight)` | Font weight, for example `FontWeight::BOLD`. |
 | `family(FontFamily)` | Font family, named or generic. |
-| `max_lines(Option<u32>)` | The most lines shown, `Some(n)` or `None`; the last one ends in an ellipsis. Accepts a closure. |
+| `max_lines(Option<u32>)` | The most lines shown, `Some(n)` or `None`. Accepts a closure. |
 
 `weight` takes `FontWeight`, which the prelude re-exports. `family` takes `FontFamily`, which comes from `smudge_text`: `use smudge::text::FontFamily;`. No other crate is needed to name them.
 
-A label wraps at the width its parent gives it, and its height follows the number of lines. A label with `max_lines` keeps its first lines and ends the last one with an ellipsis, cut back so the whole fits the width, and reports the kept lines' height. The accessible value keeps the full text, so a screen reader reads what was cut. A width below the ellipsis's own advance leaves it standing alone and past the width.
+A label wraps at the width its parent gives it, and its height follows the number of lines. A label with `max_lines` keeps its first lines and reports their height. If a left-to-right paragraph is truncated, its last visible line is cut back to fit an ellipsis. A right-to-left paragraph keeps its visible lines without an ellipsis. The accessible value keeps the full text, so a screen reader reads what was cut. A width below the ellipsis's own advance leaves it standing alone and past the width.
 
 ```rust
 use smudge::prelude::*;

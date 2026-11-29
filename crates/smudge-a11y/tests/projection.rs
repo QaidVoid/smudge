@@ -10,7 +10,8 @@ use smudge_core::paint::PaintOp;
 use smudge_core::reactive::RwSignal;
 use smudge_core::reactive::prelude::*;
 use smudge_core::semantics::{
-    Announcer, Checked, Politeness, Role, Semantics, TextOffset, TextRun, TextSelection, ValueRange,
+    Announcer, Checked, Politeness, Role, Semantics, TextAffinity, TextOffset, TextRun,
+    TextSelection, ValueRange,
 };
 use smudge_core::style::px;
 use smudge_core::theme::ColorValue;
@@ -1788,7 +1789,7 @@ fn a_scroll_sends_the_new_bounds_of_what_it_moves() {
 fn at(byte: usize) -> TextOffset {
     TextOffset {
         byte,
-        ends_line: false,
+        affinity: TextAffinity::Downstream,
     }
 }
 
@@ -1948,12 +1949,68 @@ fn a_caret_at_the_end_of_a_wrapped_line_stays_on_that_line() {
     let wrapped = vec![run("ab", 0.0), second];
     let end = TextOffset {
         byte: 2,
-        ends_line: true,
+        affinity: TextAffinity::Upstream,
     };
     let (_, focus, _) = selection_of(wrapped.clone(), end, end);
     assert_eq!(focus, (0, 2), "past the last character of the first line");
     let (_, focus, _) = selection_of(wrapped, at(2), at(2));
     assert_eq!(focus, (1, 0), "the same byte at the start of the next line");
+}
+
+#[test]
+fn a_bidi_boundary_projects_the_run_named_by_affinity() {
+    let mut latin = run("ABC", 0.0);
+    latin.bounds.x0 = 16.0;
+    latin.bounds.x1 = 40.0;
+    let mut rtl = run(": ", 0.0);
+    rtl.start = 3;
+    rtl.right_to_left = true;
+    rtl.continues_line = true;
+    let bidi = vec![latin, rtl];
+    let upstream = TextOffset {
+        byte: 3,
+        affinity: TextAffinity::Upstream,
+    };
+    let (anchor, focus, text) = selection_of(bidi, upstream, at(3));
+    assert_eq!(anchor, (0, 3), "the end of the Latin run at the right edge");
+    assert_eq!(focus, (1, 0), "the start of the RTL run farther left");
+    assert!(
+        text.is_empty(),
+        "the two visual positions name one logical boundary"
+    );
+}
+
+#[test]
+fn an_rtl_paragraph_separator_does_not_move_the_upstream_caret() {
+    let mut separator = run("\n", 0.0);
+    separator.start = 3;
+    separator.bounds.x1 = separator.bounds.x0;
+    separator.character_widths[0] = 0.0;
+    separator.right_to_left = true;
+    separator.continues_line = true;
+    let mut next = run("XYZ", 10.0);
+    next.start = 4;
+    let (anchor, focus, text) = selection_of(
+        vec![run("ABC", 0.0), separator, next],
+        TextOffset {
+            byte: 3,
+            affinity: TextAffinity::Upstream,
+        },
+        at(4),
+    );
+    assert_eq!(anchor, (0, 3), "upstream stays at the end of the Latin run");
+    assert_eq!(focus, (2, 0));
+    assert_eq!(text, "\n");
+}
+
+#[test]
+fn upstream_affinity_after_a_hard_break_stays_on_the_next_line() {
+    let upstream = TextOffset {
+        byte: 3,
+        affinity: TextAffinity::Upstream,
+    };
+    let (_, focus, _) = selection_of(two_lines(), upstream, upstream);
+    assert_eq!(focus, (1, 0));
 }
 
 /// A focusable field that counts how often its description is built.

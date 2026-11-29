@@ -32,14 +32,17 @@ use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{
     Owner, RenderEffect, RwSignal, prelude::*, provide_context, use_context,
 };
-use smudge_core::style::px;
+use smudge_core::semantics::{TextAffinity, TextOffset, TextSelection};
+use smudge_core::style::{WritingDirection, px};
 use smudge_core::theme::ColorToken;
 use smudge_core::widget::{PaintCx, Panel, panel};
 use web_time::Instant;
 
 use crate::chrome::{DOUBLE_CLICK_DISTANCE, DOUBLE_CLICK_TIME, SELECTION_ALPHA};
 use crate::label::Label;
-use crate::layout::TextLayout;
+use crate::layout::{
+    TextLayout, aligned_rtl, caret_rect, cursor_at_point, rtl_line_index, rtl_logical_end,
+};
 use crate::rich_text::{LayoutSink, RichText};
 
 /// One end of a selection: a block and a byte offset into its text.
@@ -49,6 +52,8 @@ pub(crate) struct Endpoint<K> {
     pub(crate) key: K,
     /// The byte offset into the block's text.
     pub(crate) offset: usize,
+    /// The visual side of a boundary shared by two runs.
+    pub(crate) affinity: TextAffinity,
 }
 
 /// What a drag found under the pointer: the block, the offset there, and the
@@ -58,6 +63,8 @@ struct Hit<K> {
     at: Endpoint<K>,
     /// The byte range of the word under the pointer.
     word: Range<usize>,
+    /// The visual caret at the hit in aligned RTL text.
+    cursor: Option<Cursor>,
 }
 
 /// The order of a scope's blocks: their keys, and the position of each key,
@@ -170,6 +177,7 @@ pub(crate) fn carried<K: Clone + Eq + Hash>(
         Endpoint {
             key: key.clone(),
             offset: 0,
+            affinity: TextAffinity::Downstream,
         }
     };
     let end = if new.position(&end.key).is_some() {
@@ -182,6 +190,7 @@ pub(crate) fn carried<K: Clone + Eq + Hash>(
         Endpoint {
             key: key.clone(),
             offset: usize::MAX,
+            affinity: TextAffinity::Downstream,
         }
     };
     ordered(new, &start, &end)
@@ -208,7 +217,14 @@ fn floor_boundary(text: &str, offset: usize) -> usize {
 }
 
 /// The signal of a mounted block's selected range.
-type RangeSignal = RwSignal<Option<Range<usize>>>;
+type SelectionSignal = RwSignal<Option<TextSelection>>;
+
+fn scope_affinity(cursor: Cursor) -> TextAffinity {
+    match cursor.affinity() {
+        Affinity::Upstream => TextAffinity::Upstream,
+        Affinity::Downstream => TextAffinity::Downstream,
+    }
+}
 
 /// The signal of where the keyboard last moved the selection's moving end
 /// inside a mounted block: the offset, and whether the caret sits at the end
@@ -258,6 +274,9 @@ impl Step {
     }
 }
 
+/// The carried selection and the sticky x position for aligned RTL rows.
+pub(crate) type NavPosition = (ParagraphSelection, Option<f32>);
+
 /// What a keyboard step did inside a mounted block.
 pub(crate) enum Stepped {
     /// The block has no layout yet, so its text has to answer.
@@ -265,7 +284,7 @@ pub(crate) enum Stepped {
     /// The step would leave the block.
     Edge,
     /// The step moved to this selection's focus.
-    Moved(ParagraphSelection),
+    Moved(NavPosition),
 }
 
 /// What a mounted block answers about its own text, from its layout.
@@ -273,7 +292,7 @@ pub(crate) trait Nav {
     /// Steps from `offset`, continuing `from` when it ends there, which keeps
     /// the line a caret at a soft wrap belongs to and the column a run of
     /// vertical steps holds.
-    fn step(&self, from: Option<ParagraphSelection>, offset: usize, step: Step) -> Stepped;
+    fn step(&self, from: Option<NavPosition>, offset: usize, step: Step) -> Stepped;
 
     /// Returns the caret at `offset`, at the end of the line before it when
     /// `upstream` is set, relative to the block's content box.
@@ -302,24 +321,31 @@ pub(crate) trait Nav {
 /// visually.
 fn step_in<B: Brush>(
     layout: &parley::Layout<B>,
-    carried: Option<ParagraphSelection>,
+    carried: Option<NavPosition>,
     offset: usize,
     step: Step,
 ) -> Stepped {
     // The carried selection was made in an earlier layout, and the block's
     // text may have changed since, so it is refreshed into this one.
     let from = carried
-        .filter(|selection| selection.focus().index() == offset)
-        .map(|selection| selection.refresh(layout))
+        .filter(|(selection, _)| selection.focus().index() == offset)
+        .map(|(selection, x)| (selection.refresh(layout), x))
         .unwrap_or_else(|| {
-            ParagraphSelection::from_byte_index(layout, offset, Affinity::Downstream)
+            (
+                ParagraphSelection::from_byte_index(layout, offset, Affinity::Downstream),
+                None,
+            )
         });
+    let (from, rtl_x) = from;
     let cursor = from.focus();
     let backward = step.backward(layout.is_rtl());
     let logical = |at: Option<usize>| match at.filter(|&at| at != cursor.index()) {
-        Some(at) => Stepped::Moved(ParagraphSelection::new(
-            from.anchor(),
-            Cursor::from_byte_index(layout, at, Affinity::Downstream),
+        Some(at) => Stepped::Moved((
+            ParagraphSelection::new(
+                from.anchor(),
+                Cursor::from_byte_index(layout, at, Affinity::Downstream),
+            ),
+            None,
         )),
         None => Stepped::Edge,
     };
@@ -355,6 +381,28 @@ fn step_in<B: Brush>(
         Step::WordLeft | Step::WordRight => {
             return logical(Some(cursor.next_logical_word(layout).index()));
         }
+        Step::Up | Step::Down if aligned_rtl(layout) => {
+            let target = rtl_line_index(layout, cursor).and_then(|row| {
+                let row = if matches!(step, Step::Up) {
+                    row.checked_sub(1)
+                } else {
+                    row.checked_add(1)
+                }?;
+                layout.get(row)
+            });
+            let Some(line) = target else {
+                return Stepped::Edge;
+            };
+            let metrics = line.metrics();
+            let y = (metrics.block_min_coord + metrics.block_max_coord) * 0.5;
+            let x = rtl_x.unwrap_or_else(|| caret_rect(layout, cursor, 0.0, true).x0);
+            let focus = cursor_at_point(layout, x, y);
+            return Stepped::Moved((ParagraphSelection::new(from.anchor(), focus), Some(x)));
+        }
+        Step::LineStart | Step::LineEnd if aligned_rtl(layout) => ParagraphSelection::new(
+            from.anchor(),
+            rtl_logical_end(layout, cursor, matches!(step, Step::LineEnd)),
+        ),
         Step::Up => from.previous_line(layout, true),
         Step::Down => from.next_line(layout, true),
         Step::LineStart => from.line_start(layout, true),
@@ -363,7 +411,7 @@ fn step_in<B: Brush>(
     if moved.focus() == from.focus() {
         Stepped::Edge
     } else {
-        Stepped::Moved(moved)
+        Stepped::Moved((moved, None))
     }
 }
 
@@ -386,12 +434,11 @@ fn caret_in<B: Brush>(layout: &parley::Layout<B>, offset: usize, upstream: bool)
     } else {
         Affinity::Downstream
     };
-    let area = Cursor::from_byte_index(layout, offset, affinity).geometry(layout, 1.0);
-    Rect::new(
-        area.x0 as f32,
-        area.y0 as f32,
-        area.x1 as f32,
-        area.y1 as f32,
+    caret_rect(
+        layout,
+        Cursor::from_byte_index(layout, offset, affinity),
+        1.0,
+        aligned_rtl(layout),
     )
 }
 
@@ -434,7 +481,7 @@ struct Block {
     /// The id the block registered with.
     id: u64,
     /// The block's selected range.
-    range: RangeSignal,
+    range: SelectionSignal,
     /// Where the keyboard moved the selection's end inside the block.
     reveal: RevealSignal,
     /// The block's own answers about its text.
@@ -460,9 +507,9 @@ pub(crate) struct Scope<K> {
     /// The mounted blocks, by key, then by the id each registered with, since
     /// one key can be mounted more than once.
     blocks: RefCell<HashMap<K, Vec<Block>>>,
-    /// The last selection the keyboard stepped to in a mounted block, which
+    /// The last visual position a pointer or keyboard step set, which
     /// the next step continues while the moving end is still there.
-    stepped: RefCell<Option<(K, ParagraphSelection)>>,
+    stepped: RefCell<Option<(K, NavPosition)>>,
     /// The id the next registration takes.
     next_block: Cell<u64>,
     /// Whether a press the scope took is held.
@@ -480,7 +527,7 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
         let (Some(anchor), Some(focus)) = (anchor.as_ref(), focus.as_ref()) else {
             return None;
         };
-        if anchor == focus {
+        if anchor.key == focus.key && anchor.offset == focus.offset {
             return None;
         }
         ordered(order, anchor, focus)
@@ -503,9 +550,12 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
                 .and_then(|(start, end)| carried(&old, &new, &start, &end));
             // A caret, both ends in one place, selects nothing, and stays
             // while its block does, so the keyboard can still extend it.
-            let caret_stays = self.anchor.borrow().as_ref().is_some_and(|anchor| {
-                self.focus.borrow().as_ref() == Some(anchor) && new.position(&anchor.key).is_some()
-            });
+            let caret_stays =
+                self.anchor.borrow().as_ref().is_some_and(|anchor| {
+                    self.focus.borrow().as_ref().is_some_and(|focus| {
+                        focus.key == anchor.key && focus.offset == anchor.offset
+                    }) && new.position(&anchor.key).is_some()
+                });
             let (anchor, focus) = match ends {
                 Some((start, end)) if anchor_first => (Some(start), Some(end)),
                 Some((start, end)) => (Some(end), Some(start)),
@@ -521,19 +571,45 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
         self.update();
     }
 
+    /// Projects the selection onto one block, retaining real endpoint affinities.
+    fn selection_in_block(
+        &self,
+        order: &Order<K>,
+        start: &Endpoint<K>,
+        end: &Endpoint<K>,
+        key: &K,
+    ) -> Option<TextSelection> {
+        let range = block_range(order, start, end, key)?;
+        let local = |byte, bound: &Endpoint<K>| TextOffset {
+            byte,
+            affinity: if &bound.key == key {
+                bound.affinity
+            } else {
+                TextAffinity::Downstream
+            },
+        };
+        let (start_offset, end_offset) = (local(range.start, start), local(range.end, end));
+        let (anchor, focus) = if self.anchor.borrow().as_ref() == Some(end) {
+            (end_offset, start_offset)
+        } else {
+            (start_offset, end_offset)
+        };
+        Some(TextSelection { anchor, focus })
+    }
+
     /// Sets the range of every mounted block from the selection, waking only
     /// the blocks whose range changed.
     fn update(&self) {
         let order = Rc::clone(&self.order.borrow());
         let ends = self.ends_in(&order);
-        let mut changes: Vec<(RangeSignal, Option<Range<usize>>)> = Vec::new();
+        let mut changes: Vec<(SelectionSignal, Option<TextSelection>)> = Vec::new();
         for (key, blocks) in self.blocks.borrow().iter() {
             let range = ends
                 .as_ref()
-                .and_then(|(start, end)| block_range(&order, start, end, key));
+                .and_then(|(start, end)| self.selection_in_block(&order, start, end, key));
             for block in blocks {
                 if block.range.read(|current| *current != range) {
-                    changes.push((block.range.clone(), range.clone()));
+                    changes.push((block.range.clone(), range));
                 }
             }
         }
@@ -544,11 +620,11 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
 
     /// Registers a mounted block of `key`, and returns its id and the signal
     /// of its selected range, starting from the selection as it is.
-    fn register(&self, key: &K, nav: Rc<dyn Nav>) -> (u64, RangeSignal, RevealSignal) {
+    fn register(&self, key: &K, nav: Rc<dyn Nav>) -> (u64, SelectionSignal, RevealSignal) {
         let order = Rc::clone(&self.order.borrow());
         let range = self
             .ends_in(&order)
-            .and_then(|(start, end)| block_range(&order, &start, &end, key));
+            .and_then(|(start, end)| self.selection_in_block(&order, &start, &end, key));
         let range = RwSignal::new(range);
         let reveal = RwSignal::new(None);
         let id = self.next_block.get();
@@ -595,10 +671,12 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
                 Some(Endpoint {
                     key: hit.at.key.clone(),
                     offset: hit.word.start,
+                    affinity: TextAffinity::Downstream,
                 }),
                 Some(Endpoint {
                     key: hit.at.key.clone(),
                     offset: hit.word.end,
+                    affinity: TextAffinity::Downstream,
                 }),
             ),
             Some(hit) => (Some(hit.at.clone()), Some(hit.at.clone())),
@@ -606,7 +684,14 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
         };
         *self.anchor.borrow_mut() = anchor;
         *self.focus.borrow_mut() = focus;
-        *self.stepped.borrow_mut() = None;
+        *self.stepped.borrow_mut() = if double {
+            None
+        } else {
+            self.over.borrow().as_ref().and_then(|hit| {
+                hit.cursor
+                    .map(|cursor| (hit.at.key.clone(), (ParagraphSelection::from(cursor), None)))
+            })
+        };
         self.update();
     }
 
@@ -616,13 +701,18 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
     /// that scrolled under the pointer.
     fn drag_over(&self, hit: Hit<K>) {
         let at = hit.at.clone();
+        let cursor = hit.cursor;
         *self.over.borrow_mut() = Some(hit);
         if !self.pressing.get() || self.anchor.borrow().is_none() {
             return;
         }
-        if self.focus.borrow().as_ref() != Some(&at) {
+        let moved = self.focus.borrow().as_ref() != Some(&at);
+        if moved || cursor.is_some() {
+            *self.stepped.borrow_mut() =
+                cursor.map(|cursor| (at.key.clone(), (ParagraphSelection::from(cursor), None)));
+        }
+        if moved {
             *self.focus.borrow_mut() = Some(at);
-            *self.stepped.borrow_mut() = None;
             self.update();
         }
     }
@@ -689,10 +779,12 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
         *self.anchor.borrow_mut() = Some(Endpoint {
             key: first.clone(),
             offset: 0,
+            affinity: TextAffinity::Downstream,
         });
         *self.focus.borrow_mut() = Some(Endpoint {
             key: last.clone(),
             offset: self.text_len(last),
+            affinity: TextAffinity::Downstream,
         });
         *self.stepped.borrow_mut() = None;
         self.update();
@@ -729,6 +821,7 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
         let at = Endpoint {
             key: key.clone(),
             offset: if end { self.text_len(key) } else { 0 },
+            affinity: TextAffinity::Downstream,
         };
         *self.stepped.borrow_mut() = None;
         self.set_focus(at, false);
@@ -765,6 +858,7 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
                 && snapped != end.offset
             {
                 end.offset = snapped;
+                end.affinity = TextAffinity::Downstream;
                 moved = true;
             }
         }
@@ -799,12 +893,13 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
         };
         let (at, upstream) = match inside {
             Some(Ok(selection)) => {
-                let cursor = selection.focus();
+                let cursor = selection.0.focus();
                 *self.stepped.borrow_mut() = Some((focus.key.clone(), selection));
                 (
                     Endpoint {
                         key: focus.key.clone(),
                         offset: cursor.index(),
+                        affinity: scope_affinity(cursor),
                     },
                     cursor.affinity() == Affinity::Upstream,
                 )
@@ -815,6 +910,7 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
                     Endpoint {
                         key: focus.key.clone(),
                         offset,
+                        affinity: TextAffinity::Downstream,
                     },
                     false,
                 )
@@ -843,6 +939,7 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
                     Endpoint {
                         key: neighbour.clone(),
                         offset,
+                        affinity: TextAffinity::Downstream,
                     },
                     false,
                 )
@@ -899,6 +996,7 @@ pub(crate) fn paint_selected<B: Brush>(
     layout: &parley::Layout<B>,
     range: Range<usize>,
     shown: Option<f32>,
+    direction: WritingDirection,
     cx: &PaintCx<'_>,
     out: &mut Vec<PaintOp>,
 ) {
@@ -908,16 +1006,12 @@ pub(crate) fn paint_selected<B: Brush>(
     };
     let origin = cx.content.origin();
     let bottom = shown.map_or(f32::INFINITY, |shown| origin.y + shown);
-    let selection = ParagraphSelection::new(
-        Cursor::from_byte_index(layout, range.start, Affinity::Downstream),
-        Cursor::from_byte_index(layout, range.end, Affinity::Downstream),
-    );
-    selection.geometry_with(layout, |area, _| {
+    let mut emit = |area: Rect| {
         let rect = Rect::new(
-            origin.x + area.x0 as f32,
-            origin.y + area.y0 as f32,
-            origin.x + area.x1 as f32,
-            (origin.y + area.y1 as f32).min(bottom),
+            origin.x + area.x0,
+            origin.y + area.y0,
+            origin.x + area.x1,
+            (origin.y + area.y1).min(bottom),
         );
         if rect.width() > 0.0 && rect.height() > 0.0 {
             out.push(PaintOp::FillRect {
@@ -926,17 +1020,39 @@ pub(crate) fn paint_selected<B: Brush>(
                 color,
             });
         }
-    });
+    };
+    if direction == WritingDirection::RightToLeft {
+        crate::layout::rtl_range_rects(layout, range, emit);
+    } else {
+        let selection = ParagraphSelection::new(
+            Cursor::from_byte_index(layout, range.start, Affinity::Downstream),
+            Cursor::from_byte_index(layout, range.end, Affinity::Downstream),
+        );
+        selection.geometry_with(layout, |area, _| {
+            emit(Rect::new(
+                area.x0 as f32,
+                area.y0 as f32,
+                area.x1 as f32,
+                area.y1 as f32,
+            ));
+        });
+    }
 }
 
 /// Returns what lies under `at`, relative to the top left of the block's
 /// content box, in `layout`, for the block of `key`.
 fn hit<K, B: Brush>(key: K, layout: &parley::Layout<B>, at: Point) -> Hit<K> {
-    let offset = Cursor::from_point(layout, at.x, at.y).index();
+    let cursor = cursor_at_point(layout, at.x, at.y);
+    let offset = cursor.index();
     let word = ParagraphSelection::word_from_point(layout, at.x, at.y).text_range();
     Hit {
-        at: Endpoint { key, offset },
+        at: Endpoint {
+            key,
+            offset,
+            affinity: scope_affinity(cursor),
+        },
         word,
+        cursor: aligned_rtl(layout).then_some(cursor),
     }
 }
 
@@ -1098,7 +1214,7 @@ fn join_scope<K: Clone + Eq + Hash + 'static>(
     scope: &Rc<Scope<K>>,
     key: &K,
     nav: Rc<dyn Nav>,
-) -> (RangeSignal, RevealSignal) {
+) -> (SelectionSignal, RevealSignal) {
     let (id, range, reveal) = scope.register(key, nav);
     let scope = Rc::clone(scope);
     let key = key.clone();
@@ -1110,7 +1226,7 @@ fn join_scope<K: Clone + Eq + Hash + 'static>(
 struct LabelNav(Rc<RefCell<Option<TextLayout>>>);
 
 impl Nav for LabelNav {
-    fn step(&self, from: Option<ParagraphSelection>, offset: usize, step: Step) -> Stepped {
+    fn step(&self, from: Option<NavPosition>, offset: usize, step: Step) -> Stepped {
         match self.0.borrow().as_ref() {
             Some(layout) => step_in(&layout.layout, from, offset, step),
             None => Stepped::NoLayout,
@@ -1152,7 +1268,7 @@ impl RichNav {
 }
 
 impl Nav for RichNav {
-    fn step(&self, from: Option<ParagraphSelection>, offset: usize, step: Step) -> Stepped {
+    fn step(&self, from: Option<NavPosition>, offset: usize, step: Step) -> Stepped {
         self.with(|layout| step_in(layout, from, offset, step))
             .unwrap_or(Stepped::NoLayout)
     }

@@ -4,7 +4,7 @@
 
 use parley::{Brush, Layout};
 use smudge_core::geometry::{Point, Rect};
-use smudge_core::semantics::{TEXT_RUN_CAP, TextOffset, TextRun, TextSelection};
+use smudge_core::semantics::{TEXT_RUN_CAP, TextAffinity, TextRun, TextSelection};
 
 /// One character of a line as a screen reader steps over it.
 struct Character {
@@ -158,29 +158,53 @@ pub(crate) fn text_runs<B: Brush>(
                 before = chunk.last().map(|character| character.space);
             }
         }
+        if shown
+            && after_hard_break
+            && line.text_range().is_empty()
+            && crate::layout::aligned_rtl(layout)
+        {
+            let x = origin.x + metrics.offset + metrics.advance;
+            runs.push(TextRun {
+                start: line.text_range().start,
+                text: String::new(),
+                character_lengths: Vec::new(),
+                word_starts: Vec::new(),
+                character_positions: Vec::new(),
+                character_widths: Vec::new(),
+                bounds: Rect::new(x, top, x, bottom),
+                right_to_left: true,
+                continues_line: false,
+            });
+        }
         after_hard_break = line.break_reason() == parley::BreakReason::Explicit;
     }
     runs
 }
 
-/// Returns the part of a selection scope's selection that `range` of a
-/// block's text, `len` bytes long, holds, from its start to its end, or
-/// `None` when it holds none of the text. A range that runs on past the
-/// text, as one over the whole block does, ends with it. The scope keeps
-/// no direction per block, so the focus is the end, the side a selection
-/// made downward moves.
-pub(crate) fn scope_selection(range: &std::ops::Range<usize>, len: usize) -> Option<TextSelection> {
-    let (start, end) = (range.start.min(len), range.end.min(len));
-    (start < end).then_some(TextSelection {
-        anchor: TextOffset {
-            byte: start,
-            ends_line: false,
-        },
-        focus: TextOffset {
-            byte: end,
-            ends_line: false,
-        },
-    })
+/// Clamps the scope's selection to the text this block reports. Left-to-right
+/// blocks retain the canonical start-to-end selection exposed before visual
+/// affinity was carried by the scope.
+pub(crate) fn scope_selection(
+    mut selection: TextSelection,
+    len: usize,
+    rtl: bool,
+) -> Option<TextSelection> {
+    selection.anchor.byte = selection.anchor.byte.min(len);
+    selection.focus.byte = selection.focus.byte.min(len);
+    if !rtl {
+        if selection.anchor.byte > selection.focus.byte {
+            std::mem::swap(&mut selection.anchor, &mut selection.focus);
+        }
+        selection.anchor.affinity = TextAffinity::Downstream;
+        selection.focus.affinity = TextAffinity::Downstream;
+    }
+    (selection.anchor.byte != selection.focus.byte).then_some(selection)
+}
+
+/// The byte range a scope paints regardless of which end moved.
+pub(crate) fn scope_range(selection: TextSelection) -> std::ops::Range<usize> {
+    let (a, b) = (selection.anchor.byte, selection.focus.byte);
+    a.min(b)..a.max(b)
 }
 
 /// Divides `characters`, in reading order, into runs of at most

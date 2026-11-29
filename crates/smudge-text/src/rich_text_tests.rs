@@ -65,7 +65,13 @@ fn a_point_over_a_span_maps_to_that_span() {
         .zip(&spans)
         .map(|(range, span)| (range, span_font(&span.style)))
         .collect();
-    let layout = RichLayout::new("Hello world", &TextStyle::default(), &fonts, None);
+    let layout = RichLayout::new(
+        "Hello world",
+        &TextStyle::default(),
+        &fonts,
+        None,
+        Default::default(),
+    );
     let size = layout.size();
     let middle = size.height / 2.0;
     assert_eq!(layout.span_at(2.0, middle), Some(0), "the first letters");
@@ -143,7 +149,13 @@ fn emphasis_draws_with_the_bundled_italic_faces() {
         text.push_str(part);
         ranges.push((start..text.len(), span_font(style)));
     }
-    let layout = RichLayout::new(&text, &TextStyle::default(), &ranges, None);
+    let layout = RichLayout::new(
+        &text,
+        &TextStyle::default(),
+        &ranges,
+        None,
+        Default::default(),
+    );
     assert_eq!(
         faces(&layout),
         ["regular", "italic", "bold italic", "bold", "mono"],

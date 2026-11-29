@@ -14,7 +14,6 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ops::Range;
 
-use parley::BreakReason;
 use parley::Cluster;
 use parley::editing::Cursor;
 use parley::editing::Selection as ParagraphSelection;
@@ -23,11 +22,15 @@ use parley::layout::Affinity;
 use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::paint::GlyphRun;
 use smudge_core::reactive::{RwSignal, prelude::*};
-use smudge_core::semantics::{TEXT_RUN_CAP, TextOffset, TextRun, TextSelection};
+use smudge_core::semantics::{TEXT_RUN_CAP, TextAffinity, TextOffset, TextRun, TextSelection};
+use smudge_core::style::WritingDirection;
 
 use crate::a11y::text_runs;
 use crate::glyphs::glyph_runs;
-use crate::layout::TextLayout;
+use crate::layout::{
+    TextLayout, caret_rect, cursor_at_point, rtl_caret_cluster, rtl_cluster_edge, rtl_line_index,
+    rtl_logical_end,
+};
 use crate::line_breaks::flatten_line_breaks;
 use crate::style::TextStyle;
 use crate::system::TextSystem;
@@ -96,6 +99,8 @@ pub struct Editor {
     /// The width paragraphs wrap at, in logical pixels, or `None` to lay
     /// each out as one unbroken line.
     width: Cell<Option<f32>>,
+    direction: Cell<WritingDirection>,
+    alignment_width: Cell<Option<f32>>,
     /// How many times the editor has built or wrapped a paragraph layout,
     /// which paragraph stamps are counted against.
     builds: Cell<u64>,
@@ -282,6 +287,8 @@ struct Compose {
     /// The byte range of the input method's cursor inside the preedit,
     /// relative to its start, or `None` when the input method hides it.
     cursor: Option<(usize, usize)>,
+    /// The caret affinity to restore when the input method cancels.
+    insertion_affinity: Affinity,
 }
 
 /// One paragraph of an editor's buffer, with its layout cache.
@@ -461,6 +468,8 @@ impl Editor {
             history: RefCell::new(History::default()),
             style: RefCell::new(TextStyle::default()),
             width: Cell::new(None),
+            direction: Cell::new(WritingDirection::default()),
+            alignment_width: Cell::new(None),
             builds: Cell::new(0),
             single_line,
             secret: RefCell::new(None),
@@ -552,6 +561,31 @@ impl Editor {
         self.invalidate_layouts();
     }
 
+    /// Returns the writing direction of the field that owns the editor.
+    pub(crate) fn direction(&self) -> WritingDirection {
+        self.direction.get()
+    }
+
+    /// Changes the paragraph base without touching the edit history or selection.
+    pub(crate) fn set_direction(&self, direction: WritingDirection) -> bool {
+        if self.direction.replace(direction) == direction {
+            return false;
+        }
+        if direction == WritingDirection::LeftToRight {
+            self.alignment_width.set(None);
+        }
+        self.selection.borrow_mut().h_pos = None;
+        self.invalidate_layouts();
+        true
+    }
+
+    /// Aligns RTL paragraphs to the field width independently of wrapping.
+    pub(crate) fn set_view_width(&self, width: f32, wrap: bool) {
+        let width = width.max(0.0);
+        let alignment = (self.direction() == WritingDirection::RightToLeft).then_some(width);
+        self.set_widths(wrap.then_some(width), alignment);
+    }
+
     /// Sets the width the editor wraps its lines to, in logical pixels, or
     /// `None` to lay each paragraph out as one unbroken line.
     ///
@@ -560,15 +594,20 @@ impl Editor {
     /// and the caret and selection geometry follow. The same width again
     /// does nothing.
     pub fn set_wrap_width(&self, width: Option<f32>) {
-        if self.width.get() == width {
+        self.set_widths(width, self.alignment_width.get());
+    }
+
+    fn set_widths(&self, width: Option<f32>, alignment: Option<f32>) {
+        let old_width = self.width.replace(width);
+        let old_alignment = self.alignment_width.replace(alignment);
+        if old_width == width && old_alignment == alignment {
             return;
         }
-        self.width.set(width);
         // The width only decides where lines break, so the paragraphs keep
         // their shaping and wrap again.
         for paragraph in self.paragraphs.borrow_mut().paragraphs.iter_mut() {
             if let Some(layout) = paragraph.layout.as_mut() {
-                layout.rebreak(width);
+                layout.rebreak_editor(width, alignment);
                 self.builds.set(self.builds.get() + 1);
                 paragraph.stamp = self.builds.get();
             }
@@ -706,11 +745,14 @@ impl Editor {
                 .sum();
             let style = self.style.borrow();
             let inflate = IME_INFLATE * style.size;
-            let width = session.width.unwrap_or(f32::INFINITY);
+            let (left, right) = match session.alignment_width {
+                Some(_) => (f32::NEG_INFINITY, f32::INFINITY),
+                None => (0.0, session.width.unwrap_or(f32::INFINITY)),
+            };
             Rect::new(
-                (area.x0 - inflate).max(0.0),
+                (area.x0 - inflate).max(left),
                 area.y0.max(0.0),
-                (area.x1 + inflate).min(width),
+                (area.x1 + inflate).min(right),
                 area.y1.min(height),
             )
         })
@@ -930,20 +972,22 @@ impl Editor {
         };
         let text = text.as_ref();
         self.session(|session| {
-            let (replaced, start) = if let Some(previous) = self.compose.borrow_mut().as_ref() {
-                let range = previous.range.clone();
-                session.buffer.replace_range(range.clone(), text);
-                let start = range.start;
-                (range, start)
-            } else {
-                let start = session.selection_range().start;
-                session.buffer.insert_str(start, text);
-                (start..start, start)
-            };
+            let (replaced, start, insertion_affinity) =
+                if let Some(previous) = self.compose.borrow_mut().as_ref() {
+                    let range = previous.range.clone();
+                    session.buffer.replace_range(range.clone(), text);
+                    let start = range.start;
+                    (range, start, previous.insertion_affinity)
+                } else {
+                    let start = session.selection_range().start;
+                    session.buffer.insert_str(start, text);
+                    (start..start, start, session.selection.focus.affinity)
+                };
             let range = start..start + text.len();
             *self.compose.borrow_mut() = Some(Compose {
                 range: range.clone(),
                 cursor,
+                insertion_affinity,
             });
             session.table.splice(replaced, text);
             let (anchor, focus) = match cursor {
@@ -971,7 +1015,10 @@ impl Editor {
                 let range = compose.range;
                 session.buffer.replace_range(range.clone(), "");
                 session.table.splice(range.clone(), "");
-                let caret = session.cursor_anchor(range.start);
+                let caret = session.anchor_at(
+                    range.start,
+                    compose.insertion_affinity == Affinity::Upstream,
+                );
                 session.selection = Selection {
                     anchor: caret,
                     focus: caret,
@@ -1005,8 +1052,8 @@ impl Editor {
     /// one undo step until the caret moves or a different edit runs.
     pub fn backspace(&self) {
         self.edit(EditKind::Delete, Grouping::Joins, |session| {
-            if session.selection.anchor != session.selection.focus {
-                let range = session.selection_range();
+            let range = session.selection_range();
+            if !range.is_empty() {
                 let byte = range.start;
                 return session.replace(range, "", byte, true);
             }
@@ -1022,8 +1069,8 @@ impl Editor {
     /// Deletes one word before the caret, or the selection, as one undo step.
     pub fn backspace_word(&self) {
         self.edit(EditKind::Delete, Grouping::Alone, |session| {
-            if session.selection.anchor != session.selection.focus {
-                let range = session.selection_range();
+            let range = session.selection_range();
+            if !range.is_empty() {
                 let byte = range.start;
                 return session.replace(range, "", byte, true);
             }
@@ -1047,8 +1094,8 @@ impl Editor {
     /// runs.
     pub fn delete(&self) {
         self.edit(EditKind::Delete, Grouping::Joins, |session| {
-            if session.selection.anchor != session.selection.focus {
-                let range = session.selection_range();
+            let range = session.selection_range();
+            if !range.is_empty() {
                 let byte = range.start;
                 return session.replace(range, "", byte, true);
             }
@@ -1064,8 +1111,8 @@ impl Editor {
     /// Deletes one word after the caret, or the selection, as one undo step.
     pub fn delete_word(&self) {
         self.edit(EditKind::Delete, Grouping::Alone, |session| {
-            if session.selection.anchor != session.selection.focus {
-                let range = session.selection_range();
+            let range = session.selection_range();
+            if !range.is_empty() {
                 let byte = range.start;
                 return session.replace(range, "", byte, true);
             }
@@ -1286,18 +1333,46 @@ impl Editor {
     ///
     /// A caret an input method hid, by composing without a cursor, is none.
     pub fn cursor_geometry(&self, width: f32) -> Option<Rect> {
-        if self
+        self.caret_layout(width, false).map(|(caret, _, _)| caret)
+    }
+
+    /// Returns the caret rectangle, the line's left edge, and whether to
+    /// draw the caret. A hidden RTL preedit supplies a scroll target without
+    /// drawing a caret there.
+    pub(crate) fn field_caret(&self, width: f32) -> Option<(Rect, f32, bool)> {
+        self.caret_layout(width, self.direction() == WritingDirection::RightToLeft)
+    }
+
+    fn caret_layout(&self, width: f32, follow_hidden: bool) -> Option<(Rect, f32, bool)> {
+        let hidden = self
             .compose
             .borrow()
             .as_ref()
-            .is_some_and(|compose| compose.cursor.is_none())
-        {
+            .filter(|compose| compose.cursor.is_none())
+            .map(|compose| compose.range.clone());
+        if hidden.is_some() && !follow_hidden {
             return None;
         }
         self.session(|session| {
+            if let Some(range) = hidden.as_ref() {
+                let mut last = None;
+                session.range_rects(range.clone(), EVERYWHERE, |piece| last = Some(piece));
+                if let Some(piece) = last {
+                    let x = (piece.x0 + piece.x1) * 0.5;
+                    let middle = (piece.y0 + piece.y1) * 0.5;
+                    let (paragraph, y) = session.paragraph_at_y(middle);
+                    let left = session.line_left(paragraph, middle - y);
+                    return Some((Rect::new(x, piece.y0, x, piece.y1), left, false));
+                }
+            }
             let focus = session.selection.focus;
             let (caret, y) = session.caret_box(focus, width);
-            Some(Rect::new(caret.x0, caret.y0 + y, caret.x1, caret.y1 + y))
+            let left = session.line_left(focus.paragraph, (caret.y0 + caret.y1) * 0.5);
+            Some((
+                Rect::new(caret.x0, caret.y0 + y, caret.x1, caret.y1 + y),
+                left,
+                hidden.is_none(),
+            ))
         })
     }
 
@@ -1337,20 +1412,57 @@ impl Editor {
     ///
     /// Panics under the conditions of [`TextSystem::with`].
     pub fn layout_size(&self) -> Size {
+        self.size(false)
+    }
+
+    /// Measures scrolling extent, including hanging spaces and selected
+    /// paragraph breaks in RTL fields.
+    pub(crate) fn scroll_size(&self) -> Size {
+        self.size(self.alignment_width.get().is_some())
+    }
+
+    fn size(&self, include_whitespace: bool) -> Size {
         self.session(|session| {
             session.refresh_all();
             let mut size = Size {
                 width: 0.0,
                 height: 0.0,
             };
-            for paragraph in &session.table.paragraphs {
-                let paragraph_size = paragraph
+            let selection = include_whitespace.then(|| session.selection_range());
+            for (index, paragraph) in session.table.paragraphs.iter().enumerate() {
+                let layout = paragraph
                     .layout
                     .as_ref()
-                    .expect("refresh built every layout")
-                    .size();
-                size.width = size.width.max(paragraph_size.width);
-                size.height += paragraph_size.height;
+                    .expect("refresh built every layout");
+                let width = if let Some(range) = &selection {
+                    let break_width = if index + 1 < session.table.paragraphs.len()
+                        && range.contains(&(paragraph.start + paragraph.len))
+                        && let Some(line) = layout.layout.lines().next_back()
+                    {
+                        line.metrics().advance + session.style.size * NEWLINE_WIDTH
+                    } else {
+                        0.0
+                    };
+                    let mut width = layout.layout.full_width().max(break_width);
+                    if range.start < paragraph.start + paragraph.len && paragraph.start < range.end
+                    {
+                        let local = range.start.saturating_sub(paragraph.start)
+                            ..range.end.saturating_sub(paragraph.start);
+                        for line in layout
+                            .layout
+                            .lines()
+                            .take_while(|line| line.text_range().start < local.end)
+                        {
+                            let cue = crate::layout::rtl_break_cue(&line, &local);
+                            width = width.max(line.metrics().advance + cue);
+                        }
+                    }
+                    width
+                } else {
+                    layout.size().width
+                };
+                size.width = size.width.max(width);
+                size.height += layout.size().height;
             }
             size
         })
@@ -1426,11 +1538,12 @@ impl Editor {
     /// run per stretch of each laid out line with the paragraphs stacked
     /// from `origin` in the widget's content box, and the selection as
     /// places in the text the runs hold, which is the buffer, preedit
-    /// included, each saying whether it sits at the end of a wrapped line.
+    /// included. Affinity distinguishes visual positions at bidi boundaries
+    /// and wrapped lines.
     ///
-    /// Each paragraph but the last ends its last run in its line feed, one
-    /// character with no width, and a paragraph with no text has a run of
-    /// its own, so a caret on an empty line sits in a run.
+    /// Every paragraph break contributes one zero-width line feed. RTL
+    /// fields place it in its own run at the selected break's painted edge.
+    /// A paragraph with no text has a run of its own for its caret.
     ///
     /// # Panics
     ///
@@ -1443,6 +1556,7 @@ impl Editor {
         let mut runs = Vec::new();
         let mut y = 0.0;
         let count = table.paragraphs.len();
+        let alignment = self.alignment_width.get();
         for (index, paragraph) in table.paragraphs.iter().enumerate() {
             let layout = paragraph
                 .layout
@@ -1474,7 +1588,7 @@ impl Editor {
             let room = runs
                 .last()
                 .is_some_and(|run| run.character_lengths.len() < TEXT_RUN_CAP);
-            if !last && has_text && room {
+            if !last && has_text && room && alignment.is_none() {
                 let run = runs.last_mut().expect("the paragraph made a run");
                 let width = run.bounds.width();
                 run.text.push('\n');
@@ -1483,13 +1597,19 @@ impl Editor {
                 run.character_widths.push(0.0);
             } else if !(last && has_text) {
                 let before = runs[first..].last();
-                let left = before.map_or(origin.x, |run| {
-                    if run.right_to_left {
-                        run.bounds.x0
-                    } else {
-                        run.bounds.x1
-                    }
-                });
+                let left = if let Some(width) = alignment
+                    && let Some(line) = layout.layout.lines().next_back()
+                {
+                    origin.x + rtl_paragraph_break_x(line.metrics(), width, paragraph.len == 0)
+                } else {
+                    before.map_or(origin.x + alignment.unwrap_or(0.0), |run| {
+                        if run.right_to_left {
+                            run.bounds.x0
+                        } else {
+                            run.bounds.x1
+                        }
+                    })
+                };
                 let (row_top, row_bottom) =
                     before.map_or((top, top + height), |run| (run.bounds.y0, run.bounds.y1));
                 let (text, characters) = if last {
@@ -1510,31 +1630,30 @@ impl Editor {
                     character_positions: vec![0.0; count],
                     character_widths: vec![0.0; count],
                     bounds: Rect::new(left, row_top, left, row_bottom),
-                    right_to_left: false,
+                    right_to_left: alignment.is_some()
+                        || (!has_text && self.direction() == WritingDirection::RightToLeft),
                     continues_line: has_text,
                 });
             }
             y += height;
         }
-        // A caret ends a line only where the line wraps, as it paints: past
-        // a line break it paints at the start of the next line.
-        let offset = |anchor: Anchor| {
-            let wraps_here = anchor.affinity == Affinity::Upstream
-                && table.paragraphs[anchor.paragraph]
+        let offset = |mut anchor: Anchor| {
+            if alignment.is_some() {
+                let paragraph = &table.paragraphs[anchor.paragraph];
+                let layout = paragraph
                     .layout
                     .as_ref()
-                    .is_some_and(|layout| {
-                        layout.layout.lines().any(|line| {
-                            line.text_range().end == anchor.index
-                                && matches!(
-                                    line.break_reason(),
-                                    BreakReason::Regular | BreakReason::Emergency
-                                )
-                        })
-                    });
+                    .expect("refresh built every layout");
+                let cursor = Cursor::from_byte_index(&layout.layout, anchor.index, anchor.affinity);
+                anchor.index = cursor.index();
+                anchor.affinity = cursor.affinity();
+            }
             TextOffset {
                 byte: table.global(anchor),
-                ends_line: wraps_here,
+                affinity: match anchor.affinity {
+                    Affinity::Upstream => TextAffinity::Upstream,
+                    Affinity::Downstream => TextAffinity::Downstream,
+                },
             }
         };
         let ends = TextSelection {
@@ -1695,6 +1814,8 @@ impl Editor {
             table: &mut table,
             style: &style,
             width: self.width.get(),
+            direction: self.direction.get(),
+            alignment_width: self.alignment_width.get(),
             builds: &self.builds,
             selection: *self.selection.borrow(),
             keep_before,
@@ -1790,6 +1911,8 @@ struct Session<'a> {
     style: &'a TextStyle,
     /// The width paragraphs wrap at, in logical pixels.
     width: Option<f32>,
+    direction: WritingDirection,
+    alignment_width: Option<f32>,
     /// The editor's build count, which paragraph stamps are counted against.
     builds: &'a Cell<u64>,
     /// A copy of the selection the operation works on.
@@ -1861,15 +1984,16 @@ impl Session<'_> {
         }
         let paragraph = &self.table.paragraphs[index];
         let text = &self.buffer[paragraph.start..paragraph.start + paragraph.len];
-        let layout = TextSystem::with(|system| {
+        let mut layout = TextSystem::with(|system| {
             TextLayout::build(
                 text,
                 self.style,
-                self.width,
+                self.direction,
                 &mut system.fonts,
                 &mut system.layouts,
             )
         });
+        layout.rebreak_editor(self.width, self.alignment_width);
         self.builds.set(self.builds.get() + 1);
         let paragraph = &mut self.table.paragraphs[index];
         paragraph.layout = Some(layout);
@@ -1940,22 +2064,35 @@ impl Session<'_> {
         offset
     }
 
+    /// The left edge of the caret's line for tracking RTL overflow.
+    fn line_left(&mut self, paragraph: usize, y: f32) -> f32 {
+        if self.alignment_width.is_none() || self.table.paragraphs[paragraph].len == 0 {
+            return 0.0;
+        }
+        self.with_layout(paragraph, |text| {
+            let layout = &text.layout;
+            layout
+                .get(line_at_y(layout, y))
+                .map_or(0.0, |line| line.metrics().offset)
+        })
+    }
+
     /// The rectangle of a paragraph-local caret in its paragraph, with the
     /// paragraph's offset from the top of the text.
     fn caret_box(&mut self, anchor: Anchor, width: f32) -> (Rect, f32) {
         let y = self.offset_of(anchor.paragraph);
+        let aligned = self.alignment_width.is_some();
+        let empty_x = self
+            .alignment_width
+            .filter(|_| self.table.paragraphs[anchor.paragraph].len == 0);
         self.with_layout(anchor.paragraph, |layout| {
             let cursor = Cursor::from_byte_index(&layout.layout, anchor.index, anchor.affinity);
-            let area = cursor.geometry(&layout.layout, width);
-            (
-                Rect::new(
-                    area.x0 as f32,
-                    area.y0 as f32,
-                    area.x1 as f32,
-                    area.y1 as f32,
-                ),
-                y,
-            )
+            let mut area = caret_rect(&layout.layout, cursor, width, aligned);
+            if let Some(x) = empty_x {
+                area.x0 = x;
+                area.x1 = x + width;
+            }
+            (area, y)
         })
     }
 
@@ -1991,17 +2128,34 @@ impl Session<'_> {
                 let local_start = range.start.max(start) - start;
                 let local_end = range.end.min(end) - start;
                 if local_start < local_end {
-                    let selection = ParagraphSelection::new(
-                        Cursor::from_byte_index(&layout.layout, local_start, Affinity::Downstream),
-                        Cursor::from_byte_index(&layout.layout, local_end, Affinity::Downstream),
-                    );
-                    selection.geometry_with(&layout.layout, |area, _| {
-                        let area = rect(area);
+                    let emit = |area: Rect| {
                         let area = Rect::new(area.x0, area.y0 + y, area.x1, area.y1 + y);
                         if area.width() > 0.0 && meets(&area) {
                             f(area);
                         }
-                    });
+                    };
+                    if self.alignment_width.is_some() {
+                        crate::layout::rtl_range_rects(
+                            &layout.layout,
+                            local_start..local_end,
+                            emit,
+                        );
+                    } else {
+                        let selection = ParagraphSelection::new(
+                            Cursor::from_byte_index(
+                                &layout.layout,
+                                local_start,
+                                Affinity::Downstream,
+                            ),
+                            Cursor::from_byte_index(
+                                &layout.layout,
+                                local_end,
+                                Affinity::Downstream,
+                            ),
+                        );
+                        let mut emit = emit;
+                        selection.geometry_with(&layout.layout, |area, _| emit(rect(area)));
+                    }
                 }
             }
             if index + 1 < count
@@ -2012,10 +2166,14 @@ impl Session<'_> {
                 let metrics = line.metrics();
                 let top = metrics.block_min_coord.min(metrics.content_block_min_coord);
                 let bottom = metrics.block_max_coord.max(metrics.content_block_max_coord);
-                let caret =
-                    Cursor::from_byte_index(&layout.layout, end - start, Affinity::Upstream)
-                        .geometry(&layout.layout, 0.0);
-                let x = caret.x0 as f32;
+                let x = match self.alignment_width {
+                    Some(width) => rtl_paragraph_break_x(metrics, width, paragraph.len == 0),
+                    None => {
+                        Cursor::from_byte_index(&layout.layout, end - start, Affinity::Upstream)
+                            .geometry(&layout.layout, 0.0)
+                            .x0 as f32
+                    }
+                };
                 let (x0, x1) = if layout.layout.is_rtl() {
                     (x - newline_width, x)
                 } else {
@@ -2126,7 +2284,7 @@ impl Session<'_> {
 
     /// Moves the focus one cluster left or right, in visual order.
     fn move_horizontally(&mut self, forward: bool, extend: bool) {
-        if !extend && self.selection.anchor != self.selection.focus {
+        if !extend && !self.selection_range().is_empty() {
             // A plain move over a selection collapses to the end the
             // movement points at. Which end that is reads from the
             // geometry, because in a bidirectional paragraph the text order
@@ -2136,35 +2294,30 @@ impl Session<'_> {
             return;
         }
         let focus = self.selection.focus;
-        if !forward && self.at_visual_left_edge(focus) {
+        if !forward && self.at_visual_edge(focus, false) {
             // The previous cluster is the line break that ends the previous
             // paragraph, which no layout holds.
             if focus.paragraph > 0 {
                 let previous = focus.paragraph - 1;
-                let target = Anchor {
-                    paragraph: previous,
-                    index: self.visual_right_index(previous),
-                    affinity: Affinity::Downstream,
-                };
+                let target = self.visual_edge(previous, true);
                 self.set_focus(target, extend);
             }
             return;
         }
-        if forward && self.at_visual_right_edge(focus) {
+        if forward && self.at_visual_edge(focus, true) {
             if focus.paragraph + 1 < self.table.paragraphs.len() {
                 let next = focus.paragraph + 1;
-                let target = Anchor {
-                    paragraph: next,
-                    index: self.visual_left_index(next),
-                    affinity: Affinity::Downstream,
-                };
+                let target = self.visual_edge(next, false);
                 self.set_focus(target, extend);
             }
             return;
         }
+        let rtl = self.alignment_width.is_some();
         let moved = self.with_layout(focus.paragraph, |layout| {
             let cursor = Cursor::from_byte_index(&layout.layout, focus.index, focus.affinity);
-            let moved = if forward {
+            let moved = if rtl {
+                rtl_step(&layout.layout, cursor, forward)
+            } else if forward {
                 cursor.next_visual(&layout.layout)
             } else {
                 cursor.previous_visual(&layout.layout)
@@ -2183,54 +2336,46 @@ impl Session<'_> {
         self.with_layout(paragraph, |layout| layout.layout.is_rtl())
     }
 
-    /// Whether a caret at `anchor` sits at the paragraph's visual left
-    /// edge, with no cluster of the paragraph further left.
-    ///
-    /// Which logical index a visual edge holds hangs on the direction: the
-    /// visual left edge is the logical start of a left-to-right paragraph
-    /// and the logical end of a right-to-left one. An empty paragraph is
-    /// both edges at once.
-    fn at_visual_left_edge(&mut self, anchor: Anchor) -> bool {
+    /// Whether there is no cluster farther in the given physical direction.
+    fn at_visual_edge(&mut self, anchor: Anchor, right: bool) -> bool {
+        if self.direction == WritingDirection::RightToLeft {
+            return self.with_layout(anchor.paragraph, |text| {
+                let layout = &text.layout;
+                let cursor = Cursor::from_byte_index(layout, anchor.index, anchor.affinity);
+                rtl_step(layout, cursor, right) == cursor
+            });
+        }
         let len = self.table.paragraphs[anchor.paragraph].len;
-        if len == 0 {
-            return true;
-        }
-        if anchor.index >= len {
-            return self.is_rtl(anchor.paragraph);
-        }
-        anchor.index == 0 && !self.is_rtl(anchor.paragraph)
+        len == 0 || anchor.index == self.visual_edge(anchor.paragraph, right).index
     }
 
-    /// Whether a caret at `anchor` sits at the paragraph's visual right
-    /// edge, with no cluster of the paragraph further right.
-    fn at_visual_right_edge(&mut self, anchor: Anchor) -> bool {
-        let len = self.table.paragraphs[anchor.paragraph].len;
-        if len == 0 {
-            return true;
+    /// Places the caret at the paragraph edge entered by a horizontal move.
+    fn visual_edge(&mut self, paragraph: usize, right: bool) -> Anchor {
+        if self.direction == WritingDirection::RightToLeft {
+            return self.with_layout(paragraph, |text| {
+                let layout = &text.layout;
+                let row = if right {
+                    layout.len().saturating_sub(1)
+                } else {
+                    0
+                };
+                let cursor = rtl_line_edge(layout, row, right).unwrap_or_default();
+                Anchor {
+                    paragraph,
+                    index: cursor.index(),
+                    affinity: cursor.affinity(),
+                }
+            });
         }
-        if anchor.index >= len {
-            return !self.is_rtl(anchor.paragraph);
-        }
-        anchor.index == 0 && self.is_rtl(anchor.paragraph)
-    }
-
-    /// The logical index the caret holds at the visual right edge of a
-    /// paragraph, which its direction decides.
-    fn visual_right_index(&mut self, paragraph: usize) -> usize {
-        if self.is_rtl(paragraph) {
+        let index = if right == self.is_rtl(paragraph) {
             0
         } else {
             self.table.paragraphs[paragraph].len
-        }
-    }
-
-    /// The logical index the caret holds at the visual left edge of a
-    /// paragraph, which its direction decides.
-    fn visual_left_index(&mut self, paragraph: usize) -> usize {
-        if self.is_rtl(paragraph) {
-            self.table.paragraphs[paragraph].len
-        } else {
-            0
+        };
+        Anchor {
+            paragraph,
+            index,
+            affinity: Affinity::Downstream,
         }
     }
 
@@ -2240,13 +2385,19 @@ impl Session<'_> {
         let anchor = self.selection.anchor;
         let focus = self.selection.focus;
         if anchor.paragraph == focus.paragraph {
+            let aligned = self.alignment_width.is_some();
             let (first, last) = self.with_layout(anchor.paragraph, |layout| {
-                let anchor_box =
-                    Cursor::from_byte_index(&layout.layout, anchor.index, anchor.affinity)
-                        .geometry(&layout.layout, 0.0);
-                let focus_box =
-                    Cursor::from_byte_index(&layout.layout, focus.index, focus.affinity)
-                        .geometry(&layout.layout, 0.0);
+                let layout = &layout.layout;
+                let area = |at: Anchor| {
+                    caret_rect(
+                        layout,
+                        Cursor::from_byte_index(layout, at.index, at.affinity),
+                        0.0,
+                        aligned,
+                    )
+                };
+                let anchor_box = area(anchor);
+                let focus_box = area(focus);
                 if (anchor_box.y0, anchor_box.x0) > (focus_box.y0, focus_box.x0) {
                     (focus, anchor)
                 } else {
@@ -2266,40 +2417,44 @@ impl Session<'_> {
         if self.secret.is_some() {
             // A masked text is one word, so a step tells nothing of where
             // its words break.
-            let end = if forward { self.document_end() } else { START };
+            let end = if forward != (self.direction == WritingDirection::RightToLeft) {
+                self.document_end()
+            } else {
+                START
+            };
             self.set_focus(end, extend);
             return;
         }
-        let focus = self.selection.focus;
+        let original = self.selection.focus;
         // The word step crosses the line break that ends or begins the
         // focus's paragraph, which no layout holds.
-        let focus = if forward && self.at_visual_right_edge(focus) {
-            if focus.paragraph + 1 >= self.table.paragraphs.len() {
+        let focus = if forward && self.at_visual_edge(original, true) {
+            if original.paragraph + 1 >= self.table.paragraphs.len() {
                 return;
             }
-            let next = focus.paragraph + 1;
-            Anchor {
-                paragraph: next,
-                index: self.visual_left_index(next),
-                affinity: Affinity::Downstream,
-            }
-        } else if !forward && self.at_visual_left_edge(focus) {
-            if focus.paragraph == 0 {
+            let next = original.paragraph + 1;
+            self.visual_edge(next, false)
+        } else if !forward && self.at_visual_edge(original, false) {
+            if original.paragraph == 0 {
                 return;
             }
-            let previous = focus.paragraph - 1;
-            Anchor {
-                paragraph: previous,
-                index: self.visual_right_index(previous),
-                affinity: Affinity::Downstream,
-            }
+            let previous = original.paragraph - 1;
+            self.visual_edge(previous, true)
         } else {
-            focus
+            original
         };
         let steps = self.table.paragraphs[focus.paragraph].len + 1;
+        let rtl = self.alignment_width.is_some();
         let moved = self.with_layout(focus.paragraph, |layout| {
             let cursor = Cursor::from_byte_index(&layout.layout, focus.index, focus.affinity);
-            let moved = visual_word(cursor, &layout.layout, forward, steps);
+            let moved = if rtl
+                && original.paragraph != focus.paragraph
+                && visual_word_boundary(rtl_neighbors(&layout.layout, cursor), forward, true)
+            {
+                cursor
+            } else {
+                visual_word(cursor, &layout.layout, forward, steps, rtl)
+            };
             Anchor {
                 paragraph: focus.paragraph,
                 index: moved.index(),
@@ -2372,19 +2527,26 @@ impl Session<'_> {
             return;
         }
         let focus = self.selection.focus;
-        let fallback_x = self.with_layout(focus.paragraph, |layout| {
-            Cursor::from_byte_index(&layout.layout, focus.index, focus.affinity)
-                .geometry(&layout.layout, 0.0)
-                .x0 as f32
+        let aligned = self.alignment_width.is_some();
+        let empty_x = self
+            .alignment_width
+            .filter(|_| self.table.paragraphs[focus.paragraph].len == 0);
+        let (x, mut line) = self.with_layout(focus.paragraph, |text| {
+            let layout = &text.layout;
+            let cursor = Cursor::from_byte_index(layout, focus.index, focus.affinity);
+            let area = caret_rect(layout, cursor, 0.0, aligned);
+            let row = if aligned {
+                rtl_line_index(layout, cursor)
+            } else {
+                None
+            };
+            (
+                area.x0,
+                row.unwrap_or_else(|| line_at_y(layout, (area.y0 + area.y1) * 0.5)),
+            )
         });
-        let h_pos = self.selection.h_pos.unwrap_or(fallback_x);
+        let h_pos = self.selection.h_pos.or(empty_x).unwrap_or(x);
         let mut paragraph = focus.paragraph;
-        let mut line = self.with_layout(focus.paragraph, |layout| {
-            let cursor = Cursor::from_byte_index(&layout.layout, focus.index, focus.affinity);
-            let area = cursor.geometry(&layout.layout, 0.0);
-            let middle = ((area.y0 + area.y1) / 2.0) as f32;
-            line_at_y(&layout.layout, middle)
-        });
         let mut remaining = delta;
         let mut clamped = false;
         while remaining != 0 {
@@ -2439,7 +2601,7 @@ impl Session<'_> {
                 .expect("the walk stopped within the paragraph");
             let metrics = line.metrics();
             let middle = (metrics.block_min_coord + metrics.block_max_coord) / 2.0;
-            let moved = Cursor::from_point(&layout.layout, h_pos, middle);
+            let moved = cursor_at_point(&layout.layout, h_pos, middle);
             Anchor {
                 paragraph,
                 index: moved.index(),
@@ -2466,19 +2628,21 @@ impl Session<'_> {
     /// Moves the focus to the start or end of the visual line it sits on.
     fn move_to_line_edge(&mut self, end: bool, extend: bool) {
         let focus = self.selection.focus;
+        let aligned = self.alignment_width.is_some();
         let moved = self.with_layout(focus.paragraph, |layout| {
             let layout = &layout.layout;
-            let here = ParagraphSelection::from(Cursor::from_byte_index(
-                layout,
-                focus.index,
-                focus.affinity,
-            ));
-            let moved = if end {
-                here.line_end(layout, false)
+            let cursor = Cursor::from_byte_index(layout, focus.index, focus.affinity);
+            let moved = if aligned {
+                rtl_logical_end(layout, cursor, end)
             } else {
-                here.line_start(layout, false)
-            }
-            .focus();
+                let here = ParagraphSelection::from(cursor);
+                if end {
+                    here.line_end(layout, false)
+                } else {
+                    here.line_start(layout, false)
+                }
+                .focus()
+            };
             Anchor {
                 paragraph: focus.paragraph,
                 index: moved.index(),
@@ -2492,7 +2656,7 @@ impl Session<'_> {
     fn point_anchor(&mut self, x: f32, y: f32) -> Anchor {
         let (paragraph, offset) = self.paragraph_at_y(y);
         self.with_layout(paragraph, |layout| {
-            let moved = Cursor::from_point(&layout.layout, x, y - offset);
+            let moved = cursor_at_point(&layout.layout, x, y - offset);
             Anchor {
                 paragraph,
                 index: moved.index(),
@@ -2710,6 +2874,80 @@ fn char_boundary(text: &str, byte: usize) -> usize {
     byte
 }
 
+/// The edge where an RTL paragraph reports and highlights its trailing break.
+fn rtl_paragraph_break_x(metrics: &parley::layout::LineMetrics, width: f32, empty: bool) -> f32 {
+    if empty { width } else { metrics.offset }
+}
+
+/// The physical edge of a visual line, independent of the scripts it holds.
+fn rtl_line_edge<B: parley::Brush>(
+    layout: &parley::Layout<B>,
+    row: usize,
+    right: bool,
+) -> Option<Cursor> {
+    let line = layout.get(row)?;
+    let mut clusters = line.runs().flat_map(|run| run.visual_clusters());
+    let cluster = if right {
+        clusters.last()
+    } else {
+        clusters.next()
+    };
+    Some(cluster.map_or_else(
+        || Cursor::from_byte_index(layout, line.text_range().start, Affinity::Downstream),
+        |cluster| rtl_cluster_edge(layout, cluster, right),
+    ))
+}
+
+/// The visual neighbors on the caret's line, in physical order.
+fn rtl_neighbors<'a, B: parley::Brush>(
+    layout: &'a parley::Layout<B>,
+    cursor: Cursor,
+) -> [Option<Cluster<'a, B>>; 2] {
+    let Some((cluster, right)) = rtl_caret_cluster(layout, cursor) else {
+        return [None, None];
+    };
+    let row = cluster.path().line_index();
+    let on_row = |neighbor: &Cluster<'_, B>| neighbor.path().line_index() == row;
+    let previous = || cluster.previous_visual().filter(on_row);
+    let next = || cluster.next_visual().filter(on_row);
+    if cluster.is_hard_line_break() {
+        [previous(), next()]
+    } else if right {
+        [Some(cluster), next()]
+    } else {
+        [previous(), Some(cluster)]
+    }
+}
+
+/// Moves physically within a row. Beyond its right edge, continue at the
+/// next row's left edge. Beyond its left edge, return to the previous row.
+fn rtl_step<B: parley::Brush>(layout: &parley::Layout<B>, cursor: Cursor, forward: bool) -> Cursor {
+    if let Some(cluster) = rtl_neighbors(layout, cursor)[usize::from(forward)] {
+        let next = rtl_cluster_edge(layout, cluster, forward);
+        if !cluster.is_hard_line_break()
+            || next.index() != cursor.index()
+            || (caret_rect(layout, next, 0.0, true).x0 - caret_rect(layout, cursor, 0.0, true).x0)
+                .abs()
+                > 0.001
+        {
+            return next;
+        }
+        if let Some(neighbor) = rtl_neighbors(layout, next)[usize::from(forward)] {
+            return rtl_cluster_edge(layout, neighbor, forward);
+        }
+    }
+    rtl_line_index(layout, cursor)
+        .and_then(|row| {
+            if forward {
+                row.checked_add(1)
+            } else {
+                row.checked_sub(1)
+            }
+        })
+        .and_then(|row| rtl_line_edge(layout, row, !forward))
+        .unwrap_or(cursor)
+}
+
 /// Converts one of parley's boxes into a rectangle in logical pixels.
 fn rect(area: parley::BoundingBox) -> Rect {
     Rect::new(
@@ -2755,10 +2993,18 @@ fn visual_word<B: parley::Brush>(
     layout: &parley::Layout<B>,
     forward: bool,
     steps: usize,
+    rtl: bool,
 ) -> Cursor {
     let mut current = cursor;
+    let steps = if rtl {
+        steps.saturating_add(layout.len())
+    } else {
+        steps
+    };
     for _ in 0..steps {
-        let next = if forward {
+        let next = if rtl {
+            rtl_step(layout, current, forward)
+        } else if forward {
             current.next_visual(layout)
         } else {
             current.previous_visual(layout)
@@ -2767,24 +3013,50 @@ fn visual_word<B: parley::Brush>(
             break;
         }
         current = next;
-        let [Some(left), Some(right)] = current.visual_clusters(layout) else {
-            break;
+        let neighbors = if rtl {
+            rtl_neighbors(layout, current)
+        } else {
+            current.visual_clusters(layout)
         };
-        let boundary = match (forward, left.is_rtl()) {
-            (true, true) => left.is_word_boundary() && !left.is_space_or_nbsp(),
-            (true, false) => right.is_word_boundary() && !left.is_space_or_nbsp(),
-            (false, true) => {
-                left.is_word_boundary()
-                    && (left.is_space_or_nbsp()
-                        || (right.is_word_boundary() && !right.is_space_or_nbsp()))
-            }
-            (false, false) => right.is_word_boundary() && !right.is_space_or_nbsp(),
-        };
-        if boundary {
+        if visual_word_boundary(neighbors, forward, rtl) {
             break;
         }
     }
     current
+}
+
+/// Whether the neighbors form a word boundary in the direction of a step.
+fn visual_word_boundary<B: parley::Brush>(
+    neighbors: [Option<Cluster<'_, B>>; 2],
+    forward: bool,
+    rtl: bool,
+) -> bool {
+    let [Some(left), Some(right)] = neighbors else {
+        if !rtl {
+            return true;
+        }
+        let at_word_start = |cluster: Cluster<'_, B>, right_to_left| {
+            cluster.is_rtl() == right_to_left
+                && cluster.is_word_boundary()
+                && !cluster.is_space_or_nbsp()
+        };
+        return neighbors[0].is_some_and(|left| at_word_start(left, true))
+            || neighbors[1].is_some_and(|right| at_word_start(right, false));
+    };
+    match (forward, left.is_rtl()) {
+        (true, true) => left.is_word_boundary() && !left.is_space_or_nbsp(),
+        (true, false) => {
+            right.is_word_boundary()
+                && !left.is_space_or_nbsp()
+                && (!rtl || !right.is_space_or_nbsp())
+        }
+        (false, true) => {
+            left.is_word_boundary()
+                && (left.is_space_or_nbsp()
+                    || (right.is_word_boundary() && !right.is_space_or_nbsp()))
+        }
+        (false, false) => right.is_word_boundary() && !right.is_space_or_nbsp(),
+    }
 }
 
 #[cfg(test)]

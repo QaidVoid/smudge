@@ -8,6 +8,7 @@
 //! its paste rule and its measurement.
 
 use std::cell::{Cell, RefCell};
+use std::ops::RangeInclusive;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
@@ -18,6 +19,7 @@ use smudge_core::input::{Handled, Modifiers};
 use smudge_core::paint::GlyphRun;
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
+use smudge_core::style::WritingDirection;
 use smudge_core::timer::{self, TimerHandle};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Widget};
@@ -25,7 +27,7 @@ use smudge_core::window;
 use web_time::Instant;
 
 use crate::input::Editor;
-use crate::layout::TextLayout;
+use crate::layout::{TextLayout, break_rtl};
 use crate::style::TextStyle;
 
 /// How long the caret stays visible or hidden in one blink.
@@ -81,10 +83,8 @@ pub(crate) struct InputChrome {
     /// caret against the box before the frame paints, so the caret moves in
     /// the same frame as the text.
     pub(crate) painted: Cell<Option<(Rect, Color, Point)>>,
-    /// How far the text is scrolled left, in logical pixels.
-    ///
-    /// A wrapped area never scrolls sideways except past an unbreakable
-    /// word.
+    /// The physical horizontal scroll offset. Negative values bring left
+    /// overflow into view in a right-to-left field.
     pub(crate) scroll_x: Cell<f32>,
     /// How far the text is scrolled up, in logical pixels, which stays at
     /// zero in a one-line input.
@@ -259,6 +259,21 @@ impl InputChrome {
         active
     }
 
+    /// Updates the field direction and starts the new geometry at its caret.
+    pub(crate) fn set_direction(&self, direction: WritingDirection) -> bool {
+        if !self.editor.set_direction(direction) {
+            return false;
+        }
+        self.scroll_x.set(0.0);
+        self.follow_caret.set(true);
+        if let Some((content, color, _)) = self.painted.get() {
+            self.editor
+                .set_view_width(content.width(), self.scrolls_vertically);
+            self.place(content, color);
+        }
+        true
+    }
+
     /// Scrolls the text so the caret stays inside `content`, reports what
     /// the caret node paints, and returns the scroll that was applied.
     ///
@@ -268,23 +283,28 @@ impl InputChrome {
     /// the text until the caret changes again. The report is written only
     /// when it changes, so an idle field asks for no frames.
     pub(crate) fn place(&self, content: Rect, color: Color) -> (f32, f32) {
-        let caret = self.editor.cursor_geometry(CARET_WIDTH);
+        let rtl = self.editor.direction() == WritingDirection::RightToLeft;
+        let caret = self.editor.field_caret(CARET_WIDTH);
         let follow = caret.filter(|_| self.follow_caret.get());
-        let (max_scroll_x, max_scroll_y) = self.max_scroll(content);
+        let (horizontal, max_scroll_y) = self.scroll_limits(content);
         let mut scroll_x = self.scroll_x.get();
-        if let Some(caret) = follow {
-            if caret.x0 + CARET_WIDTH > scroll_x + content.width() {
-                scroll_x = caret.x0 + CARET_WIDTH - content.width();
+        if let Some((caret, line_left, _)) = follow {
+            let right = if rtl { caret.x0 } else { caret.x1 };
+            if right > scroll_x + content.width() {
+                scroll_x = right - content.width();
             }
             if caret.x0 < scroll_x {
                 scroll_x = caret.x0;
             }
+            if rtl {
+                scroll_x = scroll_x.max(line_left.min(0.0));
+            }
         }
-        let scroll_x = scroll_x.clamp(0.0, max_scroll_x);
+        let scroll_x = scroll_x.clamp(*horizontal.start(), *horizontal.end());
         self.scroll_x.set(scroll_x);
 
         let mut scroll_y = self.scroll_y.get();
-        if let Some(caret) = follow {
+        if let Some((caret, _, _)) = follow {
             if caret.y1 > scroll_y + content.height() {
                 scroll_y = caret.y1 - content.height();
             }
@@ -295,14 +315,22 @@ impl InputChrome {
         let scroll_y = scroll_y.clamp(0.0, max_scroll_y);
         self.scroll_y.set(scroll_y);
 
-        let paint = caret.map(|caret| CaretPaint {
-            rect: Rect::new(
-                content.x0 + caret.x0 - scroll_x,
-                content.y0 + caret.y0 - scroll_y,
-                content.x0 + caret.x0 - scroll_x + CARET_WIDTH,
-                content.y0 + caret.y1 - scroll_y,
-            ),
-            color,
+        let paint = caret.filter(|(_, _, show)| *show).map(|(caret, _, _)| {
+            let local_x = caret.x0 - scroll_x;
+            let x = if rtl && local_x > 0.0 {
+                (local_x - CARET_WIDTH).max(0.0)
+            } else {
+                local_x
+            };
+            CaretPaint {
+                rect: Rect::new(
+                    content.x0 + x,
+                    content.y0 + caret.y0 - scroll_y,
+                    content.x0 + x + CARET_WIDTH,
+                    content.y0 + caret.y1 - scroll_y,
+                ),
+                color,
+            }
         });
         if self.caret.read(|current| *current) != paint {
             self.caret.set(paint);
@@ -310,21 +338,44 @@ impl InputChrome {
         (scroll_x, scroll_y)
     }
 
-    /// Returns how far the text can scroll left and up inside `content`.
-    ///
-    /// Text that fits gives zero, and a one-line widget never scrolls up.
-    fn max_scroll(&self, content: Rect) -> (f32, f32) {
-        let layout = self.editor.layout_size();
-        // A caret at the very end of the text sits at the layout's right
-        // edge, so the horizontal scroll has to reach one caret width past
-        // the text for that caret to fit inside the field.
-        let x = (layout.width + CARET_WIDTH - content.width()).max(0.0);
+    /// Returns the physical horizontal scroll range and the maximum vertical
+    /// offset. Text that fits cannot scroll, and single lines never scroll up.
+    fn scroll_limits(&self, content: Rect) -> (RangeInclusive<f32>, f32) {
+        let layout = self.editor.scroll_size();
+        let overflow = layout.width - content.width();
+        let horizontal = if self.editor.direction() == WritingDirection::RightToLeft {
+            -overflow.max(0.0)..=0.0
+        } else {
+            0.0..=(layout.width + CARET_WIDTH - content.width()).max(0.0)
+        };
         let y = if self.scrolls_vertically {
             (layout.height - content.height()).max(0.0)
         } else {
             0.0
         };
-        (x, y)
+        (horizontal, y)
+    }
+
+    /// Projects the editor's input method anchor into paint coordinates.
+    pub(crate) fn ime_area(&self) -> Option<Rect> {
+        let (content, _, _) = self.painted.get()?;
+        let area = self.editor.ime_area();
+        let x = content.x0 - self.scroll_x.get();
+        let y = content.y0 - self.scroll_y.get();
+        let visible_x = |edge: f32| {
+            let edge = x + edge;
+            if self.editor.direction() == WritingDirection::RightToLeft {
+                edge.clamp(content.x0, content.x1.max(content.x0))
+            } else {
+                edge
+            }
+        };
+        Some(Rect::new(
+            visible_x(area.x0),
+            y + area.y0,
+            visible_x(area.x1),
+            y + area.y1,
+        ))
     }
 
     /// Places the caret against the last painted content box, for an edit
@@ -514,10 +565,10 @@ pub(crate) fn handle_wheel(chrome: &InputChrome, delta: Point) -> Handled {
     let Some((content, _, _)) = chrome.painted.get() else {
         return Handled::No;
     };
-    let (max_x, max_y) = chrome.max_scroll(content);
+    let (horizontal, max_y) = chrome.scroll_limits(content);
     let (old_x, old_y) = (chrome.scroll_x.get(), chrome.scroll_y.get());
     let step = |delta: f32| if delta.is_finite() { delta } else { 0.0 };
-    let x = (old_x + step(delta.x)).clamp(0.0, max_x);
+    let x = (old_x + step(delta.x)).clamp(*horizontal.start(), *horizontal.end());
     let y = (old_y + step(delta.y)).clamp(0.0, max_y);
     if x == old_x && y == old_y {
         return Handled::No;
@@ -859,6 +910,7 @@ pub(crate) struct Placeholder {
 struct CachedRuns {
     /// The origin the glyph positions are absolute to.
     origin: Point,
+    alignment: Option<f32>,
     /// The color every run was built with.
     color: Color,
     /// The runs, shared by the paint operations that show them.
@@ -902,27 +954,31 @@ impl Placeholder {
         &mut self,
         style: &TextStyle,
         origin: Point,
+        content_width: f32,
+        direction: WritingDirection,
         color: Color,
         out: &mut Vec<PaintOp>,
     ) {
-        if self.layout.is_none() {
-            self.layout = Some(TextLayout::new(&self.text, style, None));
+        let alignment =
+            (direction == WritingDirection::RightToLeft).then_some(content_width.max(0.0));
+        let layout = self
+            .layout
+            .get_or_insert_with(|| TextLayout::new_directed(&self.text, style, None, direction));
+        let previous = self.runs.as_ref();
+        let realign = previous.and_then(|cached| cached.alignment) != alignment;
+        if realign && let Some(width) = alignment {
+            break_rtl(&mut layout.layout, None, width);
         }
-        let stale = match &self.runs {
-            Some(cached) => cached.origin != origin || cached.color != color,
-            None => true,
-        };
-        if stale {
-            let runs = self
-                .layout
-                .as_ref()
-                .expect("the layout was just built or is cached")
+        if realign || previous.is_none_or(|cached| cached.origin != origin || cached.color != color)
+        {
+            let runs = layout
                 .glyph_runs_at(origin, color)
                 .into_iter()
                 .map(Rc::new)
                 .collect();
             self.runs = Some(CachedRuns {
                 origin,
+                alignment,
                 color,
                 runs,
             });

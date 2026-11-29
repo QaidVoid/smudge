@@ -21,15 +21,16 @@ use parley::{FontFamily, FontWeight};
 use smudge_core::element::{Element, Value};
 use smudge_core::geometry::{Color, Corners, Point, Size};
 use smudge_core::paint::{GlyphRun, PaintOp};
-use smudge_core::semantics::{Role, Semantics};
+use smudge_core::semantics::{Role, Semantics, TextSelection};
+use smudge_core::style::WritingDirection;
 use smudge_core::theme::{ColorToken, ColorValue};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Widget};
 use smudge_core::window::Cursor;
 
-use crate::a11y::{scope_selection, text_runs};
+use crate::a11y::{scope_range, scope_selection, text_runs};
 use crate::glyphs::rich_glyph_runs;
-use crate::layout::{RichLayout, SpanFont};
+use crate::layout::{RichLayout, SpanFont, break_rtl};
 use crate::style::{TextStyle, current_text_style};
 
 /// One run of text in a [`rich_text`] paragraph, with the style it sets
@@ -152,6 +153,8 @@ pub struct RichText {
     /// up the link under the pointer. `None` before the first measure and
     /// after every change that invalidates it.
     layout: Rc<RefCell<Option<RichLayout>>>,
+    direction: WritingDirection,
+    aligned_width: Cell<Option<f32>>,
     /// The width the lines were last broken at, `None` for max content, or
     /// `None` inside `None` when nothing is laid out.
     broken_width: Option<Option<f32>>,
@@ -165,7 +168,7 @@ pub struct RichText {
     painted: RefCell<Option<Painted>>,
     /// The byte range of the joined text a selection scope selected, painted
     /// under the glyphs, or `None`.
-    selected: Option<Range<usize>>,
+    selected: Option<TextSelection>,
     /// The offset of the content box from the top left of the node, as the
     /// paragraph last painted it, shared with the pointer handlers that look
     /// up the link under the pointer, whose positions are relative to the
@@ -266,6 +269,8 @@ impl RichText {
             style: TextStyle::default(),
             explicit: ExplicitStyle::default(),
             layout,
+            direction: WritingDirection::default(),
+            aligned_width: Cell::new(None),
             broken_width: None,
             min_content: None,
             links,
@@ -280,6 +285,7 @@ impl RichText {
     fn invalidate_layout(&mut self) {
         *self.layout.borrow_mut() = None;
         self.broken_width = None;
+        self.aligned_width.set(None);
         self.min_content = None;
         *self.painted.borrow_mut() = None;
     }
@@ -297,10 +303,17 @@ impl RichText {
                     .zip(self.spans.iter())
                     .map(|(range, span)| (range.clone(), span_font(&span.style)))
                     .collect();
-                *layout = Some(RichLayout::new(&self.text, &self.style, &fonts, max_width));
+                *layout = Some(RichLayout::new(
+                    &self.text,
+                    &self.style,
+                    &fonts,
+                    max_width,
+                    self.direction,
+                ));
             }
         }
         self.broken_width = Some(max_width);
+        self.aligned_width.set(None);
         *self.painted.borrow_mut() = None;
     }
 
@@ -316,6 +329,13 @@ impl RichText {
 }
 
 impl Widget for RichText {
+    fn writing_direction_changed(&mut self, direction: WritingDirection) {
+        if self.direction != direction {
+            self.direction = direction;
+            self.invalidate_layout();
+        }
+    }
+
     /// Reports the joined text as the accessible value, as a label does.
     fn semantics(&self) -> Option<Semantics> {
         let links: Vec<Range<usize>> = self
@@ -337,10 +357,13 @@ impl Widget for RichText {
         Some(Semantics {
             value: Some(self.text.clone()),
             text_runs,
-            text_selection: self
-                .selected
-                .as_ref()
-                .and_then(|range| scope_selection(range, self.text.len())),
+            text_selection: self.selected.as_ref().and_then(|range| {
+                scope_selection(
+                    *range,
+                    self.text.len(),
+                    self.direction == WritingDirection::RightToLeft,
+                )
+            }),
             links,
             ..Semantics::new(Role::Label)
         })
@@ -396,11 +419,19 @@ impl Widget for RichText {
     ///
     /// # Panics
     ///
-    /// Panics when the layout or the paint operations are already borrowed
-    /// mutably on this thread, which the paint pass cannot do: the pointer
-    /// handlers that share the layout only read it, and never while a node
-    /// paints.
+    /// Panics if paint operations are already borrowed, or if RTL
+    /// realignment cannot borrow the layout exclusively. The pointer
+    /// handlers finish reading the shared layout before paint starts.
     fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
+        let width = cx.content.width().max(0.0);
+        if self.direction == WritingDirection::RightToLeft
+            && self.aligned_width.get() != Some(width)
+            && let Some(layout) = self.layout.borrow_mut().as_mut()
+        {
+            break_rtl(&mut layout.layout, self.broken_width.flatten(), width);
+            self.aligned_width.set(Some(width));
+            *self.painted.borrow_mut() = None;
+        }
         let layout = self.layout.borrow();
         let Some(layout) = layout.as_ref() else {
             return;
@@ -415,7 +446,14 @@ impl Widget for RichText {
             y: origin.y - cx.rect.y0,
         });
         if let Some(range) = &self.selected {
-            crate::selection::paint_selected(&layout.layout, range.clone(), None, cx, out);
+            crate::selection::paint_selected(
+                &layout.layout,
+                scope_range(*range),
+                None,
+                self.direction,
+                cx,
+                out,
+            );
         }
         let mut painted = self.painted.borrow_mut();
         let current = painted.as_ref().is_some_and(|painted| {
@@ -736,7 +774,7 @@ pub(crate) fn share_layout(rich: &mut RichText, sink: LayoutSink) -> Dirty {
 }
 
 /// Writes the range a selection scope selected, and repaints when it changed.
-pub(crate) fn set_selected(rich: &mut RichText, selected: Option<Range<usize>>) -> Dirty {
+pub(crate) fn set_selected(rich: &mut RichText, selected: Option<TextSelection>) -> Dirty {
     if rich.selected == selected {
         return Dirty::Clean;
     }

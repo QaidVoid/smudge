@@ -30,7 +30,7 @@ use smudge_core::input::{Handled, ImePurpose, Key, KeyEvent};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, Semantics};
-use smudge_core::style::{Length, px};
+use smudge_core::style::{Length, WritingDirection, px};
 use smudge_core::theme::ColorToken;
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Panel, Widget, panel};
@@ -97,6 +97,12 @@ impl TextInput {
 }
 
 impl Widget for TextInput {
+    fn writing_direction_changed(&mut self, direction: WritingDirection) {
+        if self.chrome.set_direction(direction) {
+            self.placeholder.get_mut().invalidate_style();
+        }
+    }
+
     /// Reports the field's placeholder as the accessible name and its text
     /// as the accessible value, or, while it masks its text, the bullets as
     /// the value and the role of a password field.
@@ -193,6 +199,7 @@ impl Widget for TextInput {
             y: cx.content.y0 - cx.rect.y0,
         };
         self.chrome.painted.set(Some((cx.content, color, inset)));
+        self.chrome.editor.set_view_width(cx.content.width(), false);
         let (scroll_x, scroll_y) = self.chrome.place(cx.content, color);
         self.chrome
             .line_height
@@ -234,9 +241,14 @@ impl Widget for TextInput {
             && !self.placeholder.borrow().text().is_empty()
         {
             let muted = cx.theme.color(ColorToken::TEXT_MUTED);
-            self.placeholder
-                .borrow_mut()
-                .paint(&self.style, text_origin, muted, out);
+            self.placeholder.borrow_mut().paint(
+                &self.style,
+                text_origin,
+                cx.content.width(),
+                self.chrome.editor.direction(),
+                muted,
+                out,
+            );
         } else {
             paint_paragraphs(
                 &mut self.runs.borrow_mut(),
@@ -256,16 +268,7 @@ impl Widget for TextInput {
     /// one is being composed and the selection otherwise, in paint
     /// coordinates.
     fn ime_area(&self) -> Option<Rect> {
-        let (content, _, _) = self.chrome.painted.get()?;
-        let area = self.chrome.editor.ime_area();
-        let scroll_x = self.chrome.scroll_x.get();
-        let scroll_y = self.chrome.scroll_y.get();
-        Some(Rect::new(
-            content.x0 + area.x0 - scroll_x,
-            content.y0 + area.y0 - scroll_y,
-            content.x0 + area.x1 - scroll_x,
-            content.y0 + area.y1 - scroll_y,
-        ))
+        self.chrome.ime_area()
     }
 }
 

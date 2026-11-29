@@ -20,7 +20,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use smudge_core::app::App;
 use smudge_core::geometry::Rect;
 use smudge_core::semantics::SemanticsNode;
-use smudge_core::semantics::{Checked, Politeness, Role, TextOffset, TextRun};
+use smudge_core::semantics::{Checked, Politeness, Role, TextAffinity, TextOffset, TextRun};
 use smudge_core::tree::WidgetId;
 
 use accesskit::{Live, Node, NodeId, Rect as AccessKitRect, Toggled};
@@ -601,9 +601,9 @@ fn build_node(node: &SemanticsNode, scale: f32) -> Node {
 /// Returns where `offset` into the text `runs` hold lands: on the character
 /// that holds its byte, or past the last character of the last run, which
 /// is where a caret after all the text sits, in an empty last run when the
-/// text ends in a line break. An offset that ends a wrapped line lands past
-/// the last character of that line instead of on the first of the next.
-/// `ids` names the runs, in the same order, and is not empty.
+/// text ends in a line break. Upstream affinity at a run boundary chooses
+/// the end of the preceding run, except when a hard break starts a new
+/// line. `ids` names the runs in the same order and is not empty.
 fn text_position(runs: &[TextRun], ids: &[NodeId], offset: TextOffset) -> accesskit::TextPosition {
     let byte = offset.byte;
     for (index, (run, id)) in runs.iter().zip(ids).enumerate() {
@@ -611,11 +611,17 @@ fn text_position(runs: &[TextRun], ids: &[NodeId], offset: TextOffset) -> access
         for (character, length) in run.character_lengths.iter().enumerate() {
             let end = at + usize::from(*length);
             if (at..end).contains(&byte) {
-                let wrapped = index > 0 && !runs[index - 1].text.ends_with('\n');
-                if offset.ends_line && byte == run.start && !run.continues_line && wrapped {
+                if offset.affinity == TextAffinity::Upstream
+                    && byte == run.start
+                    && let Some(previous) = index.checked_sub(1)
+                    && runs[previous].start + runs[previous].text.len() == byte
+                    && !runs[previous].text.ends_with([
+                        '\n', '\r', '\u{0b}', '\u{0c}', '\u{85}', '\u{2028}', '\u{2029}',
+                    ])
+                {
                     return accesskit::TextPosition {
-                        node: ids[index - 1],
-                        character_index: runs[index - 1].character_lengths.len(),
+                        node: ids[previous],
+                        character_index: runs[previous].character_lengths.len(),
                     };
                 }
                 return accesskit::TextPosition {

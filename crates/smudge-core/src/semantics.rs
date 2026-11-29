@@ -262,11 +262,20 @@ pub struct TextOffset {
     /// The byte offset into the text, on a character boundary. The length
     /// of the text names its end.
     pub byte: usize,
-    /// Whether the place sits at the end of the line before `byte` rather
-    /// than at the start of the line after it, which tells the two apart
-    /// where a line wraps: a caret moved to the end of a wrapped line sits
-    /// there.
-    pub ends_line: bool,
+    /// Which adjacent character the place belongs to when the same byte
+    /// has two visual positions, such as at a line wrap or a change in
+    /// text direction.
+    pub affinity: TextAffinity,
+}
+
+/// The side of a logical text boundary that a [`TextOffset`] belongs to.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TextAffinity {
+    /// The position immediately after the preceding character in reading order.
+    Upstream,
+    /// The position immediately before the following character in reading order.
+    #[default]
+    Downstream,
 }
 
 /// The most characters one [`TextRun`] holds, since a screen reader indexes

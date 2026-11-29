@@ -4,7 +4,11 @@ use super::{Endpoint, Order, block_range, carried, join, ordered};
 
 /// An end in the block of `key` at `offset`.
 fn end(key: u32, offset: usize) -> Endpoint<u32> {
-    Endpoint { key, offset }
+    Endpoint {
+        key,
+        offset,
+        affinity: Default::default(),
+    }
 }
 
 /// The order of `keys`.

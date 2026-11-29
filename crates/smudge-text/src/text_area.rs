@@ -24,7 +24,7 @@ use smudge_core::input::{Handled, Key, KeyEvent};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, Semantics};
-use smudge_core::style::Length;
+use smudge_core::style::{Length, WritingDirection};
 use smudge_core::theme::ColorToken;
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Panel, Widget};
@@ -98,6 +98,12 @@ impl TextArea {
 }
 
 impl Widget for TextArea {
+    fn writing_direction_changed(&mut self, direction: WritingDirection) {
+        if self.chrome.set_direction(direction) {
+            self.placeholder.get_mut().invalidate_style();
+        }
+    }
+
     /// Reports the area's placeholder as the accessible name and its text
     /// as the accessible value.
     ///
@@ -162,9 +168,7 @@ impl Widget for TextArea {
         // The body measured the text at this width already; a layout that
         // gave the body another width than the content box still paints
         // the text wrapped to the box it shows in.
-        self.chrome
-            .editor
-            .set_wrap_width(Some(cx.content.width().max(0.0)));
+        self.chrome.editor.set_view_width(cx.content.width(), true);
         let (scroll_x, scroll_y) = self.chrome.place(cx.content, color);
         self.chrome
             .line_height
@@ -206,9 +210,14 @@ impl Widget for TextArea {
             && !self.placeholder.borrow().text().is_empty()
         {
             let muted = cx.theme.color(ColorToken::TEXT_MUTED);
-            self.placeholder
-                .borrow_mut()
-                .paint(&self.style, text_origin, muted, out);
+            self.placeholder.borrow_mut().paint(
+                &self.style,
+                text_origin,
+                cx.content.width(),
+                self.chrome.editor.direction(),
+                muted,
+                out,
+            );
         } else {
             let top = scroll_y;
             let bottom = scroll_y + cx.content.height();
@@ -230,16 +239,7 @@ impl Widget for TextArea {
     /// one is being composed and the selection otherwise, in paint
     /// coordinates.
     fn ime_area(&self) -> Option<Rect> {
-        let (content, _, _) = self.chrome.painted.get()?;
-        let area = self.chrome.editor.ime_area();
-        let scroll_x = self.chrome.scroll_x.get();
-        let scroll_y = self.chrome.scroll_y.get();
-        Some(Rect::new(
-            content.x0 + area.x0 - scroll_x,
-            content.y0 + area.y0 - scroll_y,
-            content.x0 + area.x1 - scroll_x,
-            content.y0 + area.y1 - scroll_y,
-        ))
+        self.chrome.ime_area()
     }
 }
 

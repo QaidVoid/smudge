@@ -1,5 +1,6 @@
 use proptest::prelude::*;
 use smudge_core::reactive::prelude::*;
+use smudge_core::semantics::TextAffinity;
 
 use super::{Editor, MASK, ParagraphTable, SNAPSHOTS, grapheme_index};
 
@@ -317,7 +318,7 @@ fn the_selection_keeps_which_end_moves() {
 }
 
 #[test]
-fn a_caret_moved_to_the_end_of_a_wrapped_line_says_it_ends_the_line() {
+fn a_caret_moved_to_the_end_of_a_wrapped_line_has_upstream_affinity() {
     let editor = editor_with("word word word");
     editor.set_wrap_width(Some(60.0));
     editor.move_to_start();
@@ -325,7 +326,7 @@ fn a_caret_moved_to_the_end_of_a_wrapped_line_says_it_ends_the_line() {
     let (runs, selection) = editor.accessible_text(smudge_core::geometry::Point::default());
     assert!(runs.len() > 1, "the text wraps");
     assert_eq!(selection.focus.byte, runs[1].start);
-    assert!(selection.focus.ends_line);
+    assert_eq!(selection.focus.affinity, TextAffinity::Upstream);
 }
 
 #[test]
@@ -360,10 +361,14 @@ fn a_caret_moved_past_a_line_separator_starts_the_next_line() {
     editor.move_right();
     let (_, selection) = editor.accessible_text(smudge_core::geometry::Point::default());
     assert_eq!(selection.focus.byte, 5);
-    assert!(
-        !selection.focus.ends_line,
-        "past a line break the caret paints at the start of the next line"
-    );
+    let caret = editor.cursor_geometry(1.0).expect("the editor has a caret");
+    let (runs, _) = editor.accessible_text(smudge_core::geometry::Point::default());
+    let next = runs
+        .iter()
+        .find(|run| run.text == "cd")
+        .expect("the next line has a run");
+    assert_eq!(caret.x0, next.bounds.x0, "the caret starts the next line");
+    assert!((next.bounds.y0..next.bounds.y1).contains(&((caret.y0 + caret.y1) / 2.0)));
 }
 
 /// One step of a masked editing session.

@@ -16,8 +16,7 @@
 //! one, which may name a theme token, and otherwise the ambient style's
 //! color, which defaults to the theme's text token.
 
-use std::cell::RefCell;
-use std::ops::Range;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use parley::FontFamily;
@@ -27,15 +26,16 @@ use smudge_core::element::Value;
 use smudge_core::geometry::{Color, Corners, Point, Size};
 use smudge_core::paint::GlyphRun;
 use smudge_core::paint::PaintOp;
-use smudge_core::semantics::{Role, Semantics};
+use smudge_core::semantics::{Role, Semantics, TextSelection};
+use smudge_core::style::WritingDirection;
 use smudge_core::tree::Dirty;
 use smudge_core::widget::AvailableSpace;
 use smudge_core::widget::MeasureInput;
 use smudge_core::widget::PaintCx;
 use smudge_core::widget::Widget;
 
-use crate::a11y::{Hidden, scope_selection, text_runs};
-use crate::layout::TextLayout;
+use crate::a11y::{Hidden, scope_range, scope_selection, text_runs};
+use crate::layout::{TextLayout, break_rtl};
 use crate::style::TextStyle;
 use crate::style::current_text_style;
 
@@ -64,6 +64,8 @@ pub struct Label {
     /// width re-breaks its lines instead of shaping the text again, which is
     /// what keeps a layout engine's repeated measure calls for one node cheap.
     layout: LayoutSlot,
+    direction: WritingDirection,
+    aligned_width: Cell<Option<f32>>,
     /// The width the lines of [`Label::layout`] were last broken at, `None`
     /// for max content, or `None` inside `None` when nothing is laid out.
     broken_width: Option<Option<f32>>,
@@ -87,14 +89,14 @@ pub struct Label {
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum LayoutSlot {
     /// The label alone holds the layout.
-    Own(Option<TextLayout>),
+    Own(RefCell<Option<TextLayout>>),
     /// The label shares the layout with its selection.
     Shared {
         /// The layout, which the scope's drag handler reads.
         layout: Rc<RefCell<Option<TextLayout>>>,
         /// The byte range of the text the scope selected, painted under the
         /// glyphs, or `None`.
-        selected: Option<Range<usize>>,
+        selected: Option<TextSelection>,
     },
 }
 
@@ -103,18 +105,18 @@ impl LayoutSlot {
     ///
     /// # Panics
     ///
-    /// Panics when a shared layout is borrowed mutably, which only the
-    /// label's own measure does, never while it paints or a handler reads.
+    /// Panics when the layout is borrowed mutably. Measurement and paint
+    /// finish changing the layout before borrowing it to read.
     fn with<R>(&self, f: impl FnOnce(Option<&TextLayout>) -> R) -> R {
         match self {
-            LayoutSlot::Own(layout) => f(layout.as_ref()),
+            LayoutSlot::Own(layout) => f(layout.borrow().as_ref()),
             LayoutSlot::Shared { layout, .. } => f(layout.borrow().as_ref()),
         }
     }
 
     /// Returns the range a selection scope selected, when the label is
     /// selectable and part of the selection.
-    fn selected(&self) -> Option<&Range<usize>> {
+    fn selected(&self) -> Option<&TextSelection> {
         match self {
             LayoutSlot::Own(_) => None,
             LayoutSlot::Shared { selected, .. } => selected.as_ref(),
@@ -127,9 +129,9 @@ impl LayoutSlot {
     ///
     /// Panics when a shared layout is already borrowed, which a handler
     /// reading it never is while the label measures.
-    fn with_mut<R>(&mut self, f: impl FnOnce(&mut Option<TextLayout>) -> R) -> R {
+    fn with_mut<R>(&self, f: impl FnOnce(&mut Option<TextLayout>) -> R) -> R {
         match self {
-            LayoutSlot::Own(layout) => f(layout),
+            LayoutSlot::Own(layout) => f(&mut layout.borrow_mut()),
             LayoutSlot::Shared { layout, .. } => f(&mut layout.borrow_mut()),
         }
     }
@@ -155,7 +157,9 @@ impl Label {
             style: TextStyle::default(),
             explicit: ExplicitStyle::default(),
             max_lines: None,
-            layout: LayoutSlot::Own(None),
+            layout: LayoutSlot::Own(RefCell::new(None)),
+            direction: WritingDirection::default(),
+            aligned_width: Cell::new(None),
             broken_width: None,
             min_content: None,
             runs: RefCell::new(None),
@@ -167,12 +171,20 @@ impl Label {
     fn invalidate_layout(&mut self) {
         self.layout.with_mut(|layout| *layout = None);
         self.broken_width = None;
+        self.aligned_width.set(None);
         self.min_content = None;
         *self.runs.borrow_mut() = None;
     }
 }
 
 impl Widget for Label {
+    fn writing_direction_changed(&mut self, direction: WritingDirection) {
+        if self.direction != direction {
+            self.direction = direction;
+            self.invalidate_layout();
+        }
+    }
+
     /// Reports the text as the accessible value.
     ///
     /// The role is what an accessibility backend maps a static text to, and
@@ -193,10 +205,13 @@ impl Widget for Label {
         Some(Semantics {
             value: Some(self.text.clone()),
             text_runs,
-            text_selection: self
-                .layout
-                .selected()
-                .and_then(|range| scope_selection(range, self.text.len())),
+            text_selection: self.layout.selected().and_then(|range| {
+                scope_selection(
+                    *range,
+                    self.text.len(),
+                    self.direction == WritingDirection::RightToLeft,
+                )
+            }),
             ..Semantics::new(Role::Label)
         })
     }
@@ -212,9 +227,9 @@ impl Widget for Label {
     /// [`AvailableSpace::MinContent`] request gets the text wrapped at every
     /// opportunity, whose width is its longest unbreakable word, so a label
     /// in a row too narrow for it can shrink and wrap instead of overflowing
-    /// and squeezing its siblings. A label capped to one line answers with
-    /// its ellipsis alone and one line of height, since it can cut any text
-    /// down to that. Under a cap of more lines, the min-content height stays
+    /// and squeezing its siblings. A label capped to one line can answer
+    /// with its ellipsis alone and one line of height when ellipsis
+    /// truncation is supported. Under a cap of more lines, the min-content height stays
     /// the full text's, since it answers what the text needs rather than what
     /// the cap shows; the line cap reports its height at a definite width.
     ///
@@ -285,6 +300,18 @@ impl Widget for Label {
     /// the paint pass cannot do: it paints one node at a time and a widget
     /// never paints its own node again from inside the call.
     fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
+        let width = cx.content.width().max(0.0);
+        if self.direction == WritingDirection::RightToLeft
+            && self.aligned_width.get() != Some(width)
+        {
+            self.layout.with_mut(|layout| {
+                if let Some(layout) = layout {
+                    break_rtl(&mut layout.layout, self.broken_width.flatten(), width);
+                    self.aligned_width.set(Some(width));
+                    *self.runs.borrow_mut() = None;
+                }
+            });
+        }
         self.layout
             .with(|layout| self.paint_layout(layout, cx, out));
     }
@@ -300,8 +327,9 @@ impl Label {
         if let Some(range) = self.layout.selected() {
             crate::selection::paint_selected(
                 &layout.layout,
-                range.clone(),
+                scope_range(*range),
                 Some(layout.size().height),
+                self.direction,
                 cx,
                 out,
             );
@@ -367,12 +395,13 @@ impl Label {
     /// longest unbreakable word off the lines, which truncation would
     /// shorten, so it asks for the untruncated break.
     fn shape_and_break(&mut self, max_width: Option<f32>) {
-        let (text, style) = (&self.text, &self.style);
+        let (text, style, direction) = (&self.text, &self.style, self.direction);
         self.layout.with_mut(|layout| match layout {
             Some(layout) => layout.rebreak(max_width),
-            None => *layout = Some(TextLayout::new(text, style, max_width)),
+            None => *layout = Some(TextLayout::new_directed(text, style, max_width, direction)),
         });
         self.broken_width = Some(max_width);
+        self.aligned_width.set(None);
         *self.runs.borrow_mut() = None;
     }
 
@@ -452,9 +481,10 @@ pub trait LabelExt: Sized {
     /// wider than the label, keeps its first `max_lines` and ends the last
     /// one with an ellipsis, cut back on a cluster boundary so the whole fits
     /// the width the label wraps at. A width below the ellipsis's own advance
-    /// leaves it standing alone and past the width. Right-to-left text keeps
-    /// its first lines without an ellipsis, and so does text in fonts that
-    /// map neither an ellipsis nor a full stop. `None`, the default, shows
+    /// leaves it standing alone and past the width. A right-to-left paragraph
+    /// keeps its first lines without an ellipsis, even when it contains only
+    /// Latin text. Text in fonts that map neither an ellipsis nor a full stop
+    /// is truncated without an ellipsis. `None`, the default, shows
     /// every line. The accessible value keeps the full text either way. The
     /// cap can change what the label measures, so the node is laid out
     /// again, without shaping the text again.
@@ -626,7 +656,7 @@ pub(crate) fn share_layout(label: &mut Label, shared: Rc<RefCell<Option<TextLayo
 }
 
 /// Writes the range a selection scope selected, and repaints when it changed.
-pub(crate) fn set_selected(label: &mut Label, range: Option<Range<usize>>) -> Dirty {
+pub(crate) fn set_selected(label: &mut Label, range: Option<TextSelection>) -> Dirty {
     let LayoutSlot::Shared { selected, .. } = &mut label.layout else {
         return Dirty::Clean;
     };
