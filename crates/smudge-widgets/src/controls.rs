@@ -13,7 +13,7 @@ use smudge_core::paint::PaintOp;
 use smudge_core::path::{LineCap, LineJoin, Path, PathPaint, Stroke};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Checked, Role, Semantics, ValueRange};
-use smudge_core::style::{Align, Edges, Justify, Length, pct, px};
+use smudge_core::style::{Align, Edges, Justify, Length, WritingDirection, pct, px};
 use smudge_core::theme::{ColorToken, ColorValue, RadiusToken};
 use smudge_core::timer::{self, TimerHandle};
 use smudge_core::tree::Dirty;
@@ -211,9 +211,18 @@ pub(crate) const TRACK_INSET: f32 = 8.0;
 pub struct SliderArea {
     /// The length of the track, as the last paint found it.
     track: Rc<Cell<f32>>,
+    direction: Option<RwSignal<WritingDirection>>,
 }
 
 impl Widget for SliderArea {
+    fn writing_direction_changed(&mut self, direction: WritingDirection) {
+        if let Some(current) = &self.direction
+            && current.read(|value| *value != direction)
+        {
+            current.set(direction);
+        }
+    }
+
     /// Records the length of the track, and draws nothing of its own.
     fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
         self.track.set(cx.content.width() - 2.0 * TRACK_INSET);
@@ -237,9 +246,10 @@ fn value_share(value: &RwSignal<f64>, range: &RangeInclusive<f64>) -> f32 {
 /// bound to `value`.
 ///
 /// A press or a drag along the track sets the number under the pointer.
-/// Left and Down step it down, Right and Up step it up, Page Up and Page
-/// Down by ten steps, and Home and End go to the ends of the range
-/// whatever the step divides.
+/// The minimum is at the reading start. The horizontal arrows move the
+/// thumb in their physical direction. Down steps the value down and Up
+/// steps it up, Page Up and Page Down step it by ten steps, and Home and
+/// End go to the minimum and maximum whatever the step divides.
 /// Every number it sets lies on a step and inside the range, a negative
 /// step counts as its size, and the steps count from the range's start. A
 /// screen reader hears a slider with its number and range. Give it a name
@@ -255,10 +265,11 @@ fn value_share(value: &RwSignal<f64>, range: &RangeInclusive<f64>) -> f32 {
 #[track_caller]
 pub fn slider(value: RwSignal<f64>, range: RangeInclusive<f64>, step: f64) -> Element<SliderArea> {
     let (filled, spanned) = (value.clone(), range.clone());
-    slider_with_track(
+    slider_on_track(
         value,
         range,
         step,
+        Some(crate::signal(WritingDirection::LeftToRight)),
         panel()
             .absolute()
             .inset(Edges {
@@ -293,13 +304,32 @@ pub(crate) fn slider_with_track(
     step: f64,
     track: impl IntoElement,
 ) -> Element<SliderArea> {
+    slider_on_track(value, range, step, None, track)
+}
+
+#[track_caller]
+fn slider_on_track(
+    value: RwSignal<f64>,
+    range: RangeInclusive<f64>,
+    step: f64,
+    direction: Option<RwSignal<WritingDirection>>,
+    track: impl IntoElement,
+) -> Element<SliderArea> {
     let step = step.abs();
     let width = Rc::new(Cell::new(0.0_f32));
+    let (pointer_direction, key_direction, thumb_direction) =
+        (direction.clone(), direction.clone(), direction.clone());
     // The pointer's offset from the start of the track, from its offset
     // from the node's corner.
     let along = |x: f32| x - RING - TRACK_INSET;
     let (sized, spanned) = (value.clone(), range.clone());
-    let thumb_share = move || value_share(&sized, &spanned);
+    let thumb_share = move || {
+        horizontal_position(
+            value_share(&sized, &spanned),
+            100.0,
+            slider_direction(&thumb_direction),
+        )
+    };
 
     let set_at = {
         let (value, range, width) = (value.clone(), range.clone(), Rc::clone(&width));
@@ -308,7 +338,8 @@ pub(crate) fn slider_with_track(
             if across <= 0.0 {
                 return;
             }
-            let fraction = f64::from((x / across).clamp(0.0, 1.0));
+            let position = horizontal_position(x, across, slider_direction(&pointer_direction));
+            let fraction = f64::from((position / across).clamp(0.0, 1.0));
             let (min, max) = (*range.start(), *range.end());
             let next = snap(min + fraction * (max - min), &range, step);
             if next.is_finite() && value.get() != next {
@@ -321,7 +352,7 @@ pub(crate) fn slider_with_track(
         let (value, range) = (value.clone(), range.clone());
         move |key: &Key| -> Option<(f64, bool)> {
             let current = snap(value.get(), &range, step);
-            match key {
+            match crate::reading_key(key, slider_direction(&key_direction)) {
                 Key::ArrowLeft | Key::ArrowDown => Some((current - step, false)),
                 Key::ArrowRight | Key::ArrowUp => Some((current + step, false)),
                 Key::PageDown => Some((current - 10.0 * step, false)),
@@ -336,6 +367,7 @@ pub(crate) fn slider_with_track(
     let reported = range.clone();
     Element::new(SliderArea {
         track: Rc::clone(&width),
+        direction,
     })
     .height(px(20.0))
     .min_width(px(80.0))
@@ -407,7 +439,21 @@ pub(crate) fn slider_with_track(
     )
 }
 
-/// The pointer's offset from the start of a range slider's track, from its
+fn slider_direction(direction: &Option<RwSignal<WritingDirection>>) -> WritingDirection {
+    direction
+        .as_ref()
+        .map_or(WritingDirection::LeftToRight, Get::get)
+}
+
+fn horizontal_position(position: f32, length: f32, direction: WritingDirection) -> f32 {
+    if direction == WritingDirection::RightToLeft {
+        length - position
+    } else {
+        position
+    }
+}
+
+/// The pointer's offset from the left edge of a range slider's track, from its
 /// offset from the node's corner. The surface keeps a transparent ring
 /// reserve like every control, so its content starts one ring in.
 fn along_track(x: f32) -> f32 {
@@ -446,8 +492,8 @@ fn range_thumb(
         .disabled(disabled)
         .focusable()
         .on_pointer_down(move |at| grabs(at.x))
-        .on_key(move |event| {
-            if event.pressed && steps_with(&event.key) {
+        .on_key_with_direction(move |event, direction| {
+            if event.pressed && steps_with(crate::reading_key(&event.key, direction)) {
                 Handled::Yes
             } else {
                 Handled::No
@@ -540,6 +586,7 @@ impl IntoElement for RangeSlider {
             )
         });
         let width = Rc::new(Cell::new(0.0_f32));
+        let direction = crate::signal(WritingDirection::LeftToRight);
         let grabbed: Rc<Cell<Option<bool>>> = Rc::new(Cell::new(None));
         let grab_offset: Rc<Cell<f32>> = Rc::new(Cell::new(0.0));
         let stopped = |high_side: bool, next: f64, stop_at: f64| {
@@ -570,7 +617,14 @@ impl IntoElement for RangeSlider {
             move || share(false)
         };
         let high_share = move || share(true);
-        let (low_lane, high_lane) = (low_share.clone(), high_share.clone());
+        let low_lane = {
+            let (share, direction) = (low_share.clone(), direction.clone());
+            move || horizontal_position(share(), 100.0, direction.get())
+        };
+        let high_lane = {
+            let (share, direction) = (high_share.clone(), direction.clone());
+            move || horizontal_position(share(), 100.0, direction.get())
+        };
         let place = {
             let (low, high, range, width) =
                 (low.clone(), high.clone(), range.clone(), Rc::clone(&width));
@@ -692,8 +746,14 @@ impl IntoElement for RangeSlider {
         );
         // The ring shows around the focused thumb, so the reserve stays
         // transparent.
+        let along = {
+            let (direction, width) = (direction.clone(), Rc::clone(&width));
+            move |x| horizontal_position(along_track(x), width.get(), direction.get())
+        };
+        let press_along = along.clone();
         let mut area = Element::new(SliderArea {
             track: Rc::clone(&width),
+            direction: Some(direction.clone()),
         })
         .height(px(20.0))
         .min_width(px(80.0))
@@ -721,7 +781,7 @@ impl IntoElement for RangeSlider {
         )
         .keeps_focus()
         .on_pointer_down(move |at| {
-            let along = along_track(at.x);
+            let along = press_along(at.x);
             let which = press_near(along);
             press_grab.set(Some(which));
             press_offset.set(0.0);
@@ -729,7 +789,7 @@ impl IntoElement for RangeSlider {
         })
         .on_drag(move |step| match step {
             Drag::Moved(at) => {
-                let along = along_track(at.x) - drag_offset.get();
+                let along = along(at.x - drag_offset.get());
                 let which = drag_grab.get().unwrap_or_else(|| {
                     let which = drag_near(along);
                     drag_grab.set(Some(which));
@@ -760,11 +820,20 @@ impl IntoElement for RangeSlider {
                 .child(
                     panel()
                         .absolute()
-                        .inset(move || Edges {
-                            left: Length::Percent(low_share()),
-                            right: Length::Percent(100.0 - high_share()),
-                            top: px(0.0),
-                            bottom: px(0.0),
+                        .inset(move || {
+                            let (start, end) = (low_share(), 100.0 - high_share());
+                            let (left, right) = if direction.get() == WritingDirection::RightToLeft
+                            {
+                                (end, start)
+                            } else {
+                                (start, end)
+                            };
+                            Edges {
+                                left: Length::Percent(left),
+                                right: Length::Percent(right),
+                                top: px(0.0),
+                                bottom: px(0.0),
+                            }
                         })
                         .corner_radius(2.0)
                         .background(ColorToken::ACCENT),
@@ -821,7 +890,9 @@ impl IntoElement for RangeSlider {
 ///
 /// Each thumb is its own Tab stop, and the arrows step the thumb the
 /// keyboard is on, Page Up and Page Down by ten steps, and Home and End to
-/// the ends of the range. The arrows and the page keys land on steps of
+/// the ends of the range. The minimum is at the reading start and the
+/// horizontal arrows move the focused thumb in their physical direction.
+/// The arrows and the page keys land on steps of
 /// [`RangeSlider::step`], counted from the range's start, and a press or a
 /// drag lands on the nearest step, or on a hundredth of the range when the
 /// app set no step. A thumb that meets the other stops at whatever value
@@ -1466,13 +1537,12 @@ fn radio_option<T: PartialEq + Clone + 'static>(
 /// The group is one Tab stop: Tab enters it at the chosen choice, or at the
 /// first when no choice matches `selected`, and the next Tab leaves it. The
 /// arrow keys move the choice and the focus together, Down and Right to the
-/// next choice and Up and Left to the one before it, wrapping at the ends,
-/// and a press on a choice, or Enter or Space on the focused one, chooses
-/// it. An arrow whose choice already holds the focus, because it is the
-/// only one enabled or the walk has come back around to it, still chooses
-/// it. A disabled choice can be neither chosen nor focused, and the arrows
-/// pass it over, as does an arrow that reaches a group whose focused choice
-/// was just disabled. A screen reader hears a group, named by
+/// next choice and Up and Left to the one before it, wrapping at the ends.
+/// Left and Right swap in a right-to-left group. A press on a choice, or
+/// Enter or Space on the focused one, chooses it. If an arrow lands on the
+/// already focused choice, it still chooses it. A disabled choice can be
+/// neither chosen nor focused. The arrows skip it, even when it was
+/// disabled while focused. A screen reader hears a group, named by
 /// [`RadioGroup::accessible_label`], of radio buttons, the chosen one
 /// checked, each with its place in the set of choices.
 ///

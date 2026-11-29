@@ -308,3 +308,23 @@ fn the_projection_reports_counts_and_indexes() {
         assert_eq!(cell.column_index, Some(at % 2), "the cell names its column");
     }
 }
+
+#[test]
+fn rtl_table_header_and_body_scroll_toward_the_same_columns() {
+    let rows = RwSignal::new(Rc::from([0, 1, 2]));
+    let mut harness = table_window(rows, 3);
+    harness
+        .app()
+        .set_writing_direction(smudge_core::style::WritingDirection::RightToLeft);
+    harness.settle();
+    harness.move_to(POINTER);
+    let start = |harness: &mut Harness, role| first_role(harness, role).bounds.x0;
+    assert_eq!(start(&mut harness, Role::ColumnHeader), 120.0);
+    assert_eq!(start(&mut harness, Role::Cell), 120.0);
+    wheel(&mut harness, 45.0, 0.0);
+    let report = harness.frame();
+    assert_eq!(start(&mut harness, Role::ColumnHeader), 165.0);
+    assert_eq!(start(&mut harness, Role::Cell), 165.0);
+    assert_eq!(report.nodes_painted, 0);
+    harness.assert_matches_full_repaint();
+}

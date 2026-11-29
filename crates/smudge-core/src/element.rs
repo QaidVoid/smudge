@@ -2914,8 +2914,10 @@ impl<W: Widget> Element<W> {
     /// While the focus is inside the node, or a key starts at it because it
     /// is the focus trap that holds the keyboard, Down and Up step through a
     /// [`Direction::Column`], Right and Left through a [`Direction::Row`],
-    /// wrapping at both ends, Home and End go to the first and the last, and
-    /// a letter goes to the next node whose accessible name starts with it.
+    /// wrapping at both ends. In a right-to-left row, Left goes to the next
+    /// node and Right to the one before it. Home and End go to the first and
+    /// the last, and a letter goes to the next node whose accessible name
+    /// starts with it.
     /// Disabled and hidden nodes are passed over. Only the nearest such node
     /// around the focus moves it, so a nested one keeps its keys and the one
     /// around it never steps into it. Inside an overlay the node takes these
@@ -2947,8 +2949,9 @@ impl<W: Widget> Element<W> {
     /// arrow key, as a radio group does.
     ///
     /// The arrows all walk the same order, wrapping at both ends: Down and
-    /// Right go to the next node, Up and Left to the one before it, and
-    /// Home and End go to the first and the last. Disabled and hidden nodes
+    /// Right go to the next node, and Up and Left to the one before it.
+    /// Right and Left swap in a right-to-left group. Home and End go to the
+    /// first and the last. Disabled and hidden nodes
     /// are passed over, and a letter goes to the next node whose accessible
     /// name starts with it, exactly as
     /// [`navigate_with_arrows`](Self::navigate_with_arrows) walks them along
@@ -3371,7 +3374,42 @@ impl<W: Widget> Element<W> {
     /// assert_eq!(enters.get(), 1);
     /// ```
     pub fn on_key(mut self, handler: impl FnMut(&KeyEvent) -> Handled + 'static) -> Self {
-        self.handlers.on_key = Some(Box::new(crate::hot::wrap1_ref_mut(handler)));
+        let mut handler = crate::hot::wrap1_ref_mut(handler);
+        self.handlers.on_key = Some(Box::new(move |event, _| handler(event)));
+        self.focusable = true;
+        self
+    }
+
+    /// Receives keys like [`on_key`](Self::on_key), with the resolved writing
+    /// direction of this node. A key bubbling from a descendant uses this
+    /// node's direction, even if the descendant has a different override.
+    /// The event itself is unchanged.
+    ///
+    /// This makes the node focusable and replaces any previous key handler
+    /// set on it.
+    ///
+    /// ```
+    /// use smudge_core::input::{Handled, Key};
+    /// use smudge_core::style::WritingDirection;
+    /// use smudge_core::widget::panel;
+    ///
+    /// let control = panel().on_key_with_direction(|event, direction| {
+    ///     let forward = match direction {
+    ///         WritingDirection::LeftToRight => Key::ArrowRight,
+    ///         WritingDirection::RightToLeft => Key::ArrowLeft,
+    ///     };
+    ///     if event.pressed && event.key == forward {
+    ///         Handled::Yes
+    ///     } else {
+    ///         Handled::No
+    ///     }
+    /// });
+    /// ```
+    pub fn on_key_with_direction(
+        mut self,
+        handler: impl FnMut(&KeyEvent, WritingDirection) -> Handled + 'static,
+    ) -> Self {
+        self.handlers.on_key = Some(Box::new(crate::hot::wrap2_ref_mut(handler)));
         self.focusable = true;
         self
     }
@@ -3435,10 +3473,11 @@ impl<W: Widget> Element<W> {
     /// the focused node is absolutely positioned does not scroll, because its
     /// offset never moves that child. Each one moves its offset on each axis
     /// by the least that brings the focused node inside its content box, or
-    /// aligns the node's top or left with the content box's when the node is
-    /// taller or wider than it. Each coordinate stays between zero and the
-    /// furthest its flowing content reaches on that axis, so a node whose
-    /// content is no wider than its box never moves sideways. An
+    /// aligns the node's top or horizontal reading start with the content
+    /// box's when the node is taller or wider than it. Each coordinate stays
+    /// between zero and the furthest its flowing content reaches on that
+    /// axis. The handler receives the physical scroll offset, which is
+    /// negative on the horizontal axis in a right-to-left container. An
     /// ancestor further up reveals the part of the node that the one inside
     /// it shows, so nested views each scroll. A node already in view moves
     /// nothing, and the handler then does not run. A pointer press that

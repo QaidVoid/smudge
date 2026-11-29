@@ -24,12 +24,12 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use smudge_core::element::{Element, IntoElement, Value};
-use smudge_core::geometry::{Point, Size};
+use smudge_core::geometry::{Point, Rect, Size};
 use smudge_core::input::{Drag, Handled};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, Semantics};
-use smudge_core::style::{Align, Direction, Edges, Length, Overflow, pct, px};
+use smudge_core::style::{Align, Direction, Edges, Length, Overflow, WritingDirection, pct, px};
 use smudge_core::theme::ColorToken;
 use smudge_core::timer::{TimerHandle, every};
 use smudge_core::tree::Dirty;
@@ -117,6 +117,7 @@ struct ScrollChrome {
     /// Which way the view scrolls, which [`ScrollExt::axis`] sets while the
     /// view is built.
     axis: Cell<ScrollAxis>,
+    direction: RwSignal<WritingDirection>,
     /// Whether the view is a virtual list's, which scrolls up and down only,
     /// whatever axis it is given.
     list: bool,
@@ -152,6 +153,14 @@ struct ScrollChrome {
 }
 
 impl ScrollChrome {
+    fn rtl(&self) -> bool {
+        self.direction.get() == WritingDirection::RightToLeft
+    }
+
+    fn horizontal_physical(&self, offset: f32) -> f32 {
+        if self.rtl() { -offset } else { offset }
+    }
+
     /// Returns the current vertical offset signal, whichever one
     /// [`ScrollExt::offset`] installed.
     fn signal(&self) -> RwSignal<f32> {
@@ -213,9 +222,16 @@ impl ScrollChrome {
 pub struct ScrollView {
     /// The state shared with the wheel handler and the bindings.
     chrome: Rc<ScrollChrome>,
+    bounds: Option<RwSignal<Option<Rect>>>,
 }
 
 impl Widget for ScrollView {
+    fn writing_direction_changed(&mut self, direction: WritingDirection) {
+        if self.chrome.direction.read(|current| *current != direction) {
+            self.chrome.direction.set(direction);
+        }
+    }
+
     /// Reports the view as a scrollable region.
     fn semantics(&self) -> Option<Semantics> {
         Some(Semantics::new(Role::ScrollView))
@@ -236,6 +252,9 @@ impl Widget for ScrollView {
             },
         );
         report(&self.chrome.visible_height, visible);
+        if let Some(bounds) = &self.bounds {
+            report(bounds, cx.content);
+        }
         Panel.paint(cx, out);
     }
 }
@@ -288,14 +307,15 @@ fn clamp_offset(desired: f32, max: f32) -> f32 {
 /// full height, however tall that is. A wheel scroll moves the content up
 /// while the pointer is over the view, clamped so the content's bottom edge
 /// never rises above the bottom of the view's content box, and a thin thumb
-/// at the right edge shows the position while the content overflows. The
-/// view decides by the axis a wheel event mostly goes: an event it cannot
-/// move by that way, because it already reached that end or does not scroll
-/// that way, goes on to the views around it, so a page scrolls on past a
-/// view inside it.
+/// at the reading end edge shows the position while the content overflows.
+/// It sits on the left in right-to-left views. If the view cannot scroll
+/// along the dominant axis of a wheel event, the event passes to the views
+/// around it. This lets a page keep scrolling past an inner view that has
+/// reached its end or scrolls along a different axis.
 /// Dragging the thumb scrolls the view by the content's share of each pixel
 /// it moves, held to the content's ends, and a press on the track beside the
-/// thumb scrolls one page, the height the view shows, toward the press.
+/// thumb scrolls one page, the distance the view shows along that axis,
+/// toward the press.
 /// [`ScrollExt::axis`] makes the view scroll sideways or both ways instead,
 /// with a second scrollbar along the bottom edge that drags and pages the
 /// same way, and in a view that scrolls both ways each scrollbar stops short
@@ -307,10 +327,9 @@ fn clamp_offset(desired: f32, max: f32) -> f32 {
 /// When the keyboard focus moves to a node inside the view that is out of
 /// view, the view scrolls to show it, for every move that
 /// [`Element::on_reveal`] lists: the least it takes to bring the node to its
-/// nearest edge, or to align its top or left when the node is taller or
-/// wider than the view.
-/// Nested views each scroll. A pointer press that focuses a node scrolls
-/// nothing.
+/// nearest edge. If the node is too tall or too wide, the view aligns its
+/// top or horizontal reading start instead. Nested views each scroll. A
+/// pointer press that focuses a node scrolls nothing.
 ///
 /// The offset can be controlled from outside through a signal, with
 /// [`ScrollExt::offset`]:
@@ -339,12 +358,24 @@ fn clamp_offset(desired: f32, max: f32) -> f32 {
 /// lets a view mount at a remembered position.
 #[track_caller]
 pub fn scroll(content: impl IntoElement) -> Element<ScrollView> {
-    scroll_with_visible_height(
+    scroll_reporting_bounds(content, None)
+}
+
+/// Creates a view like [`scroll`]. If `bounds` is set, it reports the
+/// viewport's content box in paint coordinates on the first paint and
+/// whenever the box changes.
+#[track_caller]
+pub(crate) fn scroll_reporting_bounds(
+    content: impl IntoElement,
+    bounds: Option<RwSignal<Option<Rect>>>,
+) -> Element<ScrollView> {
+    build_scroll(
         content,
         crate::signal(None),
         None,
         crate::signal(None),
         false,
+        bounds,
     )
 }
 
@@ -373,6 +404,25 @@ pub(crate) fn scroll_with_visible_height(
     following: RwSignal<Option<RwSignal<bool>>>,
     list: bool,
 ) -> Element<ScrollView> {
+    build_scroll(
+        content,
+        visible_height,
+        content_extent,
+        following,
+        list,
+        None,
+    )
+}
+
+#[track_caller]
+fn build_scroll(
+    content: impl IntoElement,
+    visible_height: RwSignal<Option<f32>>,
+    content_extent: Option<RwSignal<f32>>,
+    following: RwSignal<Option<RwSignal<bool>>>,
+    list: bool,
+    bounds: Option<RwSignal<Option<Rect>>>,
+) -> Element<ScrollView> {
     let content_height = crate::signal(None);
     let content_width = crate::signal(None);
     let viewport = crate::signal(None);
@@ -398,6 +448,7 @@ pub(crate) fn scroll_with_visible_height(
     }
     let chrome = Rc::new(ScrollChrome {
         axis: Cell::new(ScrollAxis::Vertical),
+        direction: crate::signal(WritingDirection::LeftToRight),
         list,
         realign: crate::signal(0),
         offset: RefCell::new(crate::signal(0.0)),
@@ -422,6 +473,7 @@ pub(crate) fn scroll_with_visible_height(
 
     Element::new(ScrollView {
         chrome: Rc::clone(&chrome),
+        bounds,
     })
     // A view that scrolls sideways lays its content out in a row, at the
     // content's own width. One that scrolls both ways keeps the content's
@@ -536,7 +588,10 @@ pub(crate) fn scroll_with_visible_height(
             }
             None => finite(signal.get()).max(0.0),
         };
-        Point { x, y: applied }
+        Point {
+            x: offset_chrome.horizontal_physical(x),
+            y: applied,
+        }
     })
     // A drag that began inside the view and is held past an edge it scrolls
     // toward scrolls it, faster the farther out the pointer is, until the
@@ -567,7 +622,10 @@ pub(crate) fn scroll_with_visible_height(
                 y: beyond(at.y, height),
             };
             let past = auto.unclaimed(Point {
-                x: if axis.horizontal() && reach.x != 0.0 && can_scroll_x(&drag_chrome, reach.x) {
+                x: if axis.horizontal()
+                    && reach.x != 0.0
+                    && can_scroll_x(&drag_chrome, drag_chrome.horizontal_physical(reach.x))
+                {
                     reach.x
                 } else {
                     0.0
@@ -617,7 +675,8 @@ pub(crate) fn scroll_with_visible_height(
                         auto_scroll(&chrome, past.y * AUTO_SCROLL_RATE * ticks);
                     }
                     if past.x != 0.0 {
-                        scroll_x_by(&chrome, past.x * AUTO_SCROLL_RATE * ticks);
+                        let step = chrome.horizontal_physical(past.x) * AUTO_SCROLL_RATE * ticks;
+                        scroll_x_by(&chrome, step);
                     }
                 });
                 *auto.timer.borrow_mut() = Some(timer);
@@ -635,13 +694,15 @@ pub(crate) fn scroll_with_visible_height(
     // pinned view up from the end.
     .on_reveal(move |revealed| {
         let signal = reveal_chrome.signal();
-        if signal.read(|offset| *offset != revealed.y) {
+        let previous_y = signal.read(|offset| *offset);
+        if previous_y != revealed.y {
             signal.set(revealed.y);
         }
         let sideways = reveal_chrome.horizontal_signal();
         if reveal_chrome.axis.get().horizontal() {
-            if sideways.read(|offset| *offset != revealed.x) {
-                sideways.set(revealed.x);
+            let logical = reveal_chrome.horizontal_physical(revealed.x);
+            if sideways.read(|offset| *offset != logical) {
+                sideways.set(logical);
             }
         } else if revealed.x != 0.0 {
             // Content wider than a view that does not scroll sideways, as
@@ -651,7 +712,8 @@ pub(crate) fn scroll_with_visible_height(
                 .realign
                 .update(|count| *count = count.wrapping_add(1));
         }
-        if let Some(following) = reveal_chrome.following()
+        if revealed.y < previous_y
+            && let Some(following) = reveal_chrome.following()
             && following.read(|active| *active)
         {
             following.set(false);
@@ -849,8 +911,8 @@ fn can_scroll(chrome: &ScrollChrome, past: f32) -> bool {
 }
 
 /// Returns whether the view of `chrome` can scroll sideways toward `past`:
-/// left while it is right of its start, and right while it is left of its
-/// end.
+/// backwards while it is past its reading start, and forwards while it
+/// has not reached its reading end.
 fn can_scroll_x(chrome: &ScrollChrome, past: f32) -> bool {
     let (Some(max), Some(current)) = (chrome.max_offset_x(), current_along(chrome, Along::X))
     else {
@@ -991,6 +1053,9 @@ pub trait ScrollExt: Sized {
     /// Scrolls sideways with `signal`, as [`ScrollExt::offset`] does up and
     /// down: the view reads the signal for its horizontal offset, clamped to
     /// the content's width, and writes the clamped offset back to it.
+    /// Zero is the reading start, on the right in a right-to-left view.
+    /// Positive sideways wheel or Shift-wheel input advances the offset
+    /// towards the reading end. Changing direction preserves the offset.
     ///
     /// It has an effect on a view whose [`ScrollExt::axis`] scrolls
     /// sideways, and none on a virtual list, which scrolls up and down only.
@@ -1060,7 +1125,7 @@ fn use_follow_signal(view: &mut ScrollView, signal: RwSignal<bool>) -> Dirty {
 /// Which offset a scrollbar shows, and so which edge it runs along.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Along {
-    /// The vertical offset, along the right edge.
+    /// The vertical offset, along the horizontal reading end edge.
     Y,
     /// The horizontal offset, along the bottom edge.
     X,
@@ -1073,6 +1138,10 @@ impl Along {
             Along::Y => point.y,
             Along::X => point.x,
         }
+    }
+
+    fn reversed(self, chrome: &ScrollChrome) -> bool {
+        self == Self::X && chrome.rtl()
     }
 
     /// Returns the point `distance` along this axis, and at zero across it.
@@ -1123,9 +1192,9 @@ fn scroll_along(chrome: &ScrollChrome, along: Along, step: f32) {
     }
 }
 
-/// Builds one scrollbar of a scroll view: a track along the right edge for
-/// the vertical offset, or along the bottom edge for the horizontal one, and
-/// the thumb in it.
+/// Builds one scrollbar with a track and a thumb. The vertical track runs
+/// along the reading end edge, on the left in a right-to-left view. The
+/// horizontal track runs along the bottom edge.
 ///
 /// The track is absolutely positioned along its edge, inside the view's
 /// border, as thick as the thumb and its inset on both sides, and the thumb
@@ -1146,7 +1215,7 @@ fn thumb(chrome: Rc<ScrollChrome>, along: Along) -> Element<Panel> {
     // far from there as the pointer has come and maps it through the
     // geometry of the moment, so the pointer keeps its place on the thumb
     // even while the content grows under the drag.
-    let grab: Rc<Cell<Option<(f32, f32)>>> = Rc::new(Cell::new(None));
+    let grab = Rc::new(Cell::new(None));
     let hidden_chrome = Rc::clone(&chrome);
     let length_chrome = Rc::clone(&chrome);
     let top_chrome = Rc::clone(&chrome);
@@ -1162,18 +1231,26 @@ fn thumb(chrome: Rc<ScrollChrome>, along: Along) -> Element<Panel> {
         } else {
             0.0
         };
-        match along {
-            Along::Y => Edges {
-                top: Length::px(0.0),
-                right: Length::px(0.0),
-                bottom: Length::px(corner),
-                left: Length::Auto,
+        let rtl = corner_chrome.rtl();
+        let (mut left, mut right) = match along {
+            Along::Y => (Length::Auto, px(0.0)),
+            Along::X => (px(0.0), px(corner)),
+        };
+        if rtl {
+            std::mem::swap(&mut left, &mut right);
+        }
+        Edges {
+            left,
+            right,
+            top: if along == Along::Y {
+                px(0.0)
+            } else {
+                Length::Auto
             },
-            Along::X => Edges {
-                top: Length::Auto,
-                right: Length::px(corner),
-                bottom: Length::px(0.0),
-                left: Length::px(0.0),
+            bottom: if along == Along::Y {
+                px(corner)
+            } else {
+                px(0.0)
             },
         }
     });
@@ -1186,6 +1263,7 @@ fn thumb(chrome: Rc<ScrollChrome>, along: Along) -> Element<Panel> {
             })
             .column(),
         Along::X => track
+            .writing_direction(WritingDirection::LeftToRight)
             .height(px(BAR))
             .padding_xy(Size {
                 width: 0.0,
@@ -1202,7 +1280,8 @@ fn thumb(chrome: Rc<ScrollChrome>, along: Along) -> Element<Panel> {
         .keeps_focus()
         .on_pointer_down(move |at| {
             if let Some(exact) = exact_top(&grab_chrome, along) {
-                thumb_grab.set(Some((thumb_top(&grab_chrome, along) + along.of(at), exact)));
+                let start = along.of(at) + exact.round();
+                thumb_grab.set(Some((start, exact, along.reversed(&grab_chrome))));
             }
         });
     let length = move || Length::px(thumb_length(&length_chrome, along));
@@ -1224,10 +1303,11 @@ fn thumb(chrome: Rc<ScrollChrome>, along: Along) -> Element<Panel> {
             ) else {
                 return;
             };
-            let top = thumb_top(&press_chrome, along);
+            let top = exact.round();
             let at = along.of(at);
+            let reversed = along.reversed(&press_chrome);
             if at >= top && at < top + track.length {
-                press_grab.set(Some((at, exact)));
+                press_grab.set(Some((at, exact, reversed)));
                 return;
             }
             let Some(page) = press_chrome.viewport.read(|viewport| {
@@ -1238,7 +1318,7 @@ fn thumb(chrome: Rc<ScrollChrome>, along: Along) -> Element<Panel> {
             }) else {
                 return;
             };
-            let step = if at < top { -page } else { page };
+            let step = if (at < top) != reversed { -page } else { page };
             scroll_along(&press_chrome, along, step);
         })
         // A drag that began on the thumb moves it, measured from the track,
@@ -1246,7 +1326,11 @@ fn thumb(chrome: Rc<ScrollChrome>, along: Along) -> Element<Panel> {
         // began on it, so it takes each move, and the view does not scroll
         // the drag past its edge.
         .on_drag(move |step| match (step, grab.get()) {
-            (Drag::Moved(at), Some((start, exact))) => {
+            (Drag::Moved(at), Some((start, exact, reversed))) => {
+                if reversed != along.reversed(&drag_chrome) {
+                    grab.set(None);
+                    return Handled::Yes;
+                }
                 let (Some(track), Some(current)) = (
                     thumb_track(&drag_chrome, along),
                     current_along(&drag_chrome, along),
@@ -1255,8 +1339,9 @@ fn thumb(chrome: Rc<ScrollChrome>, along: Along) -> Element<Panel> {
                 };
                 let travel = track.track - track.length;
                 if travel > 0.0 {
-                    let wanted = (exact + along.of(at) - start) / travel * track.max_offset;
-                    scroll_along(&drag_chrome, along, wanted - current);
+                    let physical = (exact + along.of(at) - start) / travel;
+                    let share = if reversed { 1.0 - physical } else { physical };
+                    scroll_along(&drag_chrome, along, share * track.max_offset - current);
                 }
                 Handled::Yes
             }
@@ -1340,8 +1425,18 @@ fn thumb_track(chrome: &ScrollChrome, along: Along) -> Option<Track> {
 /// while the thumb is hidden.
 fn exact_top(chrome: &ScrollChrome, along: Along) -> Option<f32> {
     let track = thumb_track(chrome, along)?;
-    let offset = current_along(chrome, along)?;
-    Some(offset / track.max_offset * (track.track - track.length))
+    let signal = match along {
+        Along::Y => chrome.signal(),
+        Along::X => chrome.horizontal_signal(),
+    };
+    let offset = clamp_offset(signal.get(), track.max_offset);
+    let share = offset / track.max_offset;
+    let physical = if along.reversed(chrome) {
+        1.0 - share
+    } else {
+        share
+    };
+    Some(physical * (track.track - track.length))
 }
 
 /// Returns the length the thumb is drawn with, or zero while it is hidden.
@@ -1354,13 +1449,5 @@ fn thumb_length(chrome: &ScrollChrome, along: Along) -> f32 {
 /// it is hidden. It is rounded to whole pixels, like every laid out edge, so
 /// the thumb's edges stay sharp.
 fn thumb_top(chrome: &ScrollChrome, along: Along) -> f32 {
-    let Some(track) = thumb_track(chrome, along) else {
-        return 0.0;
-    };
-    let signal = match along {
-        Along::Y => chrome.signal(),
-        Along::X => chrome.horizontal_signal(),
-    };
-    let offset = clamp_offset(signal.get(), track.max_offset);
-    (offset / track.max_offset * (track.track - track.length)).round()
+    exact_top(chrome, along).unwrap_or(0.0).round()
 }

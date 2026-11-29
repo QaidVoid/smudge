@@ -12,7 +12,7 @@ use crate::element::FocusTarget;
 use crate::geometry::{Point, Rect};
 use crate::input::{Handled, Key, KeyEvent};
 use crate::reactive::prelude::{Get, Set};
-use crate::style::Position;
+use crate::style::{Position, WritingDirection};
 use crate::widget::Widget;
 
 use super::interaction::Interaction;
@@ -168,12 +168,10 @@ impl WidgetTree {
             };
             let mut handled = Handled::No;
             owner.with(|| {
-                if let Some(on_key) = self
-                    .nodes
-                    .get_mut(id)
-                    .and_then(|node| node.handlers.on_key.as_mut())
+                if let Some(node) = self.nodes.get_mut(id)
+                    && let Some(on_key) = node.handlers.on_key.as_mut()
                 {
-                    handled = on_key(event);
+                    handled = on_key(event, node.resolved_direction);
                 }
             });
             if handled == Handled::Yes {
@@ -1074,9 +1072,10 @@ impl WidgetTree {
     /// Along an [`ArrowNav::Axis`] the arrows of that axis step to the next
     /// or the previous focusable node inside it; with
     /// [`ArrowNav::Linear`] every arrow steps: Down and Right to the next,
-    /// Up and Left to the previous. Both wrap at the ends, Home and End go
-    /// to the first and the last, and a letter goes to the next one whose
-    /// accessible name starts with it. With the focus outside the
+    /// Up and Left to the previous. Left and Right swap in a right-to-left
+    /// container. Both modes wrap at the ends. Home and End go to the first
+    /// and last, and a letter goes to the next node whose accessible name
+    /// starts with it. With the focus outside the
     /// container, as on the node that opened a menu, the first step goes to
     /// the first node or the last. Disabled and hidden nodes are passed
     /// over, and so are the overlays the container's content opened. An
@@ -1109,6 +1108,7 @@ impl WidgetTree {
             None if forward => 0,
             None => last,
         };
+        let rtl = self.nodes[container].resolved_direction == WritingDirection::RightToLeft;
         let target = match &event.key {
             Key::ArrowDown => match nav {
                 ArrowNav::Axis(Direction::Column) | ArrowNav::Linear => Some(step(true)),
@@ -1119,11 +1119,11 @@ impl WidgetTree {
                 ArrowNav::Axis(Direction::Row) => None,
             },
             Key::ArrowRight => match nav {
-                ArrowNav::Axis(Direction::Row) | ArrowNav::Linear => Some(step(true)),
+                ArrowNav::Axis(Direction::Row) | ArrowNav::Linear => Some(step(!rtl)),
                 ArrowNav::Axis(Direction::Column) => None,
             },
             Key::ArrowLeft => match nav {
-                ArrowNav::Axis(Direction::Row) | ArrowNav::Linear => Some(step(false)),
+                ArrowNav::Axis(Direction::Row) | ArrowNav::Linear => Some(step(rtl)),
                 ArrowNav::Axis(Direction::Column) => None,
             },
             Key::Home => Some(0),
@@ -1245,13 +1245,12 @@ impl WidgetTree {
     /// The walk goes up from the focused node. Every ancestor with an
     /// `on_reveal` handler that the node flows in, rather than sits in
     /// absolutely positioned, moves its offset on each axis by the least
-    /// that brings the target inside its content box, or aligns the
-    /// target's top or left with the box's when the target is taller or
-    /// wider, clamped to the range its flowing content scrolls. The target
-    /// starts as the focused node's rectangle, and after each such ancestor
-    /// it becomes the part of the moved target that ancestor shows, so the
-    /// ancestor around it reveals that. An ancestor whose offset changes hears its handler with the new
-    /// offset, in its owner. An ancestor that does not move hears nothing.
+    /// that brings the target inside its content box. An oversized target
+    /// aligns to the box's top or horizontal reading start, with the offset
+    /// clamped to the scroll range. The target starts as the focused node's
+    /// rectangle. After each scroll, the next ancestor reveals only the
+    /// part the inner ancestor shows. Each ancestor's handler runs in its
+    /// owner with the new offset, and only if that offset changed.
     ///
     /// A focused node that cannot hold the focus, because it or an ancestor
     /// is hidden or it is disabled, scrolls nothing. The request stays until
@@ -1310,25 +1309,29 @@ impl WidgetTree {
             }
             let view = node.content;
             let current = node.scroll_offset;
-            let Some(max) = self.max_scroll_offset(id) else {
+            let Some(end) = self.scroll_end_offset(id) else {
                 continue;
             };
             // A non-finite offset or extent, which a binding can hand over,
             // leaves this ancestor where it is rather than panicking in the
             // clamps below.
             if ![
-                view.x0, view.x1, view.y0, view.y1, current.x, current.y, max.x, max.y,
+                view.x0, view.x1, view.y0, view.y1, current.x, current.y, end.x, end.y,
             ]
             .iter()
             .all(|value| value.is_finite())
             {
                 continue;
             }
+            let delta_x = if node.resolved_direction == WritingDirection::RightToLeft {
+                -reveal_delta(-target.x1, -target.x0, -view.x1, -view.x0)
+            } else {
+                reveal_delta(target.x0, target.x1, view.x0, view.x1)
+            };
             let wanted = Point {
-                x: (current.x + reveal_delta(target.x0, target.x1, view.x0, view.x1))
-                    .clamp(0.0, max.x.max(0.0)),
+                x: (current.x + delta_x).clamp(end.x.min(0.0), end.x.max(0.0)),
                 y: (current.y + reveal_delta(target.y0, target.y1, view.y0, view.y1))
-                    .clamp(0.0, max.y.max(0.0)),
+                    .clamp(0.0, end.y),
             };
             if wanted != current && wanted.x.is_finite() && wanted.y.is_finite() {
                 self.set_scroll_offset(id, wanted);
@@ -1367,12 +1370,13 @@ impl WidgetTree {
 
 /// Returns how far a view whose visible span along one axis runs from
 /// `view_start` to `view_end` scrolls forward to show a target spanning
-/// `start` to `end` on that axis, all in window coordinates, negative to
-/// scroll back.
+/// `start` to `end` along that axis, negative to scroll back. The input
+/// coordinates increase from the start of the axis, so a right-to-left
+/// horizontal caller negates physical x coordinates.
 ///
-/// A target that fits is brought in by the nearest edge, and one longer than
-/// the view is aligned with its start, its top or its left. A target already
-/// inside needs nothing.
+/// A target that fits is brought in by the nearest edge. An oversized
+/// target aligns its start with the view's start. A target already inside
+/// needs nothing.
 fn reveal_delta(start: f32, end: f32, view_start: f32, view_end: f32) -> f32 {
     if start < view_start || end - start > view_end - view_start {
         start - view_start

@@ -220,3 +220,21 @@ fn a_closed_and_an_open_section_in_the_light_theme() {
 fn a_closed_and_an_open_section_in_the_dark_theme() {
     insta::assert_binary_snapshot!(".png", sections_window(Theme::dark()).png());
 }
+
+#[test]
+fn rtl_left_opens_and_right_closes_the_section() {
+    let mut harness = window(false);
+    harness
+        .app()
+        .set_writing_direction(smudge_core::style::WritingDirection::RightToLeft);
+    harness.settle();
+    harness.press_key(Key::Tab);
+    harness.press_key(Key::ArrowLeft);
+    harness.settle();
+    assert_eq!(with_role(&mut harness, Role::Button).expanded, Some(true));
+    showing(&mut harness, "Expert settings live here");
+    harness.press_key(Key::ArrowRight);
+    harness.settle();
+    assert_eq!(with_role(&mut harness, Role::Button).expanded, Some(false));
+    assert!(!shows(&mut harness, "Expert settings live here"));
+}

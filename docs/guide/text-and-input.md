@@ -324,6 +324,7 @@ Any element can handle input:
 | `on_press_outside(f)` | A press anywhere outside the node, for closing popovers. |
 | `on_wheel(f)` | The scroll delta. Return `Handled::Yes` to take it, `Handled::No` to let it bubble to an outer handler. |
 | `on_key(f)` | A `KeyEvent`. Return `Handled::Yes` to stop it, `Handled::No` to let it bubble. |
+| `on_key_with_direction(f)` | The same `KeyEvent` plus the resolved writing direction of the node handling it. |
 | `on_focus(f)` | `true` when the node gains keyboard focus, `false` when it loses it. |
 | `on_reveal(f)` | The node's new scroll offset, after the node scrolled to show the focused node inside it. Only a node that sets it scrolls for the focus. |
 
@@ -402,7 +403,7 @@ let dialog = panel()
     });
 ```
 
-Whenever Tab, `autofocus()`, a focus restored after a remount, a focus trap handing the focus back, or `App::request_focus` moves the focus to a node outside the visible part of a scroll view, the view scrolls just far enough to show it, or shows its top or its left when the node is taller or wider than the view.
+Whenever Tab, `autofocus()`, a focus restored after a remount, a focus trap handing the focus back, or `App::request_focus` moves the focus to a node outside the visible part of a scroll view, the view scrolls just far enough to show it. If the node is taller or wider than the view, the view aligns its top or horizontal reading start instead.
 
 ## Drag and drop
 

@@ -1041,3 +1041,45 @@ fn the_states_of_a_range_slider_in_the_light_theme() {
 fn the_states_of_a_range_slider_in_the_dark_theme() {
     insta::assert_binary_snapshot!(".png", states_window(Theme::dark()).png());
 }
+
+#[test]
+fn rtl_range_thumbs_follow_a_physical_press_drag_and_arrow() {
+    let (low, high) = (RwSignal::new(30.0), RwSignal::new(70.0));
+    let (bound_low, bound_high) = (low.clone(), high.clone());
+    let mut harness = slider_window(move || {
+        range_slider(bound_low.clone(), bound_high.clone(), 0.0..=100.0).step(5.0)
+    });
+    harness
+        .app()
+        .set_writing_direction(smudge_core::style::WritingDirection::RightToLeft);
+    harness.settle();
+    let minimum = middle(&named(&mut harness, "minimum"));
+    let maximum = middle(&named(&mut harness, "maximum"));
+    assert!(minimum.x > maximum.x);
+
+    let from = Point {
+        x: minimum.x + 4.0,
+        y: minimum.y,
+    };
+    let to = Point {
+        x: from.x - 18.0,
+        y: from.y,
+    };
+    harness.button_down(from);
+    harness.move_to(to);
+    harness.button_up(to);
+    harness.settle();
+    assert_eq!((low.get(), high.get()), (40.0, 70.0));
+    assert_eq!(focused(&mut harness).as_deref(), Some("minimum"));
+    harness.press_key(Key::ArrowRight);
+    harness.settle();
+    assert_eq!((low.get(), high.get()), (35.0, 70.0));
+
+    harness.click(Point {
+        x: maximum.x - 38.0,
+        y: maximum.y,
+    });
+    harness.settle();
+    assert_eq!((low.get(), high.get()), (35.0, 90.0));
+    harness.assert_matches_full_repaint();
+}

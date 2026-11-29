@@ -4,7 +4,9 @@
 //! A menu opens in an overlay, so it escapes every clip around the node
 //! that opens it. The keyboard walks it: Up and Down step through the
 //! items, a letter goes to the next item that starts with it, Enter and
-//! Space choose, Right opens a submenu and Left closes it, Escape closes
+//! Space choose, the forward arrow opens a submenu and the backward arrow
+//! closes it. Those arrows are Right and Left in left-to-right menus and
+//! Left and Right in right-to-left menus. Escape closes
 //! the menu that is open, and in a menu bar Left and Right move to the
 //! next menu. A press outside closes every menu.
 
@@ -142,7 +144,7 @@ impl Bar {
 struct Level {
     /// Closes every menu open together, as choosing an item does.
     close_all: Rc<dyn Fn()>,
-    /// The signal of this menu, which Left closes, for a submenu.
+    /// The signal the backward arrow clears, for a submenu.
     own: Option<RwSignal<bool>>,
     /// The menu bar this menu opens from, for a top menu of a bar.
     bar: Option<Bar>,
@@ -196,11 +198,11 @@ fn menu_panel(items: Vec<MenuItem>, level: Level) -> Element<Panel> {
         .corner_radius(RadiusToken::MEDIUM)
         .trap_focus()
         .navigate_with_arrows(Direction::Column)
-        .on_key(move |event| {
+        .on_key_with_direction(move |event, direction| {
             if !event.pressed {
                 return Handled::No;
             }
-            match (&event.key, &own, &bar) {
+            match (crate::reading_key(&event.key, direction), &own, &bar) {
                 (Key::ArrowLeft, Some(own), _) => {
                     own.set(false);
                     Handled::Yes
@@ -327,10 +329,12 @@ fn entry(
             item.child(label("\u{203a}").text_color(ColorToken::TEXT_MUTED))
                 .accessible_expanded(move || expanded.get())
                 .on_press(move || press.set(true))
-                .on_key(move |event| {
-                    // Keys from inside the open submenu bubble here too, and
-                    // its Right belongs to the menu bar around it.
-                    if event.pressed && event.key == Key::ArrowRight && !right.get() {
+                .on_key_with_direction(move |event, direction| {
+                    // Forward from inside an open submenu belongs to the menu bar.
+                    if event.pressed
+                        && *crate::reading_key(&event.key, direction) == Key::ArrowRight
+                        && !right.get()
+                    {
                         right.set(true);
                         return Handled::Yes;
                     }

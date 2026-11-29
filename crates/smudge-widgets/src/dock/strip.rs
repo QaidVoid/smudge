@@ -15,13 +15,15 @@ use smudge_text::label;
 
 use super::widget::{Payload, State, node_at};
 use super::{Branch, DockLayout, DockNode, GroupPath, floating, keyboard};
-use crate::{ContextMenuExt, ScrollAxis, ScrollExt, scroll, signal};
+use crate::scroll::scroll_reporting_bounds;
+use crate::{ContextMenuExt, ScrollAxis, ScrollExt, signal};
 
 /// The height of a tab strip, in logical pixels.
 pub(super) const STRIP: f32 = 36.0;
 
 struct Geometry {
-    viewport: Cell<Rect>,
+    viewport: RwSignal<Option<Rect>>,
+    direction: RwSignal<WritingDirection>,
     active: Cell<Option<Rect>>,
     pending: Cell<bool>,
     measured: RwSignal<()>,
@@ -38,18 +40,22 @@ impl Geometry {
         let Some(active) = self.active.get() else {
             return;
         };
+        let Some(viewport) = self.viewport.read(|bounds| *bounds) else {
+            return;
+        };
         if !self.pending.replace(false) {
             return;
         }
-        let viewport = self.viewport.get();
         let width = viewport.width();
-        let left = active.x0 - viewport.x0;
-        let right = active.x1 - viewport.x0;
+        let (start, end) = match self.direction.read(|direction| *direction) {
+            WritingDirection::LeftToRight => (active.x0 - viewport.x0, active.x1 - viewport.x0),
+            WritingDirection::RightToLeft => (viewport.x1 - active.x1, viewport.x1 - active.x0),
+        };
         let current = self.offset.read(|offset| *offset);
-        let target = if left < current || active.width() > width {
-            left
-        } else if right > current + width {
-            right - width
+        let target = if start < current || active.width() > width {
+            start
+        } else if end > current + width {
+            end - width
         } else {
             current
         }
@@ -57,19 +63,6 @@ impl Geometry {
         if target != current {
             self.offset.set(target);
         }
-    }
-}
-
-struct TabStrip {
-    geometry: Rc<Geometry>,
-}
-
-impl Widget for TabStrip {
-    fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
-        if self.geometry.viewport.replace(cx.content) != cx.content {
-            self.geometry.changed();
-        }
-        Panel.paint(cx, out);
     }
 }
 
@@ -113,15 +106,22 @@ pub(super) fn strip(
     floating: Option<Rc<floating::Window>>,
 ) -> AnyElement {
     let geometry = Rc::new(Geometry {
-        viewport: Cell::new(Rect::default()),
+        viewport: signal(None),
+        direction: state.direction.clone(),
         active: Cell::new(None),
         pending: Cell::new(true),
         measured: signal(()),
         offset: signal(0.0),
     });
     let reveal = Rc::clone(&geometry);
+    let mut viewport = None;
     RenderEffect::new(move || {
         reveal.measured.get();
+        let next = reveal.viewport.get();
+        if next != viewport {
+            reveal.pending.set(true);
+            viewport = next;
+        }
         reveal.reveal();
     });
     let clear_state = Rc::clone(&state);
@@ -146,8 +146,7 @@ pub(super) fn strip(
     .role(Role::TabList)
     .navigate_with_arrows(Direction::Row)
     .height(pct(100.0));
-    let offset = geometry.offset.clone();
-    let mut strip = Element::new(TabStrip { geometry })
+    let mut strip = panel()
         .row()
         .height(px(STRIP))
         .min_width(px(0.0))
@@ -164,12 +163,13 @@ pub(super) fn strip(
     if let Some(floating) = floating {
         strip = strip.child(floating.grip());
     }
+    let direction = geometry.direction.clone();
     strip
         .child(
-            scroll(tabs)
-                .writing_direction(WritingDirection::LeftToRight)
+            scroll_reporting_bounds(tabs, Some(geometry.viewport.clone()))
+                .writing_direction(move || direction.get())
                 .axis(ScrollAxis::Horizontal)
-                .horizontal_offset(offset)
+                .horizontal_offset(geometry.offset.clone())
                 .min_width(px(0.0))
                 .grow(1.0)
                 .height(pct(100.0)),

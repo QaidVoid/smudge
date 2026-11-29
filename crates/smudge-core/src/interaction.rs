@@ -18,6 +18,7 @@ use crate::geometry::Point;
 use crate::geometry::Rect;
 use crate::input::{ButtonEvent, Drag, Handled, Key, KeyEvent, PointerButton};
 use crate::reactive::{RwSignal, prelude::*};
+use crate::style::WritingDirection;
 
 use super::{WidgetId, WidgetTree};
 
@@ -82,6 +83,9 @@ impl Interaction {
 /// A key handler: it decides whether the event stops bubbling to ancestors.
 pub(crate) type KeyHandler = Box<dyn FnMut(&KeyEvent) -> Handled>;
 
+/// A key handler with the resolved direction of the node handling the event.
+pub(crate) type DirectionalKeyHandler = Box<dyn FnMut(&KeyEvent, WritingDirection) -> Handled>;
+
 /// A commit handler: it inserts the text an input method committed.
 pub(crate) type CommitHandler = Box<dyn FnMut(&str)>;
 
@@ -120,7 +124,7 @@ pub(crate) struct Handlers {
     pub(crate) on_press_outside: Option<Box<dyn FnMut()>>,
     /// Runs when a key event reaches the node while it or a descendant holds
     /// the focus. Returning [`Handled::Yes`] stops the event from bubbling.
-    pub(crate) on_key: Option<KeyHandler>,
+    pub(crate) on_key: Option<DirectionalKeyHandler>,
     /// Runs when the wheel scrolls while the node is in the hovered chain.
     /// Returning [`Handled::Yes`] stops the event from bubbling.
     pub(crate) on_wheel: Option<Box<dyn FnMut(Point) -> Handled>>,
@@ -1472,7 +1476,7 @@ impl WidgetTree {
             };
             if node.resolved.layout.overflow == crate::style::Overflow::Scroll {
                 let area = self.children_clip(id).unwrap_or(node.clip);
-                let max = self.max_scroll_offset(id).unwrap_or_default();
+                let end = self.scroll_end_offset(id).unwrap_or_default();
                 let beyond_x = pointer.x < area.x0 || pointer.x > area.x1;
                 let beyond_y = pointer.y < area.y0 || pointer.y > area.y1;
                 // Once a view holds the pointer, the nearest view clamps it,
@@ -1480,7 +1484,7 @@ impl WidgetTree {
                 if !beyond_x && !beyond_y {
                     return nearest.unwrap_or(area);
                 }
-                if (beyond_x && max.x > 0.0) || (beyond_y && max.y > 0.0) {
+                if (beyond_x && end.x != 0.0) || (beyond_y && end.y > 0.0) {
                     return area;
                 }
                 nearest.get_or_insert(area);

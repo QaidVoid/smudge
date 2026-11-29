@@ -12,7 +12,7 @@ use taffy::{
 
 use crate::geometry::{Point, Rect, Size};
 use crate::reactive::{Read, RwSignal};
-use crate::style::{Length, Overflow, Position, bounded_or};
+use crate::style::{Length, Overflow, Position, WritingDirection, bounded_or};
 use crate::widget::{AvailableSpace, MeasureInput};
 
 use super::overlay::Placement;
@@ -402,14 +402,14 @@ impl WidgetTree {
                 continue;
             }
             let current = node.scroll_offset;
-            let Some(max) = self.max_scroll_offset(id) else {
+            let Some(end) = self.scroll_end_offset(id) else {
                 continue;
             };
             self.set_scroll_offset(
                 id,
                 Point {
                     x: current.x,
-                    y: max.y,
+                    y: end.y,
                 },
             );
         }
@@ -420,16 +420,15 @@ impl WidgetTree {
     ///
     /// The extent is measured from the content box, like the sizes a scroll
     /// view reports when it paints are, so the follow pin, a reveal and the
-    /// wheel clamp agree on where the end is: the bottom of the lowest child
-    /// past the box's height, and the right edge of the widest child past
-    /// its width. Absolutely positioned children do not count, because a
-    /// scroll offset does not move them.
+    /// wheel clamp agree on where the end is. The horizontal extent is
+    /// negative in RTL, where the content overflows to the left. Hidden and
+    /// absolutely positioned children do not contribute to the extent.
     ///
     /// # Panics
     ///
     /// Panics when a node in the subtree has no live layout node, which is
     /// an internal invariant for ids the caller took from the tree.
-    pub(super) fn max_scroll_offset(&self, id: WidgetId) -> Option<Point> {
+    pub(super) fn scroll_end_offset(&self, id: WidgetId) -> Option<Point> {
         let node = self.nodes.get(id)?;
         let layout = finite(
             *self
@@ -439,10 +438,12 @@ impl WidgetTree {
         );
         let top = layout.border.top + layout.padding.top;
         let left = layout.border.left + layout.padding.left;
+        let mut min_x = left;
         let (mut right, mut bottom) = (0.0f32, 0.0f32);
         for &child in &node.children {
             let child = &self.nodes[child];
-            if child.resolved.layout.position == Position::Absolute {
+            if child.resolved.layout.hidden || child.resolved.layout.position == Position::Absolute
+            {
                 continue;
             }
             let child_layout = finite(
@@ -451,11 +452,16 @@ impl WidgetTree {
                     .layout(child.taffy)
                     .expect("every node has a live layout node"),
             );
+            min_x = min_x.min(child_layout.location.x);
             bottom = bottom.max(child_layout.location.y + child_layout.size.height);
             right = right.max(child_layout.location.x + child_layout.size.width);
         }
         Some(Point {
-            x: (right - left - node.content.width()).max(0.0),
+            x: if node.resolved_direction == WritingDirection::RightToLeft {
+                min_x - left
+            } else {
+                (right - left - node.content.width()).max(0.0)
+            },
             y: (bottom - top - node.content.height()).max(0.0),
         })
     }

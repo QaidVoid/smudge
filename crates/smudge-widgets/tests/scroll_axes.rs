@@ -1080,3 +1080,149 @@ fn an_exact_diagonal_scrolls_a_strip_that_scrolls_only_sideways() {
     harness.frame();
     assert_eq!(across.get(), 10.0);
 }
+
+#[test]
+fn rtl_scroll_starts_at_the_right_and_wheels_toward_the_left_without_repainting() {
+    use smudge_core::style::WritingDirection::{LeftToRight, RightToLeft};
+
+    let across = RwSignal::new(0.0);
+    let offset = across.clone();
+    let direction = RwSignal::new(RightToLeft);
+    let watched = direction.clone();
+    let mut harness = Harness::new(300.0, 200.0, 1.25, move || {
+        panel().child(
+            scroll(strip(20, 30.0, 60.0))
+                .writing_direction(move || watched.get())
+                .axis(ScrollAxis::Horizontal)
+                .horizontal_offset(offset)
+                .width(px(200.0))
+                .height(px(100.0)),
+        )
+    });
+    let leading_cell = |harness: &mut Harness| {
+        let mut first = None;
+        harness.app().visit_nodes(|_, _, rect: Rect| {
+            if rect.width() == 30.0 && rect.height() == 60.0 && first.is_none() {
+                first = Some(rect);
+            }
+        });
+        first.expect("the strip has a leading cell")
+    };
+    harness.frame();
+    assert_eq!(across.get(), 0.0);
+    assert_eq!(leading_cell(&mut harness).x1, 200.0);
+    harness.settle();
+    harness.move_to(Point { x: 100.0, y: 50.0 });
+    wheel(&mut harness, 45.0, 0.0);
+    let report = harness.frame();
+    assert_eq!(across.get(), 45.0);
+    assert_eq!(leading_cell(&mut harness).x1, 245.0);
+    assert!(!report.damage.is_empty());
+    assert_eq!(report.nodes_painted, 0);
+    harness.assert_matches_full_repaint();
+
+    shift(&mut harness, true);
+    wheel(&mut harness, 0.0, 35.0);
+    harness.frame();
+    assert_eq!(across.get(), 80.0);
+    assert_eq!(leading_cell(&mut harness).x1, 280.0);
+    harness.assert_matches_full_repaint();
+
+    direction.set(LeftToRight);
+    harness.frame();
+    assert_eq!(across.get(), 80.0);
+    assert_eq!(leading_cell(&mut harness).x0, -80.0);
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn rtl_scrollbars_start_on_the_right_and_reserve_the_bottom_left_corner() {
+    let (mut harness, down, across) = view(ScrollAxis::Both, grid);
+    harness
+        .app()
+        .set_writing_direction(smudge_core::style::WritingDirection::RightToLeft);
+    harness.settle();
+    let (vertical, horizontal) = thumbs(&mut harness);
+    let vertical = vertical.expect("the vertical thumb shows");
+    let horizontal = horizontal.expect("the horizontal thumb shows");
+    assert_eq!(vertical.x0, 102.0);
+    assert_eq!(horizontal.x1, 300.0);
+
+    harness.click(Point { x: 104.0, y: 96.0 });
+    harness.settle();
+    assert_eq!((across.get(), down.get()), (0.0, 0.0));
+    harness.click(Point { x: 145.0, y: 96.0 });
+    harness.settle();
+    assert_eq!((across.get(), down.get()), (200.0, 0.0));
+
+    let thumb = thumbs(&mut harness).1.expect("the horizontal thumb shows");
+    drag(&mut harness, middle(thumb), Point { x: -900.0, y: 0.0 });
+    assert_eq!((across.get(), down.get()), (400.0, 0.0));
+    assert_eq!(thumbs(&mut harness).1.expect("the thumb shows").x0, 108.0);
+
+    drag(&mut harness, middle(vertical), Point { x: 0.0, y: 900.0 });
+    assert_eq!((across.get(), down.get()), (400.0, 500.0));
+    assert_eq!(thumbs(&mut harness).0.expect("the thumb shows").y1, 92.0);
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn rtl_focus_reveal_and_edge_drag_scroll_toward_left_overflow() {
+    use smudge_core::input::Key;
+    use std::time::Duration;
+
+    let (mut harness, _, across) = view(ScrollAxis::Horizontal, || focusable_strip(10, 60.0));
+    harness
+        .app()
+        .set_writing_direction(smudge_core::style::WritingDirection::RightToLeft);
+    harness.settle();
+    for _ in 0..5 {
+        harness.press_key(Key::Tab);
+    }
+    harness.settle();
+    assert_eq!(across.get(), 100.0);
+    assert_eq!(focused_rect(&mut harness).x0, 100.0);
+
+    harness.button_down(Point { x: 120.0, y: 15.0 });
+    harness.move_to(Point { x: 65.0, y: 15.0 });
+    harness.advance(Duration::from_millis(64));
+    harness.frame();
+    assert!(across.get() > 100.0);
+    harness.button_up(Point { x: 65.0, y: 15.0 });
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn an_rtl_focus_reveal_along_the_bottom_keeps_vertical_following() {
+    use smudge_core::input::Key;
+    use smudge_core::style::WritingDirection::RightToLeft;
+
+    let across = RwSignal::new(0.0);
+    let down = RwSignal::new(0.0);
+    let follow = RwSignal::new(true);
+    let (horizontal, vertical, following) = (across.clone(), down.clone(), follow.clone());
+    let mut harness = Harness::new(300.0, 200.0, 1.0, move || {
+        panel().child(
+            scroll(
+                column()
+                    .child(panel().height(px(200.0)).width(px(10.0)))
+                    .child(focusable_strip(10, 60.0)),
+            )
+            .axis(ScrollAxis::Both)
+            .writing_direction(RightToLeft)
+            .horizontal_offset(horizontal)
+            .offset(vertical)
+            .follow_end(following)
+            .width(px(200.0))
+            .height(px(100.0)),
+        )
+    });
+    harness.settle();
+    assert_eq!(down.get(), 130.0);
+    for _ in 0..5 {
+        harness.press_key(Key::Tab);
+    }
+    harness.settle();
+    assert_eq!((across.get(), down.get()), (100.0, 130.0));
+    assert!(follow.get());
+}

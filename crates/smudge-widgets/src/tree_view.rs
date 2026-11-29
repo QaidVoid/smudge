@@ -165,10 +165,12 @@ impl<K: Eq + Hash + Clone + 'static> IntoElement for TreeView<K> {
 ///
 /// The view keeps its own state, which [`TreeView::expanded`] and
 /// [`TreeView::selected`] hand back to the application: a press on a row
-/// picks it, Right opens a closed row or moves to its first child, Left
-/// closes an open row or moves to its parent, and Up, Down, Home and End
-/// walk the mounted rows. The whole tree takes one Tab stop, which lands
-/// on the row with the roving focus, or the picked one, or the first.
+/// picks it, the forward arrow opens a closed row or moves to its first
+/// child, and the backward arrow closes an open row or moves to its parent.
+/// These are Right and Left respectively in a left-to-right tree and swap
+/// in a right-to-left tree. Up, Down, Home and End walk the mounted rows.
+/// The whole tree takes one Tab stop, which lands on the row with the
+/// roving focus, or the picked one, or the first.
 ///
 /// A screen reader hears a tree of tree items: each mounted row reports
 /// its level from one, its place among its siblings and how many siblings
@@ -311,12 +313,12 @@ where
             })
             .activate_on_keys()
             .on_press(move || press_selected.set(Some(press_key.clone())))
-            .on_key(move |event| {
+            .on_key_with_direction(move |event, direction| {
                 if !event.pressed {
                     return Handled::No;
                 }
                 let item_key = &arrow_key;
-                match event.key {
+                match crate::reading_key(&event.key, direction) {
                     Key::ArrowRight => {
                         let was_open = arrow_expanded.with(|set| set.contains(item_key));
                         if !was_open {

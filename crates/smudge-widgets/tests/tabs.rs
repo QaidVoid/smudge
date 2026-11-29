@@ -178,3 +178,19 @@ fn tab_stops_once_on_the_row_at_the_shown_tab_and_selects_nothing_passing() {
     harness.press_key(Key::ArrowRight);
     assert_eq!(selected.get(), 2, "the arrows still select");
 }
+
+#[test]
+fn rtl_tab_arrows_follow_the_visual_order() {
+    let selected = RwSignal::new(0);
+    let mut harness = scene(selected.clone(), Rc::new(Cell::new(0)));
+    harness
+        .app()
+        .set_writing_direction(smudge_core::style::WritingDirection::RightToLeft);
+    harness.settle();
+    press_tab(&mut harness, "One");
+    harness.press_key(Key::ArrowLeft);
+    harness.settle();
+    assert_eq!(selected.get(), 1);
+    assert!(named(&mut harness, Role::Tab, "Two").is_some_and(|tab| tab.focused));
+    assert!(named(&mut harness, Role::TabPanel, "Two").is_some());
+}

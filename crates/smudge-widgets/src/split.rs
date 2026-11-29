@@ -353,6 +353,7 @@ fn divider_key(state: &SplitState, event: &KeyEvent) -> Handled {
     };
     let first = state.first(length);
     let (back, on) = match state.direction {
+        Direction::Row if state.first_on_right.get() => (Key::ArrowRight, Key::ArrowLeft),
         Direction::Row => (Key::ArrowLeft, Key::ArrowRight),
         Direction::Column => (Key::ArrowUp, Key::ArrowDown),
     };

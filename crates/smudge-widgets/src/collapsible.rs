@@ -17,8 +17,9 @@ const DISCLOSURE: f32 = 12.0;
 /// Creates a section that folds its content away under a header.
 ///
 /// The header is a row with a disclosure triangle in front of `header`, and
-/// is a Tab stop. A press, Enter or Space toggles `open`; Right opens and
-/// Left closes. While `open` holds, the content mounts below the header
+/// is a Tab stop. A press, Enter or Space toggles `open`. Right opens and
+/// Left closes in left-to-right sections. They swap in right-to-left
+/// sections. While `open` holds, the content mounts below the header
 /// through [`show`], and a closed section holds no content at all, so it
 /// costs nothing.
 ///
@@ -69,11 +70,11 @@ where
                 .focusable()
                 .activate_on_keys()
                 .on_press(move || toggled.update(|open| *open = !*open))
-                .on_key(move |event| {
+                .on_key_with_direction(move |event, direction| {
                     if !event.pressed {
                         return Handled::No;
                     }
-                    match event.key {
+                    match crate::reading_key(&event.key, direction) {
                         Key::ArrowRight => {
                             folded.set(true);
                             Handled::Yes

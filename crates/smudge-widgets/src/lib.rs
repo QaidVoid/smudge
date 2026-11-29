@@ -85,3 +85,17 @@ pub use virtual_list_keyed::{reorderable_list, virtual_column_keyed, virtual_lis
 pub(crate) fn signal<T: 'static>(value: T) -> smudge_core::reactive::RwSignal<T> {
     smudge_core::reactive::RwSignal::new(value)
 }
+
+/// Interprets the horizontal arrows in reading order and leaves other keys alone.
+pub(crate) fn reading_key(
+    key: &smudge_core::input::Key,
+    direction: smudge_core::style::WritingDirection,
+) -> &smudge_core::input::Key {
+    use smudge_core::input::Key;
+    use smudge_core::style::WritingDirection::RightToLeft;
+    match (key, direction) {
+        (Key::ArrowLeft, RightToLeft) => &Key::ArrowRight,
+        (Key::ArrowRight, RightToLeft) => &Key::ArrowLeft,
+        _ => key,
+    }
+}

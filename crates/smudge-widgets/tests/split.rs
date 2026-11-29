@@ -470,3 +470,22 @@ fn a_direction_flip_releases_the_drag_until_the_divider_is_grabbed_again() {
     assert!(ratio.get() < before_flip);
     assert_eq!(divider_middle(&harness), target);
 }
+
+#[test]
+fn rtl_right_key_moves_the_divider_right_and_shrinks_the_first_pane() {
+    let ratio = RwSignal::new(0.25);
+    let mut harness = row_split(ratio.clone(), 0.0, 0.0);
+    harness
+        .app()
+        .set_writing_direction(WritingDirection::RightToLeft);
+    harness.settle();
+    let before = divider_middle(&harness);
+    harness.press_key(Key::Tab);
+    harness.press_key(Key::ArrowRight);
+    harness.settle();
+    assert!(divider_middle(&harness).x > before.x);
+    assert!(ratio.get() < 0.25);
+    harness.press_key(Key::ArrowLeft);
+    harness.settle();
+    assert_eq!(divider_middle(&harness), before);
+}

@@ -678,3 +678,34 @@ fn the_open_picker_in_the_dark_theme() {
     open_picker(&mut harness);
     insta::assert_binary_snapshot!(".png", harness.png());
 }
+
+#[test]
+fn the_color_pickers_gradient_axes_stay_physical_in_rtl() {
+    let (mut harness, _) = light_window();
+    harness
+        .app()
+        .set_writing_direction(smudge_core::style::WritingDirection::RightToLeft);
+    harness.settle();
+    open_picker(&mut harness);
+    for (name, fraction, expected, stepped) in [
+        ("Hue", 1.0 / 3.0, 120.0, 121.0),
+        ("Alpha", 0.25, 0.25, 0.26),
+    ] {
+        let node = named(&mut harness, name);
+        harness.click(Point {
+            x: node.bounds.x0 + 10.0 + fraction * 184.0,
+            y: center(node.bounds).y,
+        });
+        harness.settle();
+        assert_eq!(
+            named(&mut harness, name).range.map(|value| value.value),
+            Some(expected)
+        );
+        harness.press_key(Key::ArrowRight);
+        harness.settle();
+        assert_eq!(
+            named(&mut harness, name).range.map(|value| value.value),
+            Some(stepped)
+        );
+    }
+}

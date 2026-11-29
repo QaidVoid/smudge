@@ -86,7 +86,7 @@ fn escape_counter() -> (Rc<Cell<u32>>, Handlers) {
     let handlers = Handlers {
         on_key: Some({
             let hears = Rc::clone(&hears);
-            Box::new(move |event: &KeyEvent| {
+            Box::new(move |event: &KeyEvent, _| {
                 if event.pressed && event.key == Key::Escape {
                     hears.set(hears.get() + 1);
                     Handled::Yes

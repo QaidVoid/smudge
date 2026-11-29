@@ -43,7 +43,7 @@ let form = grid([Track::Px(110.0), Track::Fr(1.0)])
 
 ## Collapsible sections
 
-`collapsible(open, header, content)` folds its content away under a header. The header is a row with a disclosure triangle in front of the header you give it, and a press, Enter or Space toggles `open`; Right opens and Left closes. While `open` holds, the content mounts below the header, and a closed section holds no content at all, so it costs nothing:
+`collapsible(open, header, content)` folds its content away under a header. The header is a row with a disclosure triangle in front of the header you give it, and a press, Enter or Space toggles `open`. Right opens and Left closes in left-to-right sections. The keys swap in right-to-left sections. While `open` holds, the content mounts below the header, and a closed section holds no content at all, so it costs nothing:
 
 ```rust
 let advanced = RwSignal::new(false);
@@ -103,7 +103,7 @@ let opened = view.expanded();
 let picked = view.selected();
 ```
 
-A press on a row picks it. Right opens a closed row or moves to its first child, Left closes an open row or moves to its parent, and Up, Down, Home and End walk the mounted rows. The whole tree is one Tab stop, which lands on the row with the roving focus, or the picked one, or the first.
+A press on a row picks it. The forward arrow opens a closed row or moves to its first child. The backward arrow closes an open row or moves to its parent. These are Right and Left in a left-to-right tree and Left and Right in a right-to-left tree. Up, Down, Home and End walk the mounted rows. The whole tree is one Tab stop, which lands on the row with the roving focus, or the picked one, or the first.
 
 ## Tables
 

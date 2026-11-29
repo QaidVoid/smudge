@@ -577,3 +577,23 @@ fn the_states_of_a_radio_group_in_the_light_theme() {
 fn the_states_of_a_radio_group_in_the_dark_theme() {
     insta::assert_binary_snapshot!(".png", states_window(Theme::dark()).png());
 }
+
+#[test]
+fn rtl_radio_arrows_move_the_choice_in_reading_order() {
+    let selected = RwSignal::new(Flavor::Vanilla);
+    let mut harness = window(selected.clone(), |selected| flavors(selected).horizontal());
+    harness
+        .app()
+        .set_writing_direction(smudge_core::style::WritingDirection::RightToLeft);
+    harness.settle();
+    harness.press_key(Key::Tab);
+    for (key, expected) in [
+        (Key::ArrowLeft, Flavor::Strawberry),
+        (Key::ArrowRight, Flavor::Vanilla),
+        (Key::ArrowDown, Flavor::Strawberry),
+    ] {
+        harness.press_key(key);
+        assert_eq!(selected.get(), expected);
+        assert_eq!(focused(&mut harness).as_deref(), Some(name_of(&expected)));
+    }
+}

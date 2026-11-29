@@ -138,7 +138,7 @@ pub(super) fn tab_key(
     {
         return Handled::No;
     }
-    let forward = match event.key {
+    let forward = match crate::reading_key(&event.key, state.direction.get()) {
         Key::ArrowRight => true,
         Key::ArrowLeft => false,
         _ => return Handled::No,

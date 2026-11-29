@@ -18,12 +18,13 @@ use smudge_core::element::{AnyElement, Element, IntoElement, Value, show};
 use smudge_core::geometry::{Color, Point, Size};
 use smudge_core::hot;
 use smudge_core::input::{Drag, Handled, Key, PointerButton};
+use smudge_core::paint::PaintOp;
 use smudge_core::path::Path;
 use smudge_core::reactive::{Memo, RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SortDirection};
-use smudge_core::style::{Align, Direction, Edges, Justify, Length, px};
+use smudge_core::style::{Align, Direction, Edges, Justify, Length, WritingDirection, px};
 use smudge_core::theme::{ColorToken, ColorValue};
-use smudge_core::widget::{Panel, panel};
+use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use smudge_core::window::Cursor;
 use smudge_text::{LabelExt, label};
 
@@ -323,14 +324,20 @@ where
     let header = {
         let columns = Rc::clone(&columns);
         let horizontal = horizontal.clone();
-        row()
+        let direction = signal(WritingDirection::LeftToRight);
+        let offset_direction = direction.clone();
+        Element::new(TableHeader(direction))
+            .row()
             .shrink(0.0)
             // The titles slide sideways under an offset scope, the way the
             // body's scroll view moves its content, so a scroll repaints
             // neither the header's cells nor the body's rows. The offset is
             // the row's own, so the row's children move by minus it.
             .scroll_offset(move || Point {
-                x: horizontal.get(),
+                x: match offset_direction.get() {
+                    WritingDirection::LeftToRight => horizontal.get(),
+                    WritingDirection::RightToLeft => -horizontal.get(),
+                },
                 y: 0.0,
             })
             .children(
@@ -434,6 +441,20 @@ where
                     .horizontal_offset(horizontal)
                     .grow(1.0),
             ),
+    }
+}
+
+struct TableHeader(RwSignal<WritingDirection>);
+
+impl Widget for TableHeader {
+    fn writing_direction_changed(&mut self, direction: WritingDirection) {
+        if self.0.read(|current| *current != direction) {
+            self.0.set(direction);
+        }
+    }
+
+    fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
+        Panel.paint(cx, out);
     }
 }
 

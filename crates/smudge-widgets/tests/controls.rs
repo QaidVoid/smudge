@@ -782,3 +782,42 @@ fn a_drag_that_took_the_press_keeps_the_next_click_from_selecting_a_word() {
         "the drag made the next click place the caret, not select a word"
     );
 }
+
+#[test]
+fn rtl_slider_keys_move_the_thumb_toward_the_pressed_arrow() {
+    use smudge_core::geometry::Rect;
+    use smudge_core::style::WritingDirection::RightToLeft;
+
+    let value = RwSignal::new(0.5);
+    let bound = value.clone();
+    let mut harness = window(move || {
+        slider(bound.clone(), 0.0..=1.0, 0.1)
+            .width(px(204.0))
+            .writing_direction(RightToLeft)
+    });
+    let thumb_left = |harness: &mut Harness| {
+        let mut thumb = None;
+        harness.app().visit_nodes(|_, _, rect: Rect| {
+            if rect.width() == 16.0 && rect.height() == 16.0 {
+                thumb = Some(rect.x0);
+            }
+        });
+        thumb.expect("the slider has a thumb")
+    };
+    harness.press_key(Key::Tab);
+    let before = thumb_left(&mut harness);
+    harness.press_key(Key::ArrowRight);
+    harness.settle();
+    assert_eq!(value.get(), 0.4);
+    assert!(thumb_left(&mut harness) > before);
+
+    let node = with_role(&mut harness, Role::Slider);
+    harness.click(Point {
+        x: node.bounds.x0 + 14.0,
+        y: middle(&node).y,
+    });
+    harness.settle();
+    assert_eq!(value.get(), 1.0);
+    assert!(thumb_left(&mut harness) < before);
+    harness.assert_matches_full_repaint();
+}

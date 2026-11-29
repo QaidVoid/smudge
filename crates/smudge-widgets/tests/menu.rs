@@ -478,3 +478,41 @@ fn a_menu_button_reports_a_button_that_opens_and_closes_its_menu() {
         Some(true)
     );
 }
+
+#[test]
+fn rtl_menu_arrows_open_and_close_submenus_and_move_between_titles() {
+    TextSystem::bundled_only().install();
+    let mut harness = Harness::new(600.0, 200.0, 1.0, || {
+        panel().align_items(Align::Start).child(
+            menu_bar()
+                .menu("First", || {
+                    vec![submenu("More", || vec![menu_item("Deep", || {})])]
+                })
+                .menu("Second", || vec![menu_item("One", || {})])
+                .menu("Third", || vec![menu_item("Two", || {})]),
+        )
+    });
+    harness
+        .app()
+        .set_writing_direction(smudge_core::style::WritingDirection::RightToLeft);
+    harness.settle();
+    harness.press_key(Key::Tab);
+    assert!(focused(&mut harness, "First"));
+    harness.press_key(Key::ArrowLeft);
+    assert!(focused(&mut harness, "Second"));
+    harness.press_key(Key::ArrowRight);
+    assert!(focused(&mut harness, "First"));
+    harness.press_key(Key::Enter);
+    harness.settle();
+    assert!(focused(&mut harness, "More"));
+    harness.press_key(Key::ArrowLeft);
+    harness.settle();
+    assert!(focused(&mut harness, "Deep"));
+    harness.press_key(Key::ArrowRight);
+    harness.settle();
+    assert!(focused(&mut harness, "More"));
+    assert!(node(&mut harness, "Deep").is_none());
+    harness.press_key(Key::ArrowRight);
+    harness.settle();
+    assert!(focused(&mut harness, "Two"));
+}

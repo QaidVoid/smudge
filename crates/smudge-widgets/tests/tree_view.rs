@@ -534,3 +534,27 @@ fn ten_thousand_nodes_keep_a_window_of_rows_mounted() {
         "the end of the tree is on screen"
     );
 }
+
+#[test]
+fn rtl_tree_arrows_enter_and_leave_a_branch() {
+    let stash = Rc::new(RefCell::new(Handles::default()));
+    let mut harness = window(&stash, Rc::new(Cell::new(0)), model());
+    harness
+        .app()
+        .set_writing_direction(smudge_core::style::WritingDirection::RightToLeft);
+    harness.settle();
+    harness.press_key(Key::Tab);
+    assert_eq!(focused_row(&mut harness).as_deref(), Some("Alpha"));
+    harness.press_key(Key::ArrowLeft);
+    harness.settle();
+    assert_eq!(item_named(&mut harness, "Alpha").expanded, Some(true));
+    harness.press_key(Key::ArrowLeft);
+    harness.settle();
+    assert_eq!(focused_row(&mut harness).as_deref(), Some("Alpha one"));
+    harness.press_key(Key::ArrowRight);
+    harness.settle();
+    assert_eq!(focused_row(&mut harness).as_deref(), Some("Alpha"));
+    harness.press_key(Key::ArrowRight);
+    harness.settle();
+    assert_eq!(row_names(&mut harness), ["Alpha", "Beta"]);
+}

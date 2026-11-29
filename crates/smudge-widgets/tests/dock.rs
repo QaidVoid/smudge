@@ -2357,3 +2357,28 @@ fn a_physical_dock_split_mirrors_the_panel_rows_without_rebuilding_them() {
     assert_eq!(model.get(), split_layout());
     harness.assert_matches_full_repaint();
 }
+
+#[test]
+fn rtl_alt_arrow_reorders_a_tab_toward_the_pressed_arrow() {
+    let model = RwSignal::new(layout(&["One", "Two", "Three"], "One"));
+    let mut harness = window(model.clone(), Builds::default());
+    harness
+        .app()
+        .set_writing_direction(smudge_core::style::WritingDirection::RightToLeft);
+    harness.settle();
+    press_tab(&mut harness, "One");
+    let before = named(&mut harness, Role::Tab, "One").bounds.x0;
+    harness.press_key_with(
+        Key::ArrowLeft,
+        Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        },
+    );
+    harness.settle();
+    let one = named(&mut harness, Role::Tab, "One");
+    assert!(one.focused);
+    assert!(one.bounds.x0 < before);
+    assert_eq!(model.get(), layout(&["Two", "One", "Three"], "One"));
+    assert_announced(&mut harness, &["One moved to position 2 of 3"]);
+}

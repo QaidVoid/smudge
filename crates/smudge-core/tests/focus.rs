@@ -1893,3 +1893,92 @@ fn a_focus_target_request_follows_its_new_mount_before_the_old_mount_is_removed(
     harness.settle();
     assert!(new_focused.get());
 }
+
+#[test]
+fn a_bubbling_key_reports_the_handlers_current_direction() {
+    use smudge_core::style::WritingDirection::{LeftToRight, RightToLeft};
+
+    let direction = RwSignal::new(RightToLeft);
+    let watched = direction.clone();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let heard = Rc::clone(&log);
+    let child_keys = Rc::new(RefCell::new(Vec::new()));
+    let child_heard = Rc::clone(&child_keys);
+    let mut harness = Harness::new(140.0, 80.0, 1.0, move || {
+        panel()
+            .writing_direction(move || watched.get())
+            .on_key_with_direction(move |event, direction| {
+                if event.pressed {
+                    heard.borrow_mut().push((event.key.clone(), direction));
+                }
+                Handled::Yes
+            })
+            .child(
+                panel()
+                    .height(px(30.0))
+                    .width(smudge_core::style::pct(100.0))
+                    .writing_direction(LeftToRight)
+                    .on_key(move |event| {
+                        if event.pressed {
+                            child_heard.borrow_mut().push(event.key.clone());
+                        }
+                        Handled::No
+                    }),
+            )
+    });
+    harness.frame();
+    harness.click(Point { x: 15.0, y: 15.0 });
+    harness.press_key(Key::ArrowLeft);
+    direction.set(LeftToRight);
+    harness.frame();
+    harness.press_key(Key::ArrowRight);
+
+    assert_eq!(*child_keys.borrow(), [Key::ArrowLeft, Key::ArrowRight]);
+    assert_eq!(
+        *log.borrow(),
+        [
+            (Key::ArrowLeft, RightToLeft),
+            (Key::ArrowRight, LeftToRight)
+        ]
+    );
+}
+
+#[test]
+fn horizontal_focus_arrows_follow_the_navigation_containers_direction() {
+    use smudge_core::style::WritingDirection::{LeftToRight, RightToLeft};
+
+    let direction = RwSignal::new(RightToLeft);
+    let watched = direction.clone();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let focus = Rc::clone(&log);
+    let mut harness = Harness::new(140.0, 80.0, 1.0, move || {
+        (0..3).fold(
+            panel()
+                .row()
+                .writing_direction(move || watched.get())
+                .navigate_with_arrows(smudge_core::style::Direction::Row),
+            |row, index| {
+                let focus = Rc::clone(&focus);
+                row.child(
+                    panel()
+                        .width(px(32.0))
+                        .height(px(32.0))
+                        .focusable()
+                        .on_focus(move |on| {
+                            if on {
+                                focus.borrow_mut().push(index);
+                            }
+                        }),
+                )
+            },
+        )
+    });
+    harness.frame();
+    harness.press_key(Key::Tab);
+    harness.press_key(Key::ArrowLeft);
+    harness.press_key(Key::ArrowRight);
+    direction.set(LeftToRight);
+    harness.frame();
+    harness.press_key(Key::ArrowRight);
+    assert_eq!(*log.borrow(), [0, 1, 0, 1]);
+}
