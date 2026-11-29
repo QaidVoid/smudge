@@ -38,6 +38,8 @@ pub enum Role {
     Button,
     /// Static text.
     Label,
+    /// An image described by its accessible label.
+    Image,
     /// A single-line editable text field.
     TextInput,
     /// A single-line field for a password, whose value and text show one

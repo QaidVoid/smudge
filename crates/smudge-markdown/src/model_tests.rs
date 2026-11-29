@@ -75,6 +75,7 @@ fn a_tight_list_item_keeps_its_text_outside_a_paragraph() {
             start: None,
             items: vec![
                 vec![Node::Text {
+                    image: None,
                     at: 0,
                     text: vec![Inline {
                         text: String::from("a"),
@@ -82,6 +83,7 @@ fn a_tight_list_item_keeps_its_text_outside_a_paragraph() {
                     }],
                 }],
                 vec![Node::Text {
+                    image: None,
                     at: 4,
                     text: vec![Inline {
                         text: String::from("b"),

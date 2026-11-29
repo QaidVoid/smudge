@@ -715,6 +715,7 @@ fn map_role(role: Role) -> AccessKitRole {
         Role::Group => AccessKitRole::Group,
         Role::Button => AccessKitRole::Button,
         Role::Label => AccessKitRole::Label,
+        Role::Image => AccessKitRole::Image,
         Role::TextInput => AccessKitRole::TextInput,
         Role::PasswordInput => AccessKitRole::PasswordInput,
         Role::MultilineTextInput => AccessKitRole::MultilineTextInput,

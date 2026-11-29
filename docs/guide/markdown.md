@@ -43,4 +43,4 @@ A reference link whose definition has not arrived shows its source text, `[like 
 
 ## What renders
 
-Headings, paragraphs, emphasis, strong text, inline code, links, bullet and numbered lists, block quotes, fenced and indented code, thematic breaks and tables render. HTML shows as its source, and an image shows its description. Every line ending, a carriage return or a carriage return and line feed included, reads as a line feed.
+Headings, paragraphs, emphasis, strong text, inline code, links, bullet and numbered lists, block quotes, fenced and indented code, thematic breaks and tables render. HTML shows as its source. Images show their descriptions by default. `MarkdownOptions::images` can load standalone images in paragraphs and list items. Enable the `image` feature for the file and byte loader. Every line ending, a carriage return or a carriage return and line feed included, reads as a line feed.

@@ -10,6 +10,7 @@ version.workspace = true
 [dependencies]
 pulldown-cmark = { version = "0.13.6", default-features = false }
 smudge-core = { version = "0.4.0", path = "../smudge-core" }
+smudge-image = { version = "0.4.0", path = "../smudge-image", default-features = false }
 smudge-text = { version = "0.4.0", path = "../smudge-text", default-features = false }
 smudge-widgets = { version = "0.4.0", path = "../smudge-widgets", default-features = false }
 
@@ -18,6 +19,7 @@ workspace = true
 
 [dev-dependencies]
 proptest = "1.12.0"
+smudge-image = { path = "../smudge-image", default-features = false, features = ["png"] }
 smudge-test = { path = "../smudge-test" }
 
 [features]

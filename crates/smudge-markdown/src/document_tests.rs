@@ -60,6 +60,7 @@ fn a_reference_updates_when_its_definition_arrives_three_blocks_later() {
     assert_eq!(
         document.blocks()[0].nodes[0],
         Node::Paragraph {
+            image: None,
             at: 0,
             text: vec![Inline {
                 text: String::from("see [x]"),
@@ -106,6 +107,10 @@ fn line() -> impl Strategy<Value = &'static str> {
         "more *emphasis* and **strong**",
         "a `code span` and [a link](/x)",
         "see [ref] and [other][ref2]",
+        "![chart](/img.png)",
+        "see ![in](/y) prose",
+        "![ri][ref]",
+        "- ![item](/item.png)",
         "[ref]: /target",
         "[ref2]: /two \"title\"",
         "[REF]: /shadowed",

@@ -64,6 +64,8 @@ pub(crate) enum Node {
         at: usize,
         /// The paragraph's text.
         text: Vec<Inline>,
+        /// Destination when the paragraph contains only an image.
+        image: Option<String>,
     },
     /// The text of a tight list item, which no paragraph wraps.
     Text {
@@ -71,6 +73,8 @@ pub(crate) enum Node {
         at: usize,
         /// The text.
         text: Vec<Inline>,
+        /// Destination when the item text contains only an image.
+        image: Option<String>,
     },
     /// A list, numbered from `start` when it is ordered.
     List {
@@ -428,10 +432,8 @@ impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Reader<'a, I> {
                 _ => {
                     let at = self.here();
                     let at = self.anchor(at);
-                    nodes.push(Node::Text {
-                        at,
-                        text: self.inlines(false),
-                    });
+                    let (text, image) = self.inlines(false);
+                    nodes.push(Node::Text { at, text, image });
                 }
             }
         }
@@ -479,10 +481,8 @@ impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Reader<'a, I> {
                 _ => {
                     let at = self.here();
                     let at = self.anchor(at);
-                    nodes.push(Node::Text {
-                        at,
-                        text: self.inlines(false),
-                    });
+                    let (text, image) = self.inlines(false);
+                    nodes.push(Node::Text { at, text, image });
                 }
             }
         }
@@ -492,14 +492,15 @@ impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Reader<'a, I> {
     /// including its end.
     fn block(&mut self, tag: Tag<'a>, at: usize) -> Node {
         match tag {
-            Tag::Paragraph => Node::Paragraph {
-                at: self.anchor(at),
-                text: self.inlines(true),
-            },
+            Tag::Paragraph => {
+                let at = self.anchor(at);
+                let (text, image) = self.inlines(true);
+                Node::Paragraph { at, text, image }
+            }
             Tag::Heading { level, .. } => Node::Heading {
                 at: self.anchor(at),
                 level: heading_level(level),
-                text: self.inlines(true),
+                text: self.inlines(true).0,
             },
             Tag::CodeBlock(_) => Node::Code {
                 at: self.anchor(at),
@@ -555,7 +556,7 @@ impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Reader<'a, I> {
         let mut cells = Vec::new();
         while let Some(event) = self.next() {
             match event {
-                Event::Start(Tag::TableCell) => cells.push(self.inlines(true)),
+                Event::Start(Tag::TableCell) => cells.push(self.inlines(true).0),
                 Event::End(_) => break,
                 _ => {}
             }
@@ -579,10 +580,12 @@ impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Reader<'a, I> {
     /// Reads inline content. With `to_end`, it reads up to and including
     /// the end of the element it belongs to. Without, it stops before the
     /// next block-level event, as the text of a tight list item does.
-    fn inlines(&mut self, to_end: bool) -> Vec<Inline> {
+    fn inlines(&mut self, to_end: bool) -> (Vec<Inline>, Option<String>) {
         let mut runs: Vec<Inline> = Vec::new();
         let mut open: Vec<Tag<'a>> = Vec::new();
         let mut links = 0u32;
+        let mut image = None;
+        let mut standalone = true;
         while let Some(event) = self.peek() {
             match event {
                 Event::Start(tag) if is_block(tag) => break,
@@ -600,6 +603,14 @@ impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Reader<'a, I> {
             };
             let (text, code) = match event {
                 Event::Start(tag) => {
+                    if standalone && open.is_empty() {
+                        match &tag {
+                            Tag::Image { dest_url, .. } if image.is_none() => {
+                                image = Some(dest_url.to_string());
+                            }
+                            _ => standalone = false,
+                        }
+                    }
                     if matches!(tag, Tag::Link { .. }) {
                         links += 1;
                     }
@@ -624,9 +635,12 @@ impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Reader<'a, I> {
                     (String::from(if done { "[x] " } else { "[ ] " }), false)
                 }
             };
+            if open.is_empty() && !text.trim().is_empty() {
+                standalone = false;
+            }
             push_run(&mut runs, &open, text, code, links);
         }
-        runs
+        (runs, image.filter(|_| standalone))
     }
 }
 

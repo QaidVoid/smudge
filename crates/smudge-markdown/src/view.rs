@@ -10,11 +10,13 @@ use smudge_core::semantics::{Announcer, Politeness, Role};
 use smudge_core::style::{Align, pct, px};
 use smudge_core::theme::{ColorToken, RadiusToken};
 use smudge_core::widget::{Panel, panel};
+use smudge_core::window;
+use smudge_image::ImageSource;
 use smudge_text::{
     FontWeight, RichText, RichTextExt, SelectableExt, Span, SpanStyle, current_text_style, label,
     rich_text, selection_scope,
 };
-use smudge_widgets::{ScrollAxis, ScrollExt, row, scroll, virtual_column_keyed};
+use smudge_widgets::{ScrollAxis, ScrollExt, image, row, scroll, virtual_column_keyed};
 
 use crate::model::{Inline, Node};
 use crate::source::{
@@ -23,6 +25,8 @@ use crate::source::{
 
 /// What a click on a link runs, with the link's destination.
 type LinkHandler = Rc<dyn Fn(&str)>;
+/// What a mounted standalone image calls with its parsed destination.
+type ImageResolver = Rc<dyn Fn(&str) -> ImageSource>;
 
 /// How a [`markdown`] view behaves, built with its methods.
 ///
@@ -40,6 +44,8 @@ pub struct MarkdownOptions {
     follow: Option<RwSignal<bool>>,
     /// What a click on a link runs.
     on_link: Option<LinkHandler>,
+    /// How the view resolves the standalone images it mounts.
+    images: Option<ImageResolver>,
     /// Whether a screen reader speaks each block as it completes.
     announce: bool,
 }
@@ -76,6 +82,32 @@ impl MarkdownOptions {
         self.on_link = Some(Rc::new(smudge_core::hot::wrap1_ref::<str, (), _>(handler)));
         self
     }
+
+    /// Resolves a standalone image destination when its block mounts.
+    ///
+    /// The resolver decides which destinations to load and how to load them.
+    /// A ready image displays at its natural size or shrinks to the text
+    /// column's width, keeping its aspect ratio. Until it is ready, or if it
+    /// fails, the description shows as text. Images mixed into prose,
+    /// headings, links and table cells always show as text.
+    ///
+    /// A streamed update resolves an image again only when its destination
+    /// changes or it mounts again, for example after scrolling away.
+    ///
+    /// ```
+    /// use smudge_markdown::MarkdownOptions;
+    ///
+    /// let options = MarkdownOptions::default().images(|destination| match destination {
+    ///     "chart" => smudge_image::load_image("assets/chart.png"),
+    ///     _ => smudge_image::load_image_bytes(Vec::new()),
+    /// });
+    /// ```
+    pub fn images(mut self, resolve: impl Fn(&str) -> ImageSource + 'static) -> MarkdownOptions {
+        self.images = Some(Rc::new(smudge_core::hot::wrap1_ref::<str, ImageSource, _>(
+            resolve,
+        )));
+        self
+    }
 }
 
 /// The height a block is assumed to have before it is measured.
@@ -95,7 +127,8 @@ const GAP: f32 = 8.0;
 ///
 /// Headings, paragraphs, emphasis, strong text, inline code, links,
 /// lists, block quotes, code blocks, thematic breaks and tables render.
-/// HTML shows as its source, and an image as its description.
+/// HTML shows as its source. By default an image shows as its description.
+/// Use [`MarkdownOptions::images`] to load standalone images.
 ///
 /// ```
 /// use smudge_markdown::{MarkdownOptions, MarkdownSource, markdown};
@@ -210,11 +243,15 @@ impl View {
     /// A column of the nodes the container at `path` holds, which mounts a
     /// widget for each node once and again only when its kind or its start
     /// in the source changes.
+    ///
+    /// Columns that can contain pictures may shrink below their content
+    /// minimum, so a picture's natural width cannot force the column wider.
+    /// Without a resolver, the text column keeps its usual minimum.
     fn children(&self, path: Rc<[u32]>) -> Element<Slot> {
         let nodes = self.nodes.clone();
         let at = Rc::clone(&path);
         let view = self.clone();
-        for_each(
+        let children = for_each(
             move || {
                 nodes.with(|nodes| {
                     children_at(nodes, &at)
@@ -240,7 +277,12 @@ impl View {
             width: 0.0,
             height: GAP,
         })
-        .width(pct(100.0))
+        .width(pct(100.0));
+        if self.options.images.is_some() {
+            children.min_width(px(0.0))
+        } else {
+            children
+        }
     }
 
     /// The widget of the node at `path`.
@@ -260,9 +302,11 @@ impl View {
                     .accessible_level(usize::from(level.clamp(1, 6)))
                     .into_any()
             }
-            Node::Paragraph { .. } | Node::Text { .. } | Node::Html { .. } => {
-                self.leaf(path).into_any()
-            }
+            Node::Paragraph { .. } | Node::Text { .. } => match &self.options.images {
+                Some(resolve) => self.image_or_leaf(path, Rc::clone(resolve)).into_any(),
+                None => self.leaf(path).into_any(),
+            },
+            Node::Html { .. } => self.leaf(path).into_any(),
             // A long line of code scrolls sideways rather than wrapping,
             // and a vertical wheel over it scrolls the document on. The
             // top and bottom padding sit inside the view, where its
@@ -387,6 +431,63 @@ impl View {
         .width(pct(100.0))
         .border(1.0)
         .border_color(ColorToken::BORDER)
+    }
+
+    /// Keeps a mounted source while its destination stays the same.
+    fn image_or_leaf(&self, path: Rc<[u32]>, resolve: ImageResolver) -> Element<Slot> {
+        let nodes = self.nodes.clone();
+        let at = Rc::clone(&path);
+        let view = self.clone();
+        for_each(
+            move || {
+                vec![nodes.with(|nodes| match node_at(nodes, &at) {
+                    Some(Node::Paragraph { image, .. } | Node::Text { image, .. }) => image.clone(),
+                    _ => None,
+                })]
+            },
+            Option::clone,
+            move |destination| match destination {
+                Some(destination) => view
+                    .picture(Rc::clone(&path), resolve(&destination))
+                    .into_any(),
+                None => view.leaf(Rc::clone(&path)).into_any(),
+            },
+        )
+        .column()
+        .width(pct(100.0))
+    }
+
+    /// Shows the description until the pixels can replace it.
+    fn picture(&self, path: Rc<[u32]>, source: ImageSource) -> Element<Panel> {
+        let read = source.clone();
+        let width = Memo::new(move || {
+            read.image()
+                .map(|image| image.width() as f32 / window::scale())
+        });
+        let fallback = width.clone();
+        let ready = width.clone();
+        let nodes = self.nodes.clone();
+        let alt_at = Rc::clone(&path);
+        panel()
+            .column()
+            .width(pct(100.0))
+            .child(self.leaf(path).hidden(move || fallback.get().is_some()))
+            .child(
+                image(source)
+                    .role(Role::Image)
+                    .accessible_label(move || {
+                        nodes.with(|nodes| {
+                            inlines_at(nodes, &alt_at)
+                                .unwrap_or_default()
+                                .into_iter()
+                                .map(|run| run.text)
+                                .collect::<String>()
+                        })
+                    })
+                    .width(pct(100.0))
+                    .max_width(move || px(width.get().unwrap_or(0.0)))
+                    .hidden(move || ready.get().is_none()),
+            )
     }
 
     /// The paragraph of text at `path`, selectable as one leaf, whose runs

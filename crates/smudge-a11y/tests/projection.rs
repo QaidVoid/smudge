@@ -2558,3 +2558,14 @@ fn a_new_description_selection_or_open_state_sends_the_node_again() {
         "a new description sends it"
     );
 }
+
+#[test]
+fn a_named_image_projects_as_an_image() {
+    let mut app = app_with(|| {
+        Element::new(Panel)
+            .role(Role::Image)
+            .accessible_label("Sunset")
+    });
+    let update = update_after_frame(&mut app, &mut Projection::new("Images"), true);
+    let _ = node_with_label(&update, AccessKitRole::Image, "Sunset");
+}
