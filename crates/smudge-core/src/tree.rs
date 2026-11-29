@@ -25,7 +25,7 @@ use crate::reactive::{Owner, RwSignal};
 use crate::semantics::{
     A11yChanges, Checked, Role, Semantics, SemanticsNode, SortDirection, ValueRange,
 };
-use crate::style::{LayoutProps, PaintProps, Style};
+use crate::style::{LayoutProps, PaintProps, Style, WritingDirection};
 use crate::theme::Theme;
 use crate::variants::{Variants, resolve};
 use crate::widget::Widget;
@@ -152,6 +152,10 @@ struct Node {
     /// The style layout and paint read, with the patches of the active
     /// interaction states applied over the base style.
     resolved: Style,
+    /// The direction explicitly set on this node, if any.
+    writing_direction: Option<WritingDirection>,
+    /// The direction after inheriting from the parent or application.
+    resolved_direction: WritingDirection,
     /// The style patches per interaction state, when the element declared
     /// any. Without patches the resolved style tracks the base style.
     variants: Option<Rc<Variants>>,
@@ -359,6 +363,8 @@ pub(crate) struct WidgetTree {
     taffy: taffy::TaffyTree<WidgetId>,
     /// The root node, when the tree has one.
     root: Option<WidgetId>,
+    /// The application default for nodes without an overriding ancestor.
+    writing_direction: WritingDirection,
     /// Keyed panels whose mount outlives a placement.
     retained: retained::Retained,
     /// The overlays, in the order they draw, bottom first, as
@@ -515,6 +521,7 @@ impl WidgetTree {
             nodes: SlotMap::with_key(),
             taffy: taffy::TaffyTree::new(),
             root: None,
+            writing_direction: WritingDirection::default(),
             retained: retained::Retained::default(),
             overlays: Vec::new(),
             overlay_count: 0,
@@ -640,12 +647,13 @@ impl WidgetTree {
         &mut self,
         parent: Option<WidgetId>,
         owner: Option<&Owner>,
-        widget: Box<dyn Widget>,
+        mut widget: Box<dyn Widget>,
         style: Style,
     ) -> WidgetId {
+        let direction = self.inherited_direction(parent);
         let taffy = self
             .taffy
-            .new_leaf(style.layout.to_taffy())
+            .new_leaf(style.layout.to_taffy(direction))
             .expect("the layout engine accepts a new leaf node");
         let owner = match (owner, parent) {
             (Some(owner), _) => owner.child(),
@@ -657,11 +665,14 @@ impl WidgetTree {
                 .child(),
             (None, None) => Owner::new(),
         };
+        widget.writing_direction_changed(direction);
         let node = Node {
             widget,
             parent,
             children: Vec::new(),
             resolved: style.clone(),
+            writing_direction: None,
+            resolved_direction: direction,
             base: style,
             variants: None,
             uses_tokens: false,
@@ -960,7 +971,7 @@ impl WidgetTree {
     /// root, and an unattached node would keep the default empty layout.
     fn recreate_layout_node(&mut self, id: WidgetId) {
         let node = self.nodes.get(id).expect("the node is live");
-        let style = node.resolved.layout.to_taffy();
+        let style = node.resolved.layout.to_taffy(node.resolved_direction);
         let old = node.taffy;
         let parent = self.taffy.parent(old);
         let index = parent.and_then(|parent| {
@@ -1040,6 +1051,9 @@ impl WidgetTree {
             .mark_dirty(taffy)
             .expect("the moved layout node is live");
         self.mark(new_parent, Dirty::Layout);
+        if !same_parent {
+            self.refresh_writing_direction(id);
+        }
         self.push_a11y(new_parent);
         self.push_a11y_visible_subtree(id);
         self.reparent_overlays(id);
@@ -1374,6 +1388,102 @@ impl WidgetTree {
         }
     }
 
+    /// Updates the app default and resolves the mounted tree against it.
+    pub(crate) fn set_writing_direction(&mut self, direction: WritingDirection) {
+        if self.writing_direction == direction {
+            return;
+        }
+        self.writing_direction = direction;
+        if let Some(root) = self.root {
+            self.refresh_writing_direction(root);
+        }
+    }
+
+    /// Sets a subtree override. A stale id or an unchanged effective
+    /// direction does not invalidate layout.
+    pub(crate) fn set_node_writing_direction(&mut self, id: WidgetId, direction: WritingDirection) {
+        let Some(node) = self.nodes.get_mut(id) else {
+            return;
+        };
+        node.writing_direction = Some(direction);
+        self.refresh_writing_direction(id);
+    }
+
+    fn inherited_direction(&self, parent: Option<WidgetId>) -> WritingDirection {
+        parent.map_or(self.writing_direction, |id| {
+            self.nodes[id].resolved_direction
+        })
+    }
+
+    fn refresh_writing_direction(&mut self, id: WidgetId) {
+        let inherited = self.inherited_direction(self.nodes[id].parent);
+        if !self.refresh_direction_branch(id, inherited) {
+            return;
+        }
+        self.refresh_overlay_directions(id);
+    }
+
+    /// Resolves each affected overlay independently of the others. Paint
+    /// order need not visit an overlay before an overlay it hosts.
+    fn refresh_overlay_directions(&mut self, changed: WidgetId) {
+        for i in 0..self.overlays.len() {
+            let root = self.overlays[i].root;
+            if root == changed || !self.is_within(root, changed) {
+                continue;
+            }
+            let mut ancestor = self.nodes[root].parent;
+            let mut inherited = self.writing_direction;
+            while let Some(id) = ancestor {
+                let node = &self.nodes[id];
+                if let Some(direction) = node.writing_direction {
+                    inherited = direction;
+                    break;
+                }
+                ancestor = node.parent;
+            }
+            self.refresh_direction_branch(root, inherited);
+        }
+    }
+
+    /// Updates an ordinary subtree, skipping branches that keep their
+    /// current effective direction. Overlay roots are handled separately.
+    fn refresh_direction_branch(&mut self, root: WidgetId, inherited: WritingDirection) -> bool {
+        if !self.resolve_direction(root, inherited) {
+            return false;
+        }
+        self.walk.extend(self.nodes[root].children.iter().copied());
+        while let Some(id) = self.walk.pop() {
+            let inherited = self.inherited_direction(self.nodes[id].parent);
+            if self.resolve_direction(id, inherited) {
+                self.walk.extend(self.nodes[id].children.iter().copied());
+            }
+        }
+        true
+    }
+
+    fn resolve_direction(&mut self, id: WidgetId, inherited: WritingDirection) -> bool {
+        let node = &mut self.nodes[id];
+        let resolved = node.writing_direction.unwrap_or(inherited);
+        if node.resolved_direction == resolved {
+            return false;
+        }
+        node.resolved_direction = resolved;
+        node.widget.writing_direction_changed(resolved);
+        self.sync_layout_style(id);
+        true
+    }
+
+    fn sync_layout_style(&mut self, id: WidgetId) {
+        let node = &self.nodes[id];
+        self.taffy
+            .set_style(
+                node.taffy,
+                node.resolved.layout.to_taffy(node.resolved_direction),
+            )
+            .expect("every widget node has a live layout node");
+        self.mark(id, Dirty::Layout);
+    }
+
     /// Returns the node's resolved style, with the active variant patches
     /// applied, or `None` when the id is stale.
     pub(crate) fn style(&self, id: WidgetId) -> Option<&Style> {
@@ -1468,15 +1578,9 @@ impl WidgetTree {
         let became_hidden = resolved.layout.hidden && !node.resolved.layout.hidden;
         let became_visible = !resolved.layout.hidden && node.resolved.layout.hidden;
         let layout_changed = resolved.layout != node.resolved.layout;
-        let taffy_style = resolved.layout.to_taffy();
-        let node = self.nodes.get_mut(id).expect("the node is live");
-        node.resolved = resolved;
+        self.nodes[id].resolved = resolved;
         if layout_changed {
-            let taffy = self.nodes[id].taffy;
-            self.taffy
-                .set_style(taffy, taffy_style)
-                .expect("every widget node has a live layout node");
-            self.mark(id, Dirty::Layout);
+            self.sync_layout_style(id);
         } else {
             self.mark(id, Dirty::Paint);
         }
@@ -2269,7 +2373,7 @@ impl WidgetTree {
                 self.taffy
                     .style(node.taffy)
                     .expect("every widget node has a live layout node"),
-                &node.resolved.layout.to_taffy(),
+                &node.resolved.layout.to_taffy(node.resolved_direction),
                 "the layout style agrees"
             );
         }

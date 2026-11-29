@@ -11,7 +11,7 @@ use smudge_core::geometry::{Color, Point};
 use smudge_core::input::{Drag, Handled};
 use smudge_core::reactive::{Owner, RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
-use smudge_core::style::{Edges, Length, px};
+use smudge_core::style::{Edges, Length, WritingDirection, px};
 use smudge_core::widget::{Panel, panel};
 use smudge_test::Harness;
 
@@ -816,4 +816,72 @@ proptest! {
             prop_assert_eq!(actual, expected);
         }
     }
+}
+
+#[test]
+fn a_retained_popup_follows_the_new_hosts_writing_direction() {
+    use WritingDirection::{LeftToRight, RightToLeft};
+
+    let moved = RwSignal::new(false);
+    let left_slot = moved.clone();
+    let right_slot = moved.clone();
+    let mut harness = Harness::new(150.0, 100.0, 1.0, move || {
+        let store = KeepAlive::new(|_| {
+            panel().height(px(20.0)).overlay_in(
+                Layer::Popup,
+                RwSignal::new(true),
+                Placement::Below,
+                || {
+                    panel()
+                        .row()
+                        .width(px(36.0))
+                        .height(px(14.0))
+                        .role(Role::Group)
+                        .accessible_label("Popup")
+                        .child(
+                            panel()
+                                .width(px(10.0))
+                                .height(px(10.0))
+                                .background(POPUP)
+                                .role(Role::Group)
+                                .accessible_label("Item"),
+                        )
+                },
+            )
+        });
+        let other = store.clone();
+        panel()
+            .child(
+                host(
+                    0,
+                    show(move || !left_slot.get(), move || store.slot("panel")),
+                )
+                .writing_direction(LeftToRight),
+            )
+            .child(host(
+                1,
+                show(move || right_slot.get(), move || other.slot("panel")),
+            ))
+    });
+    harness.app().set_writing_direction(RightToLeft);
+    harness.frame();
+    let first_popup = named(&mut harness, "Popup");
+    let first_item = named(&mut harness, "Item");
+    assert_eq!(first_item.bounds.x0, first_popup.bounds.x0);
+
+    moved.set(true);
+    harness.frame();
+    let popup = named(&mut harness, "Popup");
+    let item = named(&mut harness, "Item");
+    assert_eq!((popup.id, item.id), (first_popup.id, first_item.id));
+    assert!(popup.bounds.x0 > first_popup.bounds.x0);
+    assert_eq!(item.bounds.x1, popup.bounds.x1);
+
+    harness.app().set_writing_direction(LeftToRight);
+    harness.frame();
+    let popup = named(&mut harness, "Popup");
+    let item = named(&mut harness, "Item");
+    assert_eq!((popup.id, item.id), (first_popup.id, first_item.id));
+    assert_eq!(item.bounds.x0, popup.bounds.x0);
+    harness.assert_matches_full_repaint();
 }

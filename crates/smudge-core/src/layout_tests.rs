@@ -7,7 +7,10 @@ use crate::damage::DamageAccumulator;
 use crate::geometry::{Color, Corners, PixelRect, Point, Rect, Size};
 use crate::paint::PaintOp;
 use crate::reactive::{RwSignal, Set};
-use crate::style::{Align, Direction, Display, Edges, Length, Overflow, Position, Style, Track};
+use crate::style::{
+    Align, Direction, Display, Edges, Justify, Length, Overflow, Position, Style, Track,
+    WritingDirection,
+};
 use crate::tree::{Dirty, WidgetId, WidgetTree};
 use crate::widget::{AvailableSpace, MeasureInput, PaintCx, Panel, Widget};
 
@@ -1558,4 +1561,195 @@ fn a_following_view_with_an_unbounded_child_keeps_it_finite() {
     });
     let rect = tree.rect(child).expect("the node is live");
     assert!(is_finite(rect), "{rect:?}");
+}
+
+#[test]
+fn rtl_wraps_rows_from_the_right_with_the_same_gaps() {
+    let mut tree = WidgetTree::new();
+    let viewport = Size {
+        width: 100.0,
+        height: 24.0,
+    };
+    let mut style = fixed(100.0, 24.0);
+    style.layout.wrap = true;
+    style.layout.justify_content = Some(Justify::Start);
+    style.layout.gap = Size {
+        width: 6.0,
+        height: 4.0,
+    };
+    let root = tree.insert(None, Box::new(Empty), style);
+    let ids = [36.0, 30.0, 42.0]
+        .map(|width| tree.insert(Some(root), Box::new(Empty), fixed(width, 10.0)));
+
+    assert!(tree.layout(viewport));
+    tree.clear_dirty();
+    let before = tree.layout_runs();
+    tree.set_writing_direction(WritingDirection::RightToLeft);
+    assert!(tree.layout(viewport));
+    assert_eq!(tree.layout_runs(), before + 1);
+    assert!(!tree.layout(viewport));
+    assert_eq!(
+        ids.map(|id| tree.rect(id).unwrap()),
+        [
+            Rect::new(64.0, 0.0, 100.0, 10.0),
+            Rect::new(28.0, 0.0, 58.0, 10.0),
+            Rect::new(58.0, 14.0, 100.0, 24.0),
+        ]
+    );
+
+    tree.apply_layout(root, |layout| layout.justify_content = Some(Justify::End));
+    tree.layout(viewport);
+    assert_eq!(ids.map(|id| tree.rect(id).unwrap().x0), [36.0, 0.0, 0.0]);
+}
+
+#[test]
+fn rtl_column_alignment_mirrors_without_swapping_physical_edges() {
+    let mut tree = WidgetTree::new();
+    let viewport = Size {
+        width: 100.0,
+        height: 80.0,
+    };
+    let mut style = fixed(100.0, 80.0);
+    style.layout.direction = Direction::Column;
+    style.layout.align_items = Some(Align::Start);
+    style.layout.padding.left = Length::px(8.0);
+    style.layout.padding.right = Length::px(13.0);
+    style.layout.border_width.left = 3.0;
+    style.layout.border_width.right = 5.0;
+    let root = tree.insert(None, Box::new(Empty), style);
+    let mut style = fixed(20.0, 10.0);
+    style.layout.margin.left = Length::px(7.0);
+    style.layout.margin.right = Length::px(2.0);
+    let flow = tree.insert(Some(root), Box::new(Empty), style);
+    let mut style = fixed(14.0, 10.0);
+    style.layout.position = Position::Absolute;
+    style.layout.inset.left = Length::px(9.0);
+    style.layout.inset.top = Length::px(24.0);
+    let absolute = tree.insert(Some(root), Box::new(Empty), style);
+
+    tree.layout(viewport);
+    assert_eq!(tree.rect(flow).unwrap().x0, 18.0);
+    let anchor = tree.rect(absolute).unwrap();
+    assert_eq!(anchor.x0, 12.0);
+    tree.set_writing_direction(WritingDirection::RightToLeft);
+    tree.layout(viewport);
+    assert_eq!(tree.rect(flow).unwrap().x1, 80.0);
+    assert_eq!(tree.rect(absolute).unwrap(), anchor);
+
+    tree.apply_layout(absolute, |layout| layout.inset.right = Length::px(11.0));
+    tree.layout(viewport);
+    assert_eq!(tree.rect(absolute).unwrap().x1, 84.0);
+    tree.set_writing_direction(WritingDirection::LeftToRight);
+    tree.layout(viewport);
+    assert_eq!(tree.rect(absolute).unwrap(), anchor);
+
+    tree.set_writing_direction(WritingDirection::RightToLeft);
+    tree.apply_layout(root, |layout| layout.align_items = Some(Align::End));
+    tree.layout(viewport);
+    assert_eq!(tree.rect(flow).unwrap().x0, 18.0);
+}
+
+#[test]
+fn moving_a_subtree_changes_its_direction_and_that_of_its_overlays() {
+    use crate::tree::overlay::{Layer, Opening, Placement};
+
+    let mut tree = WidgetTree::new();
+    let viewport = Size {
+        width: 300.0,
+        height: 120.0,
+    };
+    let root = tree.insert(None, Box::new(Empty), fixed(300.0, 120.0));
+    let left = tree.insert(Some(root), Box::new(Empty), fixed(120.0, 60.0));
+    let right = tree.insert(Some(root), Box::new(Empty), fixed(120.0, 60.0));
+    tree.set_node_writing_direction(right, WritingDirection::RightToLeft);
+    let moved = tree.insert(Some(left), Box::new(Empty), fixed(80.0, 20.0));
+    let child = tree.insert(Some(moved), Box::new(Empty), fixed(12.0, 10.0));
+    let owner = tree.owner(moved).unwrap();
+    let open = owner.with(|| RwSignal::new(true));
+    let popup = tree.insert_overlay(
+        moved,
+        None,
+        Box::new(Empty),
+        fixed(70.0, 20.0),
+        Opening {
+            placement: Placement::Window(Point { x: 5.0, y: 70.0 }),
+            open: open.clone(),
+            passes_pointer: false,
+            layer: Layer::Popup,
+        },
+    );
+    let main_item = tree.insert(Some(popup), Box::new(Empty), fixed(10.0, 10.0));
+    let nested = tree.insert_overlay(
+        main_item,
+        None,
+        Box::new(Empty),
+        fixed(50.0, 20.0),
+        Opening {
+            placement: Placement::Window(Point { x: 85.0, y: 70.0 }),
+            open,
+            passes_pointer: false,
+            layer: Layer::Floating,
+        },
+    );
+    let nested_item = tree.insert(Some(nested), Box::new(Empty), fixed(8.0, 10.0));
+    let offsets = |tree: &WidgetTree| {
+        [(moved, child), (popup, main_item), (nested, nested_item)]
+            .map(|(parent, child)| tree.rect(child).unwrap().x0 - tree.rect(parent).unwrap().x0)
+    };
+
+    tree.layout(viewport);
+    assert_eq!(offsets(&tree), [0.0, 0.0, 0.0]);
+    tree.move_subtree(moved, right, 0);
+    tree.layout(viewport);
+    assert_eq!(offsets(&tree), [68.0, 60.0, 42.0]);
+
+    tree.set_writing_direction(WritingDirection::RightToLeft);
+    tree.set_node_writing_direction(right, WritingDirection::LeftToRight);
+    tree.layout(viewport);
+    assert_eq!(offsets(&tree), [0.0, 0.0, 0.0]);
+}
+
+proptest! {
+    #[test]
+    fn mirroring_nested_rows_reflects_children_inside_each_content_box(
+        groups in proptest::collection::vec(proptest::collection::vec(5u16..32, 1..4), 1..5),
+        gap in 0u16..9,
+        pad in 0u16..9,
+        justify in prop_oneof![Just(Justify::Start), Just(Justify::End), Just(Justify::Center)],
+    ) {
+        let mut tree = WidgetTree::new();
+        let viewport = Size { width: 1100.0, height: 100.0 };
+        let padding = f32::from(pad);
+        let row = |width, height| {
+            let mut style = fixed(width, height);
+            style.layout.gap.width = 2.0 * f32::from(gap);
+            style.layout.padding = Edges::xy(Length::px(padding), Length::px(0.0));
+            style.layout.justify_content = Some(justify);
+            style
+        };
+        let root = tree.insert(None, Box::new(Empty), row(viewport.width, viewport.height));
+        let mut pairs = Vec::new();
+        for group in groups {
+            let parent = tree.insert(Some(root), Box::new(Empty), row(248.0, 40.0));
+            pairs.push((root, parent));
+            for width in group {
+                let child = tree.insert(Some(parent), Box::new(Empty), fixed(2.0 * f32::from(width), 10.0));
+                pairs.push((parent, child));
+            }
+        }
+        let local_rect = |tree: &WidgetTree, parent, child| {
+            let bounds = tree.rect(parent).unwrap();
+            let child = tree.rect(child).unwrap();
+            (child.translated(Point { x: -bounds.x0 - padding, y: -bounds.y0 }), bounds.width() - 2.0 * padding)
+        };
+        tree.layout(viewport);
+        let original: Vec<_> = pairs.iter().map(|&(p, c)| local_rect(&tree, p, c)).collect();
+        tree.set_writing_direction(WritingDirection::RightToLeft);
+        tree.layout(viewport);
+        for ((parent, child), (ltr, width)) in pairs.into_iter().zip(original) {
+            let (rtl, _) = local_rect(&tree, parent, child);
+            let reflected = Rect::new(width - ltr.x1, ltr.y0, width - ltr.x0, ltr.y1);
+            prop_assert_eq!(rtl, reflected);
+        }
+    }
 }

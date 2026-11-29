@@ -5,8 +5,8 @@
 //! and after a change to decide whether the node needs layout again, while
 //! [`PaintProps`] never reaches the layout engine.
 //!
-//! There is no cascade and no inheritance: every node carries a complete
-//! [`Style`] of its own.
+//! Each node carries a complete [`Style`] of its own. Writing direction is
+//! inherited separately from these properties.
 
 use crate::geometry::Size;
 use crate::theme::{ColorValue, CornerRadii};
@@ -109,10 +109,23 @@ impl<T: Copy> Edges<T> {
 /// The main axis of a flex layout.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum Direction {
-    /// Children are placed left to right and wrap onto new lines downwards.
+    /// Children are placed in writing order and wrap onto new lines downwards.
     Row,
     /// Children are placed top to bottom and wrap onto new columns.
     Column,
+}
+
+/// The horizontal reading order of an interface.
+///
+/// Rows and horizontal start and end alignment follow this direction.
+/// Named left and right edges remain physical.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WritingDirection {
+    /// Horizontal layout starts on the left. This is the application default.
+    #[default]
+    LeftToRight,
+    /// Horizontal layout starts on the right.
+    RightToLeft,
 }
 
 /// Cross axis alignment of a node's children.
@@ -371,7 +384,7 @@ impl LayoutProps {
     /// automatic value, which is padding and gap, becomes zero. Every length
     /// and number is held within [`LAYOUT_LIMIT`], and one that is not a
     /// number becomes the property's default, as [`Length`] describes.
-    pub(crate) fn to_taffy(&self) -> taffy::Style {
+    pub(crate) fn to_taffy(&self, direction: WritingDirection) -> taffy::Style {
         let overflow = match self.overflow {
             Overflow::Visible => taffy::Overflow::Visible,
             Overflow::Clip => taffy::Overflow::Clip,
@@ -388,6 +401,10 @@ impl LayoutProps {
             (false, Display::Grid) => taffy::Display::Grid,
             #[cfg(not(feature = "grid"))]
             (false, Display::Grid) => taffy::Display::Flex,
+        };
+        style.direction = match direction {
+            WritingDirection::LeftToRight => taffy::Direction::Ltr,
+            WritingDirection::RightToLeft => taffy::Direction::Rtl,
         };
         style.flex_direction = match self.direction {
             Direction::Row => taffy::FlexDirection::Row,

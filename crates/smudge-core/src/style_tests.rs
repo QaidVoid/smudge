@@ -1,5 +1,7 @@
 use crate::geometry::Size;
-use crate::style::{Align, Direction, Display, Edges, LayoutProps, Length, Track, TrackSize};
+use crate::style::{
+    Align, Direction, Display, Edges, LayoutProps, Length, Track, TrackSize, WritingDirection,
+};
 
 #[test]
 fn to_taffy_converts_px_percent_and_auto() {
@@ -13,7 +15,7 @@ fn to_taffy_converts_px_percent_and_auto() {
         ..LayoutProps::default()
     };
 
-    let style = props.to_taffy();
+    let style = props.to_taffy(WritingDirection::LeftToRight);
 
     assert_eq!(
         style.size.width.expand(),
@@ -55,7 +57,7 @@ fn to_taffy_converts_px_percent_and_auto() {
 
 #[test]
 fn default_layout_props_map_to_a_flex_row() {
-    let style = LayoutProps::default().to_taffy();
+    let style = LayoutProps::default().to_taffy(WritingDirection::LeftToRight);
 
     assert_eq!(style.display, taffy::Display::Flex);
     assert_eq!(style.flex_direction, taffy::FlexDirection::Row);
@@ -79,7 +81,7 @@ fn automatic_padding_becomes_zero_and_gap_maps_to_lengths() {
         ..LayoutProps::default()
     };
 
-    let style = props.to_taffy();
+    let style = props.to_taffy(WritingDirection::LeftToRight);
 
     assert_eq!(
         style.padding.left.expand(),
@@ -122,10 +124,17 @@ fn a_row_with_padding_and_gap_lays_out_its_children() {
         ..LayoutProps::default()
     };
 
-    let fixed_id = tree.new_leaf(fixed.to_taffy()).unwrap();
-    let half_id = tree.new_leaf(half.to_taffy()).unwrap();
+    let fixed_id = tree
+        .new_leaf(fixed.to_taffy(WritingDirection::LeftToRight))
+        .unwrap();
+    let half_id = tree
+        .new_leaf(half.to_taffy(WritingDirection::LeftToRight))
+        .unwrap();
     let root = tree
-        .new_with_children(container.to_taffy(), &[fixed_id, half_id])
+        .new_with_children(
+            container.to_taffy(WritingDirection::LeftToRight),
+            &[fixed_id, half_id],
+        )
         .unwrap();
     tree.compute_layout(
         root,
@@ -173,13 +182,19 @@ fn hiding_keeps_the_display_so_showing_restores_it() {
         hidden: true,
         ..LayoutProps::default()
     };
-    assert_eq!(hidden_block.to_taffy().display, taffy::Display::None);
+    assert_eq!(
+        hidden_block.to_taffy(WritingDirection::LeftToRight).display,
+        taffy::Display::None
+    );
 
     let shown = LayoutProps {
         hidden: false,
         ..hidden_block
     };
-    assert_eq!(shown.to_taffy().display, taffy::Display::Block);
+    assert_eq!(
+        shown.to_taffy(WritingDirection::LeftToRight).display,
+        taffy::Display::Block
+    );
 }
 
 /// Reads the one sizing function of a template component, which the tests
@@ -211,7 +226,7 @@ fn to_taffy_converts_a_grid_templates_tracks_and_spans() {
         ..LayoutProps::default()
     };
 
-    let style = props.to_taffy();
+    let style = props.to_taffy(WritingDirection::LeftToRight);
 
     assert_eq!(style.display, taffy::Display::Grid);
     let columns: Vec<_> = style.grid_template_columns.iter().map(single).collect();
@@ -274,7 +289,7 @@ fn a_child_that_spans_one_track_keeps_the_engine_s_default() {
         ..LayoutProps::default()
     };
 
-    let style = props.to_taffy();
+    let style = props.to_taffy(WritingDirection::LeftToRight);
 
     assert_eq!(style.grid_column.start, taffy::GridPlacement::Auto);
     assert_eq!(style.grid_row.start, taffy::GridPlacement::Auto);

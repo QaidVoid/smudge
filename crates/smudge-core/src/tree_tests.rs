@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::geometry::{Color, Point, Rect, Size};
 use crate::paint::PaintOp;
 use crate::reactive::{self, Owner, RenderEffect, prelude::*};
-use crate::style::{Edges, Length, Position, Style};
+use crate::style::{Edges, Length, Position, Style, WritingDirection};
 use crate::tree::{Dirty, PaintedBounds, WidgetId, WidgetTree};
 use crate::widget::{PaintCx, Widget};
 
@@ -71,6 +71,33 @@ fn removing_an_absolute_child_keeps_its_parent_in_the_layout_tree() {
         "the holder's layout node stays reachable, so the pass still \
          positions it"
     );
+}
+
+#[test]
+fn removing_an_absolute_child_keeps_its_parent_right_aligned() {
+    let mut tree = WidgetTree::new();
+    tree.set_writing_direction(WritingDirection::RightToLeft);
+    let parent = tree.insert(None, Box::new(Empty), Style::default());
+    let mut flow_style = Style::default();
+    flow_style.layout.width = Length::px(20.0);
+    let flow = tree.insert(Some(parent), Box::new(Empty), flow_style);
+    let mut absolute_style = Style::default();
+    absolute_style.layout.position = Position::Absolute;
+    absolute_style.layout.width = Length::px(10.0);
+    absolute_style.layout.inset.left = Length::px(4.0);
+    let absolute = tree.insert(Some(parent), Box::new(Empty), absolute_style);
+    let viewport = Size {
+        width: 100.0,
+        height: 80.0,
+    };
+
+    assert!(tree.layout(viewport));
+    let original = tree.rect(flow).unwrap();
+    assert_eq!(original.x0, 80.0);
+    tree.remove(absolute);
+    assert!(tree.layout(viewport));
+    assert_eq!(tree.rect(flow).unwrap(), original);
+    tree.debug_assert_consistent();
 }
 
 #[test]

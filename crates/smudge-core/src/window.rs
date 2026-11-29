@@ -65,6 +65,7 @@ use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
 use crate::reactive::{Owner, RwSignal, prelude::*, runtime};
+use crate::style::WritingDirection;
 
 /// The edge or corner of a window that an interactive resize pulls.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -296,6 +297,23 @@ pub fn scale() -> f32 {
     running_book().map_or(1.0, |book| book.borrow().scale.get())
 }
 
+/// Reads the running application's default writing direction, set with
+/// [`App::set_writing_direction`](crate::App::set_writing_direction).
+/// A binding that reads it reruns when that default changes. It does not
+/// reflect subtree overrides. Outside a live application it returns
+/// [`WritingDirection::LeftToRight`].
+///
+/// ```
+/// use smudge_core::{style::WritingDirection, window};
+///
+/// assert_eq!(window::writing_direction(), WritingDirection::LeftToRight);
+/// ```
+pub fn writing_direction() -> WritingDirection {
+    running_book().map_or(WritingDirection::LeftToRight, |book| {
+        book.borrow().direction.get()
+    })
+}
+
 /// Reports whether the running application reduces motion, as the last
 /// [`App::set_reduced_motion`](crate::app::App::set_reduced_motion) or
 /// [`App::set_system_reduced_motion`](crate::app::App::set_system_reduced_motion)
@@ -377,6 +395,14 @@ pub(crate) fn set_reduced_motion(book: &Rc<RefCell<WindowBook>>, reduced: bool) 
     }
 }
 
+/// Updates the app default without waking bindings on an equal report.
+pub(crate) fn set_writing_direction(book: &Rc<RefCell<WindowBook>>, direction: WritingDirection) {
+    let signal = book.borrow().direction.clone();
+    if signal.read(|previous| *previous != direction) {
+        signal.set(direction);
+    }
+}
+
 /// Records a scale change without waking bindings on same-scale resizes.
 pub(crate) fn set_scale(book: &Rc<RefCell<WindowBook>>, scale: f32) {
     let signal = book.borrow().scale.clone();
@@ -402,12 +428,13 @@ pub(crate) fn take_commands(book: &Rc<RefCell<WindowBook>>) -> Vec<WindowCommand
 
 /// Creates the book of a new application with signals that live under its root.
 pub(crate) fn new_book(root: &Owner, scale: f32) -> Rc<RefCell<WindowBook>> {
-    let (maximized, focused, reduced_motion, scale) = root.with(|| {
+    let (maximized, focused, reduced_motion, scale, direction) = root.with(|| {
         (
             RwSignal::new(false),
             RwSignal::new(true),
             RwSignal::new(false),
             RwSignal::new(scale),
+            RwSignal::new(WritingDirection::default()),
         )
     });
     Rc::new(RefCell::new(WindowBook {
@@ -418,6 +445,7 @@ pub(crate) fn new_book(root: &Owner, scale: f32) -> Rc<RefCell<WindowBook>> {
         focused,
         reduced_motion,
         scale,
+        direction,
     }))
 }
 
@@ -445,6 +473,8 @@ pub(crate) struct WindowBook {
     reduced_motion: RwSignal<bool>,
     /// The physical pixels per logical pixel the window last reported.
     scale: RwSignal<f32>,
+    /// The application default writing direction.
+    direction: RwSignal<WritingDirection>,
 }
 
 /// Returns the window book of the application `owner` belongs to, walking up

@@ -157,7 +157,7 @@ impl PatchBuilder {
         self.push(move |style| style.layout.direction = direction)
     }
 
-    /// Lays the children out left to right. This takes part in layout.
+    /// Lays the children out in writing order. This takes part in layout.
     pub fn row(self) -> Self {
         self.push(|style| style.layout.direction = Direction::Row)
     }

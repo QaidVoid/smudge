@@ -9,7 +9,7 @@ use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::input::{Handled, InputEvent, Key, Modifiers};
 use smudge_core::reactive::{Owner, RwSignal, prelude::*};
 use smudge_core::semantics::{Politeness, Role, SemanticsNode};
-use smudge_core::style::{Direction, pct, px};
+use smudge_core::style::{Direction, WritingDirection, pct, px};
 use smudge_core::theme::{ColorToken, Theme};
 use smudge_core::widget::panel;
 use smudge_test::{FrameReport, Harness};
@@ -656,6 +656,15 @@ fn assert_tab_inside_its_strip(harness: &mut Harness, key: &str) {
 
 #[test]
 fn initial_and_external_activation_reveal_overflowing_tabs_in_every_group_without_focus() {
+    check_overflowing_tabs(WritingDirection::LeftToRight);
+}
+
+#[test]
+fn initial_and_external_activation_reveal_overflowing_rtl_tabs() {
+    check_overflowing_tabs(WritingDirection::RightToLeft);
+}
+
+fn check_overflowing_tabs(direction: WritingDirection) {
     TextSystem::bundled_only().install();
     let keys = |prefix: &str| {
         (0..8)
@@ -695,6 +704,7 @@ fn initial_and_external_activation_reveal_overflowing_tabs_in_every_group_withou
                     .accessible_label("Outside"),
             )
     });
+    harness.app().set_writing_direction(direction);
     harness.settle();
     assert_tab_inside_its_strip(&mut harness, "Left 7");
     assert_tab_inside_its_strip(&mut harness, "Right 7");
@@ -2221,4 +2231,129 @@ fn a_restored_float_is_reachable_in_a_smaller_window_on_first_paint()
     assert_eq!(area, Rect::new(448.0, 208.0, 648.0, 348.0));
     assert_eq!(floating_rect(&model, "One"), saved_rect);
     Ok(())
+}
+
+#[test]
+fn rtl_edge_drops_place_the_group_on_the_highlighted_physical_side() {
+    use WritingDirection::RightToLeft;
+
+    for left in [true, false] {
+        let mut harness = window(RwSignal::new(split_layout()), Builds::default());
+        harness.app().set_writing_direction(RightToLeft);
+        harness.app().set_theme(Theme::light());
+        harness.frame();
+        harness.settle();
+        let from = tab_center(&mut harness, "One");
+        let target = named(&mut harness, Role::Group, "Two").bounds;
+        let y = (target.y0 + STRIP + target.y1) * 0.5;
+        let x = if left {
+            target.x0 + 8.0
+        } else {
+            target.x1 - 8.0
+        };
+        let to = Point { x, y };
+        let left_sample = ((target.x0 + 50.0) as u32, (y + 40.0) as u32);
+        let right_sample = ((target.x1 - 50.0) as u32, (y + 40.0) as u32);
+        let surface = Theme::light().color(ColorToken::SURFACE);
+        let lit = blend(surface, Theme::light().color(ColorToken::ACCENT), 0.25);
+        let base = [surface.r, surface.g, surface.b, surface.a];
+
+        hold(&mut harness, from, to);
+        assert_shade(&harness, left_sample, if left { lit } else { base });
+        assert_shade(&harness, right_sample, if left { base } else { lit });
+        harness.button_up(to);
+        harness.frame();
+        harness.settle();
+        let added = named(&mut harness, Role::Group, "One").bounds;
+        let anchor = named(&mut harness, Role::Group, "Two").bounds;
+        if left {
+            assert!(
+                added.x1 <= anchor.x0,
+                "left edge drop: {added:?} vs {anchor:?}"
+            );
+        } else {
+            assert!(
+                anchor.x1 <= added.x0,
+                "right edge drop: {added:?} vs {anchor:?}"
+            );
+        }
+        harness.assert_matches_full_repaint();
+    }
+}
+
+#[test]
+fn an_rtl_tab_reorders_to_the_side_it_is_dropped_on() {
+    let model = RwSignal::new(layout(&["One", "Two", "Three"], "One"));
+    let mut harness = window(model.clone(), Builds::default());
+    harness
+        .app()
+        .set_writing_direction(WritingDirection::RightToLeft);
+    harness.frame();
+    harness.settle();
+    let tab_id = named(&mut harness, Role::Tab, "One").id;
+    let from = tab_center(&mut harness, "One");
+    let to = tab_edge(&mut harness, "Two", true);
+    drag(&mut harness, from, to);
+    assert_eq!(model.get(), layout(&["Two", "One", "Three"], "One"));
+    let one = named(&mut harness, Role::Tab, "One");
+    let two = named(&mut harness, Role::Tab, "Two");
+    assert_eq!(one.id, tab_id);
+    assert!(one.bounds.x1 <= two.bounds.x0);
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn a_physical_dock_split_mirrors_the_panel_rows_without_rebuilding_them() {
+    use WritingDirection::{LeftToRight, RightToLeft};
+
+    TextSystem::bundled_only().install();
+    let override_direction = RwSignal::new(LeftToRight);
+    let bound = override_direction.clone();
+    let model = RwSignal::new(split_layout());
+    let layout = model.clone();
+    let mut harness = Harness::new(480.0, 240.0, 1.0, move || {
+        panel()
+            .column()
+            .writing_direction(move || bound.get())
+            .child(
+                dock(layout, |key| {
+                    let name = format!("Item {key}");
+                    DockPanel::new(key, move || {
+                        panel().row().child(
+                            panel()
+                                .width(px(24.0))
+                                .height(px(16.0))
+                                .role(Role::Group)
+                                .accessible_label(name),
+                        )
+                    })
+                })
+                .grow(1.0),
+            )
+    });
+    harness.frame();
+    harness.settle();
+    let left = named(&mut harness, Role::Group, "One");
+    let right = named(&mut harness, Role::Group, "Two");
+    let item = named(&mut harness, Role::Group, "Item One");
+    assert!(left.bounds.x1 <= right.bounds.x0);
+    assert_eq!(item.bounds.x0, left.bounds.x0);
+
+    override_direction.set(RightToLeft);
+    harness.frame();
+    harness.settle();
+    let same_left = named(&mut harness, Role::Group, "One");
+    let same_right = named(&mut harness, Role::Group, "Two");
+    let moved_item = named(&mut harness, Role::Group, "Item One");
+    assert_eq!(
+        (same_left.id, same_right.id, moved_item.id),
+        (left.id, right.id, item.id)
+    );
+    assert_eq!(
+        (same_left.bounds, same_right.bounds),
+        (left.bounds, right.bounds)
+    );
+    assert_eq!(moved_item.bounds.x1, left.bounds.x1);
+    assert_eq!(model.get(), split_layout());
+    harness.assert_matches_full_repaint();
 }

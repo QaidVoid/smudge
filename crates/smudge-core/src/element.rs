@@ -55,7 +55,7 @@ use crate::reactive::{
 use crate::semantics::{Announcer, Checked, Role, SortDirection, ValueRange};
 use crate::style::{
     Align, Direction, Display, Edges, Justify, LayoutProps, Length, Overflow, PaintProps, Position,
-    Style, Track,
+    Style, Track, WritingDirection,
 };
 use crate::theme::{ColorToken, ColorValue, CornerRadii, RadiusToken, RadiusValue};
 use crate::tree::interaction::Handlers;
@@ -165,6 +165,7 @@ static_values!(
     f32,
     bool,
     Direction,
+    WritingDirection,
     Display,
     Align,
     Justify,
@@ -310,6 +311,7 @@ enum Prop {
     Margin,
     Gap,
     Direction,
+    WritingDirection,
     Display,
     Wrap,
     Grow,
@@ -765,6 +767,22 @@ impl Binding {
         }
     }
 
+    /// A binding that updates the writing direction of a subtree.
+    fn writing_direction(get: Rc<dyn Fn() -> WritingDirection>) -> Binding {
+        Binding {
+            key: Some(Key::Style(Prop::WritingDirection)),
+            install: Box::new(move |id, queue| {
+                let queue = queue.clone();
+                RenderEffect::new_unwrapped(move || {
+                    let value = get();
+                    queue.push(Box::new(move |tree| {
+                        tree.set_node_writing_direction(id, value);
+                    }));
+                })
+            }),
+        }
+    }
+
     /// A binding that writes the node's cursor.
     fn cursor(get: Rc<dyn Fn() -> Option<crate::window::Cursor>>) -> Binding {
         Binding {
@@ -841,6 +859,8 @@ pub struct Element<W: Widget> {
     /// The cursor the node sets for the pointer over it, when its element
     /// set a static one.
     cursor: Option<crate::window::Cursor>,
+    /// A fixed direction for this subtree, when the element sets one.
+    writing_direction: Option<WritingDirection>,
     /// Whether the node can take the keyboard focus.
     focusable: bool,
     /// Whether a press on the node leaves the keyboard focus where it is.
@@ -936,6 +956,7 @@ impl<W: Widget> Element<W> {
             disabled: false,
             invalid: false,
             cursor: None,
+            writing_direction: None,
             focusable: false,
             keeps_focus: false,
             autofocus: false,
@@ -1163,7 +1184,33 @@ impl<W: Widget> Element<W> {
         })
     }
 
-    /// Lays the children out left to right. This takes part in layout.
+    /// Sets the writing direction for this node and its descendants, except
+    /// where a descendant sets its own direction. Without this builder the
+    /// node inherits its parent's direction or the application default.
+    ///
+    /// This takes a fixed direction or a closure that reads signals. Rows
+    /// and horizontal start and end alignment mirror when the direction
+    /// changes, but named left and right edges stay physical.
+    ///
+    /// ```
+    /// use smudge_core::style::WritingDirection;
+    /// use smudge_core::widget::panel;
+    ///
+    /// let numbers = panel().row().writing_direction(WritingDirection::LeftToRight);
+    /// ```
+    pub fn writing_direction(mut self, direction: impl Into<Value<WritingDirection>>) -> Self {
+        self.replace_binding(Prop::WritingDirection);
+        self.writing_direction = match direction.into() {
+            Value::Static(direction) => Some(direction),
+            Value::Dynamic(get) => {
+                self.bindings.push(Binding::writing_direction(get));
+                None
+            }
+        };
+        self
+    }
+
+    /// Lays the children out in writing order. This takes part in layout.
     pub fn row(mut self) -> Self {
         self.replace_binding(Prop::Direction);
         self.style.layout.direction = Direction::Row;
@@ -1241,8 +1288,8 @@ impl<W: Widget> Element<W> {
     /// Names the column tracks of a grid. This takes part in layout and has
     /// an effect only when [`Element::display`] is [`Display::Grid`].
     ///
-    /// Children flow into the cells in order, left to right and top to
-    /// bottom, and wrap onto a row of their own when the columns run out. A
+    /// Children flow into the cells in writing order and then top to
+    /// bottom. They wrap onto a row of their own when the columns run out. A
     /// row the [`Element::grid_rows`] template does not name is as tall as
     /// its tallest child. The gap between tracks is the node's own
     /// [`Element::gap`].
@@ -3537,6 +3584,8 @@ pub struct AnyElement {
     /// The cursor the node sets for the pointer over it, when its element
     /// set a static one.
     cursor: Option<crate::window::Cursor>,
+    /// A fixed direction for this subtree, when the element sets one.
+    writing_direction: Option<WritingDirection>,
     /// Whether the node can take the keyboard focus.
     focusable: bool,
     /// Whether a press on the node leaves the keyboard focus where it is.
@@ -3618,6 +3667,7 @@ impl AnyElement {
             disabled: element.disabled,
             invalid: element.invalid,
             cursor: element.cursor,
+            writing_direction: element.writing_direction,
             focusable: element.focusable,
             keeps_focus: element.keeps_focus,
             autofocus: element.autofocus,
@@ -3746,6 +3796,7 @@ fn mount_named(
         disabled,
         invalid,
         cursor,
+        writing_direction,
         focusable,
         keeps_focus,
         autofocus,
@@ -3797,6 +3848,9 @@ fn mount_named(
     tree.set_disabled(id, disabled);
     tree.set_invalid(id, invalid);
     tree.set_cursor(id, cursor);
+    if let Some(direction) = writing_direction {
+        tree.set_node_writing_direction(id, direction);
+    }
     tree.set_focusable(id, focusable);
     tree.set_keeps_focus(id, keeps_focus);
     if autofocus {

@@ -8,7 +8,8 @@ use smudge_core::geometry::{Color, Point, Size};
 use smudge_core::input::{InputEvent, PointerButton};
 use smudge_core::reactive::prelude::*;
 use smudge_core::reactive::{Memo, Owner, RwSignal};
-use smudge_core::style::{Edges, Length, px};
+use smudge_core::semantics::Role;
+use smudge_core::style::{Edges, Length, WritingDirection, px};
 use smudge_core::widget::panel;
 use smudge_core::window::{self, Cursor, ResizeEdge, WindowState};
 use smudge_test::Harness;
@@ -706,4 +707,144 @@ fn bindings_follow_app_scale_but_ignore_resizes_at_the_same_scale() {
     app.set_viewport(config().viewport, 2.0);
     app.frame();
     assert_eq!(&*observed.borrow(), &[1.5, 2.0]);
+}
+
+#[test]
+fn app_direction_notifies_bindings_and_mirrors_inherited_rows_once() {
+    use WritingDirection::{LeftToRight, RightToLeft};
+
+    let observed = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&observed);
+    let mut app = App::new(config(), move || {
+        panel()
+            .column()
+            .child(
+                panel().row().height(px(20.0)).child(
+                    panel()
+                        .width(px(30.0))
+                        .height(px(20.0))
+                        .role(Role::Group)
+                        .accessible_label("inherited"),
+                ),
+            )
+            .child(
+                panel()
+                    .row()
+                    .writing_direction(LeftToRight)
+                    .height(px(20.0))
+                    .child(
+                        panel()
+                            .width(px(30.0))
+                            .height(px(20.0))
+                            .role(Role::Group)
+                            .accessible_label("override")
+                            .hidden(move || {
+                                seen.borrow_mut().push(window::writing_direction());
+                                false
+                            }),
+                    ),
+            )
+    });
+    let positions = |app: &App| {
+        ["inherited", "override"].map(|label| {
+            app.semantics_nodes()
+                .into_iter()
+                .find(|node| node.label.as_deref() == Some(label))
+                .unwrap()
+                .bounds
+                .x0
+        })
+    };
+
+    app.frame();
+    assert_eq!(&*observed.borrow(), &[LeftToRight]);
+    assert_eq!(positions(&app), [0.0, 0.0]);
+
+    app.set_writing_direction(RightToLeft);
+    app.frame();
+    assert!(app.stats().layout_ran);
+    assert_eq!(&*observed.borrow(), &[LeftToRight, RightToLeft]);
+    assert_eq!(positions(&app), [170.0, 0.0]);
+
+    app.set_writing_direction(RightToLeft);
+    assert!(!app.needs_frame());
+    app.frame();
+    assert!(!app.stats().layout_ran);
+    assert_eq!(&*observed.borrow(), &[LeftToRight, RightToLeft]);
+
+    app.remount(|| {
+        panel().column().child(
+            panel()
+                .row()
+                .child(panel().width(px(30.0)).height(px(20.0)).role(Role::Group)),
+        )
+    });
+    app.frame();
+    assert_eq!(
+        app.semantics_nodes()
+            .into_iter()
+            .find(|node| node.role == Role::Group)
+            .unwrap()
+            .bounds
+            .x0,
+        170.0
+    );
+}
+
+#[test]
+fn a_bound_subtree_override_survives_layout_style_changes() {
+    use WritingDirection::{LeftToRight, RightToLeft};
+
+    let mirrored = RwSignal::new(false);
+    let height = RwSignal::new(30.0);
+    let direction_source = mirrored.clone();
+    let height_source = height.clone();
+    let mut app = App::new(config(), move || {
+        panel().column().child(
+            panel()
+                .row()
+                .writing_direction(move || {
+                    if direction_source.get() {
+                        RightToLeft
+                    } else {
+                        LeftToRight
+                    }
+                })
+                .height(move || px(height_source.get()))
+                .role(Role::Group)
+                .accessible_label("row")
+                .child(
+                    panel()
+                        .width(px(20.0))
+                        .height(px(10.0))
+                        .role(Role::Group)
+                        .accessible_label("child"),
+                ),
+        )
+    });
+    let bounds = |app: &App, label| {
+        app.semantics_nodes()
+            .into_iter()
+            .find(|node| node.label.as_deref() == Some(label))
+            .unwrap()
+            .bounds
+    };
+
+    app.set_writing_direction(RightToLeft);
+    app.frame();
+    assert_eq!(bounds(&app, "child").x0, 0.0);
+    mirrored.set(true);
+    app.frame();
+    assert!(app.stats().layout_ran);
+    assert_eq!(bounds(&app, "child").x0, 180.0);
+    assert_eq!(bounds(&app, "row").height(), 30.0);
+
+    height.set(35.0);
+    app.frame();
+    assert_eq!(bounds(&app, "row").height(), 35.0);
+    assert_eq!(bounds(&app, "child").x0, 180.0);
+
+    mirrored.set(true);
+    app.frame();
+    assert!(!app.stats().layout_ran);
 }

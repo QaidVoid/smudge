@@ -7,7 +7,7 @@ use smudge_core::input::{Handled, Key};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{Memo, RenderEffect, RwSignal, prelude::*};
 use smudge_core::semantics::Role;
-use smudge_core::style::{Align, Direction, Edges, Justify, pct, px};
+use smudge_core::style::{Align, Direction, Edges, Justify, WritingDirection, pct, px};
 use smudge_core::theme::{ColorToken, ColorValue};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
@@ -127,6 +127,7 @@ pub(super) fn strip(
     let clear_state = Rc::clone(&state);
     let tab_geometry = Rc::clone(&geometry);
     let tab_window = floating.clone();
+    let tab_direction = state.direction.clone();
     let tabs = for_each(
         move || keys.get(),
         Clone::clone,
@@ -141,6 +142,7 @@ pub(super) fn strip(
         },
     )
     .row()
+    .writing_direction(move || tab_direction.get())
     .role(Role::TabList)
     .navigate_with_arrows(Direction::Row)
     .height(pct(100.0));
@@ -165,6 +167,7 @@ pub(super) fn strip(
     strip
         .child(
             scroll(tabs)
+                .writing_direction(WritingDirection::LeftToRight)
                 .axis(ScrollAxis::Horizontal)
                 .horizontal_offset(offset)
                 .min_width(px(0.0))
@@ -343,7 +346,10 @@ fn tab(
         {
             let drop_width = Rc::clone(&width);
             move |(_dock, dragged): Payload, at| {
-                let after = at.x * 2.0 > drop_width.get();
+                let after = match drop.direction.read(|direction| *direction) {
+                    WritingDirection::LeftToRight => at.x * 2.0 > drop_width.get(),
+                    WritingDirection::RightToLeft => at.x * 2.0 < drop_width.get(),
+                };
                 let positions = drop.layout.read(|layout| {
                     reorder(layout, drop_path.as_deref()?, &dragged, &drop_key, after)
                 });

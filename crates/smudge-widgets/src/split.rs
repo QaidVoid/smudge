@@ -17,7 +17,7 @@ use smudge_core::input::{Drag, Handled, Key, KeyEvent};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, ValueRange};
-use smudge_core::style::{Direction, Length, Overflow, pct, px};
+use smudge_core::style::{Direction, Length, Overflow, WritingDirection, pct, px};
 use smudge_core::theme::ColorToken;
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
@@ -47,6 +47,8 @@ const DEFAULT_RATIO: f32 = 0.5;
 struct SplitState {
     /// The axis the panes sit along.
     direction: Direction,
+    /// Whether the first pane is at the physical right edge.
+    first_on_right: Cell<bool>,
     /// The signal that holds the first pane's share of the split's length,
     /// held in a signal of its own so the pane follows a signal bound after
     /// the split was built.
@@ -106,6 +108,16 @@ impl SplitState {
         changed
     }
 
+    /// Measures the dragged divider from the first pane's outer edge.
+    fn dragged_first(&self, point: Point, grab: f32) -> f32 {
+        let from_left_or_top = self.along(point) - self.inset.get() - grab;
+        if self.first_on_right.get() {
+            self.length.get().unwrap_or(0.0) - from_left_or_top - DIVIDER
+        } else {
+            from_left_or_top
+        }
+    }
+
     /// Returns the position of `point` along the split's axis.
     fn along(&self, point: Point) -> f32 {
         match self.direction {
@@ -127,6 +139,15 @@ pub struct Split {
 }
 
 impl Widget for Split {
+    fn writing_direction_changed(&mut self, direction: WritingDirection) {
+        let first_on_right =
+            self.state.direction == Direction::Row && direction == WritingDirection::RightToLeft;
+        if self.state.first_on_right.replace(first_on_right) != first_on_right {
+            self.state.grab.set(None);
+            self.state.last_press.set(None);
+        }
+    }
+
     fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
         let (length, inset) = match self.state.direction {
             Direction::Row => (cx.content.width(), cx.content.x0 - cx.rect.x0),
@@ -140,7 +161,8 @@ impl Widget for Split {
 
 /// Creates a split that shows `first` and `second` along `direction`, side
 /// by side for a row and one above the other for a column, with a divider
-/// between them.
+/// between them. In a horizontal split the first pane sits at the start
+/// of the writing direction.
 ///
 /// Dragging the divider moves it, and so does the keyboard while it has the
 /// focus: the arrow keys of its axis by 16 logical pixels, and Home and End
@@ -180,6 +202,7 @@ pub fn split(
 ) -> Element<Split> {
     let state = Rc::new(SplitState {
         direction,
+        first_on_right: Cell::new(false),
         ratio: crate::signal(crate::signal(DEFAULT_RATIO)),
         initial: Cell::new(DEFAULT_RATIO),
         min_first: crate::signal(0.0),
@@ -267,7 +290,7 @@ pub fn split(
         (Drag::Moved(at), Some(grab)) => {
             // A press after a drag that moved the divider starts anew rather
             // than counting as the second press of a double click.
-            if drag.set_first(drag.along(at) - drag.inset.get() - grab) {
+            if drag.set_first(drag.dragged_first(at, grab)) {
                 drag.last_press.set(None);
             }
             Handled::Yes

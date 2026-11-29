@@ -10,7 +10,7 @@ use smudge_core::hot;
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{Memo, Owner, RenderEffect, RwSignal, prelude::*};
 use smudge_core::semantics::{Announcer, Politeness, Role};
-use smudge_core::style::{Direction, Length, pct, px};
+use smudge_core::style::{Direction, Length, WritingDirection, pct, px};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 
@@ -81,6 +81,7 @@ pub(super) struct PanelFocus {
 
 pub(super) struct State {
     pub(super) layout: RwSignal<DockLayout>,
+    pub(super) direction: RwSignal<WritingDirection>,
     zone: RwSignal<Option<(Rc<zone::Frame>, Zone)>>,
     hover: RefCell<Option<Point>>,
     factory: Rc<dyn Fn(&str) -> DockPanel>,
@@ -353,9 +354,16 @@ impl State {
 /// their group's content area, and split dividers resize the groups.
 pub struct Dock {
     options: Rc<Options>,
+    direction: RwSignal<WritingDirection>,
 }
 
 impl Widget for Dock {
+    fn writing_direction_changed(&mut self, direction: WritingDirection) {
+        if self.direction.read(|current| *current != direction) {
+            self.direction.set(direction);
+        }
+    }
+
     fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
         Panel.paint(cx, out);
     }
@@ -420,6 +428,8 @@ pub fn dock(
         close: RefCell::new(None),
         empty: RefCell::new(Box::new(|| panel().into_any())),
     });
+    let direction = signal(WritingDirection::default());
+    let mounted_direction = direction.clone();
     let mounted_options = Rc::clone(&options);
     let content = for_each(
         || vec![()],
@@ -427,6 +437,7 @@ pub fn dock(
         move |()| {
             let state = Rc::new(State {
                 layout: layout.clone(),
+                direction: mounted_direction.clone(),
                 zone: signal(None),
                 hover: RefCell::new(None),
                 factory: Rc::clone(&factory),
@@ -452,7 +463,7 @@ pub fn dock(
                 .child(floating::mount(state, store))
         },
     );
-    Element::new(Dock { options })
+    Element::new(Dock { options, direction })
         .column()
         .min_width(px(0.0))
         .min_height(px(0.0))
@@ -694,14 +705,36 @@ fn split_group(
     });
     let first_path = child_path(&path, Branch::First);
     let second_path = child_path(&path, Branch::Second);
+    let pane_direction = state.direction.clone();
     let first = position(first_path, Rc::clone(&state), store.clone());
     let second = position(second_path, state, store);
-    split(direction, first, second)
+    let split = if direction == Direction::Row {
+        physical_row_split(first, second, pane_direction)
+    } else {
+        split(direction, first, second)
+    };
+    split
         .ratio(ratio)
         .min_width(px(0.0))
         .min_height(px(0.0))
         .grow(1.0)
         .into_any()
+}
+
+/// Keeps zone names and saved pane order physical while each pane's
+/// contents follow the workspace's writing direction.
+fn physical_row_split(
+    first: Element<Slot>,
+    second: Element<Slot>,
+    direction: RwSignal<WritingDirection>,
+) -> Element<crate::Split> {
+    let other = direction.clone();
+    split(
+        Direction::Row,
+        first.writing_direction(move || direction.get()),
+        second.writing_direction(move || other.get()),
+    )
+    .writing_direction(WritingDirection::LeftToRight)
 }
 
 fn child_path(path: &[Branch], branch: Branch) -> GroupPath {

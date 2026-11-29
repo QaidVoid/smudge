@@ -9,7 +9,7 @@ For a workspace users can rearrange, see [Docking](/guide/docking).
 | Widget | What it does |
 |---|---|
 | `column()` | Lays children out top to bottom. |
-| `row()` | Lays children out left to right. |
+| `row()` | Lays children out horizontally in writing order. |
 | `stack()` | Layers children on top of each other in the same box. |
 | `spacer()` | Takes the leftover space on the main axis, pushing its neighbors apart. |
 | `panel()` | The plain box: style, children, no behavior. |

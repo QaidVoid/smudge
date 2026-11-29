@@ -11,7 +11,7 @@ use crate::geometry::{Rect, Size};
 use crate::input::ImePurpose;
 use crate::paint::PaintOp;
 use crate::semantics::{Role, Semantics};
-use crate::style::Style;
+use crate::style::{Style, WritingDirection};
 use crate::theme::Theme;
 
 /// The space a measure call offers on one axis, or the intrinsic size it asks
@@ -89,6 +89,14 @@ pub trait Widget: Any + type_name::TypeName {
     fn measure(&mut self, _input: MeasureInput) -> Option<Size> {
         None
     }
+
+    /// Notifies the widget of its effective writing direction at mount and
+    /// when that direction changes. The direction includes subtree overrides.
+    /// Before the first layout, a builder override may replace the initial
+    /// direction inherited at insertion. The next frame lays the widget out
+    /// again, so it can discard cached direction-dependent measurements or
+    /// paint data here. The default does nothing.
+    fn writing_direction_changed(&mut self, _direction: WritingDirection) {}
 
     /// Appends this widget's paint operations, in paint coordinates.
     ///

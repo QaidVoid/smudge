@@ -4,7 +4,7 @@ use smudge_core::geometry::{Point, Size};
 use smudge_core::input::{Key, Modifiers};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::Role;
-use smudge_core::style::{Direction, px};
+use smudge_core::style::{Direction, WritingDirection, px};
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_widgets::{SplitExt, column, scroll, split};
@@ -399,4 +399,74 @@ fn content_taller_than_its_pane_ends_at_the_pane() {
         log[3], first[3],
         "the scroll view ends at the bottom of the pane and scrolls the rest"
     );
+}
+
+#[test]
+fn dragging_a_padded_rtl_split_from_an_off_center_grab_moves_the_divider() {
+    let ratio = RwSignal::new(0.25);
+    let bound = ratio.clone();
+    let mut harness = Harness::new(WINDOW.width, WINDOW.height, 1.0, move || {
+        split(Direction::Row, panel(), panel())
+            .writing_direction(WritingDirection::RightToLeft)
+            .ratio(bound)
+            .padding(px(20.0))
+    });
+    harness.frame();
+    harness.settle();
+    let [first, divider, second] = parts(&harness).try_into().unwrap();
+    assert_eq!(first[2], 380.0);
+    assert_eq!(second[0], 20.0);
+    let start = Point {
+        x: divider[0] + 1.0,
+        y: 40.0,
+    };
+    let target = Point {
+        x: start.x + 8.0,
+        ..start
+    };
+    harness.button_down(start);
+    harness.move_to(target);
+    harness.button_up(target);
+    harness.frame();
+
+    assert_eq!(parts(&harness)[1][0], divider[0] + 8.0);
+    assert!((ratio.get() - 82.0 / 360.0).abs() < 0.001);
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn a_direction_flip_releases_the_drag_until_the_divider_is_grabbed_again() {
+    let ratio = RwSignal::new(0.25);
+    let mut harness = row_split(ratio.clone(), 0.0, 0.0);
+    let start = divider_middle(&harness);
+    harness.button_down(start);
+    harness.move_to(Point {
+        x: start.x + 8.0,
+        ..start
+    });
+    harness.frame();
+    let before_flip = ratio.get();
+    assert!(before_flip > 0.25);
+
+    harness
+        .app()
+        .set_writing_direction(WritingDirection::RightToLeft);
+    harness.frame();
+    let new_divider = divider_middle(&harness);
+    let target = Point {
+        x: new_divider.x + 8.0,
+        ..new_divider
+    };
+    harness.move_to(target);
+    harness.button_up(target);
+    harness.frame();
+    assert_eq!(ratio.get(), before_flip);
+    assert_eq!(divider_middle(&harness), new_divider);
+
+    harness.button_down(new_divider);
+    harness.move_to(target);
+    harness.button_up(target);
+    harness.frame();
+    assert!(ratio.get() < before_flip);
+    assert_eq!(divider_middle(&harness), target);
 }

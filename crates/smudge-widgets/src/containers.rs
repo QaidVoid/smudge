@@ -8,7 +8,7 @@ use smudge_core::element::Element;
 use smudge_core::style::{Display, Edges, Length, Position, Style, Track};
 use smudge_core::widget::{Panel, panel};
 
-/// Creates a container that lays its children out left to right.
+/// Creates a container that lays its children out horizontally in writing order.
 ///
 /// The gap between adjacent children starts at zero; [`Element::gap`] sets
 /// it.
@@ -42,7 +42,7 @@ pub fn column() -> Element<Panel> {
 /// Creates a container that lays its children out in the cells of a grid.
 ///
 /// The arguments name the column tracks. Children flow into the cells in
-/// order, left to right and top to bottom, and wrap onto a row of their own
+/// writing order and then top to bottom. They wrap onto a row of their own
 /// when the columns run out. A row that no [`Element::grid_rows`] template
 /// names is as tall as its tallest child, and a child takes one cell unless
 /// [`Element::column_span`] or [`Element::row_span`] widens it. The gap

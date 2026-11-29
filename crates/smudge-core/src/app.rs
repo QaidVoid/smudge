@@ -20,6 +20,7 @@ use crate::reactive::prelude::{Get, Set};
 use crate::reactive::runtime::Scope;
 use crate::reactive::{self, Owner, RenderEffect, RwSignal};
 use crate::semantics::{A11yChanges, SemanticsNode};
+use crate::style::WritingDirection;
 use crate::theme::{ColorScheme, Theme};
 use crate::timer::{self, Clock, TimerBook};
 use crate::tree::{WidgetId, WidgetTree};
@@ -768,6 +769,32 @@ impl App {
         };
         follow.scheme.set(scheme);
         self.set_clear_color(clear);
+    }
+
+    /// Sets the application's writing direction for the next layout. It
+    /// defaults to left to right. Subtrees can set their own direction with
+    /// [`Element::writing_direction`](crate::element::Element::writing_direction).
+    /// Bindings can read the application default via
+    /// [`window::writing_direction`](crate::window::writing_direction).
+    ///
+    /// ```
+    /// use smudge_core::app::{App, AppConfig, RepaintMode};
+    /// use smudge_core::geometry::{Color, Size};
+    /// use smudge_core::style::WritingDirection;
+    /// use smudge_core::widget::panel;
+    ///
+    /// let config = AppConfig {
+    ///     viewport: Size { width: 320.0, height: 240.0 },
+    ///     scale: 1.0,
+    ///     clear_color: Color::WHITE,
+    ///     repaint: RepaintMode::Damage,
+    /// };
+    /// let mut app = App::new(config, panel);
+    /// app.set_writing_direction(WritingDirection::RightToLeft);
+    /// ```
+    pub fn set_writing_direction(&mut self, direction: WritingDirection) {
+        self.tree.set_writing_direction(direction);
+        crate::window::set_writing_direction(&self.window, direction);
     }
 
     /// Makes springs show every new value at once, or move again, and
