@@ -81,3 +81,8 @@ all-features = true
 name = "docking"
 required-features = ["window", "serde"]
 test = true
+
+[[example]]
+name = "images"
+required-features = ["window", "image-gif", "image-svg", "markdown"]
+test = true

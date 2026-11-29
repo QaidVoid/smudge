@@ -93,6 +93,7 @@ cargo run --example editor -p smudge    # menus, a canvas, tabs and controls
 cargo run --example pointer -p smudge   # every pointer button and pointer lock
 cargo run --example scrolling -p smudge # views that scroll sideways and both ways
 cargo run --example tour -p smudge      # split panes, a log and the text widgets
+cargo run -p smudge --example images --features image-gif,image-svg,markdown
 ```
 
 Add `--features devtools` and press Ctrl+Shift+D in the window for the devtools panel.

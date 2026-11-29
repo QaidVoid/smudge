@@ -59,6 +59,13 @@ The input is bound both ways: typing writes the signal, and writing the signal f
 
 ## Images
 
+Run the desktop gallery to try the loader with the bundled PNG, GIF and SVG
+assets, a missing file, and an illustrated Markdown field note:
+
+```sh
+cargo run -p smudge --example images --features image-gif,image-svg,markdown
+```
+
 Enable the `image` feature to load PNG files through `smudge::image`.
 Start a load in a view builder or an event handler. The loader returns an
 `ImageSource` immediately, which you can hand directly to the `image`
