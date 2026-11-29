@@ -1,0 +1,6 @@
+---
+source: crates/smudge/examples/form/form_tests.rs
+expression: "form_png(WritingDirection::LeftToRight)"
+extension: png
+snapshot_kind: binary
+---

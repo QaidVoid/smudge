@@ -87,6 +87,40 @@ let form = grid([Track::Px(110.0), Track::Fr(1.0)])
 
 A track is `Px`, `Fr`, `Auto`, `MinContent`, `MaxContent`, or a `MinMax` pair of two of them. A child spans cells with `column_span` and `row_span`, and rows a template does not name size to their content. The guide's [data views](./data-views) page has the full story.
 
+## Right-to-left interfaces
+
+Left to right is the default. Set the application's writing direction in the `run_with` configuration closure to lay out a right-to-left interface without reversing the order of your children. In that direction, rows and grid columns begin on the right, and horizontal `Start` and `End` mean the right and left edges. Vertical order does not change.
+
+A subtree inherits its parent's direction unless you set `.writing_direction(...)` on an element. This form keeps the email field left to right while its label and buttons follow the app:
+
+```rust
+use smudge::prelude::*;
+
+fn main() -> Result<(), PlatformError> {
+    run_with(
+        WindowOptions::default(),
+        || {
+            column()
+                .padding(px(16.0))
+                .align_items(Align::Start)
+                .child(label("Email"))
+                .child(
+                    text_input(RwSignal::new(String::new()))
+                        .placeholder("you@example.test")
+                        .width(px(220.0))
+                        .writing_direction(WritingDirection::LeftToRight),
+                )
+                .child(row().child(button("Save").primary()).child(button("Cancel")))
+        },
+        |app| app.set_writing_direction(WritingDirection::RightToLeft),
+    )
+}
+```
+
+Text in a right-to-left subtree starts at the right, including Latin labels. Writing direction does not translate strings or provide fonts. Choose a family that covers the script, either from the host with the `system-fonts` feature or by [registering your own fonts](./text-and-input#your-own-fonts).
+
+Horizontal scroll views count from the reading start, and controls such as tabs and sliders mirror their horizontal navigation. See [Widgets](./widgets) for the individual controls. Named edges stay physical: left padding, margin, border widths, and absolute insets stay on the left. Use symmetric spacing or choose the physical side yourself when an asymmetric edge should move with the direction.
+
 ## Absolute placement
 
 `absolute()` takes a child out of the flow and places it by `inset` against its parent. Use it for badges, overlays inside a panel, and anything that should not push its siblings.

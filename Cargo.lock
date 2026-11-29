@@ -3125,6 +3125,7 @@ dependencies = [
 name = "smudge"
 version = "0.4.0"
 dependencies = [
+ "insta",
  "rfd",
  "serde",
  "serde_json",
@@ -3134,6 +3135,7 @@ dependencies = [
  "smudge-image",
  "smudge-markdown",
  "smudge-platform",
+ "smudge-test",
  "smudge-text",
  "smudge-widgets",
 ]

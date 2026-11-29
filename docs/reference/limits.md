@@ -13,6 +13,10 @@
 - **Dock close controls do not add keyboard stops.** Tab strips have one roving keyboard stop for selecting panels. Their close buttons accept pointer and accessibility activation, but are not independently keyboard-focusable. Use Ctrl+W or the tab menu to close a panel by keyboard. Scrolling a newly active tab into view can take a following frame while its geometry is measured.
 - **Dock panels stay in their original window.** A floating panel is drawn inside that window. Panels cannot move into another window or become desktop windows of their own. See [Docking](/guide/docking).
 
+## Layout
+
+- **Writing direction does not mirror named edges or placement specified in physical coordinates.** Padding, margin, border widths, and absolute insets do not have logical start and end variants. Popup placement and dock split and drop sides also stay physical. See [Right-to-left interfaces](/guide/layout#right-to-left-interfaces).
+
 ## Drawing
 
 - **Rectangular clips.** A panel with rounded corners that clips its children clips them to a rectangle, whether one radius rounds every corner or `corner_radii` gives each its own.

@@ -70,9 +70,11 @@ image-gif = ["image", "smudge-image/gif"]
 image-svg = ["image", "smudge-image/svg"]
 
 [dev-dependencies]
+insta = { version = "1.49.0", default-features = false }
 rfd = "0.17.2"
 serde = { version = "1", default-features = false, features = ["std", "derive"] }
 serde_json = "1"
+smudge-test = { path = "../smudge-test" }
 
 [package.metadata.docs.rs]
 all-features = true
@@ -85,4 +87,9 @@ test = true
 [[example]]
 name = "images"
 required-features = ["window", "image-gif", "image-svg", "markdown"]
+test = true
+
+[[example]]
+name = "form"
+required-features = ["window"]
 test = true

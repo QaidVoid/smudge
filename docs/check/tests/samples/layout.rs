@@ -66,6 +66,31 @@ fn grid_form() {
 }
 
 #[test]
+fn right_to_left_interfaces() {
+    use smudge::prelude::*;
+
+    fn main() -> Result<(), PlatformError> {
+        run_with(
+            WindowOptions::default(),
+            || {
+                column()
+                    .padding(px(16.0))
+                    .align_items(Align::Start)
+                    .child(label("Email"))
+                    .child(
+                        text_input(RwSignal::new(String::new()))
+                            .placeholder("you@example.test")
+                            .width(px(220.0))
+                            .writing_direction(WritingDirection::LeftToRight),
+                    )
+                    .child(row().child(button("Save").primary()).child(button("Cancel")))
+            },
+            |app| app.set_writing_direction(WritingDirection::RightToLeft),
+        )
+    }
+}
+
+#[test]
 fn badge() {
     use smudge::core::style::Edges;
     
