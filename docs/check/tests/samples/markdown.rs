@@ -25,3 +25,17 @@ fn showing() {
     reply.push("# Answer\n\nThe build ");
     reply.push("**passed**.\n");
 }
+
+#[test]
+fn resolving_a_standalone_image() {
+    use smudge::image::{load_image, load_image_bytes};
+    use smudge::markdown::{MarkdownOptions, MarkdownSource, markdown};
+
+    let source = MarkdownSource::new();
+    source.push("![Weekly totals](chart)");
+    let options = MarkdownOptions::default().images(|destination| match destination {
+        "chart" => load_image("assets/totals.png"),
+        _ => load_image_bytes(Vec::new()),
+    });
+    let view = markdown(&source, options);
+}

@@ -48,11 +48,41 @@ fn field() {
 }
 
 #[test]
-fn picture() {
-    use smudge::core::image::Image;
-    
-    let source = RwSignal::new(None);
-    let picture = image(move || source.get()).size(Size { width: 96.0, height: 96.0 });
+fn loading_a_picture() {
+    use smudge::image::{LoadState, load_image};
+    use smudge::prelude::*;
+
+    let build = || {
+        let avatar = load_image("assets/avatar.png");
+        let status = avatar.clone();
+        image(avatar)
+            .width(px(96.0))
+            .height(px(96.0))
+            .background(move || match status.state() {
+                LoadState::Failed(_) => Color::rgb(126, 42, 48).into(),
+                _ => Color::rgb(48, 50, 56).into(),
+            })
+    };
+}
+
+#[test]
+fn picture_from_encoded_bytes() {
+    use smudge::image::load_image_bytes;
+    use smudge::prelude::*;
+
+    fn picture_from_bytes(bytes: Vec<u8>) -> impl IntoElement {
+        image(load_image_bytes(bytes))
+    }
+}
+
+#[test]
+fn scale_aware_svg() {
+    use smudge::image::load_svg;
+    use smudge::prelude::*;
+
+    let build = || image(load_svg("assets/save.svg", 24.0))
+        .width(px(24.0))
+        .height(px(24.0));
 }
 
 #[test]

@@ -57,18 +57,106 @@ let field = text_input(name.clone())
 
 The input is bound both ways: typing writes the signal, and writing the signal from elsewhere replaces the text. A multi-line editor exists too: see [Text and input](./text-and-input) for `text_area`.
 
-## Image
+## Images
+
+Enable the `image` feature to load PNG files through `smudge::image`.
+Start a load in a view builder or an event handler. The loader returns an
+`ImageSource` immediately, which you can hand directly to the `image`
+widget. The background shows during loading. Read the source's state to
+make a failure look different from a load still in progress.
 
 ```rust
-use smudge::core::image::Image;
+use smudge::image::{LoadState, load_image};
+use smudge::prelude::*;
 
-let source = RwSignal::new(None);
-let picture = image(move || source.get()).size(Size { width: 96.0, height: 96.0 });
+let build = || {
+    let avatar = load_image("assets/avatar.png");
+    let status = avatar.clone();
+    image(avatar)
+        .width(px(96.0))
+        .height(px(96.0))
+        .background(move || match status.state() {
+            LoadState::Failed(_) => Color::rgb(126, 42, 48).into(),
+            _ => Color::rgb(48, 50, 56).into(),
+        })
+};
 ```
 
-`image(source)` draws one image inside its content box, with the background, border and padding of any panel around it. The source is an `Option<Image>` and can be bound to a signal, so a picture that is still decoding shows nothing until the pixels arrive. With no size set, the node takes the image's pixel size divided by the window's scale factor, so one image pixel covers one logical pixel and a 200 pixel wide image is 100 logical pixels wide at scale 2. With only a width or only a height, it keeps the image's aspect ratio, and with both it stretches. A container that stretches its children fixes that axis too, as a column does across its width by default, so the image scales to it with its aspect ratio kept. Give the container `align_items(Align::Start)`, or any alignment but stretch, to keep the image's own size. `corner_radius` rounds the rectangle the image clips to, and `corner_radii` rounds each of its corners on its own.
+`ImageSource::state()` reports `Loading`, `Ready(Image)` or `Failed(ImageError)`.
+`ImageSource::image()` returns the ready pixels, or `None` while loading or
+failed. Either read updates a reactive binding when the result arrives.
+If you already have encoded data, pass a slice or move a `Vec<u8>` into
+`load_image_bytes` instead of naming a file:
 
-Decoding a file is the application's job. `Image::from_straight_rgba(width, height, pixels)` takes the RGBA8 pixels a decoder produces and premultiplies them; `Image::from_premultiplied_rgba` takes pixels whose color channels are already multiplied by alpha, and clamps a color channel above its pixel's alpha down to that alpha, since no multiplication could have produced it. Both return a `Result`, an `ImageError` when the buffer does not hold `width * height * 4` bytes or a side is zero.
+```rust
+use smudge::image::load_image_bytes;
+use smudge::prelude::*;
+
+fn picture_from_bytes(bytes: Vec<u8>) -> impl IntoElement {
+    image(load_image_bytes(bytes))
+}
+```
+
+### Formats and scale
+
+PNG is the default decoder of the loader. Enable `image-jpeg` for JPEG,
+`image-gif` for GIF, or `image-svg` for sized SVG files. GIFs play while a
+mounted widget's image binding reads the source. Reduced motion shows the
+first frame and pauses playback. Animated PNG displays only its first frame.
+
+For SVG, pass the longest side in logical pixels. The loader preserves the
+aspect ratio and requests a new raster when that size in physical pixels
+changes. This desktop example fixes the layout size of a square icon:
+
+```rust
+use smudge::image::load_svg;
+use smudge::prelude::*;
+
+let build = || image(load_svg("assets/save.svg", 24.0))
+    .width(px(24.0))
+    .height(px(24.0));
+```
+
+### Workers, cache and the web
+
+Desktop workers read files and decode images. A file load starts in
+`Loading` even when cached. A worker checks the file's modification time
+and size before reusing the pixels. The loader does not watch files. An edit
+that preserves both measurements can reuse old pixels. A byte cache hit is
+ready immediately. Every byte load hashes its full input, so keep and clone
+one source for a large asset you show repeatedly.
+
+The cache is shared inside one application, including across remounts.
+Concurrent requests for the same image share one decode. It retains up to
+64 MiB of decoded pixels by default. Set a different budget with
+`smudge::image::set_cache_capacity(bytes)` from an application builder or
+configure callback. The budget does not count pixels still held outside the
+cache by a live source or renderer.
+
+In the browser, pass raster bytes from a bundled asset or data your app
+fetches. The loader does not fetch URLs or read local paths. SVG file
+loading is desktop only. The browser processes one queued decode per frame
+on the UI thread. Each animated GIF is one queued decode, including all of
+its frames.
+
+### Drawing and sizing
+
+`image(source)` draws into its content box. Background, border and padding
+work as they do on a panel. Without an explicit size, the widget measures
+the decoded pixel dimensions divided by the window scale. With only one
+axis fixed it keeps the aspect ratio, and with both fixed it stretches.
+A column with `align_items(Align::Start)` keeps the image's natural size
+instead of stretching it across the column. `corner_radius` and
+`corner_radii` round the image's corners.
+
+For pixels you supply yourself, use `smudge::core::image::Image`. Pass an
+`Option<Image>` or a reactive closure returning one. Use
+`Image::from_straight_rgba` for straight RGBA8
+and `Image::from_premultiplied_rgba` for RGBA8 that is already multiplied by
+alpha. They return an error if a side is zero or the buffer length is wrong.
+
+See [Markdown](./markdown#images) for an application-supplied image resolver
+and [Known limits](/reference/limits) for the loader's size and format caps.
 
 ## Scroll view
 

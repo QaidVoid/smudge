@@ -43,4 +43,31 @@ A reference link whose definition has not arrived shows its source text, `[like 
 
 ## What renders
 
-Headings, paragraphs, emphasis, strong text, inline code, links, bullet and numbered lists, block quotes, fenced and indented code, thematic breaks and tables render. HTML shows as its source. Images show their descriptions by default. `MarkdownOptions::images` can load standalone images in paragraphs and list items. Enable the `image` feature for the file and byte loader. Every line ending, a carriage return or a carriage return and line feed included, reads as a line feed.
+Headings, paragraphs, emphasis, strong text, inline code, links, bullet and numbered lists, block quotes, fenced and indented code, thematic breaks and tables render. HTML shows as its source. Images show their descriptions unless you supply an image resolver. Every line ending, a carriage return or a carriage return and line feed included, reads as a line feed.
+
+## Images
+
+Enable `image` in addition to `markdown` to use the loader. Supply
+`MarkdownOptions::images` to resolve standalone images on their own
+paragraphs or in list items. The destination is passed unchanged from the
+parser. Your app decides which locations to load. For example, this
+resolver recognizes one asset name:
+
+```rust
+use smudge::image::{load_image, load_image_bytes};
+use smudge::markdown::{MarkdownOptions, MarkdownSource, markdown};
+
+let source = MarkdownSource::new();
+source.push("![Weekly totals](chart)");
+let options = MarkdownOptions::default().images(|destination| match destination {
+    "chart" => load_image("assets/totals.png"),
+    _ => load_image_bytes(Vec::new()),
+});
+let view = markdown(&source, options);
+```
+
+A ready image is shown at natural size, shrinking proportionally to fit
+its column. Its description is its accessible label and remains the text
+shown while loading or if a load fails. Images mixed into prose, headings,
+links or tables stay as text. On the web use a resolver that supplies
+encoded bytes instead of file paths.

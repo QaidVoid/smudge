@@ -1,9 +1,9 @@
 //! Premultiplied RGBA pixel data that widgets paint into rectangles.
 //!
-//! Decoding is not part of the library: an application decodes a file off the
-//! UI thread and hands the pixels over. [`Image`] is `Send` and `Sync`, so a
-//! background thread can hold one, and it is cheap to clone, so a signal can
-//! hold one while the display list borrows it.
+//! The core does not decode image files. Use `smudge-image` for reactive
+//! loading from files or encoded bytes, or hand the core pixels you decoded
+//! yourself. [`Image`] is `Send` and `Sync`, so a background thread can hold
+//! one, and it is cheap to clone for reactive bindings and display lists.
 //!
 //! The pixels are premultiplied RGBA8, row-major with no padding: each byte
 //! is a channel value with the red, green and blue channels already
