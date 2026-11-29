@@ -137,6 +137,46 @@ fn maximized_reruns_a_binding_when_the_state_changes() {
 }
 
 #[test]
+fn geometry_bindings_follow_resize_and_move_independently() {
+    let sizes = Rc::new(RefCell::new(Vec::new()));
+    let positions = Rc::new(RefCell::new(Vec::new()));
+    let on_size = Rc::clone(&sizes);
+    let on_move = Rc::clone(&positions);
+    let mut app = App::new(config(), move || {
+        panel()
+            .child(panel().hidden(move || {
+                on_size.borrow_mut().push(window::size());
+                false
+            }))
+            .child(panel().hidden(move || {
+                on_move.borrow_mut().push(window::position());
+                false
+            }))
+    });
+    app.frame();
+
+    let size = Size {
+        width: 240.0,
+        height: 160.0,
+    };
+    let position = Some(Point { x: -40.0, y: 32.0 });
+    let state = WindowState::default().with_size(size);
+    app.set_window_state(state);
+    app.frame();
+    assert_eq!(&*sizes.borrow(), &[Size::default(), size]);
+    assert_eq!(&*positions.borrow(), &[None]);
+
+    app.set_window_state(state.with_position(position));
+    app.frame();
+    assert_eq!(&*sizes.borrow(), &[Size::default(), size]);
+    assert_eq!(&*positions.borrow(), &[None, position]);
+
+    app.set_window_state(state);
+    app.frame();
+    assert_eq!(&*positions.borrow(), &[None, position, None]);
+}
+
+#[test]
 fn an_equal_window_state_report_reruns_no_binding() {
     let runs = Rc::new(Cell::new(0_u32));
     let counted = Rc::clone(&runs);

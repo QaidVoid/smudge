@@ -971,12 +971,11 @@ impl App {
         crate::window::take_icon(&self.window)
     }
 
-    /// Replaces the window state the application's
-    /// [`maximized`](crate::window::maximized) reads.
+    /// Reports the window's [`size`](crate::window::size),
+    /// [`position`](crate::window::position) and [`maximized`](crate::window::maximized) state.
     ///
-    /// The windowing layer calls this when the window's maximized state may
-    /// have changed. An equal report changes nothing, so a binding that reads
-    /// the state reruns only on a real change.
+    /// A binding reruns only when a value it reads changes. This does not
+    /// change the layout viewport, which is set with [`Self::set_viewport`].
     pub fn set_window_state(&mut self, state: crate::window::WindowState) {
         crate::window::set_state(&self.window, state);
     }

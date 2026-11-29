@@ -7,19 +7,19 @@ use std::sync::Arc;
 use smudge_core::app::{App, AppConfig, FrameOutput, FrameStats, RepaintMode};
 use smudge_core::clipboard::{Clipboard, MemoryClipboard};
 use smudge_core::element::{AnyElement, IntoElement};
-use smudge_core::geometry::{Color, Rect, Size};
+use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::input::InputEvent;
-use smudge_core::window::{Cursor, WindowCommand};
+use smudge_core::window::{Cursor, WindowCommand, WindowState as Geometry};
 use softbuffer::{Context, Surface};
 use std::time::Duration;
 
 use web_time::Instant;
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalPosition, LogicalSize, PhysicalSize};
+use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{DeviceEvent, DeviceId, Ime, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::raw_window_handle::{
-    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
+    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle, WindowHandle,
 };
 #[cfg(any(
     target_os = "linux",
@@ -151,8 +151,17 @@ pub type EventHook = Rc<dyn Fn(&mut App)>;
 pub struct WindowOptions {
     /// The text shown in the window's title bar.
     pub title: String,
-    /// The size of the window's content area in logical pixels.
+    /// The initial unmaximized content size in logical pixels.
     pub size: Size,
+    /// The initial top-left corner in logical desktop pixels.
+    ///
+    /// This is a best-effort request. An off-screen or ambiguous position is
+    /// ignored, as is any position on Wayland or the web.
+    pub position: Option<Point>,
+    /// Whether to request a maximized window at startup.
+    ///
+    /// The window system can decline the request. The web ignores it.
+    pub maximized: bool,
     /// The color the renderer fills the surface with before it replays the
     /// display list.
     ///
@@ -263,6 +272,8 @@ impl Default for WindowOptions {
                 width: 1024.0,
                 height: 768.0,
             },
+            position: None,
+            maximized: false,
             clear_color: Color::WHITE,
             repaint: RepaintMode::Damage,
             show_damage: false,
@@ -284,6 +295,8 @@ impl std::fmt::Debug for WindowOptions {
         f.debug_struct("WindowOptions")
             .field("title", &self.title)
             .field("size", &self.size)
+            .field("position", &self.position)
+            .field("maximized", &self.maximized)
             .field("clear_color", &self.clear_color)
             .field("repaint", &self.repaint)
             .field("show_damage", &self.show_damage)
@@ -755,6 +768,8 @@ struct WindowState {
     window: Arc<Window>,
     /// The app whose frames the window runs.
     app: App,
+    /// The last reported geometry, including the size before maximization.
+    geometry: Geometry,
     /// The translator that turns window events into input events.
     translator: EventTranslator,
     /// The client that hears the file drags the windowing library cannot,
@@ -882,6 +897,27 @@ where
 {
     /// Creates the window, its app and its presentation path.
     fn create(&mut self, event_loop: &ActiveEventLoop) -> Result<WindowState, PlatformError> {
+        let display = event_loop
+            .display_handle()
+            .ok()
+            .map(|handle| handle.as_raw());
+        let wayland = matches!(display, Some(RawDisplayHandle::Wayland(_)));
+        let x11 = matches!(
+            display,
+            Some(RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_))
+        );
+        let position = if wayland || cfg!(target_arch = "wasm32") {
+            None
+        } else {
+            self.options.position.and_then(|position| {
+                restore_position(
+                    position,
+                    event_loop.available_monitors().map(|monitor| {
+                        (monitor.position(), monitor.size(), monitor.scale_factor())
+                    }),
+                )
+            })
+        };
         let attributes = Window::default_attributes()
             .with_title(self.options.title.clone())
             .with_inner_size(LogicalSize::new(
@@ -889,10 +925,16 @@ where
                 f64::from(self.options.size.height),
             ))
             .with_decorations(self.options.decorations)
+            .with_maximized(wayland && self.options.maximized)
             .with_window_icon(self.options.icon.as_ref().and_then(window_icon))
             // The accessibility adapter must be attached before the window is
             // shown, so the window starts hidden and is shown right after.
             .with_visible(false);
+        #[cfg(not(target_os = "macos"))]
+        let attributes = match position {
+            Some(position) => attributes.with_position(position),
+            None => attributes,
+        };
         let attributes = match self.options.min_size {
             Some(size) => attributes.with_min_inner_size(LogicalSize::new(
                 f64::from(size.width),
@@ -930,10 +972,36 @@ where
             &window,
             self.proxy.clone(),
         );
+        // On macOS the creation attribute positions the content, not the frame.
+        #[cfg(target_os = "macos")]
+        if let Some(point) = self.options.position.filter(|_| position.is_some()) {
+            window.set_outer_position(LogicalPosition::new(f64::from(point.x), f64::from(point.y)));
+        }
+        let mut restore_size = self.options.size;
+        if let Some(min) = self.options.min_size {
+            restore_size.width = restore_size.width.max(min.width);
+            restore_size.height = restore_size.height.max(min.height);
+        }
+        let mut geometry = observe_size(
+            Geometry::default().with_size(restore_size),
+            window.inner_size(),
+            window.scale_factor() as f32,
+            window.is_maximized(),
+        );
+        let maximize = self.options.maximized && !wayland && !cfg!(target_arch = "wasm32");
+        // Attach accessibility before maximizing on Windows, where the
+        // maximize call can itself show the window. X11 needs a mapped window.
+        if maximize && !x11 {
+            window.set_maximized(true);
+        }
         window.set_visible(true);
-
+        if maximize && x11 {
+            window.set_maximized(true);
+        }
+        geometry.maximized = window.is_maximized();
         let scale = window.scale_factor() as f32;
         let physical = window.inner_size();
+        geometry.position = window_position(&window, scale);
         let build = self
             .build
             .take()
@@ -947,6 +1015,7 @@ where
             },
             build,
         );
+        app.set_window_state(geometry);
         if let Some(configure) = self.configure.take() {
             app.configure(configure);
         }
@@ -1092,6 +1161,7 @@ where
         Ok(WindowState {
             window,
             app,
+            geometry,
             translator: EventTranslator::new(),
             #[cfg(all(
                 unix,
@@ -1159,11 +1229,9 @@ where
         let Some(state) = self.state.as_mut() else {
             return Ok(());
         };
-        // The window system reports a maximize or a restore with a resize
-        // event even when the size stays the same, so the state is read before
-        // the unchanged size returns early.
-        state.report_maximized();
         let scale = scale as f32;
+        state.geometry = observe_size(state.geometry, physical, scale, state.window.is_maximized());
+        state.app.set_window_state(state.geometry);
         if !scale.is_finite() || scale <= 0.0 {
             return Ok(());
         }
@@ -1642,10 +1710,21 @@ where
                     .map_or(1.0, |state| state.window.scale_factor());
                 self.resize(physical, scale)
             }
+            WindowEvent::Moved(physical) => {
+                if let Some(state) = self.state.as_mut() {
+                    state.geometry.position =
+                        desktop_position(physical, state.window.scale_factor() as f32);
+                    state.app.set_window_state(state.geometry);
+                }
+                Ok(())
+            }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                match self.state.as_ref().map(|state| state.window.inner_size()) {
-                    Some(physical) => self.resize(physical, scale_factor),
-                    None => Ok(()),
+                if let Some(state) = self.state.as_mut() {
+                    state.geometry.position = window_position(&state.window, scale_factor as f32);
+                    let physical = state.window.inner_size();
+                    self.resize(physical, scale_factor)
+                } else {
+                    Ok(())
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -1878,7 +1957,8 @@ impl WindowState {
                 WindowCommand::ToggleMaximize => {
                     let maximized = !self.window.is_maximized();
                     self.window.set_maximized(maximized);
-                    self.report_maximized();
+                    self.geometry.maximized = self.window.is_maximized();
+                    self.app.set_window_state(self.geometry);
                 }
                 WindowCommand::Close => {
                     // Ending the loop on the web would tear down the page's
@@ -1891,21 +1971,6 @@ impl WindowState {
                 _ => {}
             }
         }
-    }
-
-    /// Reports the window's maximized state to the app.
-    ///
-    /// The app writes the value into the signal [`maximized`] reads and
-    /// skips an equal report, so this costs nothing while the state stands.
-    /// Right after a `set_maximized` the window may still answer with the
-    /// old state, because the compositor confirms the change later; the
-    /// report is not wrong then, only early, and the `Resized` that follows
-    /// reports the settled value.
-    fn report_maximized(&mut self) {
-        let maximized = self.window.is_maximized();
-        self.app.set_window_state(
-            smudge_core::window::WindowState::default().with_maximized(maximized),
-        );
     }
 
     /// Shows the cursor the app asks for, and locks or frees the pointer as
@@ -2399,6 +2464,72 @@ fn color_scheme(theme: winit::window::Theme) -> smudge_core::theme::ColorScheme 
         winit::window::Theme::Light => smudge_core::theme::ColorScheme::Light,
         winit::window::Theme::Dark => smudge_core::theme::ColorScheme::Dark,
     }
+}
+
+/// Keeps the last usable restore size through maximization and minimization.
+fn observe_size(
+    mut geometry: Geometry,
+    physical: PhysicalSize<u32>,
+    scale: f32,
+    maximized: bool,
+) -> Geometry {
+    geometry.maximized = maximized;
+    if !maximized && scale.is_finite() && scale > 0.0 && physical.width > 0 && physical.height > 0 {
+        geometry.size = logical_size(physical, scale);
+    }
+    geometry
+}
+
+/// Converts a physical desktop position to logical pixels. Canvas positions
+/// are relative to the browser viewport and do not enter desktop geometry.
+fn desktop_position(physical: PhysicalPosition<i32>, scale: f32) -> Option<Point> {
+    if cfg!(target_arch = "wasm32") || !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
+    let logical = physical.to_logical::<f32>(f64::from(scale));
+    Some(Point {
+        x: logical.x,
+        y: logical.y,
+    })
+}
+
+/// Reads the outer position when the window system exposes it. Wayland does
+/// not report desktop positions, and the web exposes only a canvas position.
+fn window_position(window: &Window, scale: f32) -> Option<Point> {
+    if cfg!(target_arch = "wasm32") {
+        return None;
+    }
+    desktop_position(window.outer_position().ok()?, scale)
+}
+
+/// Uses the destination monitor's scale, not the scale the window starts on.
+fn restore_position(
+    point: Point,
+    monitors: impl IntoIterator<Item = (PhysicalPosition<i32>, PhysicalSize<u32>, f64)>,
+) -> Option<PhysicalPosition<i32>> {
+    let mut found = None;
+    for (origin, size, scale) in monitors {
+        let x = (f64::from(point.x) * scale).round();
+        let y = (f64::from(point.y) * scale).round();
+        let left = f64::from(origin.x);
+        let top = f64::from(origin.y);
+        if scale.is_finite()
+            && scale > 0.0
+            && x >= left
+            && x < left + f64::from(size.width)
+            && y >= top
+            && y < top + f64::from(size.height)
+            && x <= f64::from(i32::MAX)
+            && y <= f64::from(i32::MAX)
+        {
+            let position = PhysicalPosition::new(x as i32, y as i32);
+            if found.is_some_and(|other| other != position) {
+                return None;
+            }
+            found = Some(position);
+        }
+    }
+    found
 }
 
 /// Converts a physical size to logical pixels for `scale`.

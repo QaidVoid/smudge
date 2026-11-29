@@ -93,3 +93,7 @@ test = true
 name = "form"
 required-features = ["window"]
 test = true
+
+[[example]]
+name = "window_state"
+required-features = ["window"]

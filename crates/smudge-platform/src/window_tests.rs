@@ -3,13 +3,16 @@
 use std::time::Duration;
 
 use web_time::Instant;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
 
 use smudge_core::element::IntoElement;
-use smudge_core::geometry::{Color, Size};
+use smudge_core::geometry::{Color, Point, Size};
 use smudge_core::widget::panel;
+use smudge_core::window::WindowState as Geometry;
 
 use super::{
-    WaitDecision, WindowOptions, next_frame_at, run_view, run_with, straight_rgba, wait_decision,
+    WaitDecision, WindowOptions, next_frame_at, observe_size, restore_position, run_view, run_with,
+    straight_rgba, wait_decision,
 };
 use crate::PlatformError;
 
@@ -105,4 +108,111 @@ fn an_icon_reaches_the_window_system_with_straight_alpha() {
         straight_rgba(&premultiplied),
         [255, 128, 0, 128, 10, 20, 30, 255, 0, 0, 0, 0]
     );
+}
+
+#[test]
+fn maximizing_keeps_the_unmaximized_logical_content_size() {
+    let requested = Size {
+        width: 700.0,
+        height: 400.0,
+    };
+    let maximized = PhysicalSize::new(1920, 1080);
+    let geometry = observe_size(
+        Geometry::default().with_size(requested),
+        maximized,
+        1.5,
+        true,
+    );
+    assert_eq!(geometry.size, requested, "opened maximized");
+    assert!(geometry.maximized);
+
+    let pixels = PhysicalSize::new(900, 480);
+    let geometry = observe_size(geometry, pixels, 1.5, false);
+    let resized = Size {
+        width: 600.0,
+        height: 320.0,
+    };
+    assert_eq!(geometry.size, resized);
+    assert!(!geometry.maximized);
+
+    let geometry = observe_size(geometry, maximized, 1.5, true);
+    assert_eq!(geometry.size, resized, "maximized after a resize");
+    let geometry = observe_size(geometry, PhysicalSize::new(0, 0), 1.5, false);
+    assert_eq!(geometry.size, resized, "minimized after a resize");
+}
+
+#[test]
+fn startup_position_checks_the_current_monitors() {
+    let left = (
+        PhysicalPosition::new(-1600, 0),
+        PhysicalSize::new(1600, 900),
+        2.0,
+    );
+    let main = (
+        PhysicalPosition::new(0, 0),
+        PhysicalSize::new(1920, 1080),
+        1.0,
+    );
+    let saved = Point {
+        x: -700.0,
+        y: 120.0,
+    };
+    assert_eq!(
+        restore_position(saved, [left, main]),
+        Some(PhysicalPosition::new(-1400, 240))
+    );
+    assert_eq!(
+        restore_position(saved, [main]),
+        None,
+        "left monitor was removed"
+    );
+    assert_eq!(
+        restore_position(
+            Point {
+                x: -300.0,
+                y: 600.0
+            },
+            [left, main]
+        ),
+        None
+    );
+    assert_eq!(
+        restore_position(
+            Point {
+                x: 1920.0,
+                y: 100.0
+            },
+            [main]
+        ),
+        None
+    );
+    assert_eq!(
+        restore_position(
+            Point {
+                x: f32::NAN,
+                y: 120.0
+            },
+            [main]
+        ),
+        None
+    );
+}
+
+#[test]
+fn startup_position_ignores_ambiguous_logical_coordinates() {
+    let main = (
+        PhysicalPosition::new(0, 0),
+        PhysicalSize::new(1920, 1080),
+        1.0,
+    );
+    let right = (
+        PhysicalPosition::new(1920, 0),
+        PhysicalSize::new(1920, 1080),
+        2.0,
+    );
+    let saved = Point {
+        x: 1200.0,
+        y: 120.0,
+    };
+    assert_eq!(restore_position(saved, [main, right]), None);
 }

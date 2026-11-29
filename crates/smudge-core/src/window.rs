@@ -17,9 +17,8 @@
 //! is being reported, which is why a command belongs in the pointer-down
 //! handler of the area that starts it, not in its release handler.
 //!
-//! [`maximized`] reports whether the window is maximized. It is a reactive
-//! read: a binding that reads it reruns when the windowing layer reports a
-//! new state through
+//! [`size`], [`position`] and [`maximized`] read the window geometry. A
+//! binding that reads one of them reruns when its value changes through
 //! [`App::set_window_state`](crate::App::set_window_state). [`focused`]
 //! reports whether the window holds the operating system's input focus, and
 //! reruns its readers when the windowing layer reports a
@@ -33,14 +32,12 @@
 //!
 //! Code that runs with no live application above it, such as an owner whose
 //! application was dropped, queues nothing: the commands do nothing there,
-//! [`maximized`] reads `false`, [`focused`] reads `true` and [`scale`]
-//! reads `1.0`.
+//! [`size`] reads as zero, [`position`] reads `None`, [`maximized`] reads
+//! `false`, [`focused`] reads `true` and [`scale`] reads `1.0`.
 //!
-//! On the web target the windowing layer applies no commands and reports the
-//! state as never maximized, so these functions queue and read without
-//! effect. That rests on winit's web backend, which refuses the move and
-//! resize calls and treats maximize as a no-op through winit 0.30; a winit
-//! upgrade that changes this changes the behavior here.
+//! On the web the windowing layer reports the canvas size with no desktop
+//! position. The canvas cannot be maximized, and the window commands have
+//! no effect.
 //!
 //! # Examples
 //!
@@ -64,6 +61,7 @@
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
+use crate::geometry::{Point, Size};
 use crate::reactive::{Owner, RwSignal, prelude::*, runtime};
 use crate::style::WritingDirection;
 
@@ -117,14 +115,30 @@ pub enum WindowCommand {
 /// let state = WindowState::default().with_maximized(true);
 /// assert!(state.maximized);
 /// ```
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct WindowState {
+    /// The unmaximized content size in logical pixels.
+    pub size: Size,
+    /// The window's top-left corner in logical desktop pixels, if known.
+    pub position: Option<Point>,
     /// Whether the window is maximized.
     pub maximized: bool,
 }
 
 impl WindowState {
+    /// Returns this state with its unmaximized content size set to `size`.
+    pub fn with_size(mut self, size: Size) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Returns this state with its desktop position set to `position`.
+    pub fn with_position(mut self, position: Option<Point>) -> Self {
+        self.position = position;
+        self
+    }
+
     /// Returns this state with its maximized flag set to `maximized`.
     pub fn with_maximized(mut self, maximized: bool) -> WindowState {
         self.maximized = maximized;
@@ -231,6 +245,35 @@ pub fn set_icon(icon: Option<crate::image::Image>) {
 /// With no application above the running code the call does nothing.
 pub fn close() {
     queue(WindowCommand::Close);
+}
+
+/// Reads the window's content size in logical pixels.
+///
+/// While maximized, this is the last unmaximized size, or the requested
+/// restore size if the window opened maximized. On the web it is the canvas
+/// size. It reads as zero until the windowing layer reports a size and
+/// outside a live application.
+///
+/// A binding that reads this reruns when the reported size changes.
+///
+/// ```
+/// use smudge_core::window;
+///
+/// let is_compact = || window::size().width < 600.0;
+/// assert!(is_compact()); // No window has reported a size here.
+/// ```
+pub fn size() -> Size {
+    running_book().map_or_else(Size::default, |book| book.borrow().size.get())
+}
+
+/// Reads the window's top-left corner in logical desktop pixels.
+///
+/// The desktop origin can be on another monitor, so the coordinates may be
+/// negative. This reads `None` before the windowing layer reports a position,
+/// on Wayland and the web, and outside a live application. A binding that
+/// reads this reruns when the reported position changes.
+pub fn position() -> Option<Point> {
+    running_book().and_then(|book| book.borrow().position.get())
 }
 
 /// Returns whether the window is maximized, as the windowing layer last
@@ -367,11 +410,23 @@ fn running_book() -> Option<Rc<RefCell<WindowBook>>> {
     book_of(&runtime::running_owner()?)
 }
 
-/// Replaces the window state the application's [`maximized`] reads, but only
-/// when it changed, so an equal report wakes no binding.
+/// Wakes only bindings whose window geometry values changed.
 pub(crate) fn set_state(book: &Rc<RefCell<WindowBook>>, state: WindowState) {
-    let maximized = book.borrow().maximized.clone();
-    if maximized.get() != state.maximized {
+    let (size, position, maximized) = {
+        let book = book.borrow();
+        (
+            book.size.clone(),
+            book.position.clone(),
+            book.maximized.clone(),
+        )
+    };
+    if size.read(|value| *value) != state.size {
+        size.set(state.size);
+    }
+    if position.read(|value| *value) != state.position {
+        position.set(state.position);
+    }
+    if maximized.read(|value| *value) != state.maximized {
         maximized.set(state.maximized);
     }
 }
@@ -428,8 +483,10 @@ pub(crate) fn take_commands(book: &Rc<RefCell<WindowBook>>) -> Vec<WindowCommand
 
 /// Creates the book of a new application with signals that live under its root.
 pub(crate) fn new_book(root: &Owner, scale: f32) -> Rc<RefCell<WindowBook>> {
-    let (maximized, focused, reduced_motion, scale, direction) = root.with(|| {
+    let (size, position, maximized, focused, reduced_motion, scale, direction) = root.with(|| {
         (
+            RwSignal::new(Size::default()),
+            RwSignal::new(None),
             RwSignal::new(false),
             RwSignal::new(true),
             RwSignal::new(false),
@@ -441,6 +498,8 @@ pub(crate) fn new_book(root: &Owner, scale: f32) -> Rc<RefCell<WindowBook>> {
         commands: Vec::new(),
         title: None,
         icon: None,
+        size,
+        position,
         maximized,
         focused,
         reduced_motion,
@@ -462,6 +521,10 @@ pub(crate) struct WindowBook {
     /// The icon set since the windowing layer last took it, `Some(None)`
     /// when it was taken away.
     icon: Option<Option<crate::image::Image>>,
+    /// The unmaximized content size the windowing layer last reported.
+    size: RwSignal<Size>,
+    /// The desktop position the windowing layer last reported.
+    position: RwSignal<Option<Point>>,
     /// The maximized state the windowing layer last reported.
     maximized: RwSignal<bool>,
     /// Whether the window held the input focus when the windowing layer
