@@ -35,6 +35,26 @@ fn children() {
 }
 
 #[test]
+fn view_helpers() {
+    use smudge::prelude::*;
+
+    fn email_field(email: RwSignal<String>) -> Element<TextInput> {
+        text_input(email)
+            .accessible_label("Email")
+            .placeholder("you@example.com")
+    }
+
+    fn form_actions(save: impl FnMut() + 'static) -> impl IntoElement {
+        row().child(button("Save").primary().on_press(save))
+    }
+
+    let email = RwSignal::new(String::new());
+    let form = column()
+        .child(email_field(email).width(px(240.0)))
+        .child(form_actions(|| {}));
+}
+
+#[test]
 fn sidebar() {
     let sidebar = column()
         .width(px(240.0))

@@ -53,6 +53,8 @@ fn main() -> Result<(), PlatformError> {
 }
 ```
 
+The window adds no margin around the root element. This example uses `.padding(px(24.0))` on the root column to inset its contents by 24 logical pixels. Omit that padding when the interface should reach the edges.
+
 Run it:
 
 ```sh

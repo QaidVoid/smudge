@@ -835,12 +835,31 @@ impl Binding {
 /// its children.
 ///
 /// Build one with a widget constructor such as [`panel`](crate::widget::panel),
-/// chain the builder methods, and hand it to a parent with [`Element::child`]
-/// or to [`show`].
+/// then chain the builder methods. Add it to a parent with [`Element::child`]
+/// or return it from the builder that [`show`] runs.
 ///
 /// A builder takes either a plain value, which is written into the style
 /// immediately, or a closure, which becomes a binding that is read at mount and
 /// again whenever a signal it reads changes.
+///
+/// Return `Element<W>` from a view helper when callers should be able to
+/// continue styling it. Name the widget type the constructor returns.
+///
+/// ```
+/// use smudge_core::element::Element;
+/// use smudge_core::style::px;
+/// use smudge_core::theme::ColorToken;
+/// use smudge_core::widget::{Panel, panel};
+///
+/// fn divider() -> Element<Panel> {
+///     panel().height(px(1.0)).background(ColorToken::BORDER)
+/// }
+///
+/// let view = panel().child(divider().width(px(120.0)));
+/// ```
+///
+/// If callers only place the result, return [`impl IntoElement`](IntoElement)
+/// instead.
 pub struct Element<W: Widget> {
     /// The widget the node will own.
     widget: W,
@@ -3760,6 +3779,23 @@ impl AnyElement {
 }
 
 /// Converts an element into the erased form a parent stores.
+///
+/// Return `impl IntoElement` when callers only need to place a helper's
+/// result. This keeps the concrete widget type out of the return signature.
+///
+/// ```
+/// use smudge_core::element::IntoElement;
+/// use smudge_core::style::px;
+/// use smudge_core::widget::panel;
+///
+/// fn section() -> impl IntoElement {
+///     panel().padding(px(12.0)).child(panel().height(px(32.0)))
+/// }
+///
+/// let view = panel().child(section());
+/// ```
+///
+/// Return [`Element<W>`](Element) instead if callers need its builder methods.
 pub trait IntoElement {
     /// Erases the widget type of this element.
     fn into_any(self) -> AnyElement;

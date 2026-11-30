@@ -1,10 +1,10 @@
 # Elements and layout
 
-<p class="lead">An interface is a tree of elements. Each element wraps a widget and carries its style, its children and its event handlers. Layout is flexbox.</p>
+<p class="lead">An interface is a tree of elements. Each element wraps a widget and carries its style, its children and its event handlers. Layout uses flexbox by default and also supports block and grid.</p>
 
 ## Building a tree
 
-Every widget constructor returns an `Element`, and every builder method returns it again, so a tree reads top to bottom:
+Most widget constructors return an `Element<W>`, where `W` is the widget type. A few return a builder that implements `IntoElement`. You can pass either to `child` to build a tree:
 
 ```rust
 use smudge::prelude::*;
@@ -25,6 +25,29 @@ let toolbar = row()
 
 ```rust
 let list = column().children(["Red", "Green", "Blue"].map(label));
+```
+
+## Factoring a view into functions
+
+Return `Element<W>` when the caller needs to style the result or use widget-specific methods. For example, `text_input` returns `Element<TextInput>`, and the prelude brings both `TextInput` and `TextInputExt` into scope. Return `impl IntoElement` when the caller only needs to place the result with `child`. In that case the helper sets the styles itself.
+
+```rust
+use smudge::prelude::*;
+
+fn email_field(email: RwSignal<String>) -> Element<TextInput> {
+    text_input(email)
+        .accessible_label("Email")
+        .placeholder("you@example.com")
+}
+
+fn form_actions(save: impl FnMut() + 'static) -> impl IntoElement {
+    row().child(button("Save").primary().on_press(save))
+}
+
+let email = RwSignal::new(String::new());
+let form = column()
+    .child(email_field(email).width(px(240.0)))
+    .child(form_actions(|| {}));
 ```
 
 ## Lengths
