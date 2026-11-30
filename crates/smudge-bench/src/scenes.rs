@@ -26,7 +26,7 @@ use smudge_markdown::{MarkdownOptions, MarkdownSource, markdown};
 use smudge_text::{TextInputExt, label, text_input};
 use smudge_widgets::{ScrollExt, column, row, scroll, virtual_list, virtual_list_keyed};
 
-/// The columns and rows of the box grid the first two scenes share.
+/// The columns and rows that set the wrapped grid's dimensions.
 const GRID: (usize, usize) = (30, 20);
 
 /// The boxes the grid holds.
@@ -54,10 +54,10 @@ const S5_SEED: u64 = 0x5EED_0005;
 const S7_SEED: u64 = 0x5EED_0007;
 const S8_SEED: u64 = 0x5EED_0008;
 
-/// The viewport of the scenes added for this round, in logical pixels.
+/// The shared scene viewport, in logical pixels.
 const VIEWPORT: (f32, f32) = (1280.0, 800.0);
 
-/// How many labels the text scene lays out and relayouts every frame.
+/// How many labels each label grid holds.
 const LABELS: usize = 300;
 
 /// How many rows the scroll scene's content holds.
@@ -113,8 +113,7 @@ type SetText = Box<dyn Fn(String)>;
 /// The state one mounted scene drives.
 ///
 /// The setters are the signals' write ends, in the order the scene mounted
-/// them. [`Scene::step`] writes one value to each of a scene's setters per
-/// frame.
+/// them. [`Scene::step`] writes the values the current frame needs.
 pub(crate) struct Driver {
     /// The write ends of the animated colors, in mount order.
     colors: Vec<SetColor>,
@@ -247,9 +246,10 @@ impl Scene {
 /// seventh scrolls a keyed list of a hundred thousand rows of seeded
 /// heights, then follows its end while a row is appended every frame. The
 /// eighth streams markdown into a transcript of 300, then 1,000, then 3,000
-/// blocks, 20 bytes a frame. The last types into a focused text field, one
-/// keystroke per frame.
-static SCENES: [Scene; 9] = [
+/// blocks, 20 bytes a frame. The ninth types into a focused text field, one
+/// keystroke per frame. The last three vary every label's width, only the
+/// labels' colors, and one label's width, respectively.
+static SCENES: [Scene; 12] = [
     Scene {
         key: "s1",
         viewport: Size {
@@ -330,6 +330,33 @@ static SCENES: [Scene; 9] = [
         },
         mount: mount_input,
         step: step_input,
+    },
+    Scene {
+        key: "s10",
+        viewport: Size {
+            width: VIEWPORT.0,
+            height: VIEWPORT.1,
+        },
+        mount: mount_labels,
+        step: step_label_widths,
+    },
+    Scene {
+        key: "s11",
+        viewport: Size {
+            width: VIEWPORT.0,
+            height: VIEWPORT.1,
+        },
+        mount: mount_label_colors,
+        step: step_label_colors,
+    },
+    Scene {
+        key: "s12",
+        viewport: Size {
+            width: VIEWPORT.0,
+            height: VIEWPORT.1,
+        },
+        mount: mount_one_live_label,
+        step: step_one_live_label,
     },
 ];
 
@@ -427,6 +454,70 @@ fn step_labels(driver: &Shared, _app: &mut App, frame: u64) {
 /// Returns the text of one label of the text scene at one frame.
 fn label_text(index: usize, frame: u64) -> String {
     format!("Label {index:03} frame {frame:05}")
+}
+
+/// Gives each label new text that changes both its width and the grid's wrap.
+fn step_label_widths(driver: &Shared, _app: &mut App, frame: u64) {
+    for (index, set_text) in driver.borrow().texts.iter().enumerate() {
+        set_text(reflow_label_text(index, frame));
+    }
+}
+
+/// Uses narrow and wide prefixes of the same length to reflow the grid
+/// without changing the font or the prefix's character count.
+fn reflow_label_text(index: usize, frame: u64) -> String {
+    let prefix = if frame.is_multiple_of(2) {
+        "iiiii"
+    } else {
+        "WWWWW"
+    };
+    format!("{prefix} {index:03} frame {frame:05}")
+}
+
+/// Mounts the label grid with constant text and a bound color per label.
+fn mount_label_colors(driver: &mut Driver) -> Element<Panel> {
+    let mut grid = box_grid();
+    for index in 0..LABELS {
+        let (color, set_color) = reactive::signal_local(label_color(1));
+        driver.register_color(Box::new(move |color| set_color.set(color)));
+        grid = grid.child(label(label_text(index, 0)).text_color(move || color.get().into()));
+    }
+    panel().align_items(Align::Start).child(grid)
+}
+
+/// Updates the ink color without invalidating text layout.
+fn step_label_colors(driver: &Shared, _app: &mut App, frame: u64) {
+    let color = label_color(frame);
+    for set_color in &driver.borrow().colors {
+        set_color(color);
+    }
+}
+
+/// Alternates two colors that remain visible against the dark background.
+fn label_color(frame: u64) -> Color {
+    if frame.is_multiple_of(2) {
+        Color::rgb(120, 180, 255)
+    } else {
+        Color::rgb(255, 180, 120)
+    }
+}
+
+/// Mounts the grid with one changing label and otherwise constant text.
+fn mount_one_live_label(driver: &mut Driver) -> Element<Panel> {
+    let (text, set_text) = reactive::signal_local(label_text(0, 0));
+    driver.register_text(Box::new(move |text| set_text.set(text)));
+    let mut grid = box_grid().child(label(move || text.get()));
+    for index in 1..LABELS {
+        grid = grid.child(label(label_text(index, 0)));
+    }
+    panel().align_items(Align::Start).child(grid)
+}
+
+/// Reflows the first row by changing just its first label's width.
+fn step_one_live_label(driver: &Shared, _app: &mut App, frame: u64) {
+    if let Some(set_text) = driver.borrow().texts.first() {
+        set_text(reflow_label_text(0, frame));
+    }
 }
 
 /// Mounts the scroll scene: a thousand mixed rows in a scroll view.
@@ -797,7 +888,7 @@ fn pressed_key(frame: u64) -> KeyEvent {
     }
 }
 
-/// Creates the empty grid that holds the boxes of the first two scenes.
+/// Creates the wrapped grid shared by the box and label scenes.
 fn box_grid() -> Element<Panel> {
     panel().row().wrap(true).width(px(GRID_WIDTH)).gap(Size {
         width: GAP,
@@ -851,3 +942,7 @@ fn frame_seed(scene_seed: u64, frame: u64) -> u64 {
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     scene_seed ^ (z ^ (z >> 31))
 }
+
+#[cfg(test)]
+#[path = "scenes_tests.rs"]
+mod tests;

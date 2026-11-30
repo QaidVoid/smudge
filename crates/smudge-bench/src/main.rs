@@ -40,11 +40,17 @@ use crate::stats::Percentiles;
 /// the dark theme, whose text reads on it.
 const CLEAR_COLOR: Color = Color::rgb(16, 17, 21);
 
-/// The text of `--help`.
-const USAGE: &str = "usage: smudge-bench --scene s1|s2|s3|s4|s5|s6|s7|s8|s9 [--mode damage|full] \
-                      [--backend headless|window] [--renderer cpu|gpu] \
-                      [--warmup 30] [--frames 300] [--repeats 3] [--scale 1.0] \
-                      [--label <text>] [--out <path>]";
+/// Usage shared by `--help` and argument errors.
+fn usage() -> String {
+    let keys: Vec<_> = Scene::all().iter().map(|scene| scene.key).collect();
+    format!(
+        "usage: smudge-bench --scene {} [--mode damage|full] \
+         [--backend headless|window] [--renderer cpu|gpu] \
+         [--warmup 30] [--frames 300] [--repeats 3] [--scale 1.0] \
+         [--label <text>] [--out <path>]",
+        keys.join("|")
+    )
+}
 
 /// What to measure and how.
 struct Args {
@@ -199,7 +205,7 @@ fn main() -> ExitCode {
         Ok(None) => return ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("smudge-bench: {message}");
-            eprintln!("{USAGE}");
+            eprintln!("{}", usage());
             return ExitCode::FAILURE;
         }
     };
@@ -366,9 +372,8 @@ impl Args {
             match flag.as_str() {
                 "--scene" => {
                     let key = value()?;
-                    scene = Some(Scene::by_key(&key).ok_or_else(|| {
-                        format!("unknown scene {key}, want s1, s2, s3, s4, s5, s6, s7, s8 or s9")
-                    })?);
+                    scene =
+                        Some(Scene::by_key(&key).ok_or_else(|| format!("unknown scene {key}"))?);
                 }
                 "--mode" => {
                     mode = match value()?.as_str() {
@@ -416,7 +421,7 @@ impl Args {
                     // --help, which belongs on standard output.
                     #[allow(clippy::print_stdout)]
                     {
-                        println!("{USAGE}");
+                        println!("{}", usage());
                     }
                     return Ok(None);
                 }

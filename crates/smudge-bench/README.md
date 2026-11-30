@@ -14,12 +14,15 @@ counts, and on the window backend the present's statistics.
 | `s1` | 600 rounded, bordered boxes in a 30 by 20 grid, every box changes color every frame | 1280 by 800 | The raster-heavy case, with damage that covers the whole surface |
 | `s2` | The same 600 boxes, static, plus one 80 by 24 box that changes color every frame | 1920 by 1080 | The best case for damage: one small rectangle per frame |
 | `s3` | The root background changes every frame and covers everything | 1280 by 800 | The worst case for damage: a full-surface repaint either way |
-| `s4` | 300 labels in a wrapped grid, every label's text changes every frame | 1280 by 800 | The layout-heavy case: a text layout for every label, every frame |
+| `s4` | 300 labels in a wrapped grid, every label's text changes every frame | 1280 by 800 | Text layout for every label. During the default run only equal-width digits change, so the grid does not reflow |
 | `s5` | 1,000 rows of a box and a label in a scroll view, scrolled by scripted wheel events | 1280 by 800 | Scroll without layout: the content moves and the display list rebuilds |
 | `s6` | A 100,000-row virtual list, scrolled one row height per frame | 1280 by 800 | The mounted window of a fixed-height list moving through a long list |
 | `s7` | A 100,000-row keyed list of heights between 20 and 200 pixels, started from a 110-pixel estimate, scrolled one average row height per frame for 150 frames down and 150 up, then following its end while one row is appended per frame for 150 frames | 1280 by 800 | The keyed list measuring rows and re-aiming its anchor while its mounted window moves, then taking appends while it follows. Run it with `--frames 420`, which with the default warmup covers all three phases |
 | `s8` | A markdown transcript of seeded paragraphs, lists and code fences, 300 blocks long, grown to 1,000 blocks at frame 150 and to 3,000 at frame 300, with 20 bytes streamed into its last paragraph every frame and a new paragraph every tenth | 1280 by 800 | Whether a streamed token costs the same at every transcript length: only the open block parses and lays out, and the view follows its end. Its `latency_us` runs from the push, so it covers the parse as well as the frame. Run it with `--frames 420`, which with the default warmup covers all three lengths |
 | `s9` | One text field, emptied and focused by a scripted click at the start of each repeat, given one keystroke per frame | 1280 by 800 | Input latency: the time from an event to the pixel it changes |
+| `s10` | The label grid with changing text of alternating widths, in the same font | 1280 by 800 | Text layout and reflow as every label changes width |
+| `s11` | The label grid with fixed text and alternating text colors | 1280 by 800 | Repainting glyphs without text layout |
+| `s12` | The label grid with just the first label alternating widths | 1280 by 800 | Reflow and the cost of laying out unchanged siblings after one edit |
 
 Scene variation comes from an in-crate xorshift generator seeded per scene.
 Frame `n` always produces the same state, so a repeat is reproducible. The
@@ -30,7 +33,7 @@ measure `latency_us` mark when they injected their event.
 ## Flags
 
 ```sh
-smudge-bench --scene s1|s2|s3|s4|s5|s6|s7|s8|s9 [--mode damage|full] [--backend headless|window]
+smudge-bench --scene s1|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12 [--mode damage|full] [--backend headless|window]
              [--renderer cpu|gpu]
              [--warmup 30] [--frames 300] [--repeats 3] [--scale 1.0]
              [--label <text>] [--out <path>]
