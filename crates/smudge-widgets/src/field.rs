@@ -4,7 +4,7 @@ use smudge_core::element::{Element, Value};
 use smudge_core::geometry::Size;
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{Memo, RwSignal, prelude::*};
-use smudge_core::style::{Overflow, px};
+use smudge_core::style::{Align, Overflow, px};
 use smudge_core::theme::ColorToken;
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Panel, Widget};
@@ -100,6 +100,7 @@ pub fn field<W: Widget>(name: impl Into<String>, control: Element<W>) -> Element
         )
         .child(
             stack()
+                .align_self(Align::Stretch)
                 .height(|| {
                     let style = current_text_style();
                     px((style.size * style.line_height).ceil())

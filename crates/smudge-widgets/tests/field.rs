@@ -202,6 +202,31 @@ fn even_a_long_message_does_not_resize_the_field_or_move_its_neighbors() {
     }
 }
 
+#[test]
+fn a_start_aligned_field_still_paints_its_hint() {
+    TextSystem::bundled_only().install();
+    let hint = RwSignal::new(String::new());
+    let read = hint.clone();
+    let mut harness = Harness::new(200.0, 110.0, 1.0, move || {
+        field(
+            "Email",
+            text_input(RwSignal::new(String::new())).width(px(150.0)),
+        )
+        .align_items(Align::Start)
+        .hint(move || read.get())
+    });
+    harness.frame();
+    let empty = harness.png();
+
+    hint.set("Use a work address".to_owned());
+    harness.frame();
+    assert_ne!(
+        harness.png(),
+        empty,
+        "the hint must paint under the control"
+    );
+}
+
 fn examples(theme: Theme) -> Vec<u8> {
     TextSystem::bundled_only().install();
     let mut harness = Harness::new(260.0, 206.0, 1.0, || {
