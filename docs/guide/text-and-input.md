@@ -253,30 +253,28 @@ let fields = column()
 ### Invalid fields
 
 ```rust
-/// The reason `text` is not a width, or nothing when it is one.
-fn problem(text: &str) -> String {
-    match text.parse::<u32>() {
-        Ok(_) => String::new(),
-        Err(_) => String::from("Enter a whole number"),
-    }
-}
-
 let width = RwSignal::new(String::from("24"));
-let (checked, described, shown) = (width.clone(), width.clone(), width.clone());
+let current = width.clone();
 
-let field = column()
-    .child(
-        text_input(width)
-            .accessible_label("Width")
-            .border(1.0)
-            .border_color(ColorToken::BORDER)
-            .invalid(move || checked.with(|text| !problem(text).is_empty()))
-            .accessible_description(move || described.with(|text| problem(text))),
-    )
-    .child(label(move || shown.with(|text| problem(text))).text_color(ColorToken::ERROR));
+let width_field = field(
+    "Width",
+    text_input(width)
+        .border(1.0)
+        .border_color(ColorToken::BORDER),
+)
+.hint("Width in pixels")
+.error(move || {
+    if current.with(|text| text.parse::<u32>().is_ok()) {
+        String::new()
+    } else {
+        String::from("Enter a whole number")
+    }
+});
 ```
 
-`invalid` marks a field whose value the application rejects. A bordered text input or text area turns its border the theme's `ERROR` color, and a screen reader hears the field is invalid. The description tells a screen reader why, so set one alongside, and clear it once the value is fixed. A color alone tells nobody what is wrong, so show the same reason as text too, in a label under the field as here, or wherever the form keeps its messages: the library leaves that place to the form. An empty label still keeps its line, so the form does not jump when the message comes and goes. `invalid_style` gives any element its own look for the state, which outranks the hovered look, while the focused, pressed and disabled looks outrank it, so a keyboard user still sees the focus ring on an invalid field. Changing the mark repaints the field without a layout pass.
+`field` puts the name above the control and reserves one message line below it. The application computes the reason. A nonempty `.error(...)` shows that reason in the theme's `ERROR` color, marks the control invalid, and supplies the reason as its accessible description. A bordered text input or text area uses `ERROR` for its invalid border. An empty reason clears the error and restores the `.hint(...)`, if set. Keep messages short enough to fit on one line. A longer message may be truncated on screen, but the accessible description keeps its full text.
+
+The control keeps its own accessible name, invalid binding or description if it sets one. For a different layout, such as [names beside their controls](./layout.md#grid-layout), use `invalid` and `accessible_description` on the control and show the same reason in a separate label. `invalid_style` customizes the invalid look without changing what a screen reader hears.
 
 ## Text area
 

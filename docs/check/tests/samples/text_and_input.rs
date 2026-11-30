@@ -175,27 +175,23 @@ fn password_form() {
 
 #[test]
 fn invalid_field() {
-    /// The reason `text` is not a width, or nothing when it is one.
-    fn problem(text: &str) -> String {
-        match text.parse::<u32>() {
-            Ok(_) => String::new(),
-            Err(_) => String::from("Enter a whole number"),
-        }
-    }
-    
     let width = RwSignal::new(String::from("24"));
-    let (checked, described, shown) = (width.clone(), width.clone(), width.clone());
-    
-    let field = column()
-        .child(
-            text_input(width)
-                .accessible_label("Width")
-                .border(1.0)
-                .border_color(ColorToken::BORDER)
-                .invalid(move || checked.with(|text| !problem(text).is_empty()))
-                .accessible_description(move || described.with(|text| problem(text))),
-        )
-        .child(label(move || shown.with(|text| problem(text))).text_color(ColorToken::ERROR));
+    let current = width.clone();
+
+    let width_field = field(
+        "Width",
+        text_input(width)
+            .border(1.0)
+            .border_color(ColorToken::BORDER),
+    )
+    .hint("Width in pixels")
+    .error(move || {
+        if current.with(|text| text.parse::<u32>().is_ok()) {
+            String::new()
+        } else {
+            String::from("Enter a whole number")
+        }
+    });
 }
 
 #[test]

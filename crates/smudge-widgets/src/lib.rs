@@ -32,6 +32,7 @@ mod containers;
 mod controls;
 pub mod dock;
 mod dropdown;
+mod field;
 mod height_index;
 mod hyperlink;
 mod image;
@@ -59,6 +60,7 @@ pub use controls::{
 };
 pub use dock::{Dock, DockExt, DockPanel, dock};
 pub use dropdown::{TooltipExt, dropdown};
+pub use field::{Field, FieldExt, field};
 pub use hyperlink::hyperlink;
 pub use image::{ImageView, image};
 pub use menu::{

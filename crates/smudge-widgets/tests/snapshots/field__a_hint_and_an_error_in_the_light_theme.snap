@@ -1,0 +1,7 @@
+---
+source: crates/smudge-widgets/tests/field.rs
+assertion_line: 247
+expression: "examples(Theme::light())"
+extension: png
+snapshot_kind: binary
+---

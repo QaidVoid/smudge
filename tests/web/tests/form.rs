@@ -155,7 +155,7 @@ async fn form_draws_edits_and_uses_browser_clipboard_events() {
         .dyn_into::<CanvasRenderingContext2d>()
         .expect("2D canvas context");
 
-    let button = [30.0, 188.0, 28.0, 20.0];
+    let button = [30.0, 290.0, 28.0, 20.0];
     let accent = [77, 163, 255, 255];
     assert!(
         region(&canvas, &context, button)
@@ -166,12 +166,12 @@ async fn form_draws_edits_and_uses_browser_clipboard_events() {
     );
 
     let previous = frames.get();
-    click(&canvas, 145, 40);
+    click(&canvas, 60, 62);
     wait_for_present(&window, &frames, previous).await;
-    // The strips start beyond the placeholder, and one caret cannot span them.
-    let strips = [185.0, 197.0, 209.0];
+    // The strips sample the text line, and one caret cannot span them.
+    let strips = [85.0, 97.0, 109.0];
     let has_text_ink = |x| {
-        region(&canvas, &context, [x, 31.0, 8.0, 16.0])
+        region(&canvas, &context, [x, 53.0, 8.0, 16.0])
             .as_chunks::<4>()
             .0
             .iter()

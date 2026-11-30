@@ -284,8 +284,12 @@ impl Node {
 /// The accessibility state an element sets that few nodes have.
 #[derive(Default)]
 struct A11yExtra {
-    /// The description, which overrides the widget's.
+    /// An accessible name for a widget that does not report one.
+    default_label: Option<String>,
+    /// The description set by the element.
     description: Option<String>,
+    /// Whether the description yields to one the widget reports.
+    description_is_default: bool,
     /// The value, which overrides the widget's.
     value: Option<String>,
     /// Whether the node is the picked choice of its set.
@@ -1816,6 +1820,15 @@ impl WidgetTree {
         self.push_a11y(id);
     }
 
+    /// Sets the accessible name used if the widget does not report one.
+    pub(crate) fn set_default_a11y_label(&mut self, id: WidgetId, label: String) {
+        let Some(node) = self.nodes.get_mut(id) else {
+            return;
+        };
+        node.a11y_extra.get_or_insert_default().default_label = Some(label);
+        self.push_a11y(id);
+    }
+
     /// Sets the accessible checked state of `id` and records the change.
     ///
     /// Called when the node mounts and again by the binding of an
@@ -1838,16 +1851,17 @@ impl WidgetTree {
     /// [`accessible_description`](crate::element::Element::accessible_description)
     /// builder value. An empty description is none. A stale id does
     /// nothing.
-    pub(crate) fn set_a11y_description(&mut self, id: WidgetId, description: Option<String>) {
+    pub(crate) fn set_a11y_description(&mut self, id: WidgetId, text: String, is_default: bool) {
         let Some(node) = self.nodes.get_mut(id) else {
             return;
         };
-        let description = description.filter(|text| !text.is_empty());
+        let description = (!text.is_empty()).then_some(text);
         let extra = node.a11y_extra.get_or_insert_default();
-        if extra.description == description {
+        if extra.description == description && extra.description_is_default == is_default {
             return;
         }
         extra.description = description;
+        extra.description_is_default = is_default;
         self.push_a11y(id);
     }
 
@@ -2256,6 +2270,14 @@ impl WidgetTree {
             let text = value.take();
             label = label.or(text);
         }
+        let label = label.or_else(|| extra.and_then(|extra| extra.default_label.clone()));
+        let description = match extra {
+            Some(extra) if extra.description_is_default => description
+                .filter(|text| !text.is_empty())
+                .or_else(|| extra.description.clone()),
+            Some(extra) => extra.description.clone().or(description),
+            None => description,
+        };
         SemanticsNode {
             id,
             parent,
@@ -2278,10 +2300,7 @@ impl WidgetTree {
             text_runs,
             text_selection,
             links,
-            description: extra
-                .and_then(|extra| extra.description.clone())
-                .or(description)
-                .filter(|description| !description.is_empty()),
+            description: description.filter(|description| !description.is_empty()),
             selected: extra.and_then(|extra| extra.selected).or(selected),
             expanded: extra.and_then(|extra| extra.expanded).or(expanded),
             bounds: node.rect,

@@ -74,7 +74,7 @@ cd crates/smudge-platform/examples/web
 python3 -m http.server 8000
 ```
 
-To try editing and the clipboard, build the `form` example and open <http://localhost:8000/form.html>:
+To try editing and the clipboard, build the `form` example and start the local server as shown below. Then open `http://localhost:8000/form.html` in your browser.
 
 ```sh
 cargo build --release --target wasm32-unknown-unknown --example form -p smudge

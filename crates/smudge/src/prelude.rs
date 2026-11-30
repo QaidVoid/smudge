@@ -18,6 +18,9 @@
 //! fn email_field(email: RwSignal<String>) -> Element<TextInput> {
 //!     text_input(email).placeholder("name@example.com")
 //! }
+//! # fn email_with_hint(email: RwSignal<String>) -> Element<Field> {
+//! #     field("Email", email_field(email)).hint("Use a work address").error("")
+//! # }
 //! # fn address(value: RwSignal<String>) -> Element<TextArea> {
 //! #     text_area(value).placeholder("Street address")
 //! # }
@@ -121,11 +124,11 @@ pub use smudge_text::{
     label, provide_text_style, rich_text, selection_scope, text_area, text_input,
 };
 pub use smudge_widgets::{
-    ButtonExt, Canvas, Column, ImageView, Modal, Painter, Progress, RadioGroup, RangeSlider,
-    ScrollAxis, ScrollExt, ScrollView, Spinner, Split, SplitExt, TableView, Toasts, TreeView,
-    button, canvas, collapsible, color_picker, column, grid, hyperlink, image, modal, progress,
-    radio_group, range_slider, row, scroll, separator, spacer, spinner, split, stack, table,
-    toast_host, tree_view, virtual_list,
+    ButtonExt, Canvas, Column, Field, FieldExt, ImageView, Modal, Painter, Progress, RadioGroup,
+    RangeSlider, ScrollAxis, ScrollExt, ScrollView, Spinner, Split, SplitExt, TableView, Toasts,
+    TreeView, button, canvas, collapsible, color_picker, column, field, grid, hyperlink, image,
+    modal, progress, radio_group, range_slider, row, scroll, separator, spacer, spinner, split,
+    stack, table, toast_host, tree_view, virtual_list,
 };
 
 #[cfg(feature = "window")]

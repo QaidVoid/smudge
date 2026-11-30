@@ -474,7 +474,7 @@ impl Binding {
     }
 
     /// A binding that writes the node's accessible description.
-    fn a11y_description(get: Rc<dyn Fn() -> String>) -> Binding {
+    fn a11y_description(get: Rc<dyn Fn() -> String>, is_default: bool) -> Binding {
         Binding {
             key: None,
             install: Box::new(move |id, queue| {
@@ -483,7 +483,7 @@ impl Binding {
                     let value = get();
                     let queue = queue.clone();
                     queue.push(Box::new(move |tree| {
-                        tree.set_a11y_description(id, Some(value));
+                        tree.set_a11y_description(id, value, is_default);
                     }));
                 })
             }),
@@ -874,7 +874,7 @@ pub struct Element<W: Widget> {
     /// Whether the node starts disabled.
     disabled: bool,
     /// Whether the node starts invalid.
-    invalid: bool,
+    invalid: Option<bool>,
     /// The cursor the node sets for the pointer over it, when its element
     /// set a static one.
     cursor: Option<crate::window::Cursor>,
@@ -912,10 +912,14 @@ pub struct Element<W: Widget> {
     a11y_role: Option<Role>,
     /// The accessible label an element set, when it set one.
     a11y_label: Option<Value<String>>,
+    /// The accessible name used only when the control supplies none.
+    default_a11y_label: Option<String>,
     /// The checked state an element set, when it set one.
     a11y_checked: Option<Value<Checked>>,
     /// The accessible description the element sets, when it sets one.
     a11y_description: Option<Value<String>>,
+    /// The accessible description used only when the control supplies none.
+    default_a11y_description: Option<Value<String>>,
     /// The accessible value the element sets, when it sets one.
     a11y_value: Option<Value<String>>,
     /// Whether the element sets the node as the picked choice, when it does.
@@ -973,7 +977,7 @@ impl<W: Widget> Element<W> {
             variants: None,
             handlers: Handlers::default(),
             disabled: false,
-            invalid: false,
+            invalid: None,
             cursor: None,
             writing_direction: None,
             focusable: false,
@@ -988,8 +992,10 @@ impl<W: Widget> Element<W> {
             exit: None,
             a11y_role: None,
             a11y_label: None,
+            default_a11y_label: None,
             a11y_checked: None,
             a11y_description: None,
+            default_a11y_description: None,
             a11y_value: None,
             a11y_selected: None,
             a11y_expanded: None,
@@ -2404,10 +2410,27 @@ impl<W: Widget> Element<W> {
     pub fn invalid(mut self, invalid: impl Into<Value<bool>>) -> Self {
         self.replace_binding(Prop::Invalid);
         match invalid.into() {
-            Value::Static(invalid) => self.invalid = invalid,
+            Value::Static(invalid) => self.invalid = Some(invalid),
             Value::Dynamic(get) => self.bindings.push(Binding::invalid(get)),
         }
         self
+    }
+
+    /// Supplies an invalid state if the element has no invalid value or binding.
+    ///
+    /// An explicit [`invalid`](Self::invalid) always takes precedence, even
+    /// when it reads `false`. If called more than once, the first default wins.
+    pub fn default_invalid(self, invalid: impl Into<Value<bool>>) -> Self {
+        if self.invalid.is_some()
+            || self
+                .bindings
+                .iter()
+                .any(|binding| binding.key == Some(Key::Style(Prop::Invalid)))
+        {
+            self
+        } else {
+            self.invalid(invalid)
+        }
     }
 
     /// Disables the node, which takes it out of hit testing, or enables it
@@ -2554,6 +2577,15 @@ impl<W: Widget> Element<W> {
         self
     }
 
+    /// Supplies an accessible name when the control does not report one.
+    ///
+    /// An explicit [`accessible_label`](Self::accessible_label) always takes
+    /// precedence. If called more than once, the first default wins.
+    pub fn default_accessible_label(mut self, label: impl Into<String>) -> Self {
+        self.default_a11y_label.get_or_insert_with(|| label.into());
+        self
+    }
+
     /// Sets whether the node, a checkbox or a switch, is checked, which a
     /// screen reader announces with the node's role.
     ///
@@ -2593,6 +2625,18 @@ impl<W: Widget> Element<W> {
     /// string.
     pub fn accessible_description(mut self, description: impl Into<Value<String>>) -> Self {
         self.a11y_description = Some(description.into());
+        self
+    }
+
+    /// Supplies an accessible description when the control does not report one.
+    ///
+    /// An explicit [`accessible_description`](Self::accessible_description)
+    /// always takes precedence, even when empty. The default may be bound to
+    /// signals, and an empty default adds no description. If called more than
+    /// once, the first default wins.
+    pub fn default_accessible_description(mut self, description: impl Into<Value<String>>) -> Self {
+        self.default_a11y_description
+            .get_or_insert_with(|| description.into());
         self
     }
 
@@ -3656,7 +3700,7 @@ pub struct AnyElement {
     /// Whether the node starts disabled.
     disabled: bool,
     /// Whether the node starts invalid.
-    invalid: bool,
+    invalid: Option<bool>,
     /// The cursor the node sets for the pointer over it, when its element
     /// set a static one.
     cursor: Option<crate::window::Cursor>,
@@ -3694,10 +3738,14 @@ pub struct AnyElement {
     a11y_role: Option<Role>,
     /// The accessible label an element set, when it set one.
     a11y_label: Option<Value<String>>,
+    /// The accessible name used only when the control supplies none.
+    default_a11y_label: Option<String>,
     /// The checked state an element set, when it set one.
     a11y_checked: Option<Value<Checked>>,
     /// The accessible description the element sets, when it sets one.
     a11y_description: Option<Value<String>>,
+    /// The accessible description used only when the control supplies none.
+    default_a11y_description: Option<Value<String>>,
     /// The accessible value the element sets, when it sets one.
     a11y_value: Option<Value<String>>,
     /// Whether the element sets the node as the picked choice, when it does.
@@ -3756,8 +3804,10 @@ impl AnyElement {
             exit: element.exit,
             a11y_role: element.a11y_role,
             a11y_label: element.a11y_label,
+            default_a11y_label: element.default_a11y_label,
             a11y_checked: element.a11y_checked,
             a11y_description: element.a11y_description,
+            default_a11y_description: element.default_a11y_description,
             a11y_value: element.a11y_value,
             a11y_selected: element.a11y_selected,
             a11y_expanded: element.a11y_expanded,
@@ -3902,8 +3952,10 @@ fn mount_named(
         exit,
         a11y_role,
         a11y_label,
+        default_a11y_label,
         a11y_checked,
         a11y_description,
+        default_a11y_description,
         a11y_value,
         a11y_selected,
         a11y_expanded,
@@ -3939,7 +3991,7 @@ fn mount_named(
     let _ = row;
     tree.set_variants(id, variants.map(Rc::new));
     tree.set_disabled(id, disabled);
-    tree.set_invalid(id, invalid);
+    tree.set_invalid(id, invalid.unwrap_or(false));
     tree.set_cursor(id, cursor);
     if let Some(direction) = writing_direction {
         tree.set_node_writing_direction(id, direction);
@@ -3978,16 +4030,24 @@ fn mount_named(
             bindings.push(Binding::a11y_label(get));
             bindings
         }
-        None => bindings,
+        None => {
+            if let Some(label) = default_a11y_label {
+                tree.set_default_a11y_label(id, label);
+            }
+            bindings
+        }
     };
     match a11y_checked {
         Some(Value::Static(checked)) => tree.set_a11y_checked(id, Some(checked)),
         Some(Value::Dynamic(get)) => bindings.push(Binding::a11y_checked(get)),
         None => {}
     }
-    match a11y_description {
-        Some(Value::Static(text)) => tree.set_a11y_description(id, Some(text)),
-        Some(Value::Dynamic(get)) => bindings.push(Binding::a11y_description(get)),
+    let description_is_default = a11y_description.is_none();
+    match a11y_description.or(default_a11y_description) {
+        Some(Value::Static(text)) => tree.set_a11y_description(id, text, description_is_default),
+        Some(Value::Dynamic(get)) => {
+            bindings.push(Binding::a11y_description(get, description_is_default));
+        }
         None => {}
     }
     match a11y_value {

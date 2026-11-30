@@ -3,16 +3,21 @@ use smudge::prelude::*;
 /// The form window’s initial logical size.
 pub(super) const WINDOW_SIZE: Size = Size {
     width: 380.0,
-    height: 410.0,
+    height: 455.0,
 };
 /// The background color behind the form.
 pub(super) const CLEAR: Color = Color::rgb(16, 17, 21);
 
-/// The height of one input field, in logical pixels.
-const FIELD_HEIGHT: f32 = 32.0;
-
-/// The border color of an input field.
-const FIELD_BORDER: Color = Color::rgb(70, 74, 88);
+fn form_input(value: RwSignal<String>) -> Element<TextInput> {
+    text_input(value)
+        .height(px(32.0))
+        .padding_xy(Size {
+            width: 8.0,
+            height: 6.0,
+        })
+        .border(1.0)
+        .border_color(ColorToken::BORDER)
+}
 
 /// The plan the form's radio group picks.
 #[derive(Clone, PartialEq)]
@@ -52,6 +57,20 @@ impl FormState {
         }
     }
 
+    fn email_error(&self) -> String {
+        self.email.with(|email| {
+            if email.is_empty()
+                || email.split_once('@').is_some_and(|(name, host)| {
+                    !name.is_empty() && !host.is_empty() && !host.contains('@')
+                })
+            {
+                String::new()
+            } else {
+                String::from("Enter an email address with @")
+            }
+        })
+    }
+
     fn submit(&self) {
         let chosen = self.plan.get();
         self.submitted.set(format!(
@@ -71,6 +90,7 @@ pub(super) fn form(name: RwSignal<String>, email: RwSignal<String>) -> impl Into
         plan: RwSignal::new(Plan::Free),
         submitted: RwSignal::new(String::new()),
     };
+    let validate = state.clone();
     let preview = state.clone();
     let submit = state.clone();
 
@@ -82,46 +102,12 @@ pub(super) fn form(name: RwSignal<String>, email: RwSignal<String>) -> impl Into
         })
         .align_items(Align::Start)
         .width(pct(100.0))
+        .child(field("Name", form_input(state.name)).width(pct(100.0)))
         .child(
-            // The grid gives every label the same first column and
-            // every field the same second one, so the rows stay
-            // aligned without nesting a row per field. The column
-            // does not stretch its children, so the grid needs the
-            // form's width itself, and with it the fr track has
-            // space to share with the fields.
-            grid([Track::Px(90.0), Track::Fr(1.0)])
-                .width(pct(100.0))
-                .gap(Size {
-                    width: 10.0,
-                    height: 10.0,
-                })
-                .align_items(Align::Center)
-                .child(label("Name"))
-                .child(
-                    text_input(state.name)
-                        .width(pct(100.0))
-                        .height(px(FIELD_HEIGHT))
-                        .padding_xy(Size {
-                            width: 8.0,
-                            height: 6.0,
-                        })
-                        .placeholder("Name")
-                        .border(1.0)
-                        .border_color(FIELD_BORDER),
-                )
-                .child(label("Email"))
-                .child(
-                    text_input(state.email)
-                        .width(pct(100.0))
-                        .height(px(FIELD_HEIGHT))
-                        .padding_xy(Size {
-                            width: 8.0,
-                            height: 6.0,
-                        })
-                        .placeholder("Email")
-                        .border(1.0)
-                        .border_color(FIELD_BORDER),
-                ),
+            field("Email", form_input(state.email))
+                .hint("Use an address where we can reach you")
+                .error(move || validate.email_error())
+                .width(pct(100.0)),
         )
         .child(separator())
         .child(

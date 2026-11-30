@@ -1,7 +1,6 @@
-//! A form whose labels sit in one column and whose fields sit in another,
-//! aligned across rows by a grid: two inputs, a plan to pick and a submit
-//! button, with a live preview, showing how a two-way input binding feeds
-//! the widgets around it.
+//! A form with two inputs, a plan picker, a submit button and a live
+//! preview. The email field shows guidance until the value is invalid, then
+//! shares the same error reason on screen and with a screen reader.
 //!
 //! Run with `cargo run --example form -p smudge`.
 

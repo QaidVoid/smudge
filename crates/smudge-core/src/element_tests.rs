@@ -451,6 +451,70 @@ fn a_dynamic_accessible_label_follows_its_signal() {
 }
 
 #[test]
+fn explicit_settings_take_precedence_over_defaults_in_either_order() {
+    use crate::semantics::Role;
+
+    let (tree, _, root) = mount_root(
+        panel()
+            .role(Role::Group)
+            .default_accessible_label("Default name")
+            .accessible_label("Own name")
+            .accessible_description("")
+            .default_accessible_description("Default description")
+            .invalid(false)
+            .default_invalid(true),
+    );
+    let node = tree.semantics_node(root).expect("the root projects");
+    assert_eq!(node.label.as_deref(), Some("Own name"));
+    assert_eq!(node.description, None);
+    assert!(!node.invalid);
+
+    let (mut tree, queue, root) = mount_root(
+        panel()
+            .role(Role::Group)
+            .accessible_label("")
+            .default_accessible_label("Default name")
+            .default_accessible_description("Default description")
+            .accessible_description("Own description")
+            .default_invalid(|| true)
+            .invalid(false),
+    );
+    settle(&mut tree, &queue);
+    let node = tree.semantics_node(root).expect("the root projects");
+    assert_eq!(node.label.as_deref(), Some(""));
+    assert_eq!(node.description.as_deref(), Some("Own description"));
+    assert!(!node.invalid);
+}
+
+#[test]
+fn widget_names_and_descriptions_take_precedence_over_defaults() {
+    use crate::semantics::{Role, Semantics};
+
+    struct Named;
+    impl Widget for Named {
+        fn paint(&self, _: &PaintCx<'_>, _: &mut Vec<PaintOp>) {}
+
+        fn semantics(&self) -> Option<Semantics> {
+            Some(Semantics {
+                label: Some("Own name".to_owned()),
+                description: Some("Own description".to_owned()),
+                ..Semantics::new(Role::Group)
+            })
+        }
+    }
+
+    let (mut tree, queue, root) = mount_root(
+        Element::new(Named)
+            .default_accessible_label("Default name")
+            .default_accessible_description(|| "Default description".to_owned()),
+    );
+    settle(&mut tree, &queue);
+    let node = tree.semantics_node(root).expect("the root projects");
+    assert_eq!(node.label.as_deref(), Some("Own name"));
+    assert_eq!(node.description.as_deref(), Some("Own description"));
+}
+
+#[test]
 fn a_fixed_value_after_a_binding_of_the_same_property_wins() {
     let (height, set_height) = signal_local(Length::px(50.0));
     let (color, set_color) = signal_local(Color::BLACK);
