@@ -22,7 +22,10 @@ fn form_png(direction: WritingDirection) -> Vec<u8> {
                 family: FontFamily::from(GenericFamily::SansSerif),
                 ..TextStyle::default()
             });
-            form("נועה לוי", "noa@example.test")
+            form(
+                RwSignal::new("נועה לוי".into()),
+                RwSignal::new("noa@example.test".into()),
+            )
         });
     harness.app().set_theme(Theme::dark());
     harness.app().set_writing_direction(direction);

@@ -1,0 +1,29 @@
+# Browser smoke tests
+
+The standalone test crate mounts the form example in a real browser. It checks
+that the primary button paints and that DOM pointer and keyboard input update
+the bound name and repaint the field. It does not need a desktop window, and
+it does not use the system clipboard. The workspace gates do not run it.
+
+Install the `wasm32-unknown-unknown` Rust target and the `wasm-bindgen` tools
+matching the version in this crate's lockfile. Run from the repository root,
+with only your chosen driver configured and `NO_HEADLESS` unset:
+
+```sh
+unset GECKODRIVER CHROMEDRIVER GECKODRIVER_REMOTE CHROMEDRIVER_REMOTE NO_HEADLESS
+export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner
+export GECKODRIVER=/path/to/geckodriver # Firefox
+# Or: export CHROMEDRIVER=/path/to/chromedriver
+cargo test --locked --manifest-path tests/web/Cargo.toml --target wasm32-unknown-unknown --test form
+```
+
+If the driver cannot locate the browser, set
+`WASM_BINDGEN_TEST_WEBDRIVER_JSON` to a JSON file specifying the binary under
+`moz:firefoxOptions.binary` or `goog:chromeOptions.binary`. Use a ChromeDriver
+whose version matches the installed browser.
+
+CI pins both browsers and drivers. It also measures the gzipped release Wasm
+of `web_boxes` after binding generation and size optimization. The commands,
+baseline and budget are in the web job of `.github/workflows/ci.yml`. When
+updating the workspace's `wasm-bindgen` version, update this crate's matching
+bindings, test runner and lockfile together.

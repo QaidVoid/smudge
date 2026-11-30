@@ -1,0 +1,21 @@
+[package]
+name = "smudge-web-tests"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/QaidVoid/smudge"
+description = "Headless browser smoke tests for Smudge"
+publish = false
+
+# The standalone lockfile keeps the test bindings aligned with the runner
+# without adding browser test dependencies to the main workspace.
+[workspace]
+
+[target.wasm32-unknown-unknown.dev-dependencies]
+js-sys = "=0.3.106"
+smudge = { path = "../../crates/smudge", default-features = false, features = ["window", "bundled-fonts"] }
+wasm-bindgen = "=0.2.129"
+wasm-bindgen-futures = "=0.4.79"
+wasm-bindgen-test = "=0.3.79"
+web-sys = { version = "=0.3.106", default-features = false, features = ["std", "Window", "Document", "HtmlCanvasElement", "CanvasRenderingContext2d", "ImageData", "DomRect", "PointerEvent", "PointerEventInit", "KeyboardEvent", "KeyboardEventInit"] }
