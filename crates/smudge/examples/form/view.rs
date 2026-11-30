@@ -1,6 +1,4 @@
-use smudge::core::style::Track;
 use smudge::prelude::*;
-use smudge::widgets::radio_group;
 
 /// The form window’s initial logical size.
 pub(super) const WINDOW_SIZE: Size = Size {
@@ -31,18 +29,50 @@ fn plan_name(plan: &Plan) -> &'static str {
     }
 }
 
+#[derive(Clone)]
+struct FormState {
+    name: RwSignal<String>,
+    email: RwSignal<String>,
+    plan: RwSignal<Plan>,
+    submitted: RwSignal<String>,
+}
+
+impl FormState {
+    fn preview(&self) -> String {
+        let name = self.name.get();
+        let email = self.email.get();
+        if name.is_empty() && email.is_empty() {
+            String::from("Type a name and an email")
+        } else {
+            let chosen = self.plan.get();
+            format!(
+                "Preview: {name} <{email}> on the {} plan",
+                plan_name(&chosen)
+            )
+        }
+    }
+
+    fn submit(&self) {
+        let chosen = self.plan.get();
+        self.submitted.set(format!(
+            "Submitted {} <{}> on the {} plan",
+            self.name.get(),
+            self.email.get(),
+            plan_name(&chosen),
+        ));
+    }
+}
+
 /// Builds the form with the given two-way input bindings.
 pub(super) fn form(name: RwSignal<String>, email: RwSignal<String>) -> impl IntoElement {
-    let plan = RwSignal::new(Plan::Free);
-    let submitted = RwSignal::new(String::new());
-
-    let preview_name = name.clone();
-    let preview_email = email.clone();
-    let preview_plan = plan.clone();
-    let submit_name = name.clone();
-    let submit_email = email.clone();
-    let submit_plan = plan.clone();
-    let shown_submitted = submitted.clone();
+    let state = FormState {
+        name,
+        email,
+        plan: RwSignal::new(Plan::Free),
+        submitted: RwSignal::new(String::new()),
+    };
+    let preview = state.clone();
+    let submit = state.clone();
 
     column()
         .padding(px(24.0))
@@ -68,7 +98,7 @@ pub(super) fn form(name: RwSignal<String>, email: RwSignal<String>) -> impl Into
                 .align_items(Align::Center)
                 .child(label("Name"))
                 .child(
-                    text_input(name)
+                    text_input(state.name)
                         .width(pct(100.0))
                         .height(px(FIELD_HEIGHT))
                         .padding_xy(Size {
@@ -81,7 +111,7 @@ pub(super) fn form(name: RwSignal<String>, email: RwSignal<String>) -> impl Into
                 )
                 .child(label("Email"))
                 .child(
-                    text_input(email)
+                    text_input(state.email)
                         .width(pct(100.0))
                         .height(px(FIELD_HEIGHT))
                         .padding_xy(Size {
@@ -95,34 +125,14 @@ pub(super) fn form(name: RwSignal<String>, email: RwSignal<String>) -> impl Into
         )
         .child(separator())
         .child(
-            radio_group(plan)
+            radio_group(state.plan)
                 .option(Plan::Free, "Free")
                 .option(Plan::Pro, "Pro")
                 .accessible_label("Plan"),
         )
-        .child(button("Submit").primary().on_press(move || {
-            let chosen = submit_plan.get();
-            submitted.set(format!(
-                "Submitted {} <{}> on the {} plan",
-                submit_name.get(),
-                submit_email.get(),
-                plan_name(&chosen),
-            ));
-        }))
-        .child(label(move || {
-            let name = preview_name.get();
-            let email = preview_email.get();
-            let chosen = preview_plan.get();
-            if name.is_empty() && email.is_empty() {
-                String::from("Type a name and an email")
-            } else {
-                format!(
-                    "Preview: {name} <{email}> on the {} plan",
-                    plan_name(&chosen)
-                )
-            }
-        }))
-        .child(label(move || match shown_submitted.get().as_str() {
+        .child(button("Submit").primary().on_press(move || submit.submit()))
+        .child(label(move || preview.preview()))
+        .child(label(move || match state.submitted.get().as_str() {
             "" => String::from("Nothing submitted yet"),
             text => text.to_owned(),
         }))

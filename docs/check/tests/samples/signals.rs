@@ -77,6 +77,41 @@ fn memo() {
 }
 
 #[test]
+fn state_struct() {
+    use smudge::prelude::*;
+
+    #[derive(Clone)]
+    struct ContactForm {
+        name: RwSignal<String>,
+        email: RwSignal<String>,
+    }
+
+    impl ContactForm {
+        fn preview(&self) -> String {
+            format!("{} <{}>", self.name.get(), self.email.get())
+        }
+
+        fn clear(&self) {
+            self.name.update(String::clear);
+            self.email.update(String::clear);
+        }
+    }
+
+    let state = ContactForm {
+        name: RwSignal::new(String::new()),
+        email: RwSignal::new(String::new()),
+    };
+    let preview = state.clone();
+    let clear = state.clone();
+
+    let form = column()
+        .child(text_input(state.name).accessible_label("Name"))
+        .child(text_input(state.email).accessible_label("Email"))
+        .child(label(move || preview.preview()))
+        .child(button("Clear").on_press(move || clear.clear()));
+}
+
+#[test]
 fn effect() {
     let count = RwSignal::new(0_u32);
     let saved = count.clone();

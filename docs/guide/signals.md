@@ -83,6 +83,48 @@ let summary = label(move || format!("{} matches", counted.get()));
 
 Use a memo when several bindings read the same derived value, or when an expensive computation should only run when its inputs really changed.
 
+## Keeping state in a struct
+
+When several closures use the same group of signals, collect them in a struct and derive `Clone`. Create the state once when you build the form, then clone it once for each `move` closure that needs it. A clone shares the signal handles, not a frozen copy of the current values.
+
+```rust
+use smudge::prelude::*;
+
+#[derive(Clone)]
+struct ContactForm {
+    name: RwSignal<String>,
+    email: RwSignal<String>,
+}
+
+impl ContactForm {
+    fn preview(&self) -> String {
+        format!("{} <{}>", self.name.get(), self.email.get())
+    }
+
+    fn clear(&self) {
+        self.name.update(String::clear);
+        self.email.update(String::clear);
+    }
+}
+
+let state = ContactForm {
+    name: RwSignal::new(String::new()),
+    email: RwSignal::new(String::new()),
+};
+let preview = state.clone();
+let clear = state.clone();
+
+let form = column()
+    .child(text_input(state.name).accessible_label("Name"))
+    .child(text_input(state.email).accessible_label("Email"))
+    .child(label(move || preview.preview()))
+    .child(button("Clear").on_press(move || clear.clear()));
+```
+
+The preview method reads the signals inside the label binding, so editing either input updates the preview. The clear method writes to the same signals from an event handler, so both inputs update as well.
+
+Use a method for a cheap derived value like this preview. If several bindings share a costly calculation, create a `Memo` once and keep it alongside its source signals in the state struct. Each clone then shares the same memo instead of creating a new cache.
+
 ## Effects
 
 A `RenderEffect` runs a closure once, then again after any signal it read changes. Use it for side effects that are not widget properties, such as writing a log line or syncing a value to storage.
