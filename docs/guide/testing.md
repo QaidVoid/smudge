@@ -111,7 +111,7 @@ fn the_close_button_asks_to_close_the_window() {
 }
 ```
 
-`App::set_window_state` plays the window's part the other way: it reports a maximized state, and every binding that reads `commands::maximized()` reruns at the next frame.
+`App::set_window_state` lets a test report the unmaximized content size, optional desktop position and maximized state. Bindings that read `commands::size()`, `commands::position()` or `commands::maximized()` rerun at the next frame if the value they read changed. To resize the app's layout viewport, use `App::set_viewport` instead.
 
 ## Animation and time
 

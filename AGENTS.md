@@ -82,7 +82,7 @@ Smudge is a native Rust GUI library. It has a retained widget tree, fine-grained
 
 `tests/gates.sh` runs the gates and prints `GATES_OK` when they all pass. It runs the tests in the workspace's target directory, and lint, docs, the wasm check and the consumer check beside them, each in a target directory of its own, so they do not wait on each other. Each step's log goes to `target/gates/<step>.log`.
 
-- **Before every commit**, run `tests/gates.sh --changed`. It checks the format, lints and documents the whole workspace, and tests the crates the change touches and every workspace crate that depends on them. A change to the docs tests `docs-check`. It runs the hot reload suite (`crates/cargo-smudge/tests/dev.rs`) only when the change touches `cargo-smudge`, the hot module or the carry of `smudge-core`, the hot module of `smudge-platform` or the `hot` example; the consumer check only when a manifest, the lockfile, the consumers, the bundled fonts and their registration, or the font source check change; the wasm check only when a crate in its list is tested; and the release `frame` test only when `smudge-core` is. A change to anything outside the crates, the docs and the consumers, such as the workspace manifest, the toolchain or the script itself, runs every gate.
+- **Before every commit**, run `tests/gates.sh --changed`. It checks the format, lints and documents the whole workspace, and tests the crates the change touches and every workspace crate that depends on them. A change to the docs tests `docs-check` and checks its samples for wasm. It runs the hot reload suite (`crates/cargo-smudge/tests/dev.rs`) only when the change touches `cargo-smudge`, the hot module or the carry of `smudge-core`, the hot module of `smudge-platform` or the `hot` example; the consumer check only when a manifest, the lockfile, the consumers, the bundled fonts and their registration, or the font source check change; the wasm check only when a crate in its list is tested; and the release `frame` test only when `smudge-core` is. A change to anything outside the crates, the docs and the consumers, such as the workspace manifest, the toolchain or the script itself, runs every gate.
 - **At the end of every story, and before anything is pushed**, run `tests/gates.sh` with no argument, which runs every gate over the whole workspace.
 
 The gates are these commands:
@@ -95,6 +95,7 @@ cargo test --release -p smudge-core --test frame
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
 ! grep -q 'source = "git+' Cargo.lock
 RUSTFLAGS="-D warnings" cargo check --target wasm32-unknown-unknown --features smudge/devtools,smudge/image-jpeg,smudge/image-gif,smudge/image-svg -p smudge-core -p smudge-cpu -p smudge-image -p smudge-platform -p smudge-text -p smudge-widgets -p smudge-markdown -p smudge-devtools -p smudge
+RUSTFLAGS="-D warnings" cargo check --target wasm32-unknown-unknown -p docs-check --tests
 tests/consumers/check.sh
 ```
 

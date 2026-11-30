@@ -38,7 +38,9 @@ run_with(options, build, |app| {
 | Field | Meaning |
 |---|---|
 | `title` | The title bar text. |
-| `size` | The content area in logical pixels. |
+| `size` | The initial unmaximized content size in logical pixels. |
+| `position` | The initial top-left corner in logical desktop pixels. Defaults to `None`. Ignored on Wayland and the web, and when the saved point is off-screen or ambiguous on the current monitor layout. |
+| `maximized` | Requests a maximized window at startup. Defaults to `false`. The window system can decline, and the web ignores it. |
 | `clear_color` | The color behind everything. Must be opaque; a run with a translucent one fails before a window opens. |
 | `repaint` | `RepaintMode::Damage`, the default, repaints only what changed. `RepaintMode::Full` repaints the whole surface every frame, for comparison. |
 | `show_damage` | Tints the pixels each frame repainted. A debugging aid on the CPU renderer. |
@@ -51,7 +53,7 @@ run_with(options, build, |app| {
 | `on_event` | A hook that can inject input before every frame but the first. |
 | `frame_limit` | Closes the window after this many presented frames. |
 
-The last three exist for measurement and automated runs. An application leaves them at `None`.
+The last three exist for measurement and automated runs. An application leaves them at `None`. To save and restore geometry, see [Remembering state between runs](#remembering-state-between-runs).
 
 ## Window commands and cursors
 
@@ -186,6 +188,192 @@ println!("copied {} bytes, damage only: {}", latest.bytes_copied, latest.with_da
 ```
 
 `PresentStats` reports the buffer age, whether the present carried only the damage, how many bytes it copied, the surface size, and how long the raster and the buffer wait took.
+
+## Remembering state between runs
+
+Keep settings and layout in values the app owns. Save logical sizes, not the display's scale factor. `commands::size()` keeps the unmaximized content size even while the window is maximized. `commands::position()` reports the top-left corner when the window system exposes it. Wayland does not report or restore a position, and a tiling compositor can override the saved size. On the web, the window is a canvas. The web version below saves settings and layout without saving desktop geometry.
+
+Add `serde` with the `derive` feature and `serde_json` to your app. You do not need Smudge's `serde` feature for this recipe because the saved struct holds only plain values. Start `main.rs` with this shared code, then append one of the two `main` functions below:
+
+```rust
+use std::rc::Rc;
+
+use serde::{Deserialize, Serialize};
+use smudge::commands;
+use smudge::prelude::*;
+
+const STATE_VERSION: u32 = 1;
+const MIN_WIDTHS: [f32; 2] = [80.0, 60.0];
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct AppState {
+    version: u32,
+    window: Option<WindowGeometry>,
+    workspace_name: String,
+    split_ratio: f32,
+    column_widths: [f32; 2],
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct WindowGeometry {
+    size: [f32; 2],
+    position: Option<[f32; 2]>,
+    maximized: bool,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            version: STATE_VERSION,
+            window: None,
+            workspace_name: "My workspace".into(),
+            split_ratio: 0.3,
+            column_widths: [220.0, 90.0],
+        }
+    }
+}
+
+fn load_state(saved: Option<&[u8]>) -> AppState {
+    saved
+        .and_then(|bytes| serde_json::from_slice::<AppState>(bytes).ok())
+        .filter(|state| state.version == STATE_VERSION)
+        .filter(|state| (0.0..=1.0).contains(&state.split_ratio))
+        .filter(|state| state.column_widths.into_iter().zip(MIN_WIDTHS)
+            .all(|(width, min)| width.is_finite() && width >= min))
+        .unwrap_or_default()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn window_options(state: &AppState) -> WindowOptions {
+    let mut options = WindowOptions {
+        title: "Workspace".into(),
+        ..WindowOptions::default()
+    };
+    if let Some(window) = &state.window {
+        let [width, height] = window.size;
+        if window.size.iter().all(|&side| side.is_finite() && side > 0.0) {
+            options.size = Size { width, height };
+        }
+        options.position = window.position.map(|[x, y]| Point { x, y });
+        options.maximized = window.maximized;
+    }
+    options
+}
+
+fn workspace(state: AppState, mut remember: impl FnMut(AppState) + 'static) -> impl IntoElement {
+    let name = RwSignal::new(state.workspace_name);
+    let ratio = RwSignal::new(state.split_ratio);
+    let rows: Rc<[&str]> = Rc::from(["notes.txt", "todo.txt"]);
+    let view = table(
+        [
+            Column::new("Name", state.column_widths[0], MIN_WIDTHS[0], Align::Start, false),
+            Column::new("Status", state.column_widths[1], MIN_WIDTHS[1], Align::Start, false),
+        ],
+        move || Rc::clone(&rows),
+        |name| *name,
+        |name, index| label(if index == 0 { *name } else { "Ready" }),
+    );
+
+    let field = text_input(name.clone()).accessible_label("Workspace name");
+    let widths = view.widths();
+    let split_ratio = ratio.clone();
+    RenderEffect::new(move || {
+        let window = if cfg!(target_arch = "wasm32") {
+            None
+        } else {
+            let Size { width, height } = commands::size();
+            (width > 0.0 && height > 0.0).then(|| WindowGeometry {
+                size: [width, height],
+                position: commands::position().map(|Point { x, y }| [x, y]),
+                maximized: commands::maximized(),
+            })
+        };
+        if let [first, second] = widths.get().as_slice() {
+            remember(AppState {
+                version: STATE_VERSION,
+                window,
+                workspace_name: name.get(),
+                split_ratio: split_ratio.get(),
+                column_widths: [*first, *second],
+            });
+        }
+    });
+
+    split(Direction::Row, column().child(label("Workspace name")).child(field), view)
+        .ratio(ratio)
+        .min_first(120.0)
+        .min_second(160.0)
+}
+```
+
+The split writes to the ratio signal as the divider moves. The table starts with the saved widths, and `view.widths()` tracks changes made by dragging the column edges. The effect belongs to the view's owner and reads those signals without writing to them. It passes plain values out so the desktop app can still use them after the view is gone. The schema uses a fixed pair of column widths. If you change the columns or the shape of the file, migrate older versions or bump `STATE_VERSION` to use defaults for them.
+
+### Desktop: save on close
+
+Use an app-specific configuration directory, such as `$XDG_CONFIG_HOME/my-workspace` (or `$HOME/.config/my-workspace` when that variable is unset) on Linux, `$HOME/Library/Application Support/My Workspace` on macOS, or `%APPDATA%\My Workspace` on Windows. This example takes that directory as its first argument. A packaged app can resolve it itself and pass the path to the same code.
+
+```rust
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use std::cell::RefCell;
+    use std::fs;
+    use std::io::{Error, ErrorKind};
+    use std::path::PathBuf;
+
+    let config_dir = std::env::args_os().nth(1).map(PathBuf::from)
+        .ok_or_else(|| Error::other("pass the app's configuration directory"))?;
+    let path = config_dir.join("workspace.json");
+    let saved = match fs::read(&path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    let state = load_state(saved.as_deref());
+    let options = window_options(&state);
+
+    let latest = Rc::new(RefCell::new(None));
+    let observed = Rc::clone(&latest);
+    run_with(options, move || workspace(state, move |snapshot| {
+        *observed.borrow_mut() = Some(snapshot);
+    }), |_| {})?;
+
+    if let Some(state) = latest.take() {
+        fs::create_dir_all(config_dir)?;
+        fs::write(path, serde_json::to_vec_pretty(&state)?)?;
+    }
+    Ok(())
+}
+```
+
+For example, on Linux run `cargo run -- "${XDG_CONFIG_HOME:-$HOME/.config}/my-workspace"`. Edit the workspace name or drag a divider, close normally, then run the same command again. The file is written only after the desktop loop returns, not if the app is killed. Missing, malformed or incompatible saves start from defaults. Other file read errors are reported rather than risking an overwrite. If losing the last good save on an interrupted write matters, write a temporary file in the same directory and use your platform's file replacement operation.
+
+### Web: save as settings change
+
+Add `web-sys` with the `Window` and `Storage` features to the app's wasm dependencies. `run_with` returns when the browser loop starts, not when the user closes the tab, so write snapshots from the same effect instead of waiting for a close. Skip the initial snapshot if the settings did not change, so just opening the page does not overwrite a save the app could not read. This example treats browser storage as optional. A blocked store or a quota error does not stop the app. Use an app-specific key because storage is shared by pages on the same origin, and do not put secrets in this file or browser storage.
+
+```rust
+fn main() -> Result<(), PlatformError> {
+    const KEY: &str = "my-workspace.state";
+    let storage = web_sys::window().and_then(|window| window.local_storage().ok().flatten());
+    let saved = storage.as_ref().and_then(|store| store.get_item(KEY).ok().flatten());
+    let mut state = load_state(saved.as_deref().map(str::as_bytes));
+    state.window = None;
+    let mut previous = state.clone();
+
+    run_with(WindowOptions::default(), move || workspace(state, move |snapshot| {
+        if snapshot == previous {
+            return;
+        }
+        previous = snapshot;
+        if let Some(store) = &storage
+            && let Ok(json) = serde_json::to_string(&previous)
+        {
+            let _ = store.set_item(KEY, &json);
+        }
+    }), |_| {})
+}
+```
+
+These values are small. For larger settings or repeated writes during a drag, delay saves until changes settle so synchronous storage calls do not compete with frames. Follow the [web build instructions](/guide/web#build) to run the browser version.
 
 ## Saving a dock layout
 

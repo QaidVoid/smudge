@@ -92,7 +92,7 @@ if ! $full; then
         consumers=true
     fi
     wasm=false
-    for crate in "${wasm_crates[@]}"; do
+    for crate in "${wasm_crates[@]}" docs-check; do
         if grep -qx "$crate" <<<"$crates"; then
             wasm=true
         fi
@@ -178,7 +178,9 @@ check_wasm() {
         args+=(-p "$crate")
     done
     CARGO_TARGET_DIR="$target/gate-wasm" CARGO_BUILD_JOBS=4 RUSTFLAGS="-D warnings" \
-        cargo check --target wasm32-unknown-unknown --features smudge/devtools,smudge/image-jpeg,smudge/image-gif,smudge/image-svg "${args[@]}"
+        cargo check --target wasm32-unknown-unknown --features smudge/devtools,smudge/image-jpeg,smudge/image-gif,smudge/image-svg "${args[@]}" || return 1
+    CARGO_TARGET_DIR="$target/gate-wasm" CARGO_BUILD_JOBS=4 RUSTFLAGS="-D warnings" \
+        cargo check --target wasm32-unknown-unknown -p docs-check --tests
 }
 
 step tests run_tests &

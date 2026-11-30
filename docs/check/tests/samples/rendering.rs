@@ -152,3 +152,254 @@ mod dock_layout_state {
         Ok(())
     }
 }
+
+mod app_state {
+    use std::rc::Rc;
+
+    use serde::{Deserialize, Serialize};
+    use smudge::commands;
+    use smudge::prelude::*;
+
+    const STATE_VERSION: u32 = 1;
+    const MIN_WIDTHS: [f32; 2] = [80.0, 60.0];
+
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    struct AppState {
+        version: u32,
+        window: Option<WindowGeometry>,
+        workspace_name: String,
+        split_ratio: f32,
+        column_widths: [f32; 2],
+    }
+
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    struct WindowGeometry {
+        size: [f32; 2],
+        position: Option<[f32; 2]>,
+        maximized: bool,
+    }
+
+    impl Default for AppState {
+        fn default() -> Self {
+            Self {
+                version: STATE_VERSION,
+                window: None,
+                workspace_name: "My workspace".into(),
+                split_ratio: 0.3,
+                column_widths: [220.0, 90.0],
+            }
+        }
+    }
+
+    fn load_state(saved: Option<&[u8]>) -> AppState {
+        saved
+            .and_then(|bytes| serde_json::from_slice::<AppState>(bytes).ok())
+            .filter(|state| state.version == STATE_VERSION)
+            .filter(|state| (0.0..=1.0).contains(&state.split_ratio))
+            .filter(|state| state.column_widths.into_iter().zip(MIN_WIDTHS)
+                .all(|(width, min)| width.is_finite() && width >= min))
+            .unwrap_or_default()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn window_options(state: &AppState) -> WindowOptions {
+        let mut options = WindowOptions {
+            title: "Workspace".into(),
+            ..WindowOptions::default()
+        };
+        if let Some(window) = &state.window {
+            let [width, height] = window.size;
+            if window.size.iter().all(|&side| side.is_finite() && side > 0.0) {
+                options.size = Size { width, height };
+            }
+            options.position = window.position.map(|[x, y]| Point { x, y });
+            options.maximized = window.maximized;
+        }
+        options
+    }
+
+    fn workspace(state: AppState, mut remember: impl FnMut(AppState) + 'static) -> impl IntoElement {
+        let name = RwSignal::new(state.workspace_name);
+        let ratio = RwSignal::new(state.split_ratio);
+        let rows: Rc<[&str]> = Rc::from(["notes.txt", "todo.txt"]);
+        let view = table(
+            [
+                Column::new("Name", state.column_widths[0], MIN_WIDTHS[0], Align::Start, false),
+                Column::new("Status", state.column_widths[1], MIN_WIDTHS[1], Align::Start, false),
+            ],
+            move || Rc::clone(&rows),
+            |name| *name,
+            |name, index| label(if index == 0 { *name } else { "Ready" }),
+        );
+
+        let field = text_input(name.clone()).accessible_label("Workspace name");
+        let widths = view.widths();
+        let split_ratio = ratio.clone();
+        RenderEffect::new(move || {
+            let window = if cfg!(target_arch = "wasm32") {
+                None
+            } else {
+                let Size { width, height } = commands::size();
+                (width > 0.0 && height > 0.0).then(|| WindowGeometry {
+                    size: [width, height],
+                    position: commands::position().map(|Point { x, y }| [x, y]),
+                    maximized: commands::maximized(),
+                })
+            };
+            if let [first, second] = widths.get().as_slice() {
+                remember(AppState {
+                    version: STATE_VERSION,
+                    window,
+                    workspace_name: name.get(),
+                    split_ratio: split_ratio.get(),
+                    column_widths: [*first, *second],
+                });
+            }
+        });
+
+        split(Direction::Row, column().child(label("Workspace name")).child(field), view)
+            .ratio(ratio)
+            .min_first(120.0)
+            .min_second(160.0)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    mod desktop {
+        use super::*;
+
+        fn main() -> Result<(), Box<dyn std::error::Error>> {
+            use std::cell::RefCell;
+            use std::fs;
+            use std::io::{Error, ErrorKind};
+            use std::path::PathBuf;
+
+            let config_dir = std::env::args_os().nth(1).map(PathBuf::from)
+                .ok_or_else(|| Error::other("pass the app's configuration directory"))?;
+            let path = config_dir.join("workspace.json");
+            let saved = match fs::read(&path) {
+                Ok(bytes) => Some(bytes),
+                Err(error) if error.kind() == ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
+            };
+            let state = load_state(saved.as_deref());
+            let options = window_options(&state);
+
+            let latest = Rc::new(RefCell::new(None));
+            let observed = Rc::clone(&latest);
+            run_with(options, move || workspace(state, move |snapshot| {
+                *observed.borrow_mut() = Some(snapshot);
+            }), |_| {})?;
+
+            if let Some(state) = latest.take() {
+                fs::create_dir_all(config_dir)?;
+                fs::write(path, serde_json::to_vec_pretty(&state)?)?;
+            }
+            Ok(())
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    mod web {
+        use super::*;
+
+        fn main() -> Result<(), PlatformError> {
+            const KEY: &str = "my-workspace.state";
+            let storage = web_sys::window().and_then(|window| window.local_storage().ok().flatten());
+            let saved = storage.as_ref().and_then(|store| store.get_item(KEY).ok().flatten());
+            let mut state = load_state(saved.as_deref().map(str::as_bytes));
+            state.window = None;
+            let mut previous = state.clone();
+
+            run_with(WindowOptions::default(), move || workspace(state, move |snapshot| {
+                if snapshot == previous {
+                    return;
+                }
+                previous = snapshot;
+                if let Some(store) = &storage
+                    && let Ok(json) = serde_json::to_string(&previous)
+                {
+                    let _ = store.set_item(KEY, &json);
+                }
+            }), |_| {})
+        }
+    }
+
+    #[test]
+    fn workspace_state_rejects_unusable_saves() -> serde_json::Result<()> {
+        let defaults = AppState::default();
+        let custom = AppState { workspace_name: "Editing".into(), ..defaults.clone() };
+        let future = AppState { version: STATE_VERSION + 1, ..custom.clone() };
+        let bad_ratio = AppState { split_ratio: -1.0, ..custom.clone() };
+        let too_narrow = AppState { column_widths: [10.0, 90.0], ..custom };
+        for state in [future, bad_ratio, too_narrow] {
+            let json = serde_json::to_vec(&state)?;
+            assert_eq!(load_state(Some(&json)), defaults);
+        }
+        let too_wide = br#"{"version":1,"window":null,"workspace_name":"Editing","split_ratio":0.4,"column_widths":[1e39,90]}"#;
+        assert_eq!(load_state(Some(too_wide)), defaults);
+        assert_eq!(load_state(Some(b"not JSON")), defaults);
+        assert_eq!(load_state(None), defaults);
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn invalid_saved_size_uses_the_default_startup_size() {
+        for width in [0.0, f32::INFINITY] {
+            let state = AppState {
+                window: Some(WindowGeometry { size: [width, 440.0], position: None, maximized: true }),
+                ..AppState::default()
+            };
+            let options = window_options(&state);
+            assert_eq!(options.size, WindowOptions::default().size);
+            assert!(options.maximized, "an invalid size need not discard maximization");
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn workspace_snapshots_loaded_settings_and_updated_geometry() -> serde_json::Result<()> {
+        use std::cell::RefCell;
+
+        use smudge::core::app::{App, AppConfig, RepaintMode};
+        use smudge::core::window::WindowState;
+
+        let saved = AppState {
+            version: STATE_VERSION,
+            window: Some(WindowGeometry { size: [760.0, 440.0], position: Some([40.0, 80.0]), maximized: true }),
+            workspace_name: "Editing".into(),
+            split_ratio: 0.4,
+            column_widths: [180.0, 74.0],
+        };
+        let json = serde_json::to_vec(&saved)?;
+        let loaded = load_state(Some(&json));
+        let options = window_options(&loaded);
+        assert_eq!(options.size, Size { width: 760.0, height: 440.0 });
+        assert_eq!(options.position, Some(Point { x: 40.0, y: 80.0 }));
+        assert!(options.maximized);
+
+        TextSystem::bundled_only().install();
+        let snapshot = Rc::new(RefCell::new(None));
+        let observed = Rc::clone(&snapshot);
+        let mut app = App::new(
+            AppConfig { viewport: options.size, scale: 1.0, clear_color: Color::WHITE, repaint: RepaintMode::Damage },
+            move || workspace(loaded, move |value| *observed.borrow_mut() = Some(value)),
+        );
+        let reported = WindowState::default().with_size(options.size).with_position(options.position).with_maximized(true);
+        app.set_window_state(reported);
+        app.frame();
+        assert_eq!(snapshot.borrow().as_ref(), Some(&saved));
+
+        app.set_window_state(reported.with_position(None).with_maximized(false));
+        app.frame();
+        drop(app);
+
+        let expected = AppState {
+            window: Some(WindowGeometry { size: [760.0, 440.0], position: None, maximized: false }),
+            ..saved
+        };
+        assert_eq!(snapshot.take(), Some(expected));
+        Ok(())
+    }
+
+}
