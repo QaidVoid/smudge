@@ -246,12 +246,11 @@ async fn form_draws_edits_and_uses_browser_clipboard_events() {
         .expect("seed synthetic paste text");
     let other = document
         .create_element("input")
-        .expect("make an unrelated page field");
-    document
-        .body()
-        .expect("document body")
-        .append_child(&other)
-        .expect("attach the page field");
+        .expect("make an unrelated page field")
+        .dyn_into::<web_sys::HtmlElement>()
+        .expect("page field can take focus");
+    let body = document.body().expect("document body");
+    body.append_child(&other).expect("attach the page field");
     assert!(!clipboard(other.as_ref(), "paste", Some(&paste)).default_prevented());
     assert!(
         name.get().is_empty(),
@@ -259,4 +258,15 @@ async fn form_draws_edits_and_uses_browser_clipboard_events() {
     );
     assert!(clipboard(canvas.as_ref(), "paste", Some(&paste)).default_prevented());
     assert_eq!(name.get(), "external text");
+
+    assert!(
+        clipboard(body.as_ref(), "paste", Some(&paste)).default_prevented(),
+        "a body-targeted paste reaches the focused canvas"
+    );
+    assert_eq!(name.get(), "external textexternal text");
+
+    other.focus().expect("focus the unrelated page field");
+    assert!(!clipboard(body.as_ref(), "paste", Some(&paste)).default_prevented());
+    assert!(!clipboard(canvas.as_ref(), "paste", Some(&paste)).default_prevented());
+    assert_eq!(name.get(), "external textexternal text");
 }

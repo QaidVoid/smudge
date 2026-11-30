@@ -1,4 +1,4 @@
-//! Clipboard access during the browser's canvas events.
+//! Clipboard access during browser clipboard events for the focused canvas.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -6,7 +6,10 @@ use std::rc::Rc;
 use smudge_core::clipboard::Clipboard;
 use smudge_core::input::ClipboardAction;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
-use web_sys::{ClipboardEvent, DataTransfer, Event, EventTarget, HtmlCanvasElement, KeyboardEvent};
+use web_sys::{
+    ClipboardEvent, DataTransfer, Document, Element, Event, EventTarget, HtmlCanvasElement,
+    KeyboardEvent,
+};
 
 const TEXT: &str = "text/plain";
 
@@ -58,12 +61,19 @@ impl Clipboard for BrowserClipboard {
 }
 
 impl BrowserClipboard {
-    /// Installs all listeners on this canvas, or removes the partial installation.
+    /// Observes bubbling clipboard events on the canvas's document.
+    ///
+    /// Accepts events from the canvas or the document body only while the
+    /// canvas has focus. The keydown listener stays on the canvas. If any
+    /// registration fails, the listeners already installed are removed.
     pub(crate) fn listen(
         &self,
         canvas: &HtmlCanvasElement,
         dispatch: impl Fn(ClipboardAction) + 'static,
     ) -> Result<Vec<Listener>, JsValue> {
+        let Some(document) = canvas.owner_document() else {
+            return Err(JsValue::from_str("the canvas has no document"));
+        };
         let target: &EventTarget = canvas.as_ref();
         // Capture runs before the window backend's listeners cancel the keydown.
         // Stopping propagation leaves the browser's clipboard default intact.
@@ -84,11 +94,20 @@ impl BrowserClipboard {
         ] {
             let clipboard = self.clone();
             let dispatch = Rc::clone(&dispatch);
-            listeners.push(Listener::new(target, name, false, move |event| {
-                if let Ok(event) = event.dyn_into::<ClipboardEvent>() {
-                    clipboard.handle_event(event, action, &*dispatch);
-                }
-            })?);
+            let canvas = canvas.clone();
+            let owner = document.clone();
+            listeners.push(Listener::new(
+                document.as_ref(),
+                name,
+                false,
+                move |event| {
+                    if let Ok(event) = event.dyn_into::<ClipboardEvent>()
+                        && targets_canvas(&owner, &canvas, &event)
+                    {
+                        clipboard.handle_event(event, action, &*dispatch);
+                    }
+                },
+            )?);
         }
         Ok(listeners)
     }
@@ -99,10 +118,7 @@ impl BrowserClipboard {
         action: ClipboardAction,
         dispatch: &impl Fn(ClipboardAction),
     ) {
-        if event.target() != event.current_target()
-            || !event.cancelable()
-            || event.default_prevented()
-        {
+        if !event.cancelable() || event.default_prevented() {
             return;
         }
         let Some(data) = event.clipboard_data() else {
@@ -133,6 +149,22 @@ impl Drop for ClearTransfer<'_> {
     fn drop(&mut self) {
         self.0.replace(None);
     }
+}
+
+fn targets_canvas(document: &Document, canvas: &HtmlCanvasElement, event: &Event) -> bool {
+    let canvas_element: &Element = canvas.as_ref();
+    if document.active_element().as_ref() != Some(canvas_element) {
+        return false;
+    }
+    let canvas_target: &EventTarget = canvas.as_ref();
+    // Some browsers target the body when there is no DOM text selection.
+    event.target().as_ref().is_some_and(|target| {
+        target == canvas_target
+            || document.body().is_some_and(|body| {
+                let body_target: &EventTarget = body.as_ref();
+                target == body_target
+            })
+    })
 }
 
 fn clipboard_shortcut(key: &KeyboardEvent) -> bool {
