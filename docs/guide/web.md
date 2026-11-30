@@ -84,6 +84,18 @@ cd crates/smudge-platform/examples/web
 python3 -m http.server 8000
 ```
 
+## Browser smoke tests
+
+On pushes to `main` and pull requests targeting it, the web CI job runs the form in headless Firefox and Chromium. It checks that the button draws, typing updates the field and repaints its text, and synthetic copy, cut and paste events transfer plain text. The tests do not use the system clipboard. To check that separately, copy between the form and a text field in another tab in both browsers.
+
+The workspace gates compile the web target but do not run browsers. To run the smoke test locally, set up the matching runner and a browser driver using the [browser test instructions](https://github.com/QaidVoid/smudge/tree/main/tests/web#browser-smoke-tests). Then run this from the repository root:
+
+```sh
+cargo test --locked --manifest-path tests/web/Cargo.toml --target wasm32-unknown-unknown --test form
+```
+
 ## Size
 
-A release build of the example is about 6.3 MB of wasm, 2.2 MB gzipped, embedded fonts included. The `complex-scripts` feature adds about 2.2 MB gzipped, so leave it off for the web unless the application shows Thai, Lao, Khmer or Burmese.
+The `complex-scripts` feature adds about 2.2 MB gzipped, so leave it off for the web unless the application shows Thai, Lao, Khmer or Burmese.
+
+The Chromium CI job also builds the release `web_boxes` example, generates its bindings, optimizes `web_boxes_bg.wasm` with `wasm-opt -Oz`, and measures that Wasm file with `gzip -n -9`. The baseline is 2,146,639 bytes. CI fails above 2,361,302 bytes, the baseline plus 10 percent rounded down. This budget is for the optimized Wasm alone, not the JavaScript or other page assets.
