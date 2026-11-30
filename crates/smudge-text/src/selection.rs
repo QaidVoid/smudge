@@ -39,10 +39,8 @@ use smudge_core::widget::{PaintCx, Panel, panel};
 use web_time::Instant;
 
 use crate::chrome::{DOUBLE_CLICK_DISTANCE, DOUBLE_CLICK_TIME, SELECTION_ALPHA};
-use crate::label::Label;
-use crate::layout::{
-    TextLayout, aligned_rtl, caret_rect, cursor_at_point, rtl_line_index, rtl_logical_end,
-};
+use crate::label::{Label, LabelLayout};
+use crate::layout::{aligned_rtl, caret_rect, cursor_at_point, rtl_line_index, rtl_logical_end};
 use crate::rich_text::{LayoutSink, RichText};
 
 /// One end of a selection: a block and a byte offset into its text.
@@ -1228,7 +1226,7 @@ fn join_scope<K: Clone + Eq + Hash + 'static>(
 }
 
 /// The keyboard's view of a selectable label, through the layout it shares.
-struct LabelNav(Rc<RefCell<Option<TextLayout>>>);
+struct LabelNav(Rc<RefCell<LabelLayout>>);
 
 impl Nav for LabelNav {
     fn step(&self, from: Option<NavPosition>, offset: usize, step: Step) -> Stepped {
@@ -1300,7 +1298,7 @@ impl SelectableExt for Element<Label> {
         let Some(scope) = use_context::<Rc<Scope<K>>>() else {
             return self;
         };
-        let shared: Rc<RefCell<Option<TextLayout>>> = Rc::new(RefCell::new(None));
+        let shared = Rc::new(RefCell::default());
         let nav: Rc<dyn Nav> = Rc::new(LabelNav(Rc::clone(&shared)));
         let (range, reveal) = join_scope(&scope, &key, Rc::clone(&nav));
         let layout = Rc::clone(&shared);

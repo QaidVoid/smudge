@@ -170,6 +170,30 @@ impl TextLayout {
         fonts: &mut parley::FontContext,
         layouts: &mut parley::LayoutContext<()>,
     ) -> TextLayout {
+        let mut layout = Self::empty();
+        layout.build_into(text, style, direction, fonts, layouts);
+        layout
+    }
+
+    /// Provides storage for a layout that has not been shaped yet.
+    pub(crate) fn empty() -> TextLayout {
+        TextLayout {
+            layout: parley::Layout::new(),
+            truncation: None,
+            fallback_ellipsis: None,
+        }
+    }
+
+    /// Shapes new text into this layout's existing buffers and forgets the
+    /// old truncation and font fallback.
+    pub(crate) fn build_into(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        direction: WritingDirection,
+        fonts: &mut parley::FontContext,
+        layouts: &mut parley::LayoutContext<()>,
+    ) {
         // Layout units are logical pixels; scaling to a device happens in
         // the renderer, not here. Coordinates stay fractional so that a
         // renderer can quantize them itself.
@@ -186,11 +210,9 @@ impl TextLayout {
             style.line_height,
         )));
 
-        TextLayout {
-            layout: builder.build(text),
-            truncation: None,
-            fallback_ellipsis: None,
-        }
+        builder.build_into(&mut self.layout, text);
+        self.truncation = None;
+        self.fallback_ellipsis = None;
     }
 
     /// Re-wraps the laid out text at `max_width` without shaping it again.

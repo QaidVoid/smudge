@@ -288,3 +288,54 @@ fn narrowing_or_recapping_a_label_never_reshapes_it() {
     assert_eq!(answers, fresh_answers);
     assert_eq!(painted_glyphs(&capped), painted_glyphs(&fresh));
 }
+
+#[test]
+fn a_selectable_label_hides_invalidated_geometry_until_measurement() {
+    TextSystem::bundled_only().install();
+    let mut label = Label::new(TEXT.to_owned());
+    let shared = std::rc::Rc::new(std::cell::RefCell::default());
+    super::share_layout(&mut label, shared.clone());
+    measure_pass(&mut label);
+    assert!(shared.borrow().as_ref().is_some());
+    assert!(!painted_glyphs(&label).is_empty());
+
+    let replacement = "new words for a label that still wraps at this width";
+    set_text(&mut label, replacement.to_owned());
+    assert!(shared.borrow().as_ref().is_none());
+    assert!(painted_glyphs(&label).is_empty());
+    let semantics = label.semantics().expect("a label reports text semantics");
+    assert_eq!(semantics.value.as_deref(), Some(replacement));
+    assert!(semantics.text_runs.is_empty());
+
+    let answers = measure_pass(&mut label);
+    let mut fresh = Label::new(replacement.to_owned());
+    assert_eq!(answers, measure_pass(&mut fresh));
+    assert_eq!(painted_glyphs(&label), painted_glyphs(&fresh));
+    let cache = shared.borrow();
+    let layout = cache
+        .as_ref()
+        .expect("selection can read the measured text");
+    assert_eq!(layout.layout.text_len(), replacement.len());
+}
+
+#[test]
+fn shortening_text_releases_the_old_buffers() {
+    TextSystem::bundled_only().install();
+    let mut label = Label::new("word ".repeat(128));
+    measure_pass(&mut label);
+
+    set_text(&mut label, "read ".repeat(128));
+    label
+        .layout
+        .with_mut(|cache| assert!(cache.storage.is_some()));
+    measure_pass(&mut label);
+
+    let shorter = "read ".repeat(127);
+    set_text(&mut label, shorter.clone());
+    label
+        .layout
+        .with_mut(|cache| assert!(cache.storage.is_none()));
+    let mut fresh = Label::new(shorter);
+    assert_eq!(measure_pass(&mut label), measure_pass(&mut fresh));
+    assert_eq!(painted_glyphs(&label), painted_glyphs(&fresh));
+}

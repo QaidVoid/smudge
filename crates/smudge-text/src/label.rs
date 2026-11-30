@@ -38,6 +38,7 @@ use crate::a11y::{Hidden, scope_range, scope_selection, text_runs};
 use crate::layout::{TextLayout, break_rtl};
 use crate::style::TextStyle;
 use crate::style::current_text_style;
+use crate::system::TextSystem;
 
 /// A block of text laid out with one text style.
 ///
@@ -57,8 +58,8 @@ pub struct Label {
     explicit: ExplicitStyle,
     /// The most lines the label shows, or `None` for every line.
     max_lines: Option<u32>,
-    /// The layout of [`Label::text`], or `None` before the first measure and
-    /// after every change that invalidates it.
+    /// The layout of [`Label::text`], unavailable before the first measure
+    /// and after every change that invalidates it.
     ///
     /// The layout holds the shaped text once; measuring at another offered
     /// width re-breaks its lines instead of shaping the text again, which is
@@ -80,6 +81,42 @@ pub struct Label {
     runs: RefCell<Option<CachedRuns>>,
 }
 
+/// Retains shaping storage without exposing invalidated geometry to paint,
+/// accessibility or selection readers.
+#[derive(Default)]
+pub(crate) struct LabelLayout {
+    /// Allocated buffers, whether or not their layout is still current.
+    storage: Option<TextLayout>,
+    /// Whether the buffers contain measured geometry for the current text.
+    valid: bool,
+}
+
+impl LabelLayout {
+    /// Returns the measured layout only while it reflects the current text
+    /// and style.
+    pub(crate) fn as_ref(&self) -> Option<&TextLayout> {
+        self.storage.as_ref().filter(|_| self.valid)
+    }
+
+    /// Returns the current layout for adjustments that do not reshape it.
+    fn as_mut(&mut self) -> Option<&mut TextLayout> {
+        self.storage.as_mut().filter(|_| self.valid)
+    }
+
+    /// Hides obsolete geometry and releases the old buffers when the text
+    /// shrinks, so shorter text does not hold on to a larger layout.
+    fn invalidate(&mut self, text_len: usize) {
+        self.valid = false;
+        if self
+            .storage
+            .as_ref()
+            .is_some_and(|old| old.layout.text_len() > text_len)
+        {
+            self.storage = None;
+        }
+    }
+}
+
 /// Where a label keeps its layout: in itself, or, once a selection scope
 /// made it selectable, in a cell the scope's drag handler reads too, next to
 /// the range the scope selected. A label outside a scope pays only for the
@@ -89,11 +126,11 @@ pub struct Label {
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum LayoutSlot {
     /// The label alone holds the layout.
-    Own(RefCell<Option<TextLayout>>),
+    Own(RefCell<LabelLayout>),
     /// The label shares the layout with its selection.
     Shared {
         /// The layout, which the scope's drag handler reads.
-        layout: Rc<RefCell<Option<TextLayout>>>,
+        layout: Rc<RefCell<LabelLayout>>,
         /// The byte range of the text the scope selected, painted under the
         /// glyphs, or `None`.
         selected: Option<TextSelection>,
@@ -129,7 +166,7 @@ impl LayoutSlot {
     ///
     /// Panics when a shared layout is already borrowed, which a handler
     /// reading it never is while the label measures.
-    fn with_mut<R>(&self, f: impl FnOnce(&mut Option<TextLayout>) -> R) -> R {
+    fn with_mut<R>(&self, f: impl FnOnce(&mut LabelLayout) -> R) -> R {
         match self {
             LayoutSlot::Own(layout) => f(&mut layout.borrow_mut()),
             LayoutSlot::Shared { layout, .. } => f(&mut layout.borrow_mut()),
@@ -157,7 +194,7 @@ impl Label {
             style: TextStyle::default(),
             explicit: ExplicitStyle::default(),
             max_lines: None,
-            layout: LayoutSlot::Own(RefCell::new(None)),
+            layout: LayoutSlot::Own(RefCell::default()),
             direction: WritingDirection::default(),
             aligned_width: Cell::new(None),
             broken_width: None,
@@ -166,10 +203,10 @@ impl Label {
         }
     }
 
-    /// Drops the cached layout, the glyph runs built from it and the cached
-    /// min-content size.
+    /// Invalidates the layout and drops the cached glyph runs and size.
     fn invalidate_layout(&mut self) {
-        self.layout.with_mut(|layout| *layout = None);
+        self.layout
+            .with_mut(|layout| layout.invalidate(self.text.len()));
         self.broken_width = None;
         self.aligned_width.set(None);
         self.min_content = None;
@@ -305,7 +342,7 @@ impl Widget for Label {
             && self.aligned_width.get() != Some(width)
         {
             self.layout.with_mut(|layout| {
-                if let Some(layout) = layout {
+                if let Some(layout) = layout.as_mut() {
                     break_rtl(&mut layout.layout, self.broken_width.flatten(), width);
                     self.aligned_width.set(Some(width));
                     *self.runs.borrow_mut() = None;
@@ -382,7 +419,7 @@ impl Label {
         self.shape_and_break(max_width);
         let (max_lines, style) = (self.max_lines, &self.style);
         self.layout.with_mut(|layout| {
-            if let Some(layout) = layout {
+            if let Some(layout) = layout.as_mut() {
                 layout.truncate(max_lines, max_width, style);
             }
         });
@@ -396,9 +433,21 @@ impl Label {
     /// shorten, so it asks for the untruncated break.
     fn shape_and_break(&mut self, max_width: Option<f32>) {
         let (text, style, direction) = (&self.text, &self.style, self.direction);
-        self.layout.with_mut(|layout| match layout {
-            Some(layout) => layout.rebreak(max_width),
-            None => *layout = Some(TextLayout::new_directed(text, style, max_width, direction)),
+        self.layout.with_mut(|cache| {
+            let layout = cache.storage.get_or_insert_with(TextLayout::empty);
+            if !cache.valid {
+                TextSystem::with(|system| {
+                    layout.build_into(
+                        text,
+                        style,
+                        direction,
+                        &mut system.fonts,
+                        &mut system.layouts,
+                    );
+                });
+            }
+            layout.rebreak(max_width);
+            cache.valid = true;
         });
         self.broken_width = Some(max_width);
         self.aligned_width.set(None);
@@ -644,9 +693,9 @@ fn wrap_width(space: AvailableSpace) -> Option<f32> {
 
 /// Moves the label's layout into `shared`, which its selection reads, so a
 /// drag over the label can find the character under the pointer.
-pub(crate) fn share_layout(label: &mut Label, shared: Rc<RefCell<Option<TextLayout>>>) -> Dirty {
+pub(crate) fn share_layout(label: &mut Label, shared: Rc<RefCell<LabelLayout>>) -> Dirty {
     if let LayoutSlot::Own(layout) = &mut label.layout {
-        *shared.borrow_mut() = layout.take();
+        *shared.borrow_mut() = std::mem::take(layout.get_mut());
         label.layout = LayoutSlot::Shared {
             layout: shared,
             selected: None,
