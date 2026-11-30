@@ -21,5 +21,5 @@ fn an_invalid_scene_shows_the_same_choices_as_help() {
         error.strip_prefix("smudge-bench: unknown scene invalid\n"),
         Some(help.as_str())
     );
-    assert!(help.contains("s10|s11|s12"));
+    assert!(help.contains("s10|s11|s12|s13"));
 }

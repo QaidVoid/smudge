@@ -21,10 +21,14 @@ use smudge_core::geometry::{Color, Point, Size};
 use smudge_core::input::{InputEvent, Key, KeyEvent, Modifiers, PointerButton};
 use smudge_core::reactive::{self, RwSignal, prelude::*};
 use smudge_core::style::{Align, px};
+use smudge_core::theme::ColorToken;
 use smudge_core::widget::{Panel, panel};
 use smudge_markdown::{MarkdownOptions, MarkdownSource, markdown};
 use smudge_text::{TextInputExt, label, text_input};
-use smudge_widgets::{ScrollExt, column, row, scroll, virtual_list, virtual_list_keyed};
+use smudge_widgets::{
+    ScrollExt, checkbox, column, number_field, progress, radio_group, row, scroll, slider, switch,
+    virtual_list, virtual_list_keyed,
+};
 
 /// The columns and rows that set the wrapped grid's dimensions.
 const GRID: (usize, usize) = (30, 20);
@@ -59,6 +63,15 @@ const VIEWPORT: (f32, f32) = (1280.0, 800.0);
 
 /// How many labels each label grid holds.
 const LABELS: usize = 300;
+
+/// The number of rows in the settings form.
+const SETTINGS_ROWS: u64 = 50;
+
+/// The height of a settings row in logical pixels.
+const SETTINGS_ROW_HEIGHT: f32 = 40.0;
+
+/// How often the pointer moves to the next settings row.
+const SETTINGS_HOVER_FRAMES: u64 = 10;
 
 /// How many rows the scroll scene's content holds.
 const SCROLL_ROWS: usize = 1000;
@@ -126,6 +139,8 @@ pub(crate) struct Driver {
     keyed: Option<KeyedScene>,
     /// The document the transcript scene grows, once it mounted.
     transcript: Option<TranscriptScene>,
+    /// The volume signal of the first slider in the settings form.
+    settings_volume: Option<RwSignal<f64>>,
 }
 
 /// The state the transcript scene's driver writes.
@@ -156,6 +171,7 @@ impl Driver {
             injected_at: None,
             keyed: None,
             transcript: None,
+            settings_volume: None,
         }
     }
 
@@ -247,9 +263,10 @@ impl Scene {
 /// heights, then follows its end while a row is appended every frame. The
 /// eighth streams markdown into a transcript of 300, then 1,000, then 3,000
 /// blocks, 20 bytes a frame. The ninth types into a focused text field, one
-/// keystroke per frame. The last three vary every label's width, only the
-/// labels' colors, and one label's width, respectively.
-static SCENES: [Scene; 12] = [
+/// keystroke per frame. The next three vary every label's width, only the
+/// labels' colors, and one label's width, respectively. The final scene
+/// changes one slider in a settings form and moves hover across its rows.
+static SCENES: [Scene; 13] = [
     Scene {
         key: "s1",
         viewport: Size {
@@ -357,6 +374,15 @@ static SCENES: [Scene; 12] = [
         },
         mount: mount_one_live_label,
         step: step_one_live_label,
+    },
+    Scene {
+        key: "s13",
+        viewport: Size {
+            width: 640.0,
+            height: SETTINGS_ROWS as f32 * SETTINGS_ROW_HEIGHT,
+        },
+        mount: mount_settings,
+        step: step_settings,
     },
 ];
 
@@ -885,6 +911,80 @@ fn pressed_key(frame: u64) -> KeyEvent {
         repeat: false,
         modifiers: Modifiers::default(),
         text: Some(text),
+    }
+}
+
+/// Mounts a settings form with one named control per row.
+fn mount_settings(driver: &mut Driver) -> Element<Panel> {
+    let names = ["Backup", "Sync", "Volume", "Mode", "Limit", "Storage"];
+    let control_width = px(160.0);
+    let mut form = column();
+    for index in 0..SETTINGS_ROWS as usize {
+        let kind = index % names.len();
+        let name = format!("{} {:02}", names[kind], index + 1);
+        let setting = row()
+            .height(px(SETTINGS_ROW_HEIGHT))
+            .shrink(0.0)
+            .padding_xy(Size {
+                width: 8.0,
+                height: 0.0,
+            })
+            .align_items(Align::Center)
+            .hover(|p| p.background(ColorToken::SURFACE_HOVER))
+            .child(label(name.clone()).width(px(160.0)));
+        let setting = match kind {
+            0 => setting.child(checkbox("Enabled", RwSignal::new(false)).accessible_label(name)),
+            1 => setting.child(switch("Enabled", RwSignal::new(true)).accessible_label(name)),
+            2 => {
+                let volume = RwSignal::new(25.0);
+                if driver.settings_volume.is_none() {
+                    driver.settings_volume = Some(volume.clone());
+                }
+                setting.child(
+                    slider(volume, 0.0..=100.0, 1.0)
+                        .width(control_width)
+                        .accessible_label(name),
+                )
+            }
+            3 => setting.child(
+                radio_group(RwSignal::new(false))
+                    .option(false, "Auto")
+                    .option(true, "Manual")
+                    .horizontal()
+                    .accessible_label(name),
+            ),
+            4 => setting.child(column().width(control_width).child(number_field(
+                name,
+                RwSignal::new(20.0),
+                0.0..=100.0,
+                1.0,
+            ))),
+            _ => setting.child(progress(0.5).width(control_width).accessible_label(name)),
+        };
+        form = form.child(setting);
+    }
+    form
+}
+
+/// Drives the first slider every frame and hovers a new row every tenth frame.
+fn step_settings(driver: &Shared, app: &mut App, frame: u64) {
+    if let Some(volume) = &driver.borrow().settings_volume {
+        let value = match frame {
+            // The first step must differ from either value left by a preceding repeat.
+            0 => 50.0,
+            n if n.is_multiple_of(2) => 25.0,
+            _ => 75.0,
+        };
+        volume.set(value);
+    }
+    if frame.is_multiple_of(SETTINGS_HOVER_FRAMES) {
+        let index = (frame / SETTINGS_HOVER_FRAMES) % SETTINGS_ROWS;
+        app.handle_event(InputEvent::PointerMoved {
+            position: Point {
+                x: 16.0,
+                y: (index as f32 + 0.5) * SETTINGS_ROW_HEIGHT,
+            },
+        });
     }
 }
 

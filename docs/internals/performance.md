@@ -13,6 +13,7 @@
 | S5 | A scroll through a thousand mixed rows, one wheel step per frame. |
 | S6 | A scroll through a virtual list of a hundred thousand rows. |
 | S9 | One keystroke per frame into a focused text field. |
+| S13 | One slider in a 50-row settings form changes value. Hover moves to the next row every ten frames. The 640 by 2000 headless viewport fits the whole form. |
 
 Each scene runs in two modes. **Damage** is the default: repaint only what changed. **Full** repaints the whole surface every frame, which is what a renderer without damage tracking does. Each run is 30 warm-up frames and 300 measured frames, repeated three times, and the tables give the median frame time.
 
