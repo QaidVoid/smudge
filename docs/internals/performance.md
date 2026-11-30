@@ -9,13 +9,16 @@
 | S1 | 600 rounded, bordered boxes in a grid, every box changes color. The raster-heavy case. |
 | S2 | The same 600 boxes, static, plus one small box that changes color. The best case for damage. |
 | S3 | The root background, which covers everything. The worst case for damage. |
-| S4 | 300 labels whose text changes. Layout-heavy. |
+| S4 | All 300 labels change text. Only equal-width digits change in the default run, so the grid does not reflow. |
 | S5 | A scroll through a thousand mixed rows, one wheel step per frame. |
 | S6 | A scroll through a virtual list of a hundred thousand rows. |
 | S9 | One keystroke per frame into a focused text field. |
+| S10 | All 300 labels alternate between narrower and wider strings, reflowing the grid. |
+| S11 | All 300 labels change ink color without changing their text or layout. |
+| S12 | Only the first label changes width, reflowing nearby siblings. |
 | S13 | One slider in a 50-row settings form changes value. Hover moves to the next row every ten frames. The 640 by 2000 headless viewport fits the whole form. |
 
-Each scene runs in two modes. **Damage** is the default: repaint only what changed. **Full** repaints the whole surface every frame, which is what a renderer without damage tracking does. Each run is 30 warm-up frames and 300 measured frames, repeated three times, and the tables give the median frame time.
+Each scene runs in two modes. **Damage** is the default: repaint only what changed. **Full** repaints the whole surface every frame, which is what a renderer without damage tracking does. Each run is 30 warm-up frames and 300 measured frames, repeated three times, and the tables give the median frame time and, where noted, the 95th percentile (p95). These measurements track performance trends. CI does not use them as pass or fail thresholds.
 
 ## On a desktop, CPU renderer
 
@@ -31,7 +34,25 @@ A Ryzen 7 7700 on Linux, one thread doing the work. Headless frames are 1280 by 
 | S6 | 125 µs | 155 µs | 294 µs | 1.24 ms |
 | S9 | **37 µs** | 87 µs | **75 µs** | 1.06 ms |
 
-Where little changes, damage tracking turns milliseconds into microseconds: S2 is 150 times cheaper than a full repaint headless and 90 times cheaper in a window. Where everything changes (S1, S3), damage costs the same as a full repaint, so tracking it is free.
+Where little changes, damage tracking turns milliseconds into microseconds: S2 is 150 times cheaper than a full repaint headless and 90 times cheaper in a window. Where everything changes (S1, S3), damage costs about the same as a full repaint, though collecting and merging rectangles still takes time.
+
+### Text and settings form, headless
+
+A separate release build measured text edits and a settings form on the same CPU model, with Rust 1.100.1 on Linux 7.2.13_1. Each scene and mode ran on one pinned logical CPU at scale 1, with the same three repeats of 30 warm-up and 300 measured frames. The table pools the 900 measured frames per cell. Timings end at finished pixels and omit window presentation. The label scenes use 1280 by 800; the settings form uses 640 by 2000 so every row is visible.
+
+Background activity can inflate the tail. Each scene and mode uses the first capture in which background work used at most 25 percent of total machine CPU time in every repeat. The counts are median allocation calls per frame, including the scene driver.
+
+| Scene | Damage median / p95 | Full median / p95 | Allocations, damage / full |
+|---|---:|---:|---:|
+| S4 | 3.60 / 4.01 ms | 3.52 / 3.62 ms | 7,413 / 7,413 |
+| S10 | 3.67 / 3.79 ms | 3.60 / 3.75 ms | 8,016 / 8,016 |
+| S11 | 1.64 / 1.68 ms | 1.61 / 1.64 ms | 2,100 / 2,100 |
+| S12 | 1.75 / 1.77 ms | 1.69 / 1.70 ms | 2,033 / 2,033 |
+| S13 | 49 / 69 µs | 498 / 509 µs | 32 / 272 |
+
+All four label scenes repaint the whole surface in these runs. In a separate before-and-after measurement, reusing label layout buffers cut allocation calls in S4 from 10,713 to 7,413 per frame.
+
+In the settings form, a slider-only frame damages 932 of 1,280,000 pixels. Hover changes cover more of the form and contribute to the p95 in damage mode.
 
 ## On a desktop, GPU renderer
 
