@@ -4,14 +4,14 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use js_sys::Promise;
+use js_sys::{Object, Promise, Reflect};
 use smudge::prelude::*;
-use wasm_bindgen::JsCast;
+use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 use web_sys::{
-    CanvasRenderingContext2d, HtmlCanvasElement, KeyboardEvent, KeyboardEventInit, PointerEvent,
-    PointerEventInit, Window,
+    CanvasRenderingContext2d, ClipboardEvent, ClipboardEventInit, DataTransfer, EventTarget,
+    HtmlCanvasElement, KeyboardEvent, KeyboardEventInit, PointerEvent, PointerEventInit, Window,
 };
 
 #[path = "../../../crates/smudge/examples/form/view.rs"]
@@ -72,23 +72,57 @@ fn click(canvas: &HtmlCanvasElement, x: i32, y: i32) {
     }
 }
 
-fn type_w(canvas: &HtmlCanvasElement) {
+fn key(canvas: &HtmlCanvasElement, letter: &str, code: &str, ctrl: bool) -> bool {
     let event = KeyboardEventInit::new();
-    event.set_key("w");
-    event.set_code("KeyW");
+    event.set_key(letter);
+    event.set_code(code);
+    event.set_ctrl_key(ctrl);
     event.set_bubbles(true);
     event.set_cancelable(true);
-    for kind in ["keydown", "keyup"] {
+    let send = |kind| {
         canvas
             .dispatch_event(
                 &KeyboardEvent::new_with_keyboard_event_init_dict(kind, &event).expect(kind),
             )
-            .expect("dispatch the key event");
+            .expect("dispatch the key event")
+    };
+    let allowed = send("keydown");
+    send("keyup");
+    allowed
+}
+
+fn clipboard(target: &EventTarget, kind: &str, data: Option<&DataTransfer>) -> ClipboardEvent {
+    let init = ClipboardEventInit::new();
+    init.set_bubbles(true);
+    init.set_cancelable(true);
+    init.set_clipboard_data(data);
+    let event = ClipboardEvent::new_with_event_init_dict(kind, &init).expect(kind);
+    if kind == "paste"
+        && let Some(data) = data
+    {
+        // Some browsers discard the supplied contents when constructing a synthetic paste.
+        let descriptor = Object::new();
+        assert!(
+            Reflect::set(&descriptor, &JsValue::from_str("value"), data.as_ref())
+                .expect("fixture descriptor")
+        );
+        assert!(
+            Reflect::define_property(
+                event.as_ref(),
+                &JsValue::from_str("clipboardData"),
+                &descriptor
+            )
+            .expect("attach synthetic paste data")
+        );
     }
+    target
+        .dispatch_event(&event)
+        .expect("dispatch a synthetic clipboard event");
+    event
 }
 
 #[wasm_bindgen_test]
-async fn form_draws_and_repaints_typed_text() {
+async fn form_draws_edits_and_uses_browser_clipboard_events() {
     let window = web_sys::window().expect("browser window");
     let document = window.document().expect("browser document");
     let name = RwSignal::new(String::new());
@@ -149,7 +183,7 @@ async fn form_draws_and_repaints_typed_text() {
     );
     let previous = frames.get();
     for _ in 0..16 {
-        type_w(&canvas);
+        assert!(!key(&canvas, "w", "KeyW", false));
     }
     assert_eq!(name.get(), "wwwwwwwwwwwwwwww");
     wait_for_present(&window, &frames, previous).await;
@@ -157,4 +191,72 @@ async fn form_draws_and_repaints_typed_text() {
         strips.into_iter().all(has_text_ink),
         "typing updated the signal but did not paint text across the name field"
     );
+
+    key(&canvas, "Control", "ControlLeft", true);
+    assert!(
+        !key(&canvas, "a", "KeyA", true),
+        "select all still reaches the editor"
+    );
+    assert!(
+        key(&canvas, "c", "KeyC", true),
+        "allow the browser's copy action"
+    );
+    let data = DataTransfer::new().expect("synthetic clipboard data");
+    let copy = clipboard(canvas.as_ref(), "copy", Some(&data));
+    assert!(copy.default_prevented());
+    let copy = copy.clipboard_data().expect("copy event data");
+    assert_eq!(
+        copy.get_data("text/plain").expect("copied text"),
+        name.get()
+    );
+    assert!(
+        key(&canvas, "x", "KeyX", true),
+        "allow the browser's cut action"
+    );
+    let inert_cut = ClipboardEvent::new("cut").expect("noncancelable cut event");
+    canvas
+        .dispatch_event(&inert_cut)
+        .expect("dispatch an inert cut");
+    assert_eq!(
+        name.get(),
+        "wwwwwwwwwwwwwwww",
+        "an inert cut cannot delete the selection"
+    );
+    let data = DataTransfer::new().expect("synthetic clipboard data");
+    let cut = clipboard(canvas.as_ref(), "cut", Some(&data));
+    assert!(cut.default_prevented());
+    let cut = cut.clipboard_data().expect("cut event data");
+    assert_eq!(
+        cut.get_data("text/plain").expect("cut text"),
+        "wwwwwwwwwwwwwwww"
+    );
+    assert!(name.get().is_empty());
+
+    assert!(
+        key(&canvas, "v", "KeyV", true),
+        "allow the browser's paste action"
+    );
+    assert!(
+        name.get().is_empty(),
+        "the shortcut cannot paste stale text"
+    );
+    let paste = DataTransfer::new().expect("synthetic clipboard data");
+    paste
+        .set_data("text/plain", "external\r\ntext")
+        .expect("seed synthetic paste text");
+    let other = document
+        .create_element("input")
+        .expect("make an unrelated page field");
+    document
+        .body()
+        .expect("document body")
+        .append_child(&other)
+        .expect("attach the page field");
+    assert!(!clipboard(other.as_ref(), "paste", Some(&paste)).default_prevented());
+    assert!(
+        name.get().is_empty(),
+        "another field's paste does not reach the canvas"
+    );
+    assert!(clipboard(canvas.as_ref(), "paste", Some(&paste)).default_prevented());
+    assert_eq!(name.get(), "external text");
 }

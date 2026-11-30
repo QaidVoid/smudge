@@ -127,6 +127,10 @@ impl From<accesskit_winit::Event> for PlatformEvent {
 /// The user event type the run loop is built with.
 type UserEvent = PlatformEvent;
 
+#[cfg(target_arch = "wasm32")]
+#[path = "window_web.rs"]
+mod web;
+
 /// The measurement hook that receives one pair of statistics per presented
 /// frame.
 ///
@@ -708,7 +712,7 @@ where
     #[cfg(target_arch = "wasm32")]
     {
         use winit::platform::web::EventLoopExtWebSys;
-        event_loop.spawn_app(platform);
+        event_loop.spawn_app(web::WebPlatform::new(platform));
         Ok(())
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -1110,8 +1114,8 @@ where
 
         // The app gets the system clipboard when it can be opened, and an
         // in-memory one when it cannot, so cut, copy and paste keep working
-        // inside the app either way. The web page has no system clipboard to
-        // open, so it always gets the in-memory one.
+        // inside the app either way. On the web the event listeners replace
+        // the in-memory clipboard once attached to the canvas.
         #[cfg(not(target_arch = "wasm32"))]
         let clipboard: Box<dyn Clipboard> =
             crate::clipboard::open().unwrap_or_else(|| Box::new(MemoryClipboard::default()));

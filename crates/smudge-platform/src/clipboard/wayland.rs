@@ -178,18 +178,27 @@ impl Clipboard for WaylandClipboard {
     }
 
     fn set(&mut self, text: String) {
+        self.try_set(text);
+    }
+
+    fn try_set(&mut self, text: String) -> bool {
         if !self.alive.load(Ordering::Acquire) {
-            return;
+            return false;
         }
         let text: Arc<str> = text.into();
-        for seat in lock(&self.seats).iter_mut() {
+        let mut seats = lock(&self.seats);
+        if seats.is_empty() {
+            return false;
+        }
+        for seat in seats.iter_mut() {
             let source = self.manager.create_source(Arc::clone(&text), &self.queue);
             seat.device.set_selection(&source);
             if let Some(previous) = seat.source.replace(source) {
                 previous.destroy();
             }
         }
-        flush_within(&self.connection, READ_TIMEOUT);
+        drop(seats);
+        flush_within(&self.connection, READ_TIMEOUT)
     }
 }
 

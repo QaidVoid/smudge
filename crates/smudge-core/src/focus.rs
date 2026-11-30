@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use crate::element::FocusTarget;
 use crate::geometry::{Point, Rect};
-use crate::input::{Handled, Key, KeyEvent};
+use crate::input::{ClipboardAction, Handled, Key, KeyEvent};
 use crate::reactive::prelude::{Get, Set};
 use crate::style::{Position, WritingDirection};
 use crate::widget::Widget;
@@ -138,6 +138,7 @@ impl WidgetTree {
         let mut deferred = None;
         let mut fallback = None;
         let live_press = event.pressed && start.is_some() && start == self.focused;
+        let clipboard_action = ClipboardAction::from_key(event);
         while let Some(id) = next {
             next = self.nodes.get(id).and_then(|node| node.parent);
             let arrows_here = !left_overlay;
@@ -172,6 +173,11 @@ impl WidgetTree {
                     && let Some(on_key) = node.handlers.on_key.as_mut()
                 {
                     handled = on_key(event, node.resolved_direction);
+                }
+                if handled == Handled::No
+                    && let Some(action) = clipboard_action
+                {
+                    handled = self.deliver_clipboard(id, action);
                 }
             });
             if handled == Handled::Yes {
@@ -294,6 +300,21 @@ impl WidgetTree {
             .is_some_and(|trap| !self.is_within(id, trap))
     }
 
+    /// Delivers a clipboard action from the platform, without a key event.
+    pub(crate) fn clipboard(&mut self, action: ClipboardAction) {
+        self.route_from_focus(|tree, id| tree.deliver_clipboard(id, action) == Handled::Yes);
+    }
+
+    /// Runs the clipboard handler while the node's owner is current.
+    fn deliver_clipboard(&mut self, id: WidgetId, action: ClipboardAction) -> Handled {
+        self.nodes[id]
+            .handlers
+            .text
+            .as_mut()
+            .and_then(|text| text.clipboard.as_mut())
+            .map_or(Handled::No, |handler| handler(action))
+    }
+
     /// Delivers committed input method text to the focused node.
     ///
     /// The commit walks up from the focused node, like a key event, and the
@@ -308,7 +329,8 @@ impl WidgetTree {
             let Some(on_ime_commit) = tree
                 .nodes
                 .get_mut(id)
-                .and_then(|node| node.handlers.on_ime_commit.as_mut())
+                .and_then(|node| node.handlers.text.as_mut())
+                .and_then(|handlers| handlers.commit.as_mut())
             else {
                 return false;
             };
@@ -329,7 +351,8 @@ impl WidgetTree {
             let Some(on_ime_preedit) = tree
                 .nodes
                 .get_mut(id)
-                .and_then(|node| node.handlers.on_ime_preedit.as_mut())
+                .and_then(|node| node.handlers.text.as_mut())
+                .and_then(|handlers| handlers.preedit.as_mut())
             else {
                 return false;
             };

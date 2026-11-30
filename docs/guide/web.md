@@ -10,7 +10,8 @@
 - The bundled fonts and the fonts the application registers are the only fonts. `system-fonts` is not available.
 - The window commands `start_move`, `start_resize`, `toggle_maximize` and `close` do nothing, because the page owns the canvas, and `commands::maximized()` stays `false`. `commands::position()` returns `None`. `WindowOptions::position`, `maximized`, `decorations` and `app_id` have no effect, and `min_size` becomes the canvas's minimum size.
 - `with_window_handles` returns an error, since there is no native window to parent a dialog to.
-- There is no system clipboard, so copy and paste work only inside the application, and no screen reader support yet. See [Known limits](/reference/limits).
+- Copy, cut and paste transfer plain text when the canvas has focus. They use the browser's clipboard events, not background clipboard access. Password fields can paste but cannot copy or cut their contents.
+- There is no screen reader support yet. See [Known limits](/reference/limits).
 
 ## Build
 
@@ -69,6 +70,16 @@ The repository has a complete web example, a grid of boxes where one box changes
 cargo build --release --target wasm32-unknown-unknown --example web_boxes -p smudge-platform
 wasm-bindgen --target web --out-dir crates/smudge-platform/examples/web/pkg \
     target/wasm32-unknown-unknown/release/examples/web_boxes.wasm
+cd crates/smudge-platform/examples/web
+python3 -m http.server 8000
+```
+
+To try editing and the clipboard, build the `form` example and open <http://localhost:8000/form.html>:
+
+```sh
+cargo build --release --target wasm32-unknown-unknown --example form -p smudge
+wasm-bindgen --target web --out-dir crates/smudge-platform/examples/web/pkg \
+    target/wasm32-unknown-unknown/release/examples/form.wasm
 cd crates/smudge-platform/examples/web
 python3 -m http.server 8000
 ```

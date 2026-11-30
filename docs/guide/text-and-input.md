@@ -224,7 +224,7 @@ While an input method composes, for example typing pinyin for Chinese or romaji 
 
 ### Clipboard
 
-Copy, cut and paste use the system clipboard on the desktop. On Wayland that needs a compositor with the data-control protocol, or Xwayland; without either, the input falls back to an in-memory clipboard inside the application. The web build has no system clipboard yet: copy and paste work only inside the application.
+Copy, cut and paste use the system clipboard on the desktop. On Wayland that needs a compositor with the data-control protocol, or Xwayland; without either, the input falls back to an in-memory clipboard inside the application. In a browser, copy, cut and paste use the browser’s plain-text clipboard events while the canvas has focus. Custom widgets can handle the same actions with `Element::on_clipboard`. Outside a clipboard event, the browser clipboard is unavailable.
 
 A single-line input flattens line breaks into spaces, so multi-line clipboard content, an input method commit or a write to the signal stays one line, and the input writes that line back to the signal. A paste into a text area keeps the breaks.
 

@@ -2,8 +2,9 @@
 
 The standalone test crate mounts the form example in a real browser. It checks
 that the primary button paints and that DOM pointer and keyboard input update
-the bound name and repaint the field. It does not need a desktop window, and
-it does not use the system clipboard. The workspace gates do not run it.
+the bound name and repaint the field. It also dispatches synthetic clipboard
+events to check copy, cut and paste without using the system clipboard. The
+workspace gates do not run it.
 
 Install the `wasm32-unknown-unknown` Rust target and the `wasm-bindgen` tools
 matching the version in this crate's lockfile. Run from the repository root,

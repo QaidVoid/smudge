@@ -59,6 +59,8 @@ pub enum InputEvent {
     },
     /// A keyboard key was pressed or released.
     Key(KeyEvent),
+    /// A clipboard action requested without a key event.
+    Clipboard(ClipboardAction),
     /// The input method changed its composing text.
     ///
     /// `cursor` is the byte range of the cursor or selection inside `text`,
@@ -161,6 +163,41 @@ pub struct ButtonEvent {
     pub position: Point,
     /// The keyboard modifiers held at the time.
     pub modifiers: Modifiers,
+}
+
+/// An editing action requested by a clipboard shortcut or platform menu.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClipboardAction {
+    /// Copy the current selection.
+    Copy,
+    /// Copy the current selection and remove it if the clipboard accepts it.
+    Cut,
+    /// Insert the text read from the clipboard.
+    Paste,
+}
+
+impl ClipboardAction {
+    /// Recognizes the keyboard equivalents of clipboard actions.
+    pub(crate) fn from_key(event: &KeyEvent) -> Option<Self> {
+        if !event.pressed
+            || !event.modifiers.command()
+            || (!cfg!(target_os = "macos") && event.modifiers.alt && !event.modifiers.meta)
+        {
+            return None;
+        }
+        let Key::Character(text) = &event.key else {
+            return None;
+        };
+        if text.eq_ignore_ascii_case("c") {
+            Some(Self::Copy)
+        } else if text.eq_ignore_ascii_case("x") {
+            Some(Self::Cut)
+        } else if text.eq_ignore_ascii_case("v") {
+            Some(Self::Paste)
+        } else {
+            None
+        }
+    }
 }
 
 /// A keyboard key that was pressed or released.

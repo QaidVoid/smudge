@@ -93,6 +93,8 @@ mod present;
 #[cfg_attr(target_os = "windows", allow(unsafe_code))]
 mod reduced_motion;
 mod renderer;
+#[cfg(target_arch = "wasm32")]
+mod web_clipboard;
 mod window;
 
 pub use error::PlatformError;

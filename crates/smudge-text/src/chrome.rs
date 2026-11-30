@@ -15,7 +15,7 @@ use std::time::Duration;
 use smudge_core::clipboard;
 use smudge_core::element::Element;
 use smudge_core::geometry::{Color, Corners, Point, Rect};
-use smudge_core::input::{Handled, Modifiers};
+use smudge_core::input::{ClipboardAction, Handled, Modifiers};
 use smudge_core::paint::GlyphRun;
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
@@ -688,34 +688,29 @@ pub(crate) fn apply_move(chrome: &InputChrome, extend: bool, by_word: bool, dire
     chrome.touched();
 }
 
-/// Copies the selected text to the clipboard of the running app.
-///
-/// An app without a clipboard, or a field with a collapsed caret, copies
-/// nothing.
-pub(crate) fn copy_selection(chrome: &InputChrome) {
-    if let Some(text) = chrome.editor.selected_text() {
-        clipboard::with(|slot| slot.set(text));
+/// Applies a clipboard action to the editor, leaving failed cuts untouched.
+pub(crate) fn handle_clipboard(chrome: &InputChrome, action: ClipboardAction) -> Handled {
+    if chrome.holds_press() {
+        return Handled::No;
     }
-}
-
-/// Copies the selected text to the clipboard and deletes it from the editor.
-///
-/// The deletion happens only when the copy found a clipboard to land on, so
-/// an app without one keeps the text it could not hand off. Returns whether
-/// anything was cut.
-pub(crate) fn cut_selection(chrome: &InputChrome) -> bool {
-    let Some(text) = chrome.editor.selected_text() else {
-        return false;
-    };
-    let mut copied = false;
-    clipboard::with(|slot| {
-        slot.set(text);
-        copied = true;
-    });
-    if copied {
-        chrome.editor.delete_selection();
+    match action {
+        ClipboardAction::Copy | ClipboardAction::Cut => {
+            if let Some(text) = chrome.editor.selected_text()
+                && clipboard::with(|slot| slot.try_set(text)) == Some(true)
+                && action == ClipboardAction::Cut
+            {
+                chrome.editor.delete_selection();
+                chrome.touched();
+            }
+        }
+        ClipboardAction::Paste => {
+            if let Some(text) = clipboard::with(|slot| slot.get()).flatten() {
+                chrome.editor.paste(&text);
+                chrome.touched();
+            }
+        }
     }
-    copied
+    Handled::Yes
 }
 
 /// Applies an outside write to the bound signal of an editing widget.

@@ -780,7 +780,10 @@ impl Devtools {
                 let over = self.over;
                 self.target(app, over).handle_event(event);
             }
-            InputEvent::Key(_) | InputEvent::ImePreedit { .. } | InputEvent::ImeCommit { .. } => {
+            InputEvent::Key(_)
+            | InputEvent::Clipboard(_)
+            | InputEvent::ImePreedit { .. }
+            | InputEvent::ImeCommit { .. } => {
                 let keys = self.keys;
                 self.target(app, keys).handle_event(event);
             }

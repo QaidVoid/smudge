@@ -3139,6 +3139,7 @@ dependencies = [
  "smudge-test",
  "smudge-text",
  "smudge-widgets",
+ "wasm-bindgen",
 ]
 
 [[package]]

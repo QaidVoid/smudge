@@ -58,6 +58,10 @@ impl Clipboard for ArboardClipboard {
     fn set(&mut self, text: String) {
         // A write can fail while another application owns the clipboard,
         // which drops this write rather than the user's text.
-        let _ = self.inner.set_text(text);
+        self.try_set(text);
+    }
+
+    fn try_set(&mut self, text: String) -> bool {
+        self.inner.set_text(text).is_ok()
     }
 }

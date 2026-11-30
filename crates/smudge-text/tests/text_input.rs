@@ -13,7 +13,7 @@ use proptest::prelude::*;
 
 use smudge_core::clipboard::{Clipboard, MemoryClipboard};
 use smudge_core::geometry::{Color, PixelRect, Point, Rect};
-use smudge_core::input::{Handled, InputEvent, Key, Modifiers};
+use smudge_core::input::{ClipboardAction, Handled, InputEvent, Key, Modifiers};
 use smudge_core::paint::{DisplayItem, PaintOp};
 use smudge_core::reactive::RwSignal;
 use smudge_core::reactive::prelude::*;
@@ -553,6 +553,51 @@ fn cut_moves_the_selection_to_the_clipboard() {
 
     harness.press_key_with(Key::Character(String::from("v")), command());
     assert_eq!(value.get(), "hello world", "paste brings it back");
+}
+
+#[test]
+fn clipboard_actions_copy_and_paste_without_key_events() {
+    let (mut harness, value, mut clipboard) = mounted_with_clipboard("selected");
+    focus(&mut harness);
+    harness.press_key_with(Key::Character("a".into()), command());
+
+    harness.event(InputEvent::Clipboard(ClipboardAction::Copy));
+    assert_eq!(clipboard.get().as_deref(), Some("selected"));
+    assert_eq!(value.get(), "selected");
+
+    clipboard.set("replacement".into());
+    harness.event(InputEvent::Clipboard(ClipboardAction::Paste));
+    assert_eq!(value.get(), "replacement");
+}
+
+#[test]
+fn a_rejected_cut_preserves_the_text_and_selection() {
+    struct RefusesWrites;
+
+    impl Clipboard for RefusesWrites {
+        fn get(&mut self) -> Option<String> {
+            None
+        }
+
+        fn set(&mut self, _: String) {}
+
+        fn try_set(&mut self, _: String) -> bool {
+            false
+        }
+    }
+
+    let (mut harness, value) = mounted("keep this");
+    focus(&mut harness);
+    harness.app().set_clipboard(Box::new(RefusesWrites));
+    harness.press_key_with(Key::Character(String::from("a")), command());
+    harness.event(InputEvent::Clipboard(ClipboardAction::Cut));
+    assert_eq!(value.get(), "keep this");
+
+    let mut clipboard = MemoryClipboard::default();
+    harness.app().set_clipboard(Box::new(clipboard.clone()));
+    harness.event(InputEvent::Clipboard(ClipboardAction::Cut));
+    assert_eq!(value.get(), "");
+    assert_eq!(clipboard.get().as_deref(), Some("keep this"));
 }
 
 #[test]

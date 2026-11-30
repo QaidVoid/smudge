@@ -46,7 +46,7 @@ use std::rc::Rc;
 
 use crate::animation::Spring;
 use crate::geometry::{Color, Corners, Point, Rect, Size};
-use crate::input::{ButtonEvent, Handled, KeyEvent};
+use crate::input::{ButtonEvent, ClipboardAction, Handled, KeyEvent};
 use crate::paint::PaintOp;
 use crate::reactive::{
     Owner, RenderEffect, RwSignal,
@@ -2319,6 +2319,22 @@ impl<W: Widget> Element<W> {
         self
     }
 
+    /// Runs `handler` for a clipboard action on the node or a focused descendant.
+    ///
+    /// Both keyboard shortcuts and platform clipboard events can request an
+    /// action. A key handler on the same node gets the shortcut first.
+    /// Returning [`Handled::Yes`] stops the action from bubbling. The handler
+    /// runs inside the node's owner, with access to [`crate::clipboard::with`].
+    /// This does not make the node focusable by itself.
+    pub fn on_clipboard(
+        mut self,
+        handler: impl FnMut(ClipboardAction) -> Handled + 'static,
+    ) -> Self {
+        self.handlers.text.get_or_insert_default().clipboard =
+            Some(Box::new(crate::hot::wrap1_mut(handler)));
+        self
+    }
+
     /// Runs `handler` when the input method commits text while the node or
     /// one of its descendants holds the keyboard focus.
     ///
@@ -2331,7 +2347,8 @@ impl<W: Widget> Element<W> {
     /// the node's owner, so it can write the signals the element's bindings
     /// read.
     pub fn on_ime_commit(mut self, handler: impl FnMut(&str) + 'static) -> Self {
-        self.handlers.on_ime_commit = Some(Box::new(crate::hot::wrap1_ref_mut(handler)));
+        self.handlers.text.get_or_insert_default().commit =
+            Some(Box::new(crate::hot::wrap1_ref_mut(handler)));
         self
     }
 
@@ -2350,7 +2367,8 @@ impl<W: Widget> Element<W> {
         mut self,
         handler: impl FnMut(&str, Option<(usize, usize)>) + 'static,
     ) -> Self {
-        self.handlers.on_ime_preedit = Some(Box::new(crate::hot::wrap2_ref_mut(handler)));
+        self.handlers.text.get_or_insert_default().preedit =
+            Some(Box::new(crate::hot::wrap2_ref_mut(handler)));
         self
     }
 

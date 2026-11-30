@@ -17,7 +17,6 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use smudge_core::clipboard;
 use smudge_core::element::{Element, Value};
 use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
 use smudge_core::input::{Handled, Key, KeyEvent};
@@ -32,9 +31,9 @@ use smudge_core::window::Cursor;
 
 use crate::chrome::{
     Direction, InputChrome, ParagraphCache, Placeholder, SELECTION_ALPHA, apply_active,
-    apply_edit_count, apply_move, apply_outside_write, caret_node, copy_selection, cut_selection,
-    handle_commit, handle_focus, handle_move, handle_preedit, handle_press, handle_release,
-    handle_wheel, is_shortcut, outside_write, paint_paragraphs, paint_selection, types_text,
+    apply_edit_count, apply_move, apply_outside_write, caret_node, handle_clipboard, handle_commit,
+    handle_focus, handle_move, handle_preedit, handle_press, handle_release, handle_wheel,
+    is_shortcut, outside_write, paint_paragraphs, paint_selection, types_text,
 };
 use crate::style::{TextStyle, current_text_style};
 
@@ -293,6 +292,7 @@ pub fn text_area(value: RwSignal<String>) -> Element<TextArea> {
     let relayout_source = relayout.clone();
 
     let key_chrome = Rc::clone(&chrome);
+    let clipboard_chrome = Rc::clone(&chrome);
     let press_chrome = Rc::clone(&chrome);
     let move_chrome = Rc::clone(&chrome);
     let up_chrome = Rc::clone(&chrome);
@@ -335,6 +335,7 @@ pub fn text_area(value: RwSignal<String>) -> Element<TextArea> {
             apply_active,
         )
         .on_key(move |event| handle_key(&key_chrome, event))
+        .on_clipboard(move |action| handle_clipboard(&clipboard_chrome, action))
         .on_pointer_down(move |position| handle_press(&press_chrome, position))
         .on_pointer_move(move |position| handle_move(&move_chrome, position))
         .on_pointer_up(move |position| handle_release(&up_chrome, position))
@@ -546,20 +547,6 @@ fn handle_key(chrome: &InputChrome, event: &KeyEvent) -> Handled {
             chrome.touched();
             Handled::Yes
         }
-        Key::Character(text) if is_shortcut(modifiers) && text.eq_ignore_ascii_case("c") => {
-            copy_selection(chrome);
-            Handled::Yes
-        }
-        Key::Character(text) if is_shortcut(modifiers) && text.eq_ignore_ascii_case("x") => {
-            if cut_selection(chrome) {
-                chrome.touched();
-            }
-            Handled::Yes
-        }
-        Key::Character(text) if is_shortcut(modifiers) && text.eq_ignore_ascii_case("v") => {
-            paste_from_clipboard(chrome);
-            Handled::Yes
-        }
         Key::Character(text) if is_shortcut(modifiers) && text.eq_ignore_ascii_case("z") => {
             if modifiers.shift {
                 chrome.editor.redo();
@@ -687,16 +674,5 @@ fn handle_key(chrome: &InputChrome, event: &KeyEvent) -> Handled {
             Handled::Yes
         }
         _ => Handled::No,
-    }
-}
-
-/// Inserts the text on the clipboard of the running app.
-///
-/// An app without a clipboard pastes nothing. The line breaks of the pasted
-/// text are kept, because the area holds several lines.
-fn paste_from_clipboard(chrome: &InputChrome) {
-    if let Some(text) = clipboard::with(|slot| slot.get()).flatten() {
-        chrome.editor.paste(&text);
-        chrome.touched();
     }
 }

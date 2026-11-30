@@ -1084,8 +1084,11 @@ impl App {
     /// until a handler takes them, starting at the root when nothing anchors
     /// the key and at the active focus trap when the key would otherwise
     /// start outside it, and an unhandled Tab or Shift+Tab moves the focus,
-    /// staying inside the active focus trap when one is mounted. A change of
-    /// the window's input focus clears a composition and updates what
+    /// staying inside the active focus trap when one is mounted. Clipboard
+    /// actions start in the focused chain, or at the active trap when the
+    /// focus is outside it. They skip hidden and disabled nodes and stop at
+    /// the first [`on_clipboard`](crate::element::Element::on_clipboard)
+    /// handler that takes the action. A change of the window's input focus clears a composition and updates what
     /// [`window::focused`](crate::window::focused) reads, while the focused
     /// node keeps the focus and hears no `on_focus`. Handlers run at once,
     /// inside their node's owner, and a handler that writes a signal makes
@@ -1121,6 +1124,7 @@ impl App {
                 self.modifiers = modifiers;
                 self.tree.modifiers = modifiers;
             }
+            InputEvent::Clipboard(action) => self.tree.clipboard(action),
             InputEvent::ImeCommit { text } => self.tree.ime_commit(&text),
             InputEvent::ImePreedit { text, cursor } => self.tree.ime_preedit(&text, cursor),
             InputEvent::PointerMotion { delta } => self.tree.pointer_motion(delta),

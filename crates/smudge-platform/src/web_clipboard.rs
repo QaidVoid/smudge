@@ -1,0 +1,184 @@
+//! Clipboard access during the browser's canvas events.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use smudge_core::clipboard::Clipboard;
+use smudge_core::input::ClipboardAction;
+use wasm_bindgen::{JsCast, JsValue, closure::Closure};
+use web_sys::{ClipboardEvent, DataTransfer, Event, EventTarget, HtmlCanvasElement, KeyboardEvent};
+
+const TEXT: &str = "text/plain";
+
+/// The clipboard view installed in the application and its tools.
+#[derive(Clone, Default)]
+pub(crate) struct BrowserClipboard {
+    current: Rc<RefCell<Option<Transfer>>>,
+}
+
+struct Transfer {
+    event: ClipboardEvent,
+    data: DataTransfer,
+    action: ClipboardAction,
+}
+
+impl Clipboard for BrowserClipboard {
+    fn get(&mut self) -> Option<String> {
+        let current = self.current.try_borrow().ok()?;
+        let transfer = current.as_ref()?;
+        if transfer.action != ClipboardAction::Paste {
+            return None;
+        }
+        let text = transfer.data.get_data(TEXT).ok()?;
+        if text.is_empty() {
+            return None;
+        }
+        transfer.event.prevent_default();
+        Some(text)
+    }
+
+    fn set(&mut self, text: String) {
+        self.try_set(text);
+    }
+
+    fn try_set(&mut self, text: String) -> bool {
+        let Ok(current) = self.current.try_borrow() else {
+            return false;
+        };
+        let Some(transfer) = current.as_ref() else {
+            return false;
+        };
+        if transfer.action == ClipboardAction::Paste || transfer.data.set_data(TEXT, &text).is_err()
+        {
+            return false;
+        }
+        transfer.event.prevent_default();
+        true
+    }
+}
+
+impl BrowserClipboard {
+    /// Installs all listeners on this canvas, or removes the partial installation.
+    pub(crate) fn listen(
+        &self,
+        canvas: &HtmlCanvasElement,
+        dispatch: impl Fn(ClipboardAction) + 'static,
+    ) -> Result<Vec<Listener>, JsValue> {
+        let target: &EventTarget = canvas.as_ref();
+        // Capture runs before the window backend's listeners cancel the keydown.
+        // Stopping propagation leaves the browser's clipboard default intact.
+        let mut listeners = vec![Listener::new(target, "keydown", true, |event| {
+            if event.target() == event.current_target()
+                && !event.default_prevented()
+                && let Some(key) = event.dyn_ref::<KeyboardEvent>()
+                && clipboard_shortcut(key)
+            {
+                event.stop_immediate_propagation();
+            }
+        })?];
+        let dispatch = Rc::new(dispatch);
+        for (name, action) in [
+            ("copy", ClipboardAction::Copy),
+            ("cut", ClipboardAction::Cut),
+            ("paste", ClipboardAction::Paste),
+        ] {
+            let clipboard = self.clone();
+            let dispatch = Rc::clone(&dispatch);
+            listeners.push(Listener::new(target, name, false, move |event| {
+                if let Ok(event) = event.dyn_into::<ClipboardEvent>() {
+                    clipboard.handle_event(event, action, &*dispatch);
+                }
+            })?);
+        }
+        Ok(listeners)
+    }
+
+    fn handle_event(
+        &self,
+        event: ClipboardEvent,
+        action: ClipboardAction,
+        dispatch: &impl Fn(ClipboardAction),
+    ) {
+        if event.target() != event.current_target()
+            || !event.cancelable()
+            || event.default_prevented()
+        {
+            return;
+        }
+        let Some(data) = event.clipboard_data() else {
+            return;
+        };
+        {
+            let Ok(mut current) = self.current.try_borrow_mut() else {
+                return;
+            };
+            if current.is_some() {
+                return;
+            }
+            *current = Some(Transfer {
+                event,
+                data,
+                action,
+            });
+        }
+        // Clipboard data is usable only within the browser's dispatch.
+        let _guard = ClearTransfer(&self.current);
+        dispatch(action);
+    }
+}
+
+struct ClearTransfer<'a>(&'a RefCell<Option<Transfer>>);
+
+impl Drop for ClearTransfer<'_> {
+    fn drop(&mut self) {
+        self.0.replace(None);
+    }
+}
+
+fn clipboard_shortcut(key: &KeyboardEvent) -> bool {
+    !key.is_composing()
+        && !key.alt_key()
+        && !key.shift_key()
+        && key.ctrl_key() != key.meta_key()
+        && matches!(key.key().as_str(), "c" | "C" | "x" | "X" | "v" | "V")
+}
+
+/// A callback removed before its Rust closure is dropped.
+pub(crate) struct Listener {
+    target: EventTarget,
+    name: &'static str,
+    capture: bool,
+    callback: Closure<dyn Fn(Event)>,
+}
+
+impl Listener {
+    fn new(
+        target: &EventTarget,
+        name: &'static str,
+        capture: bool,
+        handler: impl Fn(Event) + 'static,
+    ) -> Result<Self, JsValue> {
+        let callback = Closure::new(handler);
+        target.add_event_listener_with_callback_and_bool(
+            name,
+            callback.as_ref().unchecked_ref(),
+            capture,
+        )?;
+        Ok(Self {
+            target: target.clone(),
+            name,
+            capture,
+            callback,
+        })
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        let _ = self.target.remove_event_listener_with_callback_and_bool(
+            self.name,
+            self.callback.as_ref().unchecked_ref(),
+            self.capture,
+        );
+    }
+}

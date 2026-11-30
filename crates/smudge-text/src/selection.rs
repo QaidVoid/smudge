@@ -27,7 +27,7 @@ use parley::layout::{Affinity, Cluster};
 use parley::{Brush, Cursor};
 use smudge_core::element::{Element, IntoElement, Value, show};
 use smudge_core::geometry::{Color, Corners, Point, Rect};
-use smudge_core::input::{Drag, Handled, Key, KeyEvent};
+use smudge_core::input::{ClipboardAction, Drag, Handled, Key, KeyEvent};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{
     Owner, RenderEffect, RwSignal, prelude::*, provide_context, use_context,
@@ -717,7 +717,7 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
         }
     }
 
-    /// Handles a key event the scope's focus received: copy, select all,
+    /// Handles a key event the scope's focus received: select all,
     /// clear, and the moves of the selection's moving end. Answers whether
     /// it took the event.
     fn key(&self, event: &KeyEvent) -> Handled {
@@ -728,10 +728,6 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
             self.update();
         }
         let modifiers = event.modifiers;
-        if modifiers.command() && is_letter(&event.key, "c") {
-            self.copy();
-            return Handled::Yes;
-        }
         if modifiers.command() && is_letter(&event.key, "a") {
             self.select_all();
             return Handled::Yes;
@@ -978,10 +974,17 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
     }
 
     /// Writes the selected text to the clipboard.
-    fn copy(&self) {
-        if let Some(text) = self.selected_text() {
-            smudge_core::clipboard::with(|clipboard| clipboard.set(text));
+    fn clipboard(&self, action: ClipboardAction) -> Handled {
+        if action != ClipboardAction::Copy {
+            return Handled::No;
         }
+        if self.clamp_ends() {
+            self.update();
+        }
+        if let Some(text) = self.selected_text() {
+            smudge_core::clipboard::with(|clipboard| clipboard.try_set(text));
+        }
+        Handled::Yes
     }
 }
 
@@ -1148,6 +1151,7 @@ pub fn selection_scope<K: Clone + Eq + Hash + 'static, E: IntoElement>(
     let up = Rc::clone(&scope);
     let ended = Rc::clone(&scope);
     let keys = Rc::clone(&scope);
+    let clipboard = Rc::clone(&scope);
     panel()
         .column()
         .on_pointer_down(move |at| down.press(at))
@@ -1161,6 +1165,7 @@ pub fn selection_scope<K: Clone + Eq + Hash + 'static, E: IntoElement>(
             Handled::No
         })
         .on_key(move |event: &KeyEvent| keys.key(event))
+        .on_clipboard(move |action| clipboard.clipboard(action))
         // The content mounts under an owner of its own, which carries the
         // scope, so blocks built inside it later, such as a virtual list's
         // rows, find the scope and siblings outside it do not.

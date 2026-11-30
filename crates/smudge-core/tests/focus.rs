@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use smudge_core::element::{Element, FocusTarget, IntoElement, show};
 use smudge_core::geometry::{Point, Rect};
-use smudge_core::input::{Handled, InputEvent, Key, KeyEvent, Modifiers};
+use smudge_core::input::{ClipboardAction, Handled, InputEvent, Key, KeyEvent, Modifiers};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{self, RwSignal, prelude::*};
 use smudge_core::style::px;
@@ -218,6 +218,56 @@ fn a_key_bubbles_from_the_focused_child_to_a_parent() {
         "a key no handler takes reaches the root"
     );
     assert_eq!(enters.get(), 1);
+}
+
+#[test]
+fn clipboard_actions_follow_focus_and_unhandled_shortcuts() {
+    let (child, child_hit) = counter();
+    let (parent, parent_hit) = counter();
+    let (keys, on_key) = key_counter(|event| event.key == Key::Character("v".into()));
+    let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
+        let (mut child_hit, mut parent_hit) = (child_hit, parent_hit);
+        scene(
+            panel()
+                .width(px(40.0))
+                .height(px(40.0))
+                .on_clipboard(move |_| {
+                    parent_hit();
+                    Handled::Yes
+                })
+                .child(
+                    panel()
+                        .width(px(20.0))
+                        .height(px(20.0))
+                        .on_key(on_key)
+                        .on_clipboard(move |action| {
+                            child_hit();
+                            if action == ClipboardAction::Paste {
+                                Handled::Yes
+                            } else {
+                                Handled::No
+                            }
+                        }),
+                ),
+        )
+    });
+    harness.frame();
+    harness.click(Point { x: 5.0, y: 5.0 });
+
+    harness.event(InputEvent::Clipboard(ClipboardAction::Paste));
+    assert_eq!((child.get(), parent.get(), keys.get()), (1, 0, 0));
+    harness.event(InputEvent::Clipboard(ClipboardAction::Copy));
+    assert_eq!((child.get(), parent.get(), keys.get()), (2, 1, 0));
+
+    let command = Modifiers {
+        control: cfg!(not(target_os = "macos")),
+        meta: cfg!(target_os = "macos"),
+        ..Modifiers::default()
+    };
+    harness.press_key_with(Key::Character("v".into()), command);
+    assert_eq!((child.get(), parent.get(), keys.get()), (2, 1, 1));
+    harness.press_key_with(Key::Character("c".into()), command);
+    assert_eq!((child.get(), parent.get(), keys.get()), (3, 2, 1));
 }
 
 #[test]

@@ -35,6 +35,15 @@ pub trait Clipboard {
     /// Implementations may drop the text when the operating system refuses
     /// the write, for example while another application holds the clipboard.
     fn set(&mut self, text: String);
+
+    /// Writes `text`, returning `false` if the clipboard rejects the write.
+    ///
+    /// Implementations that can report failure should override this method.
+    /// The default calls [`set`](Self::set) and assumes the write succeeded.
+    fn try_set(&mut self, text: String) -> bool {
+        self.set(text);
+        true
+    }
 }
 
 /// A clipboard that keeps its text in memory.

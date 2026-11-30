@@ -16,7 +16,7 @@ use std::rc::Rc;
 
 use crate::geometry::Point;
 use crate::geometry::Rect;
-use crate::input::{ButtonEvent, Drag, Handled, Key, KeyEvent, PointerButton};
+use crate::input::{ButtonEvent, ClipboardAction, Drag, Handled, Key, KeyEvent, PointerButton};
 use crate::reactive::{RwSignal, prelude::*};
 use crate::style::WritingDirection;
 
@@ -135,14 +135,8 @@ pub(crate) struct Handlers {
     /// whether or not the release happened over the node, or, with no press
     /// held, when it happens over the node as the hover target.
     pub(crate) on_pointer_up: Option<Box<dyn FnMut(Point)>>,
-    /// Runs when the input method commits text while the node or a
-    /// descendant holds the focus. Routed like a key event, not a pointer
-    /// event, so it takes no part in hit testing.
-    pub(crate) on_ime_commit: Option<CommitHandler>,
-    /// Runs when the input method changes its composing text while the node
-    /// or a descendant holds the focus. An empty text clears the
-    /// composition. Routed like a commit.
-    pub(crate) on_ime_preedit: Option<PreeditHandler>,
+    /// Text editing handlers, boxed so ordinary nodes pay only for the pointer.
+    pub(crate) text: Option<Box<TextHandlers>>,
     /// Runs when the node gains or loses the keyboard focus.
     pub(crate) on_focus: Option<Box<dyn FnMut(bool)>>,
     /// Runs when the keyboard focus enters the node or its subtree from
@@ -203,6 +197,17 @@ pub(crate) struct Handlers {
     /// presses beside the app's own handlers, boxed since few nodes have
     /// any.
     pub(crate) watchers: Option<Box<Watchers>>,
+}
+
+/// Focus-routed text handlers used by editors and selection scopes.
+#[derive(Default)]
+pub(crate) struct TextHandlers {
+    /// Handles a clipboard action.
+    pub(crate) clipboard: Option<Box<dyn FnMut(ClipboardAction) -> Handled>>,
+    /// Inserts text committed by the input method.
+    pub(crate) commit: Option<CommitHandler>,
+    /// Shows or clears the text the input method is composing.
+    pub(crate) preedit: Option<PreeditHandler>,
 }
 
 /// The drag-over handlers a node sets, boxed together since few nodes set
