@@ -9,27 +9,123 @@
 //! let heading = label("Account").text_size(22.0).weight(FontWeight::SEMI_BOLD);
 //! ```
 
+//! A helper can name the widget type in its return signature. The caller
+//! can then keep styling the element and use its widget-specific methods.
+//!
+//! ```
+//! use smudge::prelude::*;
+//!
+//! fn email_field(email: RwSignal<String>) -> Element<TextInput> {
+//!     text_input(email).placeholder("name@example.com")
+//! }
+//! # fn address(value: RwSignal<String>) -> Element<TextArea> {
+//! #     text_area(value).placeholder("Street address")
+//! # }
+//! # fn title() -> Element<Label> {
+//! #     label("Account").text_size(22.0)
+//! # }
+//! # fn summary() -> Element<RichText> {
+//! #     rich_text(|| vec![Span::new("Summary", SpanStyle::default())].into()).text_size(16.0)
+//! # }
+//! # fn save() -> Element<Panel> { button("Save").primary() }
+//! # fn surface() -> Element<Panel> { panel() }
+//! # fn actions() -> Element<Panel> { row().child(save()) }
+//! # fn form() -> Element<Panel> { column().child(actions()) }
+//! # fn overlay() -> Element<Panel> { stack().child(form()) }
+//! # fn fields() -> Element<Panel> {
+//! #     grid([Track::MinMax(TrackSize::Px(80.0), TrackSize::Auto), Track::Fr(1.0)])
+//! # }
+//! # fn flexible_space() -> Element<Panel> { spacer() }
+//! # fn divider() -> Element<Panel> { separator() }
+//! # fn help(open_help: impl FnMut() + 'static) -> Element<Label> {
+//! #     hyperlink("Help", open_help)
+//! # }
+//! # fn accent(value: RwSignal<Color>) -> Element<Panel> { color_picker(value) }
+//! # fn avatar() -> Element<ImageView> { image(None) }
+//! # fn log(offset: RwSignal<f32>) -> Element<ScrollView> {
+//! #     scroll(column()).axis(ScrollAxis::Vertical).offset(offset)
+//! # }
+//! # fn selectable_note() -> Element<Panel> {
+//! #     selection_scope(|| [0_u8].into(), |_| "Note".into(), || label("Note").selectable(0_u8))
+//! # }
+//! # fn entries() -> Element<ScrollView> {
+//! #     virtual_list(|| 100, 24.0, |index| label(index.to_string()))
+//! # }
+//! # fn drawing() -> Element<Canvas> { canvas(|_painter| {}) }
+//! # fn panes() -> Element<Split> {
+//! #     split(Direction::Row, panel(), panel()).min_first(120.0)
+//! # }
+//! # fn notices(toasts: &Toasts) -> Element<Panel> { toast_host(toasts) }
+//! # fn advanced(open: RwSignal<bool>) -> Element<Panel> {
+//! #     collapsible(open, label("Advanced"), form)
+//! # }
+//! # fn details(visible: RwSignal<bool>) -> Element<Slot> {
+//! #     show(move || visible.get(), form)
+//! # }
+//! # fn names() -> Element<Slot> {
+//! #     for_each(|| vec!["Ada", "Grace"], |name| *name, label)
+//! # }
+//! # fn completion() -> Element<Progress> { progress(0.5) }
+//! # fn busy() -> Element<Spinner> { spinner() }
+//! ```
+//!
+//! Some constructors return a builder rather than an `Element`. A helper
+//! can name that builder and pass it to `child` as it would an element.
+//!
+//! ```
+//! use smudge::prelude::*;
+//!
+//! fn plan(selected: RwSignal<u32>) -> RadioGroup<u32> {
+//!     radio_group(selected).option(0, "Personal").option(1, "Team")
+//! }
+//! # fn filter(low: RwSignal<f64>, high: RwSignal<f64>) -> RangeSlider {
+//! #     range_slider(low, high, 0.0..=100.0).step(5.0)
+//! # }
+//! # fn confirm(open: RwSignal<bool>) -> Modal<Panel> {
+//! #     modal(open, || column().child(label("Save changes?")))
+//! # }
+//! # fn contacts() -> TableView<u32> {
+//! #     table(
+//! #         [Column::new("ID", 80.0, 48.0, Align::Start, false)],
+//! #         || vec![1_u32, 2].into(),
+//! #         |id| *id,
+//! #         |id, _| label(id.to_string()),
+//! #     )
+//! # }
+//! # fn folders() -> TreeView<u32> {
+//! #     tree_view(
+//! #         || vec![1_u32].into(),
+//! #         |_| [].into(),
+//! #         |id| *id,
+//! #         24.0,
+//! #         |id, _| label(id.to_string()),
+//! #     )
+//! # }
+//! ```
+
 pub use smudge_core::animation::Spring;
-pub use smudge_core::element::{AnyElement, Element, IntoElement, for_each, show};
+pub use smudge_core::element::{AnyElement, Element, IntoElement, Slot, for_each, show};
 pub use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
 pub use smudge_core::path::{Path, PathPaint, Stroke};
 pub use smudge_core::reactive::prelude::*;
 pub use smudge_core::reactive::{Memo, Owner, ReadSignal, RenderEffect, RwSignal, WriteSignal};
 pub use smudge_core::style::{
-    Align, Direction, Justify, Length, Overflow, WritingDirection, pct, px,
+    Align, Direction, Justify, Length, Overflow, Track, TrackSize, WritingDirection, pct, px,
 };
 pub use smudge_core::theme::{ColorToken, CornerRadii, RadiusToken, Theme};
 pub use smudge_core::widget::{Panel, panel};
 pub use smudge_core::window::Cursor;
 pub use smudge_text::{
-    FontWeight, Label, LabelExt, RichText, RichTextExt, SelectableExt, Span, SpanStyle,
-    TextAreaExt, TextInputExt, TextLayout, TextStyle, TextSystem, current_text_style, label,
-    provide_text_style, rich_text, selection_scope, text_area, text_input,
+    FontWeight, Label, LabelExt, RichText, RichTextExt, SelectableExt, Span, SpanStyle, TextArea,
+    TextAreaExt, TextInput, TextInputExt, TextLayout, TextStyle, TextSystem, current_text_style,
+    label, provide_text_style, rich_text, selection_scope, text_area, text_input,
 };
 pub use smudge_widgets::{
-    ButtonExt, Column, Painter, ScrollView, Split, SplitExt, TableView, Toasts, button, canvas,
-    collapsible, color_picker, column, grid, hyperlink, image, modal, row, scroll, separator,
-    spacer, split, stack, table, toast_host, tree_view, virtual_list,
+    ButtonExt, Canvas, Column, ImageView, Modal, Painter, Progress, RadioGroup, RangeSlider,
+    ScrollAxis, ScrollExt, ScrollView, Spinner, Split, SplitExt, TableView, Toasts, TreeView,
+    button, canvas, collapsible, color_picker, column, grid, hyperlink, image, modal, progress,
+    radio_group, range_slider, row, scroll, separator, spacer, spinner, split, stack, table,
+    toast_host, tree_view, virtual_list,
 };
 
 #[cfg(feature = "window")]
