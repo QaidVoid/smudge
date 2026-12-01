@@ -8,6 +8,7 @@ use crate::style::TextStyle;
 use crate::system::TextSystem;
 use proptest::prelude::*;
 use smudge_core::geometry::{Color, Point, Size};
+use smudge_core::style::WritingDirection::RightToLeft;
 
 /// Installs a bundled-only system on this test thread.
 fn setup() {
@@ -115,7 +116,7 @@ fn one_line_truncation_ends_in_the_ellipsis_glyph() {
     let text = "the quick brown fox jumps over the lazy dog";
     let mut layout = TextLayout::new(text, &style, Some(120.0));
     assert!(layout.line_count() > 1);
-    layout.truncate(Some(1), Some(120.0), &style);
+    layout.truncate(text, Some(1), Some(120.0), &style);
 
     assert_eq!(layout.line_count(), 1);
     assert!(layout.size().width <= 120.0);
@@ -142,7 +143,7 @@ fn the_cut_keeps_the_glyphs_that_fit_before_the_ellipsis() {
     let width = line_width + 2.0;
     let mut layout = TextLayout::new(text, &style, Some(width));
     assert!(layout.line_count() > 1);
-    layout.truncate(Some(1), Some(width), &style);
+    layout.truncate(text, Some(1), Some(width), &style);
 
     let positions = glyph_positions(&layout);
     assert!(positions.len() > 1, "some glyphs survive the cut");
@@ -161,9 +162,9 @@ fn rebreaking_then_truncating_matches_a_fresh_truncated_layout() {
 
     let mut rebroken = TextLayout::new(text, &style, Some(250.0));
     rebroken.rebreak(Some(110.0));
-    rebroken.truncate(Some(2), Some(110.0), &style);
+    rebroken.truncate(text, Some(2), Some(110.0), &style);
     let mut fresh = TextLayout::new(text, &style, Some(110.0));
-    fresh.truncate(Some(2), Some(110.0), &style);
+    fresh.truncate(text, Some(2), Some(110.0), &style);
 
     assert_eq!(rebroken.size(), fresh.size());
     assert_eq!(rebroken.line_count(), fresh.line_count());
@@ -179,13 +180,13 @@ fn rebreaking_drops_the_cut_and_retruncating_restores_it() {
     let text = "the quick brown fox jumps over the lazy dog";
 
     let mut cut = TextLayout::new(text, &style, Some(120.0));
-    cut.truncate(Some(1), Some(120.0), &style);
+    cut.truncate(text, Some(1), Some(120.0), &style);
     cut.rebreak(Some(200.0));
     assert_eq!(cut.line_count(), cut.layout.len(), "the cut is dropped");
 
-    cut.truncate(Some(1), Some(200.0), &style);
+    cut.truncate(text, Some(1), Some(200.0), &style);
     let mut fresh = TextLayout::new(text, &style, Some(200.0));
-    fresh.truncate(Some(1), Some(200.0), &style);
+    fresh.truncate(text, Some(1), Some(200.0), &style);
     assert_eq!(cut.size(), fresh.size());
     assert_eq!(glyph_positions(&cut), glyph_positions(&fresh));
 }
@@ -200,7 +201,7 @@ fn four_lines_report_four_lines_of_height() {
     let full = layout.size();
     let lines = layout.line_count();
     assert!(lines >= 5);
-    layout.truncate(Some(4), Some(90.0), &style);
+    layout.truncate(text, Some(4), Some(90.0), &style);
 
     let per_line = full.height / lines as f32;
     assert!((layout.size().height - 4.0 * per_line).abs() < 0.01);
@@ -214,7 +215,7 @@ fn a_cap_of_zero_keeps_nothing() {
     setup();
     let style = TextStyle::default();
     let mut layout = TextLayout::new("some text", &style, Some(120.0));
-    layout.truncate(Some(0), Some(120.0), &style);
+    layout.truncate("some text", Some(0), Some(120.0), &style);
     assert_eq!(layout.line_count(), 0);
     assert_eq!(
         layout.size(),
@@ -226,7 +227,7 @@ fn a_cap_of_zero_keeps_nothing() {
     assert!(glyph_positions(&layout).is_empty());
 
     let mut unbounded = TextLayout::new("some\ntext", &style, None);
-    unbounded.truncate(Some(0), None, &style);
+    unbounded.truncate("some\ntext", Some(0), None, &style);
     assert_eq!(unbounded.line_count(), 0);
     assert!(glyph_positions(&unbounded).is_empty());
 }
@@ -243,7 +244,7 @@ fn the_cut_shortens_an_overflowing_first_word() {
     let width = word * 0.6;
     let mut layout = TextLayout::new("extraordinarily wide", &style, Some(width));
     assert!(layout.line_count() > 1);
-    layout.truncate(Some(1), Some(width), &style);
+    layout.truncate("extraordinarily wide", Some(1), Some(width), &style);
 
     assert!(layout.size().width <= width);
     let positions = glyph_positions(&layout);
@@ -265,7 +266,7 @@ fn an_embedded_right_to_left_run_still_fits_the_cut() {
         + 2.0;
     let mut layout = TextLayout::new(text, &style, Some(width));
     assert!(layout.line_count() > 1);
-    layout.truncate(Some(1), Some(width), &style);
+    layout.truncate(text, Some(1), Some(width), &style);
 
     assert_eq!(layout.line_count(), 1);
     assert!(layout.size().width <= width);
@@ -291,7 +292,7 @@ fn the_cut_recovers_glyphs_the_ellipsis_displaced() {
     let width = 84.5;
     let mut layout = TextLayout::new(text, &style, Some(width));
     assert!(layout.line_count() > 1);
-    layout.truncate(Some(1), Some(width), &style);
+    layout.truncate(text, Some(1), Some(width), &style);
 
     let positions = glyph_positions(&layout);
     assert_eq!(positions.last().unwrap().0, ellipsis_glyph_id());
@@ -361,8 +362,7 @@ const WORDS: &[&str] = &[
 /// lines than its cap, over random texts in several scripts and fonts as
 /// well as random widths. Widths stay above the longest word's advance,
 /// and inputs where the line breaker overflows a line the cut keeps whole
-/// are skipped, since only the last kept line of a left-to-right layout is
-/// cut.
+/// are skipped, since a cut only changes the last kept line.
 #[test]
 fn truncated_layouts_never_paint_past_the_width_or_the_cap() {
     setup();
@@ -379,22 +379,23 @@ fn truncated_layouts_never_paint_past_the_width_or_the_cap() {
         width in 70.0..200.0f32,
         lines in 1u32..4,
         mono in proptest::bool::ANY,
+        forced_rtl in proptest::bool::ANY,
     )| {
         let style = &styles[usize::from(mono)];
         let text = words.join(" ");
-        let mut layout = TextLayout::new(&text, style, Some(width));
-        // Only the last kept line of a left-to-right layout is cut, so a
-        // line the breaker already overflowed elsewhere is not the cut's.
-        // An unaligned right-to-left line paints its hanging whitespace at
-        // its start, so its whole advance has to fit.
+        let mut layout = if forced_rtl {
+            TextLayout::new_directed(&text, style, Some(width), RightToLeft)
+        } else {
+            TextLayout::new(&text, style, Some(width))
+        };
         let kept = (lines as usize).min(layout.line_count());
         let rtl = layout.layout.is_rtl();
-        let whole = if rtl { kept } else { kept - 1 };
+        let whole = if kept == layout.line_count() { kept } else { kept - 1 };
         prop_assume!(layout.layout.lines().take(whole).all(|line| {
             let painted = if rtl { line.metrics().advance } else { line_width(&line) };
             painted <= width
         }));
-        layout.truncate(Some(lines), Some(width), style);
+        layout.truncate(&text, Some(lines), Some(width), style);
         prop_assert!(
             layout.line_count() <= lines as usize,
             "{} lines reported for a cap of {lines} on {text:?}",
@@ -418,17 +419,15 @@ fn truncated_layouts_never_paint_past_the_width_or_the_cap() {
     });
 }
 
-/// A right-to-left layout keeps its line cap. It ends without an ellipsis,
-/// since the ellipsis would have to lead the line rather than close it.
 #[test]
-fn a_right_to_left_layout_keeps_its_line_cap() {
+fn a_natural_rtl_label_puts_its_marker_at_the_left_origin() {
     setup();
     let style = TextStyle::default();
     let text = "السريع البني القفز فوق الكلب الكسول";
     let mut layout = TextLayout::new(text, &style, Some(60.0));
     assert!(layout.line_count() > 1);
 
-    layout.truncate(Some(1), Some(60.0), &style);
+    layout.truncate(text, Some(1), Some(60.0), &style);
 
     assert_eq!(layout.line_count(), 1);
     assert_eq!(painted_lines(&layout), 1);
@@ -436,12 +435,247 @@ fn a_right_to_left_layout_keeps_its_line_cap() {
         layout.size().height,
         TextLayout::new("one line", &style, None).size().height
     );
-    assert!(
-        glyph_positions(&layout)
-            .iter()
-            .all(|glyph| glyph.0 != ellipsis_glyph_id()),
-        "no ellipsis closes a right-to-left line"
+    let glyphs = glyph_positions(&layout);
+    assert_eq!(glyphs[0].0, ellipsis_glyph_id());
+    assert!((glyphs[0].1 - 10.0).abs() < 0.01);
+    assert!(glyphs.len() > 1);
+    assert!(layout.size().width <= 60.0);
+}
+
+#[test]
+fn a_cut_in_a_latin_run_keeps_the_combining_cluster_as_a_whole() {
+    setup();
+    let style = TextStyle::default();
+    let mut layout = TextLayout::new_directed("ABCq\u{301}\nmore", &style, None, RightToLeft);
+    let line = layout.layout.get(0).unwrap();
+    let run = line.runs().find(|run| !run.is_rtl()).unwrap();
+    let cluster = run
+        .clusters()
+        .find(|cluster| cluster.text_range() == (3..6))
+        .unwrap();
+    let expected: Vec<_> = cluster.glyphs().map(|glyph| glyph.id).collect();
+    assert_eq!(expected.len(), 2, "a base and a separate mark");
+    let marker = style_ellipsis(&style).unwrap();
+    let width = marker.width() + cluster.advance() + 0.01;
+
+    layout.truncate("ABCq\u{301}\nmore", Some(1), Some(width), &style);
+
+    let glyphs = glyph_positions(&layout);
+    assert_eq!(glyphs[0].0, marker.glyph);
+    assert_eq!(
+        glyphs[1..].iter().map(|glyph| glyph.0).collect::<Vec<_>>(),
+        expected
     );
+    let underlines = layout.underlines(Point { x: 10.0, y: 20.0 });
+    assert_eq!(underlines.len(), 1);
+    assert!((underlines[0].x0 - glyphs[0].1 - marker.width()).abs() < 0.01);
+    assert!((underlines[0].x1 - 10.0 - layout.size().width).abs() < 0.01);
+    assert!(layout.size().width <= width);
+}
+
+#[test]
+fn a_mixed_rtl_cut_keeps_the_visual_suffix_across_runs() {
+    let mut system = TextSystem::bundled_only();
+    let names = system
+        .register_font(
+            include_bytes!("../../smudge-test/assets/fonts/SmudgeHebrewTest-Regular.ttf")
+                .as_slice(),
+        )
+        .unwrap();
+    system
+        .prefer_family(parley::GenericFamily::SansSerif, &names[0])
+        .unwrap();
+    system.install();
+    let style = TextStyle::default();
+    let mut layout = TextLayout::new_directed("שלום ABCD\nmore", &style, None, RightToLeft);
+    let line = layout.layout.get(0).unwrap();
+    let run = line.runs().find(|run| !run.is_rtl()).unwrap();
+    let leftmost = run.clusters().next().unwrap();
+    assert_eq!(leftmost.text_range().len(), 1);
+    let excluded = leftmost.advance();
+    let marker = style_ellipsis(&style).unwrap();
+    let width = line_width(&line) - excluded + marker.width() + 0.01;
+    let before = glyph_positions(&layout);
+    let expected: Vec<_> = before
+        .iter()
+        .skip(1)
+        .take_while(|glyph| glyph.2 == before[0].2)
+        .map(|glyph| glyph.0)
+        .collect();
+
+    layout.truncate("שלום ABCD\nmore", Some(1), Some(width), &style);
+    let after = glyph_positions(&layout);
+    assert_eq!(after[0].0, marker.glyph);
+    assert_eq!(
+        after[1..].iter().map(|glyph| glyph.0).collect::<Vec<_>>(),
+        expected
+    );
+}
+
+#[test]
+fn an_rtl_cut_cannot_keep_half_a_ligature_in_a_latin_run() {
+    setup();
+    let style = TextStyle::default();
+    let mut layout = TextLayout::new_directed("ABfi\nmore", &style, None, RightToLeft);
+    let line = layout.layout.get(0).unwrap();
+    let run = line.runs().find(|run| !run.is_rtl()).unwrap();
+    let mut clusters = run.clusters().skip(2);
+    let head = clusters.next().unwrap();
+    let tail = clusters.next().unwrap();
+    assert!(head.is_ligature_start() && tail.is_ligature_continuation());
+    let advance = head.advance() + tail.advance();
+    drop(clusters);
+    let marker = style_ellipsis(&style).unwrap();
+
+    layout.truncate(
+        "ABfi\nmore",
+        Some(1),
+        Some(marker.width() + advance * 0.75),
+        &style,
+    );
+    let glyphs = glyph_positions(&layout);
+    assert_eq!(
+        glyphs.len(),
+        1,
+        "the whole ligature must go when it will not fit"
+    );
+    assert_eq!(glyphs[0].0, marker.glyph);
+    assert!((layout.size().width - marker.width()).abs() < 0.01);
+
+    layout.truncate(
+        "ABfi\nmore",
+        Some(1),
+        Some(marker.width() + advance + 0.01),
+        &style,
+    );
+    assert_eq!(
+        glyph_positions(&layout).len(),
+        2,
+        "the whole ligature fits now"
+    );
+}
+
+#[test]
+fn rtl_cuts_do_not_keep_a_piece_of_a_grapheme_split_by_bidi() {
+    setup();
+    let style = TextStyle::default();
+    let text = "\u{0600}\u{0623}\u{064f}\nmore";
+    let mut layout = TextLayout::new_directed(text, &style, None, RightToLeft);
+    let line = layout.layout.get(0).unwrap();
+    let right = line.runs().last().unwrap().clusters().next().unwrap();
+    assert_eq!(
+        right.text_range(),
+        0..2,
+        "itemization split the Arabic grapheme"
+    );
+    let marker = style_ellipsis(&style).unwrap();
+    let width = marker.width() + right.advance() + 0.01;
+    layout.truncate(text, Some(1), Some(width), &style);
+    assert_eq!(
+        glyph_positions(&layout).len(),
+        1,
+        "a whole grapheme does not fit"
+    );
+    assert_eq!(glyph_positions(&layout)[0].0, marker.glyph);
+}
+
+#[test]
+fn rtl_ellipsis_does_not_keep_a_wide_space_or_tab_at_the_cut() {
+    setup();
+    let style = TextStyle::default();
+    let marker = style_ellipsis(&style).unwrap();
+    let word = "سلام";
+    let expected = TextLayout::new(word, &style, None).size().width + marker.width();
+    for blank in ['\u{3000}', '\t'] {
+        let text = format!("{word}{blank}\nmore");
+        let mut layout = TextLayout::new_directed(&text, &style, None, RightToLeft);
+        layout.truncate(&text, Some(1), None, &style);
+        assert!(
+            (layout.size().width - expected).abs() < 0.01,
+            "no gap before {blank:?}"
+        );
+    }
+}
+
+#[test]
+fn natural_rtl_wrapped_rows_and_the_marker_use_the_same_left_origin() {
+    setup();
+    let style = TextStyle::default();
+    let word = "אבג";
+    let text = "אבג אבג אבג";
+    let width = TextLayout::new(word, &style, None).size().width + 0.01;
+    let mut layout = TextLayout::new(text, &style, Some(width));
+    assert_eq!(layout.line_count(), 3);
+    layout.truncate(text, Some(2), Some(width), &style);
+    let underlines = layout.underlines(Point::default());
+    assert!(!underlines.is_empty());
+    assert!(
+        underlines[0].x0.abs() < 0.01,
+        "no space before the first kept row: {underlines:?}"
+    );
+    assert!(underlines[0].x1 <= width, "the first underline fits");
+    let marker = glyph_positions(&layout)
+        .into_iter()
+        .find(|glyph| glyph.0 == ellipsis_glyph_id())
+        .unwrap();
+    assert!(
+        (marker.1 - 10.0).abs() < 0.01,
+        "the marker starts at the same origin"
+    );
+}
+
+#[test]
+fn an_invisible_direction_mark_does_not_save_the_space_before_the_marker() {
+    setup();
+    let style = TextStyle::default();
+    let text = "ABC \u{200f}\nmore";
+    let expected =
+        TextLayout::new("ABC", &style, None).size().width + style_ellipsis(&style).unwrap().width();
+    let mut layout = TextLayout::new_directed(text, &style, None, RightToLeft);
+    layout.truncate(text, Some(1), None, &style);
+    assert!(
+        (layout.size().width - expected).abs() < 0.01,
+        "no gap survives before the marker"
+    );
+}
+
+#[test]
+fn rtl_caps_keep_the_font_fallback_and_tiny_width_rules() {
+    setup();
+    let style = TextStyle::default();
+    let clipped = |layout: &TextLayout| {
+        glyph_positions(layout)
+            .into_iter()
+            .map(|glyph| glyph.0)
+            .collect::<Vec<_>>()
+    };
+    let mut layout = TextLayout::new_directed("ABCDEFG\nmore", &style, None, RightToLeft);
+    let marker = style_ellipsis(&style).unwrap();
+    layout.truncate_resolving("ABCDEFG\nmore", Some(1), Some(0.0), &style, &mut |_| None);
+    assert_eq!(clipped(&layout), [marker.glyph]);
+    assert!((layout.size().width - marker.width()).abs() < 0.01);
+    assert!(layout.underlines(Point::default()).is_empty());
+
+    layout.truncate_with("ABCDEFG\nmore", Some(1), Some(30.0), &mut |_| None);
+    assert_eq!(layout.line_count(), 1);
+    assert!(!clipped(&layout).is_empty());
+    assert!(!clipped(&layout).contains(&marker.glyph));
+    assert!(layout.size().width <= 30.0);
+
+    layout.truncate("ABCDEFG\nmore", Some(0), Some(0.0), &style);
+    assert_eq!(
+        layout.size(),
+        Size {
+            width: 0.0,
+            height: 0.0
+        }
+    );
+    assert!(clipped(&layout).is_empty());
+
+    let mut fits = TextLayout::new_directed("ABC", &style, Some(120.0), RightToLeft);
+    let before = glyph_positions(&fits);
+    fits.truncate("ABC", Some(1), Some(120.0), &style);
+    assert_eq!(glyph_positions(&fits), before);
 }
 
 /// The cut keeps or drops a grapheme cluster whole. Every flag is one
@@ -456,7 +690,7 @@ fn the_cut_never_splits_a_cluster() {
     for step in 0..120 {
         let width = 20.0 + step as f32 * 0.75;
         let mut layout = TextLayout::new(&flags, &style, Some(width));
-        layout.truncate(Some(1), Some(width), &style);
+        layout.truncate(&flags, Some(1), Some(width), &style);
         let kept = glyph_positions(&layout)
             .iter()
             .filter(|glyph| glyph.0 != ellipsis)
@@ -472,7 +706,7 @@ fn a_cap_without_a_width_keeps_the_whole_first_line() {
     setup();
     let style = TextStyle::default();
     let mut layout = TextLayout::new("Hi there\nsecond line", &style, None);
-    layout.truncate(Some(1), None, &style);
+    layout.truncate("Hi there\nsecond line", Some(1), None, &style);
 
     let mut expected: Vec<u32> = glyph_positions(&TextLayout::new("Hi there", &style, None))
         .iter()
@@ -498,7 +732,7 @@ fn a_single_line_wider_than_the_width_is_cut() {
     let width = word * 0.5;
     let mut layout = TextLayout::new("extraordinarily", &style, Some(width));
     assert_eq!(layout.line_count(), 1);
-    layout.truncate(Some(1), Some(width), &style);
+    layout.truncate("extraordinarily", Some(1), Some(width), &style);
 
     assert_eq!(
         glyph_positions(&layout).last().unwrap().0,
@@ -517,7 +751,7 @@ fn a_cut_without_any_ellipsis_still_keeps_the_cap() {
     let text = "the quick brown fox jumps over the lazy dog";
     let mut layout = TextLayout::new(text, &style, Some(120.0));
     assert!(layout.line_count() > 1);
-    layout.truncate_with(Some(1), Some(120.0), &mut |_| None);
+    layout.truncate_with(text, Some(1), Some(120.0), &mut |_| None);
 
     assert_eq!(layout.line_count(), 1);
     assert_eq!(painted_lines(&layout), 1);
@@ -542,7 +776,7 @@ fn an_ellipsis_from_another_font_paints_with_that_font() {
     let foreign = style_ellipsis(&mono).expect("the bundled mono maps an ellipsis");
     let text = "the quick brown fox jumps over the lazy dog";
     let mut layout = TextLayout::new(text, &style, Some(120.0));
-    layout.truncate_with(Some(1), Some(120.0), &mut |_| Some(foreign.clone()));
+    layout.truncate_with(text, Some(1), Some(120.0), &mut |_| Some(foreign.clone()));
 
     let runs = layout.glyph_runs_at(
         Point { x: 10.0, y: 20.0 },
@@ -589,7 +823,7 @@ fn the_cut_falls_back_to_the_style_ellipsis_resolved_once() {
 
     let mut own = TextLayout::new(text, &style, Some(120.0));
     let before = shapes();
-    own.truncate(Some(1), Some(120.0), &style);
+    own.truncate(text, Some(1), Some(120.0), &style);
     assert_eq!(
         shapes(),
         before,
@@ -598,7 +832,7 @@ fn the_cut_falls_back_to_the_style_ellipsis_resolved_once() {
 
     let mut layout = TextLayout::new(text, &style, Some(120.0));
     let before = shapes();
-    layout.truncate_resolving(Some(1), Some(120.0), &style, &mut |_| None);
+    layout.truncate_resolving(text, Some(1), Some(120.0), &style, &mut |_| None);
     assert_eq!(shapes(), before + 1, "the fallback is laid out once");
     let positions = glyph_positions(&layout);
     assert_eq!(
@@ -610,7 +844,7 @@ fn the_cut_falls_back_to_the_style_ellipsis_resolved_once() {
 
     let before = shapes();
     layout.rebreak(Some(100.0));
-    layout.truncate_resolving(Some(1), Some(100.0), &style, &mut |_| None);
+    layout.truncate_resolving(text, Some(1), Some(100.0), &style, &mut |_| None);
     assert_eq!(
         shapes(),
         before,
@@ -636,7 +870,7 @@ fn truncation_ends_an_emboldened_run_in_an_emboldened_ellipsis() {
     };
     let text = "the quick brown fox jumps over the lazy dog";
     let mut layout = TextLayout::new(text, &style, Some(120.0));
-    layout.truncate(Some(1), Some(120.0), &style);
+    layout.truncate(text, Some(1), Some(120.0), &style);
 
     let runs = layout.glyph_runs_at(Point { x: 0.0, y: 0.0 }, Color::BLACK);
     let ellipsis = runs.last().expect("the cut line paints runs");
@@ -659,7 +893,7 @@ fn an_ellipsis_in_a_variable_font_is_spaced_at_the_line_weight() {
     };
     let text = "the quick brown fox jumps over the lazy dog";
     let mut layout = TextLayout::new(text, &style, Some(120.0));
-    layout.truncate(Some(1), Some(120.0), &style);
+    layout.truncate(text, Some(1), Some(120.0), &style);
     let cut = glyph_positions(&layout);
     let dots = &cut[cut.len() - 3..];
 
@@ -759,7 +993,7 @@ fn underlines_end_where_a_truncation_cut_replaces_text() {
     let text = "the quick brown fox jumps over the lazy dog";
     let mut layout = TextLayout::new(text, &style, Some(120.0));
     assert!(layout.line_count() > 1);
-    layout.truncate(Some(1), Some(80.0), &style);
+    layout.truncate(text, Some(1), Some(80.0), &style);
     let origin = Point { x: 3.0, y: 4.0 };
 
     let rects = layout.underlines(origin);

@@ -6,7 +6,9 @@
 //! rest of Smudge sees this wrapper, the font style types this crate
 //! re-exports, and, through the run iterator, parley's own public run types.
 
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
+
+use icu_segmenter::GraphemeClusterSegmenter;
 
 use crate::glyphs::ellipsis_glyph;
 use crate::style::TextStyle;
@@ -51,8 +53,7 @@ pub(crate) struct Truncation {
     /// The number of leading lines the truncated layout keeps.
     pub(crate) kept_lines: usize,
     /// The cut of the last kept line, or `None` when that line keeps all of
-    /// itself: it has no glyph runs to cut, or the layout runs right to left
-    /// and only drops lines.
+    /// itself because it has no glyph runs to cut.
     pub(crate) cut: Option<Cut>,
     /// The width the truncated layout reports.
     pub(crate) width: f32,
@@ -65,19 +66,47 @@ pub(crate) struct Truncation {
 #[derive(Clone, Debug)]
 pub(crate) struct Cut {
     /// The index of the glyph run the cut falls into, counted over the glyph
-    /// runs of the line in visual order. The runs before it survive whole.
+    /// runs of the line in left-to-right order. The runs toward reading start
+    /// survive whole.
     pub(crate) run: usize,
-    /// The number of leading glyphs of that run the line keeps, which always
-    /// ends on a cluster boundary.
+    /// The number of glyphs kept in this run, counted from reading start.
     pub(crate) glyphs: usize,
-    /// The pen position the ellipsis starts at, relative to the layout's
-    /// left edge.
+    /// The cut boundary relative to the line offset, which can change when
+    /// the widget aligns the lines to its final content box.
     pub(crate) x: f32,
     /// The baseline of the cut line, relative to the layout's top edge.
     pub(crate) baseline: f32,
-    /// The ellipsis appended after the kept glyphs, or `None` when no font
-    /// maps one and the line ends without it.
+    /// The ellipsis at the reading end, or `None` when no font maps one.
     pub(crate) ellipsis: Option<Ellipsis>,
+}
+
+/// Placement of a cut against the final line geometry.
+#[derive(Clone, Copy)]
+pub(crate) struct CutPlacement {
+    /// The boundary in the original layout coordinates.
+    pub(crate) edge: f32,
+    /// The horizontal translation of the kept text and its boundary.
+    pub(crate) shift: f32,
+}
+
+impl Cut {
+    /// Resolves the cut boundary after line alignment. A natural RTL
+    /// paragraph in a left-aligned label keeps that alignment after chopping
+    /// off its visual left side.
+    pub(crate) fn place(&self, offset: f32, rtl: bool, aligned: bool) -> CutPlacement {
+        let edge = offset + self.x;
+        let shift = if rtl && !aligned {
+            self.ellipsis_width() - edge
+        } else {
+            0.0
+        };
+        CutPlacement { edge, shift }
+    }
+
+    /// The advance reserved for the marker.
+    pub(crate) fn ellipsis_width(&self) -> f32 {
+        self.ellipsis.as_ref().map_or(0.0, Ellipsis::width)
+    }
 }
 
 /// The ellipsis glyph truncation appends in place of cut text.
@@ -110,16 +139,15 @@ impl Ellipsis {
     }
 }
 
-/// The longest prefix of a line found so far that fits with its ellipsis.
+/// The longest stretch from the reading start that fits with its marker.
 struct Candidate {
-    /// The glyph run the prefix ends in.
+    /// The glyph run the cut falls in.
     run: usize,
-    /// The glyphs of that run the prefix keeps.
+    /// The glyphs of that run the cut keeps.
     glyphs: usize,
-    /// The pen position after the prefix.
+    /// The cut boundary relative to the line offset.
     x: f32,
-    /// The pen position after the prefix and its ellipsis, measured from the
-    /// line's start.
+    /// The advance of the kept text and its marker.
     end: f32,
 }
 
@@ -241,9 +269,10 @@ impl TextLayout {
     ///
     /// Lines after the `max_lines` first are dropped. When more lines than
     /// that result at `width`, or the last kept line is wider than `width`,
-    /// the last kept line keeps the longest prefix of whole clusters that
-    /// fits the width once the ellipsis is counted, and the ellipsis
-    /// replaces the rest of the line. Whitespace never ends the kept prefix.
+    /// the last kept line keeps whole clusters from the reading start that
+    /// fit the width once the ellipsis is counted. The ellipsis replaces
+    /// the rest of the line, on the left in a right-to-left layout. The
+    /// cut does not keep whitespace next to the marker.
     /// The ellipsis is the horizontal ellipsis, or three full stops where a
     /// font lacks it, from the font of the run it ends, or from the style's
     /// primary font when that font maps neither. When no font maps one, the
@@ -251,14 +280,12 @@ impl TextLayout {
     /// it.
     ///
     /// Without a width the last kept line stays whole and the ellipsis
-    /// follows it.
+    /// goes at its reading end.
     ///
     /// The text stays laid out whole, so a later [`TextLayout::rebreak`]
-    /// undoes the cut without reshaping. A layout whose dominant direction
-    /// is right-to-left keeps its first lines without an ellipsis, since the
-    /// ellipsis would have to lead the line rather than close it.
+    /// undoes the cut without reshaping.
     ///
-    /// `style` must be the style the layout was built with.
+    /// `text` and `style` must match the shaped layout.
     ///
     /// # Panics
     ///
@@ -267,11 +294,12 @@ impl TextLayout {
     /// another `with` call on the same thread.
     pub(crate) fn truncate(
         &mut self,
+        text: &str,
         max_lines: Option<u32>,
         width: Option<f32>,
         style: &TextStyle,
     ) {
-        self.truncate_resolving(max_lines, width, style, &mut ellipsis_glyph);
+        self.truncate_resolving(text, max_lines, width, style, &mut ellipsis_glyph);
     }
 
     /// Cuts the layout as [`TextLayout::truncate`] does, with `own`
@@ -282,13 +310,14 @@ impl TextLayout {
     /// kept with the shaped text, so later cuts and re-breaks reuse it.
     pub(crate) fn truncate_resolving(
         &mut self,
+        text: &str,
         max_lines: Option<u32>,
         width: Option<f32>,
         style: &TextStyle,
         own: &mut dyn FnMut(&parley::Run<'_, ()>) -> Option<Ellipsis>,
     ) {
         let mut fallback = self.fallback_ellipsis.take();
-        self.truncate_with(max_lines, width, &mut |run| {
+        self.truncate_with(text, max_lines, width, &mut |run| {
             own(run).or_else(|| {
                 fallback
                     .get_or_insert_with(|| style_ellipsis(style))
@@ -303,6 +332,7 @@ impl TextLayout {
     /// instance, or none when it returns `None`.
     pub(crate) fn truncate_with(
         &mut self,
+        text: &str,
         max_lines: Option<u32>,
         width: Option<f32>,
         ellipsis_for: &mut dyn FnMut(&parley::Run<'_, ()>) -> Option<Ellipsis>,
@@ -331,16 +361,13 @@ impl TextLayout {
             return;
         }
         let height = self.kept_height(kept_lines);
-        if self.layout.is_rtl() {
-            self.truncation = Some(Truncation {
-                kept_lines,
-                cut: None,
-                width: self.kept_width(kept_lines),
-                height,
-            });
-            return;
-        }
-        let Some((cut, end)) = cut_line(&line, width.unwrap_or(f32::INFINITY), ellipsis_for) else {
+        let Some((cut, advance)) = cut_line(
+            &line,
+            text,
+            self.layout.is_rtl(),
+            width.unwrap_or(f32::INFINITY),
+            ellipsis_for,
+        ) else {
             // The cut line has no glyph runs, so there is nothing to cut and
             // no ellipsis to place; the lines after it still go.
             self.truncation = Some(Truncation {
@@ -351,14 +378,39 @@ impl TextLayout {
             });
             return;
         };
+        if self.layout.is_rtl() && !aligned_rtl(&self.layout) {
+            self.layout.align(
+                Alignment::Left,
+                parley::AlignmentOptions {
+                    align_when_overflowing: true,
+                    ..Default::default()
+                },
+            );
+        }
         // The cut line reports the clusters it keeps plus the ellipsis, so
         // the lines before it alone decide the widest kept line.
         self.truncation = Some(Truncation {
             kept_lines,
             cut: Some(cut),
-            width: self.kept_width(kept_lines - 1).max(end),
+            width: self.kept_width(kept_lines - 1).max(advance),
             height,
         });
+    }
+
+    /// Returns the last kept line's cut in its current layout coordinates.
+    pub(crate) fn last_cut(&self) -> Option<(usize, CutPlacement)> {
+        let truncation = self.truncation.as_ref()?;
+        let cut = truncation.cut.as_ref()?;
+        let index = truncation.kept_lines.checked_sub(1)?;
+        let line = self.layout.get(index)?;
+        Some((
+            index,
+            cut.place(
+                line.metrics().offset,
+                self.layout.is_rtl(),
+                aligned_rtl(&self.layout),
+            ),
+        ))
     }
 
     /// Returns the widest advance of the first `kept_lines` lines, without
@@ -437,17 +489,19 @@ impl TextLayout {
     /// Each rectangle sits at the font's own underline offset and carries
     /// the font's underline thickness, at least one logical pixel. The
     /// whitespace a wrapped line ends with hangs past its end edge and is
-    /// not underlined, and on the line a truncation cut, the underline ends
-    /// where the ellipsis begins and covers only the runs that survive.
+    /// not underlined. On a truncated line the underlines cover only the
+    /// text that survives and do not extend into the ellipsis.
     pub fn underlines(&self, origin: Point) -> Vec<Rect> {
         let truncation = self.truncation.as_ref();
         let kept_lines = truncation.map_or(usize::MAX, |truncation| truncation.kept_lines);
         let rtl = self.layout.is_rtl();
         let mut underlines = Vec::new();
+        let aligned = aligned_rtl(&self.layout);
         for (line_index, line) in self.layout.lines().enumerate().take(kept_lines) {
             let cut = truncation
                 .filter(|_| line_index + 1 == kept_lines)
                 .and_then(|truncation| truncation.cut.as_ref());
+            let placed = cut.map(|cut| cut.place(line.metrics().offset, rtl, aligned));
             let hanging = line.metrics().hanging_advance;
             let items = line.items().count();
             let mut run_index = 0usize;
@@ -459,24 +513,31 @@ impl TextLayout {
                 // the paint conversion does, while the trim indices count
                 // every item. No layout carries an inline box today, so the
                 // two countings agree.
-                if cut.is_some_and(|cut| run_index > cut.run) {
+                let index = run_index;
+                run_index += 1;
+                if cut.is_some_and(|cut| !rtl && index > cut.run) {
                     break;
                 }
-                let cut_run = cut.is_some_and(|cut| run_index == cut.run);
-                run_index += 1;
+                if cut.is_some_and(|cut| rtl && index < cut.run) {
+                    continue;
+                }
                 let metrics = run.run().font_metrics();
                 let top = origin.y + run.baseline() - metrics.underline_offset;
                 let bottom = top + metrics.underline_size.max(1.0);
-                let mut left = origin.x + run.offset();
+                let mut left = run.offset();
                 let mut right = left + run.advance();
                 trim_hanging_whitespace(rtl, at, items, hanging, &mut left, &mut right);
-                if let Some(cut) = cut
-                    && cut_run
-                {
-                    right = right.min(origin.x + cut.x);
+                if let Some(placed) = placed {
+                    if rtl {
+                        left = left.max(placed.edge);
+                    } else {
+                        right = right.min(placed.edge);
+                    }
+                    left += placed.shift;
+                    right += placed.shift;
                 }
                 if right > left {
-                    underlines.push(Rect::new(left, top, right, bottom));
+                    underlines.push(Rect::new(origin.x + left, top, origin.x + right, bottom));
                 }
             }
         }
@@ -511,80 +572,157 @@ pub(crate) fn trim_hanging_whitespace(
     }
 }
 
-/// Finds the longest prefix of whole clusters of `line` that fits `width`
-/// together with the ellipsis of the run it ends in, and returns the cut
-/// with the pen position after its ellipsis. Returns `None` when the line
-/// has no glyph runs.
-///
-/// A cluster run together with the ligature continuations that share its
-/// glyphs forms one unit, so the cut never splits a cluster or a ligature.
-/// A prefix that ends in whitespace is not a cut, so the ellipsis never
-/// follows a space or a line break. The empty prefix always is one: an
-/// ellipsis wider than the width stands alone.
-///
-/// A label's text has one style, so each glyph run covers its whole run and
-/// the run's clusters account for every glyph it paints.
+/// Returns cuts that would keep only part of a grapheme split by itemization.
+/// The intervals count clusters visited from the visual right.
+fn split_grapheme_cuts(
+    runs: &[parley::GlyphRun<'_, ()>],
+    text: &str,
+    bytes: Range<usize>,
+) -> Vec<Range<usize>> {
+    if runs.len() < 2 {
+        return Vec::new();
+    }
+    let boundaries: Vec<_> = GraphemeClusterSegmenter::new()
+        .segment_str(&text[bytes.clone()])
+        .map(|boundary| boundary + bytes.start)
+        .collect();
+    let mut parts: HashMap<usize, Range<usize>> = HashMap::new();
+    let mut count = 0;
+    for cluster in runs.iter().flat_map(|run| run.run().visual_clusters()) {
+        let bytes = cluster.text_range();
+        let index = boundaries.partition_point(|&at| at <= bytes.start);
+        if index != 0
+            && index < boundaries.len()
+            && (boundaries[index - 1] != bytes.start || boundaries[index] != bytes.end)
+        {
+            let part = parts.entry(index).or_insert(count..count);
+            part.end = count;
+        }
+        count += 1;
+    }
+    let mut cuts: Vec<_> = parts
+        .into_values()
+        .map(|part| count - part.end..count - part.start)
+        .collect();
+    cuts.sort_unstable_by_key(|cut| cut.start);
+    cuts
+}
+
+/// Walks a label line from its reading start. A ligature and its continuation
+/// clusters count as one unit, and only nonblank units can border the marker.
 fn cut_line(
     line: &parley::Line<'_, ()>,
+    text: &str,
+    rtl: bool,
     width: f32,
     ellipsis_for: &mut dyn FnMut(&parley::Run<'_, ()>) -> Option<Ellipsis>,
 ) -> Option<(Cut, f32)> {
     let mut best: Option<Candidate> = None;
     let mut best_ellipsis: Option<Ellipsis> = None;
     let mut spent = 0.0f32;
-    let mut run_index = 0usize;
-    'line: for item in line.items() {
-        let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
-            continue;
-        };
+    let offset = line.metrics().offset;
+    let runs = || {
+        line.items().filter_map(|item| match item {
+            PositionedLayoutItem::GlyphRun(run) => Some(run),
+            PositionedLayoutItem::InlineBox(_) => None,
+        })
+    };
+    // The public visual iterators are forward only. Only RTL cuts need the
+    // scratch storage. An RTL run traversed backwards is already logical.
+    let reversed = rtl.then(|| runs().collect::<Vec<_>>());
+    let mut blocked = reversed
+        .as_ref()
+        .map(|runs| split_grapheme_cuts(runs, text, line.text_range()))
+        .unwrap_or_default()
+        .into_iter()
+        .peekable();
+    let mut visited = 0;
+    let backwards = reversed
+        .into_iter()
+        .flat_map(|runs| runs.into_iter().enumerate().rev());
+    let forwards = (!rtl).then(runs).into_iter().flatten().enumerate();
+    let mut reverse_clusters = Vec::new();
+    'line: for (run_index, glyph_run) in forwards.chain(backwards) {
         let run = glyph_run.run();
         let ellipsis = ellipsis_for(run);
         let dots = ellipsis.as_ref().map_or(0.0, Ellipsis::width);
+        let first = glyph_run.offset() - offset;
+        let edge = if rtl {
+            first + glyph_run.advance()
+        } else {
+            first
+        };
         if best.is_none() {
             best = Some(Candidate {
                 run: run_index,
                 glyphs: 0,
-                x: glyph_run.offset(),
+                x: edge,
                 end: dots,
             });
             best_ellipsis.clone_from(&ellipsis);
         }
         let run_start = spent;
-        let rtl = run.is_rtl();
         let mut glyphs = 0usize;
         let mut unit_glyphs = 0usize;
         let mut unit_advance = 0.0f32;
         let mut unit_blank = true;
-        let mut clusters = run.visual_clusters().peekable();
+        reverse_clusters.clear();
+        if rtl && !run.is_rtl() {
+            reverse_clusters.extend(run.visual_clusters());
+        }
+        let visual = (!rtl).then(|| run.visual_clusters()).into_iter().flatten();
+        let logical = (rtl && run.is_rtl())
+            .then(|| run.clusters())
+            .into_iter()
+            .flatten();
+        let mut clusters = visual
+            .chain(logical)
+            .chain(reverse_clusters.iter().rev().cloned())
+            .peekable();
         while let Some(cluster) = clusters.next() {
             unit_glyphs += cluster.glyphs().count();
             unit_advance += cluster.advance();
-            unit_blank &= cluster.is_space_or_nbsp() || cluster.is_hard_line_break();
-            // In visual order a left-to-right ligature starts its unit and a
-            // right-to-left one ends it.
-            let complete = if rtl {
-                !cluster.is_ligature_continuation()
+            unit_blank &= if rtl {
+                text[cluster.text_range()].chars().all(|ch| {
+                    ch.is_whitespace() || matches!(ch, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                })
             } else {
+                cluster.is_space_or_nbsp() || cluster.is_hard_line_break()
+            };
+            visited += 1;
+            // A ligature's logical start is first when the traversal and
+            // the run agree in direction, and last otherwise.
+            let complete = if rtl == run.is_rtl() {
                 clusters
                     .peek()
                     .is_none_or(|next| !next.is_ligature_continuation())
+            } else {
+                !cluster.is_ligature_continuation()
             };
             if !complete {
                 continue;
             }
-            if spent + unit_advance > width {
+            // On a reverse walk, later kerning can reduce the accumulated advance.
+            if !rtl && spent + unit_advance > width {
                 break 'line;
             }
             spent += unit_advance;
             glyphs += unit_glyphs;
-            if !unit_blank && spent + dots <= width {
+            while blocked.peek().is_some_and(|cut| cut.end <= visited) {
+                blocked.next();
+            }
+            if !unit_blank
+                && spent + dots <= width
+                && blocked.peek().is_none_or(|cut| !cut.contains(&visited))
+            {
                 if best.as_ref().is_some_and(|best| best.run != run_index) {
                     best_ellipsis.clone_from(&ellipsis);
                 }
+                let kept = spent - run_start;
                 best = Some(Candidate {
                     run: run_index,
                     glyphs,
-                    x: glyph_run.offset() + (spent - run_start),
+                    x: if rtl { edge - kept } else { edge + kept },
                     end: spent + dots,
                 });
             }
@@ -592,7 +730,6 @@ fn cut_line(
             unit_advance = 0.0;
             unit_blank = true;
         }
-        run_index += 1;
     }
     let best = best?;
     Some((
@@ -779,9 +916,9 @@ pub(crate) fn rtl_break_cue<B: Brush>(line: &parley::Line<'_, B>, range: &Range<
 pub(crate) fn rtl_range_rects<B: Brush>(
     layout: &parley::Layout<B>,
     range: Range<usize>,
-    mut emit: impl FnMut(Rect),
+    mut emit: impl FnMut(Rect, usize),
 ) {
-    for line in layout.lines() {
+    for (index, line) in layout.lines().enumerate() {
         let bytes = line.text_range();
         if bytes.start >= range.end {
             break;
@@ -794,7 +931,7 @@ pub(crate) fn rtl_range_rects<B: Brush>(
         let bottom = metrics.block_max_coord.max(metrics.content_block_max_coord);
         let mut piece = |left, right| {
             if left < right {
-                emit(Rect::new(left, top, right, bottom));
+                emit(Rect::new(left, top, right, bottom), index);
             }
         };
         let left = metrics.offset;

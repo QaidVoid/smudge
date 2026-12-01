@@ -233,7 +233,7 @@ impl Widget for Label {
                 .map(|layout| {
                     let hidden = layout.truncation.as_ref().map(|truncation| Hidden {
                         kept_lines: truncation.kept_lines,
-                        cut: truncation.cut.as_ref().map(|cut| cut.x),
+                        cut: layout.last_cut().map(|(_, cut)| cut),
                     });
                     text_runs(&layout.layout, &self.text, Point::default(), hidden, &[])
                 })
@@ -290,13 +290,13 @@ impl Widget for Label {
             if self.min_content.is_none() {
                 let painted = self.broken_width;
                 self.shape_and_break(Some(0.0));
-                let (max_lines, style) = (self.max_lines, &self.style);
+                let (max_lines, style, text) = (self.max_lines, &self.style, &self.text);
                 let size = self.layout.with_mut(|layout| {
                     let layout = layout
                         .as_mut()
                         .expect("the layout was just built or is cached");
                     if matches!(max_lines, Some(0 | 1)) {
-                        layout.truncate(max_lines, Some(0.0), style);
+                        layout.truncate(text, max_lines, Some(0.0), style);
                     }
                     layout.size()
                 });
@@ -367,6 +367,7 @@ impl Label {
                 scope_range(*range),
                 Some(layout.size().height),
                 self.direction,
+                layout.layout.is_rtl().then(|| layout.last_cut()).flatten(),
                 cx,
                 out,
             );
@@ -417,10 +418,10 @@ impl Label {
     /// the line positions in, are dropped here.
     fn shape_and_show(&mut self, max_width: Option<f32>) {
         self.shape_and_break(max_width);
-        let (max_lines, style) = (self.max_lines, &self.style);
+        let (max_lines, style, text) = (self.max_lines, &self.style, &self.text);
         self.layout.with_mut(|layout| {
             if let Some(layout) = layout.as_mut() {
-                layout.truncate(max_lines, max_width, style);
+                layout.truncate(text, max_lines, max_width, style);
             }
         });
     }
@@ -530,9 +531,9 @@ pub trait LabelExt: Sized {
     /// wider than the label, keeps its first `max_lines` and ends the last
     /// one with an ellipsis, cut back on a cluster boundary so the whole fits
     /// the width the label wraps at. A width below the ellipsis's own advance
-    /// leaves it standing alone and past the width. A right-to-left paragraph
-    /// keeps its first lines without an ellipsis, even when it contains only
-    /// Latin text. Text in fonts that map neither an ellipsis nor a full stop
+    /// leaves it standing alone and past the width. The ellipsis is on the
+    /// left in a right-to-left paragraph, including Latin text in a
+    /// right-to-left subtree. Text in fonts that map neither an ellipsis nor a full stop
     /// is truncated without an ellipsis. `None`, the default, shows
     /// every line. The accessible value keeps the full text either way. The
     /// cap can change what the label measures, so the node is laid out

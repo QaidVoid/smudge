@@ -2128,7 +2128,7 @@ impl Session<'_> {
                 let local_start = range.start.max(start) - start;
                 let local_end = range.end.min(end) - start;
                 if local_start < local_end {
-                    let emit = |area: Rect| {
+                    let mut emit = |area: Rect| {
                         let area = Rect::new(area.x0, area.y0 + y, area.x1, area.y1 + y);
                         if area.width() > 0.0 && meets(&area) {
                             f(area);
@@ -2138,7 +2138,7 @@ impl Session<'_> {
                         crate::layout::rtl_range_rects(
                             &layout.layout,
                             local_start..local_end,
-                            emit,
+                            |area, _| emit(area),
                         );
                     } else {
                         let selection = ParagraphSelection::new(

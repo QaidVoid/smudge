@@ -40,7 +40,10 @@ use web_time::Instant;
 
 use crate::chrome::{DOUBLE_CLICK_DISTANCE, DOUBLE_CLICK_TIME, SELECTION_ALPHA};
 use crate::label::{Label, LabelLayout};
-use crate::layout::{aligned_rtl, caret_rect, cursor_at_point, rtl_line_index, rtl_logical_end};
+use crate::layout::{
+    CutPlacement, TextLayout, aligned_rtl, caret_rect, cursor_at_point, rtl_cluster_edge,
+    rtl_line_index, rtl_logical_end,
+};
 use crate::rich_text::{LayoutSink, RichText};
 
 /// One end of a selection: a block and a byte offset into its text.
@@ -438,6 +441,44 @@ fn caret_in<B: Brush>(layout: &parley::Layout<B>, offset: usize, upstream: bool)
         1.0,
         aligned_rtl(layout),
     )
+}
+
+/// Projects the source caret into the cut label before asking a scroll
+/// view to reveal it. Keyboard movement still sees the whole source.
+fn label_caret(layout: &TextLayout, offset: usize, upstream: bool) -> Rect {
+    let source = &layout.layout;
+    if source.is_rtl()
+        && let Some((last, cut)) = layout.last_cut()
+    {
+        let affinity = if upstream {
+            Affinity::Upstream
+        } else {
+            Affinity::Downstream
+        };
+        let cursor = Cursor::from_byte_index(source, offset, affinity);
+        let caret = caret_rect(source, cursor, 1.0, true);
+        let index = rtl_line_index(source, cursor).unwrap_or(last);
+        if index < last {
+            return caret;
+        }
+        let x = if index == last {
+            caret.x0.max(cut.edge)
+        } else {
+            cut.edge
+        } + cut.shift;
+        let (top, bottom) = if index > last
+            && let Some(line) = source.get(last)
+        {
+            (
+                line.metrics().block_min_coord,
+                line.metrics().block_max_coord,
+            )
+        } else {
+            (caret.y0, caret.y1)
+        };
+        return Rect::new(x, top, x + caret.width(), bottom);
+    }
+    caret_in(source, offset, upstream)
 }
 
 /// Returns the offset `step` reaches from `offset` in `text`, a block with
@@ -990,14 +1031,14 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
 /// content box, in the selection color the text inputs use.
 ///
 /// A truncated text keeps its hidden lines in the layout, so the rectangles
-/// are cut below `shown`, the height of the lines it shows, when it is
-/// given. Nothing else cuts them, because the glyphs they lie under are not
-/// cut either.
+/// are cut below `shown`, the height of the lines it shows. An RTL cut
+/// also clips and translates the highlight of its last line.
 pub(crate) fn paint_selected<B: Brush>(
     layout: &parley::Layout<B>,
     range: Range<usize>,
     shown: Option<f32>,
     direction: WritingDirection,
+    rtl_cut: Option<(usize, CutPlacement)>,
     cx: &PaintCx<'_>,
     out: &mut Vec<PaintOp>,
 ) {
@@ -1007,7 +1048,16 @@ pub(crate) fn paint_selected<B: Brush>(
     };
     let origin = cx.content.origin();
     let bottom = shown.map_or(f32::INFINITY, |shown| origin.y + shown);
-    let mut emit = |area: Rect| {
+    let mut emit = |mut area: Rect, index| {
+        if let Some((line, cut)) = rtl_cut {
+            if index > line {
+                return;
+            }
+            if index == line {
+                area.x0 = area.x0.max(cut.edge) + cut.shift;
+                area.x1 += cut.shift;
+            }
+        }
         let rect = Rect::new(
             origin.x + area.x0,
             origin.y + area.y0,
@@ -1022,20 +1072,23 @@ pub(crate) fn paint_selected<B: Brush>(
             });
         }
     };
-    if direction == WritingDirection::RightToLeft {
+    if direction == WritingDirection::RightToLeft || rtl_cut.is_some() {
         crate::layout::rtl_range_rects(layout, range, emit);
     } else {
         let selection = ParagraphSelection::new(
             Cursor::from_byte_index(layout, range.start, Affinity::Downstream),
             Cursor::from_byte_index(layout, range.end, Affinity::Downstream),
         );
-        selection.geometry_with(layout, |area, _| {
-            emit(Rect::new(
-                area.x0 as f32,
-                area.y0 as f32,
-                area.x1 as f32,
-                area.y1 as f32,
-            ));
+        selection.geometry_with(layout, |area, index| {
+            emit(
+                Rect::new(
+                    area.x0 as f32,
+                    area.y0 as f32,
+                    area.x1 as f32,
+                    area.y1 as f32,
+                ),
+                index,
+            );
         });
     }
 }
@@ -1055,6 +1108,46 @@ fn hit<K, B: Brush>(key: K, layout: &parley::Layout<B>, at: Point) -> Hit<K> {
         word,
         cursor: aligned_rtl(layout).then_some(cursor),
     }
+}
+
+/// Maps pointer hits in a cut RTL line back to the uncut text. The marker
+/// has no source bytes, so it resolves to the nearby visible cluster edge.
+fn label_hit<K>(key: K, layout: &TextLayout, mut at: Point) -> Hit<K> {
+    let source = &layout.layout;
+    if source.is_rtl()
+        && let Some((index, cut)) = layout.last_cut()
+        && let Some(line) = source.get(index)
+        && at.y >= line.metrics().block_min_coord
+    {
+        at.y = at.y.min(line.metrics().block_max_coord - 0.01);
+        at.x -= cut.shift;
+        if at.x <= cut.edge {
+            let mut x = line.metrics().offset;
+            let visible = line
+                .runs()
+                .flat_map(|run| run.visual_clusters())
+                .find(|cluster| {
+                    let start = x;
+                    x += cluster.advance();
+                    start >= cut.edge - 0.01 && x > start && !cluster.is_hard_line_break()
+                });
+            let cursor = visible.map_or_else(
+                || Cursor::from_byte_index(source, line.text_range().start, Affinity::Downstream),
+                |cluster| rtl_cluster_edge(source, cluster, false),
+            );
+            let offset = cursor.index();
+            return Hit {
+                at: Endpoint {
+                    key,
+                    offset,
+                    affinity: scope_affinity(cursor),
+                },
+                word: offset..offset,
+                cursor: aligned_rtl(source).then_some(cursor),
+            };
+        }
+    }
+    hit(key, source, at)
 }
 
 /// Creates a scope whose labels and rich text paragraphs share one
@@ -1237,11 +1330,7 @@ impl Nav for LabelNav {
     }
 
     fn caret(&self, offset: usize, upstream: bool) -> Option<Rect> {
-        Some(caret_in(
-            &self.0.borrow().as_ref()?.layout,
-            offset,
-            upstream,
-        ))
+        Some(label_caret(self.0.borrow().as_ref()?, offset, upstream))
     }
 
     fn rtl(&self) -> Option<bool> {
@@ -1311,7 +1400,7 @@ impl SelectableExt for Element<Label> {
             })
             .on_drag_over(move |at| {
                 if let Some(layout) = layout.borrow().as_ref() {
-                    scope.drag_over(hit(key.clone(), &layout.layout, at));
+                    scope.drag_over(label_hit(key.clone(), layout, at));
                 }
             })
     }

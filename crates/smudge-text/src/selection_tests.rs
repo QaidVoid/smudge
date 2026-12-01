@@ -2,6 +2,49 @@ use std::rc::Rc;
 
 use super::{Endpoint, Order, block_range, carried, join, ordered};
 
+#[test]
+fn revealing_a_caret_in_a_cut_rtl_label_uses_the_painted_edge() {
+    use crate::a11y::{Hidden, text_runs};
+    use crate::layout::TextLayout;
+    use crate::{TextStyle, TextSystem};
+    use smudge_core::geometry::Point;
+
+    TextSystem::bundled_only().install();
+    let style = TextStyle::default();
+    let text = "שלום\nעוד";
+    let mut layout = TextLayout::new(text, &style, None);
+    layout.truncate(text, Some(1), None, &style);
+    let (_, cut) = layout.last_cut().expect("the first row is cut");
+    let runs = text_runs(
+        &layout.layout,
+        text,
+        Point::default(),
+        Some(Hidden {
+            kept_lines: 1,
+            cut: Some(cut),
+        }),
+        &[],
+    );
+    let visible = &runs[0];
+    let start = super::label_caret(&layout, 0, false);
+    assert!((start.x0 - visible.bounds.x1).abs() < 0.01);
+    assert!(
+        start.y0 < visible.bounds.y1,
+        "the reading start is on the first row"
+    );
+
+    let after_first_glyph = visible.bounds.x1 - visible.character_widths[0];
+    let inside = super::label_caret(&layout, 'ש'.len_utf8(), false);
+    assert!((inside.x0 - after_first_glyph).abs() < 0.01);
+
+    let hidden = super::label_caret(&layout, text.len(), true);
+    assert!((hidden.x0 - visible.bounds.x0).abs() < 0.01);
+    assert!(
+        hidden.y1 <= visible.bounds.y1,
+        "reveal stays on the visible row"
+    );
+}
+
 /// An end in the block of `key` at `offset`.
 fn end(key: u32, offset: usize) -> Endpoint<u32> {
     Endpoint {

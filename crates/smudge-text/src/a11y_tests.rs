@@ -7,7 +7,7 @@ use smudge_core::geometry::Point;
 use smudge_core::semantics::{TEXT_RUN_CAP, TextRun};
 
 use crate::a11y::{Hidden, text_runs};
-use crate::layout::TextLayout;
+use crate::layout::{CutPlacement, TextLayout};
 use crate::style::TextStyle;
 use crate::system::TextSystem;
 
@@ -224,7 +224,10 @@ fn what_a_truncation_hides_sits_at_the_cut_with_no_width() {
         Point::default(),
         Some(Hidden {
             kept_lines: 1,
-            cut: Some(cut),
+            cut: Some(CutPlacement {
+                edge: cut,
+                shift: 0.0,
+            }),
         }),
         &[],
     );

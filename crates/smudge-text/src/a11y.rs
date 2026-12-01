@@ -30,15 +30,15 @@ struct Stretch {
     characters: Vec<Character>,
 }
 
-/// What a truncated layout hides: the lines past `kept_lines`, and what of
-/// the last kept line lies right of `cut`.
+use crate::layout::CutPlacement;
+
+/// The rows and reading-end geometry a truncated label hides.
 #[derive(Clone, Copy)]
 pub(crate) struct Hidden {
     /// How many leading lines show.
     pub(crate) kept_lines: usize,
-    /// Where the last kept line is cut, relative to the layout's left
-    /// edge, or `None` when it shows whole.
-    pub(crate) cut: Option<f32>,
+    /// The last kept line's cut, or `None` when it shows whole.
+    pub(crate) cut: Option<CutPlacement>,
 }
 
 /// Returns the runs of `layout`, whose text is `text`, laid out at `origin`
@@ -94,7 +94,7 @@ pub(crate) fn text_runs<B: Brush>(
             Some(hidden) if !shown => Some(if hidden.kept_lines == 0 {
                 start_edge
             } else {
-                hidden.cut.unwrap_or(end_edge)
+                hidden.cut.map_or(end_edge, |cut| cut.edge + cut.shift)
             }),
             _ => None,
         };
@@ -104,7 +104,18 @@ pub(crate) fn text_runs<B: Brush>(
         };
         let fold = |x: f32, width: f32| match (fold_at, cut) {
             (Some(at), _) => (at, 0.0),
-            (None, Some(cut)) if x + width > cut + 0.01 => (cut, 0.0),
+            (None, Some(cut)) => {
+                let clipped = if right_to_left {
+                    x < cut.edge - 0.01
+                } else {
+                    x + width > cut.edge + 0.01
+                };
+                if clipped {
+                    (cut.edge + cut.shift, 0.0)
+                } else {
+                    (x + cut.shift, width)
+                }
+            }
             _ => (x, width),
         };
         stretches.clear();

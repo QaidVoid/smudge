@@ -23,7 +23,7 @@ use crate::layout::Ellipsis;
 use crate::layout::RichLayout;
 use crate::layout::TextLayout;
 use crate::layout::Truncation;
-use crate::layout::trim_hanging_whitespace;
+use crate::layout::{aligned_rtl, trim_hanging_whitespace};
 
 thread_local! {
     /// The font blobs already mapped out of parley's font data, keyed by the
@@ -75,9 +75,8 @@ pub(crate) fn glyph_runs<B: parley::Brush>(
 /// cut to `truncation`.
 ///
 /// `truncation` limits the conversion to a truncation's kept lines and cuts
-/// the last of them: the runs before the cut survive whole, the cut run
-/// keeps its leading glyphs, and the ellipsis follows them in a run of its
-/// own, since its font can differ from the cut run's.
+/// the last of them at the reading end. The marker has its own run because
+/// its font can differ from the cut run's.
 pub(crate) fn glyph_runs_with<B: parley::Brush>(
     layout: &parley::Layout<B>,
     origin: Point,
@@ -86,29 +85,51 @@ pub(crate) fn glyph_runs_with<B: parley::Brush>(
 ) -> Vec<GlyphRun> {
     let kept_lines = truncation.map_or(usize::MAX, |truncation| truncation.kept_lines);
     let mut runs = Vec::new();
+    let rtl = layout.is_rtl();
+    let aligned = aligned_rtl(layout);
     for (line_index, line) in layout.lines().enumerate().take(kept_lines) {
         let cut = match truncation {
             Some(truncation) if line_index + 1 == truncation.kept_lines => truncation.cut.as_ref(),
             _ => None,
         };
+        let shift = cut.map_or(0.0, |cut| {
+            let placed = cut.place(line.metrics().offset, rtl, aligned);
+            if rtl {
+                runs.extend(ellipsis_run(
+                    cut,
+                    origin,
+                    placed.edge + placed.shift - cut.ellipsis_width(),
+                    color,
+                ));
+            }
+            placed.shift
+        });
         let mut run_index = 0usize;
         for item in line.items() {
             let PositionedLayoutItem::GlyphRun(run) = item else {
                 continue;
             };
+            let index = run_index;
+            run_index += 1;
             let kept = match cut {
-                Some(cut) if run_index > cut.run => break,
-                Some(cut) if run_index == cut.run => cut.glyphs,
+                Some(cut) if !rtl && index > cut.run => break,
+                Some(cut) if rtl && index < cut.run => continue,
+                Some(cut) if index == cut.run => cut.glyphs,
                 _ => usize::MAX,
             };
-            run_index += 1;
             if kept == 0 {
                 continue;
             }
+            let skip = if rtl && kept != usize::MAX {
+                run.glyphs().count().saturating_sub(kept)
+            } else {
+                0
+            };
             let glyphs = run
                 .positioned_glyphs()
+                .skip(skip)
                 .take(kept)
-                .map(|glyph| (glyph.id, origin.x + glyph.x, origin.y + glyph.y));
+                .map(|glyph| (glyph.id, origin.x + glyph.x + shift, origin.y + glyph.y));
             runs.push(paint_run(
                 run.run().font(),
                 run.run().font_size(),
@@ -118,29 +139,29 @@ pub(crate) fn glyph_runs_with<B: parley::Brush>(
                 color,
             ));
         }
-        if let Some(Cut {
-            x,
-            baseline,
-            ellipsis: Some(ellipsis),
-            ..
-        }) = cut
-        {
-            let y = origin.y + baseline;
-            let dots = (0..ellipsis.dots).map(|dot| {
-                let dot_x = origin.x + x + dot as f32 * ellipsis.advance;
-                (ellipsis.glyph, dot_x, y)
-            });
-            runs.push(paint_run(
-                &ellipsis.font,
-                ellipsis.size,
-                ellipsis.synthesis,
-                ellipsis.coords.clone(),
-                dots,
-                color,
-            ));
+        if !rtl && let Some(cut) = cut {
+            let x = cut.place(line.metrics().offset, false, false).edge;
+            runs.extend(ellipsis_run(cut, origin, x, color));
         }
     }
     runs
+}
+
+/// Paints a marker in its own font and instance at the cut's baseline.
+fn ellipsis_run(cut: &Cut, origin: Point, x: f32, color: Color) -> Option<GlyphRun> {
+    let ellipsis = cut.ellipsis.as_ref()?;
+    let dots = (0..ellipsis.dots).map(|dot| {
+        let dot_x = origin.x + x + dot as f32 * ellipsis.advance;
+        (ellipsis.glyph, dot_x, origin.y + cut.baseline)
+    });
+    Some(paint_run(
+        &ellipsis.font,
+        ellipsis.size,
+        ellipsis.synthesis,
+        ellipsis.coords.clone(),
+        dots,
+        color,
+    ))
 }
 
 /// Converts the glyph runs of a rich layout into paint operations' runs,

@@ -162,17 +162,180 @@ fn ltr_override_keeps_auto_base_for_hebrew_first_text() {
 }
 
 #[test]
-fn latin_rtl_label_keeps_its_line_cap_without_an_ellipsis() {
+fn latin_rtl_label_places_the_ellipsis_to_the_left_of_the_kept_line() {
     let mut harness = surface(220.0, 84.0, || {
         label("ABC\nXYZ").max_lines(Some(1)).padding(px(PAD))
     });
+    harness.settle();
+    let ltr = glyphs(&mut harness);
+    assert_eq!(ltr.len(), 4);
+    let marker = ltr[3].id;
+    harness.app().set_writing_direction(Rtl);
+    for width in [220.0, 107.0] {
+        harness.app().set_viewport(
+            Size {
+                width,
+                height: 84.0,
+            },
+            1.0,
+        );
+        harness.settle();
+        let painted = glyphs(&mut harness);
+        assert_eq!(
+            painted.len(),
+            4,
+            "only the first line and its ellipsis paint"
+        );
+        assert_eq!(painted[0].id, marker);
+        let label = node(&mut harness, Role::Label);
+        let abc = run(&label, "ABC");
+        near(abc.bounds.x1, label.bounds.x1 - PAD);
+        assert!(painted[0].x < abc.bounds.x0, "the ellipsis is on the left");
+        near(run(&label, "XYZ").bounds.width(), 0.0);
+        harness.assert_matches_full_repaint();
+    }
+}
+
+#[test]
+fn a_selectable_rtl_cut_highlights_only_visible_clusters_but_copies_all_text() {
+    use smudge_core::clipboard::{Clipboard, MemoryClipboard};
+    use smudge_core::input::ClipboardAction;
+    use smudge_text::{SelectableExt, selection_scope};
+
+    let text = "ABCDEFG\nשלום אחר";
+    let mut harness = surface(64.0, 56.0, || {
+        selection_scope(
+            || Rc::from([0]),
+            move |_: &i32| text.into(),
+            move || {
+                label(text)
+                    .max_lines(Some(1))
+                    .padding(px(PAD))
+                    .selectable(0)
+            },
+        )
+    });
+    let mut clipboard = MemoryClipboard::default();
+    harness.app().set_clipboard(Box::new(clipboard.clone()));
     harness.app().set_writing_direction(Rtl);
     harness.settle();
-    let painted = glyphs(&mut harness);
-    assert_eq!(painted.len(), 3, "only the first line's glyphs paint");
-    let label = node(&mut harness, Role::Label);
-    near(run(&label, "ABC").bounds.x1, label.bounds.x1 - PAD);
-    near(run(&label, "XYZ").bounds.width(), 0.0);
+
+    let field = node(&mut harness, Role::Label);
+    assert_eq!(field.value.as_deref(), Some(text));
+    assert_eq!(
+        field
+            .text_runs
+            .iter()
+            .map(|run| run.text.as_str())
+            .collect::<String>(),
+        text
+    );
+    let latin = run(&field, "ABC");
+    let kept = latin
+        .character_widths
+        .iter()
+        .position(|width| *width > 0.0)
+        .expect("letters still paint");
+    assert!(kept > 0 && kept < 7, "the Latin run is partly cut");
+    assert!(
+        run(&field, "שלום")
+            .character_widths
+            .iter()
+            .all(|&advance| advance == 0.0)
+    );
+    let edge = latin.bounds.x0 + latin.character_positions[kept];
+    let marker = glyphs(&mut harness)[0];
+    assert!(marker.x < edge);
+    let y = center(latin.bounds).y;
+    harness.button_down(Point {
+        x: marker.x + 2.0,
+        y,
+    });
+    let end = Point {
+        x: latin.bounds.x1 - 0.25,
+        y,
+    };
+    harness.move_to(end);
+    harness.button_up(end);
+    harness.settle();
+    let selection = node(&mut harness, Role::Label)
+        .text_selection
+        .expect("drag selects the visible suffix");
+    assert_eq!(
+        selection.anchor.byte, kept,
+        "the marker hits the visible boundary"
+    );
+
+    harness.press_key_with(
+        Key::Character("a".into()),
+        Modifiers {
+            control: !cfg!(target_os = "macos"),
+            meta: cfg!(target_os = "macos"),
+            ..Modifiers::default()
+        },
+    );
+    harness.settle();
+    harness.event(InputEvent::Clipboard(ClipboardAction::Copy));
+    assert_eq!(clipboard.get().as_deref(), Some(text));
+    harness.assert_matches_full_repaint();
+
+    let frame = harness.app().frame();
+    let highlights: Vec<_> = frame
+        .list
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            DisplayItem::Op(PaintOp::FillRect { rect, color, .. }) if color.a == 96 => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(highlights.len(), 1, "only the kept row highlights");
+    near(highlights[0].x0, edge);
+    assert!(highlights[0].x0 > marker.x);
+}
+
+#[test]
+fn a_natural_rtl_cut_does_not_highlight_a_hidden_newline() {
+    use smudge_text::{SelectableExt, selection_scope};
+    let text = "שלום\nעוד";
+    let mut harness = surface(132.0, 64.0, || {
+        selection_scope(
+            || Rc::from([0]),
+            move |_: &i32| text.into(),
+            move || {
+                label(text)
+                    .max_lines(Some(1))
+                    .padding(px(PAD))
+                    .selectable(0)
+            },
+        )
+    });
+    harness.settle();
+    let field = node(&mut harness, Role::Label);
+    let visible = run(&field, "שלום").bounds;
+    harness.click(center(visible));
+    harness.press_key_with(
+        Key::Character("a".into()),
+        Modifiers {
+            control: !cfg!(target_os = "macos"),
+            meta: cfg!(target_os = "macos"),
+            ..Modifiers::default()
+        },
+    );
+    harness.settle();
+    let frame = harness.app().frame();
+    let highlights: Vec<_> = frame
+        .list
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            DisplayItem::Op(PaintOp::FillRect { rect, color, .. }) if color.a == 96 => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(highlights.len(), 1);
+    near(highlights[0].x0, visible.x0);
+    near(highlights[0].x1, visible.x1);
 }
 
 #[test]

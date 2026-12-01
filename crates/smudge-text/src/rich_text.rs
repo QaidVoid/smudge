@@ -451,6 +451,7 @@ impl Widget for RichText {
                 scope_range(*range),
                 None,
                 self.direction,
+                None,
                 cx,
                 out,
             );
