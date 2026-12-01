@@ -2012,10 +2012,10 @@ impl<W: Widget> Element<W> {
     /// part in hit testing: setting it does not make the node respond to
     /// the pointer.
     ///
-    /// A drop ends the hover: the node hears `None` when a
-    /// [`InputEvent::FileDropped`](crate::input::InputEvent::FileDropped)
-    /// arrives, before its [`on_file_drop`](Self::on_file_drop)
-    /// hears the drop.
+    /// A [`FileDropped`](crate::input::InputEvent::FileDropped) event ends
+    /// the hover even when no zone handles the drop. If still present, the
+    /// previous hover handler hears `None` before any
+    /// [`on_file_drop`](Self::on_file_drop) handler receives the files.
     pub fn on_file_hover(mut self, handler: impl FnMut(Option<&[PathBuf]>) + 'static) -> Self {
         let file = self.handlers.file.get_or_insert_with(Default::default);
         file.hover = Some(Box::new(crate::hot::wrap1_opt_ref_mut(handler)));

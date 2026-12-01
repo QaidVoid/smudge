@@ -111,10 +111,8 @@ pub enum InputEvent {
     /// Files were dropped onto the window, ending the drag that carried
     /// them.
     ///
-    /// A window that shows one drop zone still hears
-    /// [`InputEvent::FileHovered`] for every
-    /// gesture, so a zone that highlights itself while the files hover
-    /// clears the highlight when it receives this event.
+    /// This ends any active file hover even if no enabled drop zone receives
+    /// the files.
     FileDropped {
         /// The paths of the dropped files.
         paths: Vec<PathBuf>,

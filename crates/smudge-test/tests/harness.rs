@@ -345,6 +345,89 @@ fn a_disabled_zone_hears_nothing() {
     );
 }
 
+fn check_unhandled_file_drop_clears_hover(release: Point) {
+    let hovers = Rc::new(RefCell::new(Vec::new()));
+    let drops = Rc::new(RefCell::new(Vec::new()));
+    let (hovered, dropped) = (Rc::clone(&hovers), Rc::clone(&drops));
+    let mut harness = Harness::new(120.0, 80.0, 1.0, move || {
+        panel()
+            .child(
+                panel()
+                    .width(px(40.0))
+                    .height(px(30.0))
+                    .on_file_hover(move |paths| hovered.borrow_mut().push(paths.map(<[_]>::to_vec)))
+                    .on_file_drop({
+                        let dropped = Rc::clone(&dropped);
+                        move |_, _| dropped.borrow_mut().push("enabled")
+                    }),
+            )
+            .child(
+                panel()
+                    .width(px(40.0))
+                    .height(px(30.0))
+                    .disabled(true)
+                    .on_file_drop(move |_, _| dropped.borrow_mut().push("disabled")),
+            )
+    });
+    harness.frame();
+    let paths = vec![PathBuf::from("/tmp/a.txt")];
+    harness.hover_files(paths.clone(), Point { x: 10.0, y: 10.0 });
+    harness.drop_files(paths.clone(), release);
+
+    let expected = [Some(paths), None];
+    assert!(drops.borrow().is_empty(), "no zone receives the drop");
+    assert_eq!(hovers.borrow().as_slice(), expected, "the drop ends hover");
+
+    harness.event(InputEvent::FileHoverCancelled);
+    assert_eq!(hovers.borrow().as_slice(), expected, "hover ended once");
+}
+
+#[test]
+fn a_drop_on_blank_space_ends_file_hover() {
+    check_unhandled_file_drop_clears_hover(Point { x: 100.0, y: 70.0 });
+}
+
+#[test]
+fn a_drop_on_a_disabled_zone_ends_file_hover() {
+    check_unhandled_file_drop_clears_hover(Point { x: 50.0, y: 10.0 });
+}
+
+#[test]
+fn a_drop_in_another_zone_clears_the_previous_hover_before_delivery() {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (hovered, dropped) = (Rc::clone(&events), Rc::clone(&events));
+    let mut harness = Harness::new(120.0, 80.0, 1.0, move || {
+        panel()
+            .child(
+                panel()
+                    .width(px(40.0))
+                    .height(px(30.0))
+                    .on_file_hover(move |paths| {
+                        hovered.borrow_mut().push(if paths.is_some() {
+                            "left hover"
+                        } else {
+                            "left clear"
+                        });
+                    }),
+            )
+            .child(
+                panel()
+                    .width(px(40.0))
+                    .height(px(30.0))
+                    .on_file_drop(move |_, _| dropped.borrow_mut().push("right drop")),
+            )
+    });
+    harness.frame();
+    let paths = vec![PathBuf::from("/tmp/a.txt")];
+    harness.hover_files(paths.clone(), Point { x: 10.0, y: 10.0 });
+    harness.drop_files(paths, Point { x: 50.0, y: 10.0 });
+
+    assert_eq!(
+        events.borrow().as_slice(),
+        ["left hover", "left clear", "right drop"]
+    );
+}
+
 #[test]
 fn a_drop_clears_the_hovered_zone_and_delivers_to_its_own() {
     let left = Rc::new(RefCell::new(Vec::new()));

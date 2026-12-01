@@ -1961,19 +1961,20 @@ impl WidgetTree {
     ///
     /// The zone that receives it is the deepest enabled node under
     /// `position` that sets `on_file_drop`, so a zone inside a zone takes
-    /// the drop and the one around it hears nothing. The hover of the zone
-    /// that heard it ends, and the zone hears `None` before the drop.
+    /// the drop and the one around it hears nothing. A drop always ends
+    /// the current file hover, even when no zone receives the files.
     pub(crate) fn file_drop(&mut self, paths: &[PathBuf], position: Point) {
-        let Some(id) = self.file_target(position, |h| {
+        let target = self.file_target(position, |h| {
             h.file.as_ref().is_some_and(|f| f.drop.is_some())
-        }) else {
+        });
+        self.clear_file_hover();
+        let Some(id) = target else {
             return;
         };
         let local = self.local_position(id, position);
         let Some(owner) = self.owner(id).cloned() else {
             return;
         };
-        self.clear_file_hover();
         owner.with(|| {
             if let Some(on_file_drop) = self
                 .nodes
