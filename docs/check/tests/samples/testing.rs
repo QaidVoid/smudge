@@ -57,6 +57,62 @@ fn a_press_repaints_the_button_and_the_label_only() {
     assert_eq!(app.stats().nodes_painted, 2);
 }
 
+mod space_toggles_the_focused_checkbox {
+    use smudge::core::app::{App, AppConfig, RepaintMode};
+    use smudge::core::input::{InputEvent, Key, KeyEvent, Modifiers};
+    use smudge::core::semantics::{Checked, Role};
+    use smudge::prelude::*;
+    use smudge::widgets::checkbox;
+
+    #[test]
+    fn space_toggles_the_focused_checkbox() {
+        TextSystem::bundled_only().install();
+
+        let wrap = RwSignal::new(false);
+        let toggled = wrap.clone();
+        let mut app = App::new(
+            AppConfig {
+                viewport: Size { width: 240.0, height: 80.0 },
+                scale: 1.0,
+                clear_color: Color::WHITE,
+                repaint: RepaintMode::Damage,
+            },
+            move || column().padding(px(16.0)).child(checkbox("Wrap lines", toggled.clone())),
+        );
+        app.frame();
+
+        let checkbox = |app: &mut App| {
+            app.semantics_nodes()
+                .into_iter()
+                .find(|node| node.role == Role::CheckBox && node.label.as_deref() == Some("Wrap lines"))
+                .expect("the checkbox is projected with its name")
+        };
+        assert_eq!(checkbox(&mut app).checked, Some(Checked::False));
+
+        let press = |app: &mut App, key: Key| {
+            for pressed in [true, false] {
+                app.handle_event(InputEvent::Key(KeyEvent {
+                    key: key.clone(),
+                    pressed,
+                    repeat: false,
+                    modifiers: Modifiers::default(),
+                    text: None,
+                }));
+            }
+        };
+        press(&mut app, Key::Tab);
+        press(&mut app, Key::Space);
+        app.frame();
+
+        assert!(wrap.get(), "Space toggled the bound signal");
+        assert_eq!(
+            checkbox(&mut app).checked,
+            Some(Checked::True),
+            "and the state a reader hears"
+        );
+    }
+}
+
 fn app_for_pixels() -> App {
     App::new(
         AppConfig {

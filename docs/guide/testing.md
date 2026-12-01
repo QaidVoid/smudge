@@ -53,6 +53,83 @@ fn a_press_repaints_the_button_and_the_label_only() {
 
 `app.frame()` runs one whole frame and returns its `FrameOutput`: the display list, the damage rectangles and the scale. `app.stats()` describes the frame that just ran.
 
+## Testing what a control does
+
+A pointer coordinate pins the test to where the layout happened to put a
+control, and it breaks when padding changes. The accessibility projection is
+public, so a test can find a control by the role and name a screen reader
+hears, then drive it the way a keyboard does.
+
+```rust
+use smudge::core::app::{App, AppConfig, RepaintMode};
+use smudge::core::input::{InputEvent, Key, KeyEvent, Modifiers};
+use smudge::core::semantics::{Checked, Role};
+use smudge::prelude::*;
+use smudge::widgets::checkbox;
+
+#[test]
+fn space_toggles_the_focused_checkbox() {
+    TextSystem::bundled_only().install();
+
+    let wrap = RwSignal::new(false);
+    let toggled = wrap.clone();
+    let mut app = App::new(
+        AppConfig {
+            viewport: Size { width: 240.0, height: 80.0 },
+            scale: 1.0,
+            clear_color: Color::WHITE,
+            repaint: RepaintMode::Damage,
+        },
+        move || column().padding(px(16.0)).child(checkbox("Wrap lines", toggled.clone())),
+    );
+    app.frame();
+
+    let checkbox = |app: &mut App| {
+        app.semantics_nodes()
+            .into_iter()
+            .find(|node| node.role == Role::CheckBox && node.label.as_deref() == Some("Wrap lines"))
+            .expect("the checkbox is projected with its name")
+    };
+    assert_eq!(checkbox(&mut app).checked, Some(Checked::False));
+
+    let press = |app: &mut App, key: Key| {
+        for pressed in [true, false] {
+            app.handle_event(InputEvent::Key(KeyEvent {
+                key: key.clone(),
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::default(),
+                text: None,
+            }));
+        }
+    };
+    press(&mut app, Key::Tab);
+    press(&mut app, Key::Space);
+    app.frame();
+
+    assert!(wrap.get(), "Space toggled the bound signal");
+    assert_eq!(
+        checkbox(&mut app).checked,
+        Some(Checked::True),
+        "and the state a reader hears"
+    );
+}
+```
+
+Tab moves the focus to the checkbox because it is focusable, and Space runs
+its press handler. The test proves the keyboard path end to end: the focus
+order, the key, the write to the signal, and the state the projection
+reports on the next frame.
+
+`App::press(id)` is the shortcut when a test only cares that a control acts.
+It sends the accessibility activation a screen reader sends, so the handler
+runs without a focus or a key. Use it for a control's effect, and the
+keyboard path above for the way a keyboard user reaches that effect.
+
+Neither replaces a screen reader. The projection is the same tree the window
+hands to one, but a test never hears speech, moves the reader's cursor, or
+sees how the platform reports a name. Those stay a manual check.
+
 ## Frame statistics
 
 | Field | Meaning |
