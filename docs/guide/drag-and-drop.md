@@ -2,7 +2,7 @@
 
 ## Drops from the desktop
 
-Use `on_file_hover` to highlight a drop zone and `on_file_drop` to receive the paths. A hover report passes `Some(paths)`, which can be empty on Wayland. A report that moves the hover away, a cancellation, or a reported drop ends the hover. This includes a reported drop outside every drop zone. The previous hover handler, if still present, receives `None` before any drop handler runs. The deepest enabled element under the reported position with the corresponding handler receives the event. The drop handler receives paths and a position in logical pixels relative to the element's top left.
+Use `on_file_hover` to highlight a drop zone and `on_file_drop` to receive the paths. A hover report passes `Some(paths)`. On Wayland, entry and motion use positions reported by the compositor and pass `Some(&[])`. The paths arrive only on drop. A report that moves the hover away, a cancellation, or a reported drop ends the hover. This includes a reported drop outside every drop zone. The previous hover handler, if still present, receives `None` before any drop handler runs. The deepest enabled element under the reported position with the corresponding handler receives the event. The drop handler receives paths and a position in logical pixels relative to the element's top left.
 
 ```rust
 use std::path::PathBuf;

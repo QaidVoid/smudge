@@ -1,10 +1,129 @@
-//! Tests for the URI list of a file manager and the paths it yields.
+//! Headless tests for Wayland file drag events and URI lists.
 
+use std::cell::RefCell;
 use std::io::Write;
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
-use super::{READ_LIMIT, paths_from_uri_list, read_to_end};
+use smudge_core::geometry::Point;
+use smudge_core::input::InputEvent;
+use smudge_core::style::px;
+use smudge_core::widget::panel;
+use smudge_test::Harness;
+use wayland_client::protocol::{wl_data_device, wl_data_offer};
+use wayland_client::{ConnectError, Connection, Dispatch, Proxy};
+
+use super::{DndState, DragOffer, READ_LIMIT, paths_from_uri_list, read_to_end};
+
+fn simulate_drag(files: bool) -> Option<impl FnMut(wl_data_device::Event) -> Vec<InputEvent>> {
+    // A closed peer gives the inert proxies a backend without a compositor.
+    let (socket, peer) = UnixStream::pair().expect("a local socket pair");
+    drop(peer);
+    let conn = match Connection::from_socket(socket) {
+        Ok(conn) => conn,
+        Err(ConnectError::NoWaylandLib) => {
+            eprintln!("skipped: the Wayland client library is unavailable");
+            return None;
+        }
+        Err(error) => panic!("cannot create the inert Wayland backend: {error}"),
+    };
+    let queue = conn.new_event_queue::<DndState>();
+    let backend = conn.backend().downgrade();
+    let device = wl_data_device::WlDataDevice::inert(backend.clone());
+    let mut state = DndState {
+        offer: Some(DragOffer {
+            offer: wl_data_offer::WlDataOffer::inert(backend),
+            serial: 1,
+            files,
+        }),
+        ..DndState::default()
+    };
+    Some(move |event| {
+        DndState::event(&mut state, &device, event, &(), &conn, &queue.handle());
+        std::mem::take(&mut state.events)
+    })
+}
+
+#[test]
+fn file_drag_motion_moves_hover_between_zones_until_leave() {
+    let Some(mut dispatch) = simulate_drag(true) else {
+        return;
+    };
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let mut harness = Harness::new(120.0, 80.0, 1.0, {
+        let heard = heard.clone();
+        move || {
+            let zone = |name| {
+                panel().width(px(40.0)).height(px(30.0)).on_file_hover({
+                    let heard = heard.clone();
+                    move |paths| heard.borrow_mut().push((name, paths.map(<[_]>::to_vec)))
+                })
+            };
+            panel().child(zone("left")).child(zone("right"))
+        }
+    });
+    harness.frame();
+    // The fixture starts after a file offer was accepted at entry.
+    harness.hover_files(Vec::new(), Point { x: 10.0, y: 10.0 });
+
+    let motion = || wl_data_device::Event::Motion {
+        time: 2,
+        x: 50.25,
+        y: 10.5,
+    };
+    let events = dispatch(motion());
+    assert!(
+        matches!(
+            events.as_slice(),
+            [InputEvent::FileHovered { paths, position }]
+                if paths.is_empty() && *position == Point { x: 50.25, y: 10.5 }
+        ),
+        "unexpected motion events: {events:?}"
+    );
+    for event in events {
+        harness.event(event);
+    }
+    assert_eq!(
+        heard.borrow().as_slice(),
+        [
+            ("left", Some(Vec::new())),
+            ("left", None),
+            ("right", Some(Vec::new()))
+        ]
+    );
+
+    for event in dispatch(wl_data_device::Event::Leave) {
+        harness.event(event);
+    }
+    assert_eq!(
+        heard.borrow().as_slice(),
+        [
+            ("left", Some(Vec::new())),
+            ("left", None),
+            ("right", Some(Vec::new())),
+            ("right", None)
+        ]
+    );
+    assert!(
+        dispatch(motion()).is_empty(),
+        "motion after leave must not restart hover"
+    );
+}
+
+#[test]
+fn non_file_drag_motion_does_not_report_file_hover() {
+    let Some(mut dispatch) = simulate_drag(false) else {
+        return;
+    };
+    let events = dispatch(wl_data_device::Event::Motion {
+        time: 2,
+        x: 50.25,
+        y: 10.5,
+    });
+    assert!(events.is_empty(), "unexpected motion events: {events:?}");
+}
 
 #[test]
 fn a_plain_list_yields_the_paths_of_its_file_uris() {

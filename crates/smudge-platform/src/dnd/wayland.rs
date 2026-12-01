@@ -406,6 +406,12 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for DndState {
                     x: x as f32,
                     y: y as f32,
                 };
+                if state.offer.as_ref().is_some_and(|drag| drag.files) {
+                    state.events.push(InputEvent::FileHovered {
+                        paths: Vec::new(),
+                        position: state.position,
+                    });
+                }
             }
             wl_data_device::Event::Leave => {
                 if let Some(offer) = state.offer.take() {
