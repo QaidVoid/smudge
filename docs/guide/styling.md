@@ -27,7 +27,7 @@ let card = panel()
 | `text_color` | The color of the node's own text, on a label or an input. A container ignores it; use `style_children` or `provide_text_style` to color the text below it. |
 | `underline` | Whether a label's text draws an underline, in its text color. A rich text paragraph underlines only its link spans; a container ignores it. |
 
-`Color::rgb(r, g, b)` and `Color::rgba(r, g, b, a)` take 8-bit sRGB channels. `Color::WHITE`, `Color::BLACK` and `Color::TRANSPARENT` are predefined.
+`Color::rgb(r, g, b)` and `Color::rgba(r, g, b, a)` take 8-bit sRGB channels. `Color::hsl(h, s, l)` and `Color::hsla(h, s, l, a)` build a color the way a palette is written down: `h` in degrees, `s` and `l` from 0 to 1, both clamped, and `Color::hsl(214.0, 0.77, 0.53)` is a sky blue. `Color::WHITE`, `Color::BLACK` and `Color::TRANSPARENT` are predefined.
 
 Where two sides of different widths meet at a rounded corner, the border's inner edge curves as a quarter ellipse whose radii are the corner radius less each side's width, so the band narrows smoothly along the curve from the wider side to the narrower one.
 
@@ -59,7 +59,7 @@ let surface = panel()
 
 The four kind colors mark a success, something to know, a warning and a failure, and each `*_SURFACE` is the background for content of that kind, a tint of its color mixed over the surface color that text in the `TEXT` color reads on. A toast of a kind uses them for its border and background.
 
-The built-in widgets use tokens throughout, so they follow the theme with no extra code. `Theme::light()` and `Theme::dark()` are the two built-in themes.
+The built-in widgets use tokens throughout, so they follow the theme with no extra code. `Theme::light()` and `Theme::dark()` are the two built-in themes. A theme of your own sets each color with `Color::rgb`, `Color::rgba`, `Color::hsl` or `Color::hsla`, so a palette written as hue, saturation and lightness goes in as it is.
 
 ### Switching the theme
 

@@ -230,3 +230,140 @@ fn from_logical_rounds_outward_at_a_fractional_scale() {
         })
     );
 }
+
+/// A palette written as hue, saturation and lightness with the 8-bit color
+/// each entry converts to.
+const PALETTE: [(f32, f32, f32, Color); 17] = [
+    (230.0, 0.15, 0.98, Color::rgb(249, 249, 251)),
+    (230.0, 0.10, 0.95, Color::rgb(241, 241, 244)),
+    (240.0, 0.10, 0.13, Color::rgb(30, 30, 36)),
+    (230.0, 0.08, 0.45, Color::rgb(106, 109, 124)),
+    (214.0, 0.77, 0.53, Color::rgb(43, 123, 227)),
+    (230.0, 0.12, 0.85, Color::rgb(212, 214, 221)),
+    (230.0, 0.10, 0.90, Color::rgb(227, 228, 232)),
+    (155.0, 0.63, 0.38, Color::rgb(36, 158, 107)),
+    (2.0, 0.58, 0.55, Color::rgb(207, 78, 74)),
+    (220.0, 0.15, 0.09, Color::rgb(20, 22, 26)),
+    (220.0, 0.12, 0.13, Color::rgb(29, 32, 37)),
+    (220.0, 0.10, 0.93, Color::rgb(235, 237, 239)),
+    (220.0, 0.08, 0.55, Color::rgb(131, 137, 149)),
+    (214.0, 0.85, 0.65, Color::rgb(90, 156, 242)),
+    (220.0, 0.12, 0.22, Color::rgb(49, 54, 63)),
+    (220.0, 0.10, 0.18, Color::rgb(41, 44, 50)),
+    (37.0, 0.70, 0.52, Color::rgb(218, 153, 47)),
+];
+
+#[test]
+fn hsl_converts_a_palette() {
+    for (hue, saturation, lightness, expected) in PALETTE {
+        assert_eq!(
+            Color::hsl(hue, saturation, lightness),
+            expected,
+            "hsl({hue}, {saturation}, {lightness})"
+        );
+    }
+}
+
+#[test]
+fn hsl_gives_the_primaries_at_full_saturation() {
+    const PRIMARIES: [(f32, (u8, u8, u8)); 6] = [
+        (0.0, (255, 0, 0)),
+        (60.0, (255, 255, 0)),
+        (120.0, (0, 255, 0)),
+        (180.0, (0, 255, 255)),
+        (240.0, (0, 0, 255)),
+        (300.0, (255, 0, 255)),
+    ];
+    for (hue, expected) in PRIMARIES {
+        let color = Color::hsl(hue, 1.0, 0.5);
+        assert_eq!((color.r, color.g, color.b), expected, "hue {hue}");
+    }
+}
+
+#[test]
+fn hsl_gives_gray_at_zero_saturation() {
+    let white = Color::hsl(90.0, 0.0, 1.0);
+    let black = Color::hsl(90.0, 0.0, 0.0);
+    let gray = Color::hsl(90.0, 0.0, 0.5);
+    assert_eq!((white.r, white.g, white.b, white.a), (255, 255, 255, 255));
+    assert_eq!((black.r, black.g, black.b), (0, 0, 0));
+    assert_eq!((gray.r, gray.g, gray.b), (128, 128, 128));
+}
+
+#[test]
+fn hsl_wraps_the_hue() {
+    for saturation in [0.0, 0.3, 1.0] {
+        for lightness in [0.1, 0.5, 0.9] {
+            assert_eq!(
+                Color::hsl(370.0, saturation, lightness),
+                Color::hsl(10.0, saturation, lightness),
+                "a hue over 360 wraps"
+            );
+            assert_eq!(
+                Color::hsl(-50.0, saturation, lightness),
+                Color::hsl(310.0, saturation, lightness),
+                "a negative hue wraps"
+            );
+        }
+    }
+}
+
+#[test]
+fn hsl_clamps_its_inputs_and_reads_non_finite_values_as_zero() {
+    let white = Color::hsl(120.0, 1.5, 1.2);
+    let black = Color::hsl(120.0, 0.5, -0.2);
+    assert_eq!((white.r, white.g, white.b), (255, 255, 255));
+    assert_eq!((black.r, black.g, black.b), (0, 0, 0));
+    assert_eq!(
+        Color::hsl(90.0, 1.5, 0.25),
+        Color::hsl(90.0, 1.0, 0.25),
+        "a saturation over 1 clamps to full"
+    );
+    assert_eq!(
+        Color::hsl(0.0, -0.5, 0.5),
+        Color::hsl(0.0, 0.0, 0.5),
+        "a negative saturation clamps to none"
+    );
+    assert_eq!(
+        Color::hsl(f32::NAN, 1.0, 0.7),
+        Color::hsl(0.0, 1.0, 0.7),
+        "a NaN hue reads as zero"
+    );
+    assert_eq!(
+        Color::hsl(120.0, 1.0, f32::NAN),
+        Color::BLACK,
+        "a NaN lightness reads as black"
+    );
+    assert_eq!(
+        Color::hsl(120.0, 1.0, f32::INFINITY),
+        Color::BLACK,
+        "an infinite lightness reads as zero too"
+    );
+    assert_eq!(
+        Color::hsl(120.0, f32::NEG_INFINITY, 0.5),
+        Color::hsl(120.0, 0.0, 0.5),
+        "a negative infinite saturation reads as zero"
+    );
+    assert_eq!(
+        Color::hsl(120.0, f32::INFINITY, 0.5),
+        Color::hsl(120.0, 0.0, 0.5),
+        "a positive infinite saturation reads as zero too"
+    );
+    assert_eq!(
+        Color::hsl(f32::INFINITY, 1.0, 0.7),
+        Color::hsl(0.0, 1.0, 0.7),
+        "an infinite hue reads as zero"
+    );
+}
+
+#[test]
+fn hsla_keeps_its_alpha_and_hsl_builds_a_const() {
+    const SKY: Color = Color::hsl(214.0, 0.77, 0.53);
+    let translucent = Color::hsla(214.0, 0.77, 0.53, 77);
+    assert_eq!(SKY, Color::rgb(43, 123, 227));
+    assert_eq!(
+        (translucent.r, translucent.g, translucent.b, translucent.a),
+        (43, 123, 227, 77)
+    );
+    assert!(Color::hsl(0.0, 0.0, 0.0).is_opaque());
+}

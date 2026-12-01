@@ -330,10 +330,77 @@ impl Color {
         Color { r, g, b, a }
     }
 
+    /// Creates a fully opaque color from hue, saturation and lightness, the
+    /// way a palette is written down.
+    ///
+    /// `hue` is in degrees and wraps into `0..360`. `saturation` and
+    /// `lightness` are in `0..=1` and are clamped. A value that is not
+    /// finite, a NaN or an infinity, reads as zero, so a NaN lightness gives
+    /// black. The conversion is the one CSS defines, and each channel is
+    /// rounded half up.
+    ///
+    /// ```
+    /// # use smudge_core::geometry::Color;
+    /// let sky = Color::hsl(214.0, 0.77, 0.53);
+    /// assert_eq!(sky, Color::rgb(43, 123, 227));
+    /// ```
+    pub const fn hsl(hue: f32, saturation: f32, lightness: f32) -> Color {
+        let (r, g, b) = hsl_channels(hue, saturation, lightness);
+        Color::rgb(r, g, b)
+    }
+
+    /// Creates a color with alpha `alpha` from hue, saturation and lightness.
+    ///
+    /// The arguments follow [`Color::hsl`]: `hue` in degrees, `saturation`
+    /// and `lightness` in `0..=1` and clamped, and a value that is not
+    /// finite reads as zero.
+    ///
+    /// ```
+    /// # use smudge_core::geometry::Color;
+    /// let veil = Color::hsla(214.0, 0.77, 0.53, 51);
+    /// assert_eq!((veil.r, veil.g, veil.b, veil.a), (43, 123, 227, 51));
+    /// ```
+    pub const fn hsla(hue: f32, saturation: f32, lightness: f32, alpha: u8) -> Color {
+        let (r, g, b) = hsl_channels(hue, saturation, lightness);
+        Color { r, g, b, a: alpha }
+    }
+
     /// Returns `true` when the color is fully opaque.
     pub const fn is_opaque(self) -> bool {
         self.a == 255
     }
+}
+
+/// Reads a value that is not finite as zero.
+const fn finite_or_zero(value: f32) -> f32 {
+    if value.is_finite() { value } else { 0.0 }
+}
+
+/// Converts hue in degrees, saturation and lightness to 8-bit channels, as
+/// [`Color::hsl`] describes.
+const fn hsl_channels(hue: f32, saturation: f32, lightness: f32) -> (u8, u8, u8) {
+    let hue = finite_or_zero(hue) % 360.0;
+    let hue = if hue < 0.0 { hue + 360.0 } else { hue };
+    let saturation = finite_or_zero(saturation).clamp(0.0, 1.0);
+    let lightness = finite_or_zero(lightness).clamp(0.0, 1.0);
+    let chroma = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
+    let x = chroma * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
+    let m = lightness - chroma / 2.0;
+    let (red, green, blue) = match (hue / 60.0) as u32 {
+        0 => (chroma, x, 0.0),
+        1 => (x, chroma, 0.0),
+        2 => (0.0, chroma, x),
+        3 => (0.0, x, chroma),
+        4 => (x, 0.0, chroma),
+        _ => (chroma, 0.0, x),
+    };
+    (channel(red, m), channel(green, m), channel(blue, m))
+}
+
+/// Scales a component with the offset `m` to 8 bits. The component is zero
+/// or more after the clamps, so adding a half and truncating rounds half up.
+const fn channel(component: f32, m: f32) -> u8 {
+    ((component + m) * 255.0 + 0.5) as u8
 }
 
 /// The corner radii of a rounded rectangle, in logical pixels.
