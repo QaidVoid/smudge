@@ -74,8 +74,26 @@ impl ColorToken {
     /// The translucent color that dims the window behind a modal dialog.
     pub const BACKDROP: ColorToken = ColorToken("backdrop");
     /// The color that marks a value the app rejects, as the border of an
-    /// invalid field.
+    /// invalid field, and the border of a toast that reports a failure.
     pub const ERROR: ColorToken = ColorToken("error");
+    /// The color of the border of a toast that reports a success.
+    pub const SUCCESS: ColorToken = ColorToken("success");
+    /// The color of the border of a toast that reports something to know.
+    pub const INFO: ColorToken = ColorToken("info");
+    /// The color of the border of a toast that reports a risk.
+    pub const WARNING: ColorToken = ColorToken("warning");
+    /// The background for content that reports a success, such as a toast of
+    /// that kind. Text in the `TEXT` color keeps its contrast on it.
+    pub const SUCCESS_SURFACE: ColorToken = ColorToken("success_surface");
+    /// The background for content that reports something to know, such as a
+    /// toast of that kind. Text in the `TEXT` color keeps its contrast on it.
+    pub const INFO_SURFACE: ColorToken = ColorToken("info_surface");
+    /// The background for content that reports a risk, such as a toast of
+    /// that kind. Text in the `TEXT` color keeps its contrast on it.
+    pub const WARNING_SURFACE: ColorToken = ColorToken("warning_surface");
+    /// The background for content that reports a failure, such as a toast of
+    /// that kind. Text in the `TEXT` color keeps its contrast on it.
+    pub const ERROR_SURFACE: ColorToken = ColorToken("error_surface");
 }
 
 /// Whether the system would rather show light or dark colors.
@@ -351,6 +369,13 @@ impl Theme {
                 (ColorToken::FOCUS_RING, Color::rgb(0, 120, 215)),
                 (ColorToken::BACKDROP, Color::rgba(0, 0, 0, 100)),
                 (ColorToken::ERROR, Color::rgb(196, 30, 58)),
+                (ColorToken::SUCCESS, Color::rgb(22, 163, 74)),
+                (ColorToken::INFO, Color::rgb(2, 132, 199)),
+                (ColorToken::WARNING, Color::rgb(217, 119, 6)),
+                (ColorToken::SUCCESS_SURFACE, Color::rgb(227, 244, 233)),
+                (ColorToken::INFO_SURFACE, Color::rgb(225, 240, 248)),
+                (ColorToken::WARNING_SURFACE, Color::rgb(250, 239, 225)),
+                (ColorToken::ERROR_SURFACE, Color::rgb(248, 228, 231)),
             ],
             [
                 (RadiusToken::SMALL, 2.0),
@@ -379,6 +404,13 @@ impl Theme {
                 (ColorToken::FOCUS_RING, Color::rgb(77, 163, 255)),
                 (ColorToken::BACKDROP, Color::rgba(0, 0, 0, 150)),
                 (ColorToken::ERROR, Color::rgb(255, 107, 120)),
+                (ColorToken::SUCCESS, Color::rgb(74, 222, 128)),
+                (ColorToken::INFO, Color::rgb(56, 189, 248)),
+                (ColorToken::WARNING, Color::rgb(251, 191, 36)),
+                (ColorToken::SUCCESS_SURFACE, Color::rgb(37, 61, 46)),
+                (ColorToken::INFO_SURFACE, Color::rgb(34, 55, 65)),
+                (ColorToken::WARNING_SURFACE, Color::rgb(65, 56, 31)),
+                (ColorToken::ERROR_SURFACE, Color::rgb(66, 42, 44)),
             ],
             [
                 (RadiusToken::SMALL, 2.0),

@@ -53,7 +53,11 @@ let surface = panel()
 | `ACCENT`, `ACCENT_HOVER`, `ACCENT_PRESSED`, `ACCENT_TEXT` | `LARGE` |
 | `BORDER`, `FOCUS_RING` | |
 | `LINK` | |
-| `ERROR`, `BACKDROP` | |
+| `ERROR`, `SUCCESS`, `INFO`, `WARNING` | |
+| `ERROR_SURFACE`, `SUCCESS_SURFACE`, `INFO_SURFACE`, `WARNING_SURFACE` | |
+| `BACKDROP` | |
+
+The four kind colors mark a success, something to know, a warning and a failure, and each `*_SURFACE` is the background for content of that kind, a tint of its color mixed over the surface color that text in the `TEXT` color reads on. A toast of a kind uses them for its border and background.
 
 The built-in widgets use tokens throughout, so they follow the theme with no extra code. `Theme::light()` and `Theme::dark()` are the two built-in themes.
 

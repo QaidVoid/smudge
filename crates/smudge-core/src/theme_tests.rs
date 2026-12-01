@@ -2,10 +2,11 @@ use crate::geometry::Color;
 use crate::theme::{ColorToken, ColorValue, RadiusToken, RadiusValue, Theme};
 
 /// Every built-in color token, for tests that walk them all.
-const COLOR_TOKENS: [ColorToken; 14] = [
+const COLOR_TOKENS: [ColorToken; 22] = [
     ColorToken::SURFACE,
     ColorToken::SURFACE_HOVER,
     ColorToken::SURFACE_PRESSED,
+    ColorToken::SURFACE_SELECTED,
     ColorToken::TEXT,
     ColorToken::TEXT_MUTED,
     ColorToken::ACCENT,
@@ -16,6 +17,13 @@ const COLOR_TOKENS: [ColorToken; 14] = [
     ColorToken::LINK,
     ColorToken::FOCUS_RING,
     ColorToken::ERROR,
+    ColorToken::SUCCESS,
+    ColorToken::INFO,
+    ColorToken::WARNING,
+    ColorToken::SUCCESS_SURFACE,
+    ColorToken::INFO_SURFACE,
+    ColorToken::WARNING_SURFACE,
+    ColorToken::ERROR_SURFACE,
     ColorToken::BACKDROP,
 ];
 

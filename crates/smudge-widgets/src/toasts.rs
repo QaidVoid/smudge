@@ -24,6 +24,46 @@ pub const TOAST_DURATION: Duration = Duration::from_secs(4);
 /// The most toasts that show at once. A new one closes the oldest.
 pub const MAX_TOASTS: usize = 4;
 
+/// What a toast reports, which sets the colors of its card.
+///
+/// A toast of a kind draws a border in the kind's color on a tint of it
+/// mixed over the surface color, light in a light theme and dark in a dark
+/// one, so the user sees at a glance whether the message is good news, a
+/// warning or a failure. A screen reader hears the message alone, so word it
+/// for what it reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToastKind {
+    /// Something worked.
+    Success,
+    /// Something worth knowing, neither good nor bad.
+    Info,
+    /// Something may go wrong.
+    Warning,
+    /// Something failed. A screen reader speaks it at once.
+    Error,
+}
+
+impl ToastKind {
+    /// The tokens of the border and of the background of a toast of this
+    /// kind.
+    fn tokens(self) -> (ColorToken, ColorToken) {
+        match self {
+            ToastKind::Success => (ColorToken::SUCCESS, ColorToken::SUCCESS_SURFACE),
+            ToastKind::Info => (ColorToken::INFO, ColorToken::INFO_SURFACE),
+            ToastKind::Warning => (ColorToken::WARNING, ColorToken::WARNING_SURFACE),
+            ToastKind::Error => (ColorToken::ERROR, ColorToken::ERROR_SURFACE),
+        }
+    }
+
+    /// How urgently a screen reader speaks a toast of this kind.
+    fn politeness(self) -> Politeness {
+        match self {
+            ToastKind::Error => Politeness::Assertive,
+            _ => Politeness::Polite,
+        }
+    }
+}
+
 /// One toast the host shows.
 #[derive(Clone, Debug, PartialEq)]
 struct Toast {
@@ -31,6 +71,8 @@ struct Toast {
     id: u64,
     /// What it says.
     message: String,
+    /// Its kind, which sets its colors. `None` for a toast of no kind.
+    kind: Option<ToastKind>,
     /// How long it shows while the pointer is not over it.
     duration: Duration,
 }
@@ -40,7 +82,7 @@ struct Toast {
 ///
 /// A toast never takes the keyboard focus. A screen reader hears it through
 /// the host's announcer, politely, or at once for one shown with
-/// [`Toasts::show_urgent`].
+/// [`Toasts::show_urgent`] or [`Toasts::show_kind`] with [`ToastKind::Error`].
 #[derive(Clone)]
 pub struct Toasts {
     /// The toasts that show, oldest first.
@@ -73,25 +115,49 @@ impl Toasts {
     /// sent, on the thread the window runs on. A toast beyond
     /// [`MAX_TOASTS`] closes the oldest.
     pub fn show(&self, message: impl Into<String>) {
-        self.push(message.into(), TOAST_DURATION, Politeness::Polite);
+        self.push(message.into(), None, TOAST_DURATION, Politeness::Polite);
     }
 
     /// Shows `message` for `duration`, as [`Toasts::show`] does. A duration
     /// too long for the clock to count, such as [`Duration::MAX`], keeps the
     /// toast until it is pressed.
     pub fn show_for(&self, message: impl Into<String>, duration: Duration) {
-        self.push(message.into(), duration, Politeness::Polite);
+        self.push(message.into(), None, duration, Politeness::Polite);
     }
 
     /// Shows `message` for [`TOAST_DURATION`] and has a screen reader speak
     /// it at once, interrupting what it was saying, for what the user must
     /// hear now.
     pub fn show_urgent(&self, message: impl Into<String>) {
-        self.push(message.into(), TOAST_DURATION, Politeness::Assertive);
+        self.push(message.into(), None, TOAST_DURATION, Politeness::Assertive);
+    }
+
+    /// Shows `message` for [`TOAST_DURATION`] in the colors of its `kind`: a
+    /// border in the kind's color on a tint of it mixed over the surface
+    /// color, from the theme's `SUCCESS`, `INFO`, `WARNING` and `ERROR`
+    /// tokens and their surfaces.
+    ///
+    /// An error is spoken at once, as [`Toasts::show_urgent`] does, and the
+    /// other kinds politely. The reader hears the message alone, so word it
+    /// for what it reports.
+    pub fn show_kind(&self, kind: ToastKind, message: impl Into<String>) {
+        self.show_kind_for(kind, message, TOAST_DURATION);
+    }
+
+    /// Shows `message` in the colors of its `kind` for `duration`, as
+    /// [`Toasts::show_kind`] and [`Toasts::show_for`] do.
+    pub fn show_kind_for(&self, kind: ToastKind, message: impl Into<String>, duration: Duration) {
+        self.push(message.into(), Some(kind), duration, kind.politeness());
     }
 
     /// Shows a toast and announces it.
-    fn push(&self, message: String, duration: Duration, politeness: Politeness) {
+    fn push(
+        &self,
+        message: String,
+        kind: Option<ToastKind>,
+        duration: Duration,
+        politeness: Politeness,
+    ) {
         let id = self.next.get();
         self.next.set(id.wrapping_add(1));
         self.announcer.announce(message.clone(), politeness);
@@ -99,6 +165,7 @@ impl Toasts {
             shown.push(Toast {
                 id,
                 message,
+                kind,
                 duration,
             });
             while shown.len() > MAX_TOASTS {
@@ -217,6 +284,10 @@ fn toast(toasts: &Toasts, id: u64) -> Element<Panel> {
         wait: Cell::new(0),
     });
     countdown.start(toasts, id);
+    let (border, background) = match shown.kind {
+        Some(kind) => kind.tokens(),
+        None => (ColorToken::BORDER, ColorToken::SURFACE),
+    };
     let (hovered, pressed) = (toasts.clone(), toasts.clone());
     row()
         .min_width(px(160.0))
@@ -225,9 +296,9 @@ fn toast(toasts: &Toasts, id: u64) -> Element<Panel> {
             width: 14.0,
             height: 10.0,
         })
-        .background(ColorToken::SURFACE)
+        .background(background)
         .border(1.0)
-        .border_color(ColorToken::BORDER)
+        .border_color(border)
         .corner_radius(RadiusToken::LARGE)
         .on_hover(move |inside| {
             if inside {

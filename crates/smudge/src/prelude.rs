@@ -125,10 +125,10 @@ pub use smudge_text::{
 };
 pub use smudge_widgets::{
     ButtonExt, Canvas, Column, Field, FieldExt, ImageView, Modal, Painter, Progress, RadioGroup,
-    RangeSlider, ScrollAxis, ScrollExt, ScrollView, Spinner, Split, SplitExt, TableView, Toasts,
-    TreeView, button, canvas, collapsible, color_picker, column, field, grid, hyperlink, image,
-    modal, progress, radio_group, range_slider, row, scroll, separator, spacer, spinner, split,
-    stack, table, toast_host, tree_view, virtual_list,
+    RangeSlider, ScrollAxis, ScrollExt, ScrollView, Spinner, Split, SplitExt, TableView, ToastKind,
+    Toasts, TreeView, button, canvas, collapsible, color_picker, column, field, grid, hyperlink,
+    image, modal, progress, radio_group, range_slider, row, scroll, separator, spacer, spinner,
+    split, stack, table, toast_host, tree_view, virtual_list,
 };
 
 #[cfg(feature = "window")]

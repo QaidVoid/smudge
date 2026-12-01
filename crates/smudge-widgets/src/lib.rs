@@ -73,7 +73,7 @@ pub use separator::separator;
 pub use split::{Split, SplitExt, split};
 pub use table::{Column, ROW_HEIGHT, TableView, table};
 pub use tabs::{Tabs, tabs};
-pub use toasts::{MAX_TOASTS, TOAST_DURATION, Toasts, toast_host};
+pub use toasts::{MAX_TOASTS, TOAST_DURATION, ToastKind, Toasts, toast_host};
 pub use tree_view::{TreeView, tree_view};
 pub use virtual_list::virtual_list;
 pub use virtual_list_keyed::{reorderable_list, virtual_column_keyed, virtual_list_keyed};

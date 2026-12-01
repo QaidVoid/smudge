@@ -2,12 +2,13 @@
 
 use std::time::Duration;
 
-use smudge_core::geometry::Point;
+use smudge_core::geometry::{Color, Point};
 use smudge_core::reactive::RwSignal;
 use smudge_core::semantics::Politeness;
+use smudge_core::theme::{ColorToken, Theme};
 use smudge_test::Harness;
 use smudge_text::{TextSystem, text_input};
-use smudge_widgets::{MAX_TOASTS, Toasts, column, toast_host};
+use smudge_widgets::{MAX_TOASTS, ToastKind, Toasts, column, toast_host};
 
 /// A window of 400 by 300 with a field that holds the focus and the toast
 /// host, and the handle that shows toasts in it.
@@ -139,6 +140,245 @@ fn a_press_closes_a_toast_and_a_fifth_closes_the_oldest() {
     harness.settle();
     assert_eq!(shown(&mut harness), ["Toast 1", "Toast 2", "Toast 3"]);
     harness.assert_matches_full_repaint();
+}
+
+/// The opaque `color` as the surface stores it.
+fn rgba(color: Color) -> Option<[u8; 4]> {
+    Some([color.r, color.g, color.b, color.a])
+}
+
+/// The four kinds with the tokens of their cards and their messages.
+const KINDS: [(ToastKind, ColorToken, ColorToken, &str); 4] = [
+    (
+        ToastKind::Success,
+        ColorToken::SUCCESS,
+        ColorToken::SUCCESS_SURFACE,
+        "Toast success",
+    ),
+    (
+        ToastKind::Info,
+        ColorToken::INFO,
+        ColorToken::INFO_SURFACE,
+        "Toast info",
+    ),
+    (
+        ToastKind::Warning,
+        ColorToken::WARNING,
+        ColorToken::WARNING_SURFACE,
+        "Toast warning",
+    ),
+    (
+        ToastKind::Error,
+        ColorToken::ERROR,
+        ColorToken::ERROR_SURFACE,
+        "Toast error",
+    ),
+];
+
+/// Shows one toast of each kind and returns, for each, a pixel on the top
+/// border of its card and one inside it, to the right of its text.
+fn kind_pixels(harness: &mut Harness, toasts: &Toasts) -> [(Point, Point); 4] {
+    for (kind, _, _, message) in KINDS {
+        toasts.show_kind(kind, message);
+    }
+    harness.settle();
+    let mut pixels = [(Point { x: 0.0, y: 0.0 }, Point { x: 0.0, y: 0.0 }); 4];
+    for (slot, (_, _, _, message)) in KINDS.iter().enumerate() {
+        let label = harness
+            .app()
+            .semantics_nodes()
+            .into_iter()
+            .find(|node| node.value.as_deref() == Some(*message))
+            .expect("the toast shows")
+            .bounds;
+        // The card has a 10 px padding and a 1 px border above its text, and
+        // a 14 px padding to the right of it.
+        pixels[slot] = (
+            Point {
+                x: (label.x0 + label.x1) / 2.0,
+                y: label.y0 - 11.0,
+            },
+            Point {
+                x: label.x1 + 6.0,
+                y: (label.y0 + label.y1) / 2.0,
+            },
+        );
+    }
+    pixels
+}
+
+/// Reads the border and background pixels of the four toasts, top to bottom.
+fn read(harness: &Harness, pixels: &[(Point, Point); 4]) -> Vec<[Option<[u8; 4]>; 2]> {
+    pixels
+        .iter()
+        .map(|(border, background)| {
+            let at = |point: &Point| harness.pixel(point.x.floor() as u32, point.y.floor() as u32);
+            [at(border), at(background)]
+        })
+        .collect()
+}
+
+#[test]
+fn a_toast_of_a_kind_draws_in_the_kind_colors() {
+    for theme in [Theme::light(), Theme::dark()] {
+        let (mut harness, toasts) = scene();
+        harness.app().set_theme(theme.clone());
+        harness.settle();
+        let pixels = kind_pixels(&mut harness, &toasts);
+        let read = read(&harness, &pixels);
+
+        for (((kind, border, background, _), pixel), (sampled, _)) in
+            KINDS.iter().zip(&read).zip(&pixels)
+        {
+            assert_eq!(
+                pixel[0],
+                rgba(theme.color(*border)),
+                "the {kind:?} border, sampled at {sampled:?}"
+            );
+            assert_eq!(
+                pixel[1],
+                rgba(theme.color(*background)),
+                "the {kind:?} background, sampled at {sampled:?}"
+            );
+        }
+
+        let borders: Vec<_> = read.iter().map(|pixel| pixel[0]).collect();
+        let backgrounds: Vec<_> = read.iter().map(|pixel| pixel[1]).collect();
+        for (index, kind) in KINDS.iter().enumerate() {
+            assert_ne!(
+                borders[index],
+                rgba(theme.color(ColorToken::BORDER)),
+                "the {kind:?} border is not the plain border"
+            );
+            assert_ne!(
+                backgrounds[index],
+                rgba(theme.color(ColorToken::SURFACE)),
+                "the {kind:?} background is not the plain surface"
+            );
+            for other in 0..index {
+                assert_ne!(
+                    borders[index], borders[other],
+                    "the {kind:?} border differs from the {:?} border",
+                    KINDS[other].0
+                );
+                assert_ne!(
+                    backgrounds[index], backgrounds[other],
+                    "the {kind:?} background differs from the {:?} background",
+                    KINDS[other].0
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_toast_with_no_kind_keeps_its_look() {
+    for theme in [Theme::light(), Theme::dark()] {
+        let (mut harness, toasts) = scene();
+        harness.app().set_theme(theme.clone());
+        harness.settle();
+        toasts.show("Toast plain");
+        harness.settle();
+        let label = harness
+            .app()
+            .semantics_nodes()
+            .into_iter()
+            .find(|node| node.value.as_deref() == Some("Toast plain"))
+            .expect("the toast shows")
+            .bounds;
+        let (x, y) = ((label.x0 + label.x1) / 2.0, label.y0 - 11.0);
+        assert_eq!(
+            harness.pixel(x as u32, y as u32),
+            rgba(theme.color(ColorToken::BORDER))
+        );
+        let (x, y) = (label.x1 + 6.0, (label.y0 + label.y1) / 2.0);
+        assert_eq!(
+            harness.pixel(x as u32, y as u32),
+            rgba(theme.color(ColorToken::SURFACE))
+        );
+    }
+}
+
+#[test]
+fn a_kinds_colors_follow_a_theme_switch() {
+    let (mut harness, toasts) = scene();
+    let pixels = kind_pixels(&mut harness, &toasts);
+    assert_eq!(
+        read(&harness, &pixels)[0][0],
+        rgba(Theme::light().color(ColorToken::SUCCESS))
+    );
+
+    harness.app().set_theme(Theme::dark());
+    harness.settle();
+
+    let read = read(&harness, &pixels);
+    for (((_, border, background, _), pixel), (sampled, _)) in KINDS.iter().zip(&read).zip(&pixels)
+    {
+        let theme = Theme::dark();
+        assert_eq!(pixel[0], rgba(theme.color(*border)), "at {sampled:?}");
+        assert_eq!(pixel[1], rgba(theme.color(*background)), "at {sampled:?}");
+    }
+    assert_eq!(
+        shown(&mut harness),
+        [
+            "Toast success",
+            "Toast info",
+            "Toast warning",
+            "Toast error"
+        ],
+        "no new toast was shown"
+    );
+}
+
+#[test]
+fn an_error_is_announced_at_once_and_the_other_kinds_politely() {
+    let (mut harness, toasts) = scene();
+    harness.app().take_a11y_changes();
+
+    for (kind, _, _, message) in KINDS {
+        toasts.show_kind(kind, message);
+    }
+    harness.settle();
+    wait(&mut harness, 100);
+
+    let spoken: Vec<(String, Politeness)> = harness
+        .app()
+        .take_a11y_changes()
+        .announcements
+        .into_iter()
+        .map(|announcement| (announcement.message, announcement.politeness))
+        .collect();
+    assert_eq!(
+        spoken,
+        [
+            (String::from("Toast success"), Politeness::Polite),
+            (String::from("Toast info"), Politeness::Polite),
+            (String::from("Toast warning"), Politeness::Polite),
+            (String::from("Toast error"), Politeness::Assertive),
+        ]
+    );
+}
+
+#[test]
+fn show_kind_for_leaves_after_its_time() {
+    let (mut harness, toasts) = scene();
+    toasts.show_kind_for(
+        ToastKind::Warning,
+        "Toast brief",
+        Duration::from_millis(500),
+    );
+    harness.settle();
+    wait(&mut harness, 400);
+    assert_eq!(
+        shown(&mut harness),
+        ["Toast brief"],
+        "still there at 400 ms"
+    );
+    wait(&mut harness, 200);
+    assert!(
+        shown(&mut harness).is_empty(),
+        "gone after its own duration"
+    );
 }
 
 #[test]

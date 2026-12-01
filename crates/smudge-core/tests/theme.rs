@@ -407,3 +407,49 @@ fn a_node_that_paints_nothing_is_not_repainted_by_a_theme_switch() {
         "a panel with a token radius but nothing to fill or stroke shows no theme value"
     );
 }
+
+/// The relative luminance of an opaque sRGB color, as the Web Content
+/// Accessibility Guidelines define it.
+fn luminance(color: Color) -> f64 {
+    let channel = |value: u8| {
+        let value = f64::from(value) / 255.0;
+        if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b)
+}
+
+/// The contrast ratio of two opaque colors, never below 1.
+fn contrast(first: Color, second: Color) -> f64 {
+    let (first, second) = (luminance(first), luminance(second));
+    let (lighter, darker) = (first.max(second), first.min(second));
+    (lighter + 0.05) / (darker + 0.05)
+}
+
+#[test]
+fn the_kind_colors_keep_their_contrast_in_both_themes() {
+    let kinds = [
+        (ColorToken::SUCCESS, ColorToken::SUCCESS_SURFACE),
+        (ColorToken::INFO, ColorToken::INFO_SURFACE),
+        (ColorToken::WARNING, ColorToken::WARNING_SURFACE),
+        (ColorToken::ERROR, ColorToken::ERROR_SURFACE),
+    ];
+    for theme in [Theme::light(), Theme::dark()] {
+        let surface = theme.color(ColorToken::SURFACE);
+        let text = theme.color(ColorToken::TEXT);
+        for (border, background) in kinds {
+            let (border, background) = (theme.color(border), theme.color(background));
+            assert!(
+                contrast(border, surface) >= 3.0,
+                "the border {border:?} stands out from {surface:?}"
+            );
+            assert!(
+                contrast(text, background) >= 4.5,
+                "the text {text:?} reads on {background:?}"
+            );
+        }
+    }
+}

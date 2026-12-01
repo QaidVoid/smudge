@@ -453,6 +453,8 @@ let page = column()
 
 A toast shows for four seconds, `show_for` sets another time, and a press closes it sooner. Its timer pauses while the pointer is over it. At most four show at once, the newest at the bottom, and a fifth closes the oldest. A toast never takes the focus: a screen reader hears it through the host's announcer, politely, or at once with `show_urgent`. Call `show` on the window's thread, from a handler or from the handler of a message a worker sent.
 
+A toast of a kind shows what it reports in its colors: `show_kind(ToastKind::Error, "The export failed")` draws a border in the error color on a tint of it, and `show_kind_for` sets its time too. `Success`, `Info`, `Warning` and `Error` each take their own colors from the theme, in light and in dark. An error is spoken at once, as `show_urgent` does, and the other kinds politely. The reader hears the message alone, so word each message for what it reports, since its colors say nothing to a reader.
+
 Every popup, menu, tooltip, dialog and toast draws in a layer of its own kind: the app's popups and then its tooltips, then each dialog in the order it opened, with what opens from inside it above it, and the toasts above everything. Losing the window's input focus closes popups and tooltips, and leaves dialogs and toasts open.
 
 ## Separators and hyperlinks
