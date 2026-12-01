@@ -4,40 +4,22 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use js_sys::{Object, Promise, Reflect};
+use js_sys::{Object, Reflect};
 use smudge::prelude::*;
 use wasm_bindgen::{JsCast, JsValue};
-use wasm_bindgen_futures::JsFuture;
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 use web_sys::{
     CanvasRenderingContext2d, ClipboardEvent, ClipboardEventInit, DataTransfer, EventTarget,
-    HtmlCanvasElement, KeyboardEvent, KeyboardEventInit, PointerEvent, PointerEventInit, Window,
+    HtmlCanvasElement, KeyboardEvent, KeyboardEventInit, PointerEvent, PointerEventInit,
 };
 
 #[path = "../../../crates/smudge/examples/form/view.rs"]
 mod view;
 
+mod support;
+use support::wait_for_present;
+
 wasm_bindgen_test_configure!(run_in_browser);
-
-async fn next_frame(window: &Window) {
-    JsFuture::from(Promise::new(&mut |resolve, _| {
-        window
-            .request_animation_frame(&resolve)
-            .expect("request an animation frame");
-    }))
-    .await
-    .expect("receive an animation frame");
-}
-
-async fn wait_for_present(window: &Window, frames: &Cell<u32>, previous: u32) {
-    for _ in 0..120 {
-        next_frame(window).await;
-        if frames.get() > previous {
-            return;
-        }
-    }
-    panic!("the form did not present a new frame");
-}
 
 fn region(
     canvas: &HtmlCanvasElement,

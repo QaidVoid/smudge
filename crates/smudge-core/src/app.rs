@@ -650,10 +650,10 @@ impl App {
     /// Follows the system color scheme, switching the app's theme and the
     /// color the surface starts from when it changes.
     ///
-    /// The windowing layer reports the scheme the desktop holds, and reports
-    /// again whenever it changes; while the app follows, a light report
-    /// paints `light` over `light_clear` and a dark report paints `dark`
-    /// over `dark_clear`. Both clear colors are used opaque, whatever alpha
+    /// The windowing layer reports the desktop or browser's color scheme
+    /// and reports again whenever it changes. While the app follows, a light
+    /// report paints `light` over `light_clear` and a dark report paints
+    /// `dark` over `dark_clear`. Both clear colors are used opaque, whatever alpha
     /// they carry, because presentation copies only the color channels, so
     /// a translucent one cannot fail a frame later. Following
     /// replaces what [`App::set_theme`] last

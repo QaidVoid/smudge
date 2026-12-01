@@ -157,10 +157,10 @@ jobs:
           printf '{"moz:firefoxOptions":{"binary":"%s/firefox/firefox"}}\n' "$RUNNER_TEMP" > webdriver.json
           echo "GECKODRIVER=$RUNNER_TEMP/geckodriver" >> "$GITHUB_ENV"
           echo "WASM_BINDGEN_TEST_WEBDRIVER_JSON=$RUNNER_TEMP/webdriver.json" >> "$GITHUB_ENV"
-      - name: Run headless smoke test
+      - name: Run headless smoke tests
         run: |
           cargo fmt --manifest-path tests/web/Cargo.toml -- --check
-          time cargo test --locked --manifest-path tests/web/Cargo.toml --target wasm32-unknown-unknown --test form
+          time cargo test --locked --manifest-path tests/web/Cargo.toml --target wasm32-unknown-unknown --test form --test theme
       - name: Enforce web example size budget
         if: matrix.browser == 'chromium'
         run: |

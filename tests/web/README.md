@@ -3,8 +3,9 @@
 The standalone test crate mounts the form example in a real browser. It checks
 that the primary button paints and that DOM pointer and keyboard input update
 the bound name and repaint the field. It also dispatches synthetic clipboard
-events to check copy, cut and paste without using the system clipboard. The
-workspace gates do not run it.
+events to check copy, cut and paste without using the system clipboard. A
+separate fixture checks the first dark frame and a live preference change to
+light by reading the canvas. The workspace gates do not run these tests.
 
 Install the `wasm32-unknown-unknown` Rust target and the `wasm-bindgen` tools
 matching the version in this crate's lockfile. Run from the repository root,
@@ -15,7 +16,7 @@ unset GECKODRIVER CHROMEDRIVER GECKODRIVER_REMOTE CHROMEDRIVER_REMOTE NO_HEADLES
 export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner
 export GECKODRIVER=/path/to/geckodriver # Firefox
 # Or: export CHROMEDRIVER=/path/to/chromedriver
-cargo test --locked --manifest-path tests/web/Cargo.toml --target wasm32-unknown-unknown --test form
+cargo test --locked --manifest-path tests/web/Cargo.toml --target wasm32-unknown-unknown --test form --test theme
 ```
 
 If the driver cannot locate the browser, set

@@ -160,6 +160,24 @@ fn following_the_color_scheme_switches_the_theme_and_the_clear_color() {
 }
 
 #[test]
+fn scheme_reports_leave_an_explicit_theme_and_clear_color_unchanged() {
+    let clear = Color::rgb(10, 30, 60);
+    let mut harness = Harness::with_clear_color(100.0, 60.0, 1.0, clear, token_scene);
+    let surface = Color::rgb(90, 10, 45);
+    let mut theme = Theme::dark();
+    theme.colors.insert(ColorToken::SURFACE.0, surface);
+    let expected = plain_harness_on(clear, surface);
+    harness.app().set_theme(theme);
+    harness.app().set_color_scheme(ColorScheme::Light);
+    harness.frame();
+    harness.assert_matches(&expected);
+
+    harness.app().set_color_scheme(ColorScheme::Dark);
+    harness.frame();
+    harness.assert_matches(&expected);
+}
+
+#[test]
 fn a_translucent_clear_color_of_the_follower_is_used_opaque() {
     // Presentation copies only the color channels, so a translucent clear
     // color would fail the frame that switches to it; the follower takes

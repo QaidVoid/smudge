@@ -1066,12 +1066,9 @@ where
             watch_reduced_motion(&mut app, &self.proxy);
         }
 
-        // The window system reports the theme itself on macOS and Windows,
-        // so the scheme is read from the window whatever the app does with
-        // it: an app that follows later still starts on the desktop's
-        // answer, and one that never follows keeps only the report. Later
-        // changes arrive with the window's events.
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        // Read the initial scheme before the first frame, even if the app
+        // only starts following later. Subsequent reports arrive as events.
+        #[cfg(any(target_os = "macos", target_os = "windows", target_arch = "wasm32"))]
         if let Some(theme) = window.theme() {
             app.set_color_scheme(color_scheme(theme));
         }
@@ -1741,7 +1738,7 @@ where
             // The window system reports a theme change on the platforms whose
             // themes are real; the arm is kept off Linux, whose stub would
             // clobber a scheme the settings portal reported.
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_arch = "wasm32"))]
             WindowEvent::ThemeChanged(theme) => {
                 if let Some(state) = self.state.as_mut() {
                     state.app.set_color_scheme(color_scheme(theme));
@@ -2462,7 +2459,7 @@ fn watch_motion_query(proxy: winit::event_loop::EventLoopProxy<UserEvent>) {
 }
 
 /// The app's color scheme for the theme the window system reports.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_arch = "wasm32"))]
 fn color_scheme(theme: winit::window::Theme) -> smudge_core::theme::ColorScheme {
     match theme {
         winit::window::Theme::Light => smudge_core::theme::ColorScheme::Light,

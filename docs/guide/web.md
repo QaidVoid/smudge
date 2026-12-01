@@ -11,6 +11,7 @@
 - The window commands `start_move`, `start_resize`, `toggle_maximize` and `close` do nothing, because the page owns the canvas, and `commands::maximized()` stays `false`. `commands::position()` returns `None`. `WindowOptions::position`, `maximized`, `decorations` and `app_id` have no effect, and `min_size` becomes the canvas's minimum size.
 - `with_window_handles` returns an error, since there is no native window to parent a dialog to.
 - Copy, cut and paste transfer plain text when the canvas has focus. They use the browser's clipboard events, not background clipboard access. Password fields can paste but cannot copy or cut their contents.
+- Apps that call `App::follow_color_scheme` use the browser's `prefers-color-scheme` preference for the first frame and switch when it changes. Apps that do not opt in keep the theme they set themselves.
 - There is no screen reader support yet. See [Known limits](/reference/limits).
 
 ## Build
@@ -88,10 +89,12 @@ python3 -m http.server 8000
 
 On pushes to `main` and pull requests targeting it, the web CI job runs the form in headless Firefox and Chromium. It checks that the button draws, typing updates the field and repaints its text, and synthetic copy, cut and paste events transfer plain text. The tests do not use the system clipboard. To check that separately, copy between the form and a text field in another tab in both browsers.
 
-The workspace gates compile the web target but do not run browsers. To run the smoke test locally, set up the matching runner and a browser driver using the [browser test instructions](https://github.com/QaidVoid/smudge/tree/main/tests/web#browser-smoke-tests). Then run this from the repository root:
+A separate browser test checks that a canvas following the color scheme starts in dark mode and repaints with the light theme and clear color when the simulated preference changes.
+
+The workspace gates compile the web target but do not run browsers. To run the smoke tests locally, set up the matching runner and a browser driver using the [browser test instructions](https://github.com/QaidVoid/smudge/tree/main/tests/web#browser-smoke-tests). Then run this from the repository root:
 
 ```sh
-cargo test --locked --manifest-path tests/web/Cargo.toml --target wasm32-unknown-unknown --test form
+cargo test --locked --manifest-path tests/web/Cargo.toml --target wasm32-unknown-unknown --test form --test theme
 ```
 
 ## Size
