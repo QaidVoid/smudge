@@ -443,6 +443,47 @@ fn a_cached_byte_hit_is_immediate_and_refreshes_the_lru_order() {
     assert_ne!(evicted.image().expect("image decoded again").id(), other_id);
 }
 
+#[cfg(all(feature = "svg", not(target_arch = "wasm32")))]
+#[test]
+fn svg_bytes_are_cached_by_content_and_size() {
+    let svg: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 4"><rect width="8" height="4" fill="#ff0000" opacity=".5"/></svg>"##;
+    let mut harness = Harness::new(20.0, 20.0, 1.0, panel);
+    let done = wake_when_done(&mut harness);
+    let first = in_app(&mut harness, || load_svg_bytes(svg, 8.0));
+    assert_eq!(first.state(), LoadState::Loading);
+    wait_for_images(&mut harness, &done, std::slice::from_ref(&first));
+    let first_id = first.image().expect("the bytes rendered").id();
+
+    let again = in_app(&mut harness, || load_svg_bytes(svg, 8.0));
+    let LoadState::Ready(image) = again.state() else {
+        panic!("equal bytes at the same size are ready at once");
+    };
+    assert_eq!(image.id(), first_id, "the same pixels, not a second render");
+
+    let green = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 4"><rect width="8" height="4" fill="#00ff00" opacity=".5"/></svg>"##;
+    assert_eq!(green.len(), svg.len(), "only the content differs");
+    let other_content = in_app(&mut harness, || load_svg_bytes(green, 8.0));
+    assert_eq!(
+        other_content.state(),
+        LoadState::Loading,
+        "other bytes at the same size render again"
+    );
+    wait_for_images(&mut harness, &done, std::slice::from_ref(&other_content));
+    let other_content = other_content.image().expect("the other document rendered");
+    assert_eq!(&other_content.pixels()[..4], &[0, 128, 0, 128]);
+
+    let other = in_app(&mut harness, || load_svg_bytes(svg, 12.0));
+    assert_eq!(
+        other.state(),
+        LoadState::Loading,
+        "another size renders again"
+    );
+    wait_for_images(&mut harness, &done, std::slice::from_ref(&other));
+    let other = other.image().expect("the other size rendered");
+    assert_eq!((other.width(), other.height()), (12, 6));
+    assert_ne!(other.id(), first_id);
+}
+
 #[cfg(feature = "png")]
 #[test]
 fn eviction_prefers_unheld_images_over_older_held_images() {

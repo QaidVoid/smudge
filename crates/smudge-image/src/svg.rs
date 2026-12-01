@@ -7,8 +7,11 @@ use smudge_core::image::Image;
 use smudge_core::reactive::{Owner, RenderEffect, prelude::*};
 use smudge_core::window;
 
+use crate::cache::Key;
 use crate::decode::{MAX_SIDE, buffer, rgba_len};
-use crate::{FileFormat, ImageError, ImageSource, Job, Source, Waiter, app_cache, submit};
+use crate::{
+    FileFormat, ImageError, ImageSource, Job, Source, Waiter, app_cache, start_bytes, submit,
+};
 
 pub(super) const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
 
@@ -58,6 +61,67 @@ pub(super) fn load(path: &Path, size: f32) -> ImageSource {
                     waiter,
                 ),
             );
+        });
+    });
+    ImageSource(Some(source))
+}
+
+pub(super) fn load_bytes(bytes: impl AsRef<[u8]> + Into<Vec<u8>>, size: f32) -> ImageSource {
+    let Some(root) = Owner::app_root() else {
+        return ImageSource(None);
+    };
+    if bytes.as_ref().len() > MAX_INPUT_BYTES {
+        return ImageSource(Some(Source::new(&root, Some(Err(ImageError::TooLarge)))));
+    }
+    let cache = app_cache(&root);
+    let hash = cache.hash(bytes.as_ref());
+    let bytes = bytes.into();
+    let source = Source::new(&root, None);
+    let weak = Rc::downgrade(&source);
+    let send = source.receiver();
+    let mut last = None;
+    let mut active = None;
+    source.owner.with(|| {
+        RenderEffect::new(move || {
+            let Some(source) = weak.upgrade() else {
+                return;
+            };
+            let pixels = physical_size(size, window::scale());
+            if last == Some(pixels) {
+                return;
+            }
+            last = Some(pixels);
+            active.take();
+            let pixels = match pixels {
+                Ok(pixels) => pixels,
+                Err(error) => {
+                    source.state.set(Some(Err(error)));
+                    return;
+                }
+            };
+            let Some(root) = Owner::app_root() else {
+                return;
+            };
+            source.state.set(None);
+            let key = Key::SvgBytes(hash, bytes.len(), pixels);
+            let live = Arc::new(());
+            let waiter = Waiter {
+                send: send.clone(),
+                live: Arc::downgrade(&live),
+            };
+            let ready = start_bytes(
+                &cache,
+                &root,
+                key,
+                || bytes.clone(),
+                waiter,
+                |cache, key, bytes| Job::SvgBytes(cache, key, bytes, pixels),
+            );
+            if let Some(image) = ready {
+                source.state.set(Some(Ok(image)));
+            } else {
+                active = Some(live);
+            }
         });
     });
     ImageSource(Some(source))

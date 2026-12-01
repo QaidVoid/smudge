@@ -104,10 +104,22 @@ fn picture_from_bytes(bytes: Vec<u8>) -> impl IntoElement {
 }
 ```
 
+SVG bytes go through `load_svg_bytes`, which takes the longest side as well. An application embeds the document with `include_bytes!`. Here a literal stands in for the file:
+
+```rust
+use smudge::image::load_svg_bytes;
+
+const ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>"#;
+
+let icon = image(load_svg_bytes(ICON, 24.0))
+    .width(px(24.0))
+    .height(px(24.0));
+```
+
 ### Formats and scale
 
 PNG is the default decoder of the loader. Enable `image-jpeg` for JPEG,
-`image-gif` for GIF, or `image-svg` for sized SVG files. GIFs play while a
+`image-gif` for GIF, or `image-svg` for sized SVG. GIFs play while a
 mounted widget's image binding reads the source. Reduced motion shows the
 first frame and pauses playback. Animated PNG displays only its first frame.
 
@@ -123,6 +135,8 @@ let build = || image(load_svg("assets/save.svg", 24.0))
     .width(px(24.0))
     .height(px(24.0));
 ```
+
+`load_svg_bytes` takes the same size for a document held in memory. Its render is cached by content, length and pixel size: equal bytes at the same size are ready at once, and the same bytes at another size render again.
 
 ### Workers, cache and the web
 
@@ -141,9 +155,10 @@ configure callback. The budget does not count pixels still held outside the
 cache by a live source or renderer.
 
 In the browser, pass raster bytes from a bundled asset or data your app
-fetches. The loader does not fetch URLs or read local paths. SVG file
-loading is desktop only. The browser processes one queued decode per frame
-on the UI thread. Each animated GIF is one queued decode, including all of
+fetches. The loader does not fetch URLs or read local paths. SVG loading,
+from a file or from bytes, is desktop only. In the browser `load_svg_bytes`
+hands its bytes to the raster loader, which reports `UnsupportedFormat`.
+The browser processes one queued decode per frame on the UI thread. Each animated GIF is one queued decode, including all of
 its frames.
 
 ### Drawing and sizing

@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use smudge::image::{ImageSource, LoadState, load_image, load_image_bytes, load_svg};
+use smudge::image::{ImageSource, LoadState, load_image, load_image_bytes, load_svg_bytes};
 use smudge::markdown::{MarkdownOptions, MarkdownSource, markdown};
 use smudge::prelude::*;
 
@@ -18,6 +18,7 @@ const WINDOW_SIZE: Size = Size {
 const CLEAR: Color = Color::rgb(16, 17, 21);
 const MOUNTAINS: &[u8] = include_bytes!("images/mountains.png");
 const ORBIT: &[u8] = include_bytes!("images/orbit.gif");
+const COMPASS: &[u8] = include_bytes!("images/compass.svg");
 const FIELD_NOTE: &str = r#"# Evening on the ridge
 
 Start at the meadow and follow the **west trail** to the lookout. The last climb opens up a view of the whole valley.
@@ -79,7 +80,7 @@ fn gallery() -> impl IntoElement {
                     .child(card("PNG bytes", load_image_bytes(MOUNTAINS), 160.0, 100.0))
                     .child(card(
                         "Scale-aware SVG",
-                        load_svg(asset("compass.svg"), 96.0),
+                        load_svg_bytes(COMPASS, 96.0),
                         96.0,
                         96.0,
                     ))

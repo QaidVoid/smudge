@@ -13,6 +13,8 @@ use crate::{Decoded, LoadResult, Waiter};
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum Key {
     Bytes(u64, usize),
+    #[cfg(all(feature = "svg", not(target_arch = "wasm32")))]
+    SvgBytes(u64, usize, u32),
     #[cfg(not(target_arch = "wasm32"))]
     File(PathBuf, Revision, FileFormat),
 }
@@ -67,7 +69,13 @@ pub(super) enum Request {
 
 impl Cache {
     pub(super) fn bytes_key(&self, bytes: &[u8]) -> Key {
-        Key::Bytes(self.hash.hash_one(bytes), bytes.len())
+        Key::Bytes(self.hash(bytes), bytes.len())
+    }
+
+    /// Hashes the content of `bytes`, which keys a load of encoded bytes
+    /// together with the length.
+    pub(super) fn hash(&self, bytes: &[u8]) -> u64 {
+        self.hash.hash_one(bytes)
     }
 
     pub(super) fn get(&self, key: &Key) -> Option<Arc<Decoded>> {

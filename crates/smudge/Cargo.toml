@@ -66,7 +66,7 @@ image = ["dep:smudge-image"]
 image-jpeg = ["image", "smudge-image/jpeg"]
 # Adds the GIF decoder and enables the image feature.
 image-gif = ["image", "smudge-image/gif"]
-# Adds SVG file rendering and enables the image feature.
+# Adds SVG rendering from a file or bytes and enables the image feature.
 image-svg = ["image", "smudge-image/svg"]
 
 [dev-dependencies]

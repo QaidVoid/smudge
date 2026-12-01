@@ -69,6 +69,22 @@ fn gpu_view_sample() {
 }
 
 fn open_docs() {}
+
+#[test]
+fn an_icon_from_svg() {
+    use smudge::commands::set_icon;
+    use smudge::core::reactive::RenderEffect;
+    use smudge::image::load_svg_bytes;
+
+    fn icon_from_svg(bytes: &'static [u8]) {
+        let source = load_svg_bytes(bytes, 64.0);
+        RenderEffect::new(move || {
+            if let Some(image) = source.image() {
+                set_icon(Some(image));
+            }
+        });
+    }
+}
 #[test]
 fn pointer_cursor() {
     let link = label("Open the docs")

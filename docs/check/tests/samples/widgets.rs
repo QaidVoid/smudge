@@ -76,6 +76,17 @@ fn picture_from_encoded_bytes() {
 }
 
 #[test]
+fn svg_from_bytes() {
+    use smudge::image::load_svg_bytes;
+
+    const ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>"#;
+
+    let icon = image(load_svg_bytes(ICON, 24.0))
+        .width(px(24.0))
+        .height(px(24.0));
+}
+
+#[test]
 fn scale_aware_svg() {
     use smudge::image::load_svg;
     use smudge::prelude::*;

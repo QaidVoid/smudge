@@ -58,6 +58,66 @@ fn broken_svg_reports_corrupt() {
 }
 
 #[test]
+fn svg_bytes_render_what_the_same_document_renders_from_a_file() {
+    let file = TestImageFile::new(SVG);
+    let mut harness = Harness::new(20.0, 20.0, 1.0, panel);
+    let done = wake_when_done(&mut harness);
+    let (from_file, from_bytes) = in_app(&mut harness, || {
+        (load_svg(&file.0, 8.0), load_svg_bytes(SVG, 8.0))
+    });
+    assert_eq!(from_bytes.state(), LoadState::Loading);
+    wait_for_images(
+        &mut harness,
+        &done,
+        &[from_file.clone(), from_bytes.clone()],
+    );
+    let (from_file, from_bytes) = (
+        from_file.image().expect("the file rendered"),
+        from_bytes.image().expect("the bytes rendered"),
+    );
+    assert_eq!(
+        (from_bytes.width(), from_bytes.height()),
+        (from_file.width(), from_file.height())
+    );
+    assert_eq!(from_bytes.pixels(), from_file.pixels());
+    assert_eq!(&from_bytes.pixels()[..4], &[128, 0, 0, 128]);
+}
+
+#[test]
+fn a_broken_svg_from_bytes_reports_corrupt() {
+    assert_eq!(
+        load_and_wait(|| load_svg_bytes(b"<svg", 8.0)),
+        LoadState::Failed(ImageError::Corrupt)
+    );
+}
+
+#[test]
+fn invalid_svg_bytes_size_is_reported_without_decoding() {
+    let mut harness = Harness::new(4.0, 4.0, 1.0, panel);
+    for size in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        assert_eq!(
+            in_app(&mut harness, || load_svg_bytes(SVG, size)).state(),
+            LoadState::Failed(ImageError::InvalidSize)
+        );
+    }
+    assert_eq!(
+        in_app(&mut harness, || load_svg_bytes(SVG, 16_385.0)).state(),
+        LoadState::Failed(ImageError::TooLarge)
+    );
+}
+
+#[test]
+fn svg_bytes_respect_the_four_mib_cap() {
+    let mut svg = SVG.to_vec();
+    svg.resize(4 * 1024 * 1024 + 1, b' ');
+    let mut harness = Harness::new(4.0, 4.0, 1.0, panel);
+    assert_eq!(
+        in_app(&mut harness, || load_svg_bytes(svg, 8.0)).state(),
+        LoadState::Failed(ImageError::TooLarge)
+    );
+}
+
+#[test]
 fn invalid_svg_size_is_reported_without_opening_the_file() {
     let mut harness = Harness::new(4.0, 4.0, 1.0, panel);
     for size in [0.0, -1.0, f32::NAN, f32::INFINITY] {

@@ -19,7 +19,7 @@ png = ["dep:png"]
 jpeg = ["dep:jpeg"]
 # Decodes GIF images and animations.
 gif = ["dep:gif"]
-# Renders SVG vector artwork from files.
+# Renders SVG vector artwork from files or bytes.
 svg = ["dep:resvg", "dep:roxmltree"]
 
 [dependencies]

@@ -10,8 +10,8 @@
 //! GIF supports animation. Playback advances on the app clock while a
 //! mounted image binding reads the source. Animated PNG shows only the
 //! first image. Raster loaders identify a format from its bytes, not a
-//! filename extension. Enable `svg` for sized SVG file loads on native
-//! targets.
+//! filename extension. Enable `svg` for sized SVG loads from a file or from
+//! bytes on native targets.
 //!
 //! Each application shares a decoded image cache across its loads. Identical
 //! byte loads reuse cached pixels immediately, and file loads check the path
@@ -274,6 +274,45 @@ pub fn load_svg(path: impl AsRef<Path>, size: f32) -> ImageSource {
     }
 }
 
+/// Renders SVG bytes with their longest side sized in logical pixels.
+///
+/// The bytes are the same document [`load_svg`] reads from a file, embedded
+/// with `include_bytes!` or fetched by the application, and render to the
+/// same pixels under the same caps: 4 MiB of input, 100,000 XML nodes, 64
+/// levels of SVG nesting and 64 MiB of RGBA pixels. The size, the scale and
+/// the errors are as [`load_svg`] describes. Input over 4 MiB fails with
+/// [`ImageError::TooLarge`] before any hashing.
+///
+/// The render is cached by content, length and pixel size, so a source of
+/// equal bytes at the same size is ready at once, and one at another size
+/// renders again. Decoding runs on a worker, never on the UI thread. A call
+/// without an application owner reports [`ImageError::NoApp`].
+///
+/// On wasm, where no SVG is rendered, the bytes go to [`load_image_bytes`],
+/// which reports [`ImageError::UnsupportedFormat`].
+///
+/// ```
+/// use smudge_core::style::px;
+/// use smudge_image::load_svg_bytes;
+/// use smudge_widgets::image;
+///
+/// const ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>"#;
+/// // In an application: `const ICON: &[u8] = include_bytes!("assets/icon.svg");`
+/// let build = || image(load_svg_bytes(ICON, 24.0))
+///     .width(px(24.0)).height(px(24.0));
+/// # let _ = build;
+/// ```
+#[cfg(feature = "svg")]
+pub fn load_svg_bytes(bytes: impl AsRef<[u8]> + Into<Vec<u8>>, size: f32) -> ImageSource {
+    #[cfg(not(target_arch = "wasm32"))]
+    return svg::load_bytes(bytes, size);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = size;
+        load_image_bytes(bytes)
+    }
+}
+
 /// Starts loading owned encoded bytes in the current application.
 ///
 /// Call from a view builder or handler, for example
@@ -300,17 +339,47 @@ pub fn load_image_bytes(bytes: impl AsRef<[u8]> + Into<Vec<u8>>) -> ImageSource 
     if let Some(image) = cache.get(&key) {
         return ImageSource(Some(Source::new(&root, Some(Ok(image)))));
     }
-    let bytes = bytes.into();
     let source = Source::new(&root, None);
-    match cache.request(&key, source.waiter()) {
-        Request::Hit(image, waiter) => {
-            drop(waiter);
-            source.state.set(Some(Ok(image)));
-        }
-        Request::Pending => (),
-        Request::Decode => submit(&root, Job::Bytes(cache, key, bytes)),
+    let bytes = bytes.into();
+    if let Some(image) = start_bytes(
+        &cache,
+        &root,
+        key,
+        move || bytes,
+        source.waiter(),
+        Job::Bytes,
+    ) {
+        source.state.set(Some(Ok(image)));
     }
     ImageSource(Some(source))
+}
+
+/// Serves the image of `key` to `waiter`, from the cache when it is there
+/// and otherwise by decoding the bytes `bytes` gives in `job`. Returns the
+/// image when it is ready at once, and `None` when the waiter will receive
+/// the result.
+fn start_bytes(
+    cache: &Arc<Cache>,
+    root: &Owner,
+    key: Key,
+    bytes: impl FnOnce() -> Vec<u8>,
+    waiter: Waiter,
+    job: impl FnOnce(Arc<Cache>, Key, Vec<u8>) -> Job,
+) -> Option<Arc<Decoded>> {
+    if let Some(image) = cache.get(&key) {
+        return Some(image);
+    }
+    match cache.request(&key, waiter) {
+        Request::Hit(image, waiter) => {
+            drop(waiter);
+            Some(image)
+        }
+        Request::Pending => None,
+        Request::Decode => {
+            submit(root, job(Arc::clone(cache), key, bytes()));
+            None
+        }
+    }
 }
 
 /// Sets the current application's decoded image cache capacity in bytes.
@@ -462,6 +531,8 @@ impl FileFormat {
 
 enum Job {
     Bytes(Arc<Cache>, Key, Vec<u8>),
+    #[cfg(all(feature = "svg", not(target_arch = "wasm32")))]
+    SvgBytes(Arc<Cache>, Key, Vec<u8>, u32),
     #[cfg(not(target_arch = "wasm32"))]
     File(Arc<Cache>, PathBuf, FileFormat, Waiter),
     #[cfg(target_arch = "wasm32")]
@@ -477,10 +548,13 @@ impl Job {
     fn run(self) {
         match self {
             Self::Bytes(cache, key, bytes) => {
-                if cache.needed(&key) {
-                    let result = catch_decode(|| decode::decode(&bytes));
-                    cache.finish(key, result, true);
-                }
+                decode_bytes(cache, key, &bytes, decode::decode);
+            }
+            #[cfg(all(feature = "svg", not(target_arch = "wasm32")))]
+            Self::SvgBytes(cache, key, bytes, pixels) => {
+                decode_bytes(cache, key, &bytes, |bytes| {
+                    svg::render(bytes, pixels).map(Decoded::from)
+                });
             }
             #[cfg(not(target_arch = "wasm32"))]
             Self::File(cache, path, format, waiter) => {
@@ -502,10 +576,24 @@ impl Job {
         let error = Err(ImageError::WorkerUnavailable);
         match self {
             Self::Bytes(cache, key, _) => cache.finish(key, error, false),
+            #[cfg(feature = "svg")]
+            Self::SvgBytes(cache, key, ..) => cache.finish(key, error, false),
             Self::File(_, _, _, waiter) => waiter.deliver(error),
             #[cfg(test)]
             Self::Test(_, waiter) => waiter.deliver(error),
         }
+    }
+}
+
+fn decode_bytes(
+    cache: Arc<Cache>,
+    key: Key,
+    bytes: &[u8],
+    decode: impl FnOnce(&[u8]) -> Result<Decoded, ImageError>,
+) {
+    if cache.needed(&key) {
+        let result = catch_decode(|| decode(bytes));
+        cache.finish(key, result, true);
     }
 }
 

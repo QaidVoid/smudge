@@ -96,6 +96,27 @@ let link = label("Open the docs")
 
 The cursor of the deepest enabled node under the pointer that sets one wins, and the platform default applies when none does. Setting a cursor does not change where a press lands: a press on a node that only sets a cursor reaches the nearest ancestor with a handler. `Cursor::Resize(edge)` names the direction a handle would resize in, with an edge from `smudge::commands::ResizeEdge`, so an edge handle shows the same look the window system uses for that edge. `Cursor::Hidden` shows no cursor over the node.
 
+### An icon from SVG
+
+An SVG embedded with `include_bytes!` sets the window's icon once it has rendered. Call this from the build closure, where an owner keeps the effect:
+
+```rust
+use smudge::commands::set_icon;
+use smudge::core::reactive::RenderEffect;
+use smudge::image::load_svg_bytes;
+
+fn icon_from_svg(bytes: &'static [u8]) {
+    let source = load_svg_bytes(bytes, 64.0);
+    RenderEffect::new(move || {
+        if let Some(image) = source.image() {
+            set_icon(Some(image));
+        }
+    });
+}
+```
+
+The icon arrives a frame or more after the window opens, because the SVG renders on a worker. Wayland and macOS show no icon from the window. To have it at the first frame, decode the pixels ahead of time and give them to `WindowOptions::icon`.
+
 ## The two renderers
 
 | | CPU renderer | GPU renderer |
