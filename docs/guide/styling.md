@@ -82,6 +82,35 @@ run_with(
 )?;
 ```
 
+### Following the desktop's preference
+
+`App::follow_color_scheme` takes a theme for each side, so an app with a palette of its own follows the desktop's light or dark preference with that palette. Pass both in the configure step of `run_with`:
+
+```rust
+let mut light = Theme::light();
+light.colors.insert(ColorToken::ACCENT.0, Color::hsl(155.0, 0.63, 0.38));
+let mut dark = Theme::dark();
+dark.colors.insert(ColorToken::ACCENT.0, Color::hsl(155.0, 0.63, 0.52));
+let options = WindowOptions::default();
+
+run_with(
+    options,
+    || {
+        panel()
+            .padding(px(12.0))
+            .border(2.0)
+            .border_color(ColorToken::ACCENT)
+            .child(label("Saved"))
+    },
+    move |app| {
+        app.set_color_scheme(ColorScheme::Dark);
+        app.follow_color_scheme(light, Color::WHITE, dark, Color::rgb(20, 22, 26));
+    },
+)?;
+```
+
+Following replaces whatever `set_theme` or `bind_theme` installed, since its effect sets the theme on every change of the scheme. A platform that reports nothing keeps the light side, and `app.set_color_scheme(ColorScheme::Dark)` before the follow makes dark the side the app starts on, until the desktop reports a scheme. On Linux the window holds its first frame up to 1 s for the desktop's first answer, then paints on the side it has.
+
 ## Interaction states
 
 `hover`, `pressed`, `focused`, `invalid_style` and `disabled_style` take a patch: a few properties that apply only while the node is in that state. `invalid_style` pairs with `invalid`, which marks a value the application rejects.

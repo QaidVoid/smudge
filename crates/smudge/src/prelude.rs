@@ -115,7 +115,7 @@ pub use smudge_core::reactive::{Memo, Owner, ReadSignal, RenderEffect, RwSignal,
 pub use smudge_core::style::{
     Align, Direction, Justify, Length, Overflow, Track, TrackSize, WritingDirection, pct, px,
 };
-pub use smudge_core::theme::{ColorToken, CornerRadii, RadiusToken, Theme};
+pub use smudge_core::theme::{ColorScheme, ColorToken, CornerRadii, RadiusToken, Theme};
 pub use smudge_core::widget::{Panel, panel};
 pub use smudge_core::window::Cursor;
 pub use smudge_text::{

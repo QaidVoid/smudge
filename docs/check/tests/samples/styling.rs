@@ -57,6 +57,30 @@ fn theme_switch() -> Result<(), PlatformError> {
     Ok(())
 }
 
+fn follow_preference() -> Result<(), PlatformError> {
+    let mut light = Theme::light();
+    light.colors.insert(ColorToken::ACCENT.0, Color::hsl(155.0, 0.63, 0.38));
+    let mut dark = Theme::dark();
+    dark.colors.insert(ColorToken::ACCENT.0, Color::hsl(155.0, 0.63, 0.52));
+    let options = WindowOptions::default();
+
+    run_with(
+        options,
+        || {
+            panel()
+                .padding(px(12.0))
+                .border(2.0)
+                .border_color(ColorToken::ACCENT)
+                .child(label("Saved"))
+        },
+        move |app| {
+            app.set_color_scheme(ColorScheme::Dark);
+            app.follow_color_scheme(light, Color::WHITE, dark, Color::rgb(20, 22, 26));
+        },
+    )?;
+    Ok(())
+}
+
 #[test]
 fn states() {
     let row_item = panel()
