@@ -323,6 +323,7 @@ Any element can handle input:
 | `on_wheel(f)` | The scroll delta. Return `Handled::Yes` to take it, `Handled::No` to let it bubble to an outer handler. |
 | `on_key(f)` | A `KeyEvent`. Return `Handled::Yes` to stop it, `Handled::No` to let it bubble. |
 | `on_key_with_direction(f)` | The same `KeyEvent` plus the resolved writing direction of the node handling it. |
+| `on_unhandled_key(f)` | A pressed-key `KeyEvent` that no `on_key` took, while the node or a descendant has the focus. The nearest one runs first. Return `Handled::Yes` to take it, `Handled::No` to pass it to the next one out. Adds no Tab stop. |
 | `on_focus(f)` | `true` when the node gains keyboard focus, `false` when it loses it. |
 | `on_reveal(f)` | The node's new scroll offset, after the node scrolled to show the focused node inside it. Only a node that sets it scrolls for the focus. |
 
@@ -385,7 +386,7 @@ Three builders cover the focus an application drives itself:
 
 - `autofocus()` gives the node the keyboard focus on the first frame it is laid out visible, so a form's first field is ready to type into, and a field inside a hidden panel takes the focus when the panel shows.
 - `trap_focus()` keeps Tab and Shift+Tab inside the node's subtree, which is how a modal dialog holds the keyboard while it is up. While a trap is active, a key pressed with the focus outside it, or with no focus, starts at the trap, so the dialog hears it first. The trap mounted last wins, and removing it restores the trap mounted before it. The focus goes back to the node that opened the overlay the trap sits in, when there is one that can take it, and otherwise to the node that held it when the trap mounted.
-- A key that no node handles bubbles to the application's top element, so an `on_key` there is the application-wide shortcut handler, for example an Escape that closes a dialog. Inside an open menu or list, the arrow keys, Home, End and letters move the focus before they reach it.
+- A key that no node handles bubbles to the application's top element, so an `on_key` there is the application-wide shortcut handler. It hears a key only when no node took it and the focus is not inside a dialog, as [Keys in overlays](#keys-in-overlays) explains. Inside an open menu or list, the arrow keys, Home, End and letters move the focus before they reach it.
 
 ```rust
 use smudge::core::input::{Handled, Key};
@@ -402,6 +403,36 @@ let dialog = panel()
 ```
 
 Whenever Tab, `autofocus()`, a focus restored after a remount, a focus trap handing the focus back, or `App::request_focus` moves the focus to a node outside the visible part of a scroll view, the view scrolls just far enough to show it. If the node is taller or wider than the view, the view aligns its top or horizontal reading start instead.
+
+### Keys in overlays
+
+A pressed key starts at the focused node and walks up through its ancestors. Each `on_key` runs in turn until one takes the key. With no focus the walk starts at the top element, at the parent of a node that lost the focus by becoming disabled or hidden, or at the active focus trap when there is one.
+
+An overlay changes where that walk goes:
+
+- While the focus is inside a dialog, a popup or a tooltip, the walk runs through the overlay's content before it reaches anything else, so an `on_key` there hears what the focus inside the overlay types. A dialog built with `modal` traps the focus, so for as long as it is open the walk starts inside it.
+- A dialog's root ends the walk. Nothing behind a dialog hears a key the dialog left alone, so while the focus is in a dialog an `on_key` on the top element is silent, and a dialog's own keys need handlers inside the dialog.
+- A popup's or a tooltip's root does not end the walk. The key goes on to the host and to whatever is around it, so outside a dialog an `on_key` on the top element still hears a key a popup or a tooltip left alone.
+- An Escape that nothing inside a dialog, a popup or a tooltip took closes it at its root by writing `false` to its `open` signal, with a tooltip or a popup open above it closing first, and nothing outside the overlay hears that Escape. With the focus outside the overlay, the Escape bubbles up from the focus first, and closes the overlay afterwards only when no handler took it.
+
+So an application-wide `on_key` on the top element is the place for the shortcuts of the window behind a dialog, not for the keys of the dialog itself. An app that needs Enter in its dialog puts the handler on the dialog's content, which is the element `modal` builds its trap and autofocus around:
+
+```rust
+use smudge::core::input::{Handled, Key};
+
+let dialog = modal(open, move || {
+    panel()
+        .on_key(|event| {
+            if event.pressed && event.key == Key::Enter {
+                return Handled::Yes;
+            }
+            Handled::No
+        })
+        .child(label("Delete this map?"))
+});
+```
+
+`on_unhandled_key` is a second kind of key handler, for a shortcut layer under the widgets rather than above them. It runs for a pressed key that no `on_key` took while its node or a descendant has the focus, and the nearest one runs first. It never crosses from an overlay into its host, where a key that no `on_key` took still bubbles out of a popup or a tooltip, and unlike `on_key` it adds no Tab stop. A form puts its `on_unhandled_key` on the panel around its fields, so a field that takes a key keeps the form from acting on it.
 
 ## Drag and drop
 

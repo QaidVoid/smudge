@@ -2032,3 +2032,150 @@ fn horizontal_focus_arrows_follow_the_navigation_containers_direction() {
     harness.press_key(Key::ArrowRight);
     assert_eq!(*log.borrow(), [0, 1, 0, 1]);
 }
+
+/// A key handler that counts every pressed key and takes none.
+fn key_tally() -> (Count, impl FnMut(&KeyEvent) -> Handled) {
+    let count = Rc::new(Cell::new(0u32));
+    let handler = {
+        let count = Rc::clone(&count);
+        move |event: &KeyEvent| {
+            if event.pressed {
+                count.set(count.get() + 1);
+            }
+            Handled::No
+        }
+    };
+    (count, handler)
+}
+
+#[test]
+fn an_unhandled_key_runs_the_nearest_fallback_first() {
+    let (outer_runs, on_outer) = key_tally();
+    let (inner_takes, on_inner) = key_counter(|event| event.key == Key::Character("x".into()));
+    let (taken, on_leaf) = key_counter(|event| event.key == Key::Enter);
+    let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
+        scene(
+            panel().on_unhandled_key(on_outer).child(
+                panel()
+                    .on_unhandled_key(on_inner)
+                    .child(panel().width(px(20.0)).height(px(20.0)).on_key(on_leaf)),
+            ),
+        )
+    });
+    harness.frame();
+    harness.click(Point { x: 10.0, y: 10.0 });
+
+    harness.press_key(Key::Enter);
+    assert_eq!(
+        (taken.get(), inner_takes.get(), outer_runs.get()),
+        (1, 0, 0),
+        "a key an on_key handler takes reaches no fallback"
+    );
+
+    harness.press_key(Key::Character("x".into()));
+    assert_eq!(
+        (inner_takes.get(), outer_runs.get()),
+        (1, 0),
+        "the nearest fallback runs first, and one that takes the key ends the walk"
+    );
+
+    harness.press_key(Key::Character("y".into()));
+    assert_eq!(
+        (inner_takes.get(), outer_runs.get()),
+        (1, 1),
+        "a fallback that leaves the key alone passes it to the next one out"
+    );
+}
+
+/// A handler that counts a pressed Enter and returns `answer`.
+fn enter_counter(answer: Handled) -> (Count, impl FnMut(&KeyEvent) -> Handled) {
+    let count = Rc::new(Cell::new(0u32));
+    let handler = {
+        let count = Rc::clone(&count);
+        move |event: &KeyEvent| {
+            if event.pressed && event.key == Key::Enter {
+                count.set(count.get() + 1);
+                answer
+            } else {
+                Handled::No
+            }
+        }
+    };
+    (count, handler)
+}
+
+#[test]
+fn an_unhandled_key_in_an_overlay_never_reaches_its_host() {
+    use smudge_core::element::{Layer, Placement};
+    let (host_on_key_runs, on_host_key) = enter_counter(Handled::No);
+    let (host_fallback_runs, on_host_fallback) = enter_counter(Handled::Yes);
+    let (overlay_fallback_runs, on_overlay_fallback) = enter_counter(Handled::No);
+    let overlay_fallback_in_tree = Rc::new(RefCell::new(on_overlay_fallback));
+    let open = RwSignal::new(false);
+    let shown = open.clone();
+    let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
+        let overlay_fallback_in_tree = Rc::clone(&overlay_fallback_in_tree);
+        scene(
+            panel()
+                .on_key(on_host_key)
+                .on_unhandled_key(on_host_fallback)
+                .overlay_in(Layer::Popup, shown.clone(), Placement::Cover, move || {
+                    let overlay_fallback_in_tree = Rc::clone(&overlay_fallback_in_tree);
+                    panel().autofocus().on_unhandled_key(move |event| {
+                        (overlay_fallback_in_tree.borrow_mut())(event)
+                    })
+                }),
+        )
+    });
+    harness.frame();
+    open.set(true);
+    harness.frame();
+    harness.press_key(Key::Enter);
+
+    assert_eq!(
+        (
+            overlay_fallback_runs.get(),
+            host_on_key_runs.get(),
+            host_fallback_runs.get()
+        ),
+        (1, 1, 0),
+        "a popup lets the key bubble to its host's on_key, but no fallback crosses out of it"
+    );
+}
+
+#[test]
+fn an_unhandled_key_adds_no_tab_stop() {
+    let (hears, on_unhandled) = key_counter(|event| event.key == Key::Enter);
+    let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
+        scene(
+            panel()
+                .column()
+                .on_unhandled_key(on_unhandled)
+                .child(item("First"))
+                .child(item("Last")),
+        )
+    });
+    harness.frame();
+
+    harness.press_key(Key::Tab);
+    assert_eq!(focused_name(&mut harness).as_deref(), Some("First"));
+    harness.press_key(Key::Tab);
+    assert_eq!(
+        focused_name(&mut harness).as_deref(),
+        Some("Last"),
+        "Tab steps over a node that only has an on_unhandled_key handler"
+    );
+    harness.press_key(Key::Tab);
+    assert_eq!(
+        focused_name(&mut harness).as_deref(),
+        Some("First"),
+        "Tab wraps around without stopping on the node"
+    );
+
+    harness.press_key(Key::Enter);
+    assert_eq!(
+        hears.get(),
+        1,
+        "the handler still runs for the focused child"
+    );
+}

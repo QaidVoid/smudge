@@ -263,3 +263,91 @@ fn dialog() {
             Handled::No
         });
 }
+
+mod enter_in_a_dialog_stays_in_the_dialog {
+    use smudge::core::app::{App, AppConfig, RepaintMode};
+    use smudge::core::input::{Handled, InputEvent, Key, KeyEvent, Modifiers};
+    use smudge::prelude::*;
+
+    #[test]
+    fn enter_in_a_dialog_stays_in_the_dialog() {
+        TextSystem::bundled_only().install();
+
+        let dialog_enters = RwSignal::new(0_u32);
+        let top_enters = RwSignal::new(0_u32);
+        let open = RwSignal::new(false);
+        let shown = open.clone();
+        let top_counted = top_enters.clone();
+        let dialog_counted = dialog_enters.clone();
+        let mut app = App::new(
+            AppConfig {
+                viewport: Size { width: 240.0, height: 120.0 },
+                scale: 1.0,
+                clear_color: Color::WHITE,
+                repaint: RepaintMode::Damage,
+            },
+            move || {
+                let counted = top_counted.clone();
+                column()
+                    .on_key(move |event| {
+                        if event.pressed && matches!(event.key, Key::Enter | Key::Escape) {
+                            counted.update(|n| *n += 1);
+                            return Handled::Yes;
+                        }
+                        Handled::No
+                    })
+                    .child(modal(shown.clone(), move || {
+                        let counted = dialog_counted.clone();
+                        panel().on_key(move |event| {
+                            if event.pressed && event.key == Key::Enter {
+                                counted.update(|n| *n += 1);
+                            }
+                            Handled::No
+                        })
+                    }))
+            },
+        );
+        app.frame();
+
+        let press = |app: &mut App, key: Key| {
+            for pressed in [true, false] {
+                app.handle_event(InputEvent::Key(KeyEvent {
+                    key: key.clone(),
+                    pressed,
+                    repeat: false,
+                    modifiers: Modifiers::default(),
+                    text: None,
+                }));
+            }
+        };
+        open.set(true);
+        app.frame();
+        press(&mut app, Key::Enter);
+        assert_eq!((dialog_enters.get(), top_enters.get()), (1, 0));
+
+        press(&mut app, Key::Escape);
+        app.frame();
+        assert!(!open.get(), "Escape closed the dialog at its root");
+        assert_eq!(top_enters.get(), 0, "and reached no handler outside it");
+
+        press(&mut app, Key::Enter);
+        assert_eq!(top_enters.get(), 1, "with nothing open, the top element hears Enter");
+    }
+}
+
+#[test]
+fn enter_in_a_dialog() {
+    let open = RwSignal::new(false);
+    use smudge::core::input::{Handled, Key};
+
+    let dialog = modal(open, move || {
+        panel()
+            .on_key(|event| {
+                if event.pressed && event.key == Key::Enter {
+                    return Handled::Yes;
+                }
+                Handled::No
+            })
+            .child(label("Delete this map?"))
+    });
+}
