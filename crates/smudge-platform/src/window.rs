@@ -87,7 +87,8 @@ pub(crate) enum PlatformEvent {
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
     A11y(accesskit_winit::Event),
     /// The desktop's color scheme changed, or the watcher learned the one it
-    /// holds: hand it to the app that follows it.
+    /// holds, or learned that it holds none: hand it to the app that follows
+    /// it.
     #[cfg(all(
         unix,
         not(any(
@@ -98,7 +99,7 @@ pub(crate) enum PlatformEvent {
             target_os = "macos"
         ))
     ))]
-    ColorSchemeChanged(smudge_core::theme::ColorScheme),
+    ColorSchemeChanged(Option<smudge_core::theme::ColorScheme>),
     /// The system's reduced-motion setting changed, or the watcher learned
     /// the one it holds: hand it to the app.
     #[cfg(any(
@@ -763,6 +764,30 @@ type Configure = Box<dyn FnOnce(&mut App)>;
 #[cfg(all(feature = "hot-reload", target_os = "linux"))]
 type Remount = Box<dyn FnMut(&mut App) -> Result<smudge_core::app::Remounted, String>>;
 
+/// How long a window that follows the color scheme holds its first frame for
+/// the desktop's first answer.
+///
+/// Only Linux and the other free desktops need this, where the scheme comes
+/// from a watcher thread and arrives after the first frame would. The run
+/// loop keeps running meanwhile, so the window's thread never blocks on the
+/// bus. A desktop under load, or a portal the bus starts on its first call,
+/// answers far later than the usual few milliseconds, and a missed answer
+/// costs a light first frame and a visible switch. A machine that has no
+/// answer ends the hold at once with the watcher's first report, so the
+/// deadline costs only a desktop that answers nothing: a window that shows
+/// nothing for this long.
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "redox",
+        target_family = "wasm",
+        target_os = "android",
+        target_os = "ios",
+        target_os = "macos"
+    ))
+))]
+const FIRST_FRAME_HOLD: Duration = Duration::from_secs(1);
+
 /// One live window and everything it presents.
 struct WindowState {
     /// The window the surface presents to.
@@ -817,6 +842,35 @@ struct WindowState {
         ))
     ))]
     scheme_watcher_started: bool,
+    /// When the hold on the first frame ends, while the window waits for the
+    /// desktop's first report of its color scheme, or `None` when nothing is
+    /// held. A follower holds its first frame so that a dark desktop sees
+    /// no light frame first.
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "redox",
+            target_family = "wasm",
+            target_os = "android",
+            target_os = "ios",
+            target_os = "macos"
+        ))
+    ))]
+    first_frame_hold: Option<Instant>,
+    /// Whether the window still waits on X11 to be shown until the hold on
+    /// its first frame ends, and whether to maximize it right after. A
+    /// mapped X11 window with no frame sits on screen unpainted.
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "redox",
+            target_family = "wasm",
+            target_os = "android",
+            target_os = "ios",
+            target_os = "macos"
+        ))
+    ))]
+    show_after_hold: Option<bool>,
     /// Whether the watcher of the system's reduced-motion setting runs.
     motion_watcher_started: bool,
     /// How many frames to present before the window closes.
@@ -932,7 +986,9 @@ where
             .with_maximized(wayland && self.options.maximized)
             .with_window_icon(self.options.icon.as_ref().and_then(window_icon))
             // The accessibility adapter must be attached before the window is
-            // shown, so the window starts hidden and is shown right after.
+            // shown, so the window starts hidden and is shown once the
+            // adapter is attached, or on X11 once the hold on its first
+            // frame ends.
             .with_visible(false);
         #[cfg(not(target_os = "macos"))]
         let attributes = match position {
@@ -970,6 +1026,17 @@ where
                 .map_err(PlatformError::Window)?,
         );
         crate::handle::opened(&window);
+        #[cfg(all(
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        ))]
+        let created = Instant::now();
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         let adapter = accesskit_winit::Adapter::with_event_loop_proxy(
             event_loop,
@@ -994,13 +1061,14 @@ where
         );
         let maximize = self.options.maximized && !wayland && !cfg!(target_arch = "wasm32");
         // Attach accessibility before maximizing on Windows, where the
-        // maximize call can itself show the window. X11 needs a mapped window.
+        // maximize call can itself show the window. X11 maximizes only a
+        // mapped window, and shows the window once it is known whether its
+        // first frame is held.
         if maximize && !x11 {
             window.set_maximized(true);
         }
-        window.set_visible(true);
-        if maximize && x11 {
-            window.set_maximized(true);
+        if !x11 {
+            window.set_visible(true);
         }
         geometry.maximized = window.is_maximized();
         let scale = window.scale_factor() as f32;
@@ -1024,6 +1092,38 @@ where
             app.configure(configure);
         }
 
+        #[cfg(all(
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        ))]
+        let first_frame_hold = app
+            .follows_color_scheme()
+            .then(|| created + FIRST_FRAME_HOLD);
+        #[cfg(all(
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        ))]
+        let show_after_hold = match (x11, first_frame_hold) {
+            (true, Some(_)) => Some(maximize),
+            (true, None) => {
+                show_x11(&window, maximize);
+                None
+            }
+            (false, _) => None,
+        };
+
         // An app that follows the system color scheme is the only one that
         // wants the watcher, so an app that shows no interest holds no
         // connection to the desktop. The watcher reports through the run
@@ -1040,8 +1140,8 @@ where
         ))]
         if app.follows_color_scheme() {
             let proxy = self.proxy.clone();
-            crate::color_scheme::start(move |scheme| {
-                let _ = proxy.send_event(PlatformEvent::ColorSchemeChanged(scheme));
+            crate::color_scheme::start(move |report| {
+                let _ = proxy.send_event(PlatformEvent::ColorSchemeChanged(report));
             });
         }
         // The app moves into the window state below, and its answer to
@@ -1107,6 +1207,29 @@ where
                 window.request_redraw();
             }
         });
+        #[cfg(all(
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        ))]
+        if first_frame_hold.is_none() {
+            window.request_redraw();
+        }
+        #[cfg(not(all(
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        )))]
         window.request_redraw();
 
         // The app gets the system clipboard when it can be opened, and an
@@ -1192,6 +1315,28 @@ where
                 ))
             ))]
             scheme_watcher_started,
+            #[cfg(all(
+                unix,
+                not(any(
+                    target_os = "redox",
+                    target_family = "wasm",
+                    target_os = "android",
+                    target_os = "ios",
+                    target_os = "macos"
+                ))
+            ))]
+            first_frame_hold,
+            #[cfg(all(
+                unix,
+                not(any(
+                    target_os = "redox",
+                    target_family = "wasm",
+                    target_os = "android",
+                    target_os = "ios",
+                    target_os = "macos"
+                ))
+            ))]
+            show_after_hold,
             motion_watcher_started,
             frame_limit: self.options.frame_limit,
             frames_presented: 0,
@@ -1285,6 +1430,21 @@ where
         let Some(state) = self.state.as_mut() else {
             return Ok(());
         };
+        // A held first frame paints nothing. The hold ends at the watcher's
+        // first report or at its deadline, and both ask for the first frame.
+        #[cfg(all(
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        ))]
+        if state.first_frame_hold.is_some() {
+            return Ok(());
+        }
         // An app that begins following after the window opened starts the
         // watcher at the first frame that follows, through the same
         // reporting path a follower gets at creation.
@@ -1301,8 +1461,8 @@ where
         if !state.scheme_watcher_started && state.app.follows_color_scheme() {
             state.scheme_watcher_started = true;
             let proxy = self.proxy.clone();
-            crate::color_scheme::start(move |scheme| {
-                let _ = proxy.send_event(PlatformEvent::ColorSchemeChanged(scheme));
+            crate::color_scheme::start(move |report| {
+                let _ = proxy.send_event(PlatformEvent::ColorSchemeChanged(report));
             });
         }
         if !state.motion_watcher_started && state.app.has_transitions() {
@@ -1410,6 +1570,10 @@ where
     /// Runs the timers that are due and puts the event loop to sleep until
     /// the next one.
     ///
+    /// While the first frame is held for the desktop's color scheme, nothing
+    /// of that runs: the window sleeps until the hold ends, at its deadline
+    /// or at the report that ends it first, and paints nothing meanwhile.
+    ///
     /// An app with a tick, an event hook or a moving spring keeps itself
     /// awake and needs nothing here. Any
     /// other app runs its due timers between frames: one that writes a
@@ -1422,6 +1586,30 @@ where
         let Some(state) = self.state.as_mut() else {
             return;
         };
+        #[cfg(all(
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        ))]
+        match hold_decision(state.first_frame_hold, Instant::now()) {
+            HoldDecision::Free => {}
+            HoldDecision::Until(deadline) => {
+                // Nothing of the app runs during the hold: a paced app would
+                // sleep past the deadline, and a timer due at once would ask
+                // for a redraw the hold answers with nothing.
+                event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+                return;
+            }
+            HoldDecision::Over => {
+                state.end_first_frame_hold();
+                return;
+            }
+        }
         if state.app.has_tick() || state.on_event.is_some() || state.is_animating() {
             if let Some(at) = state.next_frame {
                 if at <= Instant::now() {
@@ -1644,10 +1832,14 @@ where
                     target_os = "macos"
                 ))
             ))]
-            PlatformEvent::ColorSchemeChanged(scheme) => {
+            PlatformEvent::ColorSchemeChanged(report) => {
                 if let Some(state) = self.state.as_mut() {
-                    state.app.set_color_scheme(scheme);
-                    if state.app.needs_frame() {
+                    if let Some(scheme) = report {
+                        state.app.set_color_scheme(scheme);
+                    }
+                    if state.first_frame_hold.is_some() {
+                        state.end_first_frame_hold();
+                    } else if state.app.needs_frame() {
                         state.window.request_redraw();
                     }
                 }
@@ -1854,6 +2046,26 @@ where
 }
 
 impl WindowState {
+    /// Ends the hold on the first frame, shows the window on X11 when it
+    /// waited for that, and asks for the first frame.
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "redox",
+            target_family = "wasm",
+            target_os = "android",
+            target_os = "ios",
+            target_os = "macos"
+        ))
+    ))]
+    fn end_first_frame_hold(&mut self) {
+        self.first_frame_hold = None;
+        if let Some(maximize) = self.show_after_hold.take() {
+            show_x11(&self.window, maximize);
+        }
+        self.window.request_redraw();
+    }
+
     /// Hands `input` to the app, or to the devtools overlay when the
     /// devtools route it there, and shows or hides the overlay when the
     /// input was its key.
@@ -2699,6 +2911,68 @@ fn frame_period(window: &Window) -> Option<Duration> {
 fn next_frame_at(started: Instant, period: Duration, now: Instant) -> Option<Instant> {
     let at = started + period;
     (at > now).then_some(at)
+}
+
+/// Shows the window on X11 and maximizes it right after when `maximize` is
+/// set, since X11 maximizes only a mapped window.
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "redox",
+        target_family = "wasm",
+        target_os = "android",
+        target_os = "ios",
+        target_os = "macos"
+    ))
+))]
+fn show_x11(window: &Window, maximize: bool) {
+    window.set_visible(true);
+    if maximize {
+        window.set_maximized(true);
+    }
+}
+
+/// What the window does about the next timer while its first frame may be
+/// held.
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "redox",
+        target_family = "wasm",
+        target_os = "android",
+        target_os = "ios",
+        target_os = "macos"
+    ))
+))]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum HoldDecision {
+    /// Nothing holds the first frame.
+    Free,
+    /// The first frame is held, and the window sleeps until this instant.
+    Until(Instant),
+    /// The hold is over and ends now.
+    Over,
+}
+
+/// Decides what the window does about the next timer when its first frame
+/// is held until `hold`. The timer plays no part: nothing of the app runs
+/// until the hold ends.
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "redox",
+        target_family = "wasm",
+        target_os = "android",
+        target_os = "ios",
+        target_os = "macos"
+    ))
+))]
+fn hold_decision(hold: Option<Instant>, now: Instant) -> HoldDecision {
+    match hold {
+        Some(until) if until > now => HoldDecision::Until(until),
+        Some(_) => HoldDecision::Over,
+        None => HoldDecision::Free,
+    }
 }
 
 /// What the window does about the next timer.

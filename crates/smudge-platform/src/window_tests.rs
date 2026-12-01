@@ -10,6 +10,17 @@ use smudge_core::geometry::{Color, Point, Size};
 use smudge_core::widget::panel;
 use smudge_core::window::WindowState as Geometry;
 
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "redox",
+        target_family = "wasm",
+        target_os = "android",
+        target_os = "ios",
+        target_os = "macos"
+    ))
+))]
+use super::{FIRST_FRAME_HOLD, HoldDecision, hold_decision};
 use super::{
     WaitDecision, WindowOptions, next_frame_at, observe_size, restore_position, run_view, run_with,
     straight_rgba, wait_decision,
@@ -76,6 +87,76 @@ fn a_future_timer_sets_the_wake_up_time() {
 fn no_timer_waits_for_events() {
     let now = Instant::now();
     assert_eq!(wait_decision(None, now), WaitDecision::Wait);
+}
+
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "redox",
+        target_family = "wasm",
+        target_os = "android",
+        target_os = "ios",
+        target_os = "macos"
+    ))
+))]
+#[test]
+fn a_held_first_frame_waits_for_its_deadline_whatever_timer_is_due() {
+    let now = Instant::now();
+    let deadline = now + FIRST_FRAME_HOLD;
+    assert_eq!(
+        FIRST_FRAME_HOLD,
+        Duration::from_secs(1),
+        "the hold ends a second after the window was created"
+    );
+    assert_eq!(
+        hold_decision(Some(deadline), now),
+        HoldDecision::Until(deadline)
+    );
+    assert_eq!(
+        hold_decision(Some(deadline), now + Duration::from_millis(999)),
+        HoldDecision::Until(deadline),
+        "a timer due before the deadline does not shorten the hold"
+    );
+}
+
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "redox",
+        target_family = "wasm",
+        target_os = "android",
+        target_os = "ios",
+        target_os = "macos"
+    ))
+))]
+#[test]
+fn a_held_first_frame_whose_deadline_has_passed_ends_the_hold() {
+    let now = Instant::now();
+    assert_eq!(
+        hold_decision(Some(now), now),
+        HoldDecision::Over,
+        "the deadline itself ends the hold"
+    );
+    assert_eq!(
+        hold_decision(Some(now - Duration::from_millis(1)), now),
+        HoldDecision::Over
+    );
+}
+
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "redox",
+        target_family = "wasm",
+        target_os = "android",
+        target_os = "ios",
+        target_os = "macos"
+    ))
+))]
+#[test]
+fn a_window_that_holds_nothing_decides_on_its_timers() {
+    let now = Instant::now();
+    assert_eq!(hold_decision(None, now), HoldDecision::Free);
 }
 
 #[test]

@@ -849,6 +849,104 @@ fn a_client_that_the_bus_rejects_connects_to_nothing() {
     bus.join().expect("the fake bus ends");
 }
 
+#[test]
+fn a_watcher_with_no_bus_reports_no_answer_once() {
+    assert_eq!(watcher_reports(None), vec![None]);
+}
+
+#[test]
+fn a_watcher_whose_hello_the_bus_refuses_reports_no_answer_once_and_ends() {
+    let reports = watched_reports(|bus| {
+        bus.accept_handshake();
+        let hello = bus.read_call();
+        bus.reply_error(hello.serial);
+        bus.assert_the_client_closes();
+    });
+    assert_eq!(reports, vec![None]);
+}
+
+#[test]
+fn a_watcher_whose_match_rule_the_bus_refuses_reports_no_answer_once_and_ends() {
+    let reports = watched_reports(|bus| {
+        bus.accept_handshake();
+        let hello = bus.read_call();
+        bus.reply_string(hello.serial, ":1.42");
+        let add_match = bus.read_call();
+        bus.reply_error(add_match.serial);
+        bus.assert_the_client_closes();
+    });
+    assert_eq!(reports, vec![None], "no read follows a refused rule");
+}
+
+#[test]
+fn a_watcher_over_a_portal_without_the_value_reports_no_answer_once() {
+    let reports = watched_reports(|bus| {
+        bus.accept_handshake();
+        let hello = bus.read_call();
+        bus.reply_string(hello.serial, ":1.42");
+        let add_match = bus.read_call();
+        bus.reply_empty(add_match.serial);
+        // Neither read method answers, so the portal holds no value. The
+        // watcher keeps listening, and the change the portal announces
+        // later still reaches the app.
+        let read_one = bus.read_call();
+        bus.reply_error(read_one.serial);
+        let read = bus.read_call();
+        bus.reply_error(read.serial);
+        bus.signal_changed("org.freedesktop.appearance", "color-scheme", 1);
+    });
+    assert_eq!(
+        reports,
+        vec![None, Some(1)],
+        "one report of no answer, then the change as for any portal"
+    );
+}
+
+#[test]
+fn a_watcher_over_a_portal_that_answers_reports_the_value_and_the_next_change() {
+    let reports = watched_reports(|bus| {
+        bus.accept_handshake();
+        let hello = bus.read_call();
+        bus.reply_string(hello.serial, ":1.42");
+        let add_match = bus.read_call();
+        bus.reply_empty(add_match.serial);
+        let read_one = bus.read_call();
+        bus.reply_variant(false, read_one.serial, 1);
+        bus.signal_changed("org.freedesktop.appearance", "color-scheme", 0);
+    });
+    assert_eq!(
+        reports,
+        vec![Some(1), Some(0)],
+        "the value the portal holds comes first, then the change it announced"
+    );
+}
+
+/// Runs the watcher's loop for the color scheme while a fake bus that
+/// `script` drives answers, and returns every report the loop made.
+fn watched_reports(script: impl FnOnce(&mut FakeBus) + Send + 'static) -> Vec<Option<u32>> {
+    let (client_side, bus_side) = socket_pair();
+    let bus = thread::spawn(move || {
+        let mut bus = FakeBus::over(bus_side);
+        script(&mut bus);
+    });
+    let reports = watcher_reports(Some(client_side));
+    bus.join().expect("the fake bus ends");
+    reports
+}
+
+/// Runs the watcher's loop for the color scheme over `client_side`, a
+/// socket the fake bus answers on or `None` for a machine with no bus, and
+/// returns every report the loop made.
+fn watcher_reports(client_side: Option<UnixStream>) -> Vec<Option<u32>> {
+    let connection = client_side
+        .map(|stream| Connection::authenticated(stream, 1000).expect("the handshake answers"));
+    let reports = std::cell::RefCell::new(Vec::new());
+    crate::color_scheme::run(crate::color_scheme::COLOR_SCHEME, connection, |report| {
+        reports.borrow_mut().push(report)
+    });
+    reports.into_inner()
+}
+
 /// Builds the body of one `SettingChanged`: the namespace, the key and
 /// the value in a variant.
 fn changed_body(namespace: &str, key: &str, value: u32) -> Vec<u8> {
@@ -1193,6 +1291,20 @@ impl FakeBus {
         }
         put_u32(&mut body, value, big_endian);
         self.reply_message(big_endian, call_serial, body, Some("v"));
+    }
+
+    /// Reads until the client closes its connection, and fails on a byte it
+    /// sent first or on a connection it keeps open.
+    fn assert_the_client_closes(&mut self) {
+        self.stream
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .expect("the socket takes a read timeout");
+        let mut byte = [0u8; 1];
+        match std::io::Read::read(&mut self.stream, &mut byte) {
+            Ok(0) => {}
+            Ok(_) => panic!("the watcher sent another message"),
+            Err(error) => panic!("the watcher kept its connection: {error}"),
+        }
     }
 
     /// Reports one call as failed, naming the method the bus refused.
