@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use smudge_core::clipboard::{Clipboard, MemoryClipboard};
-use smudge_core::geometry::{Point, Rect};
+use smudge_core::geometry::{Color, Point, Rect};
 use smudge_core::input::{Handled, InputEvent, Key, Modifiers};
 use smudge_core::reactive::RwSignal;
 use smudge_core::reactive::prelude::*;
@@ -259,6 +259,40 @@ fn the_caret_stays_visible_while_typing_past_the_height() {
         caret.y + caret.height <= VIEWPORT.1 as u32,
         "the caret of the last typed line scrolled into the area: {caret:?}"
     );
+}
+
+/// An area of `width` logical pixels holding a line that wraps when narrow,
+/// with its caret at the end.
+fn wrapped_area(width: f32) -> (Harness, RwSignal<f32>) {
+    let signal = RwSignal::new(width);
+    let bound = signal.clone();
+    let mut harness = Harness::new(240.0, 100.0, 1.0, move || {
+        smudge_core::widget::panel().child(
+            text_area(RwSignal::new("alpha beta gamma delta   ".to_owned()))
+                .width(move || px(bound.get()))
+                .height(px(100.0))
+                .padding(px(8.0))
+                .background(Color::WHITE),
+        )
+    });
+    harness.frame();
+    focus(&mut harness);
+    harness.press_key_with(Key::End, command());
+    harness.settle();
+    (harness, signal)
+}
+
+#[test]
+fn a_width_change_moves_the_rewrapped_caret_on_the_resize_frame() {
+    // The same area built at the wider width, with the same text and caret,
+    // is what the resized frame has to match.
+    let (expected, _) = wrapped_area(220.0);
+    let (mut harness, width) = wrapped_area(90.0);
+
+    width.set(220.0);
+    harness.frame();
+    harness.assert_matches(&expected);
+    harness.assert_matches_full_repaint();
 }
 
 #[test]

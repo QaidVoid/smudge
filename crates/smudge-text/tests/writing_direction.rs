@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use smudge_core::element::IntoElement;
 use smudge_core::geometry::{Color, Point, Rect, Size};
@@ -21,6 +22,10 @@ use smudge_text::{
 use WritingDirection::{LeftToRight as Ltr, RightToLeft as Rtl};
 
 const PAD: f32 = 8.0;
+
+/// How long the caret stays visible or hidden in one blink, the period the
+/// fields use.
+const BLINK: Duration = Duration::from_millis(530);
 
 fn surface<E: IntoElement>(width: f32, height: f32, build: impl FnOnce() -> E) -> Harness {
     let mut system = TextSystem::bundled_only();
@@ -1102,6 +1107,136 @@ fn direction_flip_updates_the_caret_on_the_first_frame_of_a_fixed_field() {
     harness.frame();
     assert_eq!(harness.pixel(180 - PAD as u32 - 1, y), Some(ink));
     assert_eq!(harness.pixel(PAD as u32, y), Some([255; 4]));
+}
+
+#[test]
+fn a_width_change_moves_the_rtl_input_caret_on_the_resize_frame() {
+    let width = RwSignal::new(180.0);
+    let mut harness = surface(300.0, 70.0, {
+        let width = width.clone();
+        move || {
+            panel()
+                .column()
+                .align_items(smudge_core::style::Align::Center)
+                .child(
+                    text_input(RwSignal::new(String::new()))
+                        .width(move || px(width.get()))
+                        .padding(px(PAD))
+                        .background(Color::WHITE),
+                )
+        }
+    });
+    harness.app().set_writing_direction(Rtl);
+    harness.settle();
+    harness.click(Point { x: 150.0, y: 16.0 });
+    harness.settle();
+    let before = caret(&mut harness);
+    let y = center(before).y as u32;
+    let old_x = before.x0 as u32;
+    let ink = harness
+        .pixel(old_x, y)
+        .expect("the original caret is visible");
+    assert_ne!(ink, [255; 4]);
+
+    width.set(220.0);
+    harness.frame();
+    let ime = harness
+        .app()
+        .ime_area()
+        .expect("the field still anchors its IME");
+    near(ime.x1, before.x1 + 20.0);
+    assert_eq!(
+        harness.pixel(old_x + 20, y),
+        Some(ink),
+        "caret at the resized edge"
+    );
+    assert_eq!(harness.pixel(old_x, y), Some([255; 4]), "no stale caret");
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn a_width_change_that_keeps_the_right_edge_moves_the_caret_in_the_same_frame() {
+    let width = RwSignal::new(180.0);
+    let mut harness = surface(300.0, 70.0, {
+        let width = width.clone();
+        move || {
+            panel()
+                .column()
+                .align_items(smudge_core::style::Align::End)
+                .child(
+                    text_input(RwSignal::new(String::new()))
+                        .width(move || px(width.get()))
+                        .padding(px(PAD))
+                        .background(Color::WHITE),
+                )
+        }
+    });
+    harness.settle();
+    harness.click(Point { x: 290.0, y: 16.0 });
+    harness.settle();
+    let before = caret(&mut harness);
+    let y = center(before).y as u32;
+    let old_x = before.x0 as u32;
+    let ink = harness
+        .pixel(old_x, y)
+        .expect("the original caret is visible");
+    assert_ne!(ink, [255; 4]);
+
+    width.set(220.0);
+    harness.frame();
+    assert_eq!(
+        harness.pixel(old_x - 40, y),
+        Some(ink),
+        "the caret follows the left edge the resize moved"
+    );
+    assert_eq!(harness.pixel(old_x, y), Some([255; 4]), "no stale caret");
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn a_blink_on_a_width_change_keeps_the_new_caret() {
+    let width = RwSignal::new(180.0);
+    let mut harness = surface(300.0, 70.0, {
+        let width = width.clone();
+        move || {
+            panel()
+                .column()
+                .align_items(smudge_core::style::Align::Center)
+                .child(
+                    text_input(RwSignal::new(String::new()))
+                        .width(move || px(width.get()))
+                        .padding(px(PAD))
+                        .background(Color::WHITE),
+                )
+        }
+    });
+    harness.app().set_writing_direction(Rtl);
+    harness.settle();
+    harness.click(Point { x: 150.0, y: 16.0 });
+    harness.settle();
+    // One blink hides the caret. The next one shows it on the frame that
+    // also widens the field, so the caret repaint and the resize land
+    // together.
+    harness.advance(BLINK);
+    assert_eq!(
+        harness.pixel(231, 16),
+        Some([255; 4]),
+        "the blink before the resize hid the caret"
+    );
+    width.set(220.0);
+    harness.advance(BLINK);
+
+    assert_ne!(
+        harness.pixel(251, 16),
+        Some([255; 4]),
+        "the caret shows at the widened field's edge"
+    );
+    assert_eq!(
+        harness.pixel(231, 16),
+        Some([255; 4]),
+        "no caret at the former edge"
+    );
+    harness.assert_matches_full_repaint();
 }
 
 #[test]

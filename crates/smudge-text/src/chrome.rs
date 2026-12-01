@@ -19,7 +19,7 @@ use smudge_core::input::{ClipboardAction, Handled, Modifiers};
 use smudge_core::paint::GlyphRun;
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
-use smudge_core::style::WritingDirection;
+use smudge_core::style::{Edges, Length, WritingDirection, px};
 use smudge_core::timer::{self, TimerHandle};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Widget};
@@ -64,7 +64,12 @@ pub(crate) struct InputChrome {
     /// and reports a new caret even when the text did not change.
     pub(crate) edits: RwSignal<u64>,
     /// What the caret node paints, placed by an edit before the frame
-    /// paints and again by the widget's paint when its box changed.
+    /// paints and again by the widget's paint against the box it just
+    /// painted.
+    ///
+    /// The caret node reads this when it paints, so repainting it after the
+    /// widget places the caret draws the new place rather than a frame
+    /// later.
     pub(crate) caret: RwSignal<Option<CaretPaint>>,
     /// The blink phase: `true` while the caret shows.
     pub(crate) caret_on: RwSignal<bool>,
@@ -397,14 +402,16 @@ fn blink_timer(on: RwSignal<bool>) -> TimerHandle {
     })
 }
 
-/// A panel that paints the caret of a focused editing widget.
+/// A widget that paints the caret of a focused editing widget.
 ///
-/// The widget places the caret and reports whether it is shown, and the
-/// caret's bindings pick the values up. A blink writes one signal, repaints
-/// one small node, and damages its rectangle alone.
+/// The editing widget places the caret and reports whether it is shown. The
+/// caret reads the placed geometry when it paints, so paint order alone
+/// decides whether it sees the geometry of the box this frame painted. A
+/// blink writes one signal, repaints one small node, and damages its
+/// rectangle alone.
 pub(crate) struct Caret {
-    /// What to paint, or `None` before the widget has painted.
-    paint: Option<CaretPaint>,
+    /// The state the editing widget placed the caret in.
+    chrome: Rc<InputChrome>,
     /// Whether the caret shows at all: focused inside a focused window, and
     /// in the visible half of a blink.
     shown: bool,
@@ -412,7 +419,10 @@ pub(crate) struct Caret {
 
 impl Widget for Caret {
     fn paint(&self, _cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
-        if let (true, Some(paint)) = (self.shown, self.paint) {
+        if !self.shown {
+            return;
+        }
+        if let Some(paint) = self.chrome.caret.read(|paint| *paint) {
             out.push(PaintOp::FillRect {
                 rect: paint.rect,
                 radius: Corners::ZERO,
@@ -422,12 +432,11 @@ impl Widget for Caret {
     }
 }
 
-/// Writes what the caret paints into the caret node.
-fn apply_caret_paint(caret: &mut Caret, paint: Option<CaretPaint>) -> Dirty {
-    if caret.paint == paint {
-        return Dirty::Clean;
-    }
-    caret.paint = paint;
+/// Repaints the caret node after the widget placed it somewhere new.
+///
+/// The node reads the placed geometry itself, so the signal is only what
+/// tells it that an edit moved the caret while the node stayed clean.
+fn apply_caret_paint(_caret: &mut Caret, _paint: Option<CaretPaint>) -> Dirty {
     Dirty::Paint
 }
 
@@ -448,17 +457,28 @@ struct CaretShownKey;
 
 /// Builds the caret node of one editing widget.
 ///
-/// The node is absolutely positioned and measures nothing: its widget paints
-/// the caret from the placed state, so moving the caret never runs the
-/// layout engine.
+/// The node measures nothing and lies along the widget's bottom edge from its
+/// left side to its right, so a resize that changes the width or moves the
+/// bottom edge changes its rectangle and marks it for painting with the
+/// widget. Reading the placed state when it paints puts the caret at the new
+/// place on that frame when the widget paints first. A line has no inside, so
+/// the node stays out of the hit test the widget's interior belongs to. The
+/// caret node paints from the placed state, so moving the caret never runs
+/// the layout engine.
 pub(crate) fn caret_node(chrome: &Rc<InputChrome>) -> Element<Caret> {
     let paint_chrome = Rc::clone(chrome);
     let shown_chrome = Rc::clone(chrome);
     Element::new(Caret {
-        paint: None,
+        chrome: Rc::clone(chrome),
         shown: false,
     })
     .absolute()
+    .inset(Edges {
+        left: px(0.0),
+        right: px(0.0),
+        bottom: px(0.0),
+        ..Edges::all(Length::auto())
+    })
     .bind(
         CaretPaintKey,
         move || paint_chrome.caret.get(),

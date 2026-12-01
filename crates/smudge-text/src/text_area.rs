@@ -150,7 +150,8 @@ impl Widget for TextArea {
     /// Painting also records the content box, which the pointer handlers
     /// and the next edit read, and places the caret against it. An edit has
     /// placed the caret already, so this only moves it when the box itself
-    /// changed, which lands one frame later like every size-driven change.
+    /// changed, and the caret node reads the placed geometry when it
+    /// repaints.
     ///
     /// # Panics
     ///

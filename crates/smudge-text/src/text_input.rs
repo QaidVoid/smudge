@@ -179,13 +179,12 @@ impl Widget for TextInput {
     /// Appends the selection, the underline under a composing preedit, the
     /// text or the placeholder, in that order.
     ///
-    /// The caret is a child node of the input and paints itself after this,
-    /// so the paint order is selection, then preedit underline, then glyphs,
-    /// then caret. Painting also records the content box, which the pointer
-    /// handlers and the next edit read, and places the caret against it. An
-    /// edit has placed the caret already, so this only moves it when the box
-    /// itself changed, which lands one frame later like every size-driven
-    /// change.
+    /// The caret is a child node of the input, so the display list keeps it
+    /// after these ops. Painting also records the content box, which the
+    /// pointer handlers and the next edit read, and places the caret against
+    /// it. An edit has placed the caret already, so this only moves it when
+    /// the box itself changed, and the caret node reads the placed geometry
+    /// when it repaints.
     ///
     /// # Panics
     ///

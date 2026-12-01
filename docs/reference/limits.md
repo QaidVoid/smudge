@@ -29,9 +29,9 @@
 ## Text
 
 - **Scripts without spaces need a feature.** Thai, Lao, Khmer and Burmese wrap only at spaces unless `complex-scripts` is on. See [Text and input](/guide/text-and-input#scripts-without-spaces).
-- **A field resize can delay its caret by one frame.** The text and placeholder use the new content box on the resize frame. The caret can still draw at its old position until the following frame.
 - **Fonts of the application's own are registered by hand.** A build whose only font source is `app-fonts` draws no text until the application registers a font, and nothing reports a forgotten registration. Register fonts before the window opens. See [Shipping a small binary](/guide/small-binary#app-fonts).
 - **The ellipsis needs a font that maps it.** Truncation uses the horizontal ellipsis of the cut run's font, or three full stops when that font lacks the ellipsis but maps a full stop. When the run's font maps neither, it uses the ellipsis of the label's own font. When that font maps neither either, the label still keeps its cap and cuts its last line, but ends it without an ellipsis.
+- **A caret repaint can lag one frame behind a relayout.** A field places its caret while it paints, so a frame that repaints the caret before the field paints draws it at its previous place. A blink or a focus change landing on a relayout can do that, and so can a field resized upward with its bottom edge fixed.
 
 ## Platforms
 
