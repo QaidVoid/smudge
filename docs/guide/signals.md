@@ -15,7 +15,7 @@ let now = count.get();              // read a copy (needs Clone)
 let len = count.with(|n| n.to_string().len()); // read by reference
 ```
 
-`get`, `set`, `update` and `with` come from the traits in the prelude, so `use smudge::prelude::*` brings them into scope.
+The examples on this page assume `use smudge::prelude::*;`. The prelude brings the traits for `get`, `set`, `update` and `with` into scope.
 
 A signal handle is cheap to clone, and every clone names the same signal. Clone one for each closure that needs it, because each `move` closure takes its own handle:
 
@@ -124,6 +124,189 @@ let form = column()
 The preview method reads the signals inside the label binding, so editing either input updates the preview. The clear method writes to the same signals from an event handler, so both inputs update as well.
 
 Use a method for a cheap derived value like this preview. If several bindings share a costly calculation, create a `Memo` once and keep it alongside its source signals in the state struct. Each clone then shares the same memo instead of creating a new cache.
+
+## A plain struct in one signal
+
+A struct of signals is not the only shape. An application whose state is one plain struct, changed by plain methods when a message arrives or a timer fires, keeps that whole struct in a single `RwSignal` and binds its view to that signal. Nothing in the library needs a signal per field: every binding that reads the signal wakes on every write, as it would on a write to one of a struct of signals.
+
+The state is plain: a struct, the messages that change it, and the methods that apply them.
+
+```rust
+use std::rc::Rc;
+
+struct Item {
+    id: u32,
+    name: String,
+}
+
+enum Message {
+    Record,
+    Rename { id: u32, name: String },
+}
+
+struct State {
+    count: u32,
+    second: u64,
+    items: Rc<[Item]>,
+}
+
+impl State {
+    /// Applies one message of the worker thread.
+    fn apply(&mut self, message: Message) {
+        match message {
+            Message::Record => self.count += 1,
+            Message::Rename { id, name } => {
+                self.items = self
+                    .items
+                    .iter()
+                    .map(|item| Item {
+                        id: item.id,
+                        name: if item.id == id { name.clone() } else { item.name.clone() },
+                    })
+                    .collect();
+            }
+        }
+    }
+
+    /// Sets the second the clock shows.
+    fn set_second(&mut self, second: u64) {
+        self.second = second;
+    }
+}
+
+/// The name of the item `id`, or nothing when no item has that id.
+fn name_of(items: &[Item], id: u32) -> String {
+    items
+        .iter()
+        .find(|item| item.id == id)
+        .map_or_else(String::new, |item| item.name.clone())
+}
+```
+
+Create the signal once outside the build closure and keep a clone of its handle for the replacement build so the count and list survive a remount. `App::remount` closes the old Smudge channel and discards its undelivered messages before invoking the new build. In the sample, the new timer starts over, but the old worker can stay blocked in `listen()` and drop its next message when `UiSender::send` rejects it. For a shared stream, use `Owner::on_cleanup` to request cancellation and interrupt the old worker's read. Do not let the replacement read until the old worker confirms it has released the stream. For lossless delivery, use a message source that survives remount and retains messages until the handler applies them.
+
+```rust
+
+let state = RwSignal::new(State {
+    count: 0,
+    second: 0,
+    items: Rc::from([
+        Item { id: 1, name: "One".to_owned() },
+        Item { id: 2, name: "Two".to_owned() },
+        Item { id: 3, name: "Three".to_owned() },
+    ]),
+});
+```
+
+The build closure creates the channel and the timer inside it, where they have an owner, and returns the view. Supply a `listen` function that yields `Message` values from your application's message source. The sample's worker runs only on native targets: `std::thread::spawn` panics on `wasm32-unknown-unknown`. On the web, use a message source suited to the browser, such as a browser event callback.
+
+```rust
+use std::time::Duration;
+
+use smudge::core::channel::channel;
+use smudge::core::timer;
+use smudge::widgets::virtual_list_keyed;
+
+let build = move || {
+    let updated = state.clone();
+    let apply = channel(move |message| updated.update(|state| state.apply(message)));
+    let _worker = std::thread::spawn(move || {
+        for message in listen() {
+            if apply.send(message).is_err() {
+                break;
+            }
+        }
+    });
+
+    let started = timer::now();
+    let ticking = state.clone();
+    timer::every(Duration::from_millis(100), move || {
+        let second = (timer::now() - started).as_secs();
+        if second != ticking.with(|state| state.second) {
+            ticking.update(|state| state.set_second(second));
+        }
+    })
+    .detach();
+
+    let (counted, timed, items) = (state.clone(), state.clone(), state.clone());
+    column()
+        .child(label(move || format!("{} recorded", counted.with(|state| state.count))))
+        .child(label(move || format!("{} s", timed.with(|state| state.second))))
+        .child(virtual_list_keyed(
+            move || items.with(|state| state.items.clone()),
+            |item| item.id,
+            24.0,
+            move |item| {
+                let (items, id) = (state.clone(), item.id);
+                label(move || items.with(|state| name_of(&state.items, id)))
+            },
+        ))
+        .height(px(120.0))
+};
+```
+
+What the code does:
+
+- **Write with `update`.** The channel handler and the timer both call `update` and pass the `&mut State` to a plain method. The `Update::update` API documentation warns that reading the same signal inside `update` panics because the value is already mutably borrowed.
+- **Bind with `with`.** A binding reads the struct by reference, so `State` needs no `Clone`. Every binding that reads the signal is marked by every write and reruns before the frame paints, once for all the writes since its last run. `WidgetTree::apply_layout` and `WidgetTree::apply_paint` compare old and new style values, and the label's `set_text` compares old and new text. If the value is unchanged, those functions do not mark the node dirty. A binding of the app's own, made with `Element::bind`, marks the node with what its apply function returns, so return `Dirty::Clean` if nothing changed. The sample's test checks an idle tick instead: it wakes no effect that reads the signal, and repaints no node.
+- **Keep a list's items in the struct** as an `Rc<[T]>`, and return a clone of it from the items closure, as the sample does for `virtual_list_keyed`. When a write leaves the items alone, `virtual_list_keyed` sees the same allocation and skips the walk over the items' keys. A row is built when its key enters the window and stays mounted until the key leaves, so a row that must follow a change to its item reads the struct inside its own bindings. The sample's `name_of` still scans the items each time a mounted row's text binding reruns. For larger lists, keep a map keyed by ID so rows can look up items without scanning the slice. The sample's test renames the second item and asserts that its row shows the new name.
+- **Keep an overlay's `open` flag out of the struct.** The flag is a signal, and the library writes it when Escape closes the overlay, as [Popups and overlays](/guide/widgets#popups-and-overlays) shows. Keep each flag as its own `RwSignal` beside the struct, and never copy its value into the struct, where the library's write would not reach.
+- **Let a periodic tick read first and write only when it changed something.** As the `Update::update` API documentation notes, `update` notifies subscribers whether or not its function changed anything. An idle tick that writes wakes every binding on that signal, while one that reads with `with` and writes nothing wakes none. The sample's tick reads the second and calls `update` only when it differs from the stored one.
+- **Choose a struct of signals instead** when several unrelated parts change often and each should wake only its own bindings. The state a widget owns, such as an input's text or a scroll offset, stays in a signal of its own for the same reason.
+
+## Waiting before acting on an input
+
+A search that runs on every keystroke wastes work on text the user is still changing. To wait a fixed time after the last keystroke instead, keep an `Option<TimerHandle>` and replace it with a new `timer::after_cancellable` each time the effect runs. Dropping the old handle cancels its timer if it has not fired. Timers run on the app's clock. `App::frame` runs due timers before it reruns bindings, and a host waiting on a timer deadline can call `App::run_due_timers` between frames.
+
+```rust
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use smudge::core::timer::TimerHandle;
+
+let query = RwSignal::new(String::new());
+let results = RwSignal::new(Vec::<String>::new());
+let searched = RwSignal::new(None::<String>);
+let waiting = Rc::new(RefCell::new(None::<TimerHandle>));
+```
+
+The build closure holds the effect that replaces the handle on each change, under the app's owner. Supply a `search` function that takes the query as a `&str` and returns the matching rows as a `Vec<String>`.
+
+```rust
+use smudge::core::timer;
+
+let build = move || {
+    let (pending, shown) = (query.clone(), results.clone());
+    let (waiting, searched) = (Rc::clone(&waiting), searched.clone());
+    let _debounce = RenderEffect::new(move || {
+        let text = pending.get();
+        let (shown, latest, searched) = (shown.clone(), pending.clone(), searched.clone());
+        *waiting.borrow_mut() = Some(timer::after_cancellable(
+            Duration::from_millis(250),
+            move || {
+                let current = latest.with(|query| query == &text);
+                let fresh = searched.with(|searched| searched.as_ref() != Some(&text));
+                if current && fresh {
+                    shown.set(search(&text));
+                    searched.set(Some(text.clone()));
+                }
+            },
+        ));
+    });
+
+    let (typed, count) = (query.clone(), results.clone());
+    column()
+        .child(text_input(typed))
+        .child(label(move || format!("{} results", count.with(Vec::len))))
+};
+```
+
+The effect reads the query, so every edit marks it for a rerun, and it reruns before the frame paints, once for all the edits since its last run. In the sample, each run schedules a new timer with a 250 ms wait measured from that run. A search from the new timer cannot run before its wait ends, but a timer still pending from an earlier run can fire before the effect replaces it. The effect also runs when the view is built, so an input left untouched searches for the empty text after the wait. To show nothing before the first keystroke, return no rows for an empty query.
+
+`App::frame` fires due timers before it reruns bindings. If a keystroke changes the query just before a timer fires, the sample's callback skips the search because the timer's text no longer matches. If the edit is undone before that frame, the query matches again. The callback skips it if it matches the last search, but otherwise it can search as soon as the earlier timer fires, even right after the undo. The sample's test writes the query three times, with the last write 1 ms before the previous wait ends. It asserts that the search runs once for the last text after its wait, and that editing and restoring that text does not search it again.
+
+As the `timer` module documentation explains, creating a timer requires a live owner in an app. The timer uses the owner current at the call or, if none is current, the owner the running effect was created under.
 
 ## Effects
 

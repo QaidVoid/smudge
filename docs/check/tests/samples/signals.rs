@@ -150,3 +150,524 @@ fn messages() {
         log_view()
     };
 }
+
+mod a_plain_struct_in_one_signal {
+    use smudge::prelude::*;
+
+    use std::rc::Rc;
+
+    struct Item {
+        id: u32,
+        name: String,
+    }
+
+    enum Message {
+        Record,
+        Rename { id: u32, name: String },
+    }
+
+    struct State {
+        count: u32,
+        second: u64,
+        items: Rc<[Item]>,
+    }
+
+    impl State {
+        /// Applies one message of the worker thread.
+        fn apply(&mut self, message: Message) {
+            match message {
+                Message::Record => self.count += 1,
+                Message::Rename { id, name } => {
+                    self.items = self
+                        .items
+                        .iter()
+                        .map(|item| Item {
+                            id: item.id,
+                            name: if item.id == id { name.clone() } else { item.name.clone() },
+                        })
+                        .collect();
+                }
+            }
+        }
+
+        /// Sets the second the clock shows.
+        fn set_second(&mut self, second: u64) {
+            self.second = second;
+        }
+    }
+
+    /// The name of the item `id`, or nothing when no item has that id.
+    fn name_of(items: &[Item], id: u32) -> String {
+        items
+            .iter()
+            .find(|item| item.id == id)
+            .map_or_else(String::new, |item| item.name.clone())
+    }
+
+    /// What the worker thread receives, as a port of the application's
+    /// socket.
+    fn listen() -> impl Iterator<Item = Message> {
+        std::iter::empty()
+    }
+
+    /// The page's signal and view, so the web build compiles them too. The
+    /// test below runs the same code.
+    fn view() {
+
+        let state = RwSignal::new(State {
+            count: 0,
+            second: 0,
+            items: Rc::from([
+                Item { id: 1, name: "One".to_owned() },
+                Item { id: 2, name: "Two".to_owned() },
+                Item { id: 3, name: "Three".to_owned() },
+            ]),
+        });
+
+        use std::time::Duration;
+
+        use smudge::core::channel::channel;
+        use smudge::core::timer;
+        use smudge::widgets::virtual_list_keyed;
+
+        let build = move || {
+            let updated = state.clone();
+            let apply = channel(move |message| updated.update(|state| state.apply(message)));
+            let _worker = std::thread::spawn(move || {
+                for message in listen() {
+                    if apply.send(message).is_err() {
+                        break;
+                    }
+                }
+            });
+
+            let started = timer::now();
+            let ticking = state.clone();
+            timer::every(Duration::from_millis(100), move || {
+                let second = (timer::now() - started).as_secs();
+                if second != ticking.with(|state| state.second) {
+                    ticking.update(|state| state.set_second(second));
+                }
+            })
+            .detach();
+
+            let (counted, timed, items) = (state.clone(), state.clone(), state.clone());
+            column()
+                .child(label(move || format!("{} recorded", counted.with(|state| state.count))))
+                .child(label(move || format!("{} s", timed.with(|state| state.second))))
+                .child(virtual_list_keyed(
+                    move || items.with(|state| state.items.clone()),
+                    |item| item.id,
+                    24.0,
+                    move |item| {
+                        let (items, id) = (state.clone(), item.id);
+                        label(move || items.with(|state| name_of(&state.items, id)))
+                    },
+                ))
+                .height(px(120.0))
+        };
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    mod follows_its_writers {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        use std::sync::{Mutex, mpsc};
+        use std::time::Instant;
+
+        use smudge::core::app::{App, AppConfig, RepaintMode};
+        use smudge::core::timer::VirtualClock;
+        use smudge::prelude::*;
+
+        use super::{Item, Message, State, name_of};
+
+        /// The messages the worker thread takes when it starts, with the
+        /// channel that hears that it forwarded one.
+        static SOURCE: Mutex<Option<(mpsc::Receiver<Message>, mpsc::Sender<()>)>> =
+            Mutex::new(None);
+
+        /// What the worker thread receives: the test's messages, each
+        /// acknowledged once the worker comes back for the next, which is
+        /// after it forwarded the last.
+        fn listen() -> impl Iterator<Item = Message> {
+            let (incoming, forwarded) = SOURCE
+                .lock()
+                .expect("the source mutex is not poisoned")
+                .take()
+                .expect("the test sets the source before the build closure runs");
+            let mut pending = false;
+            std::iter::from_fn(move || {
+                if pending {
+                    let _ = forwarded.send(());
+                }
+                pending = true;
+                incoming.recv().ok()
+            })
+        }
+
+        /// The text of every label of the app, in order.
+        fn texts(app: &mut App) -> Vec<String> {
+            app.semantics_nodes()
+                .into_iter()
+                .filter_map(|node| node.value)
+                .collect()
+        }
+
+        #[test]
+        fn a_plain_struct_in_one_signal_follows_its_writers() {
+            TextSystem::bundled_only().install();
+
+            let state = RwSignal::new(State {
+                count: 0,
+                second: 0,
+                items: Rc::from([
+                    Item { id: 1, name: "One".to_owned() },
+                    Item { id: 2, name: "Two".to_owned() },
+                    Item { id: 3, name: "Three".to_owned() },
+                ]),
+            });
+
+            let (commands, incoming) = mpsc::channel::<Message>();
+            let (forwarded, received) = mpsc::channel::<()>();
+            *SOURCE.lock().expect("the source mutex is not poisoned") = Some((incoming, forwarded));
+            // Count wakes to distinguish a tick that wrote nothing from a
+            // write that woke bindings without changing the displayed second.
+            let (probed, wakes) = (state.clone(), Rc::new(Cell::new(0u32)));
+            let clock = VirtualClock::new(Instant::now());
+            let counted = wakes.clone();
+
+            use std::time::Duration;
+
+            use smudge::core::channel::channel;
+            use smudge::core::timer;
+            use smudge::widgets::virtual_list_keyed;
+
+            let build = move || {
+                let updated = state.clone();
+                let apply = channel(move |message| updated.update(|state| state.apply(message)));
+                let _worker = std::thread::spawn(move || {
+                    for message in listen() {
+                        if apply.send(message).is_err() {
+                            break;
+                        }
+                    }
+                });
+
+                let started = timer::now();
+                let ticking = state.clone();
+                timer::every(Duration::from_millis(100), move || {
+                    let second = (timer::now() - started).as_secs();
+                    if second != ticking.with(|state| state.second) {
+                        ticking.update(|state| state.set_second(second));
+                    }
+                })
+                .detach();
+
+                let (counted, timed, items) = (state.clone(), state.clone(), state.clone());
+                column()
+                    .child(label(move || format!("{} recorded", counted.with(|state| state.count))))
+                    .child(label(move || format!("{} s", timed.with(|state| state.second))))
+                    .child(virtual_list_keyed(
+                        move || items.with(|state| state.items.clone()),
+                        |item| item.id,
+                        24.0,
+                        move |item| {
+                            let (items, id) = (state.clone(), item.id);
+                            label(move || items.with(|state| name_of(&state.items, id)))
+                        },
+                    ))
+                    .height(px(120.0))
+            };
+
+            let mut app = App::with_clock(
+                AppConfig {
+                    viewport: Size { width: 240.0, height: 120.0 },
+                    scale: 1.0,
+                    clear_color: Color::WHITE,
+                    repaint: RepaintMode::Damage,
+                },
+                clock.clone().into(),
+                move || {
+                    RenderEffect::new(move || {
+                        probed.with(|_| ());
+                        wakes.set(wakes.get() + 1);
+                    });
+                    build()
+                },
+            );
+            let deliver = |message: Message| {
+                commands.send(message).expect("the worker is listening");
+                received
+                    .recv_timeout(Duration::from_secs(30))
+                    .expect("the worker forwarded the message");
+            };
+            let wakes_in_frame = |app: &mut App| {
+                let before = counted.get();
+                app.frame();
+                counted.get() - before
+            };
+            let idle_tick = |app: &mut App| {
+                clock.advance(Duration::from_millis(100));
+                let before = counted.get();
+                app.frame();
+                assert_eq!(
+                    app.next_deadline(),
+                    Some(clock.now() + Duration::from_millis(100)),
+                    "the tick ran and asked for the next"
+                );
+                counted.get() - before
+            };
+
+            // The list mounts its rows on the frame after it is laid out.
+            app.frame();
+            app.frame();
+            assert_eq!(texts(&mut app), ["0 recorded", "0 s", "One", "Two", "Three"]);
+            let second_row = app
+                .semantics_nodes()
+                .into_iter()
+                .find(|node| node.value.as_deref() == Some("Two"))
+                .expect("the second row shows")
+                .id;
+
+            deliver(Message::Record);
+            assert_eq!(wakes_in_frame(&mut app), 1);
+            assert_eq!(texts(&mut app)[..1], ["1 recorded"]);
+
+            deliver(Message::Rename { id: 2, name: "Deux".to_owned() });
+            assert_eq!(wakes_in_frame(&mut app), 1);
+            assert_eq!(texts(&mut app)[2..], ["One", "Deux", "Three"]);
+            let row = app
+                .semantics_nodes()
+                .into_iter()
+                .find(|node| node.id == second_row)
+                .expect("the same row stays mounted");
+            assert_eq!(row.value.as_deref(), Some("Deux"));
+
+            assert_eq!(idle_tick(&mut app), 0, "a tick that found nothing new woke nothing");
+            assert_eq!(texts(&mut app)[1].as_str(), "0 s");
+            assert_eq!(app.stats().nodes_painted, 0, "and the frame repainted no node");
+
+            for _ in 0..8 {
+                assert_eq!(idle_tick(&mut app), 0, "a tick that found nothing new woke nothing");
+            }
+
+            clock.advance(Duration::from_millis(100));
+            assert_eq!(
+                (wakes_in_frame(&mut app), texts(&mut app)[1].as_str()),
+                (1, "1 s"),
+                "the tick that found a new second woke it once"
+            );
+        }
+    }
+}
+
+#[test]
+fn waiting_before_acting_on_an_input() {
+    use smudge::prelude::*;
+
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    use smudge::core::timer::TimerHandle;
+
+    let query = RwSignal::new(String::new());
+    let results = RwSignal::new(Vec::<String>::new());
+    let searched = RwSignal::new(None::<String>);
+    let waiting = Rc::new(RefCell::new(None::<TimerHandle>));
+
+    use smudge::core::timer;
+
+    let build = move || {
+        let (pending, shown) = (query.clone(), results.clone());
+        let (waiting, searched) = (Rc::clone(&waiting), searched.clone());
+        let _debounce = RenderEffect::new(move || {
+            let text = pending.get();
+            let (shown, latest, searched) = (shown.clone(), pending.clone(), searched.clone());
+            *waiting.borrow_mut() = Some(timer::after_cancellable(
+                Duration::from_millis(250),
+                move || {
+                    let current = latest.with(|query| query == &text);
+                    let fresh = searched.with(|searched| searched.as_ref() != Some(&text));
+                    if current && fresh {
+                        shown.set(search(&text));
+                        searched.set(Some(text.clone()));
+                    }
+                },
+            ));
+        });
+
+        let (typed, count) = (query.clone(), results.clone());
+        column()
+            .child(text_input(typed))
+            .child(label(move || format!("{} results", count.with(Vec::len))))
+    };
+}
+
+/// The rows that match `query`, as a search of an index would return them.
+fn search(query: &str) -> Vec<String> {
+    vec![format!("hit for {query}")]
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod a_search_waits_for_the_last_keystroke {
+    use std::cell::Cell;
+    use std::time::Instant;
+
+    use smudge::core::app::{App, AppConfig, RepaintMode};
+    use smudge::core::timer::VirtualClock;
+    use smudge::prelude::*;
+
+    thread_local! {
+        /// How many times the search ran.
+        static RUNS: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// The page's search, which counts its runs.
+    fn search(query: &str) -> Vec<String> {
+        RUNS.set(RUNS.get() + 1);
+        super::search(query)
+    }
+
+    #[test]
+    fn a_search_waits_for_the_last_keystroke() {
+        TextSystem::bundled_only().install();
+
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use std::time::Duration;
+
+        use smudge::core::timer::TimerHandle;
+
+        let query = RwSignal::new(String::new());
+        let results = RwSignal::new(Vec::<String>::new());
+        let searched = RwSignal::new(None::<String>);
+        let waiting = Rc::new(RefCell::new(None::<TimerHandle>));
+
+        let (typed, shown) = (query.clone(), results.clone());
+
+        use smudge::core::timer;
+
+        let build = move || {
+            let (pending, shown) = (query.clone(), results.clone());
+            let (waiting, searched) = (Rc::clone(&waiting), searched.clone());
+            let _debounce = RenderEffect::new(move || {
+                let text = pending.get();
+                let (shown, latest, searched) = (shown.clone(), pending.clone(), searched.clone());
+                *waiting.borrow_mut() = Some(timer::after_cancellable(
+                    Duration::from_millis(250),
+                    move || {
+                        let current = latest.with(|query| query == &text);
+                        let fresh = searched.with(|searched| searched.as_ref() != Some(&text));
+                        if current && fresh {
+                            shown.set(search(&text));
+                            searched.set(Some(text.clone()));
+                        }
+                    },
+                ));
+            });
+
+            let (typed, count) = (query.clone(), results.clone());
+            column()
+                .child(text_input(typed))
+                .child(label(move || format!("{} results", count.with(Vec::len))))
+        };
+
+        let clock = VirtualClock::new(Instant::now());
+        let mut app = App::with_clock(
+            AppConfig {
+                viewport: Size { width: 240.0, height: 120.0 },
+                scale: 1.0,
+                clear_color: Color::WHITE,
+                repaint: RepaintMode::Damage,
+            },
+            clock.clone().into(),
+            build,
+        );
+        let type_into = |app: &mut App, text: &str| {
+            typed.set(text.to_owned());
+            app.frame();
+        };
+
+        app.frame();
+        type_into(&mut app, "s");
+        clock.advance(Duration::from_millis(100));
+        type_into(&mut app, "sm");
+        assert_eq!(
+            app.next_deadline(),
+            Some(clock.now() + Duration::from_millis(250)),
+            "each keystroke replaces the wait"
+        );
+        clock.advance(Duration::from_millis(100));
+
+        // The last keystroke lands 1 ms before the wait of the text before
+        // ends, and the next frame fires that timer before the effect
+        // replaces its handle.
+        clock.advance(Duration::from_millis(149));
+        typed.set("smu".to_owned());
+        clock.advance(Duration::from_millis(1));
+        app.frame();
+        assert_eq!(
+            (RUNS.get(), shown.with(Vec::len)),
+            (0, 0),
+            "nothing ran while the typing went on"
+        );
+
+        clock.advance(Duration::from_millis(249));
+        app.frame();
+        assert_eq!(
+            (RUNS.get(), shown.with(Vec::len)),
+            (0, 0),
+            "the wait starts again at each keystroke"
+        );
+
+        clock.advance(Duration::from_millis(1));
+        app.frame();
+        assert_eq!(
+            (RUNS.get(), shown.with(|results| results.clone())),
+            (1, vec!["hit for smu".to_owned()]),
+            "the search ran once, for the last text, after the wait"
+        );
+
+        // The text comes back to one searched already before the wait of the
+        // text between ends, so the next wait is for that text again.
+        clock.advance(Duration::from_millis(100));
+        type_into(&mut app, "smud");
+        clock.advance(Duration::from_millis(249));
+        typed.set("smu".to_owned());
+        clock.advance(Duration::from_millis(1));
+        app.frame();
+        assert_eq!(RUNS.get(), 1, "the timer of the text between ran nothing");
+        assert_eq!(
+            app.next_deadline(),
+            Some(clock.now() + Duration::from_millis(250)),
+            "and the text it returned to waits again"
+        );
+
+        // An edit and its undo within the frame that fires the wait of the
+        // text they return to.
+        clock.advance(Duration::from_millis(249));
+        typed.set("smud".to_owned());
+        clock.advance(Duration::from_millis(1));
+        typed.set("smu".to_owned());
+        app.frame();
+        assert_eq!(
+            (RUNS.get(), shown.with(Vec::len)),
+            (1, 1),
+            "a text searched already is not searched again"
+        );
+        assert_eq!(
+            app.next_deadline(),
+            Some(clock.now() + Duration::from_millis(250)),
+            "and that frame started a new wait"
+        );
+
+        clock.advance(Duration::from_millis(250));
+        app.frame();
+        assert_eq!(
+            (RUNS.get(), shown.with(|results| results.clone())),
+            (1, vec!["hit for smu".to_owned()]),
+            "nor when the wait that frame started ends"
+        );
+    }
+}
