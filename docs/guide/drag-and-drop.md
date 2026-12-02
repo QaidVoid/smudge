@@ -92,10 +92,14 @@ Drag a row over the top or bottom half of another row to move it before or after
 
 ## Opening a file picker
 
-From a press handler on the window thread, call `smudge::window::handle::with_window_handles` and pass the borrowed handles as the dialog's parent inside the closure. The `pick_file` function in `crates/smudge/examples/files.rs` shows the complete call. The example uses a synchronous picker, so the Smudge window pauses while the picker is open. See [Windows and renderers](/guide/rendering) for when the handles are available.
+From a press handler on the window thread, call `smudge::window::handle::with_window_handles` and pass the borrowed handles as the dialog's parent inside the closure. The `pick_file` function in `crates/smudge/examples/files.rs` shows the complete call. The **Open a file** button pauses the window because its press handler waits for the dialog to close. See [Windows and renderers](/guide/rendering) for when the handles are available.
 
 ```sh
 cargo run -p smudge --example files
 ```
 
-Click **Open a file** to open the parented picker, or drop files into the zone. Both paths add to the same list.
+Click **Open a file** to call the synchronous picker on the window's thread. The call pauses the window even if the dialog has no parent. On Linux, rfd passes a parent to the XDG desktop portal only if it can obtain a window identifier. The Zenity fallback does not use the parent. Picked files and files dropped into the zone go into the same list.
+
+**Open a file, window running** calls the picker on a thread of its own and sends the result back through a `channel` created in the build closure. The window keeps running when the picker does not block its event loop. On macOS, rfd runs the panel as a modal on the main thread, preventing normal interaction with the window until the panel closes.
+
+The worker route gives up the parent because the window's handles are lent on the window's thread only. Without a parent, there is no parent-relative stacking, and whether the window takes input depends on the dialog's modality. See [Known limits](/reference/limits#platforms).

@@ -1,17 +1,22 @@
-//! A file picker parented to the window, a drop zone for files from the
-//! file manager, and the list of the chosen and dropped paths: the pieces
-//! an app combines to open a file.
+//! Two ways to open a file picker, a drop zone for files from the file
+//! manager, and a list of the chosen and dropped paths.
 //!
-//! Run with `cargo run --example files -p smudge`. The picker is rfd's
-//! synchronous dialog over the XDG desktop portal, so it runs on the
-//! window's thread and the window pauses until the dialog closes. At run
-//! time it needs a portal backend (GTK or KDE, as desktops ship one), and
-//! falls back to zenity when the portal is unreachable, for example where
-//! libdbus is missing.
+//! Run with `cargo run --example files -p smudge`. "Open a file" calls
+//! rfd's synchronous picker on the window's thread, pausing the window
+//! until the dialog closes. On Linux, rfd tries the XDG desktop portal first
+//! and passes it a parent only if it can obtain a window identifier. If the
+//! portal is unavailable, rfd can use Zenity if installed, without a parent.
+//!
+//! "Open a file, window running" calls the picker without a parent on a
+//! thread of its own and sends the path back through a channel. The window
+//! keeps running when the picker does not block its event loop. On macOS,
+//! rfd runs the panel as a modal on the main thread, preventing normal
+//! interaction with the window until the panel closes.
 
 use std::path::PathBuf;
 
 use rfd::FileDialog;
+use smudge::core::channel::{UiSender, channel};
 use smudge::core::semantics::Role;
 use smudge::core::theme::ColorValue;
 use smudge::prelude::*;
@@ -38,6 +43,15 @@ fn main() -> Result<(), PlatformError> {
             ..WindowOptions::default()
         },
         move || {
+            let delivered = paths.clone();
+            let picker_busy = RwSignal::new(false);
+            let (picker_disabled, picker_finished) = (picker_busy.clone(), picker_busy.clone());
+            let picked_elsewhere = channel(move |path: Option<PathBuf>| {
+                picker_finished.set(false);
+                if let Some(path) = path {
+                    add_paths(&delivered, std::slice::from_ref(&path));
+                }
+            });
             column()
                 .padding(px(16.0))
                 .gap(Size {
@@ -56,6 +70,18 @@ fn main() -> Result<(), PlatformError> {
                                 add_paths(&picked, std::slice::from_ref(&path));
                             }
                         }))
+                        .child(
+                            button("Open a file, window running")
+                                .disabled(move || picker_disabled.get())
+                                .disabled_style(|p| p.opacity(0.5))
+                                .on_press(move || {
+                                    if !picker_busy.get()
+                                        && pick_file_unparented(picked_elsewhere.clone()).is_ok()
+                                    {
+                                        picker_busy.set(true);
+                                    }
+                                }),
+                        )
                         .child(button("Clear").on_press(move || clear.set(Vec::new()))),
                 )
                 .child(drop_zone(zone))
@@ -65,10 +91,11 @@ fn main() -> Result<(), PlatformError> {
     )
 }
 
-/// Opens the file picker parented to the window, and returns the path the
-/// user chose.
+/// Opens the file picker with the window supplied as its parent and returns
+/// the chosen path. On Linux, rfd passes a parent to the portal only if it can
+/// obtain a window identifier. The Zenity fallback does not use the parent.
 ///
-/// The dialog blocks until it closes, so the press handler that calls it
+/// The call blocks until the dialog closes, so the press handler that calls it
 /// holds the window's thread for the dialog's lifetime. An error from
 /// `with_window_handles`, such as a run before the window opened, answers
 /// `None` like a cancelled dialog.
@@ -77,6 +104,33 @@ fn pick_file() -> Option<PathBuf> {
     with_window_handles(|handles| dialog.set_parent(handles).pick_file())
         .ok()
         .flatten()
+}
+
+/// Starts a picker on a thread of its own. The window keeps running when the
+/// picker does not block its event loop. On macOS, rfd runs the panel as a modal
+/// on the main thread, preventing normal interaction with the window until the
+/// panel closes.
+///
+/// The window's handles are lent on the window's thread only, so this picker
+/// has no parent. There is no parent-relative stacking, and whether the window
+/// takes input depends on the dialog's modality.
+///
+/// The worker sends the chosen path through `picked`, or `None` on cancellation.
+/// On cancellation the handler leaves the list unchanged. Closing the window
+/// does not cancel the picker, so an external picker can stay open. The channel
+/// rejects sends after its owner is cleaned up. Results queued before cleanup
+/// may be discarded during shutdown.
+///
+/// # Errors
+///
+/// Returns an error if the worker thread cannot start.
+fn pick_file_unparented(picked: UiSender<Option<PathBuf>>) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .spawn(move || {
+            let path = FileDialog::new().set_title("Choose a file").pick_file();
+            let _ = picked.send(path);
+        })
+        .map(drop)
 }
 
 /// Adds the paths to the list, skipping one the list already holds, so a
