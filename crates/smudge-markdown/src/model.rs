@@ -7,7 +7,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use pulldown_cmark::{
-    Alignment, BrokenLink, CowStr, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd,
+    Alignment, BrokenLink, CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Options, Parser,
+    Tag, TagEnd,
 };
 
 /// The parser extensions every parse uses, the splitter's included, so a
@@ -187,6 +188,10 @@ pub(crate) enum Node {
         at: usize,
         /// The block's text.
         text: CodeText,
+        /// The first word of a fenced block's info string, which names the
+        /// block's language, or `None` when the fence names none or the
+        /// block is indented.
+        language: Option<String>,
     },
     /// An HTML block, shown as its source.
     Html {
@@ -607,9 +612,13 @@ impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Reader<'a, I> {
                 level: heading_level(level),
                 text: self.inlines(true).0,
             },
-            Tag::CodeBlock(_) => Node::Code {
+            Tag::CodeBlock(kind) => Node::Code {
                 at: self.anchor(at),
                 text: self.raw().into(),
+                language: match kind {
+                    CodeBlockKind::Fenced(info) => info.split_whitespace().next().map(String::from),
+                    CodeBlockKind::Indented => None,
+                },
             },
             Tag::HtmlBlock => Node::Html {
                 at: self.anchor(at),

@@ -42,6 +42,15 @@ fn rendering_tasks_strikethrough_tables_and_inline_code() {
 }
 
 #[test]
+fn code_block_headers() {
+    use smudge::markdown::{MarkdownOptions, MarkdownSource, markdown};
+
+    let source = MarkdownSource::new();
+    source.push("```rust\nfn main() {\n    println!(\"hello\");\n}\n```\n");
+    let view = markdown(&source, MarkdownOptions::default().code_header(true));
+}
+
+#[test]
 fn resolving_a_standalone_image() {
     use smudge::image::{load_image, load_image_bytes};
     use smudge::markdown::{MarkdownOptions, MarkdownSource, markdown};

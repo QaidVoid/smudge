@@ -133,6 +133,24 @@ source.push(
 let view = markdown(&source, MarkdownOptions::default());
 ```
 
+## Code block headers
+
+`MarkdownOptions::code_header(true)` shows a header row above each code
+block. The row names the language from the fence's info string, its first
+word, in the muted text color, and shows nothing there when the fence names
+none or the block is indented. A Copy button at the end of the row puts the
+block's text on the app's clipboard, without the header and without the
+final line feed. The header is off by default, so code blocks look as they
+did unless you ask for it.
+
+```rust
+use smudge::markdown::{MarkdownOptions, MarkdownSource, markdown};
+
+let source = MarkdownSource::new();
+source.push("```rust\nfn main() {\n    println!(\"hello\");\n}\n```\n");
+let view = markdown(&source, MarkdownOptions::default().code_header(true));
+```
+
 ## Images
 
 Enable `image` in addition to `markdown` to use the loader. Supply

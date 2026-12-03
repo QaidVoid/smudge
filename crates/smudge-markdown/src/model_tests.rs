@@ -399,3 +399,21 @@ fn resolved_and_missing_reference_labels_share_parser_whitespace_normalization()
         assert_ne!(resolved.nodes, missing.nodes, "{usage:?}");
     }
 }
+
+#[test]
+fn a_code_block_keeps_the_first_word_of_its_info_string_as_its_language() {
+    let language = |source: &str| match document(source).as_slice() {
+        [Node::Code { language, .. }] => language.clone(),
+        _ => panic!("expected one code block"),
+    };
+    assert_eq!(
+        language("```rust\nfn main() {}\n```\n").as_deref(),
+        Some("rust")
+    );
+    assert_eq!(
+        language("~~~ python title=\"run.py\" {.numbered}\nprint()\n~~~\n").as_deref(),
+        Some("python")
+    );
+    assert_eq!(language("```\nplain\n```\n"), None);
+    assert_eq!(language("    indented\n"), None);
+}

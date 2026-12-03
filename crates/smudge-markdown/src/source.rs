@@ -343,7 +343,7 @@ impl MarkdownSource {
         };
         if let Some(line) = leaf.line
             && let Some(text) = nodes.read(|nodes| match nodes.as_ref() {
-                [Node::Code { at, text }] if *at == leaf.at => text.line(line as usize),
+                [Node::Code { at, text, .. }] if *at == leaf.at => text.line(line as usize),
                 _ => None,
             })
         {
@@ -394,7 +394,7 @@ pub(crate) fn leaf_at(generation: u32, nodes: &[Node], path: &[u32]) -> Option<L
         Some(node) => node_start(node).map(|at| leaf(at, None, None)),
         None => {
             let (line, code) = path.split_last()?;
-            if let Some(Node::Code { at, text }) = node_at(nodes, code) {
+            if let Some(Node::Code { at, text, .. }) = node_at(nodes, code) {
                 return ((*line as usize) < text.lines_len()).then(|| leaf(*at, None, Some(*line)));
             }
             let (table, cell) = path.split_at(path.len().checked_sub(2)?);
@@ -455,7 +455,7 @@ fn collect_leaves(
                 },
                 path,
             ),
-            Node::Code { at, text } => {
+            Node::Code { at, text, .. } => {
                 for line in 0..text.lines_len() {
                     path.push(line as u32);
                     found(

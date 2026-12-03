@@ -19,7 +19,9 @@ use smudge_text::{
     FontWeight, RichText, RichTextExt, SelectableExt, Span, SpanStyle, current_text_style, label,
     rich_text, selection_scope_appending,
 };
-use smudge_widgets::{ScrollAxis, ScrollExt, canvas, image, row, scroll, virtual_column_keyed};
+use smudge_widgets::{
+    ScrollAxis, ScrollExt, button, canvas, image, row, scroll, virtual_column_keyed,
+};
 
 use crate::model::{Inline, Node};
 use crate::source::{
@@ -51,6 +53,9 @@ pub struct MarkdownOptions {
     images: Option<ImageResolver>,
     /// Whether a screen reader speaks each block as it completes.
     announce: bool,
+    /// Whether a code block shows a header with its language and a copy
+    /// button.
+    code_header: bool,
 }
 
 impl MarkdownOptions {
@@ -77,6 +82,24 @@ impl MarkdownOptions {
     /// rather than streams.
     pub fn announce_blocks(mut self) -> MarkdownOptions {
         self.announce = true;
+        self
+    }
+
+    /// Shows a header row above each code block when `show` is `true`: the
+    /// fence's language in [`ColorToken::TEXT_MUTED`], or nothing when the
+    /// fence names none, and a Copy button at the end that puts the block's
+    /// text on the app's clipboard, without the header and without the
+    /// final line feed. Off by default.
+    ///
+    /// ```
+    /// use smudge_markdown::{MarkdownOptions, MarkdownSource, markdown};
+    ///
+    /// let source = MarkdownSource::new();
+    /// source.push("```rust\nfn main() {}\n```\n");
+    /// let view = markdown(&source, MarkdownOptions::default().code_header(true));
+    /// ```
+    pub fn code_header(mut self, show: bool) -> MarkdownOptions {
+        self.code_header = show;
         self
     }
 
@@ -394,23 +417,31 @@ impl View {
             // and a vertical wheel over it scrolls the document on. The
             // top and bottom padding sit inside the view, where its
             // scrollbar runs below the text rather than over the last line.
-            Node::Code { .. } => panel()
-                .width(pct(100.0))
-                .padding_xy(Size {
-                    width: 8.0,
-                    height: 0.0,
-                })
-                .corner_radius(RadiusToken::MEDIUM)
-                .background(ColorToken::SURFACE_HOVER)
-                .child(
-                    scroll(self.code_lines(path))
-                        .axis(ScrollAxis::Horizontal)
-                        .padding_xy(Size {
-                            width: 0.0,
-                            height: 8.0,
-                        }),
-                )
-                .into_any(),
+            Node::Code { .. } => {
+                let block = panel()
+                    .width(pct(100.0))
+                    .padding_xy(Size {
+                        width: 8.0,
+                        height: 0.0,
+                    })
+                    .corner_radius(RadiusToken::MEDIUM)
+                    .background(ColorToken::SURFACE_HOVER);
+                let lines = scroll(self.code_lines(Rc::clone(&path)))
+                    .axis(ScrollAxis::Horizontal)
+                    .padding_xy(Size {
+                        width: 0.0,
+                        height: 8.0,
+                    });
+                if self.options.code_header {
+                    block
+                        .column()
+                        .child(self.code_header(path))
+                        .child(row().width(pct(100.0)).child(lines))
+                        .into_any()
+                } else {
+                    block.child(lines).into_any()
+                }
+            }
             Node::Rule => panel()
                 .width(pct(100.0))
                 .height(px(1.0))
@@ -429,6 +460,45 @@ impl View {
             Node::List { start, .. } => self.list(path, start).into_any(),
             Node::Table { .. } => self.table(path).into_any(),
         }
+    }
+
+    /// The language and copy button above the code block at `path`.
+    fn code_header(&self, path: Rc<[u32]>) -> Element<Panel> {
+        let nodes = self.nodes.clone();
+        let at = Rc::clone(&path);
+        let language = label(move || {
+            nodes.with(|nodes| match node_at(nodes, &at) {
+                Some(Node::Code { language, .. }) => language.clone().unwrap_or_default(),
+                _ => String::new(),
+            })
+        })
+        .text_color(ColorToken::TEXT_MUTED);
+        let nodes = self.nodes.clone();
+        let copy = button("Copy").on_press(move || {
+            let text = nodes.with(|nodes| match node_at(nodes, &path) {
+                Some(Node::Code { text, .. }) => {
+                    let mut text = text.text();
+                    if text.ends_with('\n') {
+                        text.pop();
+                    }
+                    Some(text)
+                }
+                _ => None,
+            });
+            if let Some(text) = text {
+                smudge_core::clipboard::with(|clipboard| clipboard.try_set(text));
+            }
+        });
+        row()
+            .width(pct(100.0))
+            .padding_xy(Size {
+                width: 0.0,
+                height: 6.0,
+            })
+            .justify_content(Justify::SpaceBetween)
+            .align_items(Align::Center)
+            .child(language)
+            .child(copy)
     }
 
     /// A keyed column whose leaves each shape one code line.
