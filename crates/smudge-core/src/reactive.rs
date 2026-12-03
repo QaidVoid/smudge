@@ -665,7 +665,34 @@ impl Owner {
     /// With no current owner the new owner starts a new root scope, which
     /// carries its own wake callback.
     pub fn new() -> Owner {
-        let parent = runtime::current_owner();
+        Owner::under(runtime::current_owner())
+    }
+
+    /// Creates an owner with no parent and a root scope of its own, even
+    /// while another owner is current.
+    ///
+    /// Values created under it live until it is cleaned up or its last
+    /// handle drops, whatever happens to the owner that was current when it
+    /// was made. Use it for state a thread keeps for as long as it runs. A
+    /// write to such a value still wakes the effects that read it in their
+    /// own trees, because a wake follows the reading effect's scope.
+    ///
+    /// ```
+    /// use smudge_core::reactive::{Owner, RwSignal, prelude::*};
+    ///
+    /// let app = Owner::new();
+    /// let root = Owner::root();
+    /// let kept = app.with(|| root.with(|| RwSignal::new(1u32)));
+    /// app.cleanup();
+    /// kept.set(2);
+    /// assert_eq!(kept.get(), 2);
+    /// ```
+    pub fn root() -> Owner {
+        Owner::under(None)
+    }
+
+    /// Creates an owner under `parent`, or a root owner when it is `None`.
+    fn under(parent: Option<Rc<OwnerData>>) -> Owner {
         let scope = runtime::owner_scope(parent.as_deref());
         let inner = Rc::new(OwnerData {
             parent: parent.as_ref().map(Rc::downgrade),

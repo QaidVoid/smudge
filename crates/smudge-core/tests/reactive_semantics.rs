@@ -871,3 +871,26 @@ fn a_memo_computed_inside_a_widget_binding_does_not_share_its_binding_owner() {
     assert!(ran.get());
     assert!(Owner::widget_binding().is_none());
 }
+
+#[test]
+fn root_owner_values_outlive_the_owner_current_at_creation() {
+    let current = setup();
+    let root = Owner::root();
+    let kept = root.with(|| RwSignal::new(0u32));
+    let reader = Owner::root();
+    let seen = Rc::new(Cell::new(0u32));
+    let _effect = {
+        let (seen, kept) = (Rc::clone(&seen), kept.clone());
+        reader.with(|| RenderEffect::new(move || seen.set(kept.get())))
+    };
+
+    current.cleanup();
+    kept.set(7);
+    reactive::flush();
+
+    assert_eq!(
+        seen.get(),
+        7,
+        "the root's signal still notifies its readers"
+    );
+}
