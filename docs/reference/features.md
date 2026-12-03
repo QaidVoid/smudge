@@ -19,6 +19,8 @@
 | `image-jpeg` | no | Adds JPEG decoding. Implies `image`. |
 | `image-gif` | no | Adds GIF decoding and playback. Implies `image`. |
 | `image-svg` | no | Adds sized SVG rendering on desktop from a file or from bytes, using the window scale. Implies `image`. |
+| `image-webp` | no | Adds WebP decoding, lossy and lossless. An animated WebP shows its first frame. Implies `image`. |
+| `image-ico` | no | Adds ICO decoding, which shows the largest image of the icon. Implies `image`. |
 | `devtools` | no | Devtools drawn over the running application. A key, Ctrl+Shift+D or Cmd+Shift+D on macOS, shows a panel over the window, in an application of its own, so the application keeps working underneath and its own frames, numbers and pixels stay its own. Implies `window`, and re-exports `smudge-devtools` as `smudge::devtools`. It brings no font of its own. Meant for development builds. |
 | `dev` | no | The development setup: `devtools` and `hot-reload` together, so the devtools panel shows each hot patch as it lands, with its timing, what the remount kept, and the compiler's message when a patch could not be built. Meant for development builds. |
 | `hot-reload` | no | Hot reload for applications started with `run_view` or `run_view_with`, on Linux, under `cargo smudge dev` from the `cargo-smudge` crate. The application applies each patch the builder sends and remounts its root through the patched view, keeping the state passed to the entry point and the values of the signals the view created. Implies `window`, and turns on the same feature of `smudge-widgets`. Elsewhere, and without a builder, both are plain runs. Meant for development builds. With it off, no patching code is compiled in. See [Hot reload](/guide/hot-reload). |

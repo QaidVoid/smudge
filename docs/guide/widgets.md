@@ -135,9 +135,13 @@ text to vector paths when it must appear inside the artwork.
 ### Formats and scale
 
 PNG is the default decoder of the loader. Enable `image-jpeg` for JPEG,
-`image-gif` for GIF, or `image-svg` for sized SVG. GIFs play while a
+`image-gif` for GIF, `image-webp` for lossy and lossless WebP,
+`image-ico` for ICO icons, or `image-svg` for sized SVG. GIFs play while a
 mounted widget's image binding reads the source. Reduced motion shows the
-first frame and pauses playback. Animated PNG displays only its first frame.
+first frame and pauses playback. Animated PNG and animated WebP display only
+their first frame. An ICO file holds several sizes of one icon, and the
+loader shows the largest. Each format is recognized by its leading bytes and
+decodes under the same size limits as the others.
 
 For SVG, pass the longest side in logical pixels. The loader preserves the
 aspect ratio and requests a new raster when that size in physical pixels

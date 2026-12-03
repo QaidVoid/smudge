@@ -162,6 +162,18 @@ The second build changed only the feature list to `bundled-fonts,image,image-svg
 
 These are retained-code measurements of a minimal loader, not a prediction of a complete application's download size. The panel did not draw text, so enabling `bundled-fonts` did not force all font and text code to survive linking. Existing rendering code, fonts, assets, and the application's reachable SVG operations can change both absolute sizes and the incremental cost. The probe was compiled and processed, not run.
 
+### WebP and ICO on WebAssembly
+
+The same setup measured the raster formats `image-webp` and `image-ico` on 2026-12-03, with a temporary example that passes caller-supplied bytes to `load_image_bytes`. Each build added one feature to `bundled-fonts,image`. The ICO decoder adds little because it reuses the PNG decoder for PNG entries and reads bitmap entries itself.
+
+| Feature set | Cargo `.wasm`, bytes | Cargo `.wasm`, gzip bytes | Web `.wasm`, bytes | Web `.wasm`, gzip bytes |
+|---|---:|---:|---:|---:|
+| `bundled-fonts,image` | 867,563 | 289,392 | 512,998 | 209,576 |
+| `bundled-fonts,image,image-webp` | 1,009,735 | 338,769 | 647,077 | 258,025 |
+| `bundled-fonts,image,image-ico` | 870,336 | 290,255 | 515,589 | 210,806 |
+| WebP increase | 142,172 | 49,377 | 134,079 | 48,449 |
+| ICO increase | 2,773 | 863 | 2,591 | 1,230 |
+
 ## Where the bytes go
 
 The defaults row splits into these areas, in bytes of the stripped binary. Each symbol counts toward the area of the crate its name belongs to, and generic code compiled for a crate counts toward that crate. The clipboard row also takes Smudge's own Wayland clipboard client and the data-control protocol code it uses. The unwind tables, relocations and unnamed data are read from the binary's sections.

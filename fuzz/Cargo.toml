@@ -15,7 +15,7 @@ libfuzzer-sys = "0.4"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 serde_json = "1"
 smudge-core = { path = "../crates/smudge-core" }
-smudge-image = { version = "0.4.0", path = "../crates/smudge-image", default-features = false, features = ["png", "jpeg", "gif", "svg"] }
+smudge-image = { version = "0.4.0", path = "../crates/smudge-image", default-features = false, features = ["png", "jpeg", "gif", "svg", "webp", "ico"] }
 smudge-widgets = { version = "0.4.0", path = "../crates/smudge-widgets", features = ["serde"] }
 unicase = { version = "2.10.0", default-features = false }
 

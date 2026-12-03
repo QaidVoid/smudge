@@ -1,14 +1,29 @@
-#[cfg(any(feature = "png", feature = "jpeg", feature = "gif"))]
+#[cfg(any(feature = "png", feature = "jpeg", feature = "gif", feature = "webp"))]
 use smudge_core::image::Image;
 
 use crate::{Decoded, ImageError, MAX_INPUT_BYTES};
 
-const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+pub(super) const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 const JPEG: &[u8] = b"\xff\xd8";
 const GIF: &[u8] = b"GIF";
-#[cfg(any(feature = "png", feature = "jpeg", feature = "gif", feature = "svg"))]
+const RIFF: &[u8] = b"RIFF";
+const WEBP: &[u8] = b"WEBP";
+const ICO: &[u8] = b"\0\0\x01\0";
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "gif",
+    feature = "svg",
+    feature = "webp"
+))]
 pub(super) const MAX_SIDE: u32 = 16_384;
-#[cfg(any(feature = "png", feature = "jpeg", feature = "gif", feature = "svg"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "gif",
+    feature = "svg",
+    feature = "webp"
+))]
 pub(super) const MAX_RGBA_BYTES: usize = 64 * 1024 * 1024;
 
 pub(super) fn decode(bytes: &[u8]) -> Result<Decoded, ImageError> {
@@ -27,10 +42,24 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Decoded, ImageError> {
         #[cfg(feature = "gif")]
         return crate::animation::decode(bytes);
     }
+    if bytes.starts_with(RIFF) && bytes.get(8..12) == Some(WEBP) {
+        #[cfg(feature = "webp")]
+        return decode_webp(bytes).map(Decoded::from);
+    }
+    if bytes.starts_with(ICO) {
+        #[cfg(feature = "ico")]
+        return crate::ico::decode(bytes).map(Decoded::from);
+    }
     Err(ImageError::UnsupportedFormat)
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "gif", feature = "svg"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "gif",
+    feature = "svg",
+    feature = "webp"
+))]
 pub(super) fn rgba_len(width: u32, height: u32) -> Result<usize, ImageError> {
     if width == 0 || height == 0 {
         return Err(ImageError::Corrupt);
@@ -45,7 +74,13 @@ pub(super) fn rgba_len(width: u32, height: u32) -> Result<usize, ImageError> {
     Ok(len)
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "gif", feature = "svg"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "gif",
+    feature = "svg",
+    feature = "webp"
+))]
 pub(super) fn buffer(len: usize) -> Result<Vec<u8>, ImageError> {
     let mut bytes = Vec::new();
     bytes
@@ -55,7 +90,7 @@ pub(super) fn buffer(len: usize) -> Result<Vec<u8>, ImageError> {
     Ok(bytes)
 }
 
-#[cfg(any(feature = "png", feature = "jpeg"))]
+#[cfg(any(feature = "png", feature = "jpeg", feature = "webp"))]
 fn expand(mut samples: Vec<u8>, channels: usize, len: usize) -> Result<Vec<u8>, ImageError> {
     if samples.len() != len / 4 * channels {
         return Err(ImageError::Corrupt);
@@ -80,13 +115,13 @@ fn expand(mut samples: Vec<u8>, channels: usize, len: usize) -> Result<Vec<u8>, 
     Ok(samples)
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "gif"))]
+#[cfg(any(feature = "png", feature = "jpeg", feature = "gif", feature = "webp"))]
 pub(super) fn image(width: u32, height: u32, pixels: Vec<u8>) -> Result<Image, ImageError> {
     Image::from_straight_rgba(width, height, pixels).map_err(|_| ImageError::Corrupt)
 }
 
 #[cfg(feature = "png")]
-fn decode_png(bytes: &[u8]) -> Result<Image, ImageError> {
+pub(super) fn decode_png(bytes: &[u8]) -> Result<Image, ImageError> {
     use png::{BitDepth, ColorType, Decoder, Limits, Transformations};
     let mut decoder = Decoder::new_with_limits(
         std::io::Cursor::new(bytes),
@@ -156,6 +191,92 @@ fn decode_jpeg(bytes: &[u8]) -> Result<Image, ImageError> {
 fn jpeg_error(err: jpeg::errors::DecodeErrors) -> ImageError {
     match err {
         jpeg::errors::DecodeErrors::Unsupported(_) => ImageError::UnsupportedFormat,
+        _ => ImageError::Corrupt,
+    }
+}
+
+#[cfg(feature = "webp")]
+fn decode_webp(bytes: &[u8]) -> Result<Image, ImageError> {
+    use image_webp::WebPDecoder;
+    let mut decoder = WebPDecoder::new(std::io::Cursor::new(bytes)).map_err(webp_error)?;
+    decoder.set_memory_limit(MAX_RGBA_BYTES);
+    let (width, height) = decoder.dimensions();
+    let len = rgba_len(width, height)?;
+    let size = decoder
+        .output_buffer_size()
+        .filter(|&size| size <= len)
+        .ok_or(ImageError::Corrupt)?;
+    check_webp_frames(bytes, width, height)?;
+    let mut samples = buffer(size)?;
+    decoder.read_image(&mut samples).map_err(webp_error)?;
+    let channels = if decoder.has_alpha() { 4 } else { 3 };
+    image(width, height, expand(samples, channels, len)?)
+}
+
+/// Rejects an extended WebP whose lossy frame declares a size other than its
+/// canvas, or for an animation, its first frame's rectangle. The decoder
+/// allocates a lossy frame at the size the frame declares before comparing
+/// it, so a small file could otherwise force a large allocation.
+#[cfg(feature = "webp")]
+fn check_webp_frames(bytes: &[u8], width: u32, height: u32) -> Result<(), ImageError> {
+    if bytes.get(12..16) != Some(b"VP8X") {
+        return Ok(());
+    }
+    for (fourcc, payload) in riff_chunks(&bytes[12..]) {
+        match fourcc {
+            b"VP8 " => return check_vp8(payload, width, height),
+            b"ANMF" => {
+                let side = |at: usize| -> Result<u32, ImageError> {
+                    let field = payload.get(at..at + 3).ok_or(ImageError::Corrupt)?;
+                    Ok(u32::from_le_bytes([field[0], field[1], field[2], 0]) + 1)
+                };
+                let (frame_width, frame_height) = (side(6)?, side(9)?);
+                let inner = payload.get(16..).unwrap_or_default();
+                for (fourcc, payload) in riff_chunks(inner) {
+                    if fourcc == b"VP8 " {
+                        return check_vp8(payload, frame_width, frame_height);
+                    }
+                }
+                return Ok(());
+            }
+            _ => (),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "webp")]
+fn check_vp8(payload: &[u8], width: u32, height: u32) -> Result<(), ImageError> {
+    let header = payload.get(..10).ok_or(ImageError::Corrupt)?;
+    if header[0] & 1 != 0 || header[3..6] != [0x9d, 0x01, 0x2a] {
+        return Err(ImageError::Corrupt);
+    }
+    let frame_width = u32::from(u16::from_le_bytes([header[6], header[7]]) & 0x3fff);
+    let frame_height = u32::from(u16::from_le_bytes([header[8], header[9]]) & 0x3fff);
+    if (frame_width, frame_height) != (width, height) {
+        return Err(ImageError::Corrupt);
+    }
+    Ok(())
+}
+
+/// Iterates over the `(fourcc, payload)` chunks of a RIFF chunk list,
+/// stopping at the first chunk whose header or payload is truncated.
+#[cfg(feature = "webp")]
+fn riff_chunks(mut bytes: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    std::iter::from_fn(move || {
+        let header = bytes.get(..8)?;
+        let size = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
+        let payload = bytes.get(8..8usize.checked_add(size)?)?;
+        let fourcc = &header[..4];
+        bytes = bytes.get(8 + size + size % 2..).unwrap_or_default();
+        Some((fourcc, payload))
+    })
+}
+
+#[cfg(feature = "webp")]
+fn webp_error(err: image_webp::DecodingError) -> ImageError {
+    match err {
+        image_webp::DecodingError::MemoryLimitExceeded => ImageError::TooLarge,
         _ => ImageError::Corrupt,
     }
 }

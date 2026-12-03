@@ -68,6 +68,10 @@ image-jpeg = ["image", "smudge-image/jpeg"]
 image-gif = ["image", "smudge-image/gif"]
 # Adds SVG rendering from a file or bytes and enables the image feature.
 image-svg = ["image", "smudge-image/svg"]
+# Adds the WebP decoder and enables the image feature.
+image-webp = ["image", "smudge-image/webp"]
+# Adds the ICO decoder and enables the image feature.
+image-ico = ["image", "smudge-image/ico"]
 
 [dev-dependencies]
 insta = { version = "1.49.0", default-features = false }

@@ -6,12 +6,13 @@
 //! one queued image per application frame. Results reach the view during
 //! the application's frame processing.
 //!
-//! The default feature is `png`. Enable `jpeg` or `gif` to load those formats.
-//! GIF supports animation. Playback advances on the app clock while a
-//! mounted image binding reads the source. Animated PNG shows only the
-//! first image. Raster loaders identify a format from its bytes, not a
-//! filename extension. Enable `svg` for sized SVG loads from a file or from
-//! bytes. On wasm, use bytes because local paths are unavailable.
+//! The default feature is `png`. Enable `jpeg`, `gif`, `webp` or `ico` to
+//! load those formats. GIF supports animation. Playback advances on the app
+//! clock while a mounted image binding reads the source. Animated PNG and
+//! animated WebP show only the first image. An ICO shows its largest image.
+//! Raster loaders identify a format from its bytes, not a filename
+//! extension. Enable `svg` for sized SVG loads from a file or from bytes. On
+//! wasm, use bytes because local paths are unavailable.
 //!
 //! Each application shares a decoded image cache across its loads. Identical
 //! byte loads reuse cached pixels immediately, and file loads check the path
@@ -49,6 +50,8 @@
 mod animation;
 mod cache;
 mod decode;
+#[cfg(feature = "ico")]
+mod ico;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(feature = "svg")]

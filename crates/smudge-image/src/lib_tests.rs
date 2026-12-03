@@ -180,6 +180,168 @@ fn jpeg_loads_from_a_path_and_yields_rgb_pixels() {
     }
 }
 
+#[cfg(feature = "webp")]
+#[test]
+fn lossy_and_lossless_webp_decode_and_a_truncated_one_fails_without_panicking() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let LoadState::Ready(lossy) = load_and_wait(|| load_image(fixtures.join("lossy.webp"))) else {
+        panic!("the lossy WebP was not decoded");
+    };
+    assert_eq!((lossy.width(), lossy.height()), (4, 2));
+    for pixel in lossy.pixels().as_chunks::<4>().0 {
+        assert!(pixel[0].abs_diff(20) < 8 && pixel[1].abs_diff(200) < 8);
+        assert!(pixel[2].abs_diff(60) < 8 && pixel[3] == 255);
+    }
+    let lossless = std::fs::read(fixtures.join("lossless.webp")).expect("read the fixture");
+    let LoadState::Ready(image) = load_and_wait(|| load_image_bytes(lossless.as_slice())) else {
+        panic!("the lossless WebP was not decoded");
+    };
+    assert_eq!((image.width(), image.height()), (2, 1));
+    assert_eq!(image.pixels(), &[255, 0, 0, 255, 0, 0, 128, 128]);
+    assert_eq!(
+        decode::decode(&lossless[..lossless.len() - 6]).err(),
+        Some(ImageError::Corrupt)
+    );
+}
+
+#[cfg(feature = "webp")]
+#[test]
+fn extended_webp_with_a_frame_larger_than_its_canvas_fails_before_decoding() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let lossy = std::fs::read(fixtures.join("lossy.webp")).expect("read the fixture");
+    let extended = |frame_width: u16| {
+        let mut vp8 = lossy[12..].to_vec();
+        vp8[14..16].copy_from_slice(&frame_width.to_le_bytes());
+        let mut body = b"WEBPVP8X".to_vec();
+        body.extend_from_slice(&10_u32.to_le_bytes());
+        body.extend_from_slice(&[0, 0, 0, 0, 3, 0, 0, 1, 0, 0]);
+        body.extend_from_slice(&vp8);
+        let mut bytes = b"RIFF".to_vec();
+        bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&body);
+        bytes
+    };
+    let image = decode::decode(&extended(4))
+        .expect("the matching frame decodes")
+        .first;
+    assert_eq!((image.width(), image.height()), (4, 2));
+    assert_eq!(
+        decode::decode(&extended(16_383)).err(),
+        Some(ImageError::Corrupt)
+    );
+}
+
+#[cfg(feature = "ico")]
+fn bmp_entry(width: i32, height: i32, bits: u16, palette: &[[u8; 4]], rows: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&40_u32.to_le_bytes());
+    bytes.extend_from_slice(&width.to_le_bytes());
+    bytes.extend_from_slice(&(height * 2).to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes());
+    bytes.extend_from_slice(&bits.to_le_bytes());
+    bytes.extend_from_slice(&[0; 16]);
+    bytes.extend_from_slice(&(palette.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&[0; 4]);
+    bytes.extend(palette.iter().flatten());
+    bytes.extend_from_slice(rows);
+    bytes
+}
+
+#[cfg(feature = "ico")]
+fn ico_bytes(entries: &[Vec<u8>]) -> Vec<u8> {
+    let mut bytes = vec![0, 0, 1, 0];
+    bytes.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    let mut offset = 6 + 16 * entries.len();
+    for entry in entries {
+        let bits = if entry.starts_with(b"\x89PNG") {
+            32
+        } else {
+            entry[14]
+        };
+        bytes.extend_from_slice(&[0, 0, 0, 0, 1, 0, bits, 0]);
+        bytes.extend_from_slice(&(entry.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&(offset as u32).to_le_bytes());
+        offset += entry.len();
+    }
+    for entry in entries {
+        bytes.extend_from_slice(entry);
+    }
+    bytes
+}
+
+#[cfg(feature = "ico")]
+#[test]
+fn ico_shows_its_largest_image_from_bitmap_or_png_entries() {
+    let small = bmp_entry(1, 1, 24, &[], &[0, 0, 255, 0, 0, 0, 0, 0]);
+    let png = png_bytes(2, 2, Some(&[0, 0, 255, 255].repeat(4)));
+    let large = bmp_entry(
+        3,
+        2,
+        8,
+        &[[0, 0, 255, 0], [0, 255, 0, 0]],
+        &[1, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0b0100_0000, 0, 0, 0],
+    );
+    let bytes = ico_bytes(&[small.clone(), large.clone(), png.clone()]);
+    let LoadState::Ready(image) = load_and_wait(|| load_image_bytes(bytes)) else {
+        panic!("the ICO was not decoded");
+    };
+    assert_eq!((image.width(), image.height()), (3, 2));
+    assert_eq!(
+        image.pixels(),
+        &[
+            255, 0, 0, 255, 0, 0, 0, 0, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0,
+            255
+        ]
+    );
+    let bytes = ico_bytes(&[small, png]);
+    let LoadState::Ready(image) = load_and_wait(|| load_image_bytes(bytes)) else {
+        panic!("the ICO with a PNG entry was not decoded");
+    };
+    assert_eq!((image.width(), image.height()), (2, 2));
+    assert_eq!(image.pixels(), [0, 0, 255, 255].repeat(4).as_slice());
+}
+
+#[cfg(feature = "ico")]
+#[test]
+fn ico_32_bit_alpha_overrides_the_mask() {
+    let entry = bmp_entry(
+        2,
+        1,
+        32,
+        &[],
+        &[0, 0, 255, 128, 0, 255, 0, 0, 0b1100_0000, 0, 0, 0],
+    );
+    let LoadState::Ready(image) = load_and_wait(|| load_image_bytes(ico_bytes(&[entry]))) else {
+        panic!("the ICO was not decoded");
+    };
+    assert_eq!(image.pixels(), &[128, 0, 0, 128, 0, 0, 0, 0]);
+}
+
+#[cfg(feature = "ico")]
+#[test]
+fn ico_prefers_the_deeper_of_two_equal_sizes() {
+    let shallow = bmp_entry(1, 1, 8, &[[0, 0, 255, 0]], &[0, 0, 0, 0, 0, 0, 0, 0]);
+    let deep = bmp_entry(1, 1, 24, &[], &[255, 0, 0, 0, 0, 0, 0, 0]);
+    for entries in [[shallow.clone(), deep.clone()], [deep, shallow]] {
+        let LoadState::Ready(image) = load_and_wait(|| load_image_bytes(ico_bytes(&entries)))
+        else {
+            panic!("the ICO was not decoded");
+        };
+        assert_eq!(image.pixels(), &[0, 0, 255, 255]);
+    }
+}
+
+#[cfg(feature = "ico")]
+#[test]
+fn malformed_ico_fails_as_corrupt_without_panicking() {
+    let mut beyond_end = ico_bytes(&[bmp_entry(1, 1, 24, &[], &[0; 8])]);
+    beyond_end.truncate(beyond_end.len() - 1);
+    let outside_palette = ico_bytes(&[bmp_entry(1, 1, 8, &[[0; 4]], &[5, 0, 0, 0, 0, 0, 0, 0])]);
+    for bytes in [beyond_end, outside_palette, vec![0, 0, 1, 0, 0, 0]] {
+        assert_eq!(decode::decode(&bytes).err(), Some(ImageError::Corrupt));
+    }
+}
+
 #[cfg(feature = "gif")]
 #[test]
 fn gif_draws_the_first_frame_at_its_offset_on_the_canvas() {
