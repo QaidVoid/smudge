@@ -39,6 +39,7 @@
 
 mod a11y;
 mod chrome;
+mod fallback;
 
 /// Whether the build carries a font source of its own: the bundled faces,
 /// or the system fonts on a target where the font collection can discover

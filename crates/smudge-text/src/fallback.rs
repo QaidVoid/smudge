@@ -1,0 +1,126 @@
+//! Host families for the characters that font matching leaves without a
+//! glyph.
+//!
+//! parley falls back by script, and fontique answers each script with one
+//! family. A symbol takes the script of the text around it, so an arrow or
+//! a check mark beside Latin text is only looked up in the Latin fallback,
+//! which often lacks it. A layout that drew the missing glyph has its
+//! characters looked up here among every family the host offers, and a
+//! family that maps one joins the end of the font stack for every layout
+//! shaped afterwards.
+
+use std::borrow::Cow;
+use std::collections::HashSet;
+
+/// The characters looked up so far and the families they were found in.
+#[derive(Default)]
+pub(crate) struct CharFallback {
+    /// Characters already looked up, whether a family maps them or not, so
+    /// that each costs at most one search of the host's families.
+    looked_up: HashSet<char>,
+    /// Families that map a character the stack lacked, in the order they
+    /// were found.
+    families: Vec<parley::FontFamilyName<'static>>,
+}
+
+impl CharFallback {
+    /// Returns `family` with the families found so far after it, or
+    /// `family` itself when none were found.
+    pub(crate) fn stack(
+        &self,
+        family: &parley::FontFamily<'static>,
+    ) -> parley::FontFamily<'static> {
+        if self.families.is_empty() {
+            return family.clone();
+        }
+        let mut names: Vec<parley::FontFamilyName<'static>> = match family {
+            parley::FontFamily::Single(name) => vec![name.clone()],
+            parley::FontFamily::List(names) => names.to_vec(),
+            parley::FontFamily::Source(source) => parley::FontFamilyName::parse_css_list(source)
+                .filter_map(Result::ok)
+                .map(parley::FontFamilyName::into_owned)
+                .collect(),
+        };
+        for found in &self.families {
+            if !names.contains(found) {
+                names.push(found.clone());
+            }
+        }
+        parley::FontFamily::List(Cow::Owned(names))
+    }
+
+    /// Looks up the characters of `text` that `layout` drew as the missing
+    /// glyph, and answers whether a family was found for any of them.
+    ///
+    /// The layout's lines are broken without a width to reach its glyphs,
+    /// so the caller breaks them again at the width it wants.
+    pub(crate) fn find_missing<B: parley::Brush>(
+        &mut self,
+        layout: &mut parley::Layout<B>,
+        text: &str,
+        fonts: &mut parley::FontContext,
+    ) -> bool {
+        if text.is_ascii() {
+            return false;
+        }
+        layout.break_all_lines(None);
+        let mut missing = Vec::new();
+        for line in layout.lines() {
+            for item in line.items() {
+                let parley::PositionedLayoutItem::GlyphRun(glyph_run) = item else {
+                    continue;
+                };
+                for cluster in glyph_run.run().clusters() {
+                    if !cluster.glyphs().any(|glyph| glyph.id == 0) {
+                        continue;
+                    }
+                    let chars = text.get(cluster.text_range()).unwrap_or_default().chars();
+                    missing.extend(chars.filter(|&c| self.looked_up.insert(c)));
+                }
+            }
+        }
+        let mut found = false;
+        for c in missing {
+            if self.mapped_by_found(c, fonts) {
+                continue;
+            }
+            if let Some(name) = family_mapping(c, fonts) {
+                self.families
+                    .push(parley::FontFamilyName::Named(Cow::Owned(name)));
+                found = true;
+            }
+        }
+        found
+    }
+
+    /// Whether a family found earlier already maps `c`.
+    fn mapped_by_found(&self, c: char, fonts: &mut parley::FontContext) -> bool {
+        self.families.iter().any(|name| match name {
+            parley::FontFamilyName::Named(name) => maps(name, c, fonts),
+            parley::FontFamilyName::Generic(_) => false,
+        })
+    }
+}
+
+/// Finds a host family whose default face maps `c`, trying symbol families
+/// first so a symbol draws in a face made for symbols where one exists.
+fn family_mapping(c: char, fonts: &mut parley::FontContext) -> Option<String> {
+    let mut names: Vec<String> = fonts.collection.family_names().map(str::to_owned).collect();
+    names.sort_by_key(|name| (!name.contains("Symbol"), name.clone()));
+    names.into_iter().find(|name| maps(name, c, fonts))
+}
+
+/// Whether the default face of the family named `name` maps `c`.
+fn maps(name: &str, c: char, fonts: &mut parley::FontContext) -> bool {
+    let Some(family) = fonts.collection.family_by_name(name) else {
+        return false;
+    };
+    let Some(font) = family.default_font() else {
+        return false;
+    };
+    let Some(blob) = font.load(Some(&mut fonts.source_cache)) else {
+        return false;
+    };
+    skrifa::FontRef::from_index(blob.as_ref(), font.index())
+        .is_ok_and(|face| skrifa::MetadataProvider::charmap(&face).map(c).is_some())
+}

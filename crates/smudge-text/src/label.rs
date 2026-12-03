@@ -438,13 +438,7 @@ impl Label {
             let layout = cache.storage.get_or_insert_with(TextLayout::empty);
             if !cache.valid {
                 TextSystem::with(|system| {
-                    layout.build_into(
-                        text,
-                        style,
-                        direction,
-                        &mut system.fonts,
-                        &mut system.layouts,
-                    );
+                    layout.build_into(text, style, direction, system);
                 });
             }
             layout.rebreak(max_width);

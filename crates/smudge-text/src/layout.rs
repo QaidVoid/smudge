@@ -173,20 +173,14 @@ impl TextLayout {
         direction: WritingDirection,
     ) -> TextLayout {
         TextSystem::with(|system| {
-            let mut layout = Self::build(
-                text,
-                style,
-                direction,
-                &mut system.fonts,
-                &mut system.layouts,
-            );
+            let mut layout = Self::build(text, style, direction, system);
             layout.rebreak(max_width);
             layout
         })
     }
 
-    /// Shapes `text` with `style` and the node direction, using the font
-    /// and layout contexts the caller already holds.
+    /// Shapes `text` with `style` and the node direction, using the text
+    /// system the caller already holds.
     ///
     /// [`TextLayout::new`] is this over the current thread's [`TextSystem`].
     /// The editor keeps one `with` call open across its work and builds its
@@ -195,11 +189,10 @@ impl TextLayout {
         text: &str,
         style: &TextStyle,
         direction: WritingDirection,
-        fonts: &mut parley::FontContext,
-        layouts: &mut parley::LayoutContext<()>,
+        system: &mut TextSystem,
     ) -> TextLayout {
         let mut layout = Self::empty();
-        layout.build_into(text, style, direction, fonts, layouts);
+        layout.build_into(text, style, direction, system);
         layout
     }
 
@@ -214,24 +207,49 @@ impl TextLayout {
 
     /// Shapes new text into this layout's existing buffers and forgets the
     /// old truncation and font fallback.
+    ///
+    /// Text that drew the missing glyph is shaped a second time when the
+    /// host has a family for a character it lacked.
     pub(crate) fn build_into(
         &mut self,
         text: &str,
         style: &TextStyle,
         direction: WritingDirection,
-        fonts: &mut parley::FontContext,
-        layouts: &mut parley::LayoutContext<()>,
+        system: &mut TextSystem,
+    ) {
+        self.shape(text, style, direction, system);
+        if system
+            .fallback
+            .find_missing(&mut self.layout, text, &mut system.fonts)
+        {
+            self.shape(text, style, direction, system);
+        }
+        self.truncation = None;
+        self.fallback_ellipsis = None;
+    }
+
+    /// Shapes `text` into this layout's buffers through the families the
+    /// style names and those found for missing characters.
+    fn shape(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        direction: WritingDirection,
+        system: &mut TextSystem,
     ) {
         // Layout units are logical pixels; scaling to a device happens in
         // the renderer, not here. Coordinates stay fractional so that a
         // renderer can quantize them itself.
         #[cfg(test)]
         SHAPES.with(|shapes| shapes.set(shapes.get() + 1));
-        let mut builder = layouts.ranged_builder(fonts, text, 1.0, false);
+        let family = system.fallback.stack(&style.family);
+        let mut builder = system
+            .layouts
+            .ranged_builder(&mut system.fonts, text, 1.0, false);
         if direction == WritingDirection::RightToLeft {
             builder.set_base_direction(BaseDirection::Rtl);
         }
-        builder.push_default(StyleProperty::FontFamily(style.family.clone()));
+        builder.push_default(StyleProperty::FontFamily(family));
         builder.push_default(StyleProperty::FontSize(style.size));
         builder.push_default(StyleProperty::FontWeight(style.weight));
         builder.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
@@ -239,8 +257,6 @@ impl TextLayout {
         )));
 
         builder.build_into(&mut self.layout, text);
-        self.truncation = None;
-        self.fallback_ellipsis = None;
     }
 
     /// Re-wraps the laid out text at `max_width` without shaping it again.
@@ -1001,6 +1017,7 @@ impl RichLayout {
         direction: WritingDirection,
     ) -> RichLayout {
         TextSystem::with(|system| {
+            let family = system.fallback.stack(&base.family);
             let mut builder =
                 system
                     .rich_layouts
@@ -1008,7 +1025,7 @@ impl RichLayout {
             if direction == WritingDirection::RightToLeft {
                 builder.set_base_direction(BaseDirection::Rtl);
             }
-            builder.push_default(StyleProperty::FontFamily(base.family.clone()));
+            builder.push_default(StyleProperty::FontFamily(family));
             builder.push_default(StyleProperty::FontSize(base.size));
             builder.push_default(StyleProperty::FontWeight(base.weight));
             builder.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(

@@ -26,6 +26,9 @@ pub struct TextSystem {
     /// Scratch space reused across rich layouts, whose brush is the index of
     /// the span a run belongs to.
     pub(crate) rich_layouts: parley::LayoutContext<u32>,
+    /// The host families found for characters font matching left without a
+    /// glyph.
+    pub(crate) fallback: crate::fallback::CharFallback,
 }
 
 impl TextSystem {
@@ -56,6 +59,7 @@ impl TextSystem {
             },
             layouts: parley::LayoutContext::new(),
             rich_layouts: parley::LayoutContext::new(),
+            fallback: crate::fallback::CharFallback::default(),
         }
     }
 
@@ -72,6 +76,7 @@ impl TextSystem {
             fonts: parley::FontContext::default(),
             layouts: parley::LayoutContext::new(),
             rich_layouts: parley::LayoutContext::new(),
+            fallback: crate::fallback::CharFallback::default(),
         };
         system.register_bundled_fonts();
         system

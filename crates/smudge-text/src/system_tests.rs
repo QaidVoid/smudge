@@ -455,3 +455,64 @@ fn spans_keep_their_weight_in_the_default_family_of_an_app_fonts_build() {
         "the bold span draws emboldened, since the registered font has no bold face"
     );
 }
+
+/// Counts the glyphs in `layout` that drew the missing-glyph box.
+fn missing_glyphs(layout: &TextLayout) -> usize {
+    layout
+        .glyph_runs()
+        .flat_map(|run| run.glyphs().collect::<Vec<_>>())
+        .filter(|glyph| glyph.id == 0)
+        .count()
+}
+
+/// A symbol the bundled sans lacks draws from an installed font that has
+/// it, even beside Latin text, whose script the symbol takes on.
+///
+/// A machine with no installed font carrying the arrow has nothing to
+/// check, so the test leaves early there.
+#[cfg(feature = "system-fonts")]
+#[test]
+fn a_symbol_the_bundled_sans_lacks_falls_back_to_a_system_font() {
+    TextSystem::with_system_fonts().install();
+    let host_has_arrow = TextSystem::with(|system| {
+        let names: Vec<String> = system
+            .fonts
+            .collection
+            .family_names()
+            .map(str::to_owned)
+            .collect();
+        names.iter().any(|name| {
+            system
+                .fonts
+                .collection
+                .family_by_name(name)
+                .and_then(|family| family.default_font().cloned())
+                .and_then(|font| {
+                    let blob = font.load(Some(&mut system.fonts.source_cache))?;
+                    let face = skrifa::FontRef::from_index(blob.as_ref(), font.index()).ok()?;
+                    skrifa::MetadataProvider::charmap(&face).map('\u{2192}')
+                })
+                .is_some()
+        })
+    });
+    if !host_has_arrow {
+        return;
+    }
+
+    let style = TextStyle::default();
+    let texts = [
+        "1.0 \u{2192} 2.0",
+        "done \u{2713}",
+        "warning \u{26a0}",
+        "Output \u{25be}",
+        "\u{27a4} go",
+    ];
+    for text in texts {
+        let layout = TextLayout::new(text, &style, None);
+        assert_eq!(
+            missing_glyphs(&layout),
+            0,
+            "{text:?} draws no missing glyph"
+        );
+    }
+}

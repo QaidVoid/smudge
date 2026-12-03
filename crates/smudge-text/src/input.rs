@@ -1984,15 +1984,8 @@ impl Session<'_> {
         }
         let paragraph = &self.table.paragraphs[index];
         let text = &self.buffer[paragraph.start..paragraph.start + paragraph.len];
-        let mut layout = TextSystem::with(|system| {
-            TextLayout::build(
-                text,
-                self.style,
-                self.direction,
-                &mut system.fonts,
-                &mut system.layouts,
-            )
-        });
+        let mut layout =
+            TextSystem::with(|system| TextLayout::build(text, self.style, self.direction, system));
         layout.rebreak_editor(self.width, self.alignment_width);
         self.builds.set(self.builds.get() + 1);
         let paragraph = &mut self.table.paragraphs[index];
