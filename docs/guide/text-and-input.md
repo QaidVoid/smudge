@@ -46,7 +46,7 @@ provide_text_style(TextStyle {
 
 ## Rich text
 
-`rich_text` shows one wrapping paragraph made of spans, each with its own weight, slant, family, color or link:
+`rich_text` shows one wrapping paragraph made of spans, each with its own weight, slant, family, color, background, strikethrough or link:
 
 ```rust
 use std::rc::Rc;
@@ -73,10 +73,19 @@ let summary = rich_text(move || {
             "cargo test",
             SpanStyle {
                 monospace: true,
+                background: Some(ColorToken::SURFACE_HOVER.into()),
                 ..SpanStyle::default()
             },
         ),
-        Span::new(" again.", SpanStyle::default()),
+        Span::new(" again, not ", SpanStyle::default()),
+        Span::new(
+            "cargo check",
+            SpanStyle {
+                strikethrough: true,
+                ..SpanStyle::default()
+            },
+        ),
+        Span::new(".", SpanStyle::default()),
     ])
 });
 ```
@@ -87,9 +96,13 @@ let summary = rich_text(move || {
 | `italic` | Sets the span in the italic face of its family. |
 | `monospace` | Sets the span in the generic monospace family. |
 | `color` | The span's color, a `Color` or a token, or `None` for the paragraph's text color. |
+| `background: Option<ColorValue>` | A background color, a `Color` or a token, or `None` for no background. |
+| `strikethrough: bool` | Draws a line through the span when `true`. Defaults to `false`. |
 | `link` | A handler a click on the span runs, which makes the span a link. `Span::link(text, handler)` builds one, and keeps the handler running the newest code across hot patches. |
 
-The paragraph takes `text_size`, `weight` and `family` like a label, through `RichTextExt`, and `text_color` for the spans that set no color. A change that touches only span colors repaints the paragraph without laying it out again, and so does a theme switch. Any change to the text, a weight, a slant, a family or which spans are links lays it out again.
+The paragraph takes `text_size`, `weight` and `family` like a label, through `RichTextExt`, and `text_color` for the spans that set no color. A change that touches only span colors, backgrounds or strikethrough repaints the paragraph without laying it out again, and so does a theme switch. Any change to the text, a weight, a slant, a family or which spans are links lays it out again.
+
+A span background fills the line box behind its text, with hanging whitespace at line ends trimmed. The line box is the line's full extent as laid out, which need not match the configured line height. Its rounded corners use `RadiusToken::SMALL` from the theme. Strikethrough uses the span's resolved text color.
 
 A link paints in the theme's link color unless it sets one, and is underlined, so color is not its only cue. The pointer shows the pointing cursor over it, and a press and a release over the same link run its handler once. The paragraph responds to the pointer over its links alone, so a press on its plain words reaches the row or button around it. Links are not reachable with the keyboard yet. The accessible value is the paragraph's whole text.
 

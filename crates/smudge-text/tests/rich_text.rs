@@ -636,3 +636,156 @@ fn a_new_handler_on_the_same_text_reaches_a_reader() {
     );
     assert_eq!(paragraph.links, vec![0..4, 4..9]);
 }
+
+/// A paragraph with plain text on both sides of one decorated span.
+fn decorated_spans(
+    background: Option<smudge_core::theme::ColorValue>,
+    strikethrough: bool,
+) -> Rc<[Span]> {
+    Rc::from([
+        plain("Run "),
+        Span::new(
+            "cargo test",
+            SpanStyle {
+                monospace: true,
+                color: Some(Color::rgb(160, 35, 60).into()),
+                background,
+                strikethrough,
+                ..SpanStyle::default()
+            },
+        ),
+        plain(" before continuing."),
+    ])
+}
+
+#[test]
+fn independent_background_changes_repaint_without_layout_and_match_fresh_scenes() {
+    let background = RwSignal::new(None);
+    let read = background.clone();
+    let mut changed = harness(move || decorated_spans(read.get(), true));
+    changed.frame();
+    for next in [
+        Some(Color::rgb(245, 220, 170).into()),
+        Some(Color::rgb(180, 225, 245).into()),
+        None,
+    ] {
+        let before = changed.png();
+        background.set(next);
+        let report = changed.frame();
+        assert!(
+            !report.layout_ran,
+            "a background change never lays out text"
+        );
+        assert!(!report.damage.is_empty(), "a background change repaints");
+        assert_ne!(changed.png(), before, "the new background is visible");
+        let mut fresh = harness(move || decorated_spans(next, true));
+        fresh.frame();
+        changed.assert_matches(&fresh);
+        changed.assert_matches_full_repaint();
+    }
+}
+
+#[test]
+fn independent_strike_changes_repaint_without_layout_and_match_fresh_scenes() {
+    let strike = RwSignal::new(false);
+    let read = strike.clone();
+    let background = Some(Color::rgb(245, 220, 170).into());
+    let mut changed = harness(move || decorated_spans(background, read.get()));
+    changed.frame();
+    for next in [true, false, true] {
+        let before = changed.png();
+        strike.set(next);
+        let report = changed.frame();
+        assert!(!report.layout_ran, "a strike change never lays out text");
+        assert!(!report.damage.is_empty(), "a strike change repaints");
+        assert_ne!(changed.png(), before, "the strike change is visible");
+        let mut fresh = harness(move || decorated_spans(background, next));
+        fresh.frame();
+        changed.assert_matches(&fresh);
+        changed.assert_matches_full_repaint();
+    }
+}
+
+#[test]
+fn token_background_and_small_radius_changes_repaint_without_layout() {
+    use smudge_core::geometry::Corners;
+    use smudge_core::paint::{DisplayItem, PaintOp};
+    use smudge_core::theme::{ColorToken, RadiusToken};
+    let spans = || decorated_spans(Some(ColorToken::SURFACE_SELECTED.into()), false);
+    let mut changed = harness(spans);
+    let mut theme = Theme::light();
+    changed.app().set_theme(theme.clone());
+    changed.frame();
+    for (color, radius) in [
+        (Color::rgb(180, 225, 245), 2.0),
+        (Color::rgb(180, 225, 245), 8.0),
+    ] {
+        let before = changed.png();
+        theme.colors.insert(ColorToken::SURFACE_SELECTED.0, color);
+        theme.radii.insert(RadiusToken::SMALL.0, radius);
+        changed.app().set_theme(theme.clone());
+        let report = changed.frame();
+        assert!(!report.layout_ran, "background theme values only repaint");
+        assert!(!report.damage.is_empty());
+        assert_ne!(changed.png(), before, "the theme change is visible");
+        let fills = changed
+            .app()
+            .frame()
+            .list
+            .items()
+            .iter()
+            .filter_map(|item| match item {
+                DisplayItem::Op(PaintOp::FillRect {
+                    color: fill,
+                    radius,
+                    ..
+                }) if *fill == color => Some(*radius),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(fills, [Corners::all(radius)]);
+        let mut fresh = harness(spans);
+        fresh.app().set_theme(theme.clone());
+        fresh.frame();
+        changed.assert_matches(&fresh);
+        changed.assert_matches_full_repaint();
+    }
+}
+
+#[test]
+fn a_paragraph_with_backgrounds_and_strikes_draws_as_designed() {
+    let mut harness = harness(|| {
+        Rc::from([
+            plain("Run "),
+            Span::new(
+                "cargo test",
+                SpanStyle {
+                    monospace: true,
+                    background: Some(Color::rgb(220, 235, 250).into()),
+                    ..SpanStyle::default()
+                },
+            ),
+            plain(" before replacing "),
+            Span::new(
+                "old behavior",
+                SpanStyle {
+                    color: Some(Color::rgb(175, 40, 60).into()),
+                    strikethrough: true,
+                    ..SpanStyle::default()
+                },
+            ),
+            plain(" with "),
+            Span::new(
+                "clear tested behavior that wraps",
+                SpanStyle {
+                    background: Some(Color::rgb(230, 240, 205).into()),
+                    strikethrough: true,
+                    ..SpanStyle::default()
+                },
+            ),
+            plain(" across lines."),
+        ])
+    });
+    harness.frame();
+    assert_binary_snapshot!(".png", harness.png());
+}

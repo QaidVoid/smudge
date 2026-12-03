@@ -162,3 +162,125 @@ fn emphasis_draws_with_the_bundled_italic_faces() {
         "each span draws with the bundled face of its style"
     );
 }
+
+/// Captures the paragraph's drawing operations from a headless frame.
+fn paint_ops(harness: &mut smudge_test::Harness) -> Vec<smudge_core::paint::PaintOp> {
+    harness
+        .app()
+        .frame()
+        .list
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            smudge_core::paint::DisplayItem::Op(op) => Some(op.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn wrapped_backgrounds_paint_behind_glyphs_without_hanging_spaces() {
+    use crate::layout::TextLayout;
+    use smudge_core::paint::PaintOp;
+    use smudge_core::style::px;
+    TextSystem::bundled_only().install();
+    let text = "one two three four five six seven eight   ";
+    let background = Color::rgb(240, 215, 170);
+    let mut harness = smudge_test::Harness::new(180.0, 220.0, 1.0, move || {
+        smudge_core::widget::panel().child(
+            super::rich_text(Rc::from([Span::new(
+                text,
+                SpanStyle {
+                    background: Some(background.into()),
+                    ..SpanStyle::default()
+                },
+            )]))
+            .width(px(90.0)),
+        )
+    });
+    harness.frame();
+    let ops = paint_ops(&mut harness);
+    let rects = ops
+        .iter()
+        .filter_map(|op| match op {
+            PaintOp::FillRect { rect, color, .. } if *color == background => Some(*rect),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let expected = TextLayout::new(text, &TextStyle::default(), Some(90.0));
+    assert!(expected.line_count() > 1);
+    assert_eq!(rects.len(), expected.line_count());
+    for (rect, line) in rects.iter().zip(expected.layout.lines()) {
+        let metrics = line.metrics();
+        assert!((rect.width() - metrics.advance + metrics.hanging_advance).abs() < 0.01);
+        assert!((rect.height() - line.metrics().line_height).abs() < 0.01);
+    }
+    let first_glyph = ops
+        .iter()
+        .position(|op| matches!(op, PaintOp::Glyphs(_)))
+        .unwrap();
+    let last_background = ops
+        .iter()
+        .rposition(|op| matches!(op, PaintOp::FillRect { color, .. } if *color == background))
+        .unwrap();
+    assert!(
+        last_background < first_glyph,
+        "all backgrounds are behind the paragraph's glyphs"
+    );
+}
+
+#[test]
+fn strikes_paint_only_marked_spans_in_their_resolved_foreground() {
+    use smudge_core::paint::PaintOp;
+    TextSystem::bundled_only().install();
+    let red = Color::rgb(200, 30, 60);
+    let mut harness = smudge_test::Harness::new(320.0, 100.0, 1.0, move || {
+        super::rich_text(Rc::from([
+            Span::new("plain ", SpanStyle::default()),
+            Span::new(
+                "xxxx",
+                SpanStyle {
+                    color: Some(red.into()),
+                    strikethrough: true,
+                    ..SpanStyle::default()
+                },
+            ),
+            Span::new(
+                " tail",
+                SpanStyle {
+                    strikethrough: true,
+                    ..SpanStyle::default()
+                },
+            ),
+        ]))
+        .text_color(Color::BLACK)
+    });
+    harness.frame();
+    let ops = paint_ops(&mut harness);
+    let strikes = ops
+        .iter()
+        .filter_map(|op| match op {
+            PaintOp::FillRect { rect, color, .. } => Some((*rect, *color)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(strikes.len(), 2, "plain spans have no strike");
+    assert_eq!(strikes[0].1, red);
+    assert_eq!(strikes[1].1, Color::BLACK);
+    let glyphs = ops
+        .iter()
+        .filter_map(|op| match op {
+            PaintOp::Glyphs(run) => Some(run),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(glyphs.len(), 3);
+    for ((rect, color), run) in strikes.iter().zip(&glyphs[1..]) {
+        assert_eq!(*color, run.color);
+        assert!((rect.x0 - run.glyphs[0].x).abs() < 0.01);
+        assert!(
+            rect.y1 < run.glyphs[0].y,
+            "the strike is above the baseline"
+        );
+    }
+}

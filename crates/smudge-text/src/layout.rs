@@ -569,10 +569,12 @@ fn line_width(line: &parley::Line<'_, ()>) -> f32 {
 }
 
 /// Trims the whitespace a wrapped line hangs past its end edge from the
-/// edges of the run `at` of `items`, in a line that reads `rtl` or not. The
-/// underline painters call this for every run, so keep their callers in
-/// [`TextLayout::underlines`] and [`crate::glyphs::rich_glyph_runs`] in step
-/// through this one helper.
+/// edges of the run `at` of `items`, in a line that reads `rtl` or not.
+/// [`TextLayout::underlines`] and [`crate::glyphs::rich_glyph_runs`] trim
+/// individual runs. [`RichLayout::span_backgrounds`] and
+/// [`RichLayout::strikethroughs`] pass `at = 0` and `items = 1` with the
+/// line's edges to trim the whole line first, then clip each run to those
+/// edges. This also excludes hanging whitespace that crosses span boundaries.
 pub(crate) fn trim_hanging_whitespace(
     rtl: bool,
     at: usize,
@@ -1072,6 +1074,95 @@ impl RichLayout {
             width: self.layout.width(),
             height: self.layout.height(),
         }
+    }
+
+    /// Returns the rectangles covered by each span across the laid-out line box.
+    /// Contiguous visual runs of the same span share a rectangle. Hanging
+    /// whitespace is excluded even when it crosses span boundaries.
+    pub(crate) fn span_backgrounds(&self, origin: Point) -> Vec<(Rect, usize)> {
+        let mut rects: Vec<(Rect, usize)> = Vec::new();
+        for line in self.layout.lines() {
+            let metrics = line.metrics();
+            let mut left = metrics.offset;
+            let mut right = left + metrics.advance;
+            trim_hanging_whitespace(
+                self.layout.is_rtl(),
+                0,
+                1,
+                metrics.hanging_advance,
+                &mut left,
+                &mut right,
+            );
+            let line_start = rects.len();
+            for item in line.items() {
+                let PositionedLayoutItem::GlyphRun(run) = item else {
+                    continue;
+                };
+                let x0 = run.offset().max(left);
+                let x1 = (run.offset() + run.advance()).min(right);
+                if x1 <= x0 {
+                    continue;
+                }
+                let span = run.style().brush as usize;
+                let rect = Rect::new(
+                    origin.x + x0,
+                    origin.y + metrics.block_min_coord,
+                    origin.x + x1,
+                    origin.y + metrics.block_max_coord,
+                );
+                if rects.len() > line_start
+                    && let Some((previous, previous_span)) = rects.last_mut()
+                    && *previous_span == span
+                {
+                    previous.x1 = rect.x1;
+                } else {
+                    rects.push((rect, span));
+                }
+            }
+        }
+        rects
+    }
+
+    /// Returns strike rectangles and their span indices using each run's
+    /// font metrics, with at least one logical pixel of thickness.
+    pub(crate) fn strikethroughs(&self, origin: Point) -> Vec<(Rect, usize)> {
+        let mut rects = Vec::new();
+        for line in self.layout.lines() {
+            let metrics = line.metrics();
+            let mut left = metrics.offset;
+            let mut right = left + metrics.advance;
+            trim_hanging_whitespace(
+                self.layout.is_rtl(),
+                0,
+                1,
+                metrics.hanging_advance,
+                &mut left,
+                &mut right,
+            );
+            for item in line.items() {
+                let PositionedLayoutItem::GlyphRun(run) = item else {
+                    continue;
+                };
+                let x0 = run.offset().max(left);
+                let x1 = (run.offset() + run.advance()).min(right);
+                if x1 <= x0 {
+                    continue;
+                }
+                let font = run.run().font_metrics();
+                let top = origin.y + run.baseline() - font.strikethrough_offset;
+                let thickness = if font.strikethrough_size > 0.0 {
+                    font.strikethrough_size
+                } else {
+                    font.underline_size
+                }
+                .max(1.0);
+                rects.push((
+                    Rect::new(origin.x + x0, top, origin.x + x1, top + thickness),
+                    run.style().brush as usize,
+                ));
+            }
+        }
+        rects
     }
 
     /// Returns the span under the point `(x, y)`, relative to the layout's

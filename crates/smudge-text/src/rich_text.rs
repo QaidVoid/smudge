@@ -2,9 +2,10 @@
 //!
 //! A [`RichText`] lays its spans out as one block, each span in its own
 //! weight, slant and family, and paints each span in its own color. Colors
-//! stay out of the layout, so a change that touches only colors repaints the
-//! paragraph without laying it out again, and so does a theme switch. A span
-//! with a link paints in the theme's link color unless it sets its own,
+//! and decorations stay out of the layout, so changing colors, backgrounds
+//! or strikethrough repaints without laying the paragraph out again. A theme
+//! switch also only repaints. A span with a link paints in the theme's link
+//! color unless it sets its own,
 //! draws an underline, shows the pointing cursor, and runs its handler when
 //! it is clicked.
 //!
@@ -23,7 +24,7 @@ use smudge_core::geometry::{Color, Corners, Point, Size};
 use smudge_core::paint::{GlyphRun, PaintOp};
 use smudge_core::semantics::{Role, Semantics, TextSelection};
 use smudge_core::style::WritingDirection;
-use smudge_core::theme::{ColorToken, ColorValue};
+use smudge_core::theme::{ColorToken, ColorValue, RadiusToken};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Widget};
 use smudge_core::window::Cursor;
@@ -74,7 +75,27 @@ impl Span {
 /// What one [`Span`] sets over the style of its paragraph.
 ///
 /// The default sets nothing, so the span reads like the rest of the
-/// paragraph. Two styles compare equal when every field does and their links
+/// paragraph. Backgrounds and strikethrough affect paint only.
+///
+/// ```
+/// use smudge_core::theme::ColorToken;
+/// use smudge_text::{Span, SpanStyle, rich_text};
+/// use std::rc::Rc;
+///
+/// let paragraph = rich_text(Rc::from([
+///     Span::new("code", SpanStyle {
+///         monospace: true,
+///         background: Some(ColorToken::SURFACE_HOVER.into()),
+///         ..SpanStyle::default()
+///     }),
+///     Span::new("obsolete", SpanStyle {
+///         strikethrough: true,
+///         ..SpanStyle::default()
+///     }),
+/// ]));
+/// ```
+///
+/// Two styles compare equal when every field does and their links
 /// are the same handler, compared by pointer.
 #[derive(Clone, Default)]
 pub struct SpanStyle {
@@ -87,6 +108,21 @@ pub struct SpanStyle {
     /// The color, or `None` for the paragraph's text color, or for the
     /// theme's link color when the span is a link.
     pub color: Option<ColorValue>,
+    /// The background behind the span, or `None` for no background.
+    ///
+    /// Each covered line paints a rectangle spanning its line box, the
+    /// line's full extent as laid out, and the span's advance, without
+    /// hanging whitespace or extra padding. The line box need not match the
+    /// configured line height. Corners use the theme's small chip radius.
+    /// Changing this only repaints.
+    pub background: Option<ColorValue>,
+    /// Whether a line strikes through the span in its foreground color.
+    ///
+    /// Placement and thickness follow the font's strikeout metrics. The
+    /// font engine supplies fallback metrics when the font lacks them.
+    /// Thickness is clamped to at least one logical pixel here.
+    /// Changing this only repaints.
+    pub strikethrough: bool,
     /// The handler a click on the span runs, which makes the span a link.
     ///
     /// A handler set here directly keeps the code it was built with until
@@ -101,6 +137,8 @@ impl PartialEq for SpanStyle {
             && self.italic == other.italic
             && self.monospace == other.monospace
             && self.color == other.color
+            && self.background == other.background
+            && self.strikethrough == other.strikethrough
             && match (&self.link, &other.link) {
                 (Some(first), Some(second)) => Rc::ptr_eq(first, second),
                 (None, None) => true,
@@ -116,6 +154,8 @@ impl fmt::Debug for SpanStyle {
             .field("italic", &self.italic)
             .field("monospace", &self.monospace)
             .field("color", &self.color)
+            .field("background", &self.background)
+            .field("strikethrough", &self.strikethrough)
             .field("link", &self.link.is_some())
             .finish()
     }
@@ -183,7 +223,13 @@ struct Painted {
     origin: Point,
     /// The color of each span.
     colors: Vec<Color>,
-    /// The glyph runs and the link underlines.
+    /// The resolved background color of each span.
+    backgrounds: Vec<Option<Color>>,
+    /// The chip radius used by the backgrounds.
+    radius: Corners,
+    /// Background operations, painted before selection and glyphs.
+    background_ops: Vec<PaintOp>,
+    /// The glyph runs, link underlines and strikethroughs.
     ops: Vec<PaintOp>,
 }
 
@@ -192,7 +238,7 @@ struct Painted {
 pub(crate) enum SpanChange {
     /// Nothing that shows changed.
     Nothing,
-    /// Only colors changed, so the paragraph repaints.
+    /// Only colors or decorations changed, so the paragraph repaints.
     Colors,
     /// Text or font style changed, so the paragraph lays out again.
     Layout,
@@ -202,7 +248,8 @@ pub(crate) enum SpanChange {
 /// asks of the paragraph.
 ///
 /// The text, the weight, the slant, the family and whether a span is a link
-/// shape the layout. A color, and which handler a link runs, do not.
+/// shape the layout. Colors, backgrounds, strikethroughs and which handler a
+/// link runs do not.
 pub(crate) fn span_change(old: &[Span], new: &[Span]) -> SpanChange {
     if old.len() != new.len() {
         return SpanChange::Layout;
@@ -212,7 +259,10 @@ pub(crate) fn span_change(old: &[Span], new: &[Span]) -> SpanChange {
         if old.text != new.text || span_font(&old.style) != span_font(&new.style) {
             return SpanChange::Layout;
         }
-        if old.style.color != new.style.color {
+        if old.style.color != new.style.color
+            || old.style.background != new.style.background
+            || old.style.strikethrough != new.style.strikethrough
+        {
             change = SpanChange::Colors;
         }
     }
@@ -445,26 +495,32 @@ impl Widget for RichText {
             x: origin.x - cx.rect.x0,
             y: origin.y - cx.rect.y0,
         });
-        if let Some(range) = &self.selected {
-            crate::selection::paint_selected(
-                &layout.layout,
-                scope_range(*range),
-                None,
-                self.direction,
-                None,
-                cx,
-                out,
-            );
-        }
+        let has_background = self
+            .spans
+            .iter()
+            .any(|span| span.style.background.is_some());
+        let radius = if has_background {
+            Corners::all(cx.theme.radius(RadiusToken::SMALL))
+        } else {
+            Corners::ZERO
+        };
         let mut painted = self.painted.borrow_mut();
         let current = painted.as_ref().is_some_and(|painted| {
             painted.origin == origin
+                && painted.radius == radius
                 && painted.colors.len() == self.spans.len()
                 && self
                     .spans
                     .iter()
                     .zip(&painted.colors)
                     .all(|(span, color)| Self::span_color(span, base, cx) == *color)
+                && self
+                    .spans
+                    .iter()
+                    .zip(&painted.backgrounds)
+                    .all(|(span, color)| {
+                        span.style.background.map(|value| value.resolve(cx.theme)) == *color
+                    })
         });
         if !current {
             let colors: Vec<Color> = self
@@ -472,6 +528,23 @@ impl Widget for RichText {
                 .iter()
                 .map(|span| Self::span_color(span, base, cx))
                 .collect();
+            let backgrounds: Vec<Option<Color>> = self
+                .spans
+                .iter()
+                .map(|span| span.style.background.map(|color| color.resolve(cx.theme)))
+                .collect();
+            let mut background_ops = Vec::new();
+            if has_background {
+                for (rect, span) in layout.span_backgrounds(origin) {
+                    if let Some(color) = backgrounds.get(span).copied().flatten() {
+                        background_ops.push(PaintOp::FillRect {
+                            rect,
+                            radius,
+                            color,
+                        });
+                    }
+                }
+            }
             let (runs, underlines) = rich_glyph_runs(layout, origin, &colors);
             let mut ops: Vec<PaintOp> = runs
                 .into_iter()
@@ -486,11 +559,43 @@ impl Widget for RichText {
                         color,
                     }),
             );
+            if self.spans.iter().any(|span| span.style.strikethrough) {
+                for (rect, span) in layout.strikethroughs(origin) {
+                    if self
+                        .spans
+                        .get(span)
+                        .is_some_and(|span| span.style.strikethrough)
+                    {
+                        ops.push(PaintOp::FillRect {
+                            rect,
+                            radius: Corners::ZERO,
+                            color: colors[span],
+                        });
+                    }
+                }
+            }
             *painted = Some(Painted {
                 origin,
                 colors,
+                backgrounds,
+                radius,
+                background_ops,
                 ops,
             });
+        }
+        if let Some(painted) = painted.as_ref() {
+            out.extend(painted.background_ops.iter().cloned());
+        }
+        if let Some(range) = &self.selected {
+            crate::selection::paint_selected(
+                &layout.layout,
+                scope_range(*range),
+                None,
+                self.direction,
+                None,
+                cx,
+                out,
+            );
         }
         if let Some(painted) = painted.as_ref() {
             out.extend(painted.ops.iter().cloned());
@@ -501,8 +606,9 @@ impl Widget for RichText {
 /// Creates a paragraph that shows `spans`, wrapped as one block.
 ///
 /// The spans can be fixed or read from signals. A change that touches only
-/// span colors repaints the paragraph without laying it out, and any change
-/// to the text, the font style or which spans are links lays it out again.
+/// span colors, backgrounds or strikethrough repaints the paragraph without
+/// laying it out. A change to the text, the font style or which spans are
+/// links lays it out again.
 ///
 /// A span with a link paints in the theme's link color unless it sets a
 /// color, draws an underline, and shows the pointing cursor while the
@@ -684,7 +790,10 @@ fn set_spans(rich: &mut RichText, spans: Rc<[Span]>) -> Dirty {
     let relinked = link_joins(&rich.spans) != link_joins(&spans);
     rich.spans = spans;
     match change {
-        SpanChange::Colors => Dirty::Paint,
+        SpanChange::Colors => {
+            *rich.painted.borrow_mut() = None;
+            Dirty::Paint
+        }
         _ if relinked => Dirty::Paint,
         _ => Dirty::Clean,
     }

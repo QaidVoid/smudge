@@ -105,10 +105,19 @@ fn rich_text_sample() {
                 "cargo test",
                 SpanStyle {
                     monospace: true,
+                    background: Some(ColorToken::SURFACE_HOVER.into()),
                     ..SpanStyle::default()
                 },
             ),
-            Span::new(" again.", SpanStyle::default()),
+            Span::new(" again, not ", SpanStyle::default()),
+            Span::new(
+                "cargo check",
+                SpanStyle {
+                    strikethrough: true,
+                    ..SpanStyle::default()
+                },
+            ),
+            Span::new(".", SpanStyle::default()),
         ])
     });
 }

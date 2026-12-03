@@ -1020,3 +1020,184 @@ fn underlines_end_where_a_truncation_cut_replaces_text() {
         "a run past the cut leaves no underline"
     );
 }
+
+#[test]
+fn rich_backgrounds_wrap_once_per_line_and_trim_hanging_spaces() {
+    setup();
+    let style = TextStyle::default();
+    let text = "one two three four five six seven eight   ";
+    let layout = crate::layout::RichLayout::new(
+        text,
+        &style,
+        &[(0..text.len(), crate::layout::SpanFont::default())],
+        Some(90.0),
+        Default::default(),
+    );
+    let origin = Point { x: 7.0, y: 11.0 };
+    let rects = layout.span_backgrounds(origin);
+    assert!(layout.layout.len() > 1);
+    assert_eq!(rects.len(), layout.layout.len());
+    assert!(
+        layout
+            .layout
+            .lines()
+            .any(|line| line.metrics().hanging_advance > 0.0)
+    );
+    for ((rect, span), line) in rects.iter().zip(layout.layout.lines()) {
+        let metrics = line.metrics();
+        assert_eq!(*span, 0);
+        assert!((rect.x0 - origin.x - metrics.offset).abs() < 0.01);
+        assert!(
+            (rect.x1 - origin.x - metrics.offset - metrics.advance + metrics.hanging_advance).abs()
+                < 0.01
+        );
+        assert!((rect.y0 - origin.y - metrics.block_min_coord).abs() < 0.01);
+        assert!((rect.y1 - origin.y - metrics.block_max_coord).abs() < 0.01);
+        assert!(rect.width() > 0.0);
+    }
+    let word_width = TextLayout::new("word", &style, None).size().width;
+    let trailing = crate::layout::RichLayout::new(
+        "word   ",
+        &style,
+        &[
+            (0..4, crate::layout::SpanFont::default()),
+            (4..5, crate::layout::SpanFont::default()),
+            (5..7, crate::layout::SpanFont::default()),
+        ],
+        Some(word_width),
+        Default::default(),
+    );
+    let rects = trailing.span_backgrounds(origin);
+    assert_eq!(
+        rects.len(),
+        1,
+        "whitespace-only trailing spans paint nothing"
+    );
+    assert_eq!(rects[0].1, 0);
+    assert!((rects[0].0.width() - word_width).abs() < 0.01);
+}
+
+#[test]
+fn rich_backgrounds_keep_span_boundaries_and_merge_contiguous_bidi_runs() {
+    setup();
+    let text = "start abc אבג end tail";
+    let middle_end = text.len() - " tail".len();
+    let layout = crate::layout::RichLayout::new(
+        text,
+        &TextStyle::default(),
+        &[
+            (0..6, crate::layout::SpanFont::default()),
+            (6..middle_end, crate::layout::SpanFont::default()),
+            (middle_end..text.len(), crate::layout::SpanFont::default()),
+        ],
+        None,
+        Default::default(),
+    );
+    let line = layout.layout.lines().next().unwrap();
+    assert!(
+        line.items().count() > 3,
+        "the middle span has several visual runs"
+    );
+    let rects = layout.span_backgrounds(Point::default());
+    assert_eq!(
+        rects.iter().map(|(_, span)| *span).collect::<Vec<_>>(),
+        [0, 1, 2]
+    );
+    assert!(rects[0].0.x0.abs() < 0.01);
+    for neighbours in rects.windows(2) {
+        assert!((neighbours[0].0.x1 - neighbours[1].0.x0).abs() < 0.01);
+    }
+    assert!((rects.last().unwrap().0.x1 - layout.size().width).abs() < 0.01);
+    for (rect, span) in rects {
+        assert_eq!(
+            layout.span_at((rect.x0 + rect.x1) / 2.0, (rect.y0 + rect.y1) / 2.0),
+            Some(span)
+        );
+    }
+}
+
+#[test]
+fn rich_strikes_use_each_runs_font_metrics_inside_its_glyph_box() {
+    use parley::PositionedLayoutItem;
+    use skrifa::MetadataProvider;
+    setup();
+    let text = "xxxxMMMM";
+    let layout = crate::layout::RichLayout::new(
+        text,
+        &TextStyle {
+            size: 32.0,
+            ..TextStyle::default()
+        },
+        &[
+            (0..4, crate::layout::SpanFont::default()),
+            (
+                4..8,
+                crate::layout::SpanFont {
+                    monospace: true,
+                    ..Default::default()
+                },
+            ),
+        ],
+        None,
+        Default::default(),
+    );
+    let origin = Point { x: 7.0, y: 11.0 };
+    let rects = layout.strikethroughs(origin);
+    let runs = layout
+        .layout
+        .lines()
+        .flat_map(|line| line.items())
+        .filter_map(|item| match item {
+            PositionedLayoutItem::GlyphRun(run) => Some(run),
+            PositionedLayoutItem::InlineBox(_) => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(rects.len(), 2);
+    assert_eq!(rects.len(), runs.len());
+    for ((rect, span), run) in rects.iter().zip(runs) {
+        let metrics = run.run().font_metrics();
+        assert_eq!(*span, run.style().brush as usize);
+        assert!(metrics.strikethrough_size > 0.0);
+        assert!((rect.y0 - origin.y - run.baseline() + metrics.strikethrough_offset).abs() < 0.01);
+        assert!((rect.height() - metrics.strikethrough_size.max(1.0)).abs() < 0.01);
+        assert!((rect.x0 - origin.x - run.offset()).abs() < 0.01);
+        assert!((rect.width() - run.advance()).abs() < 0.01);
+        let font = run.run().font();
+        let data: &[u8] = font.data.as_ref();
+        let font = skrifa::FontRef::from_index(data, font.index).unwrap();
+        let glyph_metrics = font.glyph_metrics(
+            skrifa::instance::Size::new(run.run().font_size()),
+            skrifa::instance::LocationRef::default(),
+        );
+        let glyph = run.positioned_glyphs().next().unwrap();
+        let bounds = glyph_metrics
+            .bounds(skrifa::GlyphId::new(glyph.id))
+            .unwrap();
+        assert!(rect.y0 > origin.y + glyph.y - bounds.y_max);
+        assert!(rect.y1 < origin.y + glyph.y - bounds.y_min);
+    }
+}
+
+#[test]
+fn aligned_rtl_backgrounds_merge_at_fractional_positions() {
+    setup();
+    let text = "abc אבג end";
+    let mut layout = crate::layout::RichLayout::new(
+        text,
+        &TextStyle::default(),
+        &[(0..text.len(), crate::layout::SpanFont::default())],
+        None,
+        RightToLeft,
+    );
+    for step in 0..100 {
+        let width = 160.0 + step as f32 * 0.13;
+        crate::layout::break_rtl(&mut layout.layout, None, width);
+        let rects = layout.span_backgrounds(Point { x: 7.3, y: 11.1 });
+        assert_eq!(
+            rects.len(),
+            1,
+            "one continuous span at width {width}: {rects:?}"
+        );
+        assert!((rects[0].0.x1 - 7.3 - width).abs() < 0.01);
+    }
+}
