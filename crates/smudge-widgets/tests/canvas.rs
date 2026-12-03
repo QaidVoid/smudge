@@ -13,7 +13,9 @@ use smudge_core::style::{Length, px};
 use smudge_core::theme::{ColorToken, ColorValue, Theme};
 use smudge_core::widget::panel;
 use smudge_test::Harness;
-use smudge_text::{FontFamily, FontWeight, TextStyle, TextSystem};
+use smudge_text::{
+    FontFamily, FontWeight, GenericFamily, TextStyle, TextSystem, provide_text_style,
+};
 use smudge_widgets::{CanvasExt, ScrollExt, canvas, column, scroll, stack};
 
 /// One frame of a 60-hertz display.
@@ -608,4 +610,48 @@ fn a_still_canvas_reports_the_time_it_last_drew_at() {
     let seen = times.take();
     assert_eq!(seen.len(), 2, "a change draws again: {seen:?}");
     assert_eq!(seen[0], seen[1], "at the time it first drew: {seen:?}");
+}
+
+#[test]
+fn canvas_text_takes_a_font_registered_after_it_drew() {
+    TextSystem::bundled_only().install();
+    let measured = Rc::new(Cell::new(0.0_f32));
+    let runs = Rc::new(Cell::new(0u32));
+    let (size, count) = (Rc::clone(&measured), Rc::clone(&runs));
+    let mut harness = Harness::new(200.0, 40.0, 1.0, move || {
+        let (size, count) = (Rc::clone(&size), Rc::clone(&count));
+        provide_text_style(TextStyle {
+            family: FontFamily::from(GenericFamily::SansSerif),
+            ..TextStyle::default()
+        });
+        canvas(move |painter| {
+            count.set(count.get() + 1);
+            let drawn = painter.text("iiiiiiii", Point { x: 0.0, y: 0.0 }, 16.0, Color::BLACK);
+            size.set(drawn.width);
+        })
+        .width(px(200.0))
+        .height(px(40.0))
+    });
+    harness.frame();
+    let (before, drawn) = (measured.get(), runs.get());
+
+    TextSystem::with(|system| {
+        let families = system
+            .register_font(include_bytes!(
+                "../../smudge-text/assets/fonts/NotoSansMono-Regular.ttf"
+            ))
+            .expect("the font registers");
+        system
+            .prefer_family(GenericFamily::SansSerif, &families[0])
+            .expect("the family is known");
+    });
+
+    assert!(harness.woken(), "a font change asks for a frame");
+    harness.frame();
+    assert!(runs.get() > drawn, "the closure draws again");
+    assert!(
+        measured.get() > before + 1.0,
+        "narrow letters widen in the monospace font: {before} then {}",
+        measured.get()
+    );
 }

@@ -36,6 +36,7 @@ use crate::glyphs::rich_glyph_runs;
 use crate::label::wrap_width;
 use crate::layout::{RichLayout, SpanFont, break_rtl};
 use crate::style::{TextStyle, current_text_style};
+use crate::system::font_generation;
 use crate::tooltip::tooltip_box;
 
 /// One run of text in a [`rich_text`] paragraph, with the style it sets
@@ -266,6 +267,8 @@ pub struct RichText {
     /// The style fields an explicit write set, which the ambient style
     /// leaves alone.
     explicit: ExplicitStyle,
+    /// The font generation the shaped text was laid out under.
+    font_generation: u64,
     /// The layout of the spans, shared with the pointer handlers that look
     /// up the link under the pointer. `None` before the first measure and
     /// after every change that invalidates it.
@@ -405,6 +408,7 @@ impl RichText {
             ranges: Vec::new(),
             style: TextStyle::default(),
             explicit: ExplicitStyle::default(),
+            font_generation: 0,
             layout,
             direction: WritingDirection::default(),
             aligned_width: Cell::new(None),
@@ -830,6 +834,7 @@ pub fn rich_text(spans: impl Into<Value<Rc<[Span]>>>) -> Element<RichText> {
     // The cursor shows only where the paragraph responds, over its links.
     Element::new(rich)
         .bind(AmbientStyleKey, current_text_style, apply_ambient_style)
+        .bind(FontGenerationKey, font_generation, apply_font_generation)
         .bind(SpansKey, spans, set_spans)
         .cursor(Cursor::Pointer)
         .responds_at(move |point| region_link(point).is_some())
@@ -1093,6 +1098,20 @@ pub(crate) fn set_selected(rich: &mut RichText, selected: Option<TextSelection>)
     }
     rich.selected = selected;
     Dirty::Paint
+}
+
+/// The key of the binding that lays the text out again after a font change.
+struct FontGenerationKey;
+
+/// Lays the text out again with the fonts of `generation` when they changed
+/// since the last layout.
+fn apply_font_generation(rich: &mut RichText, generation: u64) -> Dirty {
+    if rich.font_generation == generation {
+        return Dirty::Clean;
+    }
+    rich.font_generation = generation;
+    rich.invalidate_layout();
+    Dirty::Layout
 }
 
 #[cfg(test)]

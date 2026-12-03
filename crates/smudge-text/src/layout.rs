@@ -155,13 +155,17 @@ impl TextLayout {
     /// Lays out `text` with `style`, wrapping lines at `max_width` logical
     /// pixels, or not at all when it is `None`.
     ///
-    /// Layout runs against the current thread's [`TextSystem`].
+    /// Layout runs against the current thread's [`TextSystem`]. A memo,
+    /// effect or binding that lays text out this way runs again when a font
+    /// is registered or a family preferred, so what it computed follows the
+    /// new fonts.
     ///
     /// # Panics
     ///
     /// Panics under the conditions of [`TextSystem::with`], in particular
     /// when called from inside another `with` call on the same thread.
     pub fn new(text: &str, style: &TextStyle, max_width: Option<f32>) -> TextLayout {
+        crate::system::font_generation();
         Self::new_directed(text, style, max_width, WritingDirection::LeftToRight)
     }
 

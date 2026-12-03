@@ -13,6 +13,8 @@
 
 use std::cell::RefCell;
 
+use smudge_core::reactive::{Owner, RwSignal, prelude::*};
+
 /// The font and layout contexts a thread lays text out with.
 ///
 /// One system per thread keeps parley's non-`Send` contexts out of shared
@@ -150,9 +152,9 @@ impl TextSystem {
     /// resolves to a font, a bundled or an installed one, keeps it.
     ///
     /// Each thread has a system of its own, so register fonts on the thread
-    /// that runs the window, before it shows. Text laid out before a
-    /// registration keeps the faces it found until its style or its text
-    /// changes. The system keeps registered data for as long as the thread
+    /// that runs the window. Text already laid out is laid out again with
+    /// the new fonts in the next frame, so registering after the window
+    /// shows works too. The system keeps registered data for as long as the thread
     /// lives, so register a font once.
     ///
     /// ```
@@ -187,6 +189,7 @@ impl TextSystem {
         if registered.is_empty() {
             return Err(FontError::NoFace);
         }
+        bump_font_generation();
         registered.sort_by_key(|(_, faces)| faces.iter().map(|face| face.index()).min());
         let first = registered[0].0;
         for generic in DEFAULT_GENERICS {
@@ -206,7 +209,9 @@ impl TextSystem {
     ///
     /// The family is a registered one, an installed one when system fonts
     /// are on, or a bundled one. Naming a family that is already among the
-    /// choices moves it to the front.
+    /// choices moves it to the front. Text already laid out is laid out
+    /// again with the new choice in the next frame, unless the family was
+    /// already the first choice, which changes nothing.
     ///
     /// # Errors
     ///
@@ -221,6 +226,9 @@ impl TextSystem {
         let id = collection
             .family_id(family)
             .ok_or(FontError::UnknownFamily)?;
+        if collection.generic_families(generic).next() == Some(id) {
+            return Ok(());
+        }
         let mut families = vec![id];
         for other in collection.generic_families(generic) {
             if !families.contains(&other) {
@@ -228,6 +236,7 @@ impl TextSystem {
             }
         }
         collection.set_generic_families(generic, families.into_iter());
+        bump_font_generation();
         Ok(())
     }
 
@@ -312,6 +321,33 @@ const DEFAULT_GENERICS: [fontique::GenericFamily; 3] = [
 thread_local! {
     /// The system this thread owns, if it has one already.
     static CURRENT: RefCell<Option<TextSystem>> = const { RefCell::new(None) };
+    /// The count of font changes on this thread, in a signal under a root
+    /// owner of its own, so no unmounted widget takes it along.
+    static FONT_GENERATION: RwSignal<u64> = new_font_generation();
+}
+
+/// Creates the font generation signal under a root owner that is never
+/// cleaned up, because a cleanup at thread exit would reach the reactive
+/// runtime after it is gone.
+fn new_font_generation() -> RwSignal<u64> {
+    let owner = Owner::root();
+    let signal = owner.with(|| RwSignal::new(0));
+    std::mem::forget(owner);
+    signal
+}
+
+/// Reads how many times this thread's fonts changed, tracking the read, so a
+/// text widget's binding reruns and lays its text out again when a font is
+/// registered or a family preferred.
+#[inline(never)]
+pub(crate) fn font_generation() -> u64 {
+    FONT_GENERATION.with(RwSignal::get)
+}
+
+/// Counts a change of this thread's fonts and wakes the text that reads it.
+#[inline(never)]
+fn bump_font_generation() {
+    FONT_GENERATION.with(|generation| generation.update(|count| *count += 1));
 }
 
 /// Runs `f` once with the current thread's system, creating one on first

@@ -38,7 +38,7 @@ use crate::a11y::{Hidden, scope_range, scope_selection, text_runs};
 use crate::layout::{TextLayout, break_rtl};
 use crate::style::TextStyle;
 use crate::style::current_text_style;
-use crate::system::TextSystem;
+use crate::system::{TextSystem, font_generation};
 
 /// A block of text laid out with one text style.
 ///
@@ -79,6 +79,8 @@ pub struct Label {
     /// The glyph runs of the current layout, with the origin and the resolved
     /// color they were built at. Paint operations share them through an `Rc`.
     runs: RefCell<Option<CachedRuns>>,
+    /// The font generation the shaped text was laid out under.
+    font_generation: u64,
 }
 
 /// Retains shaping storage without exposing invalidated geometry to paint,
@@ -200,6 +202,7 @@ impl Label {
             broken_width: None,
             min_content: None,
             runs: RefCell::new(None),
+            font_generation: 0,
         }
     }
 
@@ -479,6 +482,7 @@ pub fn label(text: impl Into<Value<String>>) -> Element<Label> {
     // the updates of the builder methods and an explicit field wins over it.
     Element::new(Label::new(String::new()))
         .bind(AmbientStyleKey, current_text_style, apply_ambient_style)
+        .bind(FontGenerationKey, font_generation, apply_font_generation)
         .bind(TextKey, text, set_text)
 }
 
@@ -716,6 +720,20 @@ pub(crate) fn set_selected(label: &mut Label, range: Option<TextSelection>) -> D
     }
     *selected = range;
     Dirty::Paint
+}
+
+/// The key of the binding that lays the text out again after a font change.
+struct FontGenerationKey;
+
+/// Lays the text out again with the fonts of `generation` when they changed
+/// since the last layout.
+fn apply_font_generation(label: &mut Label, generation: u64) -> Dirty {
+    if label.font_generation == generation {
+        return Dirty::Clean;
+    }
+    label.font_generation = generation;
+    label.invalidate_layout();
+    Dirty::Layout
 }
 
 #[cfg(test)]

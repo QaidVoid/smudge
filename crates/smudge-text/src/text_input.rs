@@ -43,6 +43,7 @@ use crate::chrome::{
     is_shortcut, outside_write, paint_paragraphs, paint_selection, types_text,
 };
 use crate::style::{TextStyle, current_text_style};
+use crate::system::font_generation;
 
 /// One line of editable text.
 ///
@@ -60,6 +61,8 @@ pub struct TextInput {
     /// The glyph runs of the editor's text, with everything they were built
     /// from.
     runs: RefCell<Option<ParagraphCache>>,
+    /// The font generation the shaped text was laid out under.
+    font_generation: u64,
 }
 
 impl TextInput {
@@ -71,6 +74,7 @@ impl TextInput {
             placeholder: RefCell::new(Placeholder::new()),
             style: TextStyle::default(),
             runs: RefCell::new(None),
+            font_generation: 0,
         }
     }
 
@@ -324,6 +328,7 @@ pub fn text_input(value: RwSignal<String>) -> Element<TextInput> {
         .cursor(Cursor::Text)
         .invalid_style(|patch| patch.border_color(ColorToken::ERROR))
         .bind(AmbientStyleKey, current_text_style, apply_ambient_style)
+        .bind(FontGenerationKey, font_generation, apply_font_generation)
         .bind(
             ValueKey,
             move || outside_write(&value_chrome, &value),
@@ -763,6 +768,22 @@ fn handle_key(chrome: &InputChrome, event: &KeyEvent) -> Handled {
         }
         _ => Handled::No,
     }
+}
+
+/// The key of the binding that lays the text out again after a font change.
+struct FontGenerationKey;
+
+/// Lays the text out again with the fonts of `generation` when they changed
+/// since the last layout.
+fn apply_font_generation(input: &mut TextInput, generation: u64) -> Dirty {
+    if input.font_generation == generation {
+        return Dirty::Clean;
+    }
+    input.font_generation = generation;
+    input.chrome.editor.set_style(&input.style);
+    input.placeholder.borrow_mut().invalidate_style();
+    *input.runs.borrow_mut() = None;
+    Dirty::Layout
 }
 
 #[cfg(test)]

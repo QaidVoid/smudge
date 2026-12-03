@@ -38,6 +38,7 @@ use crate::chrome::{
     paint_selection, types_text,
 };
 use crate::style::{TextStyle, current_text_style};
+use crate::system::font_generation;
 
 /// The application's selection signal and the last range synchronized with it.
 struct SelectionBinding {
@@ -73,6 +74,8 @@ pub struct TextArea {
     /// The glyph runs of the editor's text, with everything they were built
     /// from.
     runs: RefCell<Option<ParagraphCache>>,
+    /// The font generation the shaped text was laid out under.
+    font_generation: u64,
     /// The height of the wrapped text as the body last measured it.
     measured: Rc<Cell<f32>>,
     /// Bumped when an edit changed the height of the wrapped text, which
@@ -100,6 +103,7 @@ impl TextArea {
             placeholder: RefCell::new(Placeholder::new()),
             style: TextStyle::default(),
             runs: RefCell::new(None),
+            font_generation: 0,
             measured,
             relayout,
         }
@@ -372,6 +376,7 @@ pub fn text_area(value: RwSignal<String>) -> Element<TextArea> {
     .min_height(|| line_floor(Value::Static(1)))
     .invalid_style(|patch| patch.border_color(ColorToken::ERROR))
     .bind(AmbientStyleKey, current_text_style, apply_ambient_style)
+    .bind(FontGenerationKey, font_generation, apply_font_generation)
     .bind(
         ValueKey,
         move || {
@@ -889,6 +894,23 @@ fn handle_key(chrome: &InputChrome, event: &KeyEvent) -> Handled {
         }
         _ => Handled::No,
     }
+}
+
+/// The key of the binding that lays the text out again after a font change.
+struct FontGenerationKey;
+
+/// Lays the text out again with the fonts of `generation` when they changed
+/// since the last layout.
+fn apply_font_generation(area: &mut TextArea, generation: u64) -> Dirty {
+    if area.font_generation == generation {
+        return Dirty::Clean;
+    }
+    area.font_generation = generation;
+    area.chrome.editor.set_style(&area.style);
+    area.placeholder.borrow_mut().invalidate_style();
+    *area.runs.borrow_mut() = None;
+    area.relayout_if_resized();
+    Dirty::Layout
 }
 
 #[cfg(test)]

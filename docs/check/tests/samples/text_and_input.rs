@@ -63,6 +63,21 @@ fn own_fonts() {
 }
 
 #[test]
+fn fetched_font() {
+    use smudge::text::{GenericFamily, TextSystem};
+
+    fn use_fetched_font(data: Vec<u8>) {
+        TextSystem::with(|system| {
+            if let Ok(families) = system.register_font(data)
+                && let Some(family) = families.first()
+            {
+                let _ = system.prefer_family(GenericFamily::SansSerif, family);
+            }
+        });
+    }
+}
+
+#[test]
 fn max_lines() {
     use smudge::prelude::*;
     
