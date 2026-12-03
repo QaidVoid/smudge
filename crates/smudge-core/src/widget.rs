@@ -28,7 +28,7 @@ pub enum AvailableSpace {
 }
 
 /// What one measure call offers a widget.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MeasureInput {
     /// The width of the content box the layout engine treats as fixed for
     /// this call, inside the node's padding and border.

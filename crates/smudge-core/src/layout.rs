@@ -33,7 +33,8 @@ impl WidgetTree {
     ///
     /// A scale change changes every widget's measure answer without changing
     /// any style or offered space, so the layout engine's cached measures are
-    /// all stale and every widget is asked again. The tree starts at 1.0.
+    /// all stale and every widget is asked again, past the engine's cache
+    /// and the answers each node keeps. The tree starts at 1.0.
     ///
     /// A scale that is not finite or not positive is ignored, the way
     /// [`PixelRect::from_logical`](crate::geometry::PixelRect::from_logical)
@@ -44,7 +45,8 @@ impl WidgetTree {
         }
         self.scale = scale;
         self.layout_dirty = true;
-        for (_, node) in self.nodes.iter() {
+        for (_, node) in self.nodes.iter_mut() {
+            node.measures.clear();
             self.taffy
                 .mark_dirty(node.taffy)
                 .expect("every widget node has a live layout node");
@@ -543,7 +545,7 @@ impl WidgetTree {
                             |_, _| 0.0,
                             |known, available| {
                                 let measured = node.and_then(|node| {
-                                    node.widget.measure(MeasureInput {
+                                    node.measure(MeasureInput {
                                         known_width: known
                                             .width
                                             .map(|width| (width - inset.width).max(0.0)),

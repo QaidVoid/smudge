@@ -1753,3 +1753,116 @@ proptest! {
         }
     }
 }
+
+/// A widget that wraps a line of `width` at the width it is offered,
+/// measures one more 10-pixel row per wrap and counts its measure calls.
+struct Line {
+    width: f32,
+    scale: Rc<Cell<f32>>,
+    calls: Rc<Cell<usize>>,
+}
+
+impl Widget for Line {
+    fn measure(&mut self, input: MeasureInput) -> Option<Size> {
+        self.calls.set(self.calls.get() + 1);
+        self.scale.set(input.scale);
+        let offered = match (input.known_width, input.available_width) {
+            (Some(width), _) | (None, AvailableSpace::Definite(width)) => width,
+            (None, AvailableSpace::MinContent) => self.width / 4.0,
+            (None, AvailableSpace::MaxContent) => self.width,
+        };
+        let width = self.width.min(offered.max(1.0));
+        Some(Size {
+            width,
+            height: 10.0 * (self.width / width).ceil(),
+        })
+    }
+
+    fn paint(&self, _cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {}
+}
+
+/// Mounts a column of `lines` measured leaves inside a scrolling column, a
+/// full-width panel and a row, the way a document shows a code block, and
+/// returns the tree, the column and the shared call counter.
+fn nested_lines(lines: usize) -> (WidgetTree, WidgetId, Rc<Cell<f32>>, Rc<Cell<usize>>) {
+    let mut tree = WidgetTree::new();
+    let mut root_style = fixed(1280.0, 800.0);
+    root_style.layout.direction = Direction::Column;
+    root_style.layout.overflow = Overflow::Scroll;
+    let root = tree.insert(None, Box::new(Empty), root_style);
+    let mut panel_style = Style::default();
+    panel_style.layout.width = Length::pct(100.0);
+    let panel = tree.insert(Some(root), Box::new(Empty), panel_style);
+    let row = tree.insert(Some(panel), Box::new(Empty), Style::default());
+    let mut column_style = Style::default();
+    column_style.layout.direction = Direction::Column;
+    column_style.layout.align_items = Some(Align::Start);
+    let column = tree.insert(Some(row), Box::new(Empty), column_style);
+    let scale = Rc::new(Cell::new(0.0));
+    let calls = Rc::new(Cell::new(0));
+    for _ in 0..lines {
+        append_line(&mut tree, column, &scale, &calls);
+    }
+    (tree, column, scale, calls)
+}
+
+/// Appends one 160-pixel line to `column`, sharing the counters.
+fn append_line(
+    tree: &mut WidgetTree,
+    column: WidgetId,
+    scale: &Rc<Cell<f32>>,
+    calls: &Rc<Cell<usize>>,
+) {
+    let line = Line {
+        width: 160.0,
+        scale: Rc::clone(scale),
+        calls: Rc::clone(calls),
+    };
+    tree.insert(Some(column), Box::new(line), Style::default());
+}
+
+#[test]
+fn appending_a_line_to_a_long_column_measures_only_the_new_line() {
+    let viewport = Size {
+        width: 1280.0,
+        height: 800.0,
+    };
+    let (mut tree, column, scale, calls) = nested_lines(2_000);
+    tree.layout(viewport);
+    for _ in 0..3 {
+        calls.set(0);
+        append_line(&mut tree, column, &scale, &calls);
+        tree.layout(viewport);
+        assert!(calls.get() <= 32, "{} measure calls", calls.get());
+    }
+}
+
+#[test]
+fn a_scale_change_measures_every_leaf_again_at_the_new_scale() {
+    let viewport = Size {
+        width: 1280.0,
+        height: 800.0,
+    };
+    let (mut tree, _, scale, calls) = nested_lines(3);
+    tree.layout(viewport);
+    calls.set(0);
+    tree.set_scale(2.0);
+    tree.layout(viewport);
+    assert!(calls.get() >= 3);
+    assert_eq!(scale.get(), 2.0);
+}
+
+#[test]
+fn a_leaf_marked_for_layout_measures_again() {
+    let viewport = Size {
+        width: 1280.0,
+        height: 800.0,
+    };
+    let (mut tree, column, _, calls) = nested_lines(3);
+    tree.layout(viewport);
+    let first = tree.children(column).expect("the column is live")[0];
+    calls.set(0);
+    tree.mark(first, Dirty::Layout);
+    tree.layout(viewport);
+    assert!(calls.get() >= 1);
+}

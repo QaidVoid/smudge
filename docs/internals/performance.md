@@ -103,6 +103,33 @@ across the entire run, not end-window wall-time shares. Native sampling
 with `perf` was unavailable because the host denied performance-event
 access. No core reconciliation or layout changes were made.
 
+#### What the layout pass measures again
+
+A layout pass asks a widget for its size only when the node was marked for
+layout since it last answered, or when the pass offers it an input it has
+not answered yet. Each node keeps the sizes its widget answered, keyed on
+the whole measure input: the fixed sizes, the space offered on each axis
+and the scale. It keeps at most 16 answers and replaces the oldest first,
+and it allocates nothing until the layout engine first measures it. The
+answers are cleared when the node is marked for layout, which is how a
+widget reports that its content changed, and when the scale factor
+changes. A theme switch only repaints, and a remount builds fresh nodes.
+
+The layout engine has a cache of its own, but it keys a leaf's final
+layout on the parent's size, which a growing column changes on every
+append, and it holds fewer entries than a leaf inside several nested flex
+containers is asked for in one pass. Before the kept answers, every line of
+S14 was measured about twelve times per append. Now an append measures the
+new line and the line whose text changed.
+
+What a pass still redoes is the flexbox work. A container whose child
+changed is laid out again for every distinct query its ancestors make, and
+each of those visits all of its children, then the walk that turns the
+engine's output into rectangles visits every node. That work is linear in
+the number of lines, and with the reactive update of the keyed column,
+which rebuilds the whole key list on each append, it is what still grows
+in S14.
+
 Reproduce the native measurement after building `smudge-bench` in release
 mode, choosing a logical CPU allowed by the process's affinity:
 

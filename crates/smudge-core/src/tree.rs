@@ -28,7 +28,7 @@ use crate::semantics::{
 use crate::style::{LayoutProps, PaintProps, Style, WritingDirection};
 use crate::theme::Theme;
 use crate::variants::{Variants, resolve};
-use crate::widget::Widget;
+use crate::widget::{MeasureInput, Widget};
 
 #[path = "display_list_pass.rs"]
 mod display_list_pass;
@@ -138,6 +138,11 @@ impl PaintedBounds {
     }
 }
 
+/// How many measure answers a node keeps between layout marks, which covers
+/// the distinct inputs a leaf inside several nested flex containers is
+/// offered in one pass.
+const MEASURES_KEPT: usize = 16;
+
 /// One widget and everything the frame needs to know about it.
 struct Node {
     /// The widget this node owns.
@@ -164,6 +169,18 @@ struct Node {
     uses_tokens: bool,
     /// The node's id in the layout engine's tree.
     taffy: taffy::NodeId,
+    /// The sizes the widget answered measure calls with since the node was
+    /// last marked for layout, keyed on the whole [`MeasureInput`].
+    ///
+    /// The layout engine keeps a cache of its own, but it keys a leaf's
+    /// final layout on its parent's size and holds fewer entries than
+    /// nested containers ask for in one pass, so without these answers
+    /// every leaf of a growing column would measure again on every pass.
+    /// A widget measures the same size for the same input until it is
+    /// marked, so an answer stays valid until then. At most
+    /// [`MEASURES_KEPT`] are kept, the oldest replaced first, and nothing is
+    /// allocated until the engine first measures the node.
+    measures: Vec<(MeasureInput, Option<Size>)>,
     /// The reactive owner that every binding of this node runs under.
     ///
     /// Cleaning the owner up stops the node's bindings, so removal cleans it
@@ -272,6 +289,20 @@ struct Node {
 }
 
 impl Node {
+    /// Returns the widget's size for `input`, asking the widget only when it
+    /// gave no answer for an equal input since the node's last layout mark.
+    fn measure(&mut self, input: MeasureInput) -> Option<Size> {
+        if let Some((_, size)) = self.measures.iter().find(|(kept, _)| *kept == input) {
+            return *size;
+        }
+        let size = self.widget.measure(input);
+        if self.measures.len() == MEASURES_KEPT {
+            self.measures.remove(0);
+        }
+        self.measures.push((input, size));
+        size
+    }
+
     /// Whether the node and its subtree are out of the interface: hidden,
     /// or fading out of a parent that removed it. Such a subtree takes no
     /// input, holds no focus, and is left out of the accessibility
@@ -681,6 +712,7 @@ impl WidgetTree {
             variants: None,
             uses_tokens: false,
             taffy,
+            measures: Vec::new(),
             owner,
             dirty: Dirty::Clean,
             rect: Rect::default(),
@@ -1373,6 +1405,9 @@ impl WidgetTree {
         let was_clean = node.dirty == Dirty::Clean;
         let taffy = node.taffy;
         node.dirty = dirty;
+        if dirty == Dirty::Layout {
+            node.measures.clear();
+        }
         // A repaint changes what the projection shows only through the
         // node's own semantics, so a node the projection leaves out, such as
         // a blinking caret, queues nothing for it. A layout change can move
