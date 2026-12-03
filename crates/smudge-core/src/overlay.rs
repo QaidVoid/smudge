@@ -50,6 +50,11 @@ pub enum Placement {
     /// At a point in window coordinates, keeping at least 32 logical
     /// pixels, or the overlay's full size if smaller, visible on each axis.
     Window(Point),
+    /// Below this rectangle, relative to the top left of the node's
+    /// rectangle, its left edge on the rectangle's left edge, as
+    /// [`Placement::Below`] places it under the whole node. A tooltip
+    /// anchored at one word of a paragraph uses it.
+    BelowRect(Rect),
 }
 
 /// Which layer an overlay draws in, and so what it draws above and below.
@@ -121,6 +126,15 @@ impl Placement {
             WritingDirection::RightToLeft => anchor.x0,
         };
         let (x, y) = match self {
+            Placement::BelowRect(rect) => {
+                let rect = Rect::new(
+                    anchor.x0 + rect.x0,
+                    anchor.y0 + rect.y0,
+                    anchor.x0 + rect.x1,
+                    anchor.y0 + rect.y1,
+                );
+                return Placement::Below.place(rect, size, viewport, direction);
+            }
             Placement::Below => (anchor.x0, below()),
             Placement::Above => (anchor.x0, above()),
             Placement::BelowEnd => (end(), below()),

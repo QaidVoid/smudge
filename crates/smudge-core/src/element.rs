@@ -3305,7 +3305,56 @@ impl<W: Widget> Element<W> {
     ///     .accessible_description("Save the map")
     ///     .tooltip(|| panel().width(px(80.0)).height(px(20.0)).background(Color::BLACK));
     /// ```
-    pub fn tooltip<E: IntoElement>(mut self, build: impl Fn() -> E + 'static) -> Self {
+    pub fn tooltip<E: IntoElement>(self, build: impl Fn() -> E + 'static) -> Self {
+        self.tooltip_placed(Value::Static(Placement::Below), build)
+    }
+
+    /// Shows a tooltip as [`tooltip`](Self::tooltip) does, with the same
+    /// delay and the same ways to hide it, but below the rectangle `anchor`
+    /// returns when it opens, in logical pixels relative to the top left of
+    /// the node's rectangle, flipping above it where the window has no room
+    /// below. Where `anchor` returns `None` the tooltip goes below the whole
+    /// node. A paragraph uses it to show a tooltip under the word the
+    /// pointer rests on.
+    ///
+    /// `anchor` runs inside a reactive effect, so a signal it reads moves
+    /// the open tooltip when it changes.
+    ///
+    /// ```
+    /// use smudge_core::geometry::{Color, Rect};
+    /// use smudge_core::style::px;
+    /// use smudge_core::widget::panel;
+    ///
+    /// let line = panel()
+    ///     .width(px(200.0))
+    ///     .height(px(60.0))
+    ///     .tooltip_at(
+    ///         || Some(Rect::new(40.0, 0.0, 90.0, 20.0)),
+    ///         || panel().width(px(80.0)).height(px(20.0)).background(Color::BLACK),
+    ///     );
+    /// ```
+    pub fn tooltip_at<E: IntoElement>(
+        self,
+        anchor: impl Fn() -> Option<Rect> + 'static,
+        build: impl Fn() -> E + 'static,
+    ) -> Self {
+        let anchor = crate::hot::wrap(anchor);
+        self.tooltip_placed(
+            Value::Dynamic(Rc::new(move || {
+                anchor().map_or(Placement::Below, Placement::BelowRect)
+            })),
+            build,
+        )
+    }
+
+    /// Adds the hover and press watchers of a tooltip and the overlay that
+    /// shows it at `placement`, for [`tooltip`](Self::tooltip) and
+    /// [`tooltip_at`](Self::tooltip_at).
+    fn tooltip_placed<E: IntoElement>(
+        mut self,
+        placement: Value<Placement>,
+        build: impl Fn() -> E + 'static,
+    ) -> Self {
         let open = RwSignal::new(false);
         // Each enter, leave and press starts a new wait, so a timer an
         // earlier one set opens nothing.
@@ -3338,7 +3387,7 @@ impl<W: Widget> Element<W> {
         let build = crate::hot::wrap(build);
         self.with_overlay(
             open,
-            Value::Static(Placement::Below),
+            placement,
             Rc::new(move || build().into_any()),
             true,
             Layer::Tooltip,
