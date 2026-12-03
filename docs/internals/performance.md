@@ -18,6 +18,7 @@
 | S12 | Only the first label changes width, reflowing nearby siblings. |
 | S13 | One slider in a 50-row settings form changes value. Hover moves to the next row every ten frames. The 640 by 2000 headless viewport fits the whole form. |
 | S14 | Twenty bytes append to one open fenced code block per frame, growing to 2,000 lines. |
+| S15 | A coding-agent transcript: a keyed list of 5,000 replies, code replies, tool cards and diffs follows its end. Twenty bytes append to the newest reply per frame, and a new reply starts every 120 frames. |
 
 Each scene runs in two modes. **Damage** is the default: repaint only what changed. **Full** repaints the whole surface every frame, which is what a renderer without damage tracking does. Each run is 30 warm-up frames and 300 measured frames, repeated three times, and the tables give the median frame time and, where noted, the 95th percentile (p95). These measurements track performance trends. CI does not use them as pass or fail thresholds.
 
@@ -159,6 +160,69 @@ comparisons and 4,003 key clones to 4 hashes, about 2,000 comparisons and
 2 clones, with hot reload on. Any other change, or an appended key that is
 already shown, takes the full path, which hashes every key and diffs the
 whole list.
+
+### Agent transcript, headless
+
+S15 is shaped like a coding agent's transcript. A keyed list of 5,000
+seeded entries follows its end and rotates through four kinds: a prose
+reply of three paragraphs, a reply with a 40-line fenced code block, a
+tool card with a header row and an open section of ten monospace output
+labels, and a diff of 30 rows, each a colored panel holding one truncated
+monospace label. Each reply renders its own source in one row. Every frame
+appends 20 bytes to the newest reply, and every 120 frames a new prose
+reply starts.
+
+The release build ran headless on the CPU renderer at 1280 by 800, scale
+1, pinned to logical CPU 0 with `taskset`, on a Ryzen 7 7700 with Linux
+7.2.13_1 and Rust 1.100.1. Each mode ran three repeats of 30 warm-up and
+300 measured frames back to back, and the table pools the 900 measured
+frames. Timings start at the source push and end at finished pixels. The
+machine was shared with other builds during the run: other processes used
+15.4 to 37.1 percent of the machine's CPU time in the damage repeats and
+25.2 to 31.0 percent in the full repeats, so the tails are pessimistic.
+
+| Mode | Median | p95 | p99 | Allocations per frame, median |
+|---|---:|---:|---:|---:|
+| Damage | 472 µs | 1.79 ms | 2.12 ms | 237 |
+| Full | 1.58 ms | 2.78 ms | 3.82 ms | 237 |
+
+| Phase, damage mode | Median | p95 | p99 |
+|---|---:|---:|---:|
+| Flush | 2.2 µs | 13.8 µs | 84.6 µs |
+| Layout | 216 µs | 372 µs | 552 µs |
+| Paint | 68.7 µs | 150 µs | 373 µs |
+| Display list | 3.8 µs | 9.7 µs | 17.9 µs |
+| Damage | 0.1 µs | 5.6 µs | 9.2 µs |
+| Raster | 165 µs | 1.41 ms | 1.61 ms |
+
+Mounting the scene costs 71 to 112 ms, from the build to the end of the
+first frame that paints nothing. Rows first show in the second frame,
+because the list mounts its rows in the flush after its first layout, and
+the third frame paints nothing and ends the span. Three repeats, pinned the
+same way, saw 44 to 49 percent other-process CPU use, which is why the
+first repeat is slower.
+
+| Mount phase | Repeat 1 | Repeat 2 | Repeat 3 |
+|---|---:|---:|---:|
+| Build, `App::new` | 92.7 ms | 56.0 ms | 60.3 ms |
+| Flush | 2.09 ms | 0.86 ms | 0.70 ms |
+| Layout | 11.6 ms | 9.46 ms | 7.46 ms |
+| Paint | 0.96 ms | 1.23 ms | 0.81 ms |
+| Raster | 4.64 ms | 4.15 ms | 2.11 ms |
+| Total | 112 ms | 71.7 ms | 71.4 ms |
+| Allocations | 22,712 | 22,268 | 22,268 |
+
+Peak resident memory was 34.8 MB after the first repeat's mount, and 36.1
+MB after that repeat's measured frames. Every frame stays far below the 16.7 ms of a
+60 Hz frame. The tail in damage mode is raster: when the streamed
+reply wraps to a new line the list scrolls to follow it, and the whole
+viewport repaints. That happened in 96 of the 900 measured frames.
+
+```sh
+taskset -c 0 target/release/smudge-bench \
+    --scene s15 --backend headless --renderer cpu --mode damage --scale 1 \
+    --warmup 30 --frames 300 --repeats 3 --out agent-transcript.jsonl
+```
 
 ## On a desktop, GPU renderer
 

@@ -23,11 +23,11 @@ use smudge_core::reactive::{self, RwSignal, prelude::*};
 use smudge_core::style::{Align, px};
 use smudge_core::theme::ColorToken;
 use smudge_core::widget::{Panel, panel};
-use smudge_markdown::{MarkdownOptions, MarkdownSource, markdown};
-use smudge_text::{TextInputExt, label, text_input};
+use smudge_markdown::{MarkdownOptions, MarkdownSource, markdown, markdown_blocks};
+use smudge_text::{FontFamily, GenericFamily, LabelExt, TextInputExt, label, text_input};
 use smudge_widgets::{
-    ScrollExt, checkbox, column, number_field, progress, radio_group, row, scroll, slider, switch,
-    virtual_list, virtual_list_keyed,
+    ScrollExt, checkbox, collapsible, column, number_field, progress, radio_group, row, scroll,
+    slider, switch, virtual_list, virtual_list_keyed,
 };
 
 /// The columns and rows that set the wrapped grid's dimensions.
@@ -57,6 +57,7 @@ const S3_SEED: u64 = 0x5EED_0003;
 const S5_SEED: u64 = 0x5EED_0005;
 const S7_SEED: u64 = 0x5EED_0007;
 const S8_SEED: u64 = 0x5EED_0008;
+const S15_SEED: u64 = 0x5EED_0015;
 
 /// The shared scene viewport, in logical pixels.
 const VIEWPORT: (f32, f32) = (1280.0, 800.0);
@@ -143,6 +144,33 @@ pub(crate) struct Driver {
     code: Option<CodeScene>,
     /// The volume signal of the first slider in the settings form.
     settings_volume: Option<RwSignal<f64>>,
+    /// The entries the agent transcript scene grows, once it mounted.
+    agent: Option<AgentScene>,
+}
+
+/// One entry of the agent transcript scene.
+#[derive(Clone)]
+enum AgentEntry {
+    /// A reply rendered from its own markdown source.
+    Reply(MarkdownSource),
+    /// A tool card: a header row and the tool's open output.
+    Tool,
+    /// A diff of [`AGENT_DIFF_ROWS`] truncated rows.
+    Diff,
+}
+
+/// The state the agent transcript scene's driver writes.
+struct AgentScene {
+    /// The entries the list shows, keyed by their index.
+    entries: RwSignal<Rc<[(u64, AgentEntry)]>>,
+    /// Whether the list follows its end.
+    following: RwSignal<bool>,
+    /// The entries every repeat starts from.
+    original: Rc<[(u64, AgentEntry)]>,
+    /// The source of the last initial reply, which the first frames grow.
+    last_reply: MarkdownSource,
+    /// The text the last initial reply starts every repeat with.
+    last_reply_text: String,
 }
 
 /// The state the transcript scene's driver writes.
@@ -183,6 +211,7 @@ impl Driver {
             transcript: None,
             code: None,
             settings_volume: None,
+            agent: None,
         }
     }
 
@@ -278,7 +307,9 @@ impl Scene {
 /// labels' colors, and one label's width, respectively. The settings scene
 /// changes one slider and moves hover across its rows. The final scene
 /// streams 2,000 lines into one open fenced code block, 20 bytes per frame.
-static SCENES: [Scene; 14] = [
+/// The last is an agent transcript: a keyed list of 5,000 replies, tool
+/// cards and diffs that follows its end while its newest reply streams.
+static SCENES: [Scene; 15] = [
     Scene {
         key: "s1",
         viewport: Size {
@@ -404,6 +435,15 @@ static SCENES: [Scene; 14] = [
         },
         mount: mount_code,
         step: step_code,
+    },
+    Scene {
+        key: "s15",
+        viewport: Size {
+            width: VIEWPORT.0,
+            height: VIEWPORT.1,
+        },
+        mount: mount_agent,
+        step: step_agent,
     },
 ];
 
@@ -925,6 +965,226 @@ fn step_code(driver: &Shared, _app: &mut App, frame: u64) {
     };
     driver.borrow_mut().note_injection();
     source.push(CODE_LINE);
+}
+
+/// How many entries the agent transcript starts with.
+const AGENT_ENTRIES: u64 = 5_000;
+
+/// How many frames pass between two new entries of the agent transcript.
+const AGENT_ENTRY_FRAMES: u64 = 120;
+
+/// The bytes each frame appends to the newest reply of the agent transcript.
+const AGENT_APPEND: usize = 20;
+
+/// How many lines the code block of a code reply holds.
+const AGENT_CODE_LINES: u64 = 40;
+
+/// How many output labels a tool card shows.
+const AGENT_TOOL_LINES: u64 = 10;
+
+/// How many rows a diff holds.
+const AGENT_DIFF_ROWS: u64 = 30;
+
+/// The height the agent transcript's list starts from for unmeasured rows.
+const AGENT_ESTIMATE: f32 = 300.0;
+
+/// The background of an added diff row.
+const AGENT_ADDED: Color = Color::rgb(24, 56, 36);
+
+/// The background of a removed diff row.
+const AGENT_REMOVED: Color = Color::rgb(64, 28, 30);
+
+/// Mounts the agent transcript scene: a keyed list of [`AGENT_ENTRIES`]
+/// seeded entries that follows its end.
+///
+/// The entries rotate through a prose reply, a code reply, a tool card and
+/// a diff. Each reply renders its own source with [`markdown_blocks`].
+fn mount_agent(driver: &mut Driver) -> Element<Panel> {
+    let original: Rc<[(u64, AgentEntry)]> = (0..AGENT_ENTRIES)
+        .map(|id| {
+            let entry = match id % 4 {
+                0 => AgentEntry::Reply(agent_source(&agent_prose(id))),
+                1 => AgentEntry::Reply(agent_source(&agent_code(id))),
+                2 => AgentEntry::Tool,
+                _ => AgentEntry::Diff,
+            };
+            (id, entry)
+        })
+        .collect();
+    let last_reply = original
+        .iter()
+        .rev()
+        .find_map(|(_, entry)| match entry {
+            AgentEntry::Reply(source) => Some(source.clone()),
+            _ => None,
+        })
+        .expect("the initial entries hold a reply");
+    let entries = RwSignal::new(Rc::clone(&original));
+    let following = RwSignal::new(true);
+    driver.agent = Some(AgentScene {
+        entries: entries.clone(),
+        following: following.clone(),
+        original,
+        last_reply_text: last_reply.text(),
+        last_reply,
+    });
+    panel().child(
+        virtual_list_keyed(
+            move || entries.get(),
+            |(id, _)| *id,
+            AGENT_ESTIMATE,
+            |(id, entry)| match entry {
+                AgentEntry::Reply(source) => markdown_blocks(source, MarkdownOptions::default()),
+                AgentEntry::Tool => agent_tool(*id),
+                AgentEntry::Diff => agent_diff(*id),
+            },
+        )
+        .follow_end(following)
+        .width(px(VIEWPORT.0))
+        .height(px(VIEWPORT.1)),
+    )
+}
+
+/// Drives the agent transcript scene.
+///
+/// Every [`AGENT_ENTRY_FRAMES`] frames, from the first, a new prose reply
+/// starts, and every frame appends [`AGENT_APPEND`] seeded bytes to the
+/// newest reply, which before the first new entry is the last initial
+/// reply. Frame 0 restores the initial entries, the last initial reply's
+/// text and following, so a window run's repeats measure the same work.
+fn step_agent(driver: &Shared, _app: &mut App, frame: u64) {
+    let newest = {
+        let driver = driver.borrow();
+        let scene = driver
+            .agent
+            .as_ref()
+            .expect("the agent transcript scene mounted before its first step");
+        if frame == 0 {
+            scene.following.set(true);
+            if !Rc::ptr_eq(&scene.entries.read(Rc::clone), &scene.original) {
+                scene.entries.set(Rc::clone(&scene.original));
+            }
+            if scene.last_reply.text() != scene.last_reply_text {
+                scene.last_reply.clear();
+                scene.last_reply.push(&scene.last_reply_text);
+            }
+        }
+        if frame > 0 && frame.is_multiple_of(AGENT_ENTRY_FRAMES) {
+            let source = MarkdownSource::new();
+            let id = AGENT_ENTRIES + frame / AGENT_ENTRY_FRAMES - 1;
+            let next = scene.entries.read(|entries| {
+                let mut next = Vec::with_capacity(entries.len() + 1);
+                next.extend_from_slice(entries);
+                next.push((id, AgentEntry::Reply(source.clone())));
+                Rc::<[(u64, AgentEntry)]>::from(next)
+            });
+            scene.entries.set(next);
+            source
+        } else {
+            scene.entries.read(|entries| {
+                entries
+                    .iter()
+                    .rev()
+                    .find_map(|(_, entry)| match entry {
+                        AgentEntry::Reply(source) => Some(source.clone()),
+                        _ => None,
+                    })
+                    .expect("the transcript holds a reply")
+            })
+        }
+    };
+    let mut rng = Xorshift::new(frame_seed(S15_SEED, frame));
+    let mut chunk = String::with_capacity(AGENT_APPEND + 8);
+    while chunk.len() < AGENT_APPEND {
+        chunk.push_str(TRANSCRIPT_WORDS[(rng.next() % 16) as usize]);
+        chunk.push(' ');
+    }
+    chunk.truncate(AGENT_APPEND);
+    driver.borrow_mut().note_injection();
+    newest.push(&chunk);
+}
+
+/// Creates a source holding `text`.
+fn agent_source(text: &str) -> MarkdownSource {
+    let source = MarkdownSource::new();
+    source.push(text);
+    source
+}
+
+/// Joins `count` seeded words.
+fn agent_words(count: u64, rng: &mut Xorshift) -> String {
+    (0..count)
+        .map(|_| TRANSCRIPT_WORDS[(rng.next() % 16) as usize])
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The seeded source of prose reply `id`: three paragraphs.
+fn agent_prose(id: u64) -> String {
+    let mut rng = Xorshift::new(frame_seed(S15_SEED, id));
+    (0..3)
+        .map(|_| {
+            let length = 20 + rng.next() % 40;
+            format!("{}.\n\n", agent_words(length, &mut rng))
+        })
+        .collect()
+}
+
+/// The seeded source of code reply `id`: one sentence and a fenced block of
+/// [`AGENT_CODE_LINES`] lines.
+fn agent_code(id: u64) -> String {
+    let mut rng = Xorshift::new(frame_seed(S15_SEED, id));
+    let mut text = format!("{}:\n\n```rust\n", agent_words(8, &mut rng));
+    for line in 0..AGENT_CODE_LINES {
+        text.push_str(&format!("let value_{line} = {};\n", rng.next() % 100_000));
+    }
+    text.push_str("```\n\n");
+    text
+}
+
+/// The monospace family of tool output and diff rows.
+fn agent_monospace() -> FontFamily<'static> {
+    FontFamily::from(GenericFamily::Monospace)
+}
+
+/// Builds tool card `id`: a header row and an open section of
+/// [`AGENT_TOOL_LINES`] monospace output labels.
+fn agent_tool(id: u64) -> Element<Panel> {
+    let mut rng = Xorshift::new(frame_seed(S15_SEED, id));
+    let lines: Vec<String> = (0..AGENT_TOOL_LINES)
+        .map(|_| format!("test {} ... ok", agent_words(3, &mut rng)))
+        .collect();
+    column()
+        .child(row().child(label(format!("Ran cargo test, call {id}"))))
+        .child(collapsible(
+            RwSignal::new(true),
+            label("Output"),
+            move || {
+                lines.iter().fold(column(), |output, line| {
+                    output.child(label(line.clone()).family(agent_monospace()))
+                })
+            },
+        ))
+}
+
+/// Builds diff `id`: [`AGENT_DIFF_ROWS`] rows, each a background panel
+/// holding one monospace label truncated to one line.
+fn agent_diff(id: u64) -> Element<Panel> {
+    let mut rng = Xorshift::new(frame_seed(S15_SEED, id));
+    (0..AGENT_DIFF_ROWS).fold(column(), |diff, _| {
+        let added = rng.next().is_multiple_of(2);
+        let (sign, background) = if added {
+            ('+', AGENT_ADDED)
+        } else {
+            ('-', AGENT_REMOVED)
+        };
+        let text = format!("{sign} {}", agent_words(40, &mut rng));
+        diff.child(
+            panel()
+                .background(background)
+                .child(label(text).family(agent_monospace()).max_lines(Some(1))),
+        )
+    })
 }
 
 /// Mounts the input scene: one text field with room for its caret.

@@ -25,6 +25,7 @@ counts, and on the window backend the present's statistics.
 | `s12` | The label grid with just the first label alternating widths | 1280 by 800 | Reflow and the cost of laying out unchanged siblings after one edit |
 | `s13` | A 50-row settings form containing checkboxes, switches, sliders, radio groups, number fields and progress bars | 640 by 2000 | The first slider changes every frame, and scripted hover advances one row every ten frames |
 | `s14` | One open fenced code block, streamed as 2,000 identical ASCII lines of exactly 20 bytes including the newline, one push per frame | 1280 by 800 | End-to-end append latency while following the end. `latency_us` starts immediately before each line push and ends after rasterization. Run with `--warmup 30 --frames 1970 --repeats 3` to compare measured lines 31 to 130 with lines 1901 to 2000. Each repeat resets the document and following state. Steps past line 2,000 do not append or report an injection |
+| `s15` | A keyed list of 5,000 seeded entries that follows its end, rotating through a three-paragraph prose reply, a reply with a 40-line fenced code block, a tool card with a header row and an open section of ten monospace output labels, and a diff of 30 rows each holding one truncated monospace label on a colored panel. A new prose reply starts every 120 frames, and every frame appends 20 bytes to the newest reply | 1280 by 800 | A coding-agent transcript: each reply renders its own source with `markdown_blocks` inside one row. `latency_us` starts immediately before each push. Frame 0 of each repeat restores the initial entries and the last initial reply |
 
 Scene variation comes from an in-crate xorshift generator seeded per scene.
 Frame `n` always produces the same state, so a repeat is reproducible. The
@@ -35,7 +36,7 @@ measure `latency_us` mark when they injected their event.
 ## Flags
 
 ```sh
-smudge-bench --scene s1|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|s14 [--mode damage|full] [--backend headless|window]
+smudge-bench --scene s1|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|s14|s15 [--mode damage|full] [--backend headless|window]
              [--renderer cpu|gpu]
              [--warmup 30] [--frames 300] [--repeats 3] [--scale 1.0]
              [--label <text>] [--out <path>]
@@ -82,6 +83,13 @@ Each line is one JSON object, and `type` says which:
   pixel counts before and after merging, `raster_pixels`, `bytes_copied`,
   `allocations` (counted from the scene's step, so the work it scripts is included), `buffer_age`. Quantities a backend or scene does not produce
   are `null`.
+- `mount`: headless only, one per repeat, before its frames. `build_us` is
+  the time `App::new` takes to run the scene's build closure. The mount then
+  draws frames until one paints no node, at most 60, because a virtual list
+  mounts its rows in the flush after its first layout. `frames` counts them,
+  the phase fields and `allocations` sum them, `mount_total_us` adds the
+  build to the phases, and `peak_rss_kb` is sampled right after the last of
+  them. Renderer creation is not included.
 - `repeat_summary`: percentile objects (`median`, `p95`, `p99`, nearest-rank)
   for the total, each phase, and the latency when the scene measures it,
   plus the peak RSS and process CPU time just before the repeat's first

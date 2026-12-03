@@ -305,6 +305,12 @@ fn main() -> ExitCode {
                 args.frames,
             );
         }
+        if let Some(mount) = &run.mount
+            && let Err(error) = writeln!(out, "{}", mount_line(repeat, mount, run.start))
+        {
+            eprintln!("smudge-bench: cannot write a mount: {error}");
+            return ExitCode::FAILURE;
+        }
         for record in &run.records {
             if let Err(error) = writeln!(out, "{}", frame_line(record)) {
                 eprintln!("smudge-bench: cannot write a frame: {error}");
@@ -485,6 +491,30 @@ struct RepeatRun {
     machine_start: MachineSample,
     /// The machine's load and processor counters next to [`RepeatRun::end`].
     machine_end: MachineSample,
+    /// The headless repeat's mount: the build and the frames drawn until one
+    /// paints no node, at most [`MOUNT_FRAME_CAP`].
+    mount: Option<MountRecord>,
+}
+
+/// The most frames a headless mount draws before its tree settles.
+const MOUNT_FRAME_CAP: u32 = 60;
+
+/// The cost of mounting a headless repeat's scene and drawing it until a
+/// frame paints no node.
+///
+/// A virtual list mounts its rows in the flush after its first layout, so
+/// the first frame alone would show an empty list.
+struct MountRecord {
+    /// The time [`App::new`] took to run the scene's build closure, in
+    /// microseconds.
+    build_us: f64,
+    /// How many frames the mount drew.
+    frames: u32,
+    /// The flush, layout, paint, list, damage and raster times summed over
+    /// those frames, in microseconds.
+    phases_us: [f64; 6],
+    /// The allocations those frames made.
+    allocations: u64,
 }
 
 /// Runs one repeat of the headless backend: an [`App`] and a renderer, stepped
@@ -502,15 +532,39 @@ struct RepeatRun {
 fn run_headless(args: &Args, repeat: u32) -> Result<(RepeatRun, Option<AdapterRecord>), String> {
     let scene = args.scene;
     let (build, driver) = scene.mount();
+    let build_start = Instant::now();
     let mut app = App::new(app_config(args), build);
+    let build_us = us(build_start.elapsed());
     app.set_theme(Theme::dark());
     let (width, height) = app.surface_size();
     let (mut renderer, adapter) = headless_renderer(args, width, height)?;
+    let allocations_before = allocations::count();
     // The first frame mounts and lays the tree out, so the events the scene
     // scripts land on laid out rectangles, as they do between the frames of a
     // real window. Its full repaint also fills the renderer's pixmap.
-    let output = app.frame();
-    renderer.render(&output);
+    let mut mount = MountRecord {
+        build_us,
+        frames: 0,
+        phases_us: [0.0; 6],
+        allocations: 0,
+    };
+    loop {
+        let output = app.frame();
+        let raster_start = Instant::now();
+        renderer.render(&output);
+        let raster_us = us(raster_start.elapsed());
+        let s = app.stats();
+        let phases = [s.flush, s.layout, s.paint, s.list, s.damage].map(us);
+        for (sum, phase) in mount.phases_us.iter_mut().zip(phases) {
+            *sum += phase;
+        }
+        mount.phases_us[5] += raster_us;
+        mount.frames += 1;
+        if s.nodes_painted == 0 || mount.frames >= MOUNT_FRAME_CAP {
+            break;
+        }
+    }
+    mount.allocations = allocations::count() - allocations_before;
     let warmup = u64::from(args.warmup);
     let mut records = Vec::with_capacity(args.frames as usize);
     let start = process::sample();
@@ -547,6 +601,7 @@ fn run_headless(args: &Args, repeat: u32) -> Result<(RepeatRun, Option<AdapterRe
         machine_start,
         end: process::sample(),
         machine_end: process::machine_sample(),
+        mount: Some(mount),
     };
     Ok((run, adapter))
 }
@@ -721,6 +776,7 @@ fn run_window(args: &Args) -> Result<(Vec<RepeatRun>, Option<AdapterRecord>), Pl
             machine_start: start.1,
             end: end.0,
             machine_end: end.1,
+            mount: None,
         })
         .collect();
     // The GPU path reports its adapter once, at creation, and a CPU window
@@ -831,6 +887,33 @@ fn frame_line(record: &FrameRecord) -> String {
         json_opt_u64(bytes_copied),
         record.allocations,
         json_opt_u64(buffer_age),
+    )
+}
+
+/// Builds one headless repeat's mount line: the build, the phases summed
+/// over the frames the mount drew, and the peak resident memory sampled
+/// right after them.
+fn mount_line(repeat: u32, mount: &MountRecord, after: Sample) -> String {
+    let [flush, layout, paint, list, damage, raster] = mount.phases_us;
+    format!(
+        concat!(
+            r#"{{"type":"mount","repeat":{},"build_us":{:.3},"frames":{},"#,
+            r#""flush_us":{:.3},"layout_us":{:.3},"paint_us":{:.3},"list_us":{:.3},"#,
+            r#""damage_us":{:.3},"raster_us":{:.3},"mount_total_us":{:.3},"#,
+            r#""allocations":{},"peak_rss_kb":{}}}"#
+        ),
+        repeat,
+        mount.build_us,
+        mount.frames,
+        flush,
+        layout,
+        paint,
+        list,
+        damage,
+        raster,
+        mount.build_us + mount.phases_us.iter().sum::<f64>(),
+        mount.allocations,
+        json_opt_u64(after.peak_rss_kb),
     )
 }
 

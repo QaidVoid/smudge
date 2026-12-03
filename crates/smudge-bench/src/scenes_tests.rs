@@ -3,6 +3,7 @@
 use smudge_core::app::{AppConfig, RepaintMode};
 use smudge_core::geometry::Rect;
 use smudge_core::paint::{DisplayItem, PaintOp};
+use smudge_core::reactive::Read;
 use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::theme::{ColorToken, Theme};
 
@@ -247,4 +248,59 @@ fn streaming_code_pushes_twenty_bytes_per_frame_and_resets_each_repeat() {
         });
         app.frame();
     }
+}
+
+#[test]
+fn the_agent_transcript_keeps_few_rows_mounted_while_its_newest_reply_grows() {
+    let (scene, driver, mut app) = mount("s15");
+    let reply = |id: u64| {
+        let driver = driver.borrow();
+        let agent = driver.agent.as_ref().expect("the agent scene mounted");
+        agent.entries.read(|entries| {
+            entries.iter().find_map(|(key, entry)| match entry {
+                super::AgentEntry::Reply(source) if *key == id => Some(source.text().len()),
+                _ => None,
+            })
+        })
+    };
+    let text = |id: u64| {
+        let driver = driver.borrow();
+        let agent = driver.agent.as_ref().expect("the agent scene mounted");
+        agent.entries.read(|entries| {
+            entries.iter().find_map(|(key, entry)| match entry {
+                super::AgentEntry::Reply(source) if *key == id => Some(source.text()),
+                _ => None,
+            })
+        })
+    };
+    let last_initial = reply(4_997).expect("entry 4,997 is a reply");
+    let mut first_step = None;
+    let mut peak = 0;
+    for frame in 0..300 {
+        scene.step(&driver, &mut app, frame);
+        if frame == 0 {
+            first_step = text(4_997);
+        }
+        app.frame();
+        let mounted = app
+            .semantics_nodes()
+            .iter()
+            .filter(|node| node.role == Role::ListItem)
+            .count();
+        peak = peak.max(mounted);
+    }
+    assert!(peak > 0 && peak < 50, "{peak} rows were mounted at once");
+    assert_eq!(reply(4_997), Some(last_initial + 120 * 20));
+    assert_eq!(reply(5_000), Some(120 * 20));
+    assert_eq!(reply(5_001), Some(60 * 20));
+    assert_eq!(reply(5_002), None);
+    scene.step(&driver, &mut app, 0);
+    app.frame();
+    let entries = {
+        let driver = driver.borrow();
+        let agent = driver.agent.as_ref().expect("the agent scene mounted");
+        agent.entries.read(|entries| entries.len())
+    };
+    assert_eq!(entries, 5_000);
+    assert_eq!(text(4_997), first_step);
 }
