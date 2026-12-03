@@ -55,7 +55,7 @@ use crate::reactive::{
 use crate::semantics::{Announcer, Checked, Role, SortDirection, ValueRange};
 use crate::style::{
     Align, Direction, Display, Edges, Justify, LayoutProps, Length, Overflow, PaintProps, Position,
-    Style, Track, WritingDirection,
+    Shadow, Style, Track, WritingDirection,
 };
 use crate::theme::{ColorToken, ColorValue, CornerRadii, RadiusToken, RadiusValue};
 use crate::tree::interaction::Handlers;
@@ -329,6 +329,7 @@ enum Prop {
     Overflow,
     Hidden,
     Background,
+    Shadows,
     BorderColor,
     TextColor,
     Radius,
@@ -1546,6 +1547,32 @@ impl<W: Widget> Element<W> {
         self.bindings
             .push(Binding::reveal(Rc::new(crate::hot::wrap(rect))));
         self
+    }
+
+    /// Paints outer shadow layers before the node's own fill and content,
+    /// in order with the first layer lowest. Each layer uses the largest
+    /// corner radius when the node's corners differ. Spread grows the box
+    /// and radius before blur, with the radius never below zero.
+    ///
+    /// Blur is twice the Gaussian standard deviation. It grows paint bounds
+    /// and damage by three standard deviations on each side, rounded out.
+    /// Changing layers or their theme colors repaints without layout.
+    ///
+    /// ```
+    /// use std::rc::Rc;
+    /// use smudge_core::geometry::{Color, Point};
+    /// use smudge_core::style::Shadow;
+    /// use smudge_core::widget::panel;
+    ///
+    /// let card = panel().shadows(Rc::<[Shadow]>::from([
+    ///     Shadow::new(Point { x: 0.0, y: 2.0 }, 4.0, Color::rgba(0, 0, 0, 70)),
+    ///     Shadow::new(Point { x: 0.0, y: 8.0 }, 20.0, Color::rgba(0, 0, 0, 30)),
+    /// ]));
+    /// ```
+    pub fn shadows(self, layers: impl Into<Value<Rc<[Shadow]>>>) -> Self {
+        self.paint_value(Prop::Shadows, layers, |paint, layers| {
+            paint.shadows = (!layers.is_empty()).then_some(layers)
+        })
     }
 
     /// Sets the fill painted behind the node. This repaints the node without

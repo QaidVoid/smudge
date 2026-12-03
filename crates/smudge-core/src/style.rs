@@ -8,7 +8,9 @@
 //! Each node carries a complete [`Style`] of its own. Writing direction is
 //! inherited separately from these properties.
 
-use crate::geometry::Size;
+use std::rc::Rc;
+
+use crate::geometry::{Point, Size};
 use crate::theme::{ColorValue, CornerRadii};
 
 /// A length along one axis.
@@ -503,6 +505,69 @@ impl LayoutProps {
     }
 }
 
+/// One outer shadow layer beneath an element's own painting.
+///
+/// Layers use the element's largest corner radius when its corners differ.
+/// Blur is approximated consistently by the renderers. Shadows affect paint
+/// bounds and damage, but never layout or hit testing.
+///
+/// ```
+/// use smudge_core::geometry::{Color, Point};
+/// use smudge_core::style::Shadow;
+///
+/// let shadow = Shadow::new(Point { x: 0.0, y: 4.0 }, 12.0, Color::rgba(0, 0, 0, 80))
+///     .with_spread(2.0);
+/// assert_eq!(shadow.spread, 2.0);
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shadow {
+    /// Translation from the element's border box, in logical pixels. A
+    /// nonfinite offset draws nothing.
+    pub offset: Point,
+    /// Blur radius in logical pixels, twice the Gaussian standard deviation.
+    /// Double a standard deviation to supply it here. A negative or nonfinite
+    /// value draws without blur.
+    pub blur: f32,
+    /// Growth on every side before blurring, in logical pixels. Negative
+    /// values shrink the rectangle and radius. An empty result draws nothing.
+    pub spread: f32,
+    /// Color resolved against the current theme when the element paints.
+    pub color: ColorValue,
+}
+
+impl Shadow {
+    /// Creates a shadow with no spread.
+    ///
+    /// ```
+    /// use smudge_core::geometry::{Color, Point};
+    /// use smudge_core::style::Shadow;
+    /// let shadow = Shadow::new(Point { x: 0.0, y: 2.0 }, 8.0, Color::BLACK);
+    /// assert_eq!(shadow.blur, 8.0);
+    /// ```
+    pub fn new(offset: Point, blur: f32, color: impl Into<ColorValue>) -> Self {
+        Self {
+            offset,
+            blur,
+            spread: 0.0,
+            color: color.into(),
+        }
+    }
+
+    /// Sets growth on every side and on the corner radius before blur.
+    /// The radius never becomes negative.
+    ///
+    /// ```
+    /// use smudge_core::geometry::{Color, Point};
+    /// use smudge_core::style::Shadow;
+    /// let shadow = Shadow::new(Point::default(), 8.0, Color::BLACK).with_spread(-2.0);
+    /// assert_eq!(shadow.spread, -2.0);
+    /// ```
+    pub fn with_spread(mut self, spread: f32) -> Self {
+        self.spread = spread;
+        self
+    }
+}
+
 /// The properties that are painted but never laid out.
 ///
 /// Colors are [`ColorValue`]s and the corner radii a
@@ -512,6 +577,9 @@ impl LayoutProps {
 /// theme that is current then.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PaintProps {
+    /// Outer shadow layers, in paint order with the first lowest, or `None`
+    /// for no shadow.
+    pub shadows: Option<Rc<[Shadow]>>,
     /// Fill painted behind the node's content, or `None` for no fill.
     pub background: Option<ColorValue>,
     /// Color of the border drawn inside the node's edge, or `None` for no
@@ -549,6 +617,7 @@ pub(crate) fn shown_opacity(opacity: f32) -> f32 {
 impl Default for PaintProps {
     fn default() -> PaintProps {
         PaintProps {
+            shadows: None,
             background: None,
             border_color: None,
             text_color: None,

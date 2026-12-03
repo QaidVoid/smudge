@@ -16,13 +16,14 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use parley::{FontFamily, FontWeight, GenericFamily};
 use smudge_core::app::{App, AppConfig, RepaintMode};
 use smudge_core::element::Element;
-use smudge_core::geometry::{Color, Corners, Size};
+use smudge_core::geometry::{Color, Corners, Point, Size};
 use smudge_core::renderer::Renderer;
-use smudge_core::style::{Align, Edges, Length, px};
+use smudge_core::style::{Align, Edges, Length, Shadow, px};
 use smudge_core::widget::{Panel, panel};
 use smudge_cpu::CpuRenderer;
 use smudge_gpu::wgpu::{Device, Queue};
@@ -96,6 +97,20 @@ const TOLERANCES: &[Tolerance] = &[
         mean: 0.1754,
         max: 75,
         over_eight: 0.00707,
+    },
+    Tolerance {
+        scene: "shadows",
+        scale: 1.0,
+        mean: 0.1723,
+        max: 41,
+        over_eight: 0.00540,
+    },
+    Tolerance {
+        scene: "shadows",
+        scale: 2.0,
+        mean: 0.1215,
+        max: 57,
+        over_eight: 0.00263,
     },
     Tolerance {
         scene: "borders",
@@ -310,6 +325,140 @@ fn both_renderers_draw_the_feature_subset_within_the_calibrated_tolerances() {
         "the renderers disagree past the calibrated tolerances:\n{}",
         violations.join("\n")
     );
+}
+
+#[test]
+fn small_blur_shadows_sample_pixel_centers_at_each_scale() {
+    use smudge_core::app::FrameOutput;
+    use smudge_core::geometry::{PixelRect, Rect};
+    use smudge_core::paint::{DisplayList, PaintOp};
+
+    let Some((device, queue, adapter)) = headless_device() else {
+        eprintln!("skipping: no GPU adapter available for the headless renderer");
+        return;
+    };
+    eprintln!("parity adapter: {adapter}");
+
+    let mut list = DisplayList::new();
+    for (rect, offset) in [
+        (Rect::new(16.0, 16.0, 44.0, 38.0), Point::default()),
+        (
+            Rect::new(72.0, 17.0, 101.5, 38.5),
+            Point { x: 0.25, y: 0.75 },
+        ),
+    ] {
+        list.push_offset(offset);
+        list.push_op(PaintOp::Shadow {
+            rect,
+            radius: 0.0,
+            blur: 1.0,
+            color: Color::BLACK,
+        });
+        list.pop_offset();
+    }
+    list.finish();
+    let mut violations = Vec::new();
+    for scale in SCALES {
+        let width = (VIEWPORT.width * scale) as u32;
+        let height = (VIEWPORT.height * scale) as u32;
+        let damage = [PixelRect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        }];
+        let frame = FrameOutput {
+            list: &list,
+            damage: &damage,
+            full: true,
+            clear_color: Color::WHITE,
+            scale,
+        };
+        let mut cpu = CpuRenderer::new(width, height);
+        cpu.render(&frame);
+        let mut gpu = GpuRenderer::new(device.clone(), queue.clone(), width, height);
+        gpu.render(&frame);
+        let metrics = compare(cpu.pixels(), &gpu.read_pixels());
+        print_metrics("small blur shadows", scale, &metrics);
+        for (channel, metric) in ["r", "g", "b", "a"].iter().zip(metrics) {
+            if metric.max > 1 || metric.mean > 0.01 {
+                violations.push(format!(
+                    "scale {scale}, channel {channel}: mean {:.4}, max {}",
+                    metric.mean, metric.max
+                ));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "small-blur shadow edges must sample the same pixel centers:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn invalid_or_zero_blur_shadows_match_rounded_fills() {
+    use smudge_core::app::FrameOutput;
+    use smudge_core::geometry::Rect;
+    use smudge_core::paint::{DisplayList, PaintOp};
+
+    let Some((device, queue, adapter)) = headless_device() else {
+        eprintln!("skipping: no GPU adapter available for the headless renderer");
+        return;
+    };
+    eprintln!("parity adapter: {adapter}");
+
+    let mut shadows = DisplayList::new();
+    let mut fills = DisplayList::new();
+    for list in [&mut shadows, &mut fills] {
+        list.push_offset(Point { x: 3.25, y: 4.5 });
+        list.push_clip(Rect::new(8.0, 8.0, 185.0, 130.0));
+    }
+    for (index, blur) in [0.0, -4.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY]
+        .into_iter()
+        .enumerate()
+    {
+        let left = 10.5 + index as f32 * 35.0;
+        let rect = Rect::new(left, 12.25, left + 30.0, 39.75);
+        let radius = if index % 2 == 0 { 80.0 } else { 0.0 };
+        let color = Color::rgba(35, 75, 140, 180);
+        shadows.push_op(PaintOp::Shadow {
+            rect,
+            radius,
+            blur,
+            color,
+        });
+        fills.push_op(PaintOp::FillRect {
+            rect,
+            radius: Corners::all(radius.min(rect.width().min(rect.height()) / 2.0)),
+            color,
+        });
+    }
+    for list in [&mut shadows, &mut fills] {
+        list.pop_clip();
+        list.pop_offset();
+        list.finish();
+    }
+    for scale in SCALES {
+        let width = (VIEWPORT.width * scale) as u32;
+        let height = (VIEWPORT.height * scale) as u32;
+        let mut gpu = GpuRenderer::new(device.clone(), queue.clone(), width, height);
+        let mut frame = FrameOutput {
+            list: &fills,
+            damage: &[],
+            full: true,
+            clear_color: Color::WHITE,
+            scale,
+        };
+        gpu.render(&frame);
+        let expected = gpu.read_pixels();
+        frame.list = &shadows;
+        gpu.render(&frame);
+        assert!(
+            gpu.read_pixels() == expected,
+            "invalid and zero blur draw ordinary fitted rounded fills at scale {scale}"
+        );
+    }
 }
 
 #[test]
@@ -827,6 +976,84 @@ fn rounded_rects() -> Element<Panel> {
         )
 }
 
+/// Soft square, rounded and pill shadows, layered with opposing offsets and
+/// spreads, plus an unblurred shadow and a fractional child clipped by its
+/// offset parent.
+fn shadows() -> Element<Panel> {
+    let one = |offset, blur, color, spread| {
+        Rc::<[Shadow]>::from([Shadow::new(offset, blur, color).with_spread(spread)])
+    };
+    panel()
+        .child(at(0.0, 0.0, 200.0, 150.0).background(Color::rgb(235, 239, 245)))
+        .child(
+            at(13.25, 12.5, 44.5, 28.25)
+                .background(Color::rgb(250, 220, 170))
+                .shadows(one(
+                    Point { x: 3.5, y: 5.25 },
+                    8.0,
+                    Color::rgba(35, 50, 90, 180),
+                    0.0,
+                )),
+        )
+        .child(
+            at(78.5, 13.25, 43.0, 29.5)
+                .corner_radius(8.0)
+                .background(Color::rgb(180, 220, 235))
+                .shadows(Rc::<[Shadow]>::from([
+                    Shadow::new(
+                        Point { x: 4.0, y: 5.0 },
+                        12.0,
+                        Color::rgba(30, 50, 100, 150),
+                    )
+                    .with_spread(3.0),
+                    Shadow::new(
+                        Point { x: -3.0, y: -2.0 },
+                        4.0,
+                        Color::rgba(170, 35, 70, 180),
+                    )
+                    .with_spread(-2.0),
+                ])),
+        )
+        .child(
+            at(147.25, 14.5, 33.0, 25.5)
+                .corner_radius(40.0)
+                .background(Color::rgb(215, 195, 235))
+                .shadows(one(
+                    Point { x: 0.5, y: 6.25 },
+                    6.0,
+                    Color::rgba(80, 30, 110, 190),
+                    -3.0,
+                )),
+        )
+        .child(
+            at(14.5, 84.25, 43.5, 29.0)
+                .corner_radius(7.0)
+                .background(Color::rgb(190, 230, 190))
+                .shadows(one(
+                    Point { x: 6.25, y: 7.5 },
+                    0.0,
+                    Color::rgba(25, 85, 40, 180),
+                    2.0,
+                )),
+        )
+        .child(
+            at(92.0, 77.0, 86.0, 53.0)
+                .clip(true)
+                .background(Color::rgb(220, 225, 235))
+                .child(
+                    at(49.5, 22.25, 34.5, 24.5)
+                        .corner_radius(6.5)
+                        .background(Color::rgb(245, 190, 150))
+                        .shadows(one(
+                            Point { x: 4.5, y: 5.25 },
+                            10.0,
+                            Color::rgba(100, 45, 20, 210),
+                            1.5,
+                        )),
+                ),
+        )
+}
+
 /// Groups at partial opacity over an opaque backdrop: one holding two
 /// overlapping boxes, which must not show through each other, and a group
 /// nested inside another, whose opacities multiply.
@@ -1152,6 +1379,7 @@ fn scenes() -> &'static [Scene] {
     &[
         ("plain rects", plain_rects),
         ("rounded rects", rounded_rects),
+        ("shadows", shadows),
         ("borders", borders),
         ("border sides", border_sides),
         ("corner radii", corner_radii),

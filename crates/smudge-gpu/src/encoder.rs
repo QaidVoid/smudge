@@ -15,7 +15,7 @@ use smudge_core::style::Edges;
 use crate::view::Views;
 use vello::kurbo::{
     Affine, BezPath, Cap, CubicBez, Diagonal2, Join, ParamCurve, Point as KurboPoint,
-    Rect as KurboRect, RoundedRect, RoundedRectRadii, Stroke as KurboStroke,
+    Rect as KurboRect, RoundedRect, RoundedRectRadii, Stroke as KurboStroke, Vec2,
 };
 use vello::peniko::{
     BlendMode, Blob, Color as PenikoColor, Fill, FontData, ImageAlphaType, ImageBrush, ImageData,
@@ -216,6 +216,12 @@ fn encode_op(
             radius,
             color,
         } => fill(scene, transform, color, rect, radius),
+        PaintOp::Shadow {
+            rect,
+            radius,
+            blur,
+            color,
+        } => shadow(scene, transform, rect, radius, blur, color),
         PaintOp::StrokeRect {
             rect,
             radius,
@@ -596,6 +602,40 @@ fn fill(scene: &mut Scene, transform: Affine, color: Color, rect: Rect, radius: 
         let shape = RoundedRect::from_rect(kurbo_rect(rect), kurbo_radii(radius));
         scene.fill(Fill::NonZero, transform, color, None, &shape);
     }
+}
+
+/// Blurs a rounded rectangle, or fills it when its blur is invalid or zero.
+///
+/// The transform carries a uniform scale and an offset. The blur brush samples
+/// integer pixel coordinates, so its rectangle shifts half a physical pixel
+/// toward the origin to sample pixel centers instead. The support geometry
+/// stays in place, independent of that brush phase.
+fn shadow(scene: &mut Scene, transform: Affine, rect: Rect, radius: f32, blur: f32, color: Color) {
+    if ![rect.x0, rect.y0, rect.x1, rect.y1]
+        .iter()
+        .all(|edge| edge.is_finite())
+        || rect.width() <= 0.0
+        || rect.height() <= 0.0
+    {
+        return;
+    }
+    let radius = fitted(rect, Corners::all(radius));
+    if !blur.is_finite() || blur <= 0.0 {
+        fill(scene, transform, color, rect, radius);
+        return;
+    }
+    let rect = kurbo_rect(rect);
+    let std_dev = f64::from(blur) / 2.0;
+    let support = rect.inflate(2.5 * std_dev, 2.5 * std_dev);
+    let phase = -0.5 / transform.as_coeffs()[0];
+    scene.draw_blurred_rounded_rect_in(
+        &support,
+        transform,
+        rect + Vec2::new(phase, phase),
+        peniko_color(color),
+        f64::from(radius.top_left),
+        std_dev,
+    );
 }
 
 /// Fills the border inside `rect` whose sides are `widths` thick.

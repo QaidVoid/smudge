@@ -29,6 +29,24 @@ fn card() {
 }
 
 #[test]
+fn shadows() {
+    use std::rc::Rc;
+    use smudge::prelude::*;
+    
+    let card = panel()
+        .padding(px(16.0))
+        .background(ColorToken::SURFACE)
+        .corner_radius(10.0)
+        .shadows(Rc::<[Shadow]>::from([
+            Shadow::new(Point { x: 0.0, y: 10.0 }, 24.0, ColorToken::BACKDROP)
+                .with_spread(2.0),
+            Shadow::new(Point { x: 0.0, y: 2.0 }, 4.0, Color::rgba(0, 0, 0, 48))
+                .with_spread(-1.0),
+        ]))
+        .child(label("Saved"));
+}
+
+#[test]
 fn tokens() {
     let surface = panel()
         .background(ColorToken::SURFACE)

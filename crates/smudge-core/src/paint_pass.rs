@@ -135,6 +135,37 @@ impl WidgetTree {
                         .as_secs_f64(),
                     reduced_motion: self.reduced_motion,
                 };
+                if let Some(layers) = &style.paint.shadows {
+                    let corners = style.paint.corner_radius.resolve(&self.theme);
+                    let radius = corners
+                        .top_left
+                        .max(corners.top_right)
+                        .max(corners.bottom_right)
+                        .max(corners.bottom_left)
+                        .max(0.0);
+                    for layer in layers.iter() {
+                        let rect = cx.rect.translated(layer.offset);
+                        let spread = if layer.spread.is_finite() {
+                            layer.spread
+                        } else {
+                            0.0
+                        };
+                        let rect = Rect::new(
+                            rect.x0 - spread,
+                            rect.y0 - spread,
+                            rect.x1 + spread,
+                            rect.y1 + spread,
+                        );
+                        if !rect.is_empty() {
+                            node.ops.push(PaintOp::Shadow {
+                                rect,
+                                radius: (radius + spread).max(0.0),
+                                blur: layer.blur,
+                                color: layer.color.resolve(&self.theme),
+                            });
+                        }
+                    }
+                }
                 node.widget.paint(&cx, &mut node.ops);
                 node.widget.paint_inside(&cx, &mut node.inner_ops);
                 if node.widget.animating(&cx) {

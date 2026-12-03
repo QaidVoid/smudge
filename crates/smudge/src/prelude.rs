@@ -113,7 +113,8 @@ pub use smudge_core::path::{Path, PathPaint, Stroke};
 pub use smudge_core::reactive::prelude::*;
 pub use smudge_core::reactive::{Memo, Owner, ReadSignal, RenderEffect, RwSignal, WriteSignal};
 pub use smudge_core::style::{
-    Align, Direction, Justify, Length, Overflow, Track, TrackSize, WritingDirection, pct, px,
+    Align, Direction, Justify, Length, Overflow, Shadow, Track, TrackSize, WritingDirection, pct,
+    px,
 };
 pub use smudge_core::theme::{ColorScheme, ColorToken, CornerRadii, RadiusToken, Theme};
 pub use smudge_core::widget::{Panel, panel};

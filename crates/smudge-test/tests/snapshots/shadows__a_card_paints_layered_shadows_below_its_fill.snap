@@ -1,0 +1,7 @@
+---
+source: crates/smudge-test/tests/shadows.rs
+assertion_line: 43
+expression: harness.png()
+extension: png
+snapshot_kind: binary
+---

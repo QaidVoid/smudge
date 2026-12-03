@@ -176,6 +176,18 @@ pub enum PaintOp {
         /// Straight-alpha sRGB fill color.
         color: Color,
     },
+    /// A Gaussian-blurred rounded rectangle, drawn beneath its caster.
+    Shadow {
+        /// The rectangle before blur, with offset and spread already applied.
+        rect: Rect,
+        /// One corner radius, clamped to zero and half the shorter side.
+        radius: f32,
+        /// The blur radius in logical pixels, twice the Gaussian standard
+        /// deviation. Negative or nonfinite values draw without blur.
+        blur: f32,
+        /// Straight-alpha sRGB shadow color.
+        color: Color,
+    },
     /// A border drawn inside `rect`, so it never extends past the rectangle.
     StrokeRect {
         /// Outer edge of the border.
@@ -317,6 +329,22 @@ impl PaintOp {
             PaintOp::FillRect { rect, .. }
             | PaintOp::StrokeRect { rect, .. }
             | PaintOp::StrokeSides { rect, .. } => *rect,
+            PaintOp::Shadow { rect, blur, .. } => {
+                if rect.is_empty() {
+                    return Rect::default();
+                }
+                let reach = if blur.is_finite() && *blur > 0.0 {
+                    *blur * 1.5
+                } else {
+                    0.0
+                };
+                Rect::new(
+                    (rect.x0 - reach).floor(),
+                    (rect.y0 - reach).floor(),
+                    (rect.x1 + reach).ceil(),
+                    (rect.y1 + reach).ceil(),
+                )
+            }
             PaintOp::Glyphs(run) => run.ink_bounds,
             PaintOp::Image { rect, .. } => *rect,
             PaintOp::Path(paint) => paint.bounds(),

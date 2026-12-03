@@ -24,6 +24,7 @@ let card = panel()
 | `border_color` | Same as `background`. |
 | `corner_radius` | An `f32`, a `RadiusToken`, or a closure, the same on all four corners. |
 | `corner_radii` | A `Corners` of `f32` radii, a `CornerRadii` with an `f32` or a `RadiusToken` per corner, or a closure returning a `CornerRadii`, such as a card whose top corners are square under a header. |
+| `shadows` | An `Rc<[Shadow]>`, or a closure returning one, with outer shadow layers in paint order. |
 | `text_color` | The color of the node's own text, on a label or an input. A container ignores it; use `style_children` or `provide_text_style` to color the text below it. |
 | `underline` | Whether a label's text draws an underline, in its text color. A rich text paragraph underlines only its link spans; a container ignores it. |
 
@@ -32,6 +33,33 @@ let card = panel()
 Where two sides of different widths meet at a rounded corner, the border's inner edge curves as a quarter ellipse whose radii are the corner radius less each side's width, so the band narrows smoothly along the curve from the wider side to the narrower one.
 
 The border widths take space from the content, so changing them lays the node out again. None of the other properties affect size, so changing them repaints the node without laying anything out again.
+
+### Shadows
+
+A card can cast a wide, soft shadow and a tighter shadow near its edge. Set both with `Element::shadows(impl Into<Value<Rc<[Shadow]>>>)`:
+
+```rust
+use std::rc::Rc;
+use smudge::prelude::*;
+
+let card = panel()
+    .padding(px(16.0))
+    .background(ColorToken::SURFACE)
+    .corner_radius(10.0)
+    .shadows(Rc::<[Shadow]>::from([
+        Shadow::new(Point { x: 0.0, y: 10.0 }, 24.0, ColorToken::BACKDROP)
+            .with_spread(2.0),
+        Shadow::new(Point { x: 0.0, y: 2.0 }, 4.0, Color::rgba(0, 0, 0, 48))
+            .with_spread(-1.0),
+    ]))
+    .child(label("Saved"));
+```
+
+`Shadow` lives in `smudge_core::style` and is re-exported by `smudge::prelude`. `Shadow::new(offset: Point, blur: f32, color: impl Into<ColorValue>)` creates a layer with zero spread. The offset translates the shadow from the node's border box in logical pixels. Blur is also in logical pixels and equals twice the Gaussian standard deviation: `blur = 2 * sigma`. Double a standard deviation before passing it as the blur value.
+
+`with_spread(f32)` grows the shadow rectangle on every side and adds the same amount to its corner radius before blur. A negative spread shrinks both, with the radius clamped to zero so it never becomes negative. An empty shadow rectangle draws nothing. If the node has asymmetric corner radii, every shadow uses the largest corner radius before applying spread.
+
+Layers paint in array order. The first layer is lowest, so the wide shadow above sits below the tight one, and every layer stays beneath the node's fill. Blur expands paint damage bounds, not layout bounds. Shadows never change layout or hit testing. Shadow colors accept theme tokens, as the wide layer does here, and a theme color change repaints them without layout.
 
 ## Theme tokens
 

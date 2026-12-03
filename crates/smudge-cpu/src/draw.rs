@@ -511,6 +511,12 @@ impl Canvas<'_> {
                     );
                 }
             }
+            PaintOp::Shadow {
+                rect,
+                radius,
+                blur,
+                color,
+            } => self.shadow(area, maybe_translated(rect, offset), radius, blur, color),
             PaintOp::StrokeRect {
                 rect,
                 radius,
@@ -571,6 +577,57 @@ impl Canvas<'_> {
             // An operation added after this renderer draws nothing here.
             _ => {}
         }
+    }
+
+    /// Blends a Gaussian-blurred rounded rectangle into `area` using an
+    /// error-function approximation and a rounded-corner distance correction.
+    /// Nonpositive or nonfinite blur draws the ordinary rounded fill instead.
+    fn shadow(&mut self, area: PixelRect, rect: Rect, radius: f32, blur: f32, color: Color) {
+        let Some(shape) = Shape::new(rect, Corners::all(radius), self.scale) else {
+            return;
+        };
+        if !blur.is_finite() || blur <= 0.0 {
+            self.fill(
+                area,
+                color,
+                |x, y| shape.coverage(x, y),
+                |y| shape.steady(y),
+            );
+            return;
+        }
+        let std_dev = (blur * 0.5 * self.scale).max(1e-5);
+        let inv_std_dev = std_dev.recip();
+        let width = shape.x1 - shape.x0;
+        let height = shape.y1 - shape.y0;
+        let min_edge = width.min(height);
+        let radius = shape.radius.top_left;
+        let r0 = radius.hypot(std_dev * 1.15).min(min_edge * 0.5);
+        let r1 = radius.hypot(std_dev * 2.0).min(min_edge * 0.5);
+        let exponent = 2.0 * r1 / r0;
+        let inv_exponent = exponent.recip();
+        let delta = 1.25
+            * std_dev
+            * ((-(0.5 * inv_std_dev * width).powi(2)).exp()
+                - (-(0.5 * inv_std_dev * height).powi(2)).exp());
+        let width = width + delta.min(0.0);
+        let height = height - delta.max(0.0);
+        let strength = 0.5 * erf7(inv_std_dev * 0.5 * (width.max(height) - 0.5 * radius));
+        let center_x = shape.x0 * 0.5 + shape.x1 * 0.5;
+        let center_y = shape.y0 * 0.5 + shape.y1 * 0.5;
+        self.fill(
+            area,
+            color,
+            |x, y| {
+                let x0 = (x as f32 + 0.5 - center_x).abs() - (width * 0.5 - r1);
+                let y0 = (y as f32 + 0.5 - center_y).abs() - (height * 0.5 - r1);
+                let d_pos =
+                    (x0.max(0.0).powf(exponent) + y0.max(0.0).powf(exponent)).powf(inv_exponent);
+                let d = d_pos + x0.max(y0).min(0.0) - r1;
+                (strength * (erf7(inv_std_dev * (min_edge + d)) - erf7(inv_std_dev * d)))
+                    .clamp(0.0, 1.0)
+            },
+            |_| 0..0,
+        );
     }
 
     /// Draws `paint`, moved by the logical `offset`, into `area`.
@@ -1125,6 +1182,14 @@ impl Shape {
     }
 }
 
+/// Approximates the error function while bounding intermediate powers.
+fn erf7(x: f32) -> f32 {
+    let y = (x * std::f32::consts::FRAC_2_SQRT_PI).clamp(-100.0, 100.0);
+    let yy = y * y;
+    let z = y + (0.24295 + (0.03395 + 0.0104 * yy) * yy) * (y * yy);
+    z / (1.0 + z * z).sqrt()
+}
+
 /// Draws `color` at `alpha` into a premultiplied pixel.
 fn put(target: &mut [u8; 4], color: Color, alpha: u32) {
     match alpha {
@@ -1258,3 +1323,7 @@ fn skia_stroke(stroke: &Stroke, path: &Path) -> tiny_skia::Stroke {
         }),
     }
 }
+
+#[cfg(test)]
+#[path = "draw_tests.rs"]
+mod tests;
