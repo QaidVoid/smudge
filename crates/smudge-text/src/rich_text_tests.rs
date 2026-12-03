@@ -284,3 +284,50 @@ fn strikes_paint_only_marked_spans_in_their_resolved_foreground() {
         );
     }
 }
+
+#[test]
+fn text_in_a_max_content_grid_column_draws_on_one_line() {
+    use smudge_core::paint::PaintOp;
+    use smudge_core::style::{Display, Track, px};
+    use smudge_core::widget::panel;
+    TextSystem::bundled_only().install();
+    let headers = [
+        "First column",
+        "Second column",
+        "Third column",
+        "Fourth column",
+    ];
+    let mut harness = smudge_test::Harness::new(120.0, 200.0, 1.0, move || {
+        let mut grid = panel()
+            .display(Display::Grid)
+            .grid_columns(vec![Track::MaxContent; headers.len()]);
+        for header in headers {
+            grid = grid.child(panel().padding(px(6.0)).border(1.0).child(super::rich_text(
+                Rc::from([Span::new(
+                    header,
+                    SpanStyle {
+                        weight: Some(FontWeight::BOLD),
+                        ..SpanStyle::default()
+                    },
+                )]),
+            )));
+        }
+        panel().width(px(120.0)).child(grid)
+    });
+    harness.frame();
+    let baselines: Vec<f32> = paint_ops(&mut harness)
+        .iter()
+        .filter_map(|op| match op {
+            PaintOp::Glyphs(run) => {
+                Some(run.glyphs.iter().map(|glyph| glyph.y).collect::<Vec<_>>())
+            }
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert!(!baselines.is_empty());
+    assert!(
+        baselines.iter().all(|y| *y == baselines[0]),
+        "each cell draws on one line: {baselines:?}"
+    );
+}

@@ -31,6 +31,7 @@ use smudge_core::window::Cursor;
 
 use crate::a11y::{scope_range, scope_selection, text_runs};
 use crate::glyphs::rich_glyph_runs;
+use crate::label::wrap_width;
 use crate::layout::{RichLayout, SpanFont, break_rtl};
 use crate::style::{TextStyle, current_text_style};
 
@@ -448,11 +449,7 @@ impl Widget for RichText {
             }
             return self.min_content;
         }
-        let max_width = match input.available_width {
-            AvailableSpace::Definite(width) => Some(width),
-            AvailableSpace::MaxContent => None,
-            AvailableSpace::MinContent => Some(0.0),
-        };
+        let max_width = wrap_width(input.available_width);
         if self.broken_width != Some(max_width) {
             self.shape_and_break(max_width);
         }

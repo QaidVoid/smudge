@@ -685,7 +685,7 @@ const WRAP_TOLERANCE: f32 = 0.01;
 /// min-content request wraps it at every opportunity. `measure` answers
 /// min-content from its own cache before it gets here, so the last arm only
 /// keeps the mapping right for any other caller.
-fn wrap_width(space: AvailableSpace) -> Option<f32> {
+pub(crate) fn wrap_width(space: AvailableSpace) -> Option<f32> {
     match space {
         AvailableSpace::Definite(width) => Some(width + WRAP_TOLERANCE),
         AvailableSpace::MaxContent => None,
