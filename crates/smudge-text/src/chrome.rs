@@ -15,7 +15,7 @@ use std::time::Duration;
 use smudge_core::clipboard;
 use smudge_core::element::Element;
 use smudge_core::geometry::{Color, Corners, Point, Rect};
-use smudge_core::input::{ClipboardAction, Handled, Modifiers};
+use smudge_core::input::{ClipboardAction, Handled, KeyEvent, Modifiers};
 use smudge_core::paint::GlyphRun;
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
@@ -55,9 +55,14 @@ pub(crate) struct CaretPaint {
     pub(crate) color: Color,
 }
 
+/// A key handler that runs before the field edits, outside composition.
+pub(crate) type KeyFirst = Box<dyn FnMut(&KeyEvent) -> Handled>;
+
 /// The state one editing widget shares between its widget, its handlers and
 /// its caret node.
 pub(crate) struct InputChrome {
+    /// The application's first chance to take a key, except during composition.
+    pub(crate) key_first: RefCell<Option<KeyFirst>>,
     /// The editor the widget drives.
     pub(crate) editor: Editor,
     /// Bumped whenever the editor's state changed, so the widget repaints
@@ -174,6 +179,7 @@ impl InputChrome {
     /// line break into a space.
     pub(crate) fn new(value: RwSignal<String>, multi_line: bool) -> InputChrome {
         InputChrome {
+            key_first: RefCell::new(None),
             editor: if multi_line {
                 Editor::new(value)
             } else {

@@ -410,6 +410,40 @@ impl Widget for Body {
 ///     .min_lines(3);
 /// ```
 pub trait TextAreaExt: Sized {
+    /// Runs `handler` before the field handles a key.
+    ///
+    /// Returning [`Handled::Yes`] prevents the field from editing or moving
+    /// its caret and stops the event from bubbling. [`Handled::No`] keeps
+    /// normal handling. The handler receives presses, releases and repeats,
+    /// inside the field's owner, so it can read context and write signals.
+    /// Calling this again replaces the previous handler.
+    ///
+    /// While the editor is composing input-method text, the handler is
+    /// skipped and keys follow the field's normal handling. Enter used to
+    /// confirm a composing candidate therefore does not reach this handler
+    /// as a send action. Input-method commits are separate from key events.
+    ///
+    /// Send on pressed Enter without Shift and leave Shift+Enter to insert
+    /// a line break:
+    ///
+    /// ```
+    /// use smudge_core::input::{Handled, Key};
+    /// use smudge_core::reactive::{RwSignal, prelude::*};
+    /// use smudge_text::{TextAreaExt, text_area};
+    ///
+    /// let draft = RwSignal::new(String::new());
+    /// let submitted = RwSignal::new(String::new());
+    /// let current = draft.clone();
+    /// let field = text_area(draft).on_key_first(move |event| {
+    ///     if event.pressed && event.key == Key::Enter && !event.modifiers.shift {
+    ///         submitted.set(current.get());
+    ///         return Handled::Yes;
+    ///     }
+    ///     Handled::No
+    /// });
+    /// ```
+    fn on_key_first(self, handler: impl FnMut(&KeyEvent) -> Handled + 'static) -> Self;
+
     /// Sets the text shown while the area is empty.
     ///
     /// The placeholder paints in the theme's muted text color, so a theme
@@ -424,6 +458,9 @@ pub trait TextAreaExt: Sized {
     /// text scrolls inside whatever height the area ends up with.
     fn min_lines(self, lines: impl Into<Value<u32>>) -> Self;
 }
+
+/// The key of the field's first key handler.
+struct KeyFirstKey;
 
 /// The key of the area's ambient text style binding.
 struct AmbientStyleKey;
@@ -444,6 +481,14 @@ struct PlaceholderKey;
 struct RelayoutKey;
 
 impl TextAreaExt for Element<TextArea> {
+    fn on_key_first(self, handler: impl FnMut(&KeyEvent) -> Handled + 'static) -> Self {
+        let handler: crate::chrome::KeyFirst = Box::new(smudge_core::hot::wrap1_ref_mut(handler));
+        self.bind(KeyFirstKey, Value::Static(handler), |field, handler| {
+            *field.chrome.key_first.borrow_mut() = Some(handler);
+            Dirty::Clean
+        })
+    }
+
     fn placeholder(self, text: impl Into<Value<String>>) -> Self {
         self.bind(PlaceholderKey, text, set_placeholder)
     }
@@ -537,6 +582,12 @@ fn visible_lines(chrome: &InputChrome) -> isize {
 /// to the ends of the visual line, and with Control or Meta to the ends of
 /// the text, and the rest works as the single-line input's keys do.
 fn handle_key(chrome: &InputChrome, event: &KeyEvent) -> Handled {
+    if !chrome.editor.is_composing()
+        && let Some(handler) = chrome.key_first.borrow_mut().as_mut()
+        && handler(event) == Handled::Yes
+    {
+        return Handled::Yes;
+    }
     if !event.pressed || chrome.holds_press() {
         return Handled::No;
     }
@@ -677,3 +728,7 @@ fn handle_key(chrome: &InputChrome, event: &KeyEvent) -> Handled {
         _ => Handled::No,
     }
 }
+
+#[cfg(test)]
+#[path = "text_area_tests.rs"]
+mod tests;

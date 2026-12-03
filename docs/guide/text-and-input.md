@@ -205,6 +205,8 @@ let form = column()
 
 `text_input(signal)` edits one line of text bound to a `RwSignal<String>`. Every edit writes the signal, and a write from elsewhere replaces the text and moves the caret to the end. `placeholder` shows a hint while the text is empty.
 
+The input also has [`on_key_first`](#area-keys) to handle keys before its editor, but returning `Handled::No` leaves it single-line.
+
 ### Editing
 
 | Input | Action |
@@ -304,6 +306,28 @@ The area is at least one line tall, and `min_lines(n)` raises that floor to `n` 
 | Ctrl or Cmd with Home, End | Move to the start or end of the whole text. |
 | Left, Right, Backspace, Delete | As in the single-line input. Left and Right cross line breaks. |
 | Ctrl or Cmd with A, C, X, V, Z | Select all, copy, cut, paste, undo. |
+
+`on_key_first` takes a `FnMut(&KeyEvent) -> Handled` callback that runs before the area's editor. Return `Handled::Yes` to stop the key without editing or bubbling, or `Handled::No` to keep the field's normal editing and bubbling behavior. For example, Enter without Shift sends the draft to a captured signal, while Shift+Enter returns `Handled::No` so the area inserts a newline:
+
+```rust
+use smudge::core::input::{Handled, Key};
+
+let draft = RwSignal::new(String::new());
+let submitted = RwSignal::new(String::new());
+let sending = draft.clone();
+let sent = submitted.clone();
+
+let composer = text_area(draft).on_key_first(move |event| {
+    if event.pressed && event.key == Key::Enter && !event.modifiers.shift {
+        sent.set(sending.get());
+        sending.set(String::new());
+        return Handled::Yes;
+    }
+    Handled::No
+});
+```
+
+The callback receives releases and repeats as well as presses, so this recipe checks `pressed` before sending. While an input method is composing text in the field, the field skips the callback and handles keys normally, so Enter that confirms an input method's candidate does not send the draft. Each field keeps one callback, and calling `on_key_first` again replaces it.
 
 Text wider than the area wraps at the width its parent gives it. When the text is taller than the area, the view scrolls just enough to keep the caret visible after every edit and caret move.
 

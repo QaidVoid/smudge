@@ -207,6 +207,25 @@ fn area() {
 }
 
 #[test]
+fn area_keys() {
+    use smudge::core::input::{Handled, Key};
+
+    let draft = RwSignal::new(String::new());
+    let submitted = RwSignal::new(String::new());
+    let sending = draft.clone();
+    let sent = submitted.clone();
+
+    let composer = text_area(draft).on_key_first(move |event| {
+        if event.pressed && event.key == Key::Enter && !event.modifiers.shift {
+            sent.set(sending.get());
+            sending.set(String::new());
+            return Handled::Yes;
+        }
+        Handled::No
+    });
+}
+
+#[test]
 fn canvas() {
     use smudge::core::input::{Handled, Key};
     

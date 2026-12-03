@@ -357,6 +357,42 @@ pub fn text_input(value: RwSignal<String>) -> Element<TextInput> {
 /// let field = text_input(RwSignal::new(String::new())).placeholder("Name");
 /// ```
 pub trait TextInputExt: Sized {
+    /// Runs `handler` before the field handles a key.
+    ///
+    /// Returning [`Handled::Yes`] prevents the field from editing or moving
+    /// its caret and stops the event from bubbling. [`Handled::No`] keeps
+    /// normal handling. The handler receives presses, releases and repeats,
+    /// inside the field's owner, so it can read context and write signals.
+    /// Calling this again replaces the previous handler.
+    ///
+    /// While the editor is composing input-method text, the handler is
+    /// skipped and keys follow the field's normal handling. Enter used to
+    /// confirm a composing candidate therefore does not reach this handler
+    /// as a send action. Input-method commits are separate from key events.
+    ///
+    /// Send on pressed Enter without Shift. Returning [`Handled::No`] for
+    /// Shift+Enter preserves normal single-line handling: it bubbles rather
+    /// than inserting a line break. Use [`text_area`](crate::text_area) with
+    /// the same recipe when Shift+Enter should break the line:
+    ///
+    /// ```
+    /// use smudge_core::input::{Handled, Key};
+    /// use smudge_core::reactive::{RwSignal, prelude::*};
+    /// use smudge_text::{TextInputExt, text_input};
+    ///
+    /// let draft = RwSignal::new(String::new());
+    /// let submitted = RwSignal::new(String::new());
+    /// let current = draft.clone();
+    /// let field = text_input(draft).on_key_first(move |event| {
+    ///     if event.pressed && event.key == Key::Enter && !event.modifiers.shift {
+    ///         submitted.set(current.get());
+    ///         return Handled::Yes;
+    ///     }
+    ///     Handled::No
+    /// });
+    /// ```
+    fn on_key_first(self, handler: impl FnMut(&KeyEvent) -> Handled + 'static) -> Self;
+
     /// Sets the text shown while the input is empty.
     ///
     /// The placeholder paints in the theme's muted text color, so a theme
@@ -410,6 +446,9 @@ pub trait TextInputExt: Sized {
     fn press_hold(self, hold: PressHold) -> Self;
 }
 
+/// The key of the field's first key handler.
+struct KeyFirstKey;
+
 /// The key of the input's ambient text style binding.
 struct AmbientStyleKey;
 
@@ -426,6 +465,14 @@ struct ActiveKey;
 struct PlaceholderKey;
 
 impl TextInputExt for Element<TextInput> {
+    fn on_key_first(self, handler: impl FnMut(&KeyEvent) -> Handled + 'static) -> Self {
+        let handler: crate::chrome::KeyFirst = Box::new(smudge_core::hot::wrap1_ref_mut(handler));
+        self.bind(KeyFirstKey, Value::Static(handler), |field, handler| {
+            *field.chrome.key_first.borrow_mut() = Some(handler);
+            Dirty::Clean
+        })
+    }
+
     fn placeholder(self, text: impl Into<Value<String>>) -> Self {
         self.bind(PlaceholderKey, text, set_placeholder)
     }
@@ -614,6 +661,12 @@ fn set_placeholder(input: &mut TextInput, text: String) -> Dirty {
 /// C, X and V copies, cuts and pastes. Keys the input does not take, among
 /// them Enter and Tab, bubble to the ancestors.
 fn handle_key(chrome: &InputChrome, event: &KeyEvent) -> Handled {
+    if !chrome.editor.is_composing()
+        && let Some(handler) = chrome.key_first.borrow_mut().as_mut()
+        && handler(event) == Handled::Yes
+    {
+        return Handled::Yes;
+    }
     if !event.pressed || chrome.holds_press() {
         return Handled::No;
     }
@@ -706,3 +759,7 @@ fn handle_key(chrome: &InputChrome, event: &KeyEvent) -> Handled {
         _ => Handled::No,
     }
 }
+
+#[cfg(test)]
+#[path = "text_input_tests.rs"]
+mod tests;
