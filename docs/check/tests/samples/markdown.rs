@@ -27,6 +27,21 @@ fn showing() {
 }
 
 #[test]
+fn rendering_tasks_strikethrough_tables_and_inline_code() {
+    use smudge::markdown::{MarkdownOptions, MarkdownSource, markdown};
+
+    let source = MarkdownSource::new();
+    source.push(
+        "- [ ] Review the draft\n\
+         - [x] Finish the ~~old~~ `current` version\n\n\
+         | Left | Center | Right |\n\
+         | :--- | :---: | ---: |\n\
+         | Draft | Ready | Done |\n",
+    );
+    let view = markdown(&source, MarkdownOptions::default());
+}
+
+#[test]
 fn resolving_a_standalone_image() {
     use smudge::image::{load_image, load_image_bytes};
     use smudge::markdown::{MarkdownOptions, MarkdownSource, markdown};

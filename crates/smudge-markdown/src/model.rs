@@ -6,13 +6,13 @@ use std::iter::Peekable;
 use std::ops::Range;
 
 use pulldown_cmark::{
-    BrokenLink, CowStr, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd,
+    Alignment, BrokenLink, CowStr, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd,
 };
 
 /// The parser extensions every parse uses, the splitter's included, so a
 /// block parses the same wherever it is read.
 pub(crate) fn options() -> Options {
-    Options::ENABLE_TABLES
+    Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
 }
 
 /// One run of inline text in one style.
@@ -24,6 +24,8 @@ pub(crate) struct Inline {
     pub(crate) strong: bool,
     /// Whether the run is emphasized.
     pub(crate) emphasis: bool,
+    /// Whether the run is struck through.
+    pub(crate) strikethrough: bool,
     /// Whether the run is inline code.
     pub(crate) code: bool,
     /// The destination of the link the run belongs to, if any.
@@ -40,10 +42,20 @@ impl Inline {
     fn same_style(&self, other: &Inline) -> bool {
         self.strong == other.strong
             && self.emphasis == other.emphasis
+            && self.strikethrough == other.strikethrough
             && self.code == other.code
             && self.link == other.link
             && self.link_number == other.link_number
     }
+}
+
+/// A list item with optional task state and its block content.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ListItem {
+    /// Whether the task is checked, or `None` for an ordinary list item.
+    pub(crate) task: Option<bool>,
+    /// The blocks the item holds, including any nested lists.
+    pub(crate) blocks: Vec<Node>,
 }
 
 /// One block-level element.
@@ -82,8 +94,8 @@ pub(crate) enum Node {
         at: usize,
         /// The first number of an ordered list, or `None` for a bullet list.
         start: Option<u64>,
-        /// The blocks of each item.
-        items: Vec<Vec<Node>>,
+        /// Each item and its optional task state.
+        items: Vec<ListItem>,
     },
     /// A block quote.
     Quote {
@@ -112,6 +124,8 @@ pub(crate) enum Node {
     Table {
         /// Where the table starts in the source.
         at: usize,
+        /// The alignment of each column.
+        alignments: Vec<Alignment>,
         /// The cells of the header row.
         head: Vec<Vec<Inline>>,
         /// The cells of each body row.
@@ -313,6 +327,7 @@ fn nodes_of<'a>(
         base,
         start: 0,
         item: None,
+        task: None,
     }
     .blocks()
 }
@@ -366,6 +381,8 @@ struct Reader<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> {
     /// first inline and a loose item's paragraph before it, so the item's
     /// start keeps the leaf's identity when the list turns loose.
     item: Option<usize>,
+    /// The current retained item's task state, or `None` outside an item.
+    task: Option<Option<bool>>,
 }
 
 impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Reader<'a, I> {
@@ -444,6 +461,7 @@ impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Reader<'a, I> {
     /// `nodes`, up to and including its end, with every container inside
     /// it read the same way, so nothing nests further.
     fn flatten(&mut self, nodes: &mut Vec<Node>) {
+        let task = self.task.take();
         let mut open = 1usize;
         while open > 0 {
             let Some(event) = self.peek() else {
@@ -486,6 +504,7 @@ impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Reader<'a, I> {
                 }
             }
         }
+        self.task = task;
     }
 
     /// Reads the element `tag` opened at `at` in the source, up to and
@@ -516,7 +535,11 @@ impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Reader<'a, I> {
                     match event {
                         Event::Start(Tag::Item) => {
                             self.item = Some(self.last());
-                            items.push(self.blocks());
+                            let parent_task = self.task.replace(None);
+                            let blocks = self.blocks();
+                            let task = self.task.take().flatten();
+                            items.push(ListItem { task, blocks });
+                            self.task = parent_task;
                             self.item = None;
                         }
                         Event::End(_) => break,
@@ -525,7 +548,7 @@ impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Reader<'a, I> {
                 }
                 Node::List { at, start, items }
             }
-            Tag::Table(_) => {
+            Tag::Table(alignments) => {
                 let mut head = Vec::new();
                 let mut rows = Vec::new();
                 while let Some(event) = self.next() {
@@ -538,6 +561,7 @@ impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Reader<'a, I> {
                 }
                 Node::Table {
                     at: self.anchor(at),
+                    alignments,
                     head,
                     rows,
                 }
@@ -632,7 +656,10 @@ impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Reader<'a, I> {
                 Event::SoftBreak => (String::from(" "), false),
                 Event::HardBreak => (String::from("\n"), false),
                 Event::TaskListMarker(done) => {
-                    (String::from(if done { "[x] " } else { "[ ] " }), false)
+                    if let Some(task) = &mut self.task {
+                        *task = Some(done);
+                    }
+                    continue;
                 }
             };
             if open.is_empty() && !text.trim().is_empty() {
@@ -660,6 +687,7 @@ fn push_run(runs: &mut Vec<Inline>, open: &[Tag<'_>], text: String, code: bool, 
         match tag {
             Tag::Strong => run.strong = true,
             Tag::Emphasis => run.emphasis = true,
+            Tag::Strikethrough => run.strikethrough = true,
             Tag::Link { dest_url, .. } => {
                 run.link = Some(dest_url.to_string());
                 run.link_number = links;

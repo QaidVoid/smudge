@@ -43,7 +43,21 @@ A reference link whose definition has not arrived shows its source text, `[like 
 
 ## What renders
 
-Headings, paragraphs, emphasis, strong text, inline code, links, bullet and numbered lists, block quotes, fenced and indented code, thematic breaks and tables render. HTML shows as its source. Images show their descriptions unless you supply an image resolver. Every line ending, a carriage return or a carriage return and line feed included, reads as a line feed.
+Headings, paragraphs, emphasis, strong text, strikethrough (`~~text~~`), inline code, links, bullet and numbered lists, read-only task checkboxes (`- [ ]` and `- [x]`), block quotes, fenced and indented code, thematic breaks and tables render. Task checkboxes show their checked state but cannot be toggled. Table columns align left, center or right according to the delimiter row (`:---`, `:---:` or `---:`). Inline code chips use the existing `SURFACE_HOVER` theme token in both light and dark themes. HTML shows as its source. Images show their descriptions unless you supply an image resolver. Every line ending, a carriage return or a carriage return and line feed included, reads as a line feed.
+
+```rust
+use smudge::markdown::{MarkdownOptions, MarkdownSource, markdown};
+
+let source = MarkdownSource::new();
+source.push(
+    "- [ ] Review the draft\n\
+     - [x] Finish the ~~old~~ `current` version\n\n\
+     | Left | Center | Right |\n\
+     | :--- | :---: | ---: |\n\
+     | Draft | Ready | Done |\n",
+);
+let view = markdown(&source, MarkdownOptions::default());
+```
 
 ## Images
 

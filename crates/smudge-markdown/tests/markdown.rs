@@ -798,3 +798,191 @@ fn a_selection_drag_from_a_code_block_holds_its_end_over_the_gap_between_paragra
         "the end stayed down in the document: {copied:?}"
     );
 }
+
+#[test]
+fn task_items_report_checked_states_without_actions() {
+    use smudge_core::semantics::{Checked, Role};
+
+    let source = MarkdownSource::new();
+    source.push("- [ ] pending\n- [x] **done**\n- ordinary\n  - [ ] nested\n");
+    let (mut harness, _) = view_of(&source);
+    let tasks: Vec<_> = harness
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .filter(|node| node.role == Role::CheckBox)
+        .collect();
+    assert_eq!(
+        tasks
+            .iter()
+            .map(|node| (node.label.as_deref(), node.checked))
+            .collect::<Vec<_>>(),
+        [
+            (Some("pending"), Some(Checked::False)),
+            (Some("done"), Some(Checked::True)),
+            (Some("nested"), Some(Checked::False))
+        ]
+    );
+    assert!(tasks.iter().all(|node| !node.pressable && !node.focusable));
+    for task in &tasks {
+        harness.click(Point {
+            x: task.bounds.x0 + 8.0,
+            y: task.bounds.y0 + 8.0,
+        });
+        harness.frame();
+    }
+    let after: Vec<_> = harness
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .filter(|node| node.role == Role::CheckBox)
+        .map(|node| (node.label, node.checked))
+        .collect();
+    assert_eq!(
+        after,
+        tasks
+            .into_iter()
+            .map(|node| (node.label, node.checked))
+            .collect::<Vec<_>>()
+    );
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn a_streamed_task_marker_replaces_its_bullet_and_keeps_its_name_current() {
+    use smudge_core::semantics::{Checked, Role};
+
+    let source = MarkdownSource::new();
+    source.push("- [");
+    let (mut harness, _) = view_of(&source);
+    assert!(
+        harness
+            .app()
+            .semantics_nodes()
+            .iter()
+            .all(|node| node.role != Role::CheckBox)
+    );
+    source.push("x] completed");
+    harness.frame();
+    harness.settle();
+    let task = harness
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.role == Role::CheckBox)
+        .expect("the task marker replaces the bullet");
+    assert_eq!(task.checked, Some(Checked::True));
+    assert_eq!(task.label.as_deref(), Some("completed"));
+    source.push(" **today**");
+    harness.frame();
+    let task = harness
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.role == Role::CheckBox)
+        .expect("the task stays mounted");
+    assert_eq!(task.label.as_deref(), Some("completed today"));
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn table_headers_and_body_text_align_with_their_columns() {
+    let source = MarkdownSource::new();
+    source.push("| L | C | R | N |\n|:---|:---:|---:|---|\n| a | b | c | d |\n");
+    let (mut harness, _) = view_of(&source);
+    let rects = shown_paragraphs(&mut harness);
+    assert_eq!(rects.len(), 8);
+    let column_width = (WINDOW.0 - 2.0) / 4.0;
+    for row in rects.as_chunks::<4>().0 {
+        for (column, text) in row.iter().enumerate() {
+            let left = 1.0 + column_width * column as f32 + 7.0;
+            let right = 1.0 + column_width * (column + 1) as f32 - 7.0;
+            let (actual, expected) = match column {
+                1 => ((text.x0 + text.x1) / 2.0, (left + right) / 2.0),
+                2 => (text.x1, right),
+                _ => (text.x0, left),
+            };
+            assert!(
+                (actual - expected).abs() <= 1.0,
+                "column {column}: {text:?}, expected {expected}"
+            );
+        }
+    }
+}
+
+#[test]
+fn inline_chips_and_strikes_paint_in_both_themes_without_relayout() {
+    use smudge_core::paint::{DisplayItem, PaintOp};
+    use smudge_core::theme::{ColorToken, Theme};
+
+    let source = MarkdownSource::new();
+    source.push("`chip` and ~~old~~.\n\n```\nblock\n```\n");
+    let (mut harness, _) = view_of(&source);
+    let paragraph = shown_paragraphs(&mut harness)[0];
+    for theme in [Theme::light(), Theme::dark()] {
+        harness.app().set_theme(theme.clone());
+        let report = harness.frame();
+        assert!(!report.layout_ran, "theme colors do not change text layout");
+        harness.settle();
+        let frame = harness.app().frame();
+        let chip_color = theme.color(ColorToken::SURFACE_HOVER);
+        let text_color = theme.color(ColorToken::TEXT);
+        let fills: Vec<_> = frame
+            .list
+            .items()
+            .iter()
+            .filter_map(|item| match item {
+                DisplayItem::Op(PaintOp::FillRect { rect, color, .. }) => Some((*rect, *color)),
+                _ => None,
+            })
+            .collect();
+        let chips: Vec<_> = fills
+            .iter()
+            .filter(|(_, color)| *color == chip_color)
+            .collect();
+        assert_eq!(
+            chips.len(),
+            2,
+            "one inline chip and the code block's outer surface, not another chip inside it"
+        );
+        assert!(
+            chips.iter().any(|(rect, _)| rect.y0 >= paragraph.y0 - 1.0
+                && rect.y1 <= paragraph.y1 + 1.0
+                && rect.width() > 10.0
+                && rect.width() < paragraph.width()),
+            "paragraph {paragraph:?}, chips {chips:?}"
+        );
+        let strikes: Vec<_> = fills
+            .iter()
+            .filter(|(rect, color)| {
+                *color == text_color
+                    && rect.height() <= 2.0
+                    && rect.y0 > paragraph.y0
+                    && rect.y1 < paragraph.y1
+            })
+            .collect();
+        assert_eq!(
+            strikes.len(),
+            1,
+            "only the struck span paints a line through its glyphs"
+        );
+        assert!(strikes[0].0.width() > 10.0);
+        harness.assert_matches_full_repaint();
+    }
+}
+
+#[test]
+fn tasks_strikes_aligned_tables_and_code_chips_draw_as_designed() {
+    TextSystem::bundled_only().install();
+    let source = MarkdownSource::new();
+    source.push("- [ ] Write the draft\n- [x] Review the changes\n\nUse `ready()` instead of ~~old()~~.\n\n| Left | Center | Right | Default |\n|:---|:---:|---:|---|\n| one | two | three | four |\n");
+    let mut harness = Harness::new(400.0, 220.0, 1.0, move || {
+        markdown(&source, MarkdownOptions::default())
+            .width(pct(100.0))
+            .height(pct(100.0))
+    });
+    harness.frame();
+    harness.settle();
+    harness.assert_matches_full_repaint();
+    insta::assert_binary_snapshot!(".png", harness.png());
+}

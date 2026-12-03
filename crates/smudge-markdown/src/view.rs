@@ -3,11 +3,14 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use pulldown_cmark::Alignment;
+
 use smudge_core::element::{AnyElement, Element, IntoElement, Slot, for_each};
-use smudge_core::geometry::Size;
+use smudge_core::geometry::{Point, Size};
+use smudge_core::path::{LineCap, LineJoin, Path, Stroke};
 use smudge_core::reactive::{Memo, RenderEffect, RwSignal, prelude::*};
 use smudge_core::semantics::{Announcer, Politeness, Role};
-use smudge_core::style::{Align, pct, px};
+use smudge_core::style::{Align, Justify, pct, px};
 use smudge_core::theme::{ColorToken, RadiusToken};
 use smudge_core::widget::{Panel, panel};
 use smudge_core::window;
@@ -16,7 +19,7 @@ use smudge_text::{
     FontWeight, RichText, RichTextExt, SelectableExt, Span, SpanStyle, current_text_style, label,
     rich_text, selection_scope,
 };
-use smudge_widgets::{ScrollAxis, ScrollExt, image, row, scroll, virtual_column_keyed};
+use smudge_widgets::{ScrollAxis, ScrollExt, canvas, image, row, scroll, virtual_column_keyed};
 
 use crate::model::{Inline, Node};
 use crate::source::{
@@ -125,8 +128,9 @@ const GAP: f32 = 8.0;
 /// across blocks. A closed block keeps its widgets, and the open one updates
 /// its text in place.
 ///
-/// Headings, paragraphs, emphasis, strong text, inline code, links,
-/// lists, block quotes, code blocks, thematic breaks and tables render.
+/// Headings, paragraphs, emphasis, strong text, strikethrough, inline code
+/// chips, links, lists, read-only task checkboxes, block quotes, code blocks,
+/// thematic breaks and tables with aligned columns render.
 /// HTML shows as its source. By default an image shows as its description.
 /// Use [`MarkdownOptions::images`] to load standalone images.
 ///
@@ -356,26 +360,64 @@ impl View {
         for_each(
             move || {
                 nodes.with(|nodes| match node_at(nodes, &at) {
-                    Some(Node::List { items, .. }) => (0..items.len() as u32).collect(),
+                    Some(Node::List { items, .. }) => items
+                        .iter()
+                        .enumerate()
+                        .map(|(index, item)| (index as u32, item.task))
+                        .collect(),
                     _ => Vec::new(),
                 })
             },
             |item| *item,
-            move |item| {
-                let marker = match start {
-                    Some(first) => format!("{}.", first + u64::from(item)),
-                    None => String::from("•"),
+            move |(item, task)| {
+                let marker = match task {
+                    Some(checked) => task_marker(checked).into_any(),
+                    None => {
+                        let marker = match start {
+                            Some(first) => format!("{}.", first + u64::from(item)),
+                            None => String::from("•"),
+                        };
+                        label(marker).min_width(px(22.0)).shrink(0.0).into_any()
+                    }
                 };
                 let mut inside: Vec<u32> = path.to_vec();
                 inside.push(item);
-                row()
+                let inside: Rc<[u32]> = Rc::from(inside);
+                let row = row()
                     .width(pct(100.0))
                     .gap(Size {
                         width: 6.0,
                         height: 0.0,
                     })
-                    .child(label(marker).min_width(px(22.0)).shrink(0.0))
-                    .child(view.children(Rc::from(inside)).grow(1.0).shrink(1.0))
+                    .child(marker)
+                    .child(view.children(Rc::clone(&inside)).grow(1.0).shrink(1.0));
+                match task {
+                    Some(checked) => {
+                        let nodes = view.nodes.clone();
+                        row.role(Role::CheckBox)
+                            .accessible_checked(checked)
+                            .accessible_label(move || {
+                                nodes.with(|nodes| {
+                                    children_at(nodes, &inside)
+                                        .unwrap_or_default()
+                                        .iter()
+                                        .enumerate()
+                                        .filter_map(|(index, _)| {
+                                            let mut at = inside.to_vec();
+                                            at.push(index as u32);
+                                            inlines_at(nodes, &at).map(|runs| {
+                                                runs.into_iter()
+                                                    .map(|run| run.text)
+                                                    .collect::<String>()
+                                            })
+                                        })
+                                        .collect::<Vec<_>>()
+                                        .join("\n")
+                                })
+                            })
+                    }
+                    None => row,
+                }
             },
         )
         .column()
@@ -414,8 +456,24 @@ impl View {
                     } else {
                         text
                     };
+                    let nodes = view.nodes.clone();
+                    let at = Rc::clone(&path);
                     cells = cells.child(
                         panel()
+                            .column()
+                            .align_items(move || {
+                                nodes.with(|nodes| match node_at(nodes, &at) {
+                                    Some(Node::Table { alignments, .. }) => {
+                                        match alignments.get(column as usize) {
+                                            Some(Alignment::Center) => Align::Center,
+                                            Some(Alignment::Right) => Align::End,
+                                            _ => Align::Start,
+                                        }
+                                    }
+                                    _ => Align::Start,
+                                })
+                            })
+                            .min_width(px(0.0))
                             .grow(1.0)
                             .basis(px(0.0))
                             .padding(px(6.0))
@@ -498,7 +556,11 @@ impl View {
         let runs =
             Memo::new(move || nodes.with(|nodes| inlines_at(nodes, &at).unwrap_or_default()));
         let on_link = self.options.on_link.clone();
-        let text = rich_text(move || runs.with(|runs| spans_of(runs, on_link.as_ref())));
+        let code_chips = self
+            .nodes
+            .read(|nodes| !matches!(node_at(nodes, &path), Some(Node::Code { .. })));
+        let text =
+            rich_text(move || runs.with(|runs| spans_of(runs, on_link.as_ref(), code_chips)));
         let key = self
             .nodes
             .read(|nodes| leaf_at(self.block.generation, nodes, &path));
@@ -510,7 +572,7 @@ impl View {
 }
 
 /// The spans that show `runs`, with links that call `on_link`.
-fn spans_of(runs: &[Inline], on_link: Option<&LinkHandler>) -> Rc<[Span]> {
+fn spans_of(runs: &[Inline], on_link: Option<&LinkHandler>, code_chips: bool) -> Rc<[Span]> {
     // The runs of one link share one handler, so the paragraph keeps them
     // one link where styles divide it.
     let mut current: Option<(u32, Rc<dyn Fn()>)> = None;
@@ -535,10 +597,57 @@ fn spans_of(runs: &[Inline], on_link: Option<&LinkHandler>) -> Rc<[Span]> {
                     weight: run.strong.then_some(FontWeight::BOLD),
                     italic: run.emphasis,
                     monospace: run.code,
+                    background: (run.code && code_chips)
+                        .then_some(ColorToken::SURFACE_HOVER.into()),
+                    strikethrough: run.strikethrough,
                     link,
                     ..SpanStyle::default()
                 },
             )
         })
         .collect()
+}
+
+/// A read-only task indicator, matching the checkbox colors without its actions.
+fn task_marker(checked: bool) -> Element<Panel> {
+    let fill = if checked {
+        ColorToken::ACCENT
+    } else {
+        ColorToken::SURFACE
+    };
+    let border = if checked {
+        ColorToken::ACCENT
+    } else {
+        ColorToken::BORDER
+    };
+    panel().width(px(22.0)).shrink(0.0).child(
+        row()
+            .width(px(16.0))
+            .height(px(16.0))
+            .border(1.5)
+            .corner_radius(RadiusToken::SMALL)
+            .background(fill)
+            .border_color(border)
+            .justify_content(Justify::Center)
+            .align_items(Align::Center)
+            .child(
+                canvas(move |painter| {
+                    if checked {
+                        let color = painter.theme().color(ColorToken::ACCENT_TEXT);
+                        let path = Path::new()
+                            .move_to(Point { x: 2.0, y: 6.0 })
+                            .line_to(Point { x: 5.0, y: 9.0 })
+                            .line_to(Point { x: 10.0, y: 3.0 });
+                        painter.stroke(
+                            &path,
+                            Stroke::new(1.8, color)
+                                .with_cap(LineCap::Round)
+                                .with_join(LineJoin::Round),
+                        );
+                    }
+                })
+                .width(px(12.0))
+                .height(px(12.0)),
+            ),
+    )
 }

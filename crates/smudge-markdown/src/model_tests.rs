@@ -74,22 +74,28 @@ fn a_tight_list_item_keeps_its_text_outside_a_paragraph() {
             at: 0,
             start: None,
             items: vec![
-                vec![Node::Text {
-                    image: None,
-                    at: 0,
-                    text: vec![Inline {
-                        text: String::from("a"),
-                        ..Inline::default()
+                ListItem {
+                    task: None,
+                    blocks: vec![Node::Text {
+                        image: None,
+                        at: 0,
+                        text: vec![Inline {
+                            text: String::from("a"),
+                            ..Inline::default()
+                        }],
                     }],
-                }],
-                vec![Node::Text {
-                    image: None,
-                    at: 4,
-                    text: vec![Inline {
-                        text: String::from("b"),
-                        ..Inline::default()
+                },
+                ListItem {
+                    task: None,
+                    blocks: vec![Node::Text {
+                        image: None,
+                        at: 4,
+                        text: vec![Inline {
+                            text: String::from("b"),
+                            ..Inline::default()
+                        }],
                     }],
-                }],
+                },
             ],
         }]
     );
@@ -147,4 +153,179 @@ fn a_label_of_the_longest_length_ending_in_escaped_backslashes_is_written_back_w
     let rewritten = rewritten(&source, &usage, &defined);
     assert_eq!(first_link(&original.nodes).as_deref(), Some("/ok"));
     assert_eq!(original.nodes, rewritten.nodes);
+}
+
+#[test]
+fn task_lists_keep_mixed_nested_and_loose_item_state_without_marker_text() {
+    fn collect(nodes: &[Node], depth: usize, out: &mut Vec<(usize, Option<bool>, String)>) {
+        for node in nodes {
+            if let Node::List { items, .. } = node {
+                for item in items {
+                    let text = item
+                        .blocks
+                        .iter()
+                        .filter_map(|node| match node {
+                            Node::Text { text, .. } | Node::Paragraph { text, .. } => Some(text),
+                            _ => None,
+                        })
+                        .flat_map(|text| text.iter().map(|run| run.text.as_str()))
+                        .collect();
+                    out.push((depth, item.task, text));
+                    collect(&item.blocks, depth + 1, out);
+                }
+            }
+        }
+    }
+
+    let fixtures = [
+        (
+            "- [ ] pending\n- ordinary\n  - [x] nested\n  - nested ordinary\n- [X] done\n",
+            vec![
+                (0, Some(false), "pending"),
+                (0, None, "ordinary"),
+                (1, Some(true), "nested"),
+                (1, None, "nested ordinary"),
+                (0, Some(true), "done"),
+            ],
+        ),
+        (
+            "1. [x] outer\n\n   continuation\n\n   - [ ] inner\n\n   - ordinary child\n\n2. ordinary sibling\n\n3. [ ] pending sibling\n",
+            vec![
+                (0, Some(true), "outercontinuation"),
+                (1, Some(false), "inner"),
+                (1, None, "ordinary child"),
+                (0, None, "ordinary sibling"),
+                (0, Some(false), "pending sibling"),
+            ],
+        ),
+    ];
+    for (source, expected) in fixtures {
+        let mut actual = Vec::new();
+        collect(&document(source), 0, &mut actual);
+        let expected: Vec<_> = expected
+            .into_iter()
+            .map(|(depth, task, text)| (depth, task, String::from(text)))
+            .collect();
+        assert_eq!(actual, expected, "{source:?}");
+    }
+
+    let mut source = String::new();
+    for depth in 0..MAX_DEPTH + 8 {
+        let checked = if depth == MAX_DEPTH + 7 { 'x' } else { ' ' };
+        source.push_str(&format!("{}- [{checked}] item\n", "  ".repeat(depth)));
+    }
+    let mut flattened = Vec::new();
+    collect(&document(&source), 0, &mut flattened);
+    assert_eq!(flattened.len(), MAX_DEPTH);
+    assert!(flattened.iter().all(|(_, task, _)| *task == Some(false)));
+    let text: String = flattened.into_iter().map(|(_, _, text)| text).collect();
+    assert_eq!(text, "item".repeat(MAX_DEPTH + 8));
+}
+
+#[test]
+fn strikethrough_runs_stop_at_style_boundaries_and_keep_nested_styles() {
+    let nodes = document("plain ~~gone **bold** *soft* [link](/target)~~ tail ~~end~~.\n");
+    let [Node::Paragraph { text, .. }] = nodes.as_slice() else {
+        panic!("expected one paragraph");
+    };
+    let runs: Vec<_> = text
+        .iter()
+        .map(|run| {
+            (
+                run.text.as_str(),
+                run.strikethrough,
+                run.strong,
+                run.emphasis,
+                run.link.as_deref(),
+                run.link_number,
+            )
+        })
+        .collect();
+    assert_eq!(
+        runs,
+        [
+            ("plain ", false, false, false, None, 0),
+            ("gone ", true, false, false, None, 0),
+            ("bold", true, true, false, None, 0),
+            (" ", true, false, false, None, 0),
+            ("soft", true, false, true, None, 0),
+            (" ", true, false, false, None, 0),
+            ("link", true, false, false, Some("/target"), 1),
+            (" tail ", false, false, false, None, 0),
+            ("end", true, false, false, None, 0),
+            (".", false, false, false, None, 0),
+        ]
+    );
+}
+
+#[test]
+fn inline_code_preserves_literal_text_and_surrounding_styles() {
+    let nodes =
+        document("plain `~~literal~~` **`strong`** *`soft`* ~~`gone`~~ [`linked`](/code) end\n");
+    let [Node::Paragraph { text, .. }] = nodes.as_slice() else {
+        panic!("expected one paragraph");
+    };
+    let runs: Vec<_> = text
+        .iter()
+        .filter(|run| !run.text.trim().is_empty())
+        .map(|run| {
+            (
+                run.text.as_str(),
+                run.code,
+                run.strong,
+                run.emphasis,
+                run.strikethrough,
+                run.link.as_deref(),
+                run.link_number,
+            )
+        })
+        .collect();
+    assert_eq!(
+        runs,
+        [
+            ("plain ", false, false, false, false, None, 0),
+            ("~~literal~~", true, false, false, false, None, 0),
+            ("strong", true, true, false, false, None, 0),
+            ("soft", true, false, true, false, None, 0),
+            ("gone", true, false, false, true, None, 0),
+            ("linked", true, false, false, false, Some("/code"), 1),
+            (" end", false, false, false, false, None, 0),
+        ]
+    );
+}
+
+#[test]
+fn tables_preserve_left_center_right_and_unspecified_column_alignment() {
+    let nodes = document(
+        "| left | center | right | plain |\n| :--- | :---: | ---: | --- |\n| a | b | c | d |\n",
+    );
+    let [
+        Node::Table {
+            alignments,
+            head,
+            rows,
+            ..
+        },
+    ] = nodes.as_slice()
+    else {
+        panic!("expected one table");
+    };
+    assert_eq!(
+        alignments,
+        &[
+            Alignment::Left,
+            Alignment::Center,
+            Alignment::Right,
+            Alignment::None,
+        ]
+    );
+    let texts = |cells: &[Vec<Inline>]| -> Vec<String> {
+        cells
+            .iter()
+            .map(|cell| cell.iter().map(|run| run.text.as_str()).collect())
+            .collect()
+    };
+    assert_eq!(texts(head), ["left", "center", "right", "plain"]);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(texts(&rows[0]), ["a", "b", "c", "d"]);
 }

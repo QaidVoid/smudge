@@ -397,12 +397,12 @@ fn collect_leaves(
             Node::List { items, .. } => {
                 for (item, children) in items.iter().enumerate() {
                     path.push(item as u32);
-                    collect_leaves(generation, children, path, found);
+                    collect_leaves(generation, &children.blocks, path, found);
                     path.pop();
                 }
             }
             Node::Quote { children, .. } => collect_leaves(generation, children, path, found),
-            Node::Table { at, head, rows } => {
+            Node::Table { at, head, rows, .. } => {
                 let all = std::iter::once(head).chain(rows.iter());
                 for (row, cells) in all.enumerate() {
                     for column in 0..cells.len() {
@@ -435,7 +435,7 @@ pub(crate) fn children_at<'a>(nodes: &'a [Node], path: &[u32]) -> Option<&'a [No
     while at < path.len() {
         match list.get(path[at] as usize)? {
             Node::List { items, .. } => {
-                list = items.get(*path.get(at + 1)? as usize)?;
+                list = &items.get(*path.get(at + 1)? as usize)?.blocks;
                 at += 2;
             }
             Node::Quote { children, .. } => {
