@@ -6,7 +6,10 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
+use proptest::strategy::Strategy as _;
+use smudge_core::animation::Spring;
 use smudge_core::element::{Element, for_each};
 use smudge_core::geometry::{Color, PixelRect, Point};
 use smudge_core::reactive::{WriteSignal, prelude::*};
@@ -269,4 +272,225 @@ fn context_a_slot_s_build_provides_reaches_the_rows_it_mounts_later() {
         "the row built later found the context"
     );
     assert_eq!(outside.get(), Some(None), "the sibling slot did not");
+}
+
+thread_local! {
+    /// The hashes of [`CountedKey`] values since the last reset.
+    static KEY_HASHES: Cell<u64> = const { Cell::new(0) };
+    /// The clones of [`CountedKey`] values since the last reset.
+    static KEY_CLONES: Cell<u64> = const { Cell::new(0) };
+}
+
+/// A key that counts how often it is hashed and cloned.
+#[derive(Debug, PartialEq, Eq)]
+struct CountedKey(u64);
+
+impl Clone for CountedKey {
+    fn clone(&self) -> Self {
+        KEY_CLONES.with(|count| count.set(count.get() + 1));
+        Self(self.0)
+    }
+}
+
+impl std::hash::Hash for CountedKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        KEY_HASHES.with(|count| count.set(count.get() + 1));
+        self.0.hash(state);
+    }
+}
+
+#[test]
+fn appending_to_a_long_list_hashes_and_clones_only_the_new_key() {
+    let (items, set_items) = signal_local((0..2000u64).collect::<Vec<_>>());
+    let builds = Rc::new(Cell::new(0u32));
+    let counted = Rc::clone(&builds);
+    let mut harness = Harness::new(100.0, 80.0, 1.0, move || {
+        panel().child(for_each(
+            move || items.get(),
+            |item| CountedKey(*item),
+            move |_| {
+                counted.set(counted.get() + 1);
+                panel().width(px(1.0)).height(px(1.0))
+            },
+        ))
+    });
+    harness.frame();
+    builds.set(0);
+    KEY_HASHES.with(|count| count.set(0));
+    KEY_CLONES.with(|count| count.set(0));
+
+    set_items.update(|items| items.push(2000));
+    harness.frame();
+
+    assert_eq!(builds.get(), 1, "only the appended row is built");
+    let hashes = KEY_HASHES.with(Cell::get);
+    let clones = KEY_CLONES.with(Cell::get);
+    assert!(hashes <= 4, "an append hashed {hashes} keys");
+    assert!(clones <= 2, "an append cloned {clones} keys");
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn a_key_appended_back_while_its_row_fades_revives_that_row() {
+    let (items, set_items) = signal_local(vec![0u64, 1]);
+    let builds = Rc::new(Cell::new(0u32));
+    let counted = Rc::clone(&builds);
+    let mut harness = Harness::new(40.0, 200.0, 1.0, move || {
+        panel().child(
+            for_each(
+                move || items.get(),
+                |item| *item,
+                move |key| {
+                    counted.set(counted.get() + 1);
+                    band(key).exit(Spring::SMOOTH)
+                },
+            )
+            .direction(Direction::Column),
+        )
+    });
+    harness.frame();
+
+    set_items.set(vec![0]);
+    harness.advance(Duration::from_millis(16));
+    set_items.set(vec![0, 1]);
+    harness.advance(Duration::from_millis(16));
+
+    assert_eq!(
+        builds.get(),
+        2,
+        "the fading row came back instead of a new one"
+    );
+    let mut nodes = 0;
+    harness.app().visit_nodes(|_, _, _| nodes += 1);
+    assert_eq!(nodes, 4, "the root, the slot and two rows are mounted");
+}
+
+/// One change to a keyed list.
+#[derive(Clone, Debug)]
+enum Edit {
+    /// Adds a new key at the end.
+    Append,
+    /// Adds the same new key twice at the end, a duplicate among new keys.
+    AppendTwice,
+    /// Adds the key at the given index, wrapped to the list, at the end
+    /// again, a duplicate of a shown key.
+    AppendShown(usize),
+    /// Adds the most recently removed key back at the end.
+    Restore,
+    /// Adds a new key before the given index, wrapped to the list.
+    Insert(usize),
+    /// Removes the key at the given index, wrapped to the list.
+    Remove(usize),
+    /// Moves the key at the first index to the second, both wrapped.
+    Move(usize, usize),
+}
+
+/// The element a row of the property test mounts: a band colored by its key.
+fn band(key: u64) -> Element<Panel> {
+    let shade = (key * 37 % 256) as u8;
+    panel()
+        .width(px(40.0))
+        .height(px(4.0))
+        .background(Color::rgb(shade, 255 - shade, (key * 91 % 256) as u8))
+}
+
+/// A harness that shows `items` as a column of bands, which fade out when
+/// `fade` is set.
+fn bands(items: impl Fn() -> Vec<u64> + 'static, fade: bool) -> Harness {
+    Harness::new(40.0, 200.0, 1.0, move || {
+        panel().child(
+            for_each(
+                items,
+                |item| *item,
+                move |key| {
+                    if fade {
+                        band(key).exit(Spring::SMOOTH)
+                    } else {
+                        band(key)
+                    }
+                },
+            )
+            .direction(Direction::Column),
+        )
+    })
+}
+
+/// How often the property test draws an edit that duplicates a key. A debug
+/// build asserts that keys are unique, so only a release build draws them.
+const DUPLICATES: u32 = if cfg!(debug_assertions) { 0 } else { 1 };
+
+proptest::proptest! {
+    #[test]
+    fn any_edit_sequence_shows_what_a_fresh_build_shows(
+        edits in proptest::collection::vec(
+            proptest::prop_oneof![
+                3 => proptest::strategy::Just(Edit::Append),
+                DUPLICATES => proptest::strategy::Just(Edit::AppendTwice),
+                DUPLICATES => (0usize..64).prop_map(Edit::AppendShown),
+                1 => proptest::strategy::Just(Edit::Restore),
+                1 => (0usize..64).prop_map(Edit::Insert),
+                1 => (0usize..64).prop_map(Edit::Remove),
+                1 => (0usize..64, 0usize..64).prop_map(|(from, to)| Edit::Move(from, to)),
+            ],
+            1..24,
+        ),
+        frames in proptest::collection::vec(proptest::bool::ANY, 24),
+        fade in proptest::bool::ANY,
+    ) {
+        let (items, set_items) = signal_local(Vec::<u64>::new());
+        let mut harness = bands(move || items.get(), fade);
+        harness.frame();
+        let mut list = Vec::new();
+        let mut removed = Vec::new();
+        let mut next = 0u64;
+        for (edit, show) in edits.into_iter().zip(frames) {
+            match edit {
+                Edit::Append => {
+                    list.push(next);
+                    next += 1;
+                }
+                Edit::AppendTwice => {
+                    list.extend([next, next]);
+                    next += 1;
+                }
+                Edit::AppendShown(at) if !list.is_empty() => {
+                    list.push(list[at % list.len()]);
+                }
+                Edit::Restore => {
+                    if let Some(key) = removed.pop()
+                        && !list.contains(&key)
+                    {
+                        list.push(key);
+                    }
+                }
+                Edit::Insert(at) => {
+                    list.insert(at % (list.len() + 1), next);
+                    next += 1;
+                }
+                Edit::Remove(at) if !list.is_empty() => {
+                    removed.push(list.remove(at % list.len()));
+                }
+                Edit::Move(from, to) if !list.is_empty() => {
+                    let key = list.remove(from % list.len());
+                    list.insert(to % (list.len() + 1), key);
+                }
+                _ => {}
+            }
+            if show {
+                set_items.set(list.clone());
+                harness.advance(Duration::from_millis(16));
+            }
+        }
+        set_items.set(list.clone());
+        harness.frame();
+        for _ in 0..600 {
+            if !harness.app().is_animating() {
+                break;
+            }
+            harness.advance(Duration::from_millis(16));
+        }
+        let mut fresh = bands(move || list.clone(), false);
+        fresh.frame();
+        harness.assert_matches(&fresh);
+    }
 }

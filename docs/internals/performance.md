@@ -139,6 +139,18 @@ taskset -c 0 target/release/smudge-bench \
     --warmup 30 --frames 1970 --repeats 3 --out code-stream.jsonl
 ```
 
+A keyed loop, `for_each` and the keyed column built on it, keeps the key
+list it showed last. When the new list is longer and starts with that list,
+compared key by key in order without hashing, and no row is fading out,
+the loop mounts only the new keys' rows and adds them after the others.
+It hashes only the new keys, keeps every existing row and its place, and
+leaves the slot's children in their order without setting them again.
+Appending one item to 2,000 went from 12,006 key hashes, 6,097 key
+comparisons and 4,003 key clones to 4 hashes, about 2,000 comparisons and
+2 clones, with hot reload on. Any other change, or an appended key that is
+already shown, takes the full path, which hashes every key and diffs the
+whole list.
+
 ## On a desktop, GPU renderer
 
 The same machine with the `gpu` feature. Headless frames drew on a GTX 1060, window frames on the processor's integrated GPU. The GPU renderer draws the whole frame either way.

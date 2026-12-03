@@ -4294,6 +4294,71 @@ pub fn show<E: IntoElement>(
     element
 }
 
+/// The hash counts of the keys a keyed loop shows, which decide whether a
+/// row goes by the hash of its key.
+#[cfg(all(feature = "hot-reload", target_os = "linux"))]
+type RowNames = HashMap<u64, usize>;
+
+/// Nothing, since rows go by no name without hot reload.
+#[cfg(not(all(feature = "hot-reload", target_os = "linux")))]
+type RowNames = ();
+
+/// The names of the rows `keys` appends to `shown`, or `None` unless `keys`
+/// is `shown` followed by new keys that the mounted rows, the fading rows and
+/// each other leave unique.
+///
+/// The keys `shown` already has are compared in order and never hashed, so
+/// an append costs in proportion to `shown` in comparisons and to the new
+/// keys in hashing. On success, `names` counts the new keys.
+fn appended_rows<K: Eq + Hash + Clone + 'static>(
+    keys: &[K],
+    shown: &[K],
+    exiting: &[(K, WidgetId)],
+    mounted: &HashMap<K, (WidgetId, Owner)>,
+    names: &mut RowNames,
+) -> Option<Vec<Option<RowKey>>> {
+    if keys.len() <= shown.len() || !exiting.is_empty() || keys[..shown.len()] != *shown {
+        return None;
+    }
+    let added = &keys[shown.len()..];
+    let mut fresh: HashSet<&K> = HashSet::with_capacity(added.len());
+    if !added
+        .iter()
+        .all(|key| !mounted.contains_key(key) && fresh.insert(key))
+    {
+        return None;
+    }
+    #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+    {
+        let hashes: Vec<u64> = added.iter().map(crate::reactive::carry::name_of).collect();
+        let mut seen: HashSet<u64> = HashSet::with_capacity(hashes.len());
+        if !hashes
+            .iter()
+            .all(|hash| !names.contains_key(hash) && seen.insert(*hash))
+        {
+            return None;
+        }
+        Some(
+            added
+                .iter()
+                .zip(hashes)
+                .map(|(key, hash)| {
+                    names.insert(hash, 1);
+                    Some(RowKey::Hashed(
+                        hash,
+                        crate::reactive::carry::RowIdentity::of(key),
+                    ))
+                })
+                .collect(),
+        )
+    }
+    #[cfg(not(all(feature = "hot-reload", target_os = "linux")))]
+    {
+        let () = names;
+        Some(vec![None; added.len()])
+    }
+}
+
 /// Mounts one child per key of the list that `items` returns, keeping the
 /// children that survive a change mounted and in place.
 ///
@@ -4363,30 +4428,53 @@ where
             // before its row's fade ends brings the row back.
             let exiting: Rc<RefCell<Vec<(K, WidgetId)>>> = Rc::new(RefCell::new(Vec::new()));
             let shown: Rc<RefCell<Vec<WidgetId>>> = Rc::new(RefCell::new(Vec::new()));
+            let shown_keys: Rc<RefCell<Vec<K>>> = Rc::new(RefCell::new(Vec::new()));
+            let shown_names: Rc<RefCell<RowNames>> = Rc::default();
             RenderEffect::new_unwrapped(move || {
                 let items = items();
                 let keys: Vec<K> = items.iter().map(|item| key(item)).collect();
-                // The last occurrence of a key decides where its row goes, so
-                // a duplicate keeps one row and the earlier ones are skipped.
-                let mut last: HashMap<K, usize> = HashMap::with_capacity(keys.len());
-                for (at, item_key) in keys.iter().enumerate() {
-                    last.insert(item_key.clone(), at);
-                }
-                debug_assert!(
-                    last.len() == keys.len(),
-                    "for_each found a duplicate key, but the keys of a list must be unique"
-                );
                 let child_queue = queue.clone();
                 let mounted = Rc::clone(&mounted);
                 let exiting = Rc::clone(&exiting);
                 let shown = Rc::clone(&shown);
+                let shown_keys = Rc::clone(&shown_keys);
+                let shown_names = Rc::clone(&shown_names);
                 let row = Rc::clone(&row);
                 queue.push(Box::new(move |tree| {
                     let mut mounted = mounted.borrow_mut();
                     let mut exiting = exiting.borrow_mut();
                     let mut shown = shown.borrow_mut();
+                    let mut shown_keys = shown_keys.borrow_mut();
+                    let mut shown_names = shown_names.borrow_mut();
 
                     exiting.retain(|(_, child)| tree.contains(*child));
+                    let appended =
+                        appended_rows(&keys, &shown_keys, &exiting, &mounted, &mut shown_names);
+                    if let Some(names) = appended {
+                        let from = shown_keys.len();
+                        for ((item, item_key), name) in
+                            items.into_iter().zip(keys).skip(from).zip(names)
+                        {
+                            let row = Rc::clone(&row);
+                            if let Some((child, owner)) =
+                                mount_under_slot(slot, tree, &child_queue, name, move || row(item))
+                            {
+                                mounted.insert(item_key.clone(), (child, owner));
+                                shown.push(child);
+                                shown_keys.push(item_key);
+                            }
+                        }
+                        return;
+                    }
+
+                    let mut last: HashMap<K, usize> = HashMap::with_capacity(keys.len());
+                    for (at, item_key) in keys.iter().enumerate() {
+                        last.insert(item_key.clone(), at);
+                    }
+                    debug_assert!(
+                        last.len() == keys.len(),
+                        "for_each found a duplicate key, but the keys of a list must be unique"
+                    );
                     mounted.retain(|key, (child, owner)| {
                         let kept = last.contains_key(key);
                         if !kept {
@@ -4402,29 +4490,29 @@ where
                     // key of the list hashes alike, since two rows of one
                     // name could take each other's carried values.
                     #[cfg(all(feature = "hot-reload", target_os = "linux"))]
-                    let names: HashMap<u64, usize> = {
-                        let mut names = HashMap::with_capacity(keys.len());
+                    let names: &HashMap<u64, usize> = {
+                        shown_names.clear();
                         for item_key in &keys {
-                            *names
+                            *shown_names
                                 .entry(crate::reactive::carry::name_of(item_key))
                                 .or_default() += 1;
                         }
-                        names
+                        &shown_names
                     };
                     let mut children = Vec::with_capacity(last.len() + exiting.len());
-                    for (at, (item, item_key)) in items.into_iter().zip(keys).enumerate() {
-                        if last[&item_key] != at {
+                    for (at, (item, item_key)) in items.into_iter().zip(keys.iter()).enumerate() {
+                        if last[item_key] != at {
                             continue;
                         }
                         // A row's owners go by its key, so a carried value
                         // finds its row wherever the rows moved.
                         #[cfg(all(feature = "hot-reload", target_os = "linux"))]
                         let name = {
-                            let hash = crate::reactive::carry::name_of(&item_key);
+                            let hash = crate::reactive::carry::name_of(item_key);
                             Some(if names[&hash] == 1 {
                                 RowKey::Hashed(
                                     hash,
-                                    crate::reactive::carry::RowIdentity::of(&item_key),
+                                    crate::reactive::carry::RowIdentity::of(item_key),
                                 )
                             } else {
                                 RowKey::Ambiguous
@@ -4432,7 +4520,7 @@ where
                         };
                         #[cfg(not(all(feature = "hot-reload", target_os = "linux")))]
                         let name = None;
-                        let child = match mounted.get(&item_key) {
+                        let child = match mounted.get(item_key) {
                             Some((child, owner)) => {
                                 // A key another key of the list came to hash
                                 // like leaves the row it names unkeyed too.
@@ -4442,7 +4530,7 @@ where
                             None => {
                                 let back = exiting
                                     .iter()
-                                    .position(|(key, _)| *key == item_key)
+                                    .position(|(key, _)| key == item_key)
                                     .map(|at| exiting.remove(at).1)
                                     .and_then(|child| {
                                         tree.cancel_exit(child).map(|owner| (child, owner))
@@ -4504,6 +4592,7 @@ where
                         tree.set_children(slot, children.clone());
                         *shown = children;
                     }
+                    *shown_keys = keys;
                 }));
             })
         }),
