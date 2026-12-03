@@ -41,6 +41,8 @@ impl CodeText {
 
     /// One line without its terminating line feed.
     pub(crate) fn line(&self, index: usize) -> Option<String> {
+        #[cfg(test)]
+        LINE_READS.set(LINE_READS.get() + 1);
         let storage = self.0.borrow();
         let start = *storage.starts.get(index)?;
         let end = storage
@@ -54,6 +56,12 @@ impl CodeText {
                 .unwrap_or(&storage.text[start..end])
                 .to_owned(),
         )
+    }
+
+    /// Whether `other` is this same text rather than an equal copy, so
+    /// every line it had before is unchanged but the last.
+    pub(crate) fn shares(&self, other: &CodeText) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
     }
 
     /// A copy of the full code text, including line endings.
@@ -77,6 +85,12 @@ impl CodeText {
         );
         storage.text.push_str(text);
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times [`CodeText::line`] has read a line on this thread.
+    pub(crate) static LINE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl From<String> for CodeText {

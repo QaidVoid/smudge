@@ -140,6 +140,13 @@ block still visits every line on each pass, and the walk over the
 rectangles still visits every node, so the layout pass stays linear in
 the number of lines.
 
+Each code line reads its text from a signal of its own. The block keeps
+one signal per line and, on an append, reads again only the line that was
+last and the lines the append added, writing a signal only when its text
+changed. A push therefore recomputes the text of those few lines rather
+than of every line. The keyed loop still rebuilds its list of line keys
+on each push, so the flush stays slightly linear in the number of lines.
+
 Reproduce the native measurement after building `smudge-bench` in release
 mode, choosing a logical CPU allowed by the process's affinity:
 

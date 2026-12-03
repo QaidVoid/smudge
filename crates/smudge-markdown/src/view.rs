@@ -23,7 +23,7 @@ use smudge_widgets::{
     ScrollAxis, ScrollExt, button, canvas, image, row, scroll, virtual_column_keyed,
 };
 
-use crate::model::{Inline, Node};
+use crate::model::{CodeText, Inline, Node};
 use crate::source::{
     BlockKey, Leaf, MarkdownSource, children_at, inlines_at, leaf_at, node_at, node_start,
 };
@@ -543,28 +543,73 @@ impl View {
     /// the same few questions every time, which the layout engine answers
     /// from what it kept, so a push that adds a line measures little more
     /// than the new line.
+    ///
+    /// Each line reads its own text signal. The block writes a line's
+    /// signal only when that line's text changes, which while the block
+    /// streams is the last line before a push and the lines it adds, so a
+    /// push recomputes those lines and not the others.
     fn code_lines(&self, path: Rc<[u32]>) -> Element<Slot> {
+        let lines = Rc::new(RefCell::new(CodeLines {
+            owner: Owner::current(),
+            ..CodeLines::default()
+        }));
+        let count = RwSignal::new(0usize);
         let nodes = self.nodes.clone();
         let at = Rc::clone(&path);
+        let written = Rc::clone(&lines);
+        let total = count.clone();
+        RenderEffect::new(move || {
+            let code = nodes.with(|nodes| match node_at(nodes, &at) {
+                Some(Node::Code { text, .. }) => Some(text.clone()),
+                _ => None,
+            });
+            let len = written.borrow_mut().update(code);
+            if total.read(|total| *total != len) {
+                total.set(len);
+            }
+        });
         let view = self.clone();
         let style = current_text_style();
         for_each(
-            move || {
-                nodes.with(|nodes| match node_at(nodes, &at) {
-                    Some(Node::Code { text, .. }) => (0..text.lines_len() as u32).collect(),
-                    _ => Vec::new(),
-                })
-            },
+            move || (0..count.get() as u32).collect(),
             |line| *line,
             move |line| {
+                let text = lines
+                    .borrow()
+                    .texts
+                    .get(line as usize)
+                    .cloned()
+                    .unwrap_or_else(|| RwSignal::new(String::new()));
                 let mut line_path = path.to_vec();
                 line_path.push(line);
-                view.leaf(Rc::from(line_path), 1.0)
+                view.code_line(&line_path, text)
                     .min_height(px(style.size * style.line_height))
             },
         )
         .display(Display::Block)
         .align_items(Align::Start)
+    }
+
+    /// One code line at `path`, selectable as one leaf, showing `text`.
+    fn code_line(&self, path: &[u32], text: RwSignal<String>) -> Element<RichText> {
+        let key = self
+            .nodes
+            .read(|nodes| leaf_at(self.block.generation, nodes, path));
+        let line = rich_text(move || {
+            text.with(|text| {
+                Rc::from(vec![Span::new(
+                    text.clone(),
+                    SpanStyle {
+                        monospace: true,
+                        ..SpanStyle::default()
+                    },
+                )])
+            })
+        });
+        match key {
+            Some(key) => line.selectable(key),
+            None => line,
+        }
     }
 
     /// A list's items, each a marker beside the item's nodes.
@@ -835,6 +880,59 @@ struct Inlines {
     loaded: RefCell<Vec<(String, ImageSource)>>,
 }
 
+/// The text of each line of one code block, as its lines last showed it.
+#[derive(Default)]
+struct CodeLines {
+    /// The block's owner, under which every line signal is created, so the
+    /// signals are disposed with the block. A line dropped by a shorter
+    /// text stays owned by the block until then, since a signal has no
+    /// dispose of its own.
+    owner: Option<Owner>,
+    /// The code text the lines were last read from.
+    code: Option<CodeText>,
+    /// One signal per line, holding the line's text.
+    texts: Vec<RwSignal<String>>,
+}
+
+impl CodeLines {
+    /// Brings the line signals up to `code` and returns its line count.
+    ///
+    /// When `code` is the text read last time, appending left every line
+    /// unchanged but the last one read, so only that line and the lines
+    /// after it are read again. Otherwise every line is.
+    fn update(&mut self, code: Option<CodeText>) -> usize {
+        let len = code.as_ref().map_or(0, CodeText::lines_len);
+        let appended = matches!((&self.code, &code), (Some(old), Some(new)) if old.shares(new));
+        let from = if appended {
+            self.texts.len().saturating_sub(1)
+        } else {
+            0
+        };
+        self.texts.truncate(len);
+        if let Some(code) = &code {
+            for index in from..len {
+                let text = code.line(index).unwrap_or_default();
+                match self.texts.get(index) {
+                    Some(line) => {
+                        if line.read(|line| *line != text) {
+                            line.set(text);
+                        }
+                    }
+                    None => {
+                        let line = match &self.owner {
+                            Some(owner) => owner.with(|| RwSignal::new(text)),
+                            None => RwSignal::new(text),
+                        };
+                        self.texts.push(line);
+                    }
+                }
+            }
+        }
+        self.code = code;
+        len
+    }
+}
+
 impl Inlines {
     /// The spans that show `runs`. The runs of one link share one handler,
     /// so the paragraph keeps them one link where styles divide it.
@@ -991,3 +1089,7 @@ fn task_marker(checked: bool) -> Element<Panel> {
             ),
     )
 }
+
+#[cfg(test)]
+#[path = "view_tests.rs"]
+mod tests;
