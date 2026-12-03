@@ -10,7 +10,7 @@ use smudge_core::geometry::{Point, Size};
 use smudge_core::path::{LineCap, LineJoin, Path, Stroke};
 use smudge_core::reactive::{Memo, RenderEffect, RwSignal, prelude::*};
 use smudge_core::semantics::{Announcer, Politeness, Role};
-use smudge_core::style::{Align, Justify, pct, px};
+use smudge_core::style::{Align, Display, Justify, Track, pct, px};
 use smudge_core::theme::{ColorToken, RadiusToken};
 use smudge_core::widget::{Panel, panel};
 use smudge_core::window;
@@ -140,6 +140,10 @@ impl MarkdownOptions {
 
 /// The height a block is assumed to have before it is measured.
 const ESTIMATE: f32 = 32.0;
+
+/// How many times the font size a table column may grow to before its
+/// cells wrap.
+const COLUMN_CAP: f32 = 40.0;
 
 /// The space between two blocks, and between the blocks inside a list
 /// item or a quote.
@@ -611,67 +615,74 @@ impl View {
         .width(pct(100.0))
     }
 
-    /// A table's rows, the header first, each a row of equal cells.
-    fn table(&self, path: Rc<[u32]>) -> Element<Slot> {
+    /// A table's cells, the header row first, in a grid whose columns are
+    /// as wide as their widest cell up to [`COLUMN_CAP`] times the font
+    /// size, inside a horizontal scroll for a table wider than the view.
+    fn table(&self, path: Rc<[u32]>) -> Element<Panel> {
         let nodes = self.nodes.clone();
         let at = Rc::clone(&path);
+        let columns_at = Rc::clone(&path);
+        let columns_of = self.nodes.clone();
         let view = self.clone();
-        for_each(
+        let cap = current_text_style().size * COLUMN_CAP;
+        let grid = for_each(
             move || {
                 nodes.with(|nodes| match node_at(nodes, &at) {
                     Some(Node::Table { head, rows, .. }) => std::iter::once(head)
                         .chain(rows.iter())
                         .enumerate()
-                        .map(|(row, cells)| (row as u32, cells.len() as u32))
+                        .flat_map(|(row, cells)| {
+                            (0..cells.len() as u32).map(move |column| (row as u32, column))
+                        })
                         .collect(),
                     _ => Vec::new(),
                 })
             },
             |entry| *entry,
-            move |(row_index, columns)| {
-                let mut cells = row().width(pct(100.0));
-                for column in 0..columns {
-                    let mut cell: Vec<u32> = path.to_vec();
-                    cell.extend([row_index, column]);
-                    let text = view.leaf(Rc::from(cell));
-                    let text = if row_index == 0 {
-                        text.weight(FontWeight::BOLD)
-                    } else {
-                        text
-                    };
-                    let nodes = view.nodes.clone();
-                    let at = Rc::clone(&path);
-                    cells = cells.child(
-                        panel()
-                            .column()
-                            .align_items(move || {
-                                nodes.with(|nodes| match node_at(nodes, &at) {
-                                    Some(Node::Table { alignments, .. }) => {
-                                        match alignments.get(column as usize) {
-                                            Some(Alignment::Center) => Align::Center,
-                                            Some(Alignment::Right) => Align::End,
-                                            _ => Align::Start,
-                                        }
-                                    }
-                                    _ => Align::Start,
-                                })
-                            })
-                            .min_width(px(0.0))
-                            .grow(1.0)
-                            .basis(px(0.0))
-                            .padding(px(6.0))
-                            .border(1.0)
-                            .border_color(ColorToken::BORDER)
-                            .child(text),
-                    );
-                }
-                cells
+            move |(row_index, column)| {
+                let mut cell: Vec<u32> = path.to_vec();
+                cell.extend([row_index, column]);
+                let text = view.leaf(Rc::from(cell));
+                let text = if row_index == 0 {
+                    text.weight(FontWeight::BOLD)
+                } else {
+                    text
+                };
+                let nodes = view.nodes.clone();
+                let at = Rc::clone(&path);
+                panel()
+                    .justify_content(move || {
+                        nodes.with(|nodes| match node_at(nodes, &at) {
+                            Some(Node::Table { alignments, .. }) => {
+                                match alignments.get(column as usize) {
+                                    Some(Alignment::Center) => Justify::Center,
+                                    Some(Alignment::Right) => Justify::End,
+                                    _ => Justify::Start,
+                                }
+                            }
+                            _ => Justify::Start,
+                        })
+                    })
+                    .align_items(Align::Start)
+                    .max_width(px(cap))
+                    .padding(px(6.0))
+                    .border(1.0)
+                    .border_color(ColorToken::BORDER)
+                    .child(text)
             },
         )
-        .column()
-        .width(pct(100.0))
+        .display(Display::Grid)
+        .grid_columns(move || {
+            columns_of.with(|nodes| match node_at(nodes, &columns_at) {
+                Some(Node::Table { head, .. }) => vec![Track::MaxContent; head.len()],
+                _ => Vec::new(),
+            })
+        })
         .border(1.0)
-        .border_color(ColorToken::BORDER)
+        .border_color(ColorToken::BORDER);
+        panel()
+            .width(pct(100.0))
+            .child(scroll(grid).axis(ScrollAxis::Horizontal))
     }
 
     /// Keeps a mounted source while its destination stays the same.

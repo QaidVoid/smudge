@@ -886,27 +886,23 @@ fn a_streamed_task_marker_replaces_its_bullet_and_keeps_its_name_current() {
 }
 
 #[test]
-fn table_headers_and_body_text_align_with_their_columns() {
+fn table_body_text_aligns_within_columns_its_headers_size() {
     let source = MarkdownSource::new();
-    source.push("| L | C | R | N |\n|:---|:---:|---:|---|\n| a | b | c | d |\n");
+    source.push("| Left | Center | Right | Default |\n|:---|:---:|---:|---|\n| a | b | c | d |\n");
     let (mut harness, _) = view_of(&source);
     let rects = shown_paragraphs(&mut harness);
     assert_eq!(rects.len(), 8);
-    let column_width = (WINDOW.0 - 2.0) / 4.0;
-    for row in rects.as_chunks::<4>().0 {
-        for (column, text) in row.iter().enumerate() {
-            let left = 1.0 + column_width * column as f32 + 7.0;
-            let right = 1.0 + column_width * (column + 1) as f32 - 7.0;
-            let (actual, expected) = match column {
-                1 => ((text.x0 + text.x1) / 2.0, (left + right) / 2.0),
-                2 => (text.x1, right),
-                _ => (text.x0, left),
-            };
-            assert!(
-                (actual - expected).abs() <= 1.0,
-                "column {column}: {text:?}, expected {expected}"
-            );
-        }
+    let (head, body) = rects.split_at(4);
+    for (column, (head, text)) in head.iter().zip(body).enumerate() {
+        let (actual, expected) = match column {
+            1 => ((text.x0 + text.x1) / 2.0, (head.x0 + head.x1) / 2.0),
+            2 => (text.x1, head.x1),
+            _ => (text.x0, head.x0),
+        };
+        assert!(
+            (actual - expected).abs() <= 1.0,
+            "column {column}: {text:?}, header {head:?}"
+        );
     }
 }
 
