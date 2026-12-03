@@ -677,16 +677,23 @@ fn apply_ambient_style(label: &mut Label, mut ambient: TextStyle) -> Dirty {
     Dirty::Layout
 }
 
+/// How far past a definite width a line may run before it wraps.
+///
+/// A parent sized to the label's one-line width hands that width back after
+/// adding and subtracting its padding and border, which can come back a
+/// rounding error short of the text and wrap it at its last space.
+const WRAP_TOLERANCE: f32 = 0.01;
+
 /// The maximum width a layout wraps at for the space offered on the x axis.
 ///
-/// A definite space wraps the text at that width, a max-content request lays
-/// it out on one line, and a min-content request wraps it at every
-/// opportunity. `measure` answers min-content from its own cache before it
-/// gets here, so the last arm only keeps the mapping right for any other
-/// caller.
+/// A definite space wraps the text at that width, give or take
+/// [`WRAP_TOLERANCE`], a max-content request lays it out on one line, and a
+/// min-content request wraps it at every opportunity. `measure` answers
+/// min-content from its own cache before it gets here, so the last arm only
+/// keeps the mapping right for any other caller.
 fn wrap_width(space: AvailableSpace) -> Option<f32> {
     match space {
-        AvailableSpace::Definite(width) => Some(width),
+        AvailableSpace::Definite(width) => Some(width + WRAP_TOLERANCE),
         AvailableSpace::MaxContent => None,
         AvailableSpace::MinContent => Some(0.0),
     }
