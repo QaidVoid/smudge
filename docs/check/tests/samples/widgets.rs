@@ -187,6 +187,31 @@ fn keyed() {
 }
 
 #[test]
+fn jumping_to_an_item() {
+    use std::rc::Rc;
+
+    use smudge::prelude::*;
+
+    let items: RwSignal<Rc<[u32]>> = RwSignal::new((0..100_u32).collect());
+    let reveal = RwSignal::new(None);
+    let following = RwSignal::new(true);
+
+    let list = virtual_list_keyed_revealing(
+        move || items.get(),
+        |item| *item,
+        24.0,
+        |item| label(format!("Item {item}")),
+        reveal.clone(),
+    )
+    .follow_end(following)
+    .height(px(240.0));
+
+    let page = column()
+        .child(button("Jump to item 70").on_press(move || reveal.set(Some(70))))
+        .child(list);
+}
+
+#[test]
 fn canvas_sample() {
     use smudge::core::path::{Dash, LineCap};
 
@@ -423,11 +448,14 @@ fn tabs_sample() {
         .tab("Textures", || label("The texture browser"));
 }
 
-fn stat(title: &'static str, value: RwSignal<u32>) -> Element<Panel> {
-    column()
-        .padding(px(12.0))
-        .corner_radius(RadiusToken::MEDIUM)
-        .background(ColorToken::SURFACE)
-        .child(label(title).text_color(ColorToken::TEXT_MUTED))
-        .child(label(move || value.get().to_string()).text_size(24.0))
+#[test]
+fn custom_component() {
+    fn stat(title: &'static str, value: RwSignal<u32>) -> Element<Panel> {
+        column()
+            .padding(px(12.0))
+            .corner_radius(RadiusToken::MEDIUM)
+            .background(ColorToken::SURFACE)
+            .child(label(title).text_color(ColorToken::TEXT_MUTED))
+            .child(label(move || value.get().to_string()).text_size(24.0))
+    }
 }

@@ -5,7 +5,7 @@
 //! - drag the dividers, use the arrow keys, Home and End on a focused one,
 //!   and double-click one to put it back where it started;
 //! - watch the log grow at its end, scroll it up to stop following, and
-//!   press "Follow" to jump back;
+//!   press "First entry" to reveal the start, or "Follow" to jump back;
 //! - drag across the paragraphs on the right, or click one and extend the
 //!   selection with Shift and the arrow keys, then copy it;
 //! - look at the monospace spans, whose bold and italic have no face of
@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use smudge::core::timer::every;
 use smudge::prelude::*;
-use smudge::widgets::{ScrollExt, virtual_list_keyed};
+use smudge::widgets::{ScrollExt, virtual_list_keyed_revealing};
 
 /// One span of a paragraph: its text, its weight, and whether it is italic
 /// and monospace.
@@ -104,6 +104,8 @@ fn main() -> Result<(), PlatformError> {
 fn log_pane() -> Element<Panel> {
     let entries: RwSignal<Rc<[u32]>> = RwSignal::new(Rc::from([]));
     let following = RwSignal::new(true);
+    let reveal = RwSignal::new(None);
+    let first = reveal.clone();
     let grow = entries.clone();
     every(LOG_PERIOD, move || {
         grow.update(|entries| {
@@ -133,14 +135,16 @@ fn log_pane() -> Element<Panel> {
                     let state = if shown.get() { "following" } else { "paused" };
                     format!("{} lines, {state}", counted.with(|entries| entries.len()))
                 }))
+                .child(button("First entry").on_press(move || first.set(Some(0))))
                 .child(button("Follow").on_press(move || jump.set(true))),
         )
         .child(
-            virtual_list_keyed(
+            virtual_list_keyed_revealing(
                 move || entries.get(),
                 |entry| *entry,
                 24.0,
                 |entry| log_line(*entry),
+                reveal,
             )
             .follow_end(following)
             .width(pct(100.0))

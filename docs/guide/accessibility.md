@@ -13,7 +13,7 @@ Every widget that has a meaning reports a role, and a name or a value:
 | `text_input` | Text input | Its placeholder, with the current text as its value, and line by line with its caret and selection |
 | `text_area` | Multi-line text input | Its placeholder, with the current text as its value, and line by line with its caret and selection |
 | `scroll` | Scroll view | None by default |
-| `virtual_list`, `virtual_list_keyed` | Scroll view holding a list, with how many rows the list has | None by default. Each mounted row is a list item with its place among all the rows. |
+| `virtual_list`, `virtual_list_keyed`, `virtual_list_keyed_revealing` | Scroll view holding a list, with how many rows the list has | None by default. Each mounted row is a list item with its place among all the rows. |
 | `virtual_column_keyed` | Scroll view | None by default. The rows report only their own content, with no list around them. |
 | The window | Window | The window title |
 

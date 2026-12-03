@@ -307,6 +307,38 @@ Pick the fixed `virtual_list` when every row is the same height and the items ar
 
 Both tell a screen reader that they hold a list, with how many items it has. Content that is not a list, such as the blocks of a long document, wants `virtual_column_keyed`, which takes the same arguments and behaves the same way but reports no list, so a reader reads the content as it is.
 
+#### Jumping to an item
+
+Use `virtual_list_keyed_revealing` when a button, search result or other action should bring an item into view by its key, even if its row is not mounted:
+
+```rust
+use std::rc::Rc;
+
+use smudge::prelude::*;
+
+let items: RwSignal<Rc<[u32]>> = RwSignal::new((0..100_u32).collect());
+let reveal = RwSignal::new(None);
+let following = RwSignal::new(true);
+
+let list = virtual_list_keyed_revealing(
+    move || items.get(),
+    |item| *item,
+    24.0,
+    |item| label(format!("Item {item}")),
+    reveal.clone(),
+)
+.follow_end(following)
+.height(px(240.0));
+
+let page = column()
+    .child(button("Jump to item 70").on_press(move || reveal.set(Some(70))))
+    .child(list);
+```
+
+Writing `Some(key)` requests the row. The list scrolls the least distance needed: a row above the viewport aligns to its top, and a row below it aligns to its bottom. A row already fully visible does not move. A row taller than the viewport shows the corresponding edge, and one that already covers the whole viewport aligns to its top.
+
+The list resets the signal to `None` after consuming the request. A key missing from a nonempty, measured list clears the request without scrolling. While the list is empty or the viewport height is not yet measured, the request stays pending until both items and a height are available. A reveal whose resulting offset is before the end writes `false` to the `follow_end` signal, so the requested row stays in view as more items arrive. Setting that follow signal back to `true` resumes following.
+
 ## Canvas
 
 `canvas(draw)` draws whatever its closure paints: lines, curves and shapes, rectangles and text, in its own coordinates, with the origin at the top left of its content box. The closure runs again when a signal it read changes, or when the canvas moves or resizes, so a selection box, a grid or a gizmo follows its state. `painter.theme()` gives the window's theme, so a canvas can draw in its tokens' colors, and a canvas that asked for it draws again when the theme changes:
