@@ -41,6 +41,49 @@ The source divides into top-level blocks: paragraphs, headings, lists, quotes, c
 
 A reference link whose definition has not arrived shows its source text, `[like this]`. When a later block brings the definition, only the blocks that cite its label update, and nothing above or below them mounts again.
 
+## Markdown inside a row
+
+Use `markdown_blocks` for many short documents, such as messages in a
+transcript. It renders every block in a plain column at its natural height,
+which grows as the source grows. The outer keyed list measures each row
+and owns the vertical scroll, including following its end. Pass `transcript`
+as the app's build closure, so the list is built inside the app's owner:
+
+```rust
+use std::rc::Rc;
+
+use smudge::markdown::{MarkdownOptions, MarkdownSource, markdown_blocks};
+use smudge::prelude::*;
+
+let reply = MarkdownSource::new();
+reply.push("**Done.** Three tests passed.");
+let shown = reply.clone();
+let transcript = move || {
+    let messages: RwSignal<Rc<[(u64, MarkdownSource)]>> =
+        RwSignal::new(Rc::from([(1, shown.clone())]));
+    virtual_list_keyed(
+        move || messages.get(),
+        |(id, _)| *id,
+        64.0,
+        |(_, source)| markdown_blocks(source, MarkdownOptions::default()),
+    )
+    .height(px(480.0))
+    .follow_end(RwSignal::new(true))
+};
+
+reply.push("\n\nThe reply keeps growing.");
+```
+
+Selection and copy work across blocks within each message's block view,
+but not across separate rows of the outer list. `follow_end` on
+`MarkdownOptions` is ignored by `markdown_blocks`. Set it on the outer
+list instead. Links, image resolution and block announcements behave as
+in `markdown`. Code blocks still have their horizontal scroll view.
+
+Pick `markdown()` for one long document: it scrolls and virtualizes its
+blocks. `markdown_blocks` mounts all blocks of each visible message, so
+use it for short documents whose rows the outer list virtualizes.
+
 ## What renders
 
 Headings, paragraphs, emphasis, strong text, strikethrough (`~~text~~`), inline code, links, bullet and numbered lists, read-only task checkboxes (`- [ ]` and `- [x]`), block quotes, fenced and indented code, thematic breaks and tables render. Task checkboxes show their checked state but cannot be toggled. Table columns align left, center or right according to the delimiter row (`:---`, `:---:` or `---:`). Inline code chips use the existing `SURFACE_HOVER` theme token in both light and dark themes. HTML shows as its source. Images show their descriptions unless you supply an image resolver. Every line ending, a carriage return or a carriage return and line feed included, reads as a line feed.

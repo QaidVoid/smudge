@@ -17,4 +17,4 @@ mod split;
 mod view;
 
 pub use source::MarkdownSource;
-pub use view::{MarkdownOptions, markdown};
+pub use view::{MarkdownOptions, markdown, markdown_blocks};

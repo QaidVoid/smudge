@@ -54,3 +54,29 @@ fn resolving_a_standalone_image() {
     });
     let view = markdown(&source, options);
 }
+
+#[test]
+fn markdown_inside_a_row() {
+    use std::rc::Rc;
+
+    use smudge::markdown::{MarkdownOptions, MarkdownSource, markdown_blocks};
+    use smudge::prelude::*;
+
+    let reply = MarkdownSource::new();
+    reply.push("**Done.** Three tests passed.");
+    let shown = reply.clone();
+    let transcript = move || {
+        let messages: RwSignal<Rc<[(u64, MarkdownSource)]>> =
+            RwSignal::new(Rc::from([(1, shown.clone())]));
+        virtual_list_keyed(
+            move || messages.get(),
+            |(id, _)| *id,
+            64.0,
+            |(_, source)| markdown_blocks(source, MarkdownOptions::default()),
+        )
+        .height(px(480.0))
+        .follow_end(RwSignal::new(true))
+    };
+
+    reply.push("\n\nThe reply keeps growing.");
+}

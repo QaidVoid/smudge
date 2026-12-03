@@ -31,7 +31,7 @@ type LinkHandler = Rc<dyn Fn(&str)>;
 /// What a mounted standalone image calls with its parsed destination.
 type ImageResolver = Rc<dyn Fn(&str) -> ImageSource>;
 
-/// How a [`markdown`] view behaves, built with its methods.
+/// How a [`markdown`] or [`markdown_blocks`] view behaves, built with its methods.
 ///
 /// ```
 /// use smudge_core::reactive::RwSignal;
@@ -57,6 +57,8 @@ impl MarkdownOptions {
     /// Keeps the view at the end of the document while `follow` reads
     /// `true`, as [`ScrollExt::follow_end`] describes, so a streamed reply
     /// stays in view as it grows.
+    ///
+    /// Ignored by [`markdown_blocks`], which has no scroll view of its own.
     pub fn follow_end(mut self, follow: RwSignal<bool>) -> MarkdownOptions {
         self.follow = Some(follow);
         self
@@ -120,7 +122,10 @@ const ESTIMATE: f32 = 32.0;
 /// item or a quote.
 const GAP: f32 = 8.0;
 
-/// Shows `source`, growing as it grows.
+/// Shows `source` as one scrollable document, growing as it grows.
+///
+/// Use this for one long document. For many short documents inside a list,
+/// use [`markdown_blocks`] so the outer list owns the vertical scroll.
 ///
 /// The blocks render through a keyed virtual column, which mounts only the
 /// blocks near the viewport and reports no list to the accessibility tree,
@@ -169,6 +174,80 @@ pub fn markdown(source: &MarkdownSource, options: MarkdownOptions) -> Element<Pa
             }
         },
     );
+    if announce {
+        view.announcer(&block_announcer(source))
+    } else {
+        view
+    }
+}
+
+/// Shows every block of `source` in a column with its natural height.
+///
+/// Use this for many short documents inside a list. For one long document,
+/// use [`markdown`], which virtualizes its blocks and scrolls them itself.
+/// This view mounts every block and grows as the source grows. It has no
+/// scroll view of its own, though code blocks still scroll horizontally.
+/// [`MarkdownOptions::follow_end`] is ignored. Set following on the outer
+/// list instead. Links, images and block announcements behave as in
+/// [`markdown`].
+///
+/// Text selects and copies across blocks within this view, but not across
+/// separate rows of the outer list.
+///
+/// Pass `transcript` as the app's build closure so the list is built
+/// inside the app's owner.
+///
+/// ```
+/// use std::rc::Rc;
+///
+/// use smudge_markdown::{MarkdownOptions, MarkdownSource, markdown_blocks};
+/// use smudge_core::reactive::{RwSignal, prelude::*};
+/// use smudge_core::style::px;
+/// use smudge_widgets::{ScrollExt, virtual_list_keyed};
+///
+/// let reply = MarkdownSource::new();
+/// reply.push("**Done.** Three tests passed.");
+/// let shown = reply.clone();
+/// let transcript = move || {
+///     let messages: RwSignal<Rc<[(u64, MarkdownSource)]>> =
+///         RwSignal::new(Rc::from([(1, shown.clone())]));
+///     virtual_list_keyed(
+///         move || messages.get(),
+///         |(id, _)| *id,
+///         64.0,
+///         |(_, source)| markdown_blocks(source, MarkdownOptions::default()),
+///     )
+///     .height(px(480.0))
+///     .follow_end(RwSignal::new(true))
+/// };
+///
+/// reply.push("\n\nThe reply keeps growing.");
+/// ```
+#[track_caller]
+pub fn markdown_blocks(source: &MarkdownSource, options: MarkdownOptions) -> Element<Panel> {
+    let keys = source.clone();
+    let texts = source.clone();
+    let rows = source.clone();
+    let announce = options.announce;
+    let options = Rc::new(options);
+    let view = selection_scope(
+        move || keys.leaves(),
+        move |leaf: &Leaf| texts.leaf_text(leaf),
+        move || {
+            let keys = rows.clone();
+            let blocks = rows.clone();
+            let options = Rc::clone(&options);
+            for_each(
+                move || keys.keys().to_vec(),
+                |key| *key,
+                move |key| block_view(&blocks, key, &options),
+            )
+            .column()
+            .width(pct(100.0))
+            .shrink(0.0)
+        },
+    )
+    .shrink(0.0);
     if announce {
         view.announcer(&block_announcer(source))
     } else {
