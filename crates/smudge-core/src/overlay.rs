@@ -11,6 +11,7 @@
 use crate::geometry::{Point, Rect, Size};
 use crate::input::{Key, KeyEvent};
 use crate::reactive::{RwSignal, prelude::*};
+use crate::style::WritingDirection;
 
 use super::{WidgetId, WidgetTree};
 
@@ -27,6 +28,12 @@ pub enum Placement {
     Below,
     /// Above the node, its left edge on the node's left edge.
     Above,
+    /// Below the node, its end edge on the node's end edge, as a menu at
+    /// the end of a toolbar opens. The end edge is the right one in a
+    /// left-to-right node and the left one in a right-to-left node.
+    BelowEnd,
+    /// Above the node, its end edge on the node's end edge.
+    AboveEnd,
     /// Right of the node, its top on the node's top, as a submenu opens.
     After,
     /// With its top left corner at this point, relative to the top left of
@@ -82,30 +89,42 @@ impl Placement {
 
     /// Returns the top left corner of an overlay of `size` placed this way
     /// against `anchor`, the node's rectangle in window coordinates, inside a
-    /// window of `viewport`.
-    pub(crate) fn place(self, anchor: Rect, size: Size, viewport: Size) -> Point {
+    /// window of `viewport`, where `direction` is the node's writing
+    /// direction.
+    pub(crate) fn place(
+        self,
+        anchor: Rect,
+        size: Size,
+        viewport: Size,
+        direction: WritingDirection,
+    ) -> Point {
         let (width, height) = (size.width, size.height);
         let fits_below = |y: f32| y + height <= viewport.height;
+        let below = || {
+            let above = anchor.y0 - height;
+            if !fits_below(anchor.y1) && above >= 0.0 {
+                above
+            } else {
+                anchor.y1
+            }
+        };
+        let above = || {
+            let above = anchor.y0 - height;
+            if above < 0.0 && fits_below(anchor.y1) {
+                anchor.y1
+            } else {
+                above
+            }
+        };
+        let end = || match direction {
+            WritingDirection::LeftToRight => anchor.x1 - width,
+            WritingDirection::RightToLeft => anchor.x0,
+        };
         let (x, y) = match self {
-            Placement::Below => {
-                let below = anchor.y1;
-                let above = anchor.y0 - height;
-                let y = if !fits_below(below) && above >= 0.0 {
-                    above
-                } else {
-                    below
-                };
-                (anchor.x0, y)
-            }
-            Placement::Above => {
-                let above = anchor.y0 - height;
-                let y = if above < 0.0 && fits_below(anchor.y1) {
-                    anchor.y1
-                } else {
-                    above
-                };
-                (anchor.x0, y)
-            }
+            Placement::Below => (anchor.x0, below()),
+            Placement::Above => (anchor.x0, above()),
+            Placement::BelowEnd => (end(), below()),
+            Placement::AboveEnd => (end(), above()),
             Placement::After => {
                 let after = anchor.x1;
                 let before = anchor.x0 - width;
@@ -283,10 +302,10 @@ impl WidgetTree {
             let Some(host) = self.nodes.get(root).and_then(|node| node.parent) else {
                 continue;
             };
-            let anchor = self
+            let (anchor, direction) = self
                 .nodes
                 .get(host)
-                .map(|node| node.rect)
+                .map(|node| (node.rect, node.resolved_direction))
                 .unwrap_or_default();
             // The layout root's location already holds its margin, so the
             // overlay is placed as its margin box.
@@ -302,7 +321,7 @@ impl WidgetTree {
                     ),
                 })
                 .unwrap_or_default();
-            let origin = placement.place(anchor, size, viewport);
+            let origin = placement.place(anchor, size, viewport, direction);
             if !all && origin == self.overlays[at].origin {
                 continue;
             }

@@ -8,7 +8,7 @@ use smudge_core::element::{Element, Placement, show};
 use smudge_core::geometry::{Color, Point};
 use smudge_core::input::{Handled, Key};
 use smudge_core::reactive::{RwSignal, prelude::*};
-use smudge_core::style::{Edges, Length, Overflow, px};
+use smudge_core::style::{Edges, Length, Overflow, WritingDirection, px};
 use smudge_core::widget::{Panel, panel};
 use smudge_test::Harness;
 
@@ -589,4 +589,28 @@ fn a_dialog_gives_the_focus_back_to_its_opener_or_where_it_was_without_one() {
         Some("Field"),
         "an opener that went with the dialog leaves it where it was"
     );
+}
+
+#[test]
+fn a_below_end_popup_meets_the_end_edge_its_opener_writes_toward() {
+    for (direction, x0) in [
+        (WritingDirection::LeftToRight, 60.0),
+        (WritingDirection::RightToLeft, 100.0),
+    ] {
+        let mut harness = Harness::new(200.0, 120.0, 1.0, move || {
+            panel().child(
+                panel()
+                    .absolute()
+                    .inset(at(100.0, 10.0))
+                    .width(px(40.0))
+                    .height(px(20.0))
+                    .writing_direction(direction)
+                    .overlay(RwSignal::new(true), Placement::BelowEnd, || popup(|| {})),
+            )
+        });
+        harness.frame();
+
+        let ink = harness.ink_bounds().expect("the popup draws");
+        assert_eq!((ink.x0, ink.y0), (x0, 30.0), "{direction:?}");
+    }
 }
