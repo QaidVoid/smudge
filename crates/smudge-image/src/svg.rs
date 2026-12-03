@@ -1,3 +1,4 @@
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -9,12 +10,13 @@ use smudge_core::window;
 
 use crate::cache::Key;
 use crate::decode::{MAX_SIDE, buffer, rgba_len};
-use crate::{
-    FileFormat, ImageError, ImageSource, Job, Source, Waiter, app_cache, start_bytes, submit,
-};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::{FileFormat, submit};
+use crate::{ImageError, ImageSource, Job, Source, Waiter, app_cache, start_bytes};
 
 pub(super) const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn load(path: &Path, size: f32) -> ImageSource {
     let Some(root) = Owner::app_root() else {
         return ImageSource(None);

@@ -13,7 +13,7 @@ use crate::{Decoded, LoadResult, Waiter};
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum Key {
     Bytes(u64, usize),
-    #[cfg(all(feature = "svg", not(target_arch = "wasm32")))]
+    #[cfg(feature = "svg")]
     SvgBytes(u64, usize, u32),
     #[cfg(not(target_arch = "wasm32"))]
     File(PathBuf, Revision, FileFormat),

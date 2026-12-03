@@ -81,7 +81,7 @@ fn svg_from_bytes() {
 
     const ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>"#;
 
-    let icon = image(load_svg_bytes(ICON, 24.0))
+    let build = || image(load_svg_bytes(ICON, 24.0))
         .width(px(24.0))
         .height(px(24.0))
         .tint(ColorToken::ACCENT);

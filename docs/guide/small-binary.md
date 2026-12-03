@@ -133,6 +133,35 @@ stat -c %s target/lists
 
 The defaults row drops `--no-default-features --features ...`. The release profile strips debug information but keeps the symbol table, so the binary is stripped before it is measured. For the size-profile column, set the environment variables from the top of this page, which include `strip = true`, and measure `target/release/examples/lists` directly. Here `--features` works because the build names the `smudge` package itself, with `-p smudge`.
 
+### SVG on WebAssembly
+
+Adding `image-svg` to a headless wasm image loader increased the stripped module by **702,798 bytes uncompressed** and **239,540 bytes with gzip**. These measurements were taken on 2026-12-03 with Rust 1.100.1 (`20ddd0171`), LLVM 23.1.5, and the `wasm32-unknown-unknown` target.
+
+| Feature set | Cargo `.wasm`, bytes | Cargo `.wasm`, gzip bytes | Web `.wasm`, bytes | Web `.wasm`, gzip bytes |
+|---|---:|---:|---:|---:|
+| `bundled-fonts,image` | 867,584 | 289,136 | 513,005 | 209,582 |
+| `bundled-fonts,image,image-svg` | 1,570,382 | 528,676 | 1,174,079 | 454,902 |
+| SVG increase | 702,798 | 239,540 | 661,074 | 245,320 |
+
+Both builds disabled default features, kept `bundled-fonts` enabled, and omitted `window`. The same temporary example exported a `wasm-bindgen` function taking caller-supplied bytes and an optional SVG size. It created an `App` with a panel, started the load inside `App::configure`, advanced four frames, and returned image dimensions and a pixel checksum or loading state. With `image-svg` enabled, a supplied size selected `load_svg_bytes`; otherwise it used `load_image_bytes`. The raster path remained reachable in both builds, so the SVG build did not replace the baseline PNG decoder. The export kept the loading and decoding code reachable without executing the probe.
+
+The Cargo modules used `opt-level=z`, fat LTO, `panic=abort`, one codegen unit, and `strip=true`, the size profile described above. The build command for the temporary `svg_size_probe` example was:
+
+```sh
+CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
+CARGO_PROFILE_RELEASE_LTO=fat \
+CARGO_PROFILE_RELEASE_PANIC=abort \
+CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
+CARGO_PROFILE_RELEASE_STRIP=true \
+cargo build --release --target wasm32-unknown-unknown \
+  -p smudge --example svg_size_probe --no-default-features \
+  --features bundled-fonts,image
+```
+
+The second build changed only the feature list to `bundled-fonts,image,image-svg`. Each Cargo artifact was copied before the next build. The Web columns measure only the resulting wasm module after `wasm-bindgen 0.2.129 --target web`, not its generated JavaScript or TypeScript files. All gzip columns use `gzip 1.15 -n -9`, which omits the original filename and timestamp. No `wasm-opt` pass was applied because that tool was unavailable. The SVG dependency graph used resvg and usvg 0.50.0 without their text, system-font, or raster-image features.
+
+These are retained-code measurements of a minimal loader, not a prediction of a complete application's download size. The panel did not draw text, so enabling `bundled-fonts` did not force all font and text code to survive linking. Existing rendering code, fonts, assets, and the application's reachable SVG operations can change both absolute sizes and the incremental cost. The probe was compiled and processed, not run.
+
 ## Where the bytes go
 
 The defaults row splits into these areas, in bytes of the stripped binary. Each symbol counts toward the area of the crate its name belongs to, and generic code compiled for a crate counts toward that crate. The clipboard row also takes Smudge's own Wayland clipboard client and the data-control protocol code it uses. The unwind tables, relocations and unnamed data are read from the binary's sections.

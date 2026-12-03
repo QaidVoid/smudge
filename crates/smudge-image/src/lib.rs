@@ -11,7 +11,7 @@
 //! mounted image binding reads the source. Animated PNG shows only the
 //! first image. Raster loaders identify a format from its bytes, not a
 //! filename extension. Enable `svg` for sized SVG loads from a file or from
-//! bytes on native targets.
+//! bytes. On wasm, use bytes because local paths are unavailable.
 //!
 //! Each application shares a decoded image cache across its loads. Identical
 //! byte loads reuse cached pixels immediately, and file loads check the path
@@ -51,7 +51,7 @@ mod cache;
 mod decode;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
-#[cfg(all(feature = "svg", not(target_arch = "wasm32")))]
+#[cfg(feature = "svg")]
 mod svg;
 #[cfg(any(target_arch = "wasm32", test))]
 mod web;
@@ -79,7 +79,7 @@ pub fn fuzz_decode(bytes: &[u8]) -> Result<Image, ImageError> {
 
 const MAX_INPUT_BYTES: usize = 64 * 1024 * 1024;
 
-#[cfg(all(fuzzing, feature = "svg", not(target_arch = "wasm32")))]
+#[cfg(all(fuzzing, feature = "svg"))]
 /// Renders SVG input with the loader's limits, without catching panics.
 pub fn fuzz_svg(bytes: &[u8]) -> Result<Image, ImageError> {
     svg::render(bytes, 32)
@@ -103,7 +103,8 @@ pub enum LoadState {
 pub enum ImageError {
     /// The requested file does not exist.
     NotFound,
-    /// The file could not be opened or read. On wasm use [`load_image_bytes`].
+    /// The file could not be opened or read. On wasm, where no path can be
+    /// read, use [`load_image_bytes`] or, for SVG, `load_svg_bytes`.
     Unreadable,
     /// The format is unknown, disabled, or not supported by the decoder.
     UnsupportedFormat,
@@ -285,11 +286,11 @@ pub fn load_svg(path: impl AsRef<Path>, size: f32) -> ImageSource {
 ///
 /// The render is cached by content, length and pixel size, so a source of
 /// equal bytes at the same size is ready at once, and one at another size
-/// renders again. Decoding runs on a worker, never on the UI thread. A call
-/// without an application owner reports [`ImageError::NoApp`].
-///
-/// On wasm, where no SVG is rendered, the bytes go to [`load_image_bytes`],
-/// which reports [`ImageError::UnsupportedFormat`].
+/// renders again. Native rendering runs on a worker. On wasm, rendering
+/// runs on the UI thread through the same queue as raster decoding, with
+/// one queued image processed per application frame. SVG text and image
+/// references are not rendered on either target. A call without an
+/// application owner reports [`ImageError::NoApp`].
 ///
 /// ```
 /// use smudge_core::style::px;
@@ -297,20 +298,13 @@ pub fn load_svg(path: impl AsRef<Path>, size: f32) -> ImageSource {
 /// use smudge_widgets::image;
 ///
 /// const ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>"#;
-/// // In an application: `const ICON: &[u8] = include_bytes!("assets/icon.svg");`
 /// let build = || image(load_svg_bytes(ICON, 24.0))
 ///     .width(px(24.0)).height(px(24.0));
 /// # let _ = build;
 /// ```
 #[cfg(feature = "svg")]
 pub fn load_svg_bytes(bytes: impl AsRef<[u8]> + Into<Vec<u8>>, size: f32) -> ImageSource {
-    #[cfg(not(target_arch = "wasm32"))]
-    return svg::load_bytes(bytes, size);
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = size;
-        load_image_bytes(bytes)
-    }
+    svg::load_bytes(bytes, size)
 }
 
 /// Starts loading owned encoded bytes in the current application.
@@ -531,7 +525,7 @@ impl FileFormat {
 
 enum Job {
     Bytes(Arc<Cache>, Key, Vec<u8>),
-    #[cfg(all(feature = "svg", not(target_arch = "wasm32")))]
+    #[cfg(feature = "svg")]
     SvgBytes(Arc<Cache>, Key, Vec<u8>, u32),
     #[cfg(not(target_arch = "wasm32"))]
     File(Arc<Cache>, PathBuf, FileFormat, Waiter),
@@ -550,7 +544,7 @@ impl Job {
             Self::Bytes(cache, key, bytes) => {
                 decode_bytes(cache, key, &bytes, decode::decode);
             }
-            #[cfg(all(feature = "svg", not(target_arch = "wasm32")))]
+            #[cfg(feature = "svg")]
             Self::SvgBytes(cache, key, bytes, pixels) => {
                 decode_bytes(cache, key, &bytes, |bytes| {
                     svg::render(bytes, pixels).map(Decoded::from)

@@ -6,19 +6,9 @@ use crate::{Decoded, ImageError, MAX_INPUT_BYTES};
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 const JPEG: &[u8] = b"\xff\xd8";
 const GIF: &[u8] = b"GIF";
-#[cfg(any(
-    feature = "png",
-    feature = "jpeg",
-    feature = "gif",
-    all(feature = "svg", not(target_arch = "wasm32"))
-))]
+#[cfg(any(feature = "png", feature = "jpeg", feature = "gif", feature = "svg"))]
 pub(super) const MAX_SIDE: u32 = 16_384;
-#[cfg(any(
-    feature = "png",
-    feature = "jpeg",
-    feature = "gif",
-    all(feature = "svg", not(target_arch = "wasm32"))
-))]
+#[cfg(any(feature = "png", feature = "jpeg", feature = "gif", feature = "svg"))]
 pub(super) const MAX_RGBA_BYTES: usize = 64 * 1024 * 1024;
 
 pub(super) fn decode(bytes: &[u8]) -> Result<Decoded, ImageError> {
@@ -40,12 +30,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Decoded, ImageError> {
     Err(ImageError::UnsupportedFormat)
 }
 
-#[cfg(any(
-    feature = "png",
-    feature = "jpeg",
-    feature = "gif",
-    all(feature = "svg", not(target_arch = "wasm32"))
-))]
+#[cfg(any(feature = "png", feature = "jpeg", feature = "gif", feature = "svg"))]
 pub(super) fn rgba_len(width: u32, height: u32) -> Result<usize, ImageError> {
     if width == 0 || height == 0 {
         return Err(ImageError::Corrupt);
@@ -60,12 +45,7 @@ pub(super) fn rgba_len(width: u32, height: u32) -> Result<usize, ImageError> {
     Ok(len)
 }
 
-#[cfg(any(
-    feature = "png",
-    feature = "jpeg",
-    feature = "gif",
-    all(feature = "svg", not(target_arch = "wasm32"))
-))]
+#[cfg(any(feature = "png", feature = "jpeg", feature = "gif", feature = "svg"))]
 pub(super) fn buffer(len: usize) -> Result<Vec<u8>, ImageError> {
     let mut bytes = Vec::new();
     bytes

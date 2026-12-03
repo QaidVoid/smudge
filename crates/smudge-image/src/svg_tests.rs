@@ -227,3 +227,104 @@ fn svg_skips_embedded_and_local_image_references() {
         assert!(image.pixels().iter().all(|&byte| byte == 0));
     }
 }
+
+#[test]
+fn svg_bytes_follow_scale_changes_and_reuse_the_previous_raster() {
+    let mut harness = Harness::new(20.0, 20.0, 1.0, panel);
+    let done = wake_when_done(&mut harness);
+    let source = in_app(&mut harness, || load_svg_bytes(SVG, 8.0));
+    wait_for_images(&mut harness, &done, std::slice::from_ref(&source));
+    let first = source.image().expect("SVG bytes rendered");
+    assert_eq!((first.width(), first.height()), (8, 4));
+
+    harness.app().set_viewport(
+        Size {
+            width: 20.0,
+            height: 20.0,
+        },
+        2.0,
+    );
+    harness.frame();
+    assert_eq!(source.state(), LoadState::Loading);
+    wait_for_images(&mut harness, &done, std::slice::from_ref(&source));
+    let second = source.image().expect("SVG bytes rendered at the new scale");
+    assert_eq!((second.width(), second.height()), (16, 8));
+    assert_eq!(&second.pixels()[..4], &[128, 0, 0, 128]);
+    assert_ne!(second.id(), first.id());
+
+    harness.app().set_viewport(
+        Size {
+            width: 20.0,
+            height: 20.0,
+        },
+        1.0,
+    );
+    harness.frame();
+    assert_eq!(
+        source.image().expect("cached initial scale").id(),
+        first.id()
+    );
+}
+
+#[test]
+fn the_web_queue_renders_one_svg_per_frame_and_caches_its_pixels() {
+    let mut harness = Harness::new(20.0, 20.0, 1.0, panel);
+    let (first, second) = in_app(&mut harness, || {
+        let root = Owner::app_root().expect("inside the app");
+        let cache = app_cache(&root);
+        let sources = [8, 16].map(|pixels| {
+            let source = Source::new(&root, None);
+            let key = Key::SvgBytes(cache.hash(SVG), SVG.len(), pixels);
+            assert!(matches!(
+                cache.request(&key, source.waiter()),
+                Request::Decode
+            ));
+            web::submit(
+                &root,
+                Job::SvgBytes(Arc::clone(&cache), key, SVG.to_vec(), pixels),
+            );
+            ImageSource(Some(source))
+        });
+        let [first, second] = sources;
+        (first, second)
+    });
+    assert_eq!(first.state(), LoadState::Loading);
+    assert_eq!(second.state(), LoadState::Loading);
+    harness.frame();
+    assert_eq!(first.state(), LoadState::Loading);
+    assert_eq!(second.state(), LoadState::Loading);
+    harness.frame();
+    let rendered = first
+        .image()
+        .expect("first SVG delivered before the second");
+    assert_eq!((rendered.width(), rendered.height()), (8, 4));
+    assert_eq!(&rendered.pixels()[..4], &[128, 0, 0, 128]);
+    assert_eq!(second.state(), LoadState::Loading);
+    harness.frame();
+    let next = second
+        .image()
+        .expect("second SVG delivered in the next frame");
+    assert_eq!((next.width(), next.height()), (16, 8));
+    assert_eq!(&next.pixels()[..4], &[128, 0, 0, 128]);
+    let cached = in_app(&mut harness, || load_svg_bytes(SVG, 8.0));
+    assert_eq!(
+        cached.image().expect("queued render ready from cache").id(),
+        rendered.id()
+    );
+}
+
+#[test]
+fn svg_text_is_skipped_without_affecting_vector_artwork() {
+    let with_text = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 4"><rect width="8" height="4" fill="#ff0000" opacity=".5"/><text x="0" y="4" font-size="4">A</text></svg>"##;
+    let image = crate::svg::render(with_text, 32).expect("SVG with text renders vectors");
+    let vectors = crate::svg::render(SVG, 32).expect("vector-only SVG");
+    assert_eq!(image.pixels(), vectors.pixels());
+    assert!(
+        image
+            .pixels()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| *pixel == [128, 0, 0, 128])
+    );
+}

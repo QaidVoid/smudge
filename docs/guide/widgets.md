@@ -104,14 +104,19 @@ fn picture_from_bytes(bytes: Vec<u8>) -> impl IntoElement {
 }
 ```
 
-SVG bytes go through `load_svg_bytes`, which takes the longest side as well. An application embeds the document with `include_bytes!`. Here a literal stands in for the file:
+### SVG on desktop and the web
+
+SVG bytes go through `load_svg_bytes` on both desktop and wasm, with
+`image-svg` enabled. Pass the longest side in logical pixels. Embed the
+document with `include_bytes!` or fetch its bytes in the application. Here a
+literal stands in for the file:
 
 ```rust
 use smudge::image::load_svg_bytes;
 
 const ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>"#;
 
-let icon = image(load_svg_bytes(ICON, 24.0))
+let build = || image(load_svg_bytes(ICON, 24.0))
     .width(px(24.0))
     .height(px(24.0))
     .tint(ColorToken::ACCENT);
@@ -123,6 +128,9 @@ Theme tokens resolve when the widget paints, so a theme switch recolors
 the same decoded image without loading or laying it out again. The color
 can also be a reactive closure returning `ColorValue`. Without `tint`,
 the source keeps its original colors.
+
+SVG text and image references are not rendered on either target. Convert
+text to vector paths when it must appear inside the artwork.
 
 ### Formats and scale
 
@@ -162,12 +170,11 @@ Concurrent requests for the same image share one decode. It retains up to
 configure callback. The budget does not count pixels still held outside the
 cache by a live source or renderer.
 
-In the browser, pass raster bytes from a bundled asset or data your app
-fetches. The loader does not fetch URLs or read local paths. SVG loading,
-from a file or from bytes, is desktop only. In the browser `load_svg_bytes`
-hands its bytes to the raster loader, which reports `UnsupportedFormat`.
-The browser processes one queued decode per frame on the UI thread. Each animated GIF is one queued decode, including all of
-its frames.
+In the browser, pass raster or SVG bytes from a bundled asset or data your
+app fetches. The loader does not fetch URLs or read local paths, so
+`load_svg` reports `Unreadable` there. Use `load_svg_bytes` instead. The
+browser processes one queued decode or SVG render per frame on the UI
+thread. Each animated GIF is one queued decode, including all its frames.
 
 ### Drawing and sizing
 
