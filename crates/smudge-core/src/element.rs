@@ -1189,6 +1189,31 @@ impl<W: Widget> Element<W> {
         })
     }
 
+    /// Sets the padding of each side on its own, in logical pixels. This
+    /// takes part in layout.
+    ///
+    /// ```
+    /// use smudge_core::style::Edges;
+    /// use smudge_core::widget::panel;
+    ///
+    /// let header = panel().padding_edges(Edges {
+    ///     top: 20.0,
+    ///     right: 20.0,
+    ///     bottom: 8.0,
+    ///     left: 20.0,
+    /// });
+    /// ```
+    pub fn padding_edges(self, padding: impl Into<Value<Edges<f32>>>) -> Self {
+        self.layout_value(Prop::Padding, padding, |layout, padding| {
+            layout.padding = Edges {
+                top: Length::px(padding.top),
+                right: Length::px(padding.right),
+                bottom: Length::px(padding.bottom),
+                left: Length::px(padding.left),
+            };
+        })
+    }
+
     /// Sets the same margin on all four sides. This takes part in layout.
     pub fn margin(self, margin: impl Into<Value<Length>>) -> Self {
         self.layout_value(Prop::Margin, margin, |layout, margin| {
