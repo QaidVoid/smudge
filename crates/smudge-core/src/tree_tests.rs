@@ -699,5 +699,5 @@ fn a_tree_node_keeps_its_size() {
         0
     };
     let size = std::mem::size_of::<super::Node>();
-    assert!(size <= 1648 + devtools, "a node takes {size} bytes");
+    assert!(size <= 1640 + devtools, "a node takes {size} bytes");
 }

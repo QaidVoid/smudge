@@ -109,7 +109,7 @@
 pub use smudge_core::animation::Spring;
 pub use smudge_core::element::{AnyElement, Element, IntoElement, Slot, for_each, show};
 pub use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
-pub use smudge_core::path::{Path, PathPaint, Stroke};
+pub use smudge_core::path::{Dash, Path, PathPaint, Stroke};
 pub use smudge_core::reactive::prelude::*;
 pub use smudge_core::reactive::{Memo, Owner, ReadSignal, RenderEffect, RwSignal, WriteSignal};
 pub use smudge_core::style::{

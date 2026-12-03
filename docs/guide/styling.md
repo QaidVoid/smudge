@@ -22,6 +22,7 @@ let card = panel()
 | `border` | The border width in logical pixels, the same on all four sides. |
 | `border_edges` | An `Edges<f32>` with the width of each side, such as a bottom border alone under a header. |
 | `border_color` | Same as `background`. |
+| `border_dash` | A `Dash` pattern, `None` for a solid border, or a closure returning an `Option<Dash>`. |
 | `corner_radius` | An `f32`, a `RadiusToken`, or a closure, the same on all four corners. |
 | `corner_radii` | A `Corners` of `f32` radii, a `CornerRadii` with an `f32` or a `RadiusToken` per corner, or a closure returning a `CornerRadii`, such as a card whose top corners are square under a header. |
 | `shadows` | An `Rc<[Shadow]>`, or a closure returning one, with outer shadow layers in paint order. |
@@ -33,6 +34,24 @@ let card = panel()
 Where two sides of different widths meet at a rounded corner, the border's inner edge curves as a quarter ellipse whose radii are the corner radius less each side's width, so the band narrows smoothly along the curve from the wider side to the narrower one.
 
 The border widths take space from the content, so changing them lays the node out again. None of the other properties affect size, so changing them repaints the node without laying anything out again.
+
+### Dashed borders
+
+`border_dash` dashes the border, as a drop zone's outline is:
+
+```rust
+use smudge::prelude::*;
+
+let drop_zone = panel()
+    .padding(px(24.0))
+    .border(2.0)
+    .border_color(ColorToken::BORDER)
+    .border_dash(Dash::new([6.0, 4.0]))
+    .corner_radius(8.0)
+    .child(label("Drop files here"));
+```
+
+`Dash::new` takes the lengths of the dashes and gaps, alternating and dash first, in logical pixels. The dashed line runs along the middle of the border, around the rounded border box. When the sides have different widths, the dashes take the widest side's width all the way round. A pattern with a negative length, or whose lengths add up to nothing, draws the border solid. Changing the pattern repaints the node without laying it out again.
 
 ### Shadows
 

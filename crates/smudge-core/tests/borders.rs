@@ -2,6 +2,7 @@
 //! drawn through the headless harness.
 
 use smudge_core::geometry::Color;
+use smudge_core::path::Dash;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{Align, Edges, px};
 use smudge_core::widget::panel;
@@ -104,4 +105,32 @@ fn a_border_width_change_lays_the_node_out_again() {
         [30, 60, 140, 255],
         "the new left band"
     );
+}
+
+#[test]
+fn a_dash_change_repaints_the_border_without_layout() {
+    let dash = RwSignal::new(None);
+    let read = dash.clone();
+    let mut harness = Harness::new(100.0, 100.0, 1.0, move || {
+        let read = read.clone();
+        panel().padding(px(10.0)).child(
+            panel()
+                .width(px(80.0))
+                .height(px(40.0))
+                .border(2.0)
+                .border_color(BORDER)
+                .border_dash(move || read.get()),
+        )
+    });
+    harness.frame();
+    let solid: Vec<[u8; 4]> = (20..80).map(|x| pixel(&harness, x, 11)).collect();
+    assert!(solid.iter().all(|&at| at == [30, 60, 140, 255]));
+
+    dash.set(Some(Dash::new([6.0, 4.0])));
+    let report = harness.frame();
+    assert!(!report.layout_ran, "a dash is paint only");
+    assert_eq!(report.nodes_painted, 1);
+    let dashed: Vec<[u8; 4]> = (20..80).map(|x| pixel(&harness, x, 11)).collect();
+    assert!(dashed.contains(&[255; 4]), "the top side shows gaps");
+    harness.assert_matches_full_repaint();
 }

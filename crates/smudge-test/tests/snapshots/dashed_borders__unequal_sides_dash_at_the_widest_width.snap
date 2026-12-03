@@ -1,0 +1,7 @@
+---
+source: crates/smudge-test/tests/dashed_borders.rs
+assertion_line: 60
+expression: harness.png()
+extension: png
+snapshot_kind: binary
+---

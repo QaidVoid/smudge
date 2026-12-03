@@ -585,6 +585,9 @@ pub struct PaintProps {
     /// Color of the border drawn inside the node's edge, or `None` for no
     /// border. Its thickness is [`LayoutProps::border_width`].
     pub border_color: Option<ColorValue>,
+    /// Dash pattern of the border, or `None` for a solid border. A dashed
+    /// border is as wide as its widest side.
+    pub border_dash: Option<Rc<crate::path::Dash>>,
     /// Color a widget's text paints with, or `None` to let the widget use its
     /// own. Widgets without text ignore it.
     pub text_color: Option<ColorValue>,
@@ -620,6 +623,7 @@ impl Default for PaintProps {
             shadows: None,
             background: None,
             border_color: None,
+            border_dash: None,
             text_color: None,
             corner_radius: CornerRadii::default(),
             underline: false,

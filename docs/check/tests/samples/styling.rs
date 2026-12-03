@@ -29,6 +29,19 @@ fn card() {
 }
 
 #[test]
+fn dashed_border() {
+    use smudge::prelude::*;
+    
+    let drop_zone = panel()
+        .padding(px(24.0))
+        .border(2.0)
+        .border_color(ColorToken::BORDER)
+        .border_dash(Dash::new([6.0, 4.0]))
+        .corner_radius(8.0)
+        .child(label("Drop files here"));
+}
+
+#[test]
 fn shadows() {
     use std::rc::Rc;
     use smudge::prelude::*;

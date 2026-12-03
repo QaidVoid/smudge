@@ -195,6 +195,18 @@ impl From<Option<crate::window::Cursor>> for Value<Option<crate::window::Cursor>
     }
 }
 
+impl From<crate::path::Dash> for Value<Option<crate::path::Dash>> {
+    fn from(dash: crate::path::Dash) -> Value<Option<crate::path::Dash>> {
+        Value::Static(Some(dash))
+    }
+}
+
+impl From<Option<crate::path::Dash>> for Value<Option<crate::path::Dash>> {
+    fn from(dash: Option<crate::path::Dash>) -> Value<Option<crate::path::Dash>> {
+        Value::Static(dash)
+    }
+}
+
 impl From<Option<u32>> for Value<Option<u32>> {
     fn from(value: Option<u32>) -> Value<Option<u32>> {
         Value::Static(value)
@@ -339,6 +351,7 @@ enum Prop {
     Background,
     Shadows,
     BorderColor,
+    BorderDash,
     TextColor,
     Radius,
     Underline,
@@ -1604,6 +1617,32 @@ impl<W: Widget> Element<W> {
     pub fn border_color(self, color: impl Into<Value<ColorValue>>) -> Self {
         self.paint_value(Prop::BorderColor, color, |paint, color| {
             paint.border_color = Some(color)
+        })
+    }
+
+    /// Sets the dash pattern of the border, or `None` for a solid border.
+    /// This repaints the node without laying it out again.
+    ///
+    /// A dashed border strokes one line along the middle of the border
+    /// around the rounded border box, through the path's
+    /// [`Dash`](crate::path::Dash) rules, so an invalid pattern draws the
+    /// border solid. When the sides have different widths, the dashed line
+    /// takes the widest side's width all the way round.
+    ///
+    /// ```
+    /// use smudge_core::geometry::Color;
+    /// use smudge_core::path::Dash;
+    /// use smudge_core::widget::panel;
+    ///
+    /// let drop_zone = panel()
+    ///     .border(2.0)
+    ///     .border_color(Color::rgb(120, 120, 140))
+    ///     .border_dash(Dash::new([6.0, 4.0]))
+    ///     .corner_radius(8.0);
+    /// ```
+    pub fn border_dash(self, dash: impl Into<Value<Option<crate::path::Dash>>>) -> Self {
+        self.paint_value(Prop::BorderDash, dash, |paint, dash| {
+            paint.border_dash = dash.map(Rc::new)
         })
     }
 

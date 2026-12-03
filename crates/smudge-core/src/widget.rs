@@ -5,11 +5,13 @@
 //! a queue, and the frame applies them.
 
 use std::any::Any;
+use std::rc::Rc;
 
 use crate::element::Element;
-use crate::geometry::{Rect, Size};
+use crate::geometry::{Color, Corners, Point, Rect, Size};
 use crate::input::ImePurpose;
 use crate::paint::PaintOp;
+use crate::path::{Dash, Path, PathPaint, Stroke};
 use crate::semantics::{Role, Semantics};
 use crate::style::{Style, WritingDirection};
 use crate::theme::Theme;
@@ -295,6 +297,11 @@ impl Widget for Panel {
             let rect = cx.rect;
             let radius = paint.corner_radius.resolve(cx.theme);
             let color = border.resolve(cx.theme);
+            if let Some(dash) = &paint.border_dash {
+                let width = sides.into_iter().fold(0.0, f32::max);
+                out.push(dashed_border(rect, radius, width, color, Dash::clone(dash)));
+                return;
+            }
             // Four equal sides keep the single stroke, whose rounded corners
             // keep an even thickness all the way round.
             if sides.iter().all(|side| *side == widths.top) {
@@ -314,6 +321,35 @@ impl Widget for Panel {
             }
         }
     }
+}
+
+/// Strokes `dash` along the middle of a border `width` wide inside `rect`,
+/// whose outer corners have `radius`.
+fn dashed_border(rect: Rect, radius: Corners, width: f32, color: Color, dash: Dash) -> PaintOp {
+    use std::f32::consts::{FRAC_PI_2, PI};
+
+    let half = width / 2.0;
+    let line = Rect::new(
+        rect.x0 + half,
+        rect.y0 + half,
+        rect.x1 - half,
+        rect.y1 - half,
+    );
+    let most = (line.width().min(line.height()) / 2.0).max(0.0);
+    let inset = |outer: f32| (outer - half).clamp(0.0, most);
+    let corner = |path: Path, x: f32, y: f32, r: f32, start: f32| {
+        path.arc(Point { x, y }, Point { x: r, y: r }, start, FRAC_PI_2)
+    };
+    let (tl, tr) = (inset(radius.top_left), inset(radius.top_right));
+    let (br, bl) = (inset(radius.bottom_right), inset(radius.bottom_left));
+    let path = corner(Path::new(), line.x0 + tl, line.y0 + tl, tl, PI);
+    let path = corner(path, line.x1 - tr, line.y0 + tr, tr, -FRAC_PI_2);
+    let path = corner(path, line.x1 - br, line.y1 - br, br, 0.0);
+    let path = corner(path, line.x0 + bl, line.y1 - bl, bl, FRAC_PI_2);
+    PaintOp::Path(Rc::new(PathPaint::stroked(
+        path.close(),
+        Stroke::new(width, color).with_dash(dash),
+    )))
 }
 
 #[cfg(test)]
