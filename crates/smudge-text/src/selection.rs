@@ -46,6 +46,154 @@ use crate::layout::{
 };
 use crate::rich_text::{LayoutSink, RichText};
 
+/// An append-sharing snapshot of the keys in a selection scope.
+///
+/// Cloning preserves the current length without copying keys. Extending the
+/// latest snapshot shares its existing prefix. Extending an older snapshot
+/// first copies only that snapshot's retained prefix to separate storage.
+/// Use a new list when replacing or reordering keys.
+///
+/// ```
+/// use smudge_text::SelectionKeys;
+///
+/// let mut keys = SelectionKeys::new(vec![0, 1]);
+/// let before = keys.clone();
+/// keys.extend([2, 3]);
+/// assert_eq!(before.len(), 2);
+/// assert_eq!(keys.len(), 4);
+/// ```
+pub struct SelectionKeys<K> {
+    backing: Rc<RefCell<Vec<K>>>,
+    len: usize,
+}
+
+impl<K> Clone for SelectionKeys<K> {
+    fn clone(&self) -> Self {
+        Self {
+            backing: Rc::clone(&self.backing),
+            len: self.len,
+        }
+    }
+}
+
+impl<K> SelectionKeys<K> {
+    /// Creates a snapshot containing `keys` in their selection order.
+    ///
+    /// ```
+    /// use smudge_text::SelectionKeys;
+    ///
+    /// let keys = SelectionKeys::new(vec!["first", "second"]);
+    /// assert_eq!(keys.len(), 2);
+    /// ```
+    pub fn new(keys: Vec<K>) -> Self {
+        Self {
+            len: keys.len(),
+            backing: Rc::new(RefCell::new(keys)),
+        }
+    }
+
+    /// Returns the number of keys retained by this snapshot.
+    ///
+    /// ```
+    /// use smudge_text::SelectionKeys;
+    ///
+    /// let keys = SelectionKeys::new(vec![0, 1]);
+    /// assert_eq!(keys.len(), 2);
+    /// ```
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Returns whether this snapshot contains no keys.
+    ///
+    /// ```
+    /// use smudge_text::SelectionKeys;
+    ///
+    /// let keys = SelectionKeys::<usize>::new(Vec::new());
+    /// assert!(keys.is_empty());
+    /// ```
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+impl<K: Clone> SelectionKeys<K> {
+    /// Copies the keys retained by this snapshot in their selection order.
+    ///
+    /// ```
+    /// use smudge_text::SelectionKeys;
+    ///
+    /// let mut keys = SelectionKeys::new(vec![0]);
+    /// let first = keys.clone();
+    /// keys.extend([1]);
+    /// assert_eq!(first.to_vec(), vec![0]);
+    /// assert_eq!(keys.to_vec(), vec![0, 1]);
+    /// ```
+    pub fn to_vec(&self) -> Vec<K> {
+        self.backing.borrow()[..self.len].to_vec()
+    }
+
+    /// Appends keys without copying the existing prefix of the latest snapshot.
+    ///
+    /// An older snapshot detaches its retained prefix before appending, leaving
+    /// all other snapshots unchanged.
+    ///
+    /// ```
+    /// use smudge_text::SelectionKeys;
+    ///
+    /// let mut keys = SelectionKeys::new(vec![0]);
+    /// let mut branch = keys.clone();
+    /// keys.extend([1, 2]);
+    /// branch.extend([3]);
+    /// assert_eq!(keys.len(), 3);
+    /// assert_eq!(branch.len(), 2);
+    /// ```
+    pub fn extend(&mut self, keys: impl IntoIterator<Item = K>) {
+        let keys: Vec<K> = keys.into_iter().collect();
+        if self.len < self.backing.borrow().len() {
+            let prefix = self.backing.borrow()[..self.len].to_vec();
+            self.backing = Rc::new(RefCell::new(prefix));
+        }
+        let mut backing = self.backing.borrow_mut();
+        backing.extend(keys);
+        self.len = backing.len();
+    }
+}
+
+enum Keys<K> {
+    Fixed(Rc<[K]>),
+    Appending(SelectionKeys<K>),
+}
+
+impl<K> Keys<K> {
+    fn with<R>(&self, f: impl FnOnce(&[K]) -> R) -> R {
+        match self {
+            Self::Fixed(keys) => f(keys),
+            Self::Appending(keys) => f(&keys.backing.borrow()[..keys.len]),
+        }
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Fixed(a), Self::Fixed(b)) => Rc::ptr_eq(a, b),
+            (Self::Appending(a), Self::Appending(b)) => {
+                Rc::ptr_eq(&a.backing, &b.backing) && a.len == b.len
+            }
+            _ => false,
+        }
+    }
+
+    fn extends(&self, old: &Self) -> bool {
+        matches!((self, old), (Self::Appending(new), Self::Appending(old))
+            if Rc::ptr_eq(&new.backing, &old.backing) && new.len > old.len)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static KEYS_INDEXED: Cell<usize> = const { Cell::new(0) };
+}
+
 /// One end of a selection: a block and a byte offset into its text.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Endpoint<K> {
@@ -68,24 +216,41 @@ struct Hit<K> {
     cursor: Option<Cursor>,
 }
 
-/// The order of a scope's blocks: their keys, and the position of each key,
-/// built once each time the keys change, so a drag looks a key up instead of
-/// scanning for it.
+/// The order of a scope's blocks and the position of each key, indexed when
+/// replaced and extended when keys append, so a drag looks a key up instead
+/// of scanning for it.
 pub(crate) struct Order<K> {
     /// The keys in order.
-    keys: Rc<[K]>,
+    keys: Keys<K>,
     /// The position of each key in `keys`.
     positions: HashMap<K, usize>,
 }
 
 impl<K: Clone + Eq + Hash> Order<K> {
     /// Indexes `keys`. A key listed twice keeps its first position.
-    pub(crate) fn new(keys: Rc<[K]>) -> Order<K> {
-        let mut positions = HashMap::with_capacity(keys.len());
-        for (at, key) in keys.iter().enumerate() {
-            positions.entry(key.clone()).or_insert(at);
-        }
-        Order { keys, positions }
+    fn new(keys: Keys<K>) -> Order<K> {
+        let mut order = Order {
+            positions: HashMap::with_capacity(keys.with(<[K]>::len)),
+            keys,
+        };
+        order.index_from(0);
+        order
+    }
+
+    fn index_from(&mut self, from: usize) {
+        self.keys.with(|keys| {
+            for (at, key) in keys.iter().enumerate().skip(from) {
+                #[cfg(test)]
+                KEYS_INDEXED.set(KEYS_INDEXED.get() + 1);
+                self.positions.entry(key.clone()).or_insert(at);
+            }
+        });
+    }
+
+    fn append(&mut self, keys: Keys<K>) {
+        let from = self.keys.with(<[K]>::len);
+        self.keys = keys;
+        self.index_from(from);
     }
 
     /// Returns the position of `key`, or `None` when it is not listed.
@@ -143,17 +308,19 @@ pub(crate) fn join<K: Clone + Eq + Hash>(
         return String::new();
     };
     let mut joined = String::new();
-    for (at, key) in order.keys.iter().enumerate().take(last + 1).skip(first) {
-        let text = text_of(key);
-        let from = if at == first { start.offset } else { 0 };
-        let to = if at == last { end.offset } else { text.len() };
-        let from = floor_boundary(&text, from);
-        let to = floor_boundary(&text, to).max(from);
-        if at > first {
-            joined.push('\n');
+    order.keys.with(|keys| {
+        for (at, key) in keys.iter().enumerate().take(last + 1).skip(first) {
+            let text = text_of(key);
+            let from = if at == first { start.offset } else { 0 };
+            let to = if at == last { end.offset } else { text.len() };
+            let from = floor_boundary(&text, from);
+            let to = floor_boundary(&text, to).max(from);
+            if at > first {
+                joined.push('\n');
+            }
+            joined.push_str(&text[from..to]);
         }
-        joined.push_str(&text[from..to]);
-    }
+    });
     joined
 }
 
@@ -170,31 +337,33 @@ pub(crate) fn carried<K: Clone + Eq + Hash>(
 ) -> Option<(Endpoint<K>, Endpoint<K>)> {
     let first = old.position(&start.key)?;
     let last = old.position(&end.key)?;
-    let between = &old.keys[first..=last];
-    let start = if new.position(&start.key).is_some() {
-        start.clone()
-    } else {
-        let key = between.iter().find(|key| new.position(key).is_some())?;
-        Endpoint {
-            key: key.clone(),
-            offset: 0,
-            affinity: TextAffinity::Downstream,
-        }
-    };
-    let end = if new.position(&end.key).is_some() {
-        end.clone()
-    } else {
-        let key = between
-            .iter()
-            .rev()
-            .find(|key| new.position(key).is_some())?;
-        Endpoint {
-            key: key.clone(),
-            offset: usize::MAX,
-            affinity: TextAffinity::Downstream,
-        }
-    };
-    ordered(new, &start, &end)
+    old.keys.with(|keys| {
+        let between = &keys[first..=last];
+        let start = if new.position(&start.key).is_some() {
+            start.clone()
+        } else {
+            let key = between.iter().find(|key| new.position(key).is_some())?;
+            Endpoint {
+                key: key.clone(),
+                offset: 0,
+                affinity: TextAffinity::Downstream,
+            }
+        };
+        let end = if new.position(&end.key).is_some() {
+            end.clone()
+        } else {
+            let key = between
+                .iter()
+                .rev()
+                .find(|key| new.position(key).is_some())?;
+            Endpoint {
+                key: key.clone(),
+                offset: usize::MAX,
+                affinity: TextAffinity::Downstream,
+            }
+        };
+        ordered(new, &start, &end)
+    })
 }
 
 /// Returns the start of the grapheme cluster of `text` that holds
@@ -531,7 +700,7 @@ struct Block {
 /// context.
 pub(crate) struct Scope<K> {
     /// The keys of every block in order, mounted or not.
-    keys: Box<dyn Fn() -> Rc<[K]>>,
+    keys: Box<dyn Fn() -> Keys<K>>,
     /// The order the keys gave when they last changed.
     order: RefCell<Rc<Order<K>>>,
     /// The text of any block, for copy.
@@ -576,8 +745,19 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
     /// onto the blocks that remain, and updates the mounted blocks.
     fn refresh(&self) {
         let keys = (self.keys)();
+        {
+            let mut current = self.order.borrow_mut();
+            if keys.extends(&current.keys)
+                && let Some(order) = Rc::get_mut(&mut current)
+            {
+                order.append(keys);
+                drop(current);
+                self.update();
+                return;
+            }
+        }
         let old = Rc::clone(&self.order.borrow());
-        if !Rc::ptr_eq(&old.keys, &keys) {
+        if !old.keys.same(&keys) {
             let new = Rc::new(Order::new(keys));
             // The ends are carried in order and handed back to the anchor and
             // the focus they came from, so a drag keeps moving its own end.
@@ -808,7 +988,10 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
     /// Selects every block of the scope.
     fn select_all(&self) {
         let order = Rc::clone(&self.order.borrow());
-        let (Some(first), Some(last)) = (order.keys.first(), order.keys.last()) else {
+        let Some((first, last)) = order
+            .keys
+            .with(|keys| Some((keys.first()?.clone(), keys.last()?.clone())))
+        else {
             return;
         };
         *self.anchor.borrow_mut() = Some(Endpoint {
@@ -818,7 +1001,7 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
         });
         *self.focus.borrow_mut() = Some(Endpoint {
             key: last.clone(),
-            offset: self.text_len(last),
+            offset: self.text_len(&last),
             affinity: TextAffinity::Downstream,
         });
         *self.stepped.borrow_mut() = None;
@@ -845,17 +1028,15 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
     /// scope.
     fn move_focus_to_edge(&self, end: bool) -> Handled {
         let order = Rc::clone(&self.order.borrow());
-        let key = if end {
-            order.keys.last()
-        } else {
-            order.keys.first()
-        };
+        let key = order
+            .keys
+            .with(|keys| if end { keys.last() } else { keys.first() }.cloned());
         let Some(key) = key else {
             return Handled::No;
         };
         let at = Endpoint {
             key: key.clone(),
-            offset: if end { self.text_len(key) } else { 0 },
+            offset: if end { self.text_len(&key) } else { 0 },
             affinity: TextAffinity::Downstream,
         };
         *self.stepped.borrow_mut() = None;
@@ -956,17 +1137,20 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
                 let Some(position) = order.position(&focus.key) else {
                     return;
                 };
-                let neighbour = if backward {
-                    position.checked_sub(1).and_then(|at| order.keys.get(at))
-                } else {
-                    order.keys.get(position + 1)
-                };
+                let neighbour = order.keys.with(|keys| {
+                    if backward {
+                        position.checked_sub(1).and_then(|at| keys.get(at))
+                    } else {
+                        keys.get(position + 1)
+                    }
+                    .cloned()
+                });
                 let Some(neighbour) = neighbour else {
                     return;
                 };
                 *self.stepped.borrow_mut() = None;
                 let offset = if backward {
-                    self.text_len(neighbour)
+                    self.text_len(&neighbour)
                 } else {
                     0
                 };
@@ -1218,6 +1402,48 @@ pub fn selection_scope<K: Clone + Eq + Hash + 'static, E: IntoElement>(
     content: impl Fn() -> E + 'static,
 ) -> Element<Panel> {
     let keys = smudge_core::hot::wrap(keys);
+    selection_scope_with(move || Keys::Fixed(keys()), text_of, content)
+}
+
+/// Creates a selection scope whose key order can grow by an appended suffix.
+///
+/// This behaves like [`selection_scope`], but shares appended keys through
+/// [`SelectionKeys`]. `keys` must read the signals changed when the list grows
+/// and return a snapshot of the latest list. Appending indexes only the added
+/// keys, even when several appends arrive before the effect runs. Replacing
+/// the list with [`SelectionKeys::new`] rebuilds the order and carries the
+/// selection onto the surviving blocks.
+///
+/// ```
+/// use smudge_core::reactive::{RwSignal, prelude::*};
+/// use smudge_core::widget::panel;
+/// use smudge_text::{SelectionKeys, selection_scope_appending};
+///
+/// let keys = RwSignal::new(SelectionKeys::new(vec![0usize]));
+/// let read = keys.clone();
+/// let scope = selection_scope_appending(
+///     move || read.get(),
+///     |key| format!("line {key}"),
+///     panel,
+/// );
+/// keys.update(|keys| keys.extend([1, 2]));
+/// ```
+#[track_caller]
+pub fn selection_scope_appending<K: Clone + Eq + Hash + 'static, E: IntoElement>(
+    keys: impl Fn() -> SelectionKeys<K> + 'static,
+    text_of: impl Fn(&K) -> String + 'static,
+    content: impl Fn() -> E + 'static,
+) -> Element<Panel> {
+    let keys = smudge_core::hot::wrap(keys);
+    selection_scope_with(move || Keys::Appending(keys()), text_of, content)
+}
+
+#[track_caller]
+fn selection_scope_with<K: Clone + Eq + Hash + 'static, E: IntoElement>(
+    keys: impl Fn() -> Keys<K> + 'static,
+    text_of: impl Fn(&K) -> String + 'static,
+    content: impl Fn() -> E + 'static,
+) -> Element<Panel> {
     let first = Rc::new(Order::new(keys()));
     let scope = Rc::new(Scope {
         keys: Box::new(keys),

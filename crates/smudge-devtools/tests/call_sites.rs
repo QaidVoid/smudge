@@ -8,7 +8,10 @@ use smudge_core::reactive::RwSignal;
 use smudge_core::style::Direction;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
-use smudge_text::{TextSystem, label, rich_text, selection_scope, text_area, text_input};
+use smudge_text::{
+    SelectionKeys, TextSystem, label, rich_text, selection_scope, selection_scope_appending,
+    text_area, text_input,
+};
 use smudge_widgets::{
     button, column, image, row, scroll, spacer, split, stack, virtual_column_keyed, virtual_list,
     virtual_list_keyed,
@@ -78,6 +81,16 @@ fn every_public_constructor_names_the_apps_line() {
         (
             "selection_scope",
             site(|| selection_scope(|| Rc::from([1_u32]), |_: &u32| String::new(), panel)),
+        ),
+        (
+            "selection_scope_appending",
+            site(|| {
+                selection_scope_appending(
+                    || SelectionKeys::new(vec![1_u32]),
+                    |_: &u32| String::new(),
+                    panel,
+                )
+            }),
         ),
     ];
     let wrong: Vec<_> = sites

@@ -56,7 +56,7 @@ fn end(key: u32, offset: usize) -> Endpoint<u32> {
 
 /// The order of `keys`.
 fn order(keys: &[u32]) -> Order<u32> {
-    Order::new(Rc::from(keys))
+    Order::new(super::Keys::Fixed(Rc::from(keys)))
 }
 
 #[test]
@@ -157,4 +157,132 @@ fn a_block_without_a_layout_steps_through_its_text() {
         Some(3),
         "a whole character"
     );
+}
+
+struct AppendingScope {
+    harness: smudge_test::Harness,
+    keys: smudge_core::reactive::RwSignal<super::SelectionKeys<u32>>,
+    scope: Rc<super::Scope<u32>>,
+}
+
+impl AppendingScope {
+    fn new(keys: Vec<u32>) -> Self {
+        use smudge_core::reactive::{RwSignal, prelude::*, use_context};
+        use smudge_core::widget::panel;
+        use std::cell::RefCell;
+
+        let keys = RwSignal::new(super::SelectionKeys::new(keys));
+        let read = keys.clone();
+        let found = Rc::new(RefCell::new(None));
+        let capture = Rc::clone(&found);
+        let mut harness = smudge_test::Harness::new(80.0, 40.0, 1.0, move || {
+            super::selection_scope_appending(
+                move || read.get(),
+                u32::to_string,
+                move || {
+                    *capture.borrow_mut() = use_context::<Rc<super::Scope<u32>>>();
+                    panel()
+                },
+            )
+        });
+        harness.settle();
+        let scope = found.borrow().clone().expect("content finds its scope");
+        Self {
+            harness,
+            keys,
+            scope,
+        }
+    }
+}
+
+#[test]
+fn extending_a_thousand_keys_indexes_only_the_three_added_keys() {
+    use smudge_core::reactive::prelude::*;
+
+    let mut fixture = AppendingScope::new((0..1000).collect());
+    super::KEYS_INDEXED.set(0);
+    fixture.keys.update(|keys| keys.extend([1000]));
+    fixture.keys.update(|keys| keys.extend([1001, 1002]));
+    fixture.harness.settle();
+    assert_eq!(super::KEYS_INDEXED.get(), 3);
+    *fixture.scope.anchor.borrow_mut() = Some(end(999, 0));
+    *fixture.scope.focus.borrow_mut() = Some(end(1002, 4));
+    assert_eq!(
+        fixture.scope.selected_text().as_deref(),
+        Some("999\n1000\n1001\n1002")
+    );
+    super::KEYS_INDEXED.set(0);
+    fixture.scope.refresh();
+    assert_eq!(
+        super::KEYS_INDEXED.get(),
+        0,
+        "an unchanged snapshot is free"
+    );
+}
+
+#[test]
+fn appending_an_older_snapshot_branches_without_exposing_later_keys() {
+    let mut latest = super::SelectionKeys::new(vec![0, 1]);
+    let mut branch = latest.clone();
+    let old = Order::new(super::Keys::Appending(branch.clone()));
+    latest.extend([2, 3]);
+    branch.extend([4]);
+    let latest = Order::new(super::Keys::Appending(latest));
+    let branch = Order::new(super::Keys::Appending(branch));
+    let whole = |order: &Order<u32>, last| join(order, &end(0, 0), &end(last, 1), u32::to_string);
+    assert_eq!(whole(&old, 1), "0\n1");
+    assert_eq!(whole(&latest, 3), "0\n1\n2\n3");
+    assert_eq!(whole(&branch, 4), "0\n1\n4");
+    assert_eq!(old.position(&2), None);
+}
+
+#[test]
+fn appended_duplicates_preserve_backward_selection_and_first_position() {
+    use smudge_core::reactive::prelude::*;
+
+    let mut fixture = AppendingScope::new(vec![0, 1, 2]);
+    *fixture.scope.anchor.borrow_mut() = Some(end(2, 1));
+    *fixture.scope.focus.borrow_mut() = Some(end(0, 0));
+    fixture.keys.update(|keys| keys.extend([0, 3]));
+    fixture.harness.settle();
+    assert_eq!(*fixture.scope.anchor.borrow(), Some(end(2, 1)));
+    assert_eq!(*fixture.scope.focus.borrow(), Some(end(0, 0)));
+    assert_eq!(fixture.scope.selected_text().as_deref(), Some("0\n1\n2"));
+    fixture.scope.move_focus(super::Step::Right);
+    assert_eq!(*fixture.scope.focus.borrow(), Some(end(0, 1)));
+}
+
+#[test]
+fn replacing_or_shortening_a_snapshot_carries_then_clears_the_selection() {
+    use smudge_core::reactive::prelude::*;
+
+    let mut fixture = AppendingScope::new(vec![0, 1, 2, 3]);
+    let shorter = fixture.keys.get();
+    fixture.keys.update(|keys| keys.extend([4]));
+    fixture.harness.settle();
+    *fixture.scope.anchor.borrow_mut() = Some(end(4, 1));
+    *fixture.scope.focus.borrow_mut() = Some(end(1, 0));
+    fixture.keys.set(shorter);
+    fixture.harness.settle();
+    assert_eq!(*fixture.scope.anchor.borrow(), Some(end(3, usize::MAX)));
+    assert_eq!(*fixture.scope.focus.borrow(), Some(end(1, 0)));
+    assert_eq!(fixture.scope.selected_text().as_deref(), Some("1\n2\n3"));
+    fixture.keys.set(super::SelectionKeys::new(vec![2, 3]));
+    fixture.harness.settle();
+    assert_eq!(*fixture.scope.anchor.borrow(), Some(end(3, usize::MAX)));
+    assert_eq!(*fixture.scope.focus.borrow(), Some(end(2, 0)));
+    fixture.keys.set(super::SelectionKeys::new(vec![9]));
+    fixture.harness.settle();
+    assert_eq!(fixture.scope.selected_text(), None);
+    assert_eq!(*fixture.scope.anchor.borrow(), None);
+    assert_eq!(*fixture.scope.focus.borrow(), None);
+}
+
+#[test]
+fn appending_from_a_lazy_snapshot_iterator_keeps_reads_available() {
+    let mut keys = super::SelectionKeys::new(vec![10, 20]);
+    let snapshot = keys.clone();
+    keys.extend((0..2).map(|at| snapshot.to_vec()[at] + 1));
+    assert_eq!(snapshot.to_vec(), [10, 20]);
+    assert_eq!(keys.to_vec(), [10, 20, 11, 21]);
 }
