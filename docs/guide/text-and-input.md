@@ -415,6 +415,7 @@ Any element can handle input:
 | `on_press_outside(f)` | A press anywhere outside the node, for closing popovers. |
 | `on_wheel(f)` | The scroll delta. Return `Handled::Yes` to take it, `Handled::No` to let it bubble to an outer handler. |
 | `on_key(f)` | A `KeyEvent`. Return `Handled::Yes` to stop it, `Handled::No` to let it bubble. |
+| `on_key_capture(f)` | A `KeyEvent` on its way down to the focused node, before any `on_key` hears it, while the node or a descendant has the focus. The outermost one runs first. Return `Handled::Yes` to take it. Adds no Tab stop. |
 | `on_key_with_direction(f)` | The same `KeyEvent` plus the resolved writing direction of the node handling it. |
 | `on_unhandled_key(f)` | A pressed-key `KeyEvent` that no `on_key` took, while the node or a descendant has the focus. The nearest one runs first. Return `Handled::Yes` to take it, `Handled::No` to pass it to the next one out. Adds no Tab stop. |
 | `on_focus(f)` | `true` when the node gains keyboard focus, `false` when it loses it. |
@@ -439,6 +440,29 @@ let canvas = panel()
         Handled::No
     });
 ```
+
+Every key travels in two phases. In the capture phase it goes from the root down to the focused node, and each `on_key_capture` on the way hears it, the outermost first. In the bubbling phase it goes back up from the focused node through each `on_key`. A handler that returns `Handled::Yes` in either phase ends the key there, and an unhandled Tab moves the focus after both. With nothing focused, only the root captures, then the root bubbles. While a focus trap is active, capture starts at the trap, so the window behind a dialog never takes the dialog's keys.
+
+A shortcut that must win over whatever holds the focus goes in the capture phase. A command palette at the window's root opens on Ctrl+K even while a text field has the focus:
+
+```rust
+use smudge::core::input::{Handled, Key};
+
+let palette_open = RwSignal::new(false);
+let opening = palette_open.clone();
+let root = column()
+    .on_key_capture(move |event| {
+        let ctrl_k = event.modifiers.control && event.key == Key::Character("k".into());
+        if event.pressed && ctrl_k {
+            opening.set(true);
+            return Handled::Yes;
+        }
+        Handled::No
+    })
+    .child(text_input(RwSignal::new(String::new())));
+```
+
+Pick the hook by who should win. `on_key_capture` on an ancestor beats everything below it, so keep it for keys no field should keep, because it also hears keys a field would otherwise type. While an input method is composing text in the focused field, no capture handler runs and the field gets every key, so the Escape that cancels a composition and the Enter that confirms a candidate reach the field and not a capture handler above it. `on_key_first` skips its callback during a composition in the same way. `on_key_first` on a text field runs before that field's own editing, after every capture, and is how an app takes Enter or the arrows from one field. `on_key` handles a key on its way up, after the focused node and everything between had their chance, which suits a widget's own keys and shortcuts that should yield to a focused field.
 
 The primary button presses, focuses and drags as `on_press` and `on_drag` describe. The other buttons take no focus and start no selection: they reach `on_button_down` alone, from the deepest node under the pointer up through its ancestors until one takes the press. The node that takes it hears every move and the release, so a middle drag pans a view:
 

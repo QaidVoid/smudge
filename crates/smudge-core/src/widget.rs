@@ -175,6 +175,18 @@ pub trait Widget: Any + type_name::TypeName {
         None
     }
 
+    /// Returns whether this widget holds an open input-method composition.
+    ///
+    /// While the focused widget reports `true`, keys skip the capture phase
+    /// of [`Element::on_key_capture`](crate::element::Element::on_key_capture)
+    /// and go straight to the widget, so a shortcut above it never takes a
+    /// key the input method needs, such as the Escape that cancels the
+    /// composition. The default reports `false`, which suits a widget that
+    /// takes no text.
+    fn composing(&self) -> bool {
+        false
+    }
+
     /// Returns what the text this widget takes is for, which the window
     /// passes to the input method while the widget holds the focus. The
     /// default is [`ImePurpose::Normal`], and a password field answers

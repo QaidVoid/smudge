@@ -1,6 +1,8 @@
 //! Keyboard focus: which node holds it, how it moves, and how keys route.
 //!
-//! The focused node hears key events before they bubble to its ancestors.
+//! A key first travels from the top of the focused chain down to the
+//! focused node, through the capture handlers, then the focused node hears
+//! it before it bubbles to its ancestors.
 //! Focus moves by a press on a focusable node or by Tab navigation, and the
 //! keyboard navigation mode records which of the two moved it last, so a
 //! focus ring can draw for keyboard users alone. A pointer press turns the
@@ -35,8 +37,10 @@ fn is_activation_key(event: &KeyEvent) -> bool {
 impl WidgetTree {
     /// Routes a key event from the focused node through its ancestors.
     ///
-    /// The focused node hears the key first, then its parent, and so on to the
-    /// root, until a handler reports [`Handled::Yes`]. With nothing holding
+    /// The capture handlers on the chain hear the key first, from the top
+    /// down to the focused node, and one that takes it ends the routing
+    /// before bubbling begins. Bubbling gives the key to the focused node,
+    /// then its parent, and so on to the root, until a handler reports [`Handled::Yes`]. With nothing holding
     /// the focus, the key starts at the root, so a shortcut mounted there
     /// hears a key pressed anywhere in the window. While a focus trap is
     /// active, a key that would start outside it, because the focus is
@@ -83,7 +87,10 @@ impl WidgetTree {
         // the shortcuts above it, and a control behind it never does.
         let start = self.confine_to_trap(start);
         self.drop_invalid_focus();
-        let handled = self.route_key(start, event);
+        let handled = match self.capture_key(start, event) {
+            Handled::Yes => Handled::Yes,
+            Handled::No => self.route_key(start, event),
+        };
         if !event.pressed {
             return;
         }
@@ -105,6 +112,67 @@ impl WidgetTree {
             }
             _ => {}
         }
+    }
+
+    /// Delivers the event to the capture handlers on the path from the top
+    /// of `start`'s chain down to `start`, top first, and returns whether
+    /// one took it.
+    ///
+    /// The top is the active focus trap when one is mounted, so a dialog's
+    /// shortcuts are not stolen by the window behind it. Otherwise it is the
+    /// nearest dialog overlay above `start`, past which bubbling never
+    /// reaches either, or the root. Disabled and hidden nodes are passed
+    /// over, as bubbling passes over them. Nothing captures while the
+    /// focused widget holds an open input-method composition.
+    fn capture_key(&mut self, start: Option<WidgetId>, event: &KeyEvent) -> Handled {
+        if self
+            .focused
+            .and_then(|id| self.nodes.get(id))
+            .is_some_and(|node| node.widget.composing())
+        {
+            return Handled::No;
+        }
+        let trap = self.active_focus_trap();
+        let mut path = Vec::new();
+        let mut next = start;
+        while let Some(id) = next {
+            let Some(node) = self.nodes.get(id) else {
+                break;
+            };
+            path.push(id);
+            let dialog = self
+                .overlays
+                .iter()
+                .any(|overlay| overlay.root == id && overlay.layer == Layer::Dialog);
+            next = if Some(id) == trap || dialog {
+                None
+            } else {
+                node.parent
+            };
+        }
+        for id in path.into_iter().rev() {
+            let Some(node) = self.nodes.get(id) else {
+                continue;
+            };
+            if node.withdrawn() || node.interaction.has(Interaction::DISABLED) {
+                continue;
+            }
+            let Some(owner) = self.owner(id).cloned() else {
+                continue;
+            };
+            let handled = owner.with(|| {
+                self.nodes[id]
+                    .handlers
+                    .watchers
+                    .as_mut()
+                    .and_then(|watchers| watchers.on_key_capture.as_mut())
+                    .is_some_and(|handler| handler(event) == Handled::Yes)
+            });
+            if handled {
+                return Handled::Yes;
+            }
+        }
+        Handled::No
     }
 
     /// Returns the active focus trap when `start` lies outside it or is

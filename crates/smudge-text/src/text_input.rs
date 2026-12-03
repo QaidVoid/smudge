@@ -270,6 +270,10 @@ impl Widget for TextInput {
     fn ime_area(&self) -> Option<Rect> {
         self.chrome.ime_area()
     }
+
+    fn composing(&self) -> bool {
+        self.chrome.editor.is_composing()
+    }
 }
 
 /// Creates an input that edits `value`.

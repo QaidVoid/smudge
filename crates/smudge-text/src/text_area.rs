@@ -278,6 +278,10 @@ impl Widget for TextArea {
     fn ime_area(&self) -> Option<Rect> {
         self.chrome.ime_area()
     }
+
+    fn composing(&self) -> bool {
+        self.chrome.editor.is_composing()
+    }
 }
 
 /// Creates an area that edits `value`.

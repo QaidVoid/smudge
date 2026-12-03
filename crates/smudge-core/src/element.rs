@@ -3607,6 +3607,58 @@ impl<W: Widget> Element<W> {
         self
     }
 
+    /// Runs `handler` for a key before the focused node hears it, while
+    /// this node or a descendant holds the focus, or while nothing holds it
+    /// and this node is the root.
+    ///
+    /// Every key travels in two phases. In the capture phase it goes from
+    /// the top of the focused chain down to the focused node, and each node
+    /// with a capture handler hears it, the outermost first. In the bubbling
+    /// phase it goes from the focused node up through the
+    /// [`on_key`](Self::on_key) handlers. A capture handler that returns
+    /// [`Handled::Yes`] takes the key: nothing below it and no `on_key`
+    /// hears it. Use this for shortcuts that must win over whatever holds
+    /// the focus, such as a command palette at the window's root, which
+    /// would otherwise lose Ctrl+K to a focused text field. An unhandled Tab
+    /// still moves the focus after both phases.
+    ///
+    /// While a focus trap is active, capture starts at the trap, so the
+    /// window behind a dialog does not take the dialog's keys. Inside an
+    /// overlay, capture starts where bubbling ends: at the root for a popup,
+    /// whose keys bubble out into its host, and at the dialog itself for a
+    /// dialog. While the focused widget holds an open input-method
+    /// composition, as [`Widget::composing`]
+    /// reports, no capture handler runs and the key goes straight to the
+    /// focused node, so an Escape that cancels the composition or an Enter
+    /// that confirms it never reaches a shortcut. The handler hears presses,
+    /// releases and repeats, runs inside
+    /// the node's owner, and unlike `on_key` adds no Tab stop. A node keeps
+    /// one capture handler, and a later call replaces it.
+    ///
+    /// ```
+    /// use smudge_core::input::{Handled, Key};
+    /// use smudge_core::reactive::{RwSignal, prelude::*};
+    /// use smudge_core::widget::panel;
+    ///
+    /// let palette_open = RwSignal::new(false);
+    /// let root = panel().on_key_capture(move |event| {
+    ///     let ctrl_k = event.modifiers.control && event.key == Key::Character("k".into());
+    ///     if event.pressed && ctrl_k {
+    ///         palette_open.set(true);
+    ///         Handled::Yes
+    ///     } else {
+    ///         Handled::No
+    ///     }
+    /// });
+    /// ```
+    pub fn on_key_capture(mut self, handler: impl FnMut(&KeyEvent) -> Handled + 'static) -> Self {
+        self.handlers
+            .watchers
+            .get_or_insert_default()
+            .on_key_capture = Some(Box::new(crate::hot::wrap1_ref_mut(handler)));
+        self
+    }
+
     /// Runs the handler set with [`Element::on_press`] when the node holds
     /// the keyboard focus and a fresh press of Enter or Space arrives.
     ///

@@ -2305,3 +2305,211 @@ fn the_later_of_a_focus_request_and_a_clear_in_one_frame_wins() {
         "the request came last and focused the target"
     );
 }
+
+/// A log of the nodes that heard a pressed key, shared with their handlers.
+type KeyLog = Rc<RefCell<Vec<&'static str>>>;
+
+/// A key handler that logs `name` for every pressed key and returns
+/// `answer` for the keys `takes` accepts.
+fn logging_key(
+    log: &KeyLog,
+    name: &'static str,
+    takes: impl Fn(&KeyEvent) -> bool + 'static,
+) -> impl FnMut(&KeyEvent) -> Handled + 'static {
+    let log = Rc::clone(log);
+    move |event: &KeyEvent| {
+        if !event.pressed {
+            return Handled::No;
+        }
+        log.borrow_mut().push(name);
+        if takes(event) {
+            Handled::Yes
+        } else {
+            Handled::No
+        }
+    }
+}
+
+fn letter(event: &KeyEvent, letter: &str) -> bool {
+    event.key == Key::Character(letter.into())
+}
+
+#[test]
+fn capture_runs_root_first_before_the_focused_node_and_bubbling() {
+    let log = KeyLog::default();
+    let mut harness = Harness::new(100.0, 60.0, 1.0, {
+        let log = Rc::clone(&log);
+        move || {
+            panel()
+                .on_key_capture(logging_key(&log, "root capture", |e| letter(e, "k")))
+                .on_key(logging_key(&log, "root bubble", |_| false))
+                .child(
+                    panel()
+                        .on_key_capture(logging_key(&log, "middle capture", |e| letter(e, "m")))
+                        .child(
+                            panel()
+                                .width(px(20.0))
+                                .height(px(20.0))
+                                .autofocus()
+                                .on_key_capture(logging_key(&log, "leaf capture", |_| false))
+                                .on_key(logging_key(&log, "leaf bubble", |_| false)),
+                        ),
+                )
+        }
+    });
+    harness.frame();
+
+    harness.press_key(Key::Character("x".into()));
+    assert_eq!(
+        *log.borrow(),
+        [
+            "root capture",
+            "middle capture",
+            "leaf capture",
+            "leaf bubble",
+            "root bubble"
+        ],
+        "capture runs from the root down, then the key bubbles up as before"
+    );
+
+    log.borrow_mut().clear();
+    harness.press_key(Key::Character("m".into()));
+    assert_eq!(
+        *log.borrow(),
+        ["root capture", "middle capture"],
+        "a capture handler that takes the key ends the routing"
+    );
+
+    log.borrow_mut().clear();
+    harness.press_key(Key::Character("k".into()));
+    assert_eq!(*log.borrow(), ["root capture"]);
+}
+
+#[test]
+fn an_unhandled_tab_moves_the_focus_after_the_capture_phase() {
+    let log = KeyLog::default();
+    let (first_log, on_first_focus) = focus_log("first");
+    let mut harness = Harness::new(100.0, 60.0, 1.0, {
+        let log = Rc::clone(&log);
+        move || {
+            panel()
+                .on_key_capture(logging_key(&log, "root capture", |_| false))
+                .child(
+                    panel()
+                        .width(px(20.0))
+                        .height(px(20.0))
+                        .focusable()
+                        .on_focus(on_first_focus),
+                )
+        }
+    });
+    harness.frame();
+    harness.press_key(Key::Tab);
+    assert_eq!(
+        *log.borrow(),
+        ["root capture"],
+        "with nothing focused the root's capture handler hears the key"
+    );
+    assert_eq!(*first_log.borrow(), [("first", true)]);
+}
+
+#[test]
+fn a_capture_handler_adds_no_tab_stop() {
+    let (first_log, on_first_focus) = focus_log("first");
+    let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
+        scene(
+            panel().on_key_capture(|_: &KeyEvent| Handled::No).child(
+                panel()
+                    .width(px(20.0))
+                    .height(px(20.0))
+                    .focusable()
+                    .on_focus(on_first_focus),
+            ),
+        )
+    });
+    harness.frame();
+    harness.press_key(Key::Tab);
+    assert_eq!(
+        *first_log.borrow(),
+        [("first", true)],
+        "Tab steps over the node with only a capture handler"
+    );
+}
+
+#[test]
+fn capture_starts_at_an_active_focus_trap() {
+    let log = KeyLog::default();
+    let mut harness = Harness::new(100.0, 60.0, 1.0, {
+        let log = Rc::clone(&log);
+        move || {
+            panel()
+                .on_key_capture(logging_key(&log, "root capture", |e| letter(e, "k")))
+                .child(
+                    panel()
+                        .width(px(40.0))
+                        .height(px(40.0))
+                        .trap_focus()
+                        .on_key_capture(logging_key(&log, "trap capture", |_| false))
+                        .child(
+                            panel()
+                                .width(px(20.0))
+                                .height(px(20.0))
+                                .autofocus()
+                                .on_key(logging_key(&log, "field", |e| letter(e, "k"))),
+                        ),
+                )
+        }
+    });
+    harness.frame();
+    harness.press_key(Key::Character("k".into()));
+    assert_eq!(
+        *log.borrow(),
+        ["trap capture", "field"],
+        "the window around the trap never captures the trap's keys"
+    );
+}
+
+#[test]
+fn remount_runs_only_the_newest_capture_handler() {
+    let old = Rc::new(Cell::new(0u32));
+    let new = Rc::new(Cell::new(0u32));
+    let mut harness = Harness::new(100.0, 60.0, 1.0, {
+        let old = Rc::clone(&old);
+        move || {
+            let old = Rc::clone(&old);
+            panel().on_key_capture(move |event: &KeyEvent| {
+                if event.pressed {
+                    old.set(old.get() + 1);
+                }
+                Handled::Yes
+            })
+        }
+    });
+    harness.frame();
+    harness.press_key(Key::Enter);
+    assert_eq!(old.get(), 1);
+
+    let stale = Rc::clone(&old);
+    let fresh = Rc::clone(&new);
+    harness.app().remount(move || {
+        let stale = Rc::clone(&stale);
+        let fresh = Rc::clone(&fresh);
+        panel()
+            .on_key_capture(move |event: &KeyEvent| {
+                if event.pressed {
+                    stale.set(stale.get() + 1);
+                }
+                Handled::No
+            })
+            .on_key_capture(move |event: &KeyEvent| {
+                if event.pressed {
+                    fresh.set(fresh.get() + 1);
+                }
+                Handled::Yes
+            })
+    });
+    harness.frame();
+    harness.press_key(Key::Enter);
+    harness.press_key(Key::Enter);
+    assert_eq!((old.get(), new.get()), (1, 2));
+}

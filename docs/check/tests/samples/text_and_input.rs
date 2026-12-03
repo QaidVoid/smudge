@@ -297,6 +297,24 @@ fn canvas() {
 }
 
 #[test]
+fn palette_shortcut() {
+    use smudge::core::input::{Handled, Key};
+
+    let palette_open = RwSignal::new(false);
+    let opening = palette_open.clone();
+    let root = column()
+        .on_key_capture(move |event| {
+            let ctrl_k = event.modifiers.control && event.key == Key::Character("k".into());
+            if event.pressed && ctrl_k {
+                opening.set(true);
+                return Handled::Yes;
+            }
+            Handled::No
+        })
+        .child(text_input(RwSignal::new(String::new())));
+}
+
+#[test]
 fn middle_drag() {
     use smudge::core::input::{Handled, PointerButton};
 

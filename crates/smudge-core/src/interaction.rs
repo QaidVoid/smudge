@@ -315,6 +315,9 @@ pub(crate) enum ArrowNav {
 pub(crate) struct Watchers {
     /// Runs for keys that no ordinary handler took in this focus chain.
     pub(crate) on_unhandled_key: Option<KeyHandler>,
+    /// Runs for keys travelling down to the focused node before they
+    /// bubble.
+    pub(crate) on_key_capture: Option<KeyHandler>,
     /// Run with the node's handler when it enters or leaves the hovered
     /// chain.
     pub(crate) hover: Vec<Box<dyn FnMut(bool)>>,
