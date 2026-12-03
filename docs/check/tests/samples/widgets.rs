@@ -246,6 +246,36 @@ fn canvas_sample() {
 }
 
 #[test]
+fn animated_canvas() {
+    use smudge::image::load_svg_bytes;
+    use smudge::text::FontFamily;
+
+    const ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><circle cx="4" cy="4" r="4"/></svg>"#;
+
+    let icon = load_svg_bytes(ICON, 16.0);
+    let mark = canvas(move |painter| {
+        let turn = painter.now() as f32 * std::f32::consts::TAU;
+        let center = Point { x: 40.0, y: 40.0 };
+        let dot = Point { x: center.x + 24.0 * turn.cos(), y: center.y + 24.0 * turn.sin() };
+        let accent = painter.theme().color(ColorToken::ACCENT);
+        if let Some(icon) = icon.image() {
+            painter.image(&icon, Rect::new(dot.x - 8.0, dot.y - 8.0, dot.x + 8.0, dot.y + 8.0), Some(accent));
+        }
+        let label = TextStyle {
+            family: FontFamily::named("Noto Sans Mono"),
+            weight: FontWeight::BOLD,
+            size: 13.0,
+            color: ColorToken::TEXT.into(),
+            ..current_text_style()
+        };
+        painter.text_styled("working", Point { x: 88.0, y: 32.0 }, &label);
+    })
+    .animate(true)
+    .width(px(180.0))
+    .height(px(80.0));
+}
+
+#[test]
 fn overlay_sample() {
     use smudge::core::element::Placement;
 

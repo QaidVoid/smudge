@@ -385,6 +385,37 @@ let view = canvas(move |painter| {
 
 A `Path` is built from moves, lines, quadratic and cubic curves, arcs and closes, and `Path::line`, `Path::polyline`, `Path::polygon`, `Path::circle` and `Path::ellipse` build the common ones. `fill` covers it by the nonzero rule, and `draw` with a `PathPaint` picks the even-odd rule, which cuts a hole wherever one subpath lies inside another, or fills and strokes in one call. A `Stroke` has a width, a color, miter, round or bevel joins, butt, round or square caps, a miter limit and an optional dash. A path with a point that is not finite, or more than a million logical pixels from the origin, draws nothing. A dash pattern that would cut its path into more than a hundred thousand pieces draws the stroke solid. Both renderers draw paths, so a canvas looks the same on the CPU and the GPU to within their antialiasing.
 
+`painter.now()` is the frame's time in seconds, and `.animate(true)` makes the canvas draw again every display refresh while it is mounted and shows, so a drawing made from the time moves. A canvas that is hidden, scrolled out of sight or unmounted asks for no frames. Under reduced motion an animating canvas draws one frame and asks for no more until motion runs at full again. `painter.image(&image, rect, tint)` stretches an image over a rectangle, in its own colors or in one tint over its alpha, and `painter.text_styled(text, at, &style)` draws text in any family, weight, size and color, where a theme token redraws the canvas when the theme changes:
+
+```rust
+use smudge::image::load_svg_bytes;
+use smudge::text::FontFamily;
+
+const ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><circle cx="4" cy="4" r="4"/></svg>"#;
+
+let icon = load_svg_bytes(ICON, 16.0);
+let mark = canvas(move |painter| {
+    let turn = painter.now() as f32 * std::f32::consts::TAU;
+    let center = Point { x: 40.0, y: 40.0 };
+    let dot = Point { x: center.x + 24.0 * turn.cos(), y: center.y + 24.0 * turn.sin() };
+    let accent = painter.theme().color(ColorToken::ACCENT);
+    if let Some(icon) = icon.image() {
+        painter.image(&icon, Rect::new(dot.x - 8.0, dot.y - 8.0, dot.x + 8.0, dot.y + 8.0), Some(accent));
+    }
+    let label = TextStyle {
+        family: FontFamily::named("Noto Sans Mono"),
+        weight: FontWeight::BOLD,
+        size: 13.0,
+        color: ColorToken::TEXT.into(),
+        ..current_text_style()
+    };
+    painter.text_styled("working", Point { x: 88.0, y: 32.0 }, &label);
+})
+.animate(true)
+.width(px(180.0))
+.height(px(80.0));
+```
+
 ## Popups and overlays
 
 `overlay(open, placement, build)` opens the element `build` returns over the whole window while `open` reads `true`. It escapes every clip around the node it belongs to, so a popup inside a scroll view is not cut at the view's edge, and it draws over the window in the popups' layer, the last opened on top. `overlay_in` opens one in another layer: tooltips draw above popups, each dialog above everything opened before it, with its own popups and tooltips above it, and toasts above everything:

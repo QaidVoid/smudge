@@ -50,7 +50,7 @@ mod virtual_list;
 mod virtual_list_keyed;
 
 pub use button::{ButtonExt, button};
-pub use canvas::{Canvas, Painter, canvas};
+pub use canvas::{Canvas, CanvasExt, Painter, canvas};
 pub use collapsible::collapsible;
 pub use color_picker::color_picker;
 pub use containers::{column, grid, row, spacer, stack};

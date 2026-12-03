@@ -1,21 +1,23 @@
-//! A widget that draws what its closure paints: paths, rectangles and text,
-//! in its own coordinates.
+//! A widget that draws what its closure paints: paths, rectangles, images
+//! and text, in its own coordinates, still or animated.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use smudge_core::element::Element;
+use smudge_core::element::{Element, Value};
 use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
+use smudge_core::image::Image;
 use smudge_core::paint::PaintOp;
 use smudge_core::path::{Path, PathPaint, Stroke};
 use smudge_core::reactive::{Memo, RwSignal, prelude::*};
-use smudge_core::theme::{ColorToken, Theme};
+use smudge_core::theme::{ColorToken, ColorValue, Theme};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Widget};
 use smudge_text::{TextLayout, TextStyle, current_text_style};
 
 /// Where a canvas draws: the top left of its content box, in paint
-/// coordinates, the content box's size, and the theme it draws under.
+/// coordinates, the content box's size, the theme it draws under, and the
+/// frame's time.
 #[derive(Clone, Debug, PartialEq)]
 struct Place {
     /// The top left of the content box.
@@ -24,6 +26,8 @@ struct Place {
     size: Size,
     /// The theme of the window the canvas draws in.
     theme: Rc<Theme>,
+    /// The seconds on the app's clock the canvas drew at.
+    now: f64,
 }
 
 /// What a canvas's closure draws with.
@@ -47,6 +51,16 @@ impl Painter {
     /// Returns the size of the canvas's content box, in logical pixels.
     pub fn size(&self) -> Size {
         self.place.size
+    }
+
+    /// Returns the seconds on the app's clock this drawing was made at,
+    /// counted from the app's start.
+    ///
+    /// A canvas built with [`CanvasExt::animate`] draws again every frame
+    /// with the frame's time, so a drawing made from it moves. Any other
+    /// canvas reports the time it last drew at.
+    pub fn now(&self) -> f64 {
+        self.place.now
     }
 
     /// Returns the theme of the window the canvas draws in, so its colors
@@ -107,6 +121,18 @@ impl Painter {
         });
     }
 
+    /// Draws `image` stretched over `rect`, its colors replaced by `tint`
+    /// when one is given, with the image's alpha multiplying the tint's.
+    pub fn image(&mut self, image: &Image, rect: Rect, tint: Option<Color>) {
+        let rect = self.placed(rect);
+        self.ops.push(PaintOp::Image {
+            rect,
+            radius: Corners::ZERO,
+            image: image.clone(),
+            tint,
+        });
+    }
+
     /// Draws `text` on one line in the canvas's font at `size` logical
     /// pixels in `color`, with the top left of its box at `at`, and returns
     /// the box's size.
@@ -120,7 +146,34 @@ impl Painter {
             size,
             ..self.style.clone()
         };
-        let layout = TextLayout::new(text, &style, None);
+        self.glyphs(text, at, &style, color)
+    }
+
+    /// Draws `text` on one line in `style`'s family, weight, size, line
+    /// height and color, with the top left of its box at `at`, and returns
+    /// the box's size.
+    ///
+    /// A color that names a theme token resolves against the canvas's
+    /// theme, and the canvas draws again when the theme changes, as after
+    /// [`Painter::theme`].
+    ///
+    /// # Panics
+    ///
+    /// Panics when no text system is installed on the thread, as laying text
+    /// out anywhere does. In debug builds it panics when the theme does not
+    /// define the color's token, as [`ColorValue::resolve`] does.
+    pub fn text_styled(&mut self, text: &str, at: Point, style: &TextStyle) -> Size {
+        if matches!(style.color, ColorValue::Token(_)) {
+            self.themed.set(true);
+        }
+        let color = style.color.resolve(&self.place.theme);
+        self.glyphs(text, at, style, color)
+    }
+
+    /// Lays `text` out in `style` and draws it in `color` with the top left
+    /// of its box at `at`, returning the box's size.
+    fn glyphs(&mut self, text: &str, at: Point, style: &TextStyle, color: Color) -> Size {
+        let layout = TextLayout::new(text, style, None);
         let origin = Point {
             x: at.x + self.place.origin.x,
             y: at.y + self.place.origin.y,
@@ -146,6 +199,8 @@ pub struct Canvas {
     /// What the canvas painted last, which a change from the binding only
     /// repaints when it differs from.
     painted: RefCell<Option<Drawing>>,
+    /// Whether the canvas draws again every frame while it shows.
+    animate: bool,
 }
 
 /// What a canvas's closure drew.
@@ -178,9 +233,9 @@ struct Redraw;
 
 impl Canvas {
     /// Moves the place the closure draws at to `origin` and `size` under
-    /// `theme`, keeping the copy of the theme it holds while that is the
-    /// same.
-    fn place_at(&self, origin: Point, size: Size, theme: &Theme) {
+    /// `theme` at `now`, keeping the copy of the theme it holds while that
+    /// is the same.
+    fn place_at(&self, origin: Point, size: Size, theme: &Theme, now: f64) {
         let kept = self.place.with(|known| {
             known
                 .as_ref()
@@ -192,6 +247,7 @@ impl Canvas {
             origin,
             size,
             theme,
+            now,
         }));
     }
 }
@@ -203,7 +259,8 @@ impl Widget for Canvas {
 
     /// Paints what the closure drew at the canvas's place, clipped to the
     /// box inside its border, moving the place first when the canvas moved,
-    /// resized or the theme changed, which draws it there.
+    /// resized, the theme changed or, while it animates, the frame's time
+    /// moved on, which draws it there.
     fn paint_inside(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
         let (origin, size) = (
             cx.content.origin(),
@@ -213,12 +270,14 @@ impl Widget for Canvas {
             },
         );
         let moved = self.place.with(|known| {
-            known
-                .as_ref()
-                .is_none_or(|known| known.origin != origin || known.size != size)
+            known.as_ref().is_none_or(|known| {
+                known.origin != origin
+                    || known.size != size
+                    || (self.animate && known.now != cx.now)
+            })
         });
         if moved {
-            self.place_at(origin, size, cx.theme);
+            self.place_at(origin, size, cx.theme, cx.now);
         }
         let mut drawing = self.drawing.get();
         // A drawing that asked for the theme draws again under a new one,
@@ -230,7 +289,7 @@ impl Widget for Canvas {
                     .is_some_and(|known| *known.theme != *cx.theme)
             });
         if stale {
-            self.place_at(origin, size, cx.theme);
+            self.place_at(origin, size, cx.theme, cx.now);
             drawing = self.drawing.get();
         }
         if let Some(drawing) = &drawing {
@@ -244,6 +303,55 @@ impl Widget for Canvas {
         }
         *self.painted.borrow_mut() = drawing;
     }
+
+    /// Keeps the frames coming while the canvas animates and motion runs at
+    /// full.
+    fn animating(&self, cx: &PaintCx<'_>) -> bool {
+        self.animate && !cx.reduced_motion
+    }
+}
+
+/// The key of the binding that turns a canvas's animation on or off.
+struct AnimateKey;
+
+/// The builder methods a [`canvas`] adds to its element.
+pub trait CanvasExt: Sized {
+    /// Makes the canvas draw again every display refresh while it is
+    /// mounted and shows, with [`Painter::now`] the frame's time, so its
+    /// drawing can move with the clock.
+    ///
+    /// A canvas that is hidden, scrolled out of sight or unmounted asks for
+    /// no frames. Under reduced motion an animating canvas draws one frame
+    /// at the time motion stopped and asks for no more, until motion runs
+    /// at full again.
+    ///
+    /// ```
+    /// use smudge_core::geometry::{Color, Point};
+    /// use smudge_core::path::Path;
+    /// use smudge_core::style::px;
+    /// use smudge_widgets::{CanvasExt, canvas};
+    ///
+    /// let pulse = canvas(|painter| {
+    ///     let radius = 8.0 + 4.0 * painter.now().sin() as f32;
+    ///     painter.fill(&Path::circle(Point { x: 16.0, y: 16.0 }, radius), Color::BLACK);
+    /// })
+    /// .animate(true)
+    /// .width(px(32.0))
+    /// .height(px(32.0));
+    /// ```
+    fn animate(self, on: impl Into<Value<bool>>) -> Self;
+}
+
+impl CanvasExt for Element<Canvas> {
+    fn animate(self, on: impl Into<Value<bool>>) -> Self {
+        self.bind(AnimateKey, on.into(), |canvas, on| {
+            if canvas.animate == on {
+                return Dirty::Clean;
+            }
+            canvas.animate = on;
+            Dirty::Paint
+        })
+    }
 }
 
 /// Creates a canvas that draws what `draw` paints, in its own coordinates.
@@ -251,7 +359,8 @@ impl Widget for Canvas {
 /// `draw` runs with a [`Painter`] whose origin is the top left of the
 /// canvas's content box, and draws again whenever a signal it read
 /// changes, the canvas moves or resizes, or the theme changes after the
-/// closure asked for it with [`Painter::theme`]. What it draws past its
+/// closure asked for it with [`Painter::theme`], or every frame while it
+/// animates, as [`CanvasExt::animate`] says. What it draws past its
 /// box is cut off at the canvas's border. The canvas takes no size of its
 /// own, so give it one, or let its parent stretch it.
 ///
@@ -294,6 +403,7 @@ pub fn canvas(draw: impl Fn(&mut Painter) + 'static) -> Element<Canvas> {
         place,
         drawing,
         painted: RefCell::new(None),
+        animate: false,
     })
     .bind(
         Redraw,

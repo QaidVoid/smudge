@@ -2,16 +2,22 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
+use smudge_core::element::show;
 use smudge_core::geometry::{Color, Corners, Point, Rect};
+use smudge_core::image::Image;
 use smudge_core::path::{Path, Stroke};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{Length, px};
-use smudge_core::theme::{ColorToken, Theme};
+use smudge_core::theme::{ColorToken, ColorValue, Theme};
 use smudge_core::widget::panel;
 use smudge_test::Harness;
-use smudge_text::TextSystem;
-use smudge_widgets::{canvas, stack};
+use smudge_text::{FontFamily, FontWeight, TextStyle, TextSystem};
+use smudge_widgets::{CanvasExt, ScrollExt, canvas, column, scroll, stack};
+
+/// One frame of a 60-hertz display.
+const TICK: Duration = Duration::from_millis(16);
 
 /// The color the tests draw with.
 const INK: Color = Color::rgb(200, 30, 30);
@@ -319,4 +325,287 @@ fn a_drawing_past_the_canvas_stays_inside_it() {
     assert!(!inked(&harness, 50, 20), "and is cut off past a narrow one");
     assert!(!inked(&harness, 50, 45), "nothing spills below it either");
     harness.assert_matches_full_repaint();
+}
+
+/// A window with one animating canvas that records the time of every
+/// drawing in `times`, shown while `shown` reads true and hidden while
+/// `hidden` does.
+fn animated(
+    times: &Rc<Cell<Vec<f64>>>,
+    shown: &RwSignal<bool>,
+    hidden: &RwSignal<bool>,
+) -> Harness {
+    let (times, shown, hidden) = (Rc::clone(times), shown.clone(), hidden.clone());
+    Harness::new(60.0, 40.0, 1.0, move || {
+        let (times, hidden) = (Rc::clone(&times), hidden.clone());
+        let shown = shown.clone();
+        panel().child(show(
+            move || shown.get(),
+            move || {
+                let (times, hidden) = (Rc::clone(&times), hidden.clone());
+                canvas(move |painter| {
+                    let mut seen = times.take();
+                    seen.push(painter.now());
+                    times.set(seen);
+                    let x = (painter.now() * 100.0 % 40.0) as f32;
+                    painter.fill_rect(Rect::new(x, 0.0, x + 10.0, 10.0), Corners::ZERO, INK);
+                })
+                .animate(true)
+                .hidden(move || hidden.get())
+                .width(px(50.0))
+                .height(px(20.0))
+            },
+        ))
+    })
+}
+
+/// Returns how many drawings `times` holds.
+fn drawn(times: &Rc<Cell<Vec<f64>>>) -> usize {
+    let seen = times.take();
+    let count = seen.len();
+    times.set(seen);
+    count
+}
+
+#[test]
+fn an_animating_canvas_draws_every_frame_at_the_frame_time_while_it_shows() {
+    let times = Rc::new(Cell::new(Vec::new()));
+    let (shown, hidden) = (RwSignal::new(true), RwSignal::new(false));
+    let mut harness = animated(&times, &shown, &hidden);
+    harness.frame();
+    assert!(harness.app().is_animating(), "it asks for the next frame");
+
+    let before = drawn(&times);
+    harness.advance(TICK);
+    harness.advance(TICK);
+    let seen = times.take();
+    assert_eq!(seen.len(), before + 2, "each frame draws once: {seen:?}");
+    assert!(
+        seen[seen.len() - 1] > seen[seen.len() - 2],
+        "each at a later time: {seen:?}"
+    );
+    harness.assert_matches_full_repaint();
+
+    hidden.set(true);
+    harness.frame();
+    assert!(
+        !harness.app().is_animating(),
+        "a hidden canvas asks for none"
+    );
+    let report = harness.advance(TICK);
+    assert_eq!(report.nodes_painted, 0, "so time passing wakes nothing");
+
+    hidden.set(false);
+    harness.frame();
+    assert!(harness.app().is_animating(), "showing it again resumes");
+
+    shown.set(false);
+    harness.frame();
+    assert!(
+        !harness.app().is_animating(),
+        "an unmounted canvas asks for none"
+    );
+}
+
+#[test]
+fn reduced_motion_draws_an_animating_canvas_once_and_stops() {
+    let times = Rc::new(Cell::new(Vec::new()));
+    let (shown, hidden) = (RwSignal::new(true), RwSignal::new(false));
+    let mut harness = animated(&times, &shown, &hidden);
+    harness.frame();
+    harness.advance(TICK);
+
+    harness.app().set_reduced_motion(true);
+    let before = drawn(&times);
+    harness.advance(TICK);
+    assert_eq!(drawn(&times), before + 1, "the flip draws one frame");
+    assert!(!harness.app().is_animating(), "and asks for no more");
+    let report = harness.advance(TICK);
+    assert_eq!(report.nodes_painted, 0, "time passing wakes nothing");
+    assert_eq!(drawn(&times), before + 1);
+
+    harness.app().set_reduced_motion(false);
+    harness.advance(TICK);
+    assert!(harness.app().is_animating(), "full motion resumes it");
+}
+
+#[test]
+fn a_canvas_draws_an_image_and_styled_text() {
+    TextSystem::bundled_only().install();
+    let mut pixels = Vec::new();
+    for y in 0..8u8 {
+        for x in 0..8u8 {
+            pixels.extend_from_slice(&[
+                x * 32,
+                y * 32,
+                160,
+                if (x + y) % 2 == 0 { 255 } else { 128 },
+            ]);
+        }
+    }
+    let picture = Image::from_straight_rgba(8, 8, pixels).expect("the pixels fill 8 by 8");
+    let mut harness = Harness::new(200.0, 80.0, 1.0, move || {
+        let picture = picture.clone();
+        panel().background(Color::WHITE).child(
+            canvas(move |painter| {
+                painter.image(&picture, Rect::new(8.0, 8.0, 40.0, 40.0), None);
+                painter.image(
+                    &picture,
+                    Rect::new(48.0, 8.0, 80.0, 40.0),
+                    Some(Color::rgb(30, 120, 220)),
+                );
+                let bold = TextStyle {
+                    family: FontFamily::named("Noto Sans Mono"),
+                    weight: FontWeight::BOLD,
+                    size: 20.0,
+                    color: ColorValue::Token(ColorToken::ACCENT),
+                    ..TextStyle::default()
+                };
+                painter.text_styled("mono", Point { x: 90.0, y: 8.0 }, &bold);
+                let sans = TextStyle {
+                    weight: FontWeight::BOLD,
+                    size: 14.0,
+                    color: ColorValue::Literal(INK),
+                    ..TextStyle::default()
+                };
+                painter.text_styled("Bold sans", Point { x: 8.0, y: 50.0 }, &sans);
+            })
+            .width(px(200.0))
+            .height(px(80.0)),
+        )
+    });
+    harness.settle();
+    insta::assert_binary_snapshot!(".png", harness.png());
+}
+
+#[test]
+fn styled_text_in_a_theme_color_draws_again_under_a_new_theme() {
+    TextSystem::bundled_only().install();
+    let mut harness = Harness::new(80.0, 40.0, 1.0, || {
+        panel().child(
+            canvas(|painter| {
+                let style = TextStyle {
+                    size: 24.0,
+                    color: ColorValue::Token(ColorToken::ACCENT),
+                    ..TextStyle::default()
+                };
+                let size = painter.text_styled("Accent", Point { x: 0.0, y: 0.0 }, &style);
+                assert!(size.width > 40.0 && size.height > 24.0, "{size:?}");
+            })
+            .width(px(80.0))
+            .height(px(40.0)),
+        )
+    });
+    harness.settle();
+    let before = harness.png();
+    harness.app().set_theme(Theme::dark());
+    harness.settle();
+    assert_ne!(before, harness.png(), "the text took the dark accent");
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn an_animating_canvas_scrolled_out_of_sight_stops_and_resumes_in_view() {
+    let times = Rc::new(Cell::new(Vec::new()));
+    let offset = RwSignal::new(0.0_f32);
+    let (counted, scrolled) = (Rc::clone(&times), offset.clone());
+    let mut harness = Harness::new(60.0, 40.0, 1.0, move || {
+        let counted = Rc::clone(&counted);
+        scroll(
+            column()
+                .child(
+                    canvas(move |painter| {
+                        let mut seen = counted.take();
+                        seen.push(painter.now());
+                        counted.set(seen);
+                        let x = (painter.now() * 100.0 % 40.0) as f32;
+                        painter.fill_rect(Rect::new(x, 0.0, x + 10.0, 10.0), Corners::ZERO, INK);
+                    })
+                    .animate(true)
+                    .width(px(50.0))
+                    .height(px(20.0)),
+                )
+                .child(panel().height(px(200.0))),
+        )
+        .offset(scrolled.clone())
+        .width(px(60.0))
+        .height(px(40.0))
+    });
+    harness.frame();
+    harness.advance(TICK);
+    assert!(harness.app().is_animating(), "in view it animates");
+
+    offset.set(100.0);
+    harness.advance(TICK);
+    harness.advance(TICK);
+    assert!(
+        !harness.app().is_animating(),
+        "scrolled out of sight it asks for no frames"
+    );
+    let before = drawn(&times);
+    harness.advance(TICK);
+    harness.advance(TICK);
+    assert_eq!(drawn(&times), before, "and its closure stops running");
+
+    offset.set(0.0);
+    harness.advance(TICK);
+    assert!(drawn(&times) > before, "scrolled back it draws");
+    assert!(harness.app().is_animating(), "and animates again");
+    let back = drawn(&times);
+    harness.advance(TICK);
+    assert_eq!(drawn(&times), back + 1, "a frame at a time");
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn an_animating_canvas_in_view_keeps_animating_while_its_drawing_leaves_its_box() {
+    let away = RwSignal::new(false);
+    let read = away.clone();
+    let mut harness = Harness::new(60.0, 40.0, 1.0, move || {
+        let read = read.clone();
+        panel().child(
+            canvas(move |painter| {
+                let x = if read.get() { 200.0 } else { 10.0 };
+                painter.fill_rect(Rect::new(x, 0.0, x + 10.0, 10.0), Corners::ZERO, INK);
+            })
+            .animate(true)
+            .width(px(50.0))
+            .height(px(20.0)),
+        )
+    });
+    harness.frame();
+    away.set(true);
+    harness.advance(TICK);
+    harness.advance(TICK);
+    assert!(
+        harness.app().is_animating(),
+        "a canvas in view asks for frames whatever it draws"
+    );
+}
+
+#[test]
+fn a_still_canvas_reports_the_time_it_last_drew_at() {
+    let times = Rc::new(Cell::new(Vec::new()));
+    let color = RwSignal::new(INK);
+    let (counted, read) = (Rc::clone(&times), color.clone());
+    let mut harness = Harness::new(60.0, 40.0, 1.0, move || {
+        let (counted, read) = (Rc::clone(&counted), read.clone());
+        panel().child(
+            canvas(move |painter| {
+                let mut seen = counted.take();
+                seen.push(painter.now());
+                counted.set(seen);
+                painter.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Corners::ZERO, read.get());
+            })
+            .width(px(50.0))
+            .height(px(20.0)),
+        )
+    });
+    harness.frame();
+    harness.advance(Duration::from_millis(500));
+    color.set(Color::BLACK);
+    harness.frame();
+    let seen = times.take();
+    assert_eq!(seen.len(), 2, "a change draws again: {seen:?}");
+    assert_eq!(seen[0], seen[1], "at the time it first drew: {seen:?}");
 }
