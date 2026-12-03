@@ -197,6 +197,60 @@ pub fn virtual_list_keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoEle
     keyed(items, key, estimate, row, true, None, None)
 }
 
+/// Creates a keyed virtual list that brings a requested item into view.
+///
+/// This behaves as [`virtual_list_keyed`] does, with an additional `reveal`
+/// signal. Writing `Some(key)` scrolls the least distance needed to show
+/// that row, mounting it even when it was outside the mounted window. A row
+/// above the viewport is aligned to its top, and one below it to its
+/// bottom, so a row taller than the viewport shows that edge.
+/// A row that already covers the whole viewport is aligned to its top.
+///
+/// The list resets the signal to `None` after consuming the request. A key
+/// absent from a nonempty list clears the request without scrolling. While
+/// the list is empty or has not been measured yet, the request stays pending
+/// until items arrive and the viewport height is known.
+///
+/// If the view follows its end through [`ScrollExt::follow_end`], a reveal
+/// whose offset is before the end writes `false` to the follow signal, so
+/// the row stays in view instead of jumping back to the end.
+///
+/// # Panics
+///
+/// In a debug build, panics when two items share a key.
+///
+/// ```
+/// use std::rc::Rc;
+///
+/// use smudge_core::reactive::{RwSignal, prelude::*};
+/// use smudge_core::style::px;
+/// use smudge_text::label;
+/// use smudge_widgets::virtual_list_keyed_revealing;
+///
+/// let items: RwSignal<Rc<[u32]>> = RwSignal::new(Rc::from([12, 40, 8, 24]));
+/// let reveal = RwSignal::new(None);
+/// let list = virtual_list_keyed_revealing(
+///     move || items.get(),
+///     |item| *item,
+///     24.0,
+///     |item| label(format!("Item {item}")),
+///     reveal.clone(),
+/// )
+/// .height(px(48.0));
+///
+/// reveal.set(Some(8));
+/// ```
+#[track_caller]
+pub fn virtual_list_keyed_revealing<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
+    items: impl Fn() -> Rc<[T]> + 'static,
+    key: impl Fn(&T) -> K + 'static,
+    estimate: f32,
+    row: impl Fn(&T) -> E + 'static,
+    reveal: RwSignal<Option<K>>,
+) -> Element<ScrollView> {
+    keyed(items, key, estimate, row, true, None, Some(reveal))
+}
+
 /// A scroll view that mounts only the rows near its viewport, as
 /// [`virtual_list_keyed`] does, for content that is not a list.
 ///
@@ -347,7 +401,7 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
             };
             let viewport = visible.get();
             let mut wanted: f32 = offset.get();
-            let follows = following.get().is_some_and(|signal| signal.get());
+            let mut follows = following.get().is_some_and(|signal| signal.get());
 
             let mut geometry_changed = false;
             let mut reordered = false;
@@ -465,11 +519,11 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
                 }
                 if let Some(reveal) = &reveal {
                     let reveal_key = reveal.get();
-                    if let Some(reveal_key) = reveal_key.filter(|_| !state.index.is_empty()) {
+                    if let (Some(reveal_key), Some(viewport)) =
+                        (reveal_key.filter(|_| !state.index.is_empty()), viewport)
+                    {
                         reveal.set(None);
-                        if let (Some(at), Some(viewport)) =
-                            (state.index.position(&reveal_key), viewport)
-                        {
+                        if let Some(at) = state.index.position(&reveal_key) {
                             let top = state.index.offset_of(at);
                             let bottom = state.index.offset_of(at + 1);
                             wanted = if top < wanted {
@@ -479,6 +533,14 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
                             } else {
                                 wanted
                             };
+                            let max = (state.index.total() - viewport).max(0.0);
+                            if wanted < max
+                                && follows
+                                && let Some(signal) = following.read(Clone::clone)
+                            {
+                                signal.set(false);
+                                follows = false;
+                            }
                         }
                     }
                 }

@@ -1,3 +1,426 @@
+mod revealing {
+    use std::rc::Rc;
+
+    use smudge_core::geometry::Point;
+    use smudge_core::input::InputEvent;
+    use smudge_core::reactive::{RwSignal, prelude::*};
+    use smudge_core::semantics::Role;
+    use smudge_core::style::px;
+    use smudge_core::widget::panel;
+    use smudge_test::Harness;
+
+    use crate::{ScrollExt, virtual_list_keyed_revealing};
+
+    #[test]
+    fn revealing_a_tall_row_aligns_its_top_when_above_and_bottom_when_below() {
+        let items: Rc<[u64]> = Rc::from([0, 1, 2]);
+        let reveal = RwSignal::new(None);
+        let request = reveal.clone();
+        let mut harness = Harness::new(640.0, 480.0, 1.0, move || {
+            virtual_list_keyed_revealing(
+                move || Rc::clone(&items),
+                |item| *item,
+                800.0,
+                |item| {
+                    panel()
+                        .height(px(800.0))
+                        .role(Role::Group)
+                        .accessible_label(format!("Key {item}"))
+                },
+                request,
+            )
+            .height(px(480.0))
+        });
+        harness.frame();
+        harness.settle();
+
+        for (outside, above) in [(2, true), (0, false)] {
+            reveal.set(Some(outside));
+            harness.frame();
+            harness.settle();
+            let before = harness
+                .app()
+                .semantics_nodes()
+                .into_iter()
+                .find(|node| node.label.as_deref() == Some("Key 1"))
+                .expect("the tall row stays mounted outside the viewport");
+            if above {
+                assert!(before.bounds.y1 <= 0.0);
+            } else {
+                assert!(before.bounds.y0 >= 480.0);
+            }
+
+            reveal.set(Some(1));
+            harness.frame();
+
+            let target = harness
+                .app()
+                .semantics_nodes()
+                .into_iter()
+                .find(|node| node.label.as_deref() == Some("Key 1"))
+                .expect("the revealed tall row is mounted");
+            assert_eq!(target.bounds.height(), 800.0);
+            if above {
+                assert_eq!(target.bounds.y0, 0.0);
+            } else {
+                assert_eq!(target.bounds.y1, 480.0);
+            }
+            assert_eq!(reveal.get(), None);
+        }
+
+        harness.move_to(Point { x: 320.0, y: 240.0 });
+        harness.event(InputEvent::Wheel {
+            delta: Point { x: 0.0, y: -160.0 },
+        });
+        harness.frame();
+        harness.settle();
+        let before = harness
+            .app()
+            .semantics_nodes()
+            .into_iter()
+            .find(|node| node.label.as_deref() == Some("Key 1"))
+            .expect("the tall row covers the viewport after scrolling");
+        assert!(before.bounds.y0 < 0.0);
+        assert!(before.bounds.y1 > 480.0);
+
+        reveal.set(Some(1));
+        harness.frame();
+
+        let target = harness
+            .app()
+            .semantics_nodes()
+            .into_iter()
+            .find(|node| node.label.as_deref() == Some("Key 1"))
+            .expect("the revealed tall row stays mounted");
+        assert_eq!(target.bounds.height(), 800.0);
+        assert_eq!(target.bounds.y0, 0.0);
+        assert_eq!(reveal.get(), None);
+    }
+
+    #[test]
+    fn revealing_before_the_first_frame_waits_for_the_viewport_measurement() {
+        let items: Rc<[u64]> = Rc::from((0..10_000).collect::<Vec<_>>());
+        let reveal = RwSignal::new(None);
+        reveal.set(Some(7000));
+        let request = reveal.clone();
+        let mut harness = Harness::new(640.0, 480.0, 1.0, move || {
+            virtual_list_keyed_revealing(
+                move || Rc::clone(&items),
+                |item| *item,
+                40.0,
+                |item| {
+                    panel()
+                        .height(px(40.0))
+                        .role(Role::Group)
+                        .accessible_label(format!("Key {item}"))
+                },
+                request,
+            )
+            .height(px(480.0))
+        });
+        harness.frame();
+        assert_eq!(reveal.get(), Some(7000));
+        harness.frame();
+
+        let target = harness
+            .app()
+            .semantics_nodes()
+            .into_iter()
+            .find(|node| node.label.as_deref() == Some("Key 7000"))
+            .expect("the initial request mounts its row after the viewport measures");
+        assert_eq!(target.bounds.height(), 40.0);
+        assert!(target.bounds.y0 >= 0.0 && target.bounds.y1 <= 480.0);
+        assert_eq!(reveal.get(), None);
+    }
+
+    #[test]
+    fn revealing_the_last_key_keeps_following_and_the_last_row_at_the_bottom() {
+        let items: Rc<[u64]> = Rc::from((0..100).collect::<Vec<_>>());
+        let reveal = RwSignal::new(None);
+        let request = reveal.clone();
+        let following = RwSignal::new(true);
+        let follow = following.clone();
+        let mut harness = Harness::new(640.0, 480.0, 1.0, move || {
+            virtual_list_keyed_revealing(
+                move || Rc::clone(&items),
+                |item| *item,
+                40.0,
+                |item| {
+                    panel()
+                        .height(px(40.0))
+                        .role(Role::Group)
+                        .accessible_label(format!("Key {item}"))
+                },
+                request,
+            )
+            .height(px(480.0))
+            .follow_end(follow)
+        });
+        harness.frame();
+        harness.settle();
+        assert!(following.get());
+
+        reveal.set(Some(99));
+        for _ in 0..3 {
+            harness.frame();
+            assert!(following.get());
+            let last = harness
+                .app()
+                .semantics_nodes()
+                .into_iter()
+                .find(|node| node.label.as_deref() == Some("Key 99"))
+                .expect("the following view keeps its last row mounted");
+            assert_eq!(last.bounds.height(), 40.0);
+            assert_eq!(last.bounds.y1, 480.0);
+            assert_eq!(reveal.get(), None);
+        }
+    }
+
+    #[test]
+    fn revealing_a_fully_visible_row_preserves_the_scroll_offset() {
+        let items: Rc<[u64]> = Rc::from((0..100).collect::<Vec<_>>());
+        let reveal = RwSignal::new(None);
+        let request = reveal.clone();
+        let mut harness = Harness::new(640.0, 480.0, 1.0, move || {
+            virtual_list_keyed_revealing(
+                move || Rc::clone(&items),
+                |item| *item,
+                40.0,
+                |item| {
+                    panel()
+                        .height(px(40.0))
+                        .role(Role::Group)
+                        .accessible_label(format!("Key {item}"))
+                },
+                request,
+            )
+            .height(px(480.0))
+        });
+        harness.frame();
+        harness.settle();
+        reveal.set(Some(50));
+        harness.frame();
+        harness.settle();
+        let target = harness
+            .app()
+            .semantics_nodes()
+            .into_iter()
+            .find(|node| node.label.as_deref() == Some("Key 48"))
+            .expect("the next requested row is already mounted");
+        assert!(target.bounds.y0 >= 0.0 && target.bounds.y1 <= 480.0);
+        let mut before = None;
+        harness.app().visit_nodes(|_, name, rect| {
+            if name.contains("ScrollContent") {
+                before = Some(rect);
+            }
+        });
+        let before = before.expect("the scroll content is mounted");
+        assert!(before.y0 < 0.0);
+
+        reveal.set(Some(48));
+        harness.frame();
+
+        let mut after = None;
+        harness.app().visit_nodes(|_, name, rect| {
+            if name.contains("ScrollContent") {
+                after = Some(rect);
+            }
+        });
+        assert_eq!(after, Some(before));
+        assert_eq!(reveal.get(), None);
+    }
+
+    #[test]
+    fn revealing_an_unmounted_key_mounts_it_inside_the_viewport_in_one_frame() {
+        let items: Rc<[u64]> = Rc::from((0..10_000).collect::<Vec<_>>());
+        let reveal = RwSignal::new(None);
+        let request = reveal.clone();
+        let mut harness = Harness::new(640.0, 480.0, 1.0, move || {
+            virtual_list_keyed_revealing(
+                move || Rc::clone(&items),
+                |item| *item,
+                40.0,
+                |item| {
+                    panel()
+                        .height(px(40.0))
+                        .role(Role::Group)
+                        .accessible_label(format!("Key {item}"))
+                },
+                request,
+            )
+            .height(px(480.0))
+        });
+        harness.frame();
+        harness.settle();
+        assert!(
+            harness
+                .app()
+                .semantics_nodes()
+                .iter()
+                .all(|node| node.label.as_deref() != Some("Key 7000"))
+        );
+
+        reveal.set(Some(7000));
+        harness.frame();
+
+        let target = harness
+            .app()
+            .semantics_nodes()
+            .into_iter()
+            .find(|node| node.label.as_deref() == Some("Key 7000"))
+            .expect("the requested row mounts in the reveal frame");
+        assert_eq!(target.bounds.height(), 40.0);
+        assert!(target.bounds.y0 >= 0.0 && target.bounds.y1 <= 480.0);
+        assert_eq!(reveal.get(), None);
+    }
+
+    #[test]
+    fn revealing_a_missing_key_preserves_the_scroll_offset_and_clears_the_request() {
+        let items: Rc<[u64]> = Rc::from((0..100).collect::<Vec<_>>());
+        let reveal = RwSignal::new(None);
+        let request = reveal.clone();
+        let mut harness = Harness::new(640.0, 480.0, 1.0, move || {
+            virtual_list_keyed_revealing(
+                move || Rc::clone(&items),
+                |item| *item,
+                40.0,
+                |item| {
+                    panel()
+                        .height(px(40.0))
+                        .role(Role::Group)
+                        .accessible_label(format!("Key {item}"))
+                },
+                request,
+            )
+            .height(px(480.0))
+        });
+        harness.frame();
+        harness.settle();
+        reveal.set(Some(50));
+        harness.frame();
+        harness.settle();
+        let mut before = None;
+        harness.app().visit_nodes(|_, name, rect| {
+            if name.contains("ScrollContent") {
+                before = Some(rect);
+            }
+        });
+        let before = before.expect("the scroll content is mounted");
+        assert!(before.y0 < 0.0);
+
+        reveal.set(Some(1000));
+        harness.frame();
+
+        let mut after = None;
+        harness.app().visit_nodes(|_, name, rect| {
+            if name.contains("ScrollContent") {
+                after = Some(rect);
+            }
+        });
+        assert_eq!(after, Some(before));
+        assert_eq!(reveal.get(), None);
+    }
+
+    #[test]
+    fn revealing_above_a_following_end_stops_following_and_keeps_the_row_visible() {
+        let items: Rc<[u64]> = Rc::from((0..100).collect::<Vec<_>>());
+        let reveal = RwSignal::new(None);
+        let request = reveal.clone();
+        let following = RwSignal::new(true);
+        let follow = following.clone();
+        let mut harness = Harness::new(640.0, 480.0, 1.0, move || {
+            virtual_list_keyed_revealing(
+                move || Rc::clone(&items),
+                |item| *item,
+                40.0,
+                |item| {
+                    panel()
+                        .height(px(40.0))
+                        .role(Role::Group)
+                        .accessible_label(format!("Key {item}"))
+                },
+                request,
+            )
+            .height(px(480.0))
+            .follow_end(follow)
+        });
+        harness.frame();
+        harness.settle();
+        let last = harness
+            .app()
+            .semantics_nodes()
+            .into_iter()
+            .find(|node| node.label.as_deref() == Some("Key 99"))
+            .expect("the following view shows its last row");
+        assert_eq!(last.bounds.y1, 480.0);
+        assert!(following.get());
+
+        reveal.set(Some(20));
+        harness.frame();
+
+        assert!(!following.get());
+        assert_eq!(reveal.get(), None);
+        for frame in 0..3 {
+            let target = harness
+                .app()
+                .semantics_nodes()
+                .into_iter()
+                .find(|node| node.label.as_deref() == Some("Key 20"))
+                .expect("the revealed row remains mounted");
+            assert_eq!(target.bounds.height(), 40.0);
+            assert!(target.bounds.y0 >= 0.0 && target.bounds.y1 <= 480.0);
+            assert!(!following.get());
+            if frame < 2 {
+                harness.frame();
+            }
+        }
+    }
+
+    #[test]
+    fn revealing_while_empty_keeps_the_request_pending_until_items_arrive() {
+        let items: RwSignal<Rc<[u64]>> = RwSignal::new(Rc::from([]));
+        let content = items.clone();
+        let reveal = RwSignal::new(None);
+        let request = reveal.clone();
+        let mut harness = Harness::new(640.0, 480.0, 1.0, move || {
+            virtual_list_keyed_revealing(
+                move || content.get(),
+                |item| *item,
+                40.0,
+                |item| {
+                    panel()
+                        .height(px(40.0))
+                        .role(Role::Group)
+                        .accessible_label(format!("Key {item}"))
+                },
+                request,
+            )
+            .height(px(480.0))
+        });
+        harness.frame();
+        harness.settle();
+
+        reveal.set(Some(70));
+        harness.frame();
+        assert_eq!(reveal.get(), Some(70));
+        harness.frame();
+        assert_eq!(reveal.get(), Some(70));
+
+        items.set(Rc::from((0..100).collect::<Vec<_>>()));
+        harness.frame();
+
+        let target = harness
+            .app()
+            .semantics_nodes()
+            .into_iter()
+            .find(|node| node.label.as_deref() == Some("Key 70"))
+            .expect("the pending reveal mounts its row when the items arrive");
+        assert_eq!(target.bounds.height(), 40.0);
+        assert!(target.bounds.y0 >= 0.0 && target.bounds.y1 <= 480.0);
+        assert_eq!(reveal.get(), None);
+    }
+}
+
 #[cfg(all(feature = "hot-reload", target_os = "linux"))]
 mod carried {
     use std::cell::RefCell;
