@@ -1,0 +1,6 @@
+---
+source: crates/smudge-markdown/tests/inline.rs
+expression: harness.png()
+extension: png
+snapshot_kind: binary
+---

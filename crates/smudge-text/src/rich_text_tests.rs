@@ -47,6 +47,17 @@ fn a_text_or_font_change_asks_for_layout() {
 }
 
 #[test]
+fn a_size_change_asks_for_layout_and_a_hint_change_for_nothing() {
+    let old = spans("Hello ", "world", None);
+    let mut smaller = old.clone();
+    smaller[1].style.size = Some(12.0);
+    assert_eq!(span_change(&old, &smaller), SpanChange::Layout);
+    let mut hinted = old.clone();
+    hinted[1].style.hint = Some(Rc::from("the world"));
+    assert_eq!(span_change(&old, &hinted), SpanChange::Nothing);
+}
+
+#[test]
 fn a_new_handler_on_a_link_changes_nothing_that_shows() {
     let mut old = spans("Hello ", "world", None);
     old[1].style.link = Some(Rc::new(|| {}));

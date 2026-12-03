@@ -84,6 +84,7 @@ mod style;
 mod system;
 mod text_area;
 mod text_input;
+mod tooltip;
 
 pub use input::{CaretRange, Editor, EditorParagraph};
 pub use label::{Label, LabelExt, label};
@@ -97,6 +98,7 @@ pub use style::{TextStyle, current_text_style, provide_text_style};
 pub use system::{FontError, TextSystem};
 pub use text_area::{TextArea, TextAreaExt, text_area};
 pub use text_input::{PressHold, TextInput, TextInputExt, text_input};
+pub use tooltip::TooltipExt;
 
 /// Creates a signal the library keeps for itself, such as a widget's own
 /// state.

@@ -20,8 +20,9 @@ use std::rc::Rc;
 
 use parley::{FontFamily, FontWeight};
 use smudge_core::element::{Element, Value};
-use smudge_core::geometry::{Color, Corners, Point, Size};
+use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
 use smudge_core::paint::{GlyphRun, PaintOp};
+use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, Semantics, TextSelection};
 use smudge_core::style::WritingDirection;
 use smudge_core::theme::{ColorToken, ColorValue, RadiusToken};
@@ -34,6 +35,7 @@ use crate::glyphs::rich_glyph_runs;
 use crate::label::wrap_width;
 use crate::layout::{RichLayout, SpanFont, break_rtl};
 use crate::style::{TextStyle, current_text_style};
+use crate::tooltip::tooltip_box;
 
 /// One run of text in a [`rich_text`] paragraph, with the style it sets
 /// over the paragraph's.
@@ -130,6 +132,20 @@ pub struct SpanStyle {
     /// the view builds the spans again. [`Span::link`] wraps its handler so
     /// it runs the newest code after every hot patch.
     pub link: Option<Rc<dyn Fn()>>,
+    /// The font size in logical pixels, or `None` for the paragraph's.
+    ///
+    /// The line height scales with it, so a line that mixes sizes is as
+    /// tall as its largest run needs. Changing this lays the paragraph out
+    /// again.
+    pub size: Option<f32>,
+    /// The text of a tooltip the paragraph shows while the pointer rests
+    /// on the span's link, or `None` for no tooltip, as a link shows its
+    /// destination. A span with no link ignores it.
+    ///
+    /// The tooltip is the one [`Element::tooltip_at`] shows, below the
+    /// line of the link the pointer rests on, with the same delay.
+    /// Changing this neither lays the paragraph out nor repaints it.
+    pub hint: Option<Rc<str>>,
 }
 
 impl PartialEq for SpanStyle {
@@ -140,6 +156,8 @@ impl PartialEq for SpanStyle {
             && self.color == other.color
             && self.background == other.background
             && self.strikethrough == other.strikethrough
+            && self.size == other.size
+            && self.hint == other.hint
             && match (&self.link, &other.link) {
                 (Some(first), Some(second)) => Rc::ptr_eq(first, second),
                 (None, None) => true,
@@ -158,6 +176,8 @@ impl fmt::Debug for SpanStyle {
             .field("background", &self.background)
             .field("strikethrough", &self.strikethrough)
             .field("link", &self.link.is_some())
+            .field("size", &self.size)
+            .field("hint", &self.hint)
             .finish()
     }
 }
@@ -165,6 +185,10 @@ impl fmt::Debug for SpanStyle {
 /// The link handler of each span of a paragraph, which the paragraph shares
 /// with its pointer handlers.
 type Links = Rc<RefCell<Vec<Option<Rc<dyn Fn()>>>>>;
+
+/// The hint of each span of a paragraph, which the paragraph shares with its
+/// pointer handlers.
+type Hints = Rc<RefCell<Vec<Option<Rc<str>>>>>;
 
 /// One link of a paragraph: the byte range it covers in the joined text and
 /// what a press on it runs.
@@ -204,6 +228,8 @@ pub struct RichText {
     min_content: Option<Size>,
     /// The link handler of each span, shared with the pointer handlers.
     links: Links,
+    /// The hint of each span, shared with the pointer handlers.
+    hints: Hints,
     /// The paint operations of the current layout, with the origin and the
     /// colors they were built at.
     painted: RefCell<Option<Painted>>,
@@ -248,9 +274,9 @@ pub(crate) enum SpanChange {
 /// Compares two span lists and answers what the change from `old` to `new`
 /// asks of the paragraph.
 ///
-/// The text, the weight, the slant, the family and whether a span is a link
-/// shape the layout. Colors, backgrounds, strikethroughs and which handler a
-/// link runs do not.
+/// The text, the weight, the slant, the family, the size and whether a span
+/// is a link shape the layout. Colors, backgrounds, strikethroughs, hints
+/// and which handler a link runs do not.
 pub(crate) fn span_change(old: &[Span], new: &[Span]) -> SpanChange {
     if old.len() != new.len() {
         return SpanChange::Layout;
@@ -277,6 +303,7 @@ fn span_font(style: &SpanStyle) -> SpanFont {
         italic: style.italic,
         monospace: style.monospace,
         underline: style.link.is_some(),
+        size: style.size,
     }
 }
 
@@ -306,11 +333,12 @@ impl RichText {
         links
     }
 
-    /// Creates an empty paragraph that shares `layout` and `links` with its
+    /// Creates an empty paragraph that shares `layout`, `links` and `hints` with its
     /// pointer handlers.
     fn new(
         layout: Rc<RefCell<Option<RichLayout>>>,
         links: Links,
+        hints: Hints,
         inset: Rc<Cell<Point>>,
     ) -> RichText {
         RichText {
@@ -325,6 +353,7 @@ impl RichText {
             broken_width: None,
             min_content: None,
             links,
+            hints,
             painted: RefCell::new(None),
             selected: None,
             inset,
@@ -604,15 +633,16 @@ impl Widget for RichText {
 ///
 /// The spans can be fixed or read from signals. A change that touches only
 /// span colors, backgrounds or strikethrough repaints the paragraph without
-/// laying it out. A change to the text, the font style or which spans are
-/// links lays it out again.
+/// laying it out, and a change to hints does neither. A change to the text,
+/// the font style, a size or which spans are links lays it out again.
 ///
 /// A span with a link paints in the theme's link color unless it sets a
 /// color, draws an underline, and shows the pointing cursor while the
 /// pointer is over it. A press and a release over the same link run its
-/// handler once. The paragraph responds to the pointer over its links
-/// alone, so a press or a hover anywhere else reaches the nearest ancestor
-/// that responds. The accessible value is the joined text of every span.
+/// handler once. A link with a hint shows it in a tooltip below its line
+/// while the pointer rests on it. The paragraph responds to the pointer
+/// over its links alone, so a press or a hover anywhere else reaches the
+/// nearest ancestor that responds. The accessible value is the joined text of every span.
 ///
 /// ```
 /// use std::rc::Rc;
@@ -641,35 +671,64 @@ impl Widget for RichText {
 pub fn rich_text(spans: impl Into<Value<Rc<[Span]>>>) -> Element<RichText> {
     let layout: Rc<RefCell<Option<RichLayout>>> = Rc::new(RefCell::new(None));
     let links: Links = Rc::new(RefCell::new(Vec::new()));
+    let hints: Hints = Rc::new(RefCell::new(Vec::new()));
     let pressed: Rc<Cell<Option<usize>>> = Rc::new(Cell::new(None));
     let inset = Rc::new(Cell::new(Point { x: 0.0, y: 0.0 }));
-    let link_at: Rc<dyn Fn(Point) -> Option<usize>> = {
+    let span_at: Rc<dyn Fn(Point) -> Option<usize>> = {
         let layout = Rc::clone(&layout);
-        let links = Rc::clone(&links);
         let inset = Rc::clone(&inset);
         Rc::new(move |point: Point| {
             let inset = inset.get();
-            let span = layout
+            layout
                 .borrow()
                 .as_ref()?
-                .span_at(point.x - inset.x, point.y - inset.y)?;
+                .span_at(point.x - inset.x, point.y - inset.y)
+        })
+    };
+    let link_at: Rc<dyn Fn(Point) -> Option<usize>> = {
+        let span_at = Rc::clone(&span_at);
+        let links = Rc::clone(&links);
+        Rc::new(move |point: Point| {
+            let span = span_at(point)?;
             links.borrow().get(span)?.as_ref()?;
             Some(span)
         })
     };
+    let hovered: RwSignal<Option<(Rc<str>, Rect)>> = RwSignal::new(None);
 
     let down_link = Rc::clone(&link_at);
     let down_pressed = Rc::clone(&pressed);
     let up_links = Rc::clone(&links);
     let region_link = Rc::clone(&link_at);
+    let move_link = Rc::clone(&link_at);
+    let move_hints = Rc::clone(&hints);
+    let move_layout = Rc::clone(&layout);
+    let move_inset = Rc::clone(&inset);
+    let (anchor_hint, text_hint, hidden_hint) = (hovered.clone(), hovered.clone(), hovered.clone());
+    let rich = RichText::new(
+        Rc::clone(&layout),
+        Rc::clone(&links),
+        Rc::clone(&hints),
+        inset,
+    );
     // The ambient style binding is installed first, so its update runs before
     // the updates of the builder methods and an explicit field wins over it.
     // The cursor shows only where the paragraph responds, over its links.
-    Element::new(RichText::new(Rc::clone(&layout), Rc::clone(&links), inset))
+    Element::new(rich)
         .bind(AmbientStyleKey, current_text_style, apply_ambient_style)
         .bind(SpansKey, spans, set_spans)
         .cursor(Cursor::Pointer)
         .responds_at(move |point| region_link(point).is_some())
+        .on_pointer_move(move |point| {
+            let hint = move_link(point).and_then(|span| {
+                let hint = move_hints.borrow().get(span).cloned().flatten()?;
+                let line = hinted_line(&move_layout, move_inset.get(), span, point)?;
+                Some((hint, line))
+            });
+            if hovered.with(|shown| *shown != hint) {
+                hovered.set(hint);
+            }
+        })
         .on_pointer_down(move |point| down_pressed.set(down_link(point)))
         .on_pointer_up(move |point| {
             let Some(span) = pressed.take() else {
@@ -685,6 +744,36 @@ pub fn rich_text(spans: impl Into<Value<Rc<[Span]>>>) -> Element<RichText> {
                 handler();
             }
         })
+        .tooltip_at(
+            move || anchor_hint.with(|hint| hint.as_ref().map(|(_, line)| *line)),
+            move || {
+                let (text, hidden) = (text_hint.clone(), hidden_hint.clone());
+                tooltip_box(move || {
+                    text.with(|hint| {
+                        hint.as_ref()
+                            .map_or_else(String::new, |(hint, _)| hint.to_string())
+                    })
+                })
+                .hidden(move || hidden.with(Option::is_none))
+            },
+        )
+}
+
+/// Returns the rectangle of the piece of span `span` that lies on the line
+/// under `point`, relative to the node, or `None` when there is none.
+fn hinted_line(
+    layout: &RefCell<Option<RichLayout>>,
+    inset: Point,
+    span: usize,
+    point: Point,
+) -> Option<Rect> {
+    let layout = layout.borrow();
+    layout
+        .as_ref()?
+        .span_backgrounds(inset)
+        .into_iter()
+        .find(|(rect, piece)| *piece == span && (rect.y0..rect.y1).contains(&point.y))
+        .map(|(rect, _)| rect)
 }
 
 /// Builder methods that set the block style of a [`rich_text`] element.
@@ -769,6 +858,9 @@ fn set_spans(rich: &mut RichText, spans: Rc<[Span]>) -> Dirty {
         let mut links = rich.links.borrow_mut();
         links.clear();
         links.extend(spans.iter().map(|span| span.style.link.clone()));
+        let mut hints = rich.hints.borrow_mut();
+        hints.clear();
+        hints.extend(spans.iter().map(|span| span.style.hint.clone()));
     }
     if change == SpanChange::Layout {
         rich.text.clear();

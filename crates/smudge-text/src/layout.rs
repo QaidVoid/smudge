@@ -986,6 +986,8 @@ pub(crate) struct SpanFont {
     pub(crate) monospace: bool,
     /// Whether the span is underlined, which a link is.
     pub(crate) underline: bool,
+    /// The font size in logical pixels, or `None` for the base style's.
+    pub(crate) size: Option<f32>,
 }
 
 /// A block of text whose spans each set their own font style, laid out in
@@ -1055,6 +1057,9 @@ impl RichLayout {
                 }
                 if font.underline {
                     builder.push(StyleProperty::Underline(true), range.clone());
+                }
+                if let Some(size) = font.size {
+                    builder.push(StyleProperty::FontSize(size), range.clone());
                 }
             }
             let mut layout = builder.build(text);

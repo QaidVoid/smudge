@@ -123,6 +123,35 @@ fn rich_text_sample() {
 }
 
 #[test]
+fn span_sizes_and_hints() {
+    use std::rc::Rc;
+    
+    use smudge::prelude::*;
+    
+    let note = rich_text(Rc::from([
+        Span::new("Run ", SpanStyle::default()),
+        Span::new(
+            "cargo test",
+            SpanStyle {
+                monospace: true,
+                size: Some(13.5),
+                ..SpanStyle::default()
+            },
+        ),
+        Span::new(" and read the ", SpanStyle::default()),
+        Span::new(
+            "guide",
+            SpanStyle {
+                hint: Some(Rc::from("https://example.com/guide")),
+                ..Span::link("guide", || println!("open the guide")).style
+            },
+        ),
+        Span::new(".", SpanStyle::default()),
+    ]))
+    .text_size(15.0);
+}
+
+#[test]
 fn selection_sample() {
     use std::rc::Rc;
     

@@ -151,6 +151,25 @@ source.push("```rust\nfn main() {\n    println!(\"hello\");\n}\n```\n");
 let view = markdown(&source, MarkdownOptions::default().code_header(true));
 ```
 
+## Link hints
+
+`MarkdownOptions::link_hints(true)` shows a link's destination in a tooltip
+below the link's line once the pointer rests on it, with the same delay as
+any tooltip, and hides it when the pointer leaves. It is off by default.
+Links exist only with an `on_link` handler, so without one no hint shows.
+Inline code is set at 0.9 times the size of the text around it either way.
+
+```rust
+use smudge::markdown::{MarkdownOptions, MarkdownSource, markdown};
+
+let source = MarkdownSource::new();
+source.push("Read [the guide](https://example.com/guide) first.\n");
+let options = MarkdownOptions::default()
+    .on_link(|destination| println!("open {destination}"))
+    .link_hints(true);
+let view = markdown(&source, options);
+```
+
 ## Images
 
 Enable `image` in addition to `markdown` to use the loader. Supply

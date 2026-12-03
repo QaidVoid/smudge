@@ -1,5 +1,5 @@
-//! Tooltips with text, and the dropdown, a field that picks one choice from
-//! a list.
+//! The tooltip builder, re-exported from `smudge-text`, and the dropdown,
+//! a field that picks one choice from a list.
 
 use std::rc::Rc;
 
@@ -10,40 +10,13 @@ use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::Role;
 use smudge_core::style::{Align, Direction, px};
 use smudge_core::theme::{ColorToken, RadiusToken};
-use smudge_core::widget::{Panel, Widget};
-use smudge_text::{LabelExt, label};
+use smudge_core::widget::Panel;
+use smudge_text::label;
 
 use crate::containers::{column, row};
 use crate::marks::{Shape, mark};
 
-/// The builder of a tooltip with text.
-pub trait TooltipExt: Sized {
-    /// Shows `text` in a tooltip below the node once the pointer rests on
-    /// it, as [`Element::tooltip`] describes, and gives the node `text` as
-    /// its accessible description, which a screen reader announces.
-    fn tooltip_text(self, text: impl Into<String>) -> Self;
-}
-
-impl<W: Widget + 'static> TooltipExt for Element<W> {
-    fn tooltip_text(self, text: impl Into<String>) -> Self {
-        let text = text.into();
-        let shown = text.clone();
-        self.accessible_description(text).tooltip(move || {
-            row()
-                .role(Role::Tooltip)
-                .padding_xy(Size {
-                    width: 8.0,
-                    height: 4.0,
-                })
-                .margin(px(4.0))
-                .background(ColorToken::SURFACE)
-                .border(1.0)
-                .border_color(ColorToken::BORDER)
-                .corner_radius(RadiusToken::SMALL)
-                .child(label(shown.clone()).text_size(12.0))
-        })
-    }
-}
+pub use smudge_text::TooltipExt;
 
 /// The key of the binding that closes a dropdown's list when its choices
 /// change.

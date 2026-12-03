@@ -51,6 +51,18 @@ fn code_block_headers() {
 }
 
 #[test]
+fn link_hints() {
+    use smudge::markdown::{MarkdownOptions, MarkdownSource, markdown};
+
+    let source = MarkdownSource::new();
+    source.push("Read [the guide](https://example.com/guide) first.\n");
+    let options = MarkdownOptions::default()
+        .on_link(|destination| println!("open {destination}"))
+        .link_hints(true);
+    let view = markdown(&source, options);
+}
+
+#[test]
 fn resolving_a_standalone_image() {
     use smudge::image::{load_image, load_image_bytes};
     use smudge::markdown::{MarkdownOptions, MarkdownSource, markdown};

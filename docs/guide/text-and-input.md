@@ -99,12 +99,46 @@ let summary = rich_text(move || {
 | `background: Option<ColorValue>` | A background color, a `Color` or a token, or `None` for no background. |
 | `strikethrough: bool` | Draws a line through the span when `true`. Defaults to `false`. |
 | `link` | A handler a click on the span runs, which makes the span a link. `Span::link(text, handler)` builds one, and keeps the handler running the newest code across hot patches. |
+| `size: Option<f32>` | The span's font size in logical pixels, or `None` for the paragraph's. A line that mixes sizes is as tall as its largest run needs. |
+| `hint: Option<Rc<str>>` | Text shown in a tooltip below the link's line while the pointer rests on the span's link, or `None` for no tooltip. A span with no link ignores it. |
 
-The paragraph takes `text_size`, `weight` and `family` like a label, through `RichTextExt`, and `text_color` for the spans that set no color. A change that touches only span colors, backgrounds or strikethrough repaints the paragraph without laying it out again, and so does a theme switch. Any change to the text, a weight, a slant, a family or which spans are links lays it out again.
+The paragraph takes `text_size`, `weight` and `family` like a label, through `RichTextExt`, and `text_color` for the spans that set no color. A change that touches only span colors, backgrounds or strikethrough repaints the paragraph without laying it out again, and so does a theme switch. Any change to the text, a weight, a slant, a family, a size or which spans are links lays it out again. A change to a hint does neither.
 
 A span background fills the line box behind its text, with hanging whitespace at line ends trimmed. The line box is the line's full extent as laid out, which need not match the configured line height. Its rounded corners use `RadiusToken::SMALL` from the theme. Strikethrough uses the span's resolved text color.
 
 A link paints in the theme's link color unless it sets one, and is underlined, so color is not its only cue. The pointer shows the pointing cursor over it, and a press and a release over the same link run its handler once. The paragraph responds to the pointer over its links alone, so a press on its plain words reaches the row or button around it. Links are not reachable with the keyboard yet. The accessible value is the paragraph's whole text.
+
+### Sizes and hints
+
+A span can set its own font size, as smaller inline code does, and a link can carry a hint, which shows in a tooltip below the link's line once the pointer rests on it, with the delay of `tooltip`, and hides when it leaves. A hint on a span with no link shows nothing. Here the code is set a little smaller than the paragraph's 15 pixels, and the link shows where it leads:
+
+```rust
+use std::rc::Rc;
+
+use smudge::prelude::*;
+
+let note = rich_text(Rc::from([
+    Span::new("Run ", SpanStyle::default()),
+    Span::new(
+        "cargo test",
+        SpanStyle {
+            monospace: true,
+            size: Some(13.5),
+            ..SpanStyle::default()
+        },
+    ),
+    Span::new(" and read the ", SpanStyle::default()),
+    Span::new(
+        "guide",
+        SpanStyle {
+            hint: Some(Rc::from("https://example.com/guide")),
+            ..Span::link("guide", || println!("open the guide")).style
+        },
+    ),
+    Span::new(".", SpanStyle::default()),
+]))
+.text_size(15.0);
+```
 
 ## Selecting text
 

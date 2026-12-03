@@ -3,11 +3,13 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use insta::assert_binary_snapshot;
-use smudge_core::element::Element;
+use smudge_core::element::{Element, TOOLTIP_DELAY};
 use smudge_core::geometry::{Color, Point, Size};
 use smudge_core::reactive::{RwSignal, prelude::*};
+use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::style::{Align, px};
 use smudge_core::theme::Theme;
 use smudge_core::widget::panel;
@@ -208,6 +210,114 @@ fn the_pointer_shows_the_pointing_cursor_over_a_link_only() {
         "over the plain words"
     );
     assert_eq!(report.nodes_painted, 0, "a cursor change paints nothing");
+}
+
+/// The tooltip the window shows, if it shows one that reads `text`.
+fn tooltip_reading(harness: &mut Harness, text: &str) -> Option<SemanticsNode> {
+    let nodes = harness.app().semantics_nodes();
+    let reads = nodes
+        .iter()
+        .any(|node| node.value.as_deref() == Some(text) || node.label.as_deref() == Some(text));
+    nodes
+        .into_iter()
+        .find(|node| node.role == Role::Tooltip)
+        .filter(|_| reads)
+}
+
+/// A span of `text` with `hint`, a link when `clicks` is given.
+fn hinted(text: &str, hint: &str, clicks: Option<&Rc<Cell<u32>>>) -> Span {
+    let mut span = match clicks {
+        Some(clicks) => link(text, clicks),
+        None => plain(text),
+    };
+    span.style.hint = Some(Rc::from(hint));
+    span
+}
+
+/// Rests the pointer at `point` for as long as a tooltip waits.
+fn rest_at(harness: &mut Harness, point: Point) {
+    harness.move_to(point);
+    harness.advance(TOOLTIP_DELAY + Duration::from_millis(10));
+    harness.frame();
+}
+
+#[test]
+fn resting_on_a_hinted_link_shows_its_hint_and_leaving_hides_it() {
+    let clicks = Rc::new(Cell::new(0));
+    let shared = Rc::clone(&clicks);
+    let mut harness = harness(move || {
+        Rc::from([
+            hinted("guide", "https://example.com/guide", Some(&shared)),
+            plain(" and more words"),
+        ])
+    });
+    harness.frame();
+
+    let point = on_first_line(&harness, 6.0);
+    rest_at(&mut harness, point);
+    assert!(
+        tooltip_reading(&mut harness, "https://example.com/guide").is_some(),
+        "the hint shows"
+    );
+
+    let (left, _, right, _) = paragraph_rect(&harness);
+    harness.move_to(on_first_line(&harness, right - left - 4.0));
+    harness.frame();
+    assert!(
+        tooltip_reading(&mut harness, "https://example.com/guide").is_none(),
+        "leaving the link hides it"
+    );
+}
+
+#[test]
+fn a_hint_on_a_span_with_no_link_neither_responds_nor_shows() {
+    let mut harness = harness(|| {
+        Rc::from([
+            hinted("guide", "https://example.com/guide", None),
+            plain(" and more words"),
+        ])
+    });
+    harness.frame();
+
+    let point = on_first_line(&harness, 6.0);
+    rest_at(&mut harness, point);
+    assert_eq!(
+        harness.app().cursor(),
+        Cursor::Default,
+        "no pointing cursor"
+    );
+    assert!(
+        tooltip_reading(&mut harness, "https://example.com/guide").is_none(),
+        "no tooltip"
+    );
+}
+
+#[test]
+fn a_hint_opens_below_its_link_s_line_not_below_the_paragraph() {
+    let clicks = Rc::new(Cell::new(0));
+    let shared = Rc::clone(&clicks);
+    let mut harness = shaped_harness(
+        move || {
+            Rc::from([
+                hinted("guide", "https://example.com/guide", Some(&shared)),
+                plain(" and enough plain words to wrap onto three lines"),
+            ])
+        },
+        |paragraph| paragraph.width(px(160.0)),
+    );
+    harness.frame();
+    let (_, top, _, bottom) = paragraph_rect(&harness);
+    let line = (bottom - top) / 3.0;
+    assert!(line > 10.0, "the paragraph has three lines");
+
+    let point = on_first_line(&harness, 6.0);
+    rest_at(&mut harness, point);
+    let tip = tooltip_reading(&mut harness, "https://example.com/guide").expect("the hint shows");
+    assert!(
+        tip.bounds.y0 >= top + line - 1.0 && tip.bounds.y0 < top + 2.0 * line,
+        "below the first line at {}, the paragraph spans {top} to {bottom}",
+        tip.bounds.y0
+    );
 }
 
 #[test]

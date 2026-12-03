@@ -56,6 +56,8 @@ pub struct MarkdownOptions {
     /// Whether a code block shows a header with its language and a copy
     /// button.
     code_header: bool,
+    /// Whether a link shows its destination in a tooltip on hover.
+    link_hints: bool,
 }
 
 impl MarkdownOptions {
@@ -103,6 +105,27 @@ impl MarkdownOptions {
         self
     }
 
+    /// Shows a link's destination in a tooltip while the pointer rests over
+    /// the link, when `show` is `true`, as
+    /// [`SpanStyle::hint`](smudge_text::SpanStyle::hint) describes. Links
+    /// exist only with an [`on_link`](Self::on_link) handler, so without one
+    /// no hint shows. Off by default.
+    ///
+    /// ```
+    /// use smudge_markdown::{MarkdownOptions, MarkdownSource, markdown};
+    ///
+    /// let source = MarkdownSource::new();
+    /// source.push("Read [the guide](https://example.com/guide).\n");
+    /// let options = MarkdownOptions::default()
+    ///     .on_link(|destination| println!("open {destination}"))
+    ///     .link_hints(true);
+    /// let view = markdown(&source, options);
+    /// ```
+    pub fn link_hints(mut self, show: bool) -> MarkdownOptions {
+        self.link_hints = show;
+        self
+    }
+
     /// Runs `handler` with a link's destination when the link is clicked,
     /// and keeps running its newest code across hot patches. Without a
     /// handler, links show as text.
@@ -140,6 +163,9 @@ impl MarkdownOptions {
 
 /// The height a block is assumed to have before it is measured.
 const ESTIMATE: f32 = 32.0;
+
+/// How many times the paragraph's font size inline code is set at.
+const INLINE_CODE_SCALE: f32 = 0.9;
 
 /// How many times the font size a table column may grow to before its
 /// cells wrap.
@@ -405,7 +431,7 @@ impl View {
         match node {
             Node::Heading { level, .. } => {
                 let scale = [2.0, 1.6, 1.3, 1.15, 1.0, 0.9][usize::from(level.clamp(1, 6)) - 1];
-                self.leaf(path)
+                self.leaf(path, scale)
                     .text_size(base * scale)
                     .weight(FontWeight::BOLD)
                     .role(Role::Heading)
@@ -414,9 +440,9 @@ impl View {
             }
             Node::Paragraph { .. } | Node::Text { .. } => match &self.options.images {
                 Some(resolve) => self.image_or_leaf(path, Rc::clone(resolve)).into_any(),
-                None => self.leaf(path).into_any(),
+                None => self.leaf(path, 1.0).into_any(),
             },
-            Node::Html { .. } => self.leaf(path).into_any(),
+            Node::Html { .. } => self.leaf(path, 1.0).into_any(),
             // A long line of code scrolls sideways rather than wrapping,
             // and a vertical wheel over it scrolls the document on. The
             // top and bottom padding sit inside the view, where its
@@ -530,7 +556,7 @@ impl View {
             move |line| {
                 let mut line_path = path.to_vec();
                 line_path.push(line);
-                view.leaf(Rc::from(line_path))
+                view.leaf(Rc::from(line_path), 1.0)
                     .min_height(px(style.size * style.line_height))
             },
         )
@@ -650,7 +676,7 @@ impl View {
             move |(row_index, column)| {
                 let mut cell: Vec<u32> = path.to_vec();
                 cell.extend([row_index, column]);
-                let text = view.leaf(Rc::from(cell));
+                let text = view.leaf(Rc::from(cell), 1.0);
                 let text = if row_index == 0 {
                     text.weight(FontWeight::BOLD)
                 } else {
@@ -710,7 +736,7 @@ impl View {
                 Some(destination) => view
                     .picture(Rc::clone(&path), resolve(&destination))
                     .into_any(),
-                None => view.leaf(Rc::clone(&path)).into_any(),
+                None => view.leaf(Rc::clone(&path), 1.0).into_any(),
             },
         )
         .column()
@@ -731,7 +757,10 @@ impl View {
         panel()
             .column()
             .width(pct(100.0))
-            .child(self.leaf(path).hidden(move || fallback.get().is_some()))
+            .child(
+                self.leaf(path, 1.0)
+                    .hidden(move || fallback.get().is_some()),
+            )
             .child(
                 image(source)
                     .role(Role::Image)
@@ -751,19 +780,23 @@ impl View {
     }
 
     /// The paragraph of text at `path`, selectable as one leaf, whose runs
-    /// update in place while the block stays open.
-    fn leaf(&self, path: Rc<[u32]>) -> Element<RichText> {
+    /// update in place while the block stays open, set at `scale` times the
+    /// ambient font size.
+    fn leaf(&self, path: Rc<[u32]>, scale: f32) -> Element<RichText> {
         let nodes = self.nodes.clone();
         let at = Rc::clone(&path);
         let runs =
             Memo::new(move || nodes.with(|nodes| inlines_at(nodes, &at).unwrap_or_default()));
-        let on_link = self.options.on_link.clone();
         let key = self
             .nodes
             .read(|nodes| leaf_at(self.block.generation, nodes, &path));
-        let code_chips = key.as_ref().is_none_or(|leaf| leaf.line.is_none());
-        let text =
-            rich_text(move || runs.with(|runs| spans_of(runs, on_link.as_ref(), code_chips)));
+        let inlines = Inlines {
+            on_link: self.options.on_link.clone(),
+            link_hints: self.options.link_hints,
+            code_chips: key.as_ref().is_none_or(|leaf| leaf.line.is_none()),
+            code_size: current_text_style().size * scale * INLINE_CODE_SCALE,
+        };
+        let text = rich_text(move || runs.with(|runs| inlines.spans(runs)));
         match key {
             Some(key) => text.selectable(key),
             None => text,
@@ -771,41 +804,61 @@ impl View {
     }
 }
 
-/// The spans that show `runs`, with links that call `on_link`.
-fn spans_of(runs: &[Inline], on_link: Option<&LinkHandler>, code_chips: bool) -> Rc<[Span]> {
-    // The runs of one link share one handler, so the paragraph keeps them
-    // one link where styles divide it.
-    let mut current: Option<(u32, Rc<dyn Fn()>)> = None;
-    runs.iter()
-        .map(|run| {
-            let link = match (&run.link, on_link) {
-                (Some(dest), Some(on_link)) => match &current {
-                    Some((number, open)) if *number == run.link_number => Some(Rc::clone(open)),
-                    _ => {
-                        let dest = dest.clone();
-                        let on_link = Rc::clone(on_link);
-                        let open: Rc<dyn Fn()> = Rc::new(move || on_link(&dest));
-                        current = Some((run.link_number, Rc::clone(&open)));
-                        Some(open)
-                    }
-                },
-                _ => None,
-            };
-            Span::new(
-                run.text.clone(),
-                SpanStyle {
-                    weight: run.strong.then_some(FontWeight::BOLD),
-                    italic: run.emphasis,
-                    monospace: run.code,
-                    background: (run.code && code_chips)
-                        .then_some(ColorToken::SURFACE_HOVER.into()),
-                    strikethrough: run.strikethrough,
-                    link,
-                    ..SpanStyle::default()
-                },
-            )
-        })
-        .collect()
+/// How a paragraph turns its runs into spans.
+struct Inlines {
+    /// What a click on a link runs.
+    on_link: Option<LinkHandler>,
+    /// Whether a link shows its destination as a hint.
+    link_hints: bool,
+    /// Whether inline code sits on a chip at its smaller size, which it
+    /// does outside code blocks.
+    code_chips: bool,
+    /// The font size of inline code.
+    code_size: f32,
+}
+
+impl Inlines {
+    /// The spans that show `runs`. The runs of one link share one handler,
+    /// so the paragraph keeps them one link where styles divide it.
+    fn spans(&self, runs: &[Inline]) -> Rc<[Span]> {
+        let mut current: Option<(u32, Rc<dyn Fn()>)> = None;
+        runs.iter()
+            .map(|run| {
+                let link = match (&run.link, &self.on_link) {
+                    (Some(dest), Some(on_link)) => match &current {
+                        Some((number, open)) if *number == run.link_number => Some(Rc::clone(open)),
+                        _ => {
+                            let dest = dest.clone();
+                            let on_link = Rc::clone(on_link);
+                            let open: Rc<dyn Fn()> = Rc::new(move || on_link(&dest));
+                            current = Some((run.link_number, Rc::clone(&open)));
+                            Some(open)
+                        }
+                    },
+                    _ => None,
+                };
+                Span::new(
+                    run.text.clone(),
+                    SpanStyle {
+                        weight: run.strong.then_some(FontWeight::BOLD),
+                        italic: run.emphasis,
+                        monospace: run.code,
+                        size: (run.code && self.code_chips).then_some(self.code_size),
+                        hint: run
+                            .link
+                            .as_deref()
+                            .filter(|_| self.link_hints)
+                            .map(Rc::from),
+                        background: (run.code && self.code_chips)
+                            .then_some(ColorToken::SURFACE_HOVER.into()),
+                        strikethrough: run.strikethrough,
+                        link,
+                        ..SpanStyle::default()
+                    },
+                )
+            })
+            .collect()
+    }
 }
 
 /// A read-only task indicator, matching the checkbox colors without its actions.
