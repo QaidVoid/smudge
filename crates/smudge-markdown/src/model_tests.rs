@@ -329,3 +329,73 @@ fn tables_preserve_left_center_right_and_unspecified_column_alignment() {
     assert_eq!(rows.len(), 1);
     assert_eq!(texts(&rows[0]), ["a", "b", "c", "d"]);
 }
+
+#[test]
+fn shared_code_text_appends_without_losing_blank_or_partial_lines() {
+    let text = CodeText::from("first\n\npart");
+    let published = text.clone();
+    text.append("ial\n\n");
+    assert_eq!(published.text(), "first\n\npartial\n\n");
+    assert_eq!(published.lines_len(), 4);
+    assert_eq!(
+        (0..4)
+            .map(|line| published.line(line).unwrap())
+            .collect::<Vec<_>>(),
+        ["first", "", "partial", ""]
+    );
+    assert!(published.line(4).is_none());
+    let equal = CodeText::from("first\n\npartial\n\n");
+    assert_eq!(published, equal);
+    equal.append("different");
+    assert_ne!(published, equal);
+    let empty = CodeText::default();
+    assert_eq!(empty.lines_len(), 0);
+    empty.append("\n");
+    assert_eq!(empty.lines_len(), 1);
+    assert_eq!(empty.line(0).as_deref(), Some(""));
+    empty.append("tail");
+    assert_eq!(empty.line(1).as_deref(), Some("tail"));
+}
+
+#[test]
+fn a_retained_prefix_preserves_definition_order_and_block_offsets() {
+    let earlier = definitions("[FIRST]: /earlier\n[old]: /old\n");
+    let later = definitions("[first]: /later\n[own]: /later-own\n[new]: /new\n");
+    let mut prefix = String::new();
+    for definition in earlier {
+        definition.extend_prefix(&mut prefix);
+    }
+    let block = "[own]: /own\n\n[first] [own] [new] [old]\n";
+    let parsed = parse_prefixed(block, 123, &prefix, &later);
+    let [Node::Paragraph { at, text, .. }] = parsed.nodes.as_slice() else {
+        panic!("expected one paragraph");
+    };
+    assert_eq!(*at, 136);
+    assert_eq!(
+        text.iter()
+            .filter_map(|run| run.link.as_deref())
+            .collect::<Vec<_>>(),
+        ["/earlier", "/own", "/new", "/old"]
+    );
+    assert_eq!(parsed.definitions.len(), 1);
+}
+
+#[test]
+fn resolved_and_missing_reference_labels_share_parser_whitespace_normalization() {
+    for (usage, definition, normalized) in [
+        ("[ \tMiXeD \n Label\t ]", "MIXED LABEL", "MiXeD Label"),
+        ("[visible][ MiXeD\tLabel ]", "mixed label", "MiXeD Label"),
+        ("[ MiXeD\tLabel ][]", "mixed label", "MiXeD Label"),
+        ("![alt][ MiXeD\tLabel ]", "mixed label", "MiXeD Label"),
+        ("| [MiXeD\\|Label] |\n| --- |", "mixed|label", "MiXeD|Label"),
+        ("> [MiXeD\n> Label]", "mixed label", "MiXeD Label"),
+        ("[MiXeD\u{a0}Label]", "mixed\u{a0}label", "MiXeD\u{a0}Label"),
+    ] {
+        let missing = parse(usage, &[], &[]);
+        assert_eq!(missing.labels, [normalized], "missing {usage:?}");
+        let defined = definitions(&format!("[{definition}]: /target\n"));
+        let resolved = parse(usage, &defined, &[]);
+        assert_eq!(resolved.labels, [normalized], "resolved {usage:?}");
+        assert_ne!(resolved.nodes, missing.nodes, "{usage:?}");
+    }
+}

@@ -186,3 +186,65 @@ fn settings_hover_advances_every_ten_frames_and_wraps() {
         assert_eq!(highlights[0].height(), 40.0);
     }
 }
+
+#[test]
+fn streaming_code_pushes_twenty_bytes_per_frame_and_resets_each_repeat() {
+    let (scene, driver, mut app) = mount("s14");
+    assert_eq!(scene.viewport.width, 1280.0);
+    assert_eq!(scene.viewport.height, 800.0);
+    let line = "let value = 123456;\n";
+    assert!(line.is_ascii());
+    assert_eq!(line.len(), 20);
+    let source = driver
+        .borrow()
+        .code
+        .as_ref()
+        .expect("the streaming scene mounted")
+        .source
+        .clone();
+    for _ in 0..2 {
+        for frame in 0..2_000 {
+            let before = std::time::Instant::now();
+            scene.step(&driver, &mut app, frame);
+            if frame < 1_999 {
+                let injected = driver
+                    .borrow_mut()
+                    .take_injection()
+                    .expect("every code-line push reports its latency start");
+                assert!(injected >= before && injected <= std::time::Instant::now());
+                assert!(driver.borrow_mut().take_injection().is_none());
+            }
+            if [0, 30, 129, 999, 1_999].contains(&frame) {
+                assert_eq!(
+                    source.text(),
+                    format!("```rust\n{}", line.repeat(frame as usize + 1))
+                );
+                app.frame();
+                let mut last_line = None;
+                app.visit_nodes(|_, kind, rect| {
+                    if kind.rsplit("::").next() == Some("RichText") {
+                        last_line = Some(rect);
+                    }
+                });
+                let last_line = last_line.expect("the streamed code is rendered");
+                assert!(last_line.y1 > 0.0 && last_line.y1 <= 800.0);
+                if frame >= 129 {
+                    assert!(last_line.y1 >= 736.0, "the view follows its end");
+                }
+            }
+        }
+        let complete = format!("```rust\n{}", line.repeat(2_000));
+        for frame in [2_000, 2_001, 3_000] {
+            scene.step(&driver, &mut app, frame);
+            assert!(driver.borrow_mut().take_injection().is_none());
+            assert_eq!(source.text(), complete);
+        }
+        app.handle_event(super::InputEvent::PointerMoved {
+            position: super::Point { x: 640.0, y: 400.0 },
+        });
+        app.handle_event(super::InputEvent::Wheel {
+            delta: super::Point { x: 0.0, y: -400.0 },
+        });
+        app.frame();
+    }
+}

@@ -17,6 +17,7 @@
 | S11 | All 300 labels change ink color without changing their text or layout. |
 | S12 | Only the first label changes width, reflowing nearby siblings. |
 | S13 | One slider in a 50-row settings form changes value. Hover moves to the next row every ten frames. The 640 by 2000 headless viewport fits the whole form. |
+| S14 | Twenty bytes append to one open fenced code block per frame, growing to 2,000 lines. |
 
 Each scene runs in two modes. **Damage** is the default: repaint only what changed. **Full** repaints the whole surface every frame, which is what a renderer without damage tracking does. Each run is 30 warm-up frames and 300 measured frames, repeated three times, and the tables give the median frame time and, where noted, the 95th percentile (p95). These measurements track performance trends. CI does not use them as pass or fail thresholds.
 
@@ -53,6 +54,63 @@ Background activity can inflate the tail. Each scene and mode uses the first cap
 All four label scenes repaint the whole surface in these runs. In a separate before-and-after measurement, reusing label layout buffers cut allocation calls in S4 from 10,713 to 7,413 per frame.
 
 In the settings form, a slider-only frame damages 932 of 1,280,000 pixels. Hover changes cover more of the form and contribute to the p95 in damage mode.
+
+### Streaming code, headless
+
+S14 streams 2,000 lines of `let value = 123456;` into one open fenced code
+block, twenty bytes per frame including the newline. The document follows
+its end. The release build runs headless on the CPU renderer in damage
+mode at 1280 by 800, scale 1, pinned to logical CPU 0 with `taskset`. The
+machine is a Ryzen 7 7700 on Linux 7.2.13_1 with Rust 1.100.1.
+
+Each of three repeats has 30 warm-up frames and 1,970 measured frames.
+The start window is lines 31 through 130 and the end window is lines
+1,901 through 2,000, pooling 300 samples per window. Nearest-rank
+percentiles include the synchronous source push through finished pixels,
+not just the frame phases. There is no window presentation.
+
+| Implementation | Start median / p95 | End median / p95 | End/start median / p95 |
+|---|---:|---:|---:|
+| Whole-block text | 741.296 / 1,049.883 µs | 9,915.646 / 11,035.667 µs | 13.376 / 10.511 |
+| Per-line text and appendable selection keys | 560.217 / 700.136 µs | 7,843.732 / 10,446.776 µs | 14.001 / 14.921 |
+
+The per-line implementation **does not meet the two-times end/start
+latency target**. It avoids whole-block text painting and document-wide
+selection-key reconstruction, but existing lines still participate in
+reactivity and layout. Other-process CPU use ranged from 10.7 to 13.4
+percent in the baseline repeats and 2.7 to 11.7 percent in the final
+repeats. The different background loads limit direct speedup comparisons.
+An earlier integrated capture also failed the target, at 22.215 times the
+start median with 15.5 to 18.2 percent other-process CPU use.
+
+| Final frame phase | Start median | End median |
+|---|---:|---:|
+| Flush | 26.520 µs | 983.714 µs |
+| Layout | 253.699 µs | 6,259.382 µs |
+| Paint | 3.720 µs | 30.370 µs |
+| Display list | 1.520 µs | 63.850 µs |
+| Damage | 5.490 µs | 101.349 µs |
+| Raster | 264.249 µs | 344.837 µs |
+
+A separate whole-run Callgrind profile of the integrated implementation
+attributes 78.88 percent of guest instructions inclusively to the layout
+pass, including 32.74 percent in rich-text measurement. Reactive flush
+accounts for 8.80 percent and CPU rendering for 6.63 percent. Inclusive
+figures overlap and must not be added. The largest exclusive functions
+are text line breaking at 13.92 percent, flexbox layout at 12.55 percent
+and reactive source cleanup at 6.62 percent. These are instruction shares
+across the entire run, not end-window wall-time shares. Native sampling
+with `perf` was unavailable because the host denied performance-event
+access. No core reconciliation or layout changes were made.
+
+Reproduce the native measurement after building `smudge-bench` in release
+mode, choosing a logical CPU allowed by the process's affinity:
+
+```sh
+taskset -c 0 target/release/smudge-bench \
+    --scene s14 --backend headless --renderer cpu --mode damage --scale 1 \
+    --warmup 30 --frames 1970 --repeats 3 --out code-stream.jsonl
+```
 
 ## On a desktop, GPU renderer
 

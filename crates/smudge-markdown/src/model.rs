@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::iter::Peekable;
 use std::ops::Range;
+use std::rc::Rc;
 
 use pulldown_cmark::{
     Alignment, BrokenLink, CowStr, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd,
@@ -13,6 +14,82 @@ use pulldown_cmark::{
 /// block parses the same wherever it is read.
 pub(crate) fn options() -> Options {
     Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
+}
+
+/// Shared appendable code text with constant-time access to line boundaries.
+///
+/// Whole-block rendering of a 2,000-line CPU stream measured 9.916 ms per
+/// end frame versus 0.741 ms near its start. Sharing the bytes and indexing
+/// line starts avoids copying the block for each append. Layout and other
+/// work over existing lines remain separate frame costs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CodeText(Rc<RefCell<CodeStorage>>);
+
+/// Code bytes and the starts of actual lines, without a trailing sentinel.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct CodeStorage {
+    text: String,
+    starts: Vec<usize>,
+}
+
+impl CodeText {
+    /// The number of lines, including actual blank lines.
+    pub(crate) fn lines_len(&self) -> usize {
+        self.0.borrow().starts.len()
+    }
+
+    /// One line without its terminating line feed.
+    pub(crate) fn line(&self, index: usize) -> Option<String> {
+        let storage = self.0.borrow();
+        let start = *storage.starts.get(index)?;
+        let end = storage
+            .starts
+            .get(index + 1)
+            .copied()
+            .unwrap_or(storage.text.len());
+        Some(
+            storage.text[start..end]
+                .strip_suffix('\n')
+                .unwrap_or(&storage.text[start..end])
+                .to_owned(),
+        )
+    }
+
+    /// A copy of the full code text, including line endings.
+    pub(crate) fn text(&self) -> String {
+        self.0.borrow().text.clone()
+    }
+
+    /// Appends bytes while retaining every existing line's index.
+    pub(crate) fn append(&self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let mut storage = self.0.borrow_mut();
+        let offset = storage.text.len();
+        if storage.text.is_empty() || storage.text.ends_with('\n') {
+            storage.starts.push(offset);
+        }
+        storage.starts.extend(
+            text.match_indices('\n')
+                .filter_map(|(at, _)| (at + 1 < text.len()).then_some(offset + at + 1)),
+        );
+        storage.text.push_str(text);
+    }
+}
+
+impl From<String> for CodeText {
+    fn from(text: String) -> Self {
+        let code = Self::default();
+        code.append(&text);
+        code
+    }
+}
+
+impl From<&str> for CodeText {
+    fn from(text: &str) -> Self {
+        Self::from(text.to_owned())
+    }
 }
 
 /// One run of inline text in one style.
@@ -109,7 +186,7 @@ pub(crate) enum Node {
         /// Where the block starts in the source.
         at: usize,
         /// The block's text.
-        text: String,
+        text: CodeText,
     },
     /// An HTML block, shown as its source.
     Html {
@@ -143,6 +220,18 @@ pub(crate) struct Definition {
     line: String,
 }
 
+impl Definition {
+    /// The parser-normalized label, before Unicode case folding.
+    pub(crate) fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// Extends a reusable prefix with this definition's canonical source.
+    pub(crate) fn extend_prefix(&self, prefix: &mut String) {
+        prefix.push_str(&self.line);
+    }
+}
+
 /// A parsed block: what it renders as, the link reference definitions it
 /// holds, and the labels it looked up.
 #[derive(Debug, Default)]
@@ -151,8 +240,9 @@ pub(crate) struct Parsed {
     pub(crate) nodes: Vec<Node>,
     /// The definitions the block holds, in order.
     pub(crate) definitions: Vec<Definition>,
-    /// Every label the parse looked a definition up for, found or not, as
-    /// the parser read it. A definition of another label cannot change
+    /// Every label the parse looked a definition up for, found or not, with
+    /// whitespace normalized by the parser for both IDs and broken links.
+    /// A definition of another label cannot change
     /// the block, short of the parser's limit on how much text references
     /// expand to, which grows with the text a parse reads.
     pub(crate) labels: Vec<String>,
@@ -173,14 +263,25 @@ pub(crate) fn parse(
     before: &[Definition],
     after: &[Definition],
 ) -> Parsed {
+    let prefix: String = before
+        .iter()
+        .map(|definition| definition.line.as_str())
+        .collect();
+    parse_prefixed(block, base, &prefix, after)
+}
+
+/// Parses with an already assembled prefix of preceding definitions.
+pub(crate) fn parse_prefixed(
+    block: &str,
+    base: usize,
+    before: &str,
+    after: &[Definition],
+) -> Parsed {
     let alone = parse_from(block, 0, base);
     if alone.labels.is_empty() || (before.is_empty() && after.is_empty()) {
         return alone;
     }
-    let mut prefix: String = before
-        .iter()
-        .map(|definition| definition.line.as_str())
-        .collect();
+    let mut prefix = before.to_owned();
     if !after.is_empty() {
         let mut probe = prefix.clone();
         if !probe.is_empty() {
@@ -249,21 +350,6 @@ fn parse_from(text: &str, from: usize, base: usize) -> Parsed {
         definitions: own.into_iter().map(|(_, definition)| definition).collect(),
         labels,
     }
-}
-
-/// Runs `read` with a test of whether one of `definitions` defines a
-/// label, matched as the parser matches labels.
-pub(crate) fn with_defined<R>(
-    definitions: &[Definition],
-    read: impl FnOnce(&dyn Fn(&str) -> bool) -> R,
-) -> R {
-    let text: String = definitions
-        .iter()
-        .map(|definition| definition.line.as_str())
-        .collect();
-    let parser = Parser::new_ext(&text, options());
-    let defined = parser.reference_definitions();
-    read(&|label| defined.get(label).is_some())
 }
 
 /// The structure the parse of a whole document gives, which the blocks of
@@ -523,7 +609,7 @@ impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Reader<'a, I> {
             },
             Tag::CodeBlock(_) => Node::Code {
                 at: self.anchor(at),
-                text: self.raw(),
+                text: self.raw().into(),
             },
             Tag::HtmlBlock => Node::Html {
                 at: self.anchor(at),

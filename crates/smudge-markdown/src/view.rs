@@ -17,7 +17,7 @@ use smudge_core::window;
 use smudge_image::ImageSource;
 use smudge_text::{
     FontWeight, RichText, RichTextExt, SelectableExt, Span, SpanStyle, current_text_style, label,
-    rich_text, selection_scope,
+    rich_text, selection_scope_appending,
 };
 use smudge_widgets::{ScrollAxis, ScrollExt, canvas, image, row, scroll, virtual_column_keyed};
 
@@ -153,7 +153,7 @@ pub fn markdown(source: &MarkdownSource, options: MarkdownOptions) -> Element<Pa
     let rows = source.clone();
     let announce = options.announce;
     let options = Rc::new(options);
-    let view = selection_scope(
+    let view = selection_scope_appending(
         move || keys.leaves(),
         move |leaf: &Leaf| texts.leaf_text(leaf),
         move || {
@@ -230,7 +230,7 @@ pub fn markdown_blocks(source: &MarkdownSource, options: MarkdownOptions) -> Ele
     let rows = source.clone();
     let announce = options.announce;
     let options = Rc::new(options);
-    let view = selection_scope(
+    let view = selection_scope_appending(
         move || keys.leaves(),
         move |leaf: &Leaf| texts.leaf_text(leaf),
         move || {
@@ -403,7 +403,7 @@ impl View {
                 .corner_radius(RadiusToken::MEDIUM)
                 .background(ColorToken::SURFACE_HOVER)
                 .child(
-                    scroll(self.leaf(path))
+                    scroll(self.code_lines(path))
                         .axis(ScrollAxis::Horizontal)
                         .padding_xy(Size {
                             width: 0.0,
@@ -429,6 +429,31 @@ impl View {
             Node::List { start, .. } => self.list(path, start).into_any(),
             Node::Table { .. } => self.table(path).into_any(),
         }
+    }
+
+    /// A keyed column whose leaves each shape one code line.
+    fn code_lines(&self, path: Rc<[u32]>) -> Element<Slot> {
+        let nodes = self.nodes.clone();
+        let at = Rc::clone(&path);
+        let view = self.clone();
+        let style = current_text_style();
+        for_each(
+            move || {
+                nodes.with(|nodes| match node_at(nodes, &at) {
+                    Some(Node::Code { text, .. }) => (0..text.lines_len() as u32).collect(),
+                    _ => Vec::new(),
+                })
+            },
+            |line| *line,
+            move |line| {
+                let mut line_path = path.to_vec();
+                line_path.push(line);
+                view.leaf(Rc::from(line_path))
+                    .min_height(px(style.size * style.line_height))
+            },
+        )
+        .column()
+        .align_items(Align::Start)
     }
 
     /// A list's items, each a marker beside the item's nodes.
@@ -481,14 +506,23 @@ impl View {
                                         .unwrap_or_default()
                                         .iter()
                                         .enumerate()
-                                        .filter_map(|(index, _)| {
-                                            let mut at = inside.to_vec();
-                                            at.push(index as u32);
-                                            inlines_at(nodes, &at).map(|runs| {
-                                                runs.into_iter()
-                                                    .map(|run| run.text)
-                                                    .collect::<String>()
-                                            })
+                                        .filter_map(|(index, node)| match node {
+                                            Node::Code { text, .. } => {
+                                                let mut text = text.text();
+                                                if text.ends_with('\n') {
+                                                    text.pop();
+                                                }
+                                                Some(text)
+                                            }
+                                            _ => {
+                                                let mut at = inside.to_vec();
+                                                at.push(index as u32);
+                                                inlines_at(nodes, &at).map(|runs| {
+                                                    runs.into_iter()
+                                                        .map(|run| run.text)
+                                                        .collect::<String>()
+                                                })
+                                            }
                                         })
                                         .collect::<Vec<_>>()
                                         .join("\n")
@@ -635,14 +669,12 @@ impl View {
         let runs =
             Memo::new(move || nodes.with(|nodes| inlines_at(nodes, &at).unwrap_or_default()));
         let on_link = self.options.on_link.clone();
-        let code_chips = self
-            .nodes
-            .read(|nodes| !matches!(node_at(nodes, &path), Some(Node::Code { .. })));
-        let text =
-            rich_text(move || runs.with(|runs| spans_of(runs, on_link.as_ref(), code_chips)));
         let key = self
             .nodes
             .read(|nodes| leaf_at(self.block.generation, nodes, &path));
+        let code_chips = key.as_ref().is_none_or(|leaf| leaf.line.is_none());
+        let text =
+            rich_text(move || runs.with(|runs| spans_of(runs, on_link.as_ref(), code_chips)));
         match key {
             Some(key) => text.selectable(key),
             None => text,

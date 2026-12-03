@@ -1,6 +1,6 @@
 # Markdown
 
-<p class="lead">Show markdown that grows while it is on screen, such as a reply streamed in tokens. Each appended token parses and lays out only the block it lands in, and the finished document renders as a parse of the whole of it would, short of one <a href="/reference/limits#widgets">limit on reference links</a>.</p>
+<p class="lead">Show markdown that grows while it is on screen, such as a reply streamed in tokens. Finished blocks retain their text layouts, and the finished document renders as a parse of the whole of it would, short of one <a href="/reference/limits#widgets">limit on reference links</a>.</p>
 
 ## Setting it up
 
@@ -37,9 +37,40 @@ reply.push("**passed**.\n");
 
 `announce_blocks` has a screen reader speak each block once it completes, so a reply is read as it arrives, a block at a time and never a token at a time. A block completes when the next one starts, so call `finish` on the source when the reply ends, and its last block is spoken too. Leave `announce_blocks` off for a view that shows whole documents, since a document pushed in one piece would be read out whole.
 
-The source divides into top-level blocks: paragraphs, headings, lists, quotes, code blocks, tables and thematic breaks. A block closes once the next one starts, and from then on it keeps its widgets, its layout and its glyph runs, so a token that grows the open block costs the same at any length of the document. A block with reference links is the exception: it parses with the document's link definitions written ahead of it. Opening a block, and a new paragraph, list item or table row in the open block, also renew the document's list of blocks or of selectable text, which takes longer as the document grows. The list mounts only the blocks near the viewport, so a transcript of thousands of blocks stays cheap to scroll. The whole document sits in one [selection scope](./text-and-input#selecting-text), so a drag or the keyboard selects across blocks, and copy takes the text of every block it covers. A code block keeps each line whole and scrolls sideways when a line is wider than the view, while a vertical wheel over it scrolls the document.
+The source divides into top-level blocks: paragraphs, headings, lists, quotes, code blocks, tables and thematic breaks. A block closes once the next one starts, and from then on it keeps its widgets, its text layout and its glyph runs. Prose updates reparse the open block. Eligible fenced code appends use the per-line path described below. A block with reference links is the exception: it parses with the document's link definitions written ahead of it. Opening a block, and a new paragraph, list item or table row in the open block, also renew the document's list of blocks or of selectable text, which takes longer as the document grows. The list mounts only the blocks near the viewport, so a transcript of thousands of blocks stays cheap to scroll. The whole document sits in one [selection scope](./text-and-input#selecting-text), so a drag or the keyboard selects across blocks, and copy takes the text of every block it covers. A code block keeps each line whole and scrolls sideways when a line is wider than the view, while a vertical wheel over it scrolls the document.
 
 A reference link whose definition has not arrived shows its source text, `[like this]`. When a later block brings the definition, only the blocks that cite its label update, and nothing above or below them mounts again.
+
+### Streaming code
+
+An open, unindented fenced code block has an append path: parsing and
+selectable-leaf construction process the text a push adds instead of
+rebuilding the whole block. Its selection order indexes only new line
+keys. Each code line has its own monospace text leaf, so appending to the
+last line updates that line and adding a newline mounts the next one.
+Selection and copy retain blank lines.
+
+```rust
+use smudge::markdown::{MarkdownOptions, MarkdownSource, markdown};
+use smudge::prelude::*;
+
+let reply = MarkdownSource::new();
+reply.push("```rust\nlet value");
+let view = markdown(&reply, MarkdownOptions::default()).height(px(480.0));
+
+reply.push(" = 42;\n");
+reply.push("\nprintln!(\"{value}\");\n");
+reply.push("```\n");
+```
+
+A possible closing fence uses the normal parser path, including when its
+characters arrive in separate pushes. Indented or nested fences also use
+that path. Appending within one long line still processes that line.
+
+This does not make complete frames independent of block length. The keyed
+column, reactive bindings and layout still visit existing lines. The
+[current measurements](../internals/performance#streaming-code-headless)
+show that a 2,000-line block exceeds the end-to-end two-times target.
 
 ## Markdown inside a row
 

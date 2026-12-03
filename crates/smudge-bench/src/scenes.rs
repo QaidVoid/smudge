@@ -139,6 +139,8 @@ pub(crate) struct Driver {
     keyed: Option<KeyedScene>,
     /// The document the transcript scene grows, once it mounted.
     transcript: Option<TranscriptScene>,
+    /// The open code block the code-streaming scene grows.
+    code: Option<CodeScene>,
     /// The volume signal of the first slider in the settings form.
     settings_volume: Option<RwSignal<f64>>,
 }
@@ -150,6 +152,14 @@ struct TranscriptScene {
     /// The seeded blocks the transcript grows to, each ending in a blank
     /// line.
     blocks: Vec<String>,
+}
+
+/// The state the code-streaming scene resets at each repeat.
+struct CodeScene {
+    /// The document containing the open fence.
+    source: MarkdownSource,
+    /// Whether the document follows the appended lines.
+    following: RwSignal<bool>,
 }
 
 /// The signals the keyed list scene's driver writes.
@@ -171,6 +181,7 @@ impl Driver {
             injected_at: None,
             keyed: None,
             transcript: None,
+            code: None,
             settings_volume: None,
         }
     }
@@ -264,9 +275,10 @@ impl Scene {
 /// eighth streams markdown into a transcript of 300, then 1,000, then 3,000
 /// blocks, 20 bytes a frame. The ninth types into a focused text field, one
 /// keystroke per frame. The next three vary every label's width, only the
-/// labels' colors, and one label's width, respectively. The final scene
-/// changes one slider in a settings form and moves hover across its rows.
-static SCENES: [Scene; 13] = [
+/// labels' colors, and one label's width, respectively. The settings scene
+/// changes one slider and moves hover across its rows. The final scene
+/// streams 2,000 lines into one open fenced code block, 20 bytes per frame.
+static SCENES: [Scene; 14] = [
     Scene {
         key: "s1",
         viewport: Size {
@@ -383,6 +395,15 @@ static SCENES: [Scene; 13] = [
         },
         mount: mount_settings,
         step: step_settings,
+    },
+    Scene {
+        key: "s14",
+        viewport: Size {
+            width: VIEWPORT.0,
+            height: VIEWPORT.1,
+        },
+        mount: mount_code,
+        step: step_code,
     },
 ];
 
@@ -856,6 +877,54 @@ fn transcript_blocks() -> Vec<String> {
             }
         })
         .collect()
+}
+
+/// The number of line pushes in one code-streaming repeat.
+const CODE_LINES: u64 = 2_000;
+
+/// One ASCII code line, exactly 20 bytes including its newline.
+const CODE_LINE: &str = "let value = 123456;\n";
+
+/// Mounts an open fenced code block whose view follows appended lines.
+fn mount_code(driver: &mut Driver) -> Element<Panel> {
+    let source = MarkdownSource::new();
+    source.push("```rust\n");
+    let following = RwSignal::new(true);
+    let view = markdown(
+        &source,
+        MarkdownOptions::default().follow_end(following.clone()),
+    )
+    .width(px(VIEWPORT.0))
+    .height(px(VIEWPORT.1));
+    driver.code = Some(CodeScene { source, following });
+    panel().child(view)
+}
+
+/// Appends one line per frame, resetting the open fence before each repeat.
+///
+/// The injection stamp immediately precedes the line push, so latency includes
+/// parsing and reactive work as well as the frame and its rasterization.
+/// Steps beyond the 2,000th line neither append nor report an injection.
+fn step_code(driver: &Shared, _app: &mut App, frame: u64) {
+    let source = {
+        let mut driver = driver.borrow_mut();
+        driver.injected_at = None;
+        if frame >= CODE_LINES {
+            return;
+        }
+        let scene = driver
+            .code
+            .as_ref()
+            .expect("the code-streaming scene mounted before its first step");
+        if frame == 0 {
+            scene.source.clear();
+            scene.source.push("```rust\n");
+            scene.following.set(true);
+        }
+        scene.source.clone()
+    };
+    driver.borrow_mut().note_injection();
+    source.push(CODE_LINE);
 }
 
 /// Mounts the input scene: one text field with room for its caret.

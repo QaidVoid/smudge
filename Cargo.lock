@@ -3248,6 +3248,7 @@ dependencies = [
  "smudge-test",
  "smudge-text",
  "smudge-widgets",
+ "unicase",
 ]
 
 [[package]]

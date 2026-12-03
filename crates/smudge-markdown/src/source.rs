@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use smudge_core::reactive::{Owner, RwSignal, prelude::*};
+use smudge_text::SelectionKeys;
 
 use crate::document::Document;
 use crate::model::{Inline, Node};
@@ -49,17 +50,20 @@ struct Shared {
     /// signals the rows read.
     nodes: RefCell<Vec<RwSignal<Rc<[Node]>>>>,
     /// The leaves of each block, in the same order.
-    paths: RefCell<Vec<Rc<[Leaf]>>>,
+    paths: RefCell<Vec<Vec<Leaf>>>,
     /// The path of each leaf of a block, by block, made when a copy first
     /// asks for one and dropped when the block changes.
     lookups: RefCell<Vec<Option<LeafPaths>>>,
     /// The key of every block, which the list keys its rows by.
     keys: RwSignal<Rc<[BlockKey]>>,
     /// Every selectable leaf of the document, in reading order.
-    leaves: RwSignal<Rc<[Leaf]>>,
+    leaves: RwSignal<SelectionKeys<Leaf>>,
     /// How many blocks, from the first, are complete: every closed block,
     /// and the open one too once [`MarkdownSource::finish`] ran.
     complete: RwSignal<usize>,
+    /// How many selectable leaves this source constructed.
+    #[cfg(test)]
+    leaf_builds: Cell<usize>,
 }
 
 /// The path of each leaf of one block, by leaf.
@@ -77,7 +81,7 @@ pub(crate) struct BlockKey {
 }
 
 /// One run of text a selection can cover: a heading, a paragraph, a code
-/// block or a table cell. It is named by where its text starts in the
+/// line or a table cell. It is named by where its text starts in the
 /// source, which stays the same when the block that holds it divides, so a
 /// selection in the open block survives the block closing around it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -90,6 +94,8 @@ pub(crate) struct Leaf {
     pub(crate) at: usize,
     /// The row and the column of a table cell, the header row first.
     pub(crate) cell: Option<(u32, u32)>,
+    /// The index of a code block's line, named by where the line starts.
+    pub(crate) line: Option<u32>,
 }
 
 impl Default for MarkdownSource {
@@ -114,7 +120,7 @@ impl MarkdownSource {
                     generation: 0,
                     start: 0,
                 }])),
-                RwSignal::new(Rc::from([])),
+                RwSignal::new(SelectionKeys::new(Vec::new())),
                 RwSignal::new(0),
             )
         });
@@ -125,11 +131,13 @@ impl MarkdownSource {
                 generation: Cell::new(0),
                 document: RefCell::new(Document::default()),
                 nodes: RefCell::new(vec![first]),
-                paths: RefCell::new(vec![Rc::from([])]),
+                paths: RefCell::new(vec![Vec::new()]),
                 lookups: RefCell::new(vec![None]),
                 keys,
                 leaves,
                 complete,
+                #[cfg(test)]
+                leaf_builds: Cell::new(0),
             }),
         }
     }
@@ -158,8 +166,30 @@ impl MarkdownSource {
         let owner = self.shared.blocks_owner.borrow();
         while nodes.len() < blocks.len() {
             nodes.push(owner.with(|| RwSignal::new(Rc::from([]))));
-            paths.push(Rc::from([]));
+            paths.push(Vec::new());
             lookups.push(None);
+        }
+        if let Some(append) = &changes.code_append
+            && let [Node::Code { at, .. }] = blocks[append.block].nodes.as_ref()
+        {
+            nodes[append.block].set(Rc::clone(&blocks[append.block].nodes));
+            let added: Vec<Leaf> = (append.old_lines..append.new_lines)
+                .map(|line| Leaf {
+                    generation: self.shared.generation.get(),
+                    at: *at,
+                    cell: None,
+                    line: Some(line as u32),
+                })
+                .collect();
+            #[cfg(test)]
+            self.shared
+                .leaf_builds
+                .set(self.shared.leaf_builds.get() + added.len());
+            paths[append.block].extend(added.iter().cloned());
+            if !added.is_empty() {
+                self.shared.leaves.update(|leaves| leaves.extend(added));
+            }
+            return;
         }
         let mut leaves_changed = changes.opened > 0;
         for &index in &changes.changed {
@@ -167,7 +197,11 @@ impl MarkdownSource {
             nodes[index].set(Rc::clone(&block.nodes));
             lookups[index] = None;
             let leaves = leaves_of(self.shared.generation.get(), &block.nodes);
-            if *leaves != *paths[index] {
+            #[cfg(test)]
+            self.shared
+                .leaf_builds
+                .set(self.shared.leaf_builds.get() + leaves.len());
+            if leaves != paths[index] {
                 paths[index] = leaves;
                 leaves_changed = true;
             }
@@ -177,11 +211,11 @@ impl MarkdownSource {
             self.shared.keys.set(keys);
         }
         if leaves_changed {
-            let all: Rc<[Leaf]> = paths
+            let all: Vec<Leaf> = paths
                 .iter()
                 .flat_map(|leaves| leaves.iter().cloned())
                 .collect();
-            self.shared.leaves.set(all);
+            self.shared.leaves.set(SelectionKeys::new(all));
         }
         if changes.opened > 0 {
             self.complete_up_to(blocks_len(self) - 1);
@@ -216,10 +250,10 @@ impl MarkdownSource {
         *self.shared.blocks_owner.borrow_mut() = blocks_owner;
         *self.shared.document.borrow_mut() = Document::default();
         *self.shared.nodes.borrow_mut() = vec![first];
-        *self.shared.paths.borrow_mut() = vec![Rc::from([])];
+        *self.shared.paths.borrow_mut() = vec![Vec::new()];
         *self.shared.lookups.borrow_mut() = vec![None];
         self.shared.keys.set(Rc::from([self.key(0)]));
-        self.shared.leaves.set(Rc::from([]));
+        self.shared.leaves.set(SelectionKeys::new(Vec::new()));
         self.shared.complete.set(0);
     }
 
@@ -253,6 +287,17 @@ impl MarkdownSource {
     /// The text of the block at `index`, its leaves joined by line feeds,
     /// or an empty string when there is no such block.
     pub(crate) fn block_text(&self, index: usize) -> String {
+        if let Some(nodes) = self.shared.nodes.borrow().get(index)
+            && let Some(mut text) = nodes.read(|nodes| match nodes.as_ref() {
+                [Node::Code { text, .. }] => Some(text.text()),
+                _ => None,
+            })
+        {
+            if text.ends_with('\n') {
+                text.pop();
+            }
+            return text;
+        }
         let leaves = self
             .shared
             .paths
@@ -262,14 +307,16 @@ impl MarkdownSource {
             .unwrap_or_default();
         let texts: Vec<String> = leaves
             .iter()
-            .map(|leaf| self.leaf_text(leaf))
-            .filter(|text| !text.is_empty())
+            .filter_map(|leaf| {
+                let text = self.leaf_text(leaf);
+                (leaf.line.is_some() || !text.is_empty()).then_some(text)
+            })
             .collect();
         texts.join("\n")
     }
 
     /// Every selectable leaf, which tracks the signal the selection reads.
-    pub(crate) fn leaves(&self) -> Rc<[Leaf]> {
+    pub(crate) fn leaves(&self) -> SelectionKeys<Leaf> {
         self.shared.leaves.get()
     }
 
@@ -294,6 +341,14 @@ impl MarkdownSource {
         let Some(nodes) = self.shared.nodes.borrow().get(index).cloned() else {
             return String::new();
         };
+        if let Some(line) = leaf.line
+            && let Some(text) = nodes.read(|nodes| match nodes.as_ref() {
+                [Node::Code { at, text }] if *at == leaf.at => text.line(line as usize),
+                _ => None,
+            })
+        {
+            return text;
+        }
         let mut lookups = self.shared.lookups.borrow_mut();
         let Some(lookup) = lookups.get_mut(index) else {
             return String::new();
@@ -328,17 +383,23 @@ fn blocks_len(source: &MarkdownSource) -> usize {
 /// The leaf at `path` in `nodes`, of the document of `generation`, or
 /// `None` when no leaf is there.
 pub(crate) fn leaf_at(generation: u32, nodes: &[Node], path: &[u32]) -> Option<Leaf> {
-    let leaf = |at: usize, cell: Option<(u32, u32)>| Leaf {
+    let leaf = |at: usize, cell: Option<(u32, u32)>, line: Option<u32>| Leaf {
         generation,
         at,
         cell,
+        line,
     };
     match node_at(nodes, path) {
-        Some(node) => node_start(node).map(|at| leaf(at, None)),
+        Some(Node::Code { .. }) => None,
+        Some(node) => node_start(node).map(|at| leaf(at, None, None)),
         None => {
+            let (line, code) = path.split_last()?;
+            if let Some(Node::Code { at, text }) = node_at(nodes, code) {
+                return ((*line as usize) < text.lines_len()).then(|| leaf(*at, None, Some(*line)));
+            }
             let (table, cell) = path.split_at(path.len().checked_sub(2)?);
             match node_at(nodes, table)? {
-                Node::Table { at, .. } => Some(leaf(*at, Some((cell[0], cell[1])))),
+                Node::Table { at, .. } => Some(leaf(*at, Some((cell[0], cell[1])), None)),
                 _ => None,
             }
         }
@@ -363,12 +424,12 @@ pub(crate) fn node_start(node: &Node) -> Option<usize> {
 
 /// The selectable leaves of `nodes`, of the document of `generation`, in
 /// reading order.
-fn leaves_of(generation: u32, nodes: &[Node]) -> Rc<[Leaf]> {
+fn leaves_of(generation: u32, nodes: &[Node]) -> Vec<Leaf> {
     let mut out = Vec::new();
     collect_leaves(generation, nodes, &mut Vec::new(), &mut |leaf, _| {
         out.push(leaf)
     });
-    Rc::from(out)
+    out
 }
 
 /// Calls `found` with each leaf of `nodes`, whose path is `path`, and the
@@ -385,15 +446,30 @@ fn collect_leaves(
             Node::Heading { at, .. }
             | Node::Paragraph { at, .. }
             | Node::Text { at, .. }
-            | Node::Code { at, .. }
             | Node::Html { at, .. } => found(
                 Leaf {
                     generation,
                     at: *at,
                     cell: None,
+                    line: None,
                 },
                 path,
             ),
+            Node::Code { at, text } => {
+                for line in 0..text.lines_len() {
+                    path.push(line as u32);
+                    found(
+                        Leaf {
+                            generation,
+                            at: *at,
+                            cell: None,
+                            line: Some(line as u32),
+                        },
+                        path,
+                    );
+                    path.pop();
+                }
+            }
             Node::List { items, .. } => {
                 for (item, children) in items.iter().enumerate() {
                     path.push(item as u32);
@@ -413,6 +489,7 @@ fn collect_leaves(
                                 generation,
                                 at: *at,
                                 cell: Some(cell),
+                                line: None,
                             },
                             path,
                         );
@@ -454,7 +531,7 @@ pub(crate) fn node_at<'a>(nodes: &'a [Node], path: &[u32]) -> Option<&'a Node> {
     children_at(nodes, container)?.get(*last as usize)
 }
 
-/// The inline runs of the leaf at `path`: a code or HTML block's text is
+/// The inline runs of the leaf at `path`: a code line or HTML block is
 /// one run.
 pub(crate) fn inlines_at(nodes: &[Node], path: &[u32]) -> Option<Vec<Inline>> {
     let plain = |text: &str, code: bool| {
@@ -468,14 +545,16 @@ pub(crate) fn inlines_at(nodes: &[Node], path: &[u32]) -> Option<Vec<Inline>> {
         Some(
             Node::Heading { text, .. } | Node::Paragraph { text, .. } | Node::Text { text, .. },
         ) => Some(text.clone()),
-        // A code or HTML block's text ends with the newline of its last
-        // line, which would show as an empty line.
-        Some(Node::Code { text, .. }) => Some(plain(text.strip_suffix('\n').unwrap_or(text), true)),
+        Some(Node::Code { .. }) => None,
         Some(Node::Html { text, .. }) => {
             Some(plain(text.strip_suffix('\n').unwrap_or(text), false))
         }
         Some(_) => None,
         None => {
+            let (line, code) = path.split_last()?;
+            if let Some(Node::Code { text, .. }) = node_at(nodes, code) {
+                return text.line(*line as usize).map(|text| plain(&text, true));
+            }
             let (table, cell) = path.split_at(path.len().checked_sub(2)?);
             let Node::Table { head, rows, .. } = node_at(nodes, table)? else {
                 return None;

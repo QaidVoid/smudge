@@ -808,6 +808,7 @@ dependencies = [
  "smudge-image",
  "smudge-text",
  "smudge-widgets",
+ "unicase",
 ]
 
 [[package]]

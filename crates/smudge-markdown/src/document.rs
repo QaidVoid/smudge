@@ -1,7 +1,10 @@
 //! A markdown source that grows, divided into blocks that each parse again
 //! only while they are open or when the definitions they read change.
 
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
+
+use unicase::UniCase;
 
 use crate::model::{self, Definition, Node};
 use crate::split::Splitter;
@@ -15,8 +18,17 @@ pub(crate) struct Document {
     splitter: Splitter,
     /// Every block, closed ones first and the open one last.
     blocks: Vec<Block>,
-    /// The definitions of every closed block, in order.
-    closed_definitions: Vec<Definition>,
+    /// Definitions in source order, extended when blocks close.
+    definitions: Vec<Definition>,
+    /// Canonical definition source, with each block retaining its prefix boundary.
+    prefix: String,
+    /// Reader blocks by parser-normalized label and Unicode case folding.
+    readers: HashMap<UniCase<String>, BTreeSet<usize>>,
+    /// The opening character of an unindented, isolated open code fence.
+    fence: Option<u8>,
+    /// Document-level parses, excluding the splitter's boundary probes.
+    #[cfg(test)]
+    parses: usize,
     /// Whether the last push ended in a carriage return, whose line feed,
     /// if one comes, is part of the same line ending.
     after_return: bool,
@@ -35,6 +47,12 @@ pub(crate) struct Block {
     /// The labels the block's last parse looked up, so only a definition
     /// of one of them can change it.
     labels: Vec<String>,
+    /// The number of definitions preceding this block.
+    definitions_start: usize,
+    /// The number of definitions through this block.
+    definitions_end: usize,
+    /// The byte length of the definition prefix preceding this block.
+    prefix_start: usize,
 }
 
 impl Block {
@@ -45,6 +63,9 @@ impl Block {
             nodes: Rc::from([]),
             definitions: Vec::new(),
             labels: Vec::new(),
+            definitions_start: 0,
+            definitions_end: 0,
+            prefix_start: 0,
         }
     }
 }
@@ -57,6 +78,19 @@ pub(crate) struct Changes {
     /// The index of every block whose nodes changed, in order, and the
     /// last block's when the push opened any.
     pub(crate) changed: Vec<usize>,
+    /// The code block extended in place, when this push took the append path.
+    pub(crate) code_append: Option<CodeAppend>,
+}
+
+/// The line range affected by an in-place append to the last code block.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CodeAppend {
+    /// The changed block's index.
+    pub(crate) block: usize,
+    /// Its line count before the append.
+    pub(crate) old_lines: usize,
+    /// Its line count after the append.
+    pub(crate) new_lines: usize,
 }
 
 impl Default for Document {
@@ -65,7 +99,12 @@ impl Default for Document {
             text: String::new(),
             splitter: Splitter::default(),
             blocks: vec![Block::new(0)],
-            closed_definitions: Vec::new(),
+            definitions: Vec::new(),
+            prefix: String::new(),
+            readers: HashMap::new(),
+            fence: None,
+            #[cfg(test)]
+            parses: 0,
             after_return: false,
         }
     }
@@ -136,6 +175,8 @@ impl Document {
         };
         let was_open = self.blocks.len() - 1;
         let defined_before = self.blocks[was_open].definitions.clone();
+        let old_end = self.text.len();
+        let scan_from = self.text.rfind('\n').map_or(0, |at| at + 1);
         self.text.push_str(chunk);
         let mut starts = Vec::new();
         if chunk.contains('\n') {
@@ -145,47 +186,53 @@ impl Document {
         for start in starts {
             self.blocks.push(Block::new(start));
         }
+        if let Some(fence) = self.fence
+            && opened == 0
+            && !chunk.contains('\0')
+            && !unfinished_indent(&self.text)
+            && !closing_candidate(&self.text[scan_from..], fence)
+            && let [Node::Code { text, .. }] = self.blocks[was_open].nodes.as_ref()
+        {
+            let old_lines = text.lines_len();
+            text.append(&self.text[old_end..]);
+            return Changes {
+                opened: 0,
+                changed: vec![was_open],
+                code_append: Some(CodeAppend {
+                    block: was_open,
+                    old_lines,
+                    new_lines: text.lines_len(),
+                }),
+            };
+        }
+        self.fence = None;
         let mut changed = Vec::new();
-        // The blocks that closed parse against the definitions before
-        // them. The open block's definitions are not known yet, and when
-        // one of them is new, the sweep below parses them again.
-        let closed = std::mem::take(&mut self.closed_definitions);
-        let mut closed_count = closed.len();
-        let mut before = closed;
-        for index in was_open..self.blocks.len() - 1 {
-            if self.reparse(index, &before, &[]) {
+        self.definitions
+            .truncate(self.blocks[was_open].definitions_start);
+        self.prefix.truncate(self.blocks[was_open].prefix_start);
+        let open = self.blocks.len() - 1;
+        for index in was_open..=open {
+            self.blocks[index].definitions_start = self.definitions.len();
+            self.blocks[index].prefix_start = self.prefix.len();
+            if self.reparse(index, self.definitions.len()) || (index == open && opened > 0) {
                 changed.push(index);
             }
-            before.extend(self.blocks[index].definitions.iter().cloned());
-        }
-        let open = self.blocks.len() - 1;
-        if self.reparse(open, &before, &[]) || opened > 0 {
-            changed.push(open);
-        }
-        // A block that closed may read a definition of a block after it,
-        // which can be one the push moved out of it: the definitions are
-        // the same, so the sweep below would not run for it.
-        for index in was_open..open {
-            let own = self.blocks[index].definitions.len();
-            if !self.blocks[index].labels.is_empty() {
-                let after: Vec<Definition> = self.blocks[index + 1..]
-                    .iter()
-                    .flat_map(|block| block.definitions.iter().cloned())
-                    .collect();
-                if !after.is_empty() && self.reparse(index, &before[..closed_count], &after) {
-                    changed.push(index);
-                }
+            for definition in &self.blocks[index].definitions {
+                definition.extend_prefix(&mut self.prefix);
+                self.definitions.push(definition.clone());
             }
-            closed_count += own;
+            self.blocks[index].definitions_end = self.definitions.len();
         }
-        self.closed_definitions = before;
-        let defined_after: Vec<Definition> = self.blocks[was_open..]
-            .iter()
-            .flat_map(|block| block.definitions.iter().cloned())
-            .collect();
+        for index in was_open..open {
+            if !self.blocks[index].labels.is_empty()
+                && self.blocks[index].definitions_end < self.definitions.len()
+                && self.reparse(index, self.blocks[index].definitions_end)
+            {
+                changed.push(index);
+            }
+        }
+        let defined_after = &self.definitions[self.blocks[was_open].definitions_start..];
         if defined_after != defined_before {
-            // Only a definition that appeared or went away can change what
-            // a label resolves to, and an edited one does both.
             let mut touched: Vec<Definition> = defined_before
                 .iter()
                 .filter(|definition| !defined_after.contains(definition))
@@ -199,44 +246,65 @@ impl Document {
             );
             self.sweep(&touched, &mut changed);
         }
+        self.fence = self.open_fence();
         changed.sort_unstable();
         changed.dedup();
-        Changes { opened, changed }
+        Changes {
+            opened,
+            changed,
+            code_append: None,
+        }
     }
 
     /// Parses again every block that looked up a label one of `touched`
     /// defines, against the definitions of all the others, and adds the
     /// index of each one whose nodes changed to `changed`.
     fn sweep(&mut self, touched: &[Definition], changed: &mut Vec<usize>) {
-        let readers: Vec<usize> = model::with_defined(touched, |defined| {
-            self.blocks
-                .iter()
-                .enumerate()
-                .filter(|(_, block)| block.labels.iter().any(|label| defined(label)))
-                .map(|(index, _)| index)
-                .collect()
-        });
+        let mut readers = BTreeSet::new();
+        for definition in touched {
+            if let Some(indices) = self
+                .readers
+                .get(&UniCase::new(definition.label().to_owned()))
+            {
+                readers.extend(indices.iter().copied());
+            }
+        }
         for index in readers {
-            let around = |blocks: &[Block]| -> Vec<Definition> {
-                blocks
-                    .iter()
-                    .flat_map(|block| block.definitions.iter().cloned())
-                    .collect()
-            };
-            let before = around(&self.blocks[..index]);
-            let after = around(&self.blocks[index + 1..]);
-            if self.reparse(index, &before, &after) {
+            if self.reparse(index, self.blocks[index].definitions_end) {
                 changed.push(index);
             }
         }
     }
 
-    /// Parses the block at `index` against the definitions `before` and
-    /// `after` it, and answers whether its nodes changed.
-    fn reparse(&mut self, index: usize, before: &[Definition], after: &[Definition]) -> bool {
+    /// Parses a block against its retained prefix and the indicated later definitions.
+    fn reparse(&mut self, index: usize, after: usize) -> bool {
+        #[cfg(test)]
+        {
+            self.parses += 1;
+        }
         let start = self.blocks[index].start;
-        let parsed = model::parse(self.block_text(index), start, before, after);
+        let parsed = model::parse_prefixed(
+            self.block_text(index),
+            start,
+            &self.prefix[..self.blocks[index].prefix_start],
+            &self.definitions[after..],
+        );
         let block = &mut self.blocks[index];
+        for label in &block.labels {
+            let key = UniCase::new(label.clone());
+            if let Some(indices) = self.readers.get_mut(&key) {
+                indices.remove(&index);
+                if indices.is_empty() {
+                    self.readers.remove(&key);
+                }
+            }
+        }
+        for label in &parsed.labels {
+            self.readers
+                .entry(UniCase::new(label.clone()))
+                .or_default()
+                .insert(index);
+        }
         block.labels = parsed.labels;
         block.definitions = parsed.definitions;
         if *block.nodes == *parsed.nodes {
@@ -245,6 +313,54 @@ impl Document {
         block.nodes = Rc::from(parsed.nodes);
         true
     }
+
+    /// Recognizes only isolated zero-indent fences whose raw contents append unchanged.
+    fn open_fence(&self) -> Option<u8> {
+        let index = self.blocks.len() - 1;
+        let [Node::Code { at, .. }] = self.blocks[index].nodes.as_ref() else {
+            return None;
+        };
+        if *at != self.blocks[index].start {
+            return None;
+        }
+        let source = self.block_text(index);
+        let (opening, content) = source.split_once('\n')?;
+        let fence = *opening.as_bytes().first()?;
+        if !matches!(fence, b'`' | b'~') {
+            return None;
+        }
+        let count = opening.bytes().take_while(|&byte| byte == fence).count();
+        if count < 3
+            || (fence == b'`' && opening[count..].contains('`'))
+            || source.contains('\0')
+            || unfinished_indent(source)
+            || closing_candidate(content, fence)
+        {
+            return None;
+        }
+        Some(fence)
+    }
+}
+
+/// Whether the parser can still withhold an incomplete line's indentation.
+fn unfinished_indent(text: &str) -> bool {
+    let last = text.rsplit('\n').next().unwrap_or("");
+    !last.is_empty() && last.bytes().all(|byte| matches!(byte, b' ' | b'\t'))
+}
+
+/// A conservative closing candidate, including an incomplete last line.
+/// Runs of three suffice even when the opening fence is longer. Suffixes
+/// deliberately remain candidates so uncertain input takes the parser path.
+fn closing_candidate(text: &str, fence: u8) -> bool {
+    text.split('\n').any(|line| {
+        let indent = line.bytes().take_while(|&byte| byte == b' ').count();
+        indent < 4
+            && line.as_bytes()[indent..]
+                .iter()
+                .take_while(|&&byte| byte == fence)
+                .count()
+                >= 3
+    })
 }
 
 /// `text` with every carriage return and line feed pair, and every lone

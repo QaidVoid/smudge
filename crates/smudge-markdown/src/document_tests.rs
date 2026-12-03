@@ -93,7 +93,8 @@ fn an_append_inside_the_open_block_changes_only_that_block() {
         changes,
         Changes {
             opened: 0,
-            changed: vec![2]
+            changed: vec![2],
+            code_append: None,
         }
     );
 }
@@ -149,13 +150,28 @@ fn line() -> impl Strategy<Value = &'static str> {
 /// A generated document: lines joined by newlines, with or without a
 /// last one.
 fn markdown() -> impl Strategy<Value = String> {
-    (prop::collection::vec(line(), 0..24), any::<bool>()).prop_map(|(lines, end)| {
-        let mut text = lines.join("\n");
-        if end {
-            text.push('\n');
-        }
-        text
-    })
+    let ordinary =
+        (prop::collection::vec(line(), 0..24), any::<bool>()).prop_map(|(lines, end)| {
+            let mut text = lines.join("\n");
+            if end {
+                text.push('\n');
+            }
+            text
+        });
+    let fences =
+        (80usize..180, any::<bool>(), any::<bool>()).prop_map(|(lines, closed, before)| {
+            let mut text = String::from("See [long label].\n\n");
+            if before {
+                text.push_str("[LONG\n LABEL]: /first\n\n");
+            }
+            text.push_str("```rust\n");
+            text.push_str(&"let value = 123456;\n\n".repeat(lines));
+            if closed {
+                text.push_str("```\n\n[long label]: /late\n\nAgain [LONG LABEL]\n");
+            }
+            text
+        });
+    prop_oneof![3 => ordinary, 1 => fences]
 }
 
 proptest! {
@@ -164,7 +180,7 @@ proptest! {
     #[test]
     fn streaming_in_any_pieces_renders_as_the_whole_parse(
         text in markdown(),
-        cuts in prop::collection::vec(0usize..400, 0..40),
+        cuts in prop::collection::vec(0usize..8000, 0..80),
     ) {
         let mut cuts = cuts;
         cuts.sort_unstable();
@@ -281,4 +297,269 @@ fn quotes_and_lists_nested_past_the_depth_limit_parse_and_drop() {
 fn an_empty_item_past_the_depth_limit_gives_its_start_to_no_later_leaf() {
     let text = format!("{}-\n\n---\n\nlater\n", "> ".repeat(32));
     assert_streams_like_the_whole(&text, &[]);
+}
+
+#[test]
+fn a_thousand_code_lines_append_without_reparsing_the_open_block() {
+    let mut document = Document::default();
+    document.push("```rust\n");
+    let nodes = document.blocks()[0].nodes.clone();
+    for line in 0..1000 {
+        let changes = document.push("let value = 123456;\n");
+        assert_eq!(changes.changed, [0]);
+        assert_eq!(
+            changes.code_append,
+            Some(CodeAppend {
+                block: 0,
+                old_lines: line,
+                new_lines: line + 1,
+            })
+        );
+    }
+    assert!(document.parses <= 2, "{} document parses", document.parses);
+    assert!(Rc::ptr_eq(&nodes, &document.blocks()[0].nodes));
+    assert_eq!(all_nodes(&document), model::document(document.text()));
+}
+
+#[test]
+fn closing_candidates_respect_fence_character_run_and_indent_edges() {
+    for fence in *b"`~" {
+        let marker = char::from(fence);
+        for indent in 0..=5 {
+            for count in 0..=5 {
+                let line = format!(
+                    "{}{}suffix",
+                    " ".repeat(indent),
+                    marker.to_string().repeat(count)
+                );
+                assert_eq!(
+                    closing_candidate(&line, fence),
+                    indent < 4 && count >= 3,
+                    "{line:?}"
+                );
+            }
+        }
+        assert!(!closing_candidate(
+            &format!("\t{marker}{marker}{marker}"),
+            fence
+        ));
+        assert!(closing_candidate(
+            &format!("ordinary\n   {marker}{marker}{marker}\nnext"),
+            fence
+        ));
+        let other = if fence == b'`' { b'~' } else { b'`' };
+        assert!(!closing_candidate(&marker.to_string().repeat(4), other));
+    }
+}
+
+#[test]
+fn a_closing_run_completed_from_a_previous_partial_line_uses_the_parser() {
+    for (opening, pieces) in [
+        (
+            "```\n",
+            vec![
+                ("one\n`", true),
+                ("`", true),
+                ("`", false),
+                ("\n\nafter\n", false),
+            ],
+        ),
+        (
+            "~~~\n",
+            vec![
+                ("one\n  ~", true),
+                ("~", true),
+                ("~", false),
+                ("\n\nafter\n", false),
+            ],
+        ),
+        (
+            "````\n",
+            vec![("one\n```", false), ("`", false), ("\n\nafter\n", false)],
+        ),
+    ] {
+        let mut document = Document::default();
+        document.push(opening);
+        for (piece, fast) in pieces {
+            let changes = document.push(piece);
+            assert_eq!(changes.code_append.is_some(), fast, "{opening:?} {piece:?}");
+            assert_eq!(
+                all_nodes(&document),
+                model::document(document.text()),
+                "{opening:?} {piece:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn code_append_preserves_partial_unicode_and_blank_lines_through_crlf_chunks() {
+    let mut document = Document::default();
+    document.push("```\n");
+    let published = document.blocks()[0].nodes.clone();
+    for piece in ["α", "β\r", "\n\r", "\n", "\n", "last", " line", "\r", "\n"] {
+        let changes = document.push(piece);
+        assert_eq!(
+            all_nodes(&document),
+            model::document(document.text()),
+            "{piece:?}"
+        );
+        if !changes.changed.is_empty() {
+            assert!(changes.code_append.is_some(), "{piece:?}");
+        }
+    }
+    let [Node::Code { text, .. }] = published.as_ref() else {
+        panic!("expected a code node");
+    };
+    assert_eq!(text.text(), "αβ\n\n\nlast line\n");
+    assert_eq!(
+        (0..text.lines_len())
+            .map(|line| text.line(line).unwrap())
+            .collect::<Vec<_>>(),
+        ["αβ", "", "", "last line"]
+    );
+}
+
+#[test]
+fn uncertain_or_container_fences_fall_back_without_changing_the_parse() {
+    for opening in [
+        " ```\n",
+        "   ~~~\n",
+        "> ```\n",
+        "- ```\n",
+        "    code\n",
+        "```\n```\n",
+    ] {
+        let mut document = Document::default();
+        document.push(opening);
+        let changes = document.push("more\n");
+        assert!(changes.code_append.is_none(), "{opening:?}");
+        assert_eq!(
+            all_nodes(&document),
+            model::document(document.text()),
+            "{opening:?}"
+        );
+    }
+    for suffix in ["```trailing\n", "   ``` \n", "````\n", "\0\n"] {
+        let mut document = Document::default();
+        document.push("```\nline\n");
+        let changes = document.push(suffix);
+        assert!(changes.code_append.is_none(), "{suffix:?}");
+        assert_eq!(
+            all_nodes(&document),
+            model::document(document.text()),
+            "{suffix:?}"
+        );
+    }
+}
+
+#[test]
+fn streamed_definitions_update_only_indexed_readers_among_many_labels() {
+    let mut document = Document::default();
+    let mut source = String::from("See [MiXeD Label].\n\n");
+    for index in 0..300 {
+        source.push_str(&format!("unrelated [other{index}]\n\n"));
+    }
+    source.push_str("[mixed\n label]: /first");
+    document.push(&source);
+    let before = document.parses;
+    let changes = document.push("-extended");
+    assert_eq!(changes.changed, [0]);
+    assert!(
+        document.parses - before <= 3,
+        "{} parses",
+        document.parses - before
+    );
+    assert_eq!(all_nodes(&document), model::document(document.text()));
+    document.push("\n\n[mixed label]: /shadowed\n\nLater [MIXED LABEL]\n");
+    assert_eq!(all_nodes(&document), model::document(document.text()));
+}
+
+#[test]
+fn indexed_labels_keep_unicode_case_folding_and_first_definition_precedence() {
+    for (reader, definition) in [
+        ("STRASSE", "Straße"),
+        ("Straße", "STRASSE"),
+        ("SS", "ẞ"),
+        ("σ", "ς"),
+    ] {
+        let text = format!(
+            "[{reader}]\n\nplain\n\n[{definition}]: /first\n\n[{reader}]: /shadowed\n\n[{reader}]\n"
+        );
+        for cut in 1..text.len() {
+            if text.is_char_boundary(cut) {
+                assert_streams_like_the_whole(&text, &[cut]);
+            }
+        }
+    }
+}
+
+#[test]
+fn unfinished_code_indentation_is_recovered_when_content_arrives() {
+    for source in [
+        "```rust\n  indented two",
+        "```\nline\n   \n  last\n",
+        "~~~\n \t  text\n",
+    ] {
+        let mut document = Document::default();
+        for ch in source.chars() {
+            document.push(ch.encode_utf8(&mut [0; 4]));
+            assert_eq!(
+                all_nodes(&document),
+                model::document(document.text()),
+                "{:?}",
+                document.text()
+            );
+        }
+    }
+}
+
+#[test]
+fn late_definitions_match_parser_normalized_labels_in_every_reference_form() {
+    for (reader, label) in [
+        ("[ \tStraße \n Label\t ]", "STRASSE LABEL"),
+        ("[visible][ \tSTRASSE\t Label ]", "Straße Label"),
+        ("[ Straße\tLabel ][]", "STRASSE LABEL"),
+        ("![alt][ Straße\tLabel ]", "STRASSE LABEL"),
+        ("| [Straße\\|Label] |\n| --- |", "STRASSE|LABEL"),
+        ("> [Straße\n> Label]", "STRASSE LABEL"),
+        ("[Straße\u{a0}Label]", "STRASSE\u{a0}LABEL"),
+        ("[Straße\\!Label]", "STRASSE\\!LABEL"),
+        ("[Straße&amp;Label]", "STRASSE&amp;LABEL"),
+    ] {
+        let mut document = Document::default();
+        document.push(&format!("{reader}\n\nplain\n\n"));
+        let unresolved = document.blocks()[0].nodes.clone();
+        let changes = document.push(&format!("[{label}]: /first"));
+        assert!(changes.changed.contains(&0), "{reader:?} {label:?}");
+        assert_ne!(document.blocks()[0].nodes, unresolved, "{reader:?}");
+        assert_eq!(all_nodes(&document), model::document(document.text()));
+        let changes = document.push("-extended");
+        assert_eq!(changes.changed, [0], "{reader:?}");
+        assert_eq!(all_nodes(&document), model::document(document.text()));
+        document.push(&format!("\n\n[{label}]: /shadowed\n\n{reader}\n"));
+        assert_eq!(all_nodes(&document), model::document(document.text()));
+        let source = document.text();
+        let cuts: Vec<_> = source.char_indices().skip(1).map(|(at, _)| at).collect();
+        assert_streams_like_the_whole(source, &cuts);
+    }
+}
+
+#[test]
+fn reader_index_does_not_merge_distinct_whitespace_escapes_or_entities() {
+    for (reader, unrelated) in [("a\u{a0}b", "a b"), ("a\\!b", "a!b"), ("a&amp;b", "a&b")] {
+        let mut document = Document::default();
+        document.push(&format!("[{reader}]\n\nplain\n\n"));
+        let unresolved = document.blocks()[0].nodes.clone();
+        let before = document.parses;
+        document.push(&format!("[{unrelated}]: /unrelated\n\n"));
+        assert_eq!(document.parses - before, 1, "{reader:?}");
+        assert_eq!(document.blocks()[0].nodes, unresolved, "{reader:?}");
+        let before = document.parses;
+        let changes = document.push(&format!("[{reader}]: /matching"));
+        assert!(changes.changed.contains(&0), "{reader:?}");
+        assert_ne!(document.blocks()[0].nodes, unresolved, "{reader:?}");
+        assert!(document.parses - before <= 3, "{reader:?}");
+        assert_eq!(all_nodes(&document), model::document(document.text()));
+    }
 }

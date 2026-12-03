@@ -24,6 +24,7 @@ counts, and on the window backend the present's statistics.
 | `s11` | The label grid with fixed text and alternating text colors | 1280 by 800 | Repainting glyphs without text layout |
 | `s12` | The label grid with just the first label alternating widths | 1280 by 800 | Reflow and the cost of laying out unchanged siblings after one edit |
 | `s13` | A 50-row settings form containing checkboxes, switches, sliders, radio groups, number fields and progress bars | 640 by 2000 | The first slider changes every frame, and scripted hover advances one row every ten frames |
+| `s14` | One open fenced code block, streamed as 2,000 identical ASCII lines of exactly 20 bytes including the newline, one push per frame | 1280 by 800 | End-to-end append latency while following the end. `latency_us` starts immediately before each line push and ends after rasterization. Run with `--warmup 30 --frames 1970 --repeats 3` to compare measured lines 31 to 130 with lines 1901 to 2000. Each repeat resets the document and following state. Steps past line 2,000 do not append or report an injection |
 
 Scene variation comes from an in-crate xorshift generator seeded per scene.
 Frame `n` always produces the same state, so a repeat is reproducible. The
@@ -34,7 +35,7 @@ measure `latency_us` mark when they injected their event.
 ## Flags
 
 ```sh
-smudge-bench --scene s1|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13 [--mode damage|full] [--backend headless|window]
+smudge-bench --scene s1|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|s14 [--mode damage|full] [--backend headless|window]
              [--renderer cpu|gpu]
              [--warmup 30] [--frames 300] [--repeats 3] [--scale 1.0]
              [--label <text>] [--out <path>]

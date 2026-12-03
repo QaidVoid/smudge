@@ -80,3 +80,17 @@ fn markdown_inside_a_row() {
 
     reply.push("\n\nThe reply keeps growing.");
 }
+
+#[test]
+fn streaming_code() {
+    use smudge::markdown::{MarkdownOptions, MarkdownSource, markdown};
+    use smudge::prelude::*;
+
+    let reply = MarkdownSource::new();
+    reply.push("```rust\nlet value");
+    let view = markdown(&reply, MarkdownOptions::default()).height(px(480.0));
+
+    reply.push(" = 42;\n");
+    reply.push("\nprintln!(\"{value}\");\n");
+    reply.push("```\n");
+}
