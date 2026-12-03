@@ -563,7 +563,8 @@ impl Canvas<'_> {
                 rect,
                 radius,
                 ref image,
-            } => self.draw_image(maybe_translated(rect, offset), radius, image, area),
+                tint,
+            } => self.draw_image(maybe_translated(rect, offset), radius, image, tint, area),
             PaintOp::Path(ref paint) => self.draw_path(paint, area, offset),
             PaintOp::External {
                 rect,
@@ -571,7 +572,7 @@ impl Canvas<'_> {
                 ref content,
             } => {
                 if let Some(image) = &content.fallback {
-                    self.draw_image(maybe_translated(rect, offset), radius, image, area);
+                    self.draw_image(maybe_translated(rect, offset), radius, image, None, area);
                 }
             }
             // An operation added after this renderer draws nothing here.
@@ -719,11 +720,14 @@ impl Canvas<'_> {
     /// multiplied by the rounded-rect coverage, which the fill path computes
     /// from the pixel's absolute position. Nothing here reads the edges of
     /// `area`, so a damaged repaint gives the same bytes as a full one.
+    /// A tint replaces sampled RGB with its color premultiplied by the
+    /// sampled alpha multiplied by the tint alpha.
     fn draw_image(
         &mut self,
         rect: Rect,
         radius: Corners,
         image: &smudge_core::image::Image,
+        tint: Option<Color>,
         area: PixelRect,
     ) {
         let Some(shape) = Shape::new(rect, radius, self.scale) else {
@@ -747,7 +751,16 @@ impl Canvas<'_> {
                     continue;
                 }
                 let u = (x as f32 + 0.5 - shape.x0) * to_source_x - 0.5;
-                let sample = sample_bilinear(pixels, img_width, img_height, u, v);
+                let mut sample = sample_bilinear(pixels, img_width, img_height, u, v);
+                if let Some(tint) = tint {
+                    let alpha = u32::from(premultiply(sample[3], u32::from(tint.a)));
+                    sample = [
+                        premultiply(tint.r, alpha),
+                        premultiply(tint.g, alpha),
+                        premultiply(tint.b, alpha),
+                        alpha as u8,
+                    ];
+                }
                 let cov = (coverage * 255.0 + 0.5) as u32;
                 let start = self.index(x, y);
                 let target = &mut self.pixels[start..start + 4];

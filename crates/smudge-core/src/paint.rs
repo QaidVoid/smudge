@@ -237,6 +237,10 @@ pub enum PaintOp {
         radius: Corners,
         /// The pixels to draw, shared with the element that shows them.
         image: crate::image::Image,
+        /// Replaces the image's RGB with this straight-alpha sRGB color.
+        /// The sampled image alpha multiplies the tint alpha. `None` keeps
+        /// the image's own colors.
+        tint: Option<Color>,
     },
     /// A path filled, stroked, or both, as its paint says.
     Path(Rc<crate::path::PathPaint>),

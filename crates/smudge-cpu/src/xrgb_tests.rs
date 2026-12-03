@@ -77,6 +77,7 @@ fn scene(step: u32) -> DisplayList {
     list.pop_offset();
     list.push_clip(Rect::new(18.0, 16.0, 31.0, 31.0));
     list.push_op(PaintOp::Image {
+        tint: None,
         rect: Rect::new(14.0 - shift, 12.0, 34.0, 32.0),
         radius: Corners::all(5.0),
         image: checker(),

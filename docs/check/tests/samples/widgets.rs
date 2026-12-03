@@ -83,7 +83,8 @@ fn svg_from_bytes() {
 
     let icon = image(load_svg_bytes(ICON, 24.0))
         .width(px(24.0))
-        .height(px(24.0));
+        .height(px(24.0))
+        .tint(ColorToken::ACCENT);
 }
 
 #[test]

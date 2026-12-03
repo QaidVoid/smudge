@@ -79,6 +79,75 @@ fn pixel_at(pixels: &[u8], x: u32, y: u32) -> [u8; 4] {
 }
 
 #[test]
+fn image_tints_replace_rgb_multiply_alpha_and_leave_cached_pixels_unchanged() {
+    let Some(mut renderer) = headless_renderer(SIZE, SIZE) else {
+        eprintln!("skipping: no GPU adapter available for the headless renderer");
+        return;
+    };
+    let mut source = Vec::new();
+    for _ in 0..8 {
+        for color in [[30, 90, 180, 255], [15, 45, 90, 128], [0; 4]] {
+            for _ in 0..8 {
+                source.extend_from_slice(&color);
+            }
+        }
+    }
+    let image = smudge_core::image::Image::from_premultiplied_rgba(24, 8, source)
+        .expect("three bands fill the buffer");
+    for scale in [1.0, 2.0] {
+        for (tint, expected) in [
+            (
+                Some(Color::rgb(210, 40, 70)),
+                [[210, 40, 70, 255], [210, 40, 70, 128]],
+            ),
+            (
+                Some(Color::rgba(40, 180, 90, 128)),
+                [[40, 180, 90, 128], [40, 180, 90, 64]],
+            ),
+            (Some(Color::rgba(210, 40, 70, 0)), [[0; 4], [0; 4]]),
+            (None, [[30, 90, 180, 255], [30, 90, 179, 128]]),
+            (
+                Some(Color::rgb(210, 40, 70)),
+                [[210, 40, 70, 255], [210, 40, 70, 128]],
+            ),
+        ] {
+            let mut list = DisplayList::new();
+            list.push_op(PaintOp::Image {
+                rect: Rect::new(2.0, 2.0, 26.0, 10.0),
+                radius: Corners::ZERO,
+                image: image.clone(),
+                tint,
+            });
+            list.finish();
+            renderer.render(&FrameOutput {
+                list: &list,
+                damage: &[],
+                full: true,
+                clear_color: Color::rgba(0, 0, 0, 0),
+                scale,
+            });
+            let pixels = renderer.read_pixels();
+            for (x, expected) in [6, 14].into_iter().zip(expected) {
+                let actual = pixel_at(&pixels, (x as f32 * scale) as u32, (6.0 * scale) as u32);
+                for (actual, expected) in actual.into_iter().zip(expected) {
+                    assert!(
+                        actual.abs_diff(expected) <= 1,
+                        "tint {tint:?}, scale {scale}, x {x}: {actual} differs from {expected}"
+                    );
+                }
+            }
+            for (x, y) in [(22.0, 6.0), (0.0, 0.0)] {
+                assert_eq!(
+                    pixel_at(&pixels, (x * scale) as u32, (y * scale) as u32),
+                    [0; 4],
+                    "transparent source and pixels outside the image stay transparent"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_filled_rect_covers_its_center_and_leaves_the_clear_color_outside() {
     let Some(_) = headless_renderer(SIZE, SIZE) else {
         eprintln!("skipping: no GPU adapter available for the headless renderer");

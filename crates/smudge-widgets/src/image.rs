@@ -12,6 +12,7 @@ use smudge_core::element::{Element, Value};
 use smudge_core::geometry::{Corners, Size};
 use smudge_core::image::Image;
 use smudge_core::paint::PaintOp;
+use smudge_core::theme::ColorValue;
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{MeasureInput, PaintCx, Panel, Widget};
 
@@ -40,11 +41,47 @@ use smudge_core::widget::{MeasureInput, PaintCx, Panel, Widget};
 /// ```
 #[track_caller]
 pub fn image(source: impl Into<Value<Option<Image>>>) -> Element<ImageView> {
-    Element::new(ImageView { source: None }).bind(SourceKey, source.into(), set_source)
+    Element::new(ImageView {
+        source: None,
+        tint: None,
+    })
+    .bind(SourceKey, source.into(), set_source)
 }
 
 /// The key of an image's source binding.
 struct SourceKey;
+
+struct TintKey;
+
+/// Color treatment for an [`image`] element.
+pub trait ImageExt: Sized {
+    /// Replaces the source's color with `color`, keeping its alpha coverage.
+    ///
+    /// The image's alpha multiplies the tint's alpha. Theme tokens resolve
+    /// at paint time, so switching themes recolors the same decoded pixels
+    /// without layout or decoding again. A reactive color change repaints
+    /// only. Without a tint, the image keeps its original colors.
+    ///
+    /// ```
+    /// use smudge_core::theme::ColorToken;
+    /// use smudge_widgets::{ImageExt, image};
+    ///
+    /// let icon = image(None).tint(ColorToken::ACCENT);
+    /// ```
+    fn tint(self, color: impl Into<Value<ColorValue>>) -> Self;
+}
+
+impl ImageExt for Element<ImageView> {
+    fn tint(self, color: impl Into<Value<ColorValue>>) -> Self {
+        self.bind(TintKey, color.into(), |view, color| {
+            if view.tint == Some(color) {
+                return Dirty::Clean;
+            }
+            view.tint = Some(color);
+            Dirty::Paint
+        })
+    }
+}
 
 /// The widget behind [`image`]: it paints a panel's background and border,
 /// then one image stretched over its content box.
@@ -56,6 +93,7 @@ struct SourceKey;
 pub struct ImageView {
     /// The pixels to draw, or `None` while there is nothing to show.
     source: Option<Image>,
+    tint: Option<ColorValue>,
 }
 
 /// Replaces the image, and relays the node out when the replacement changes
@@ -138,6 +176,7 @@ impl Widget for ImageView {
                 bottom_left: inner(radius.bottom_left, left, bottom),
             },
             image: image.clone(),
+            tint: self.tint.map(|color| color.resolve(cx.theme)),
         });
     }
 }

@@ -340,11 +340,13 @@ fn damage_render_equals_a_full_repaint_at_a_fractional_scale() {
 fn image_scene() -> DisplayList {
     let mut list = DisplayList::new();
     list.push_op(PaintOp::Image {
+        tint: None,
         rect: Rect::new(2.0, 2.0, 30.0, 26.0),
         radius: Corners::all(6.0),
         image: gradient_image(16, 12),
     });
     list.push_op(PaintOp::Image {
+        tint: None,
         rect: Rect::new(10.0, 14.0, 26.0, 34.0),
         radius: Corners::all(3.0),
         image: gradient_image(4, 4),
@@ -407,6 +409,7 @@ fn moving_an_image_between_damage_passes_matches_a_full_repaint() {
         let at = |x0: f32, y0: f32| {
             let mut list = DisplayList::new();
             list.push_op(PaintOp::Image {
+                tint: None,
                 rect: Rect::new(x0, y0, x0 + 20.0, y0 + 20.0),
                 radius: Corners::all(4.0),
                 image: image.clone(),
@@ -449,6 +452,7 @@ fn an_image_blends_over_a_translucent_surface() {
         .expect("one texel fills the buffer");
     let mut list = DisplayList::new();
     list.push_op(PaintOp::Image {
+        tint: None,
         rect: Rect::new(0.0, 0.0, 1.0, 1.0),
         radius: Corners::ZERO,
         image,
@@ -487,6 +491,7 @@ fn a_fully_transparent_texel_leaves_the_surface_alone() {
             .expect("two texels fill the buffer");
     let mut list = DisplayList::new();
     list.push_op(PaintOp::Image {
+        tint: None,
         rect: Rect::new(0.0, 0.0, 1.0, 2.0),
         radius: Corners::ZERO,
         image,
@@ -538,6 +543,7 @@ fn a_wide_image_indexes_rows_by_its_true_width() {
         .expect("the pattern fills the buffer");
     let mut list = DisplayList::new();
     list.push_op(PaintOp::Image {
+        tint: None,
         rect: Rect::new(0.0, 0.0, 2.0, 2.0),
         radius: Corners::ZERO,
         image,

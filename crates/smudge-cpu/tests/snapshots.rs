@@ -92,11 +92,13 @@ fn rounded_scene_at_scale_one_and_a_half() {
 fn image_scene() -> DisplayList {
     let mut list = DisplayList::new();
     list.push_op(PaintOp::Image {
+        tint: None,
         rect: Rect::new(4.0, 4.0, 26.0, 22.0),
         radius: Corners::all(6.0),
         image: gradient_image(16, 12),
     });
     list.push_op(PaintOp::Image {
+        tint: None,
         rect: Rect::new(14.0, 12.0, 24.0, 26.0),
         radius: Corners::all(3.0),
         image: gradient_image(4, 4),
@@ -162,6 +164,7 @@ fn rounded_image_at_scale_two() {
 fn downsampled_image_at_scale_one() {
     let mut list = DisplayList::new();
     list.push_op(PaintOp::Image {
+        tint: None,
         rect: Rect::new(4.0, 4.0, 12.0, 10.0),
         radius: Corners::all(3.0),
         image: gradient_image(16, 12),

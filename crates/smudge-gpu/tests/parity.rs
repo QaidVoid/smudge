@@ -29,7 +29,7 @@ use smudge_cpu::CpuRenderer;
 use smudge_gpu::wgpu::{Device, Queue};
 use smudge_gpu::{GpuRenderer, wgpu};
 use smudge_text::{LabelExt, TextSystem, label};
-use smudge_widgets::image;
+use smudge_widgets::{ImageExt, image};
 
 /// The viewport every scene mounts in, in logical pixels.
 const VIEWPORT: Size = Size {
@@ -209,6 +209,20 @@ const TOLERANCES: &[Tolerance] = &[
         mean: 0.0984,
         max: 75,
         over_eight: 0.00206,
+    },
+    Tolerance {
+        scene: "tinted images",
+        scale: 1.0,
+        mean: 0.2469,
+        max: 69,
+        over_eight: 0.00330,
+    },
+    Tolerance {
+        scene: "tinted images",
+        scale: 2.0,
+        mean: 0.2199,
+        max: 80,
+        over_eight: 0.00188,
     },
     Tolerance {
         scene: "groups",
@@ -821,7 +835,7 @@ fn print_metrics(name: &str, scale: f32, metrics: &[Metrics; 4]) {
         .zip(channels)
         .map(|(metrics, channel)| {
             format!(
-                "{channel} mean {:.4} max {} over8 {:.5}",
+                "{channel} mean {:.8} max {} over8 {:.8}",
                 metrics.mean, metrics.max, metrics.over_eight
             )
         })
@@ -1317,6 +1331,80 @@ fn images() -> Element<Panel> {
     images_of(image_sources(0))
 }
 
+/// One source reused with opaque, translucent, transparent and absent tints,
+/// rounded corners, fractional offsets, and a clipped opacity group.
+fn tinted_images() -> Element<Panel> {
+    let mut pixels = Vec::new();
+    for y in 0..12 {
+        for x in 0..16 {
+            let alpha = [0, 64, 128, 255][x / 4];
+            pixels.extend_from_slice(&[(x * 15) as u8, (y * 20) as u8, 180, alpha]);
+        }
+    }
+    let source = smudge_core::image::Image::from_straight_rgba(16, 12, pixels)
+        .expect("the alpha bands fill the buffer");
+    let positioned = |left, top, width, height, tint: Option<Color>, radius| {
+        let image = image(Some(source.clone()));
+        let image = if let Some(tint) = tint {
+            image.tint(tint)
+        } else {
+            image
+        };
+        image
+            .absolute()
+            .width(px(width))
+            .height(px(height))
+            .corner_radius(radius)
+            .inset(Edges {
+                left: Length::px(left),
+                top: Length::px(top),
+                right: Length::auto(),
+                bottom: Length::auto(),
+            })
+    };
+    panel()
+        .background(Color::rgb(225, 230, 240))
+        .child(positioned(
+            6.25,
+            8.5,
+            72.0,
+            48.0,
+            Some(Color::rgb(210, 35, 65)),
+            10.0,
+        ))
+        .child(positioned(
+            100.5,
+            11.25,
+            76.0,
+            44.0,
+            Some(Color::rgba(25, 160, 70, 140)),
+            15.0,
+        ))
+        .child(positioned(
+            8.0,
+            78.0,
+            48.0,
+            48.0,
+            Some(Color::rgba(30, 60, 230, 0)),
+            8.0,
+        ))
+        .child(positioned(64.0, 80.0, 48.0, 48.0, None, 6.0))
+        .child(
+            at(122.25, 70.5, 64.0, 64.0)
+                .clip(true)
+                .opacity(0.65)
+                .background(Color::rgb(245, 210, 150))
+                .child(positioned(
+                    -8.5,
+                    9.25,
+                    80.0,
+                    48.0,
+                    Some(Color::rgba(35, 65, 220, 190)),
+                    14.0,
+                )),
+        )
+}
+
 /// The four sources of [`images`], their seeds shifted by `shift`, so two
 /// sets of the same sizes can draw different pixels.
 fn image_sources(shift: u8) -> [smudge_core::image::Image; 4] {
@@ -1387,6 +1475,7 @@ fn scenes() -> &'static [Scene] {
         ("text", text_lines),
         ("box grid", box_grid),
         ("images", images),
+        ("tinted images", tinted_images),
         ("groups", groups),
         ("variable text", variable_text),
         ("paths", paths),

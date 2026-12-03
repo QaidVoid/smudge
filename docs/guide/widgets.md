@@ -113,8 +113,16 @@ const ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height
 
 let icon = image(load_svg_bytes(ICON, 24.0))
     .width(px(24.0))
-    .height(px(24.0));
+    .height(px(24.0))
+    .tint(ColorToken::ACCENT);
 ```
+
+`tint` draws the icon in a theme color, ignoring its original RGB while
+keeping its alpha coverage. The image alpha multiplies the tint alpha.
+Theme tokens resolve when the widget paints, so a theme switch recolors
+the same decoded image without loading or laying it out again. The color
+can also be a reactive closure returning `ColorValue`. Without `tint`,
+the source keeps its original colors.
 
 ### Formats and scale
 

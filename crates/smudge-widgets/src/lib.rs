@@ -62,7 +62,7 @@ pub use dock::{Dock, DockExt, DockPanel, dock};
 pub use dropdown::{TooltipExt, dropdown};
 pub use field::{Field, FieldExt, field};
 pub use hyperlink::hyperlink;
-pub use image::{ImageView, image};
+pub use image::{ImageExt, ImageView, image};
 pub use menu::{
     ContextMenuExt, MenuBar, MenuItem, menu, menu_bar, menu_check_item, menu_item, menu_separator,
     submenu,

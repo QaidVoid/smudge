@@ -18,8 +18,8 @@ use vello::kurbo::{
     Rect as KurboRect, RoundedRect, RoundedRectRadii, Stroke as KurboStroke, Vec2,
 };
 use vello::peniko::{
-    BlendMode, Blob, Color as PenikoColor, Fill, FontData, ImageAlphaType, ImageBrush, ImageData,
-    ImageFormat,
+    BlendMode, Blob, Color as PenikoColor, Compose, Fill, FontData, ImageAlphaType, ImageBrush,
+    ImageData, ImageFormat,
 };
 use vello::{FontEmbolden, Glyph, Scene};
 
@@ -195,7 +195,9 @@ impl Encoder {
 /// The transform scales logical coordinates to physical pixels and carries
 /// the translation of the offset scopes around the operation. `visible` is
 /// the part of the surface the clips around the operation leave, in physical
-/// pixels.
+/// pixels. Image tinting isolates the cached image before applying source-in,
+/// so the tint cannot replace the backdrop. Its layer bounds extend one
+/// physical pixel past the image to avoid clipping fractional edges again.
 #[expect(
     clippy::too_many_arguments,
     reason = "the encoder's caches are split borrows of one struct"
@@ -302,10 +304,39 @@ fn encode_op(
             rect,
             radius,
             ref image,
+            tint,
         } => {
             if let Some(drawn) = shown(transform, visible, rect) {
                 let brush = images.brush(image, drawn.width(), drawn.height());
-                draw_brush(scene, transform, rect, radius, brush);
+                if let Some(tint) = tint {
+                    let bounds = drawn.inflate(1.0, 1.0);
+                    scene.push_layer(
+                        Fill::NonZero,
+                        BlendMode::default(),
+                        1.0,
+                        Affine::IDENTITY,
+                        &bounds,
+                    );
+                    draw_brush(scene, transform, rect, radius, brush);
+                    scene.push_layer(
+                        Fill::NonZero,
+                        Compose::SrcIn,
+                        1.0,
+                        Affine::IDENTITY,
+                        &bounds,
+                    );
+                    scene.fill(
+                        Fill::NonZero,
+                        Affine::IDENTITY,
+                        peniko_color(tint),
+                        None,
+                        &bounds,
+                    );
+                    scene.pop_layer();
+                    scene.pop_layer();
+                } else {
+                    draw_brush(scene, transform, rect, radius, brush);
+                }
             }
         }
         PaintOp::External {

@@ -294,3 +294,82 @@ fn an_image_in_a_stretching_column_keeps_its_aspect_ratio() {
         "the stretched image keeps its aspect ratio:\n{dump}"
     );
 }
+
+#[test]
+fn a_theme_switch_recolors_the_same_image_without_layout_or_reloading() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use smudge_core::paint::{DisplayItem, PaintOp};
+    use smudge_core::theme::{ColorToken, Theme};
+    use smudge_widgets::ImageExt;
+
+    let source = Image::from_straight_rgba(2, 2, [30, 90, 180, 255].repeat(4))
+        .expect("four pixels fill the buffer");
+    let source_id = source.id();
+    let reads = Rc::new(Cell::new(0));
+    let read = reads.clone();
+    let mut harness = Harness::new(40.0, 40.0, 1.0, move || {
+        panel().child(
+            image(move || {
+                read.set(read.get() + 1);
+                Some(source.clone())
+            })
+            .width(px(8.0))
+            .height(px(8.0))
+            .tint(ColorToken::ACCENT),
+        )
+    });
+    harness.frame();
+    let initial_reads = reads.get();
+    assert_eq!(initial_reads, 1);
+    for theme in [Theme::light(), Theme::dark(), Theme::light()] {
+        let color = theme.color(ColorToken::ACCENT);
+        harness.app().set_theme(theme);
+        let frame = harness.frame();
+        assert!(!frame.layout_ran);
+        assert_eq!(harness.pixel(4, 4), Some([color.r, color.g, color.b, 255]));
+        assert_eq!(reads.get(), initial_reads);
+        let output = harness.app().frame();
+        let images: Vec<_> = output
+            .list
+            .items()
+            .iter()
+            .filter_map(|item| match item {
+                DisplayItem::Op(PaintOp::Image { image, tint, .. }) => Some((image.id(), *tint)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(images, [(source_id, Some(color))]);
+        harness.assert_matches_full_repaint();
+    }
+}
+
+#[test]
+fn a_reactive_tint_repaints_without_layout_and_keeps_source_pixels() {
+    use smudge_core::theme::ColorValue;
+    use smudge_widgets::ImageExt;
+
+    let tint = RwSignal::new(ColorValue::from(Color::rgb(210, 40, 70)));
+    let read = tint.clone();
+    let source = Image::from_straight_rgba(1, 1, vec![30, 90, 180, 255])
+        .expect("one pixel fills the buffer");
+    let original = source.clone();
+    let mut harness = Harness::new(40.0, 40.0, 1.0, move || {
+        panel().child(
+            image(Some(source))
+                .width(px(8.0))
+                .height(px(8.0))
+                .tint(move || read.get()),
+        )
+    });
+    harness.frame();
+    assert_eq!(harness.pixel(4, 4), Some([210, 40, 70, 255]));
+    tint.set(Color::rgb(40, 180, 90).into());
+    let frame = harness.frame();
+    assert!(!frame.layout_ran);
+    assert!(!frame.damage.is_empty());
+    assert_eq!(harness.pixel(4, 4), Some([40, 180, 90, 255]));
+    assert_eq!(original.pixels(), &[30, 90, 180, 255]);
+    harness.assert_matches_full_repaint();
+}

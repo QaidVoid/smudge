@@ -15,6 +15,7 @@ fn list_of(images: &[&Image]) -> DisplayList {
             rect: Rect::new(0.0, 0.0, 8.0, 8.0),
             radius: Corners::ZERO,
             image: (*image).clone(),
+            tint: None,
         });
     }
     list.finish();
@@ -50,6 +51,7 @@ fn list_drawing(image: &Image, rect: Rect, clip: Option<Rect>) -> DisplayList {
         rect,
         radius: Corners::ZERO,
         image: image.clone(),
+        tint: None,
     });
     if clip.is_some() {
         list.pop_clip();
