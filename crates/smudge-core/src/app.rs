@@ -86,7 +86,11 @@ pub struct FrameOutput<'a> {
 }
 
 /// How long each step of the last frame took and how much work it did.
+///
+/// New measurements may be added, so the struct cannot be built with a
+/// literal outside this crate.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct FrameStats {
     /// Time spent running reactive effects and applying their updates.
     pub flush: Duration,
@@ -115,6 +119,12 @@ pub struct FrameStats {
     pub damage_pixels_before_merge: u64,
     /// How many flush and apply rounds the frame ran.
     pub flush_rounds: u32,
+    /// How many times the layout pass asked a widget for its size, counting
+    /// a question it answered from the sizes the widget gave before.
+    ///
+    /// Nested containers that ask a child for its size under several
+    /// constraints show here as several questions per child.
+    pub measure_queries: u32,
 }
 
 /// One window's widget tree, reactive runtime and frame pipeline.
@@ -1348,6 +1358,7 @@ impl App {
 
         let layout_start = Instant::now();
         self.stats.layout_ran = self.tree.layout(self.config.viewport);
+        self.stats.measure_queries = self.tree.take_measure_queries();
         self.stats.layout = layout_start.elapsed();
 
         self.damage.clear();

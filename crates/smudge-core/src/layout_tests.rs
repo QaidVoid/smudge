@@ -1866,3 +1866,76 @@ fn a_leaf_marked_for_layout_measures_again() {
     tree.layout(viewport);
     assert!(calls.get() >= 1);
 }
+
+#[test]
+fn a_block_aligned_to_the_start_keeps_each_child_at_its_content_width() {
+    let mut tree = WidgetTree::new();
+    let viewport = Size {
+        width: 100.0,
+        height: 80.0,
+    };
+    let mut style = fixed(100.0, 80.0);
+    style.layout.display = Display::Block;
+    let root = tree.insert(None, Box::new(Empty), style);
+    let short = tree.insert(Some(root), Box::new(Fixed(20.0, 10.0)), Style::default());
+    let long = tree.insert(Some(root), Box::new(Fixed(60.0, 10.0)), Style::default());
+
+    tree.layout(viewport);
+    assert_eq!(tree.rect(short).unwrap().width(), 100.0);
+
+    tree.apply_layout(root, |layout| layout.align_items = Some(Align::Start));
+    tree.layout(viewport);
+    assert_eq!(tree.rect(short).unwrap(), Rect::new(0.0, 0.0, 20.0, 10.0));
+    assert_eq!(tree.rect(long).unwrap(), Rect::new(0.0, 10.0, 60.0, 20.0));
+
+    tree.apply_layout(root, |layout| layout.align_items = Some(Align::End));
+    tree.layout(viewport);
+    assert_eq!(tree.rect(short).unwrap(), Rect::new(80.0, 0.0, 100.0, 10.0));
+}
+
+#[test]
+fn a_block_child_aligned_to_stretch_spans_a_start_aligned_block() {
+    let mut tree = WidgetTree::new();
+    let viewport = Size {
+        width: 100.0,
+        height: 80.0,
+    };
+    let mut style = fixed(100.0, 80.0);
+    style.layout.display = Display::Block;
+    style.layout.align_items = Some(Align::Start);
+    let root = tree.insert(None, Box::new(Empty), style);
+    let mut style = Style::default();
+    style.layout.align_self = Some(Align::Stretch);
+    let child = tree.insert(Some(root), Box::new(Fixed(20.0, 10.0)), style);
+
+    tree.layout(viewport);
+    assert_eq!(tree.rect(child).unwrap(), Rect::new(0.0, 0.0, 100.0, 10.0));
+
+    tree.apply_layout(root, |layout| layout.display = Display::Flex);
+    tree.apply_layout(child, |layout| layout.align_self = Some(Align::End));
+    tree.layout(viewport);
+    tree.apply_layout(root, |layout| layout.display = Display::Block);
+    tree.layout(viewport);
+    assert_eq!(tree.rect(child).unwrap(), Rect::new(80.0, 0.0, 100.0, 10.0));
+}
+
+#[cfg(feature = "grid")]
+#[test]
+fn a_grid_child_aligned_by_align_self_keeps_its_horizontal_place() {
+    let mut tree = WidgetTree::new();
+    let viewport = Size {
+        width: 100.0,
+        height: 80.0,
+    };
+    let mut style = fixed(100.0, 80.0);
+    style.layout.display = Display::Grid;
+    style.layout.grid_columns = vec![Track::Px(50.0)];
+    let root = tree.insert(None, Box::new(Empty), style);
+    let mut style = Style::default();
+    style.layout.align_self = Some(Align::End);
+    let child = tree.insert(Some(root), Box::new(Fixed(20.0, 10.0)), style);
+
+    tree.layout(viewport);
+    let rect = tree.rect(child).unwrap();
+    assert_eq!((rect.x0, rect.x1), (0.0, 50.0));
+}

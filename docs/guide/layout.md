@@ -93,6 +93,10 @@ let header = row()
     .child(button("Compose").primary());
 ```
 
+## Block layout
+
+`.display(Display::Block)` stacks a panel's children down the page, each as wide as the panel. With `align_items(Align::Start)`, `Center` or `End`, each child keeps its content's width and sits at that edge or in the middle instead.
+
 ## Grid layout
 
 `.display(Display::Grid)` lays a panel's children out on a grid. `grid_columns` and `grid_rows` list the tracks, each one sizing a column or a row, and children flow into the cells in order. `grid(columns)` is the shorthand for a panel with its columns set, which is how a form aligns its labels and fields across rows:

@@ -303,6 +303,9 @@ pub struct LayoutProps {
     pub gap: Size,
     /// Cross axis alignment for this node's children. `None` leaves the layout
     /// engine's default, which stretches children across the cross axis.
+    /// In a [`Display::Block`] node it lines the children up across the
+    /// node's width, and any value but [`Align::Stretch`] sizes a child of
+    /// automatic width to its content.
     pub align_items: Option<Align>,
     /// This node's own alignment on the cross axis of its parent, over the
     /// parent's [`LayoutProps::align_items`]. `None` follows the parent.
@@ -443,6 +446,9 @@ impl LayoutProps {
             Some(Align::Center) => taffy::AlignItems::CENTER,
             Some(Align::Stretch) => taffy::AlignItems::STRETCH,
         };
+        if self.display == Display::Block {
+            style.justify_items = style.align_items;
+        }
         style.align_self = self.align_self.map(|align| match align {
             Align::Start => taffy::AlignSelf::START,
             Align::End => taffy::AlignSelf::END,

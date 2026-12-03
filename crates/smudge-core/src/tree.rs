@@ -25,7 +25,7 @@ use crate::reactive::{Owner, RwSignal};
 use crate::semantics::{
     A11yChanges, Checked, Role, Semantics, SemanticsNode, SortDirection, ValueRange,
 };
-use crate::style::{LayoutProps, PaintProps, Style, WritingDirection};
+use crate::style::{Display, LayoutProps, PaintProps, Style, WritingDirection};
 use crate::theme::Theme;
 use crate::variants::{Variants, resolve};
 use crate::widget::{MeasureInput, Widget};
@@ -421,6 +421,9 @@ pub(crate) struct WidgetTree {
     scale: f32,
     /// How many times the layout engine has run for this tree.
     layout_runs: u64,
+    /// How many sizes the layout engine asked widgets for since the app
+    /// last took the count.
+    measure_queries: u32,
     /// The deepest node the pointer is over, or `None` when it is over no
     /// node that can respond.
     hovered: Option<WidgetId>,
@@ -566,6 +569,7 @@ impl WidgetTree {
             viewport: None,
             scale: 1.0,
             layout_runs: 0,
+            measure_queries: 0,
             hovered: None,
             pointer: Point::default(),
             pointer_inside: false,
@@ -688,7 +692,7 @@ impl WidgetTree {
         let direction = self.inherited_direction(parent);
         let taffy = self
             .taffy
-            .new_leaf(style.layout.to_taffy(direction))
+            .new_leaf(self.taffy_style(&style.layout, direction, parent))
             .expect("the layout engine accepts a new leaf node");
         let owner = match (owner, parent) {
             (Some(owner), _) => owner.child(),
@@ -1006,9 +1010,8 @@ impl WidgetTree {
     /// children, because the engine only lays out nodes it reaches from the
     /// root, and an unattached node would keep the default empty layout.
     fn recreate_layout_node(&mut self, id: WidgetId) {
-        let node = self.nodes.get(id).expect("the node is live");
-        let style = node.resolved.layout.to_taffy(node.resolved_direction);
-        let old = node.taffy;
+        let style = self.node_taffy_style(id);
+        let old = self.nodes[id].taffy;
         let parent = self.taffy.parent(old);
         let index = parent.and_then(|parent| {
             self.taffy
@@ -1083,6 +1086,9 @@ impl WidgetTree {
         self.taffy
             .insert_child_at_index(parent_taffy, index, taffy)
             .expect("the parent and child are live and the index fits");
+        self.taffy
+            .set_style(taffy, self.node_taffy_style(id))
+            .expect("the moved layout node is live");
         self.taffy
             .mark_dirty(taffy)
             .expect("the moved layout node is live");
@@ -1513,14 +1519,58 @@ impl WidgetTree {
     }
 
     fn sync_layout_style(&mut self, id: WidgetId) {
-        let node = &self.nodes[id];
+        let taffy = self.nodes[id].taffy;
+        let was_block = self
+            .taffy
+            .style(taffy)
+            .expect("every widget node has a live layout node")
+            .display
+            == taffy::Display::Block;
+        let style = self.node_taffy_style(id);
+        let is_block = style.display == taffy::Display::Block;
         self.taffy
-            .set_style(
-                node.taffy,
-                node.resolved.layout.to_taffy(node.resolved_direction),
-            )
+            .set_style(taffy, style)
             .expect("every widget node has a live layout node");
         self.mark(id, Dirty::Layout);
+        if was_block != is_block {
+            for at in 0..self.nodes[id].children.len() {
+                let child = self.nodes[id].children[at];
+                let style = self.node_taffy_style(child);
+                self.taffy
+                    .set_style(self.nodes[child].taffy, style)
+                    .expect("every widget node has a live layout node");
+                self.mark(child, Dirty::Layout);
+            }
+        }
+    }
+
+    /// The layout engine's style for the live node `id`, from its resolved
+    /// layout properties and its parent.
+    fn node_taffy_style(&self, id: WidgetId) -> taffy::Style {
+        let node = &self.nodes[id];
+        self.taffy_style(&node.resolved.layout, node.resolved_direction, node.parent)
+    }
+
+    /// The layout engine's style for `layout` under `parent`.
+    ///
+    /// A block lines its children up across its width by their
+    /// `justify_self`, so a child of a block takes it from its
+    /// [`LayoutProps::align_self`]. A grid reads `justify_self` on the
+    /// other axis, so no other child sets it.
+    fn taffy_style(
+        &self,
+        layout: &LayoutProps,
+        direction: WritingDirection,
+        parent: Option<WidgetId>,
+    ) -> taffy::Style {
+        let mut style = layout.to_taffy(direction);
+        if parent
+            .and_then(|parent| self.nodes.get(parent))
+            .is_some_and(|parent| parent.resolved.layout.display == Display::Block)
+        {
+            style.justify_self = style.align_self;
+        }
+        style
     }
 
     /// Returns the node's resolved style, with the active variant patches
@@ -2427,7 +2477,7 @@ impl WidgetTree {
                 self.taffy
                     .style(node.taffy)
                     .expect("every widget node has a live layout node"),
-                &node.resolved.layout.to_taffy(node.resolved_direction),
+                &self.node_taffy_style(id),
                 "the layout style agrees"
             );
         }
@@ -2453,6 +2503,12 @@ impl WidgetTree {
                 "every queued autofocus request belongs to a live node"
             );
         }
+    }
+
+    /// Returns how many sizes the layout engine asked widgets for since the
+    /// last call, and starts the count again.
+    pub(crate) fn take_measure_queries(&mut self) -> u32 {
+        std::mem::take(&mut self.measure_queries)
     }
 }
 

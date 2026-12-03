@@ -516,7 +516,12 @@ impl WidgetTree {
             }))
             .map(|(id, space)| (self.nodes[id].taffy, space))
             .collect();
-        let WidgetTree { nodes, taffy, .. } = self;
+        let WidgetTree {
+            nodes,
+            taffy,
+            measure_queries,
+            ..
+        } = self;
         for (layout_root, space) in roots {
             taffy
                 .compute_layout_with_measure(
@@ -544,6 +549,7 @@ impl WidgetTree {
                             style,
                             |_, _| 0.0,
                             |known, available| {
+                                *measure_queries += 1;
                                 let measured = node.and_then(|node| {
                                     node.measure(MeasureInput {
                                         known_width: known
