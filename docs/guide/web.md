@@ -10,7 +10,7 @@
 - The bundled fonts and the fonts the application registers are the only fonts. `system-fonts` is not available.
 - The window commands `start_move`, `start_resize`, `toggle_maximize` and `close` do nothing, because the page owns the canvas, and `commands::maximized()` stays `false`. `commands::position()` returns `None`. `WindowOptions::position`, `maximized`, `decorations` and `app_id` have no effect, and `min_size` becomes the canvas's minimum size.
 - `with_window_handles` returns an error, since there is no native window to parent a dialog to.
-- Copy, cut and paste transfer plain text when the canvas has focus. They use the browser's clipboard events, not background clipboard access. Password fields can paste but cannot copy or cut their contents.
+- Copy, cut and paste transfer plain text when the canvas has focus. They use the browser's clipboard events. A copy outside those events, such as from a button press, writes through the browser's asynchronous clipboard API, which the browser allows during a user gesture on a secure page. That write is reported as done once it is requested, so a rejection does not reach the app. Password fields can paste but cannot copy or cut their contents.
 - Apps that call `App::follow_color_scheme` use the browser's `prefers-color-scheme` preference for the first frame and switch when it changes. Apps that do not opt in keep the theme they set themselves.
 - There is no screen reader support yet. See [Known limits](/reference/limits).
 

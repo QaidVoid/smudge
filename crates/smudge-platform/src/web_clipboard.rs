@@ -1,4 +1,5 @@
-//! Clipboard access during browser clipboard events for the focused canvas.
+//! Clipboard access during browser clipboard events for the focused canvas,
+//! and clipboard writes requested outside them.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -49,7 +50,7 @@ impl Clipboard for BrowserClipboard {
             return false;
         };
         let Some(transfer) = current.as_ref() else {
-            return false;
+            return write_text(&text);
         };
         if transfer.action == ClipboardAction::Paste || transfer.data.set_data(TEXT, &text).is_err()
         {
@@ -141,6 +142,26 @@ impl BrowserClipboard {
         let _guard = ClearTransfer(&self.current);
         dispatch(action);
     }
+}
+
+/// Requests an asynchronous write of `text` through the browser's
+/// clipboard API, for a copy that runs outside a clipboard event.
+///
+/// The browser allows the write during a user gesture, such as a press, and
+/// rejects it otherwise. The request returns before the browser answers, so
+/// this reports `true` once the write is requested, and a later rejection
+/// goes unreported. Returns `false` when the page has no clipboard API, as
+/// on a page that is not a secure context.
+fn write_text(text: &str) -> bool {
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    let clipboard = window.navigator().clipboard();
+    if clipboard.is_undefined() {
+        return false;
+    }
+    let _request = clipboard.write_text(text);
+    true
 }
 
 struct ClearTransfer<'a>(&'a RefCell<Option<Transfer>>);
