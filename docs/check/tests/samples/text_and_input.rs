@@ -337,6 +337,21 @@ fn dialog() {
         });
 }
 
+#[test]
+fn escape_leaves_a_field() {
+    use smudge::core::element::clear_focus;
+    use smudge::core::input::{Handled, Key};
+    
+    let draft = RwSignal::new(String::new());
+    let field = text_input(draft).on_key_first(|event| {
+        if event.pressed && event.key == Key::Escape {
+            clear_focus();
+            return Handled::Yes;
+        }
+        Handled::No
+    });
+}
+
 mod enter_in_a_dialog_stays_in_the_dialog {
     use smudge::core::app::{App, AppConfig, RepaintMode};
     use smudge::core::input::{Handled, InputEvent, Key, KeyEvent, Modifiers};

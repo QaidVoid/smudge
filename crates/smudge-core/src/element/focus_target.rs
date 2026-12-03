@@ -2,7 +2,8 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 
-use crate::reactive::{Owner, runtime::Scope};
+use crate::reactive::Owner;
+use crate::reactive::runtime::Scope;
 use crate::tree::WidgetId;
 
 use super::{Update, UpdateQueue};
@@ -31,6 +32,56 @@ struct Mounted {
     scope: Weak<Scope>,
 }
 
+/// Clears the keyboard focus on the next frame, so no node holds it and the
+/// next key starts at the root.
+///
+/// Call it from any handler or effect of a running app. The clear is queued
+/// like [`FocusTarget::request_focus`], and the latest of the two made before
+/// a frame wins. The node that loses the focus blurs as it does when a click
+/// lands outside it: a text field hides its caret and cancels an open
+/// composition. While a focus trap is active the focus moves to the trap's
+/// container instead, because the trap keeps the keyboard inside it, as Tab
+/// does. Outside a running app this does nothing.
+///
+/// ```
+/// use smudge_core::element::clear_focus;
+/// use smudge_core::input::{Handled, Key};
+/// use smudge_core::widget::panel;
+///
+/// let view = panel().on_key(|event| {
+///     if event.pressed && event.key == Key::Escape {
+///         clear_focus();
+///         return Handled::Yes;
+///     }
+///     Handled::No
+/// });
+/// ```
+pub fn clear_focus() {
+    let Some(root) = Owner::app_root() else {
+        return;
+    };
+    let queue = root
+        .data()
+        .update_queue
+        .borrow()
+        .as_ref()
+        .and_then(Weak::upgrade);
+    let Some(queue) = queue else {
+        return;
+    };
+    UpdateQueue(queue).push(Box::new(|tree| tree.clear_focus()));
+    wake(&root.data().scope);
+}
+
+fn wake(scope: &Scope) {
+    if !scope.quiet.get() {
+        let wake = scope.wake.borrow().clone();
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+}
+
 impl FocusTarget {
     /// Requests focus on the next frame, after mounts and overlay changes.
     ///
@@ -54,12 +105,7 @@ impl FocusTarget {
         UpdateQueue(queue).push(Box::new(move |tree| {
             tree.pending_focus_target = Some((primary, fallback));
         }));
-        if !scope.quiet.get() {
-            let wake = scope.wake.borrow().clone();
-            if let Some(wake) = wake {
-                wake();
-            }
-        }
+        wake(&scope);
     }
 
     pub(crate) fn mount(&self, id: WidgetId, queue: &UpdateQueue, owner: &Owner) {

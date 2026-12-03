@@ -677,6 +677,7 @@ impl Owner {
             clipboard: RefCell::new(None),
             channel_book: RefCell::new(None),
             window_book: RefCell::new(None),
+            update_queue: RefCell::new(None),
             #[cfg(all(feature = "hot-reload", target_os = "linux"))]
             hot_patch_book: RefCell::new(None),
             #[cfg(all(feature = "hot-reload", target_os = "linux"))]

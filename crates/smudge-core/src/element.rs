@@ -42,7 +42,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hash;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use crate::animation::Spring;
 use crate::geometry::{Color, Corners, Point, Rect, Size};
@@ -68,7 +68,7 @@ use crate::widget::{PaintCx, Widget};
 mod focus_target;
 mod keep_alive;
 
-pub use focus_target::FocusTarget;
+pub use focus_target::{FocusTarget, clear_focus};
 
 pub use keep_alive::KeepAlive;
 pub(crate) use keep_alive::{KeptContent, KeptPlacement};
@@ -86,7 +86,15 @@ type ChildStyling = Rc<dyn Fn(&mut Style)>;
 #[derive(Clone, Default)]
 pub(crate) struct UpdateQueue(Rc<RefCell<VecDeque<Update>>>);
 
+/// An update queue held without keeping its app alive.
+pub(crate) type WeakUpdateQueue = Weak<RefCell<VecDeque<Update>>>;
+
 impl UpdateQueue {
+    /// Returns a handle that reaches this queue while its app lives.
+    pub(crate) fn downgrade(&self) -> WeakUpdateQueue {
+        Rc::downgrade(&self.0)
+    }
+
     pub(crate) fn has_pending(&self) -> bool {
         !self.0.borrow().is_empty()
     }

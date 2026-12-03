@@ -119,6 +119,10 @@ pub(crate) struct OwnerData {
     /// root owner when the app is created. A window command queues into the
     /// book of the root its owner chain leads to.
     pub(crate) window_book: RefCell<Option<Weak<RefCell<crate::window::WindowBook>>>>,
+    /// The update queue of the app this owner tree belongs to, set on the
+    /// root owner when the app is created. A focus clear queues into the
+    /// queue of the root its owner chain leads to.
+    pub(crate) update_queue: RefCell<Option<crate::element::WeakUpdateQueue>>,
     /// The hot patch hook book of the app this owner tree belongs to, set on
     /// the root owner when the app is created. A hook registers into the
     /// book of the root its owner chain leads to.
@@ -213,6 +217,7 @@ impl OwnerData {
             clipboard: RefCell::new(None),
             channel_book: RefCell::new(None),
             window_book: RefCell::new(None),
+            update_queue: RefCell::new(None),
             #[cfg(all(feature = "hot-reload", target_os = "linux"))]
             hot_patch_book: RefCell::new(None),
             #[cfg(all(feature = "hot-reload", target_os = "linux"))]

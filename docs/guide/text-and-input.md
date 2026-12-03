@@ -495,6 +495,22 @@ let dialog = panel()
     });
 ```
 
+`clear_focus()`, from `smudge::core::element`, gives the focus up from any handler or effect, so no field holds it and the next key starts at the application's top element. The clear lands on the next frame, and the field that loses the focus blurs as it does on a click outside it: its caret hides and an open composition is cancelled. While a focus trap is active, the focus moves to the trap's own node instead, because the trap keeps the keyboard inside it. Code that holds the `App`, such as a test, calls `App::clear_focus` to clear it at once. Here Escape leaves a field:
+
+```rust
+use smudge::core::element::clear_focus;
+use smudge::core::input::{Handled, Key};
+
+let draft = RwSignal::new(String::new());
+let field = text_input(draft).on_key_first(|event| {
+    if event.pressed && event.key == Key::Escape {
+        clear_focus();
+        return Handled::Yes;
+    }
+    Handled::No
+});
+```
+
 Whenever Tab, `autofocus()`, a focus restored after a remount, a focus trap handing the focus back, or `App::request_focus` moves the focus to a node outside the visible part of a scroll view, the view scrolls just far enough to show it. If the node is taller or wider than the view, the view aligns its top or horizontal reading start instead.
 
 ### Keys in overlays

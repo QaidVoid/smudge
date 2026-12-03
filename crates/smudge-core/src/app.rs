@@ -301,6 +301,7 @@ impl App {
         tree.set_scale(config.scale);
         tree.set_epoch(timers.borrow().clock.now());
         let queue = UpdateQueue::default();
+        root.data().update_queue.replace(Some(queue.downgrade()));
         let build_owner = root.child();
         {
             // A first build made inside a value's drop still registers its
@@ -1653,6 +1654,16 @@ impl App {
     /// [`Element::on_reveal`](crate::element::Element::on_reveal) describes.
     pub fn request_focus(&mut self, id: WidgetId) -> bool {
         self.tree.request_focus(id)
+    }
+
+    /// Clears the keyboard focus at once, so the next key starts at the
+    /// root.
+    ///
+    /// This is [`clear_focus`](crate::element::clear_focus) for code that
+    /// holds the app, and behaves the same way, including inside an active
+    /// focus trap.
+    pub fn clear_focus(&mut self) {
+        self.tree.clear_focus();
     }
 }
 

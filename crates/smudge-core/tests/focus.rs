@@ -2179,3 +2179,129 @@ fn an_unhandled_key_adds_no_tab_stop() {
         "the handler still runs for the focused child"
     );
 }
+
+#[test]
+fn clearing_the_focus_inside_a_trap_keeps_it_in_the_trap() {
+    let (a_log, a_on_focus) = focus_log("a");
+    let (trap_keys, trap_on_key) = key_counter(|event| event.key == Key::Character("x".into()));
+    let (outside_keys, outside_on_key) =
+        key_counter(|event| event.key == Key::Character("x".into()));
+    let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
+        panel().on_key(outside_on_key).child(
+            panel().trap_focus().on_key(trap_on_key).child(
+                panel()
+                    .width(px(20.0))
+                    .height(px(20.0))
+                    .focusable()
+                    .autofocus()
+                    .on_focus(a_on_focus)
+                    .on_key(|event| {
+                        if event.pressed && event.key == Key::Escape {
+                            smudge_core::element::clear_focus();
+                            return Handled::Yes;
+                        }
+                        Handled::No
+                    }),
+            ),
+        )
+    });
+    harness.frame();
+    assert_eq!(*a_log.borrow(), [("a", true)]);
+    let inside = harness.app().focused();
+
+    harness.press_key(Key::Escape);
+    harness.settle();
+    assert_eq!(*a_log.borrow(), [("a", true), ("a", false)]);
+    let focused = harness.app().focused();
+    assert!(
+        focused.is_some() && focused != inside,
+        "the trap holds the focus"
+    );
+
+    harness.press_key(Key::Character("x".into()));
+    assert_eq!(trap_keys.get(), 1, "the trap hears the next key");
+    assert_eq!(outside_keys.get(), 0, "nothing outside the trap hears it");
+}
+
+#[test]
+fn clearing_the_focus_through_the_app_sends_keys_to_the_root() {
+    let (root_keys, root_on_key) = key_counter(|event| event.key == Key::Character("x".into()));
+    let (field_keys, field_on_key) = key_counter(|event| event.key == Key::Character("x".into()));
+    let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
+        panel().on_key(root_on_key).child(
+            panel()
+                .width(px(20.0))
+                .height(px(20.0))
+                .focusable()
+                .autofocus()
+                .on_key(field_on_key),
+        )
+    });
+    harness.frame();
+    assert!(harness.app().focused().is_some());
+
+    harness.app().clear_focus();
+    assert_eq!(harness.app().focused(), None);
+    harness.press_key(Key::Character("x".into()));
+    assert_eq!(field_keys.get(), 0);
+    assert_eq!(root_keys.get(), 1);
+}
+
+#[test]
+fn the_later_of_a_focus_request_and_a_clear_in_one_frame_wins() {
+    let target = FocusTarget::default();
+    let (first, then) = (target.clone(), target.clone());
+    let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
+        let (first, then) = (first.clone(), then.clone());
+        panel()
+            .child(
+                panel()
+                    .width(px(20.0))
+                    .height(px(20.0))
+                    .focusable()
+                    .focus_target(&target),
+            )
+            .child(
+                panel()
+                    .width(px(20.0))
+                    .height(px(20.0))
+                    .focusable()
+                    .autofocus()
+                    .on_key(move |event| {
+                        if !event.pressed {
+                            return Handled::No;
+                        }
+                        match &event.key {
+                            Key::Character(text) if text == "r" => {
+                                first.request_focus(None);
+                                smudge_core::element::clear_focus();
+                            }
+                            Key::Character(text) if text == "c" => {
+                                smudge_core::element::clear_focus();
+                                then.request_focus(None);
+                            }
+                            _ => return Handled::No,
+                        }
+                        Handled::Yes
+                    }),
+            )
+    });
+    harness.frame();
+    let opener = harness.app().focused();
+    assert!(opener.is_some());
+
+    harness.press_key(Key::Character("r".into()));
+    harness.settle();
+    assert_eq!(harness.app().focused(), None, "the clear came last");
+
+    harness
+        .app()
+        .request_focus(opener.expect("the opener was focused"));
+    harness.press_key(Key::Character("c".into()));
+    harness.settle();
+    let focused = harness.app().focused();
+    assert!(
+        focused.is_some() && focused != opener,
+        "the request came last and focused the target"
+    );
+}

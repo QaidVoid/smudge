@@ -604,6 +604,16 @@ impl WidgetTree {
         self.stale_focus = Some(focused);
     }
 
+    /// Clears the focus, or moves it to the active focus trap while one is
+    /// active, and drops a pending focus request and the key anchor a dropped
+    /// focus left behind.
+    pub(crate) fn clear_focus(&mut self) {
+        self.pending_focus_target = None;
+        self.stale_focus = None;
+        let trap = self.active_focus_trap();
+        self.set_focus(trap);
+    }
+
     /// Returns whether the keyboard navigation mode is on.
     pub(crate) fn keyboard_nav(&self) -> bool {
         self.keyboard_nav
