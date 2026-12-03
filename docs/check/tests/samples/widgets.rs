@@ -213,6 +213,48 @@ fn jumping_to_an_item() {
 }
 
 #[test]
+fn reading_and_seeking_the_scroll() {
+    use std::rc::Rc;
+
+    use smudge::prelude::*;
+    use smudge::widgets::{ListScroll, virtual_list_keyed_with_scroll};
+
+    let build = || {
+        let items: RwSignal<Rc<[u32]>> = RwSignal::new((0..10_000_u32).collect());
+        let scroll = ListScroll::new();
+        let shown = scroll.clone();
+        let pressed = scroll.clone();
+
+        let list = virtual_list_keyed_with_scroll(
+            move || items.get(),
+            |item| *item,
+            24.0,
+            |item| label(format!("Item {item}")),
+            None,
+            &scroll,
+        )
+        .width(px(280.0))
+        .height(px(240.0));
+
+        let rail = canvas(move |painter| {
+            let extent = shown.extent();
+            let viewport = shown.viewport();
+            let maximum = (extent - viewport).max(0.0);
+            let fraction = if maximum > 0.0 { shown.offset() / maximum } else { 0.0 };
+            let marker = if extent > 0.0 { (240.0 * viewport / extent).clamp(8.0, 240.0) } else { 240.0 };
+            let top = fraction * (240.0 - marker);
+            painter.fill_rect(Rect::new(0.0, 0.0, 16.0, 240.0), Corners::ZERO, Color::rgb(60, 64, 72));
+            painter.fill_rect(Rect::new(0.0, top, 16.0, top + marker), Corners::ZERO, Color::rgb(80, 150, 255));
+        })
+        .width(px(16.0))
+        .height(px(240.0))
+        .on_pointer_down(move |at| pressed.seek_fraction(at.y / 240.0));
+
+        row().child(list).child(rail)
+    };
+}
+
+#[test]
 fn canvas_sample() {
     use smudge::core::path::{Dash, LineCap};
 

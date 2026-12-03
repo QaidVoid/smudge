@@ -1003,8 +1003,9 @@ pub trait ScrollExt: Sized {
     ///
     /// A reveal request from a keyed list, such as
     /// [`crate::virtual_list_keyed_revealing`] or a keyboard move in
-    /// [`crate::reorderable_list`], also writes `false` when the revealed
-    /// offset is before the end, keeping the requested row in view.
+    /// [`crate::reorderable_list`], and a seek through a
+    /// [`crate::ListScroll`], also write `false` when the requested offset
+    /// is before the end, keeping the requested position in view.
     ///
     /// Give the signal to one view. Two views that share it pin and release
     /// together, and a wheel step over either one decides for both.

@@ -12,7 +12,7 @@ use crate::canvas::{Canvas, canvas};
 use crate::containers::row;
 use crate::scroll::{ScrollAxis, ScrollExt, scroll};
 use crate::signal;
-use crate::virtual_list_keyed::keyed;
+use crate::virtual_list_keyed::{ListScroll, keyed};
 
 use smudge_core::element::{AnyElement, Element, IntoElement, Value, show};
 use smudge_core::geometry::{Color, Point, Size};
@@ -400,7 +400,7 @@ where
             table_row(&row_state, indexed, cells)
         },
         false,
-        Some((offset.clone(), visible.clone())),
+        Some(ListScroll::with_signals(offset.clone(), visible.clone())),
         None,
     )
     // The body's list fills the view it sits in: the view stretches its

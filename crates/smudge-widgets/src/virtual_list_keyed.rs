@@ -79,6 +79,177 @@ struct KeyedList<T: 'static, K: Eq + Hash + Clone> {
     smallest: f32,
 }
 
+/// Reactive scroll measurements and seek requests for one keyed virtual list.
+///
+/// Attach this handle with [`virtual_list_keyed_with_scroll`]. Clones share
+/// the same state. Give a handle to only one list at a time. All distances
+/// are vertical logical pixels. Reads track changes, so a rail should read
+/// them inside reactive bindings. Measurements arrive one frame after paint.
+/// The extent includes estimates for rows not yet measured and settles as
+/// rows measure, so a fraction is a position in the current estimate.
+///
+/// ```
+/// use smudge_widgets::ListScroll;
+///
+/// let scroll = ListScroll::new();
+/// scroll.seek_fraction(0.5);
+/// assert_eq!(scroll.offset(), 0.0);
+/// ```
+#[derive(Clone)]
+pub struct ListScroll {
+    offset: RwSignal<f32>,
+    extent: RwSignal<f32>,
+    viewport: RwSignal<Option<f32>>,
+    request: RwSignal<Option<Seek>>,
+}
+
+#[derive(Clone, Copy)]
+enum Seek {
+    Offset(f32),
+    Fraction(f32),
+}
+
+impl ListScroll {
+    /// Creates an unattached handle whose measurements start at zero.
+    ///
+    /// ```
+    /// use smudge_widgets::ListScroll;
+    ///
+    /// let scroll = ListScroll::new();
+    /// assert_eq!(scroll.extent(), 0.0);
+    /// assert_eq!(scroll.viewport(), 0.0);
+    /// ```
+    pub fn new() -> Self {
+        Self::with_signals(crate::signal(0.0), crate::signal(None))
+    }
+
+    /// Returns the list's current vertical offset as a tracked read.
+    pub fn offset(&self) -> f32 {
+        self.offset.get()
+    }
+
+    /// Returns the indexed total height as a tracked read, including
+    /// estimated heights for rows that have not been measured.
+    pub fn extent(&self) -> f32 {
+        self.extent.get()
+    }
+
+    /// Returns the measured viewport height as a tracked read, or zero
+    /// before the first measurement arrives.
+    pub fn viewport(&self) -> f32 {
+        self.viewport.get().unwrap_or(0.0)
+    }
+
+    /// Requests an offset, clamped to the scrollable range when applied.
+    ///
+    /// The last seek before a flush wins. The request waits while the list
+    /// is empty or unmeasured. Applying it mounts the destination rows in
+    /// that frame and anchors there. Seeking before the end releases
+    /// [`ScrollExt::follow_end`]; seeking to the end does not enable it.
+    /// NaN counts as zero. Infinities clamp to the corresponding end.
+    /// Reads keep reporting the applied position until the request runs.
+    ///
+    /// ```
+    /// use smudge_widgets::ListScroll;
+    ///
+    /// let scroll = ListScroll::new();
+    /// scroll.seek(1200.0);
+    /// ```
+    pub fn seek(&self, offset: f32) {
+        self.request.set(Some(Seek::Offset(offset)));
+    }
+
+    /// Requests a fraction of the scrollable range, from zero at the top
+    /// to one at the end, with the same pending and following behavior as
+    /// [`Self::seek`]. The range is the current extent minus the viewport,
+    /// never below zero, evaluated when the request applies. Fractions
+    /// clamp to `0..=1`; NaN counts as zero.
+    ///
+    /// ```
+    /// use smudge_widgets::ListScroll;
+    ///
+    /// let scroll = ListScroll::new();
+    /// scroll.seek_fraction(0.75);
+    /// ```
+    pub fn seek_fraction(&self, fraction: f32) {
+        self.request.set(Some(Seek::Fraction(fraction)));
+    }
+
+    /// Shares the offset and viewport signals with a containing widget.
+    pub(crate) fn with_signals(offset: RwSignal<f32>, viewport: RwSignal<Option<f32>>) -> Self {
+        Self {
+            offset,
+            extent: crate::signal(0.0),
+            viewport,
+            request: crate::signal(None),
+        }
+    }
+}
+
+impl Default for ListScroll {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Creates a keyed virtual list with reactive scroll readings and seeks.
+///
+/// This behaves as [`virtual_list_keyed`], attaching `scroll` to its owned
+/// offset and estimated extent instead of replacing its offset binding.
+/// Do not call [`ScrollExt::offset`] on the returned view. An optional
+/// `reveal` signal behaves as in [`virtual_list_keyed_revealing`]. When
+/// both requests are pending, the seek applies first and the reveal then
+/// brings its row into view from that position.
+///
+/// # Panics
+///
+/// In a debug build, panics when two items share a key.
+///
+/// ```
+/// use std::rc::Rc;
+/// use smudge_core::style::px;
+/// use smudge_text::label;
+/// use smudge_widgets::{ListScroll, virtual_list_keyed_with_scroll};
+///
+/// let build = || {
+///     let scroll = ListScroll::new();
+///     let items: Rc<[u32]> = (0..100).collect();
+///     let list = virtual_list_keyed_with_scroll(
+///         move || Rc::clone(&items),
+///         |item| *item,
+///         24.0,
+///         |item| label(format!("Item {item}")),
+///         None,
+///         &scroll,
+///     ).height(px(240.0));
+///     scroll.seek_fraction(0.5);
+///     list
+/// };
+/// ```
+#[track_caller]
+pub fn virtual_list_keyed_with_scroll<
+    T: 'static,
+    K: Eq + Hash + Clone + 'static,
+    E: IntoElement,
+>(
+    items: impl Fn() -> Rc<[T]> + 'static,
+    key: impl Fn(&T) -> K + 'static,
+    estimate: f32,
+    row: impl Fn(&T) -> E + 'static,
+    reveal: Option<RwSignal<Option<K>>>,
+    scroll: &ListScroll,
+) -> Element<ScrollView> {
+    keyed(
+        items,
+        key,
+        estimate,
+        row,
+        true,
+        Some(scroll.clone()),
+        reveal,
+    )
+}
+
 /// Creates a list of keyed rows of different heights inside a scroll view,
 /// with only the rows near the viewport mounted.
 ///
@@ -147,7 +318,8 @@ struct KeyedList<T: 'static, K: Eq + Hash + Clone> {
 ///
 /// The list owns its scroll offset, so do not call
 /// [`ScrollExt::offset`](crate::ScrollExt::offset) on the returned view,
-/// because the anchor would fight the signal the call installs.
+/// because the anchor would fight the signal the call installs. Use
+/// [`virtual_list_keyed_with_scroll`] and [`ListScroll`] to read or seek it.
 /// [`ScrollExt::follow_end`](crate::ScrollExt::follow_end) works as it does
 /// on a plain scroll view: while the view follows and the last item is
 /// mounted, the rows flow from where the index puts the first mounted one,
@@ -299,11 +471,7 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
     estimate: f32,
     row: impl Fn(&T) -> E + 'static,
     list: bool,
-    // The offset the view scrolls with and the signal it reports its
-    // viewport height to, when the caller hands signals in. A widget that
-    // wraps the list, such as the table, drives and reads them; the list
-    // makes its own when the caller leaves them out.
-    shared: Option<(RwSignal<f32>, RwSignal<Option<f32>>)>,
+    shared: Option<ListScroll>,
     // The key a caller asks the view to bring into the viewport, such as
     // the row a keyboard move just moved far away. The view aims the offset
     // at it before the window is computed, so the row mounts and keeps
@@ -336,11 +504,9 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
     })));
     let state: Rc<RefCell<KeyedList<T, K>>> = carried.read(Rc::clone);
     Owner::on_cleanup(move || drop(carried));
-    let (offset, visible) = if let Some((shared_offset, shared_visible)) = shared {
-        (shared_offset, shared_visible)
-    } else {
-        (crate::signal(0.0), crate::signal(None))
-    };
+    let scroll = shared.unwrap_or_default();
+    let offset = scroll.offset.clone();
+    let visible = scroll.viewport.clone();
     // A remount after a hot patch can hand this the measurement of the old
     // build's layout, which says nothing of the new one. Dropped before the
     // list's first run, it neither clamps a carried offset nor mounts rows
@@ -348,7 +514,7 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
     if visible.read(Option::is_some) {
         visible.set(None);
     }
-    let total = crate::signal(0.0);
+    let total = scroll.extent.clone();
     let window: RwSignal<Vec<K>> = crate::signal(Vec::new());
     let pin: RwSignal<Option<(usize, f32)>> = crate::signal(None);
     // Where the first mounted row starts while the rows flow, which they do
@@ -515,6 +681,36 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
                     {
                         let flowed_end = state.index.offset_of(at + 1);
                         wanted = (flowed_end - viewport).max(0.0) - from_end;
+                    }
+                }
+                let request = scroll.request.get();
+                if let (Some(request), Some(viewport)) =
+                    (request.filter(|_| !state.index.is_empty()), viewport)
+                {
+                    let max = (state.index.total() - viewport).max(0.0);
+                    wanted = match request {
+                        Seek::Offset(value) => {
+                            if value.is_nan() {
+                                0.0
+                            } else {
+                                value.clamp(0.0, max)
+                            }
+                        }
+                        Seek::Fraction(value) => {
+                            if value.is_nan() {
+                                0.0
+                            } else {
+                                value.clamp(0.0, 1.0) * max
+                            }
+                        }
+                    };
+                    scroll.request.set(None);
+                    if wanted < max
+                        && follows
+                        && let Some(signal) = following.read(Clone::clone)
+                    {
+                        signal.set(false);
+                        follows = false;
                     }
                 }
                 if let Some(reveal) = &reveal {

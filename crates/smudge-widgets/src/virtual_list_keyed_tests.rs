@@ -1,3 +1,471 @@
+mod scrolling {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use smudge_core::element::Element;
+    use smudge_core::geometry::{Point, Rect};
+    use smudge_core::input::InputEvent;
+    use smudge_core::reactive::{RenderEffect, RwSignal, prelude::*};
+    use smudge_core::semantics::Role;
+    use smudge_core::style::px;
+    use smudge_core::widget::panel;
+    use smudge_test::Harness;
+
+    use crate::{ListScroll, ScrollExt, ScrollView, virtual_list_keyed_with_scroll};
+
+    fn fixed_list(
+        items: RwSignal<Rc<[u64]>>,
+        reveal: Option<RwSignal<Option<u64>>>,
+        scroll: &ListScroll,
+    ) -> Element<ScrollView> {
+        virtual_list_keyed_with_scroll(
+            move || items.get(),
+            |item| *item,
+            40.0,
+            |item| {
+                panel()
+                    .height(px(40.0))
+                    .role(Role::Group)
+                    .accessible_label(format!("Key {item}"))
+            },
+            reveal,
+            scroll,
+        )
+        .height(px(480.0))
+    }
+
+    fn row_bounds(harness: &mut Harness, key: u64) -> Rect {
+        let label = format!("Key {key}");
+        harness
+            .app()
+            .semantics_nodes()
+            .into_iter()
+            .find(|node| node.label.as_deref() == Some(label.as_str()))
+            .expect("the requested row is mounted")
+            .bounds
+    }
+
+    #[test]
+    fn wheel_scrolling_updates_the_handle_and_tracked_readers() {
+        let items = RwSignal::new(Rc::from((0..100).collect::<Vec<u64>>()));
+        let scroll = ListScroll::new();
+        let observed_offset = Rc::new(Cell::new(-1.0));
+        let observed_viewport = Rc::new(Cell::new(-1.0));
+        let offset_reads = Rc::new(Cell::new(0));
+        let mut harness = Harness::new(640.0, 480.0, 1.0, {
+            let scroll = scroll.clone();
+            let observed_offset = Rc::clone(&observed_offset);
+            let observed_viewport = Rc::clone(&observed_viewport);
+            let offset_reads = Rc::clone(&offset_reads);
+            move || {
+                let reader = scroll.clone();
+                RenderEffect::new(move || {
+                    observed_offset.set(reader.offset());
+                    offset_reads.set(offset_reads.get() + 1);
+                });
+                let reader = scroll.clone();
+                RenderEffect::new(move || observed_viewport.set(reader.viewport()));
+                fixed_list(items, None, &scroll)
+            }
+        });
+        assert_eq!(scroll.viewport(), 0.0);
+        assert_eq!(observed_viewport.get(), 0.0);
+        harness.frame();
+        harness.settle();
+        assert_eq!(scroll.viewport(), 480.0);
+        assert_eq!(observed_viewport.get(), 480.0);
+        assert_eq!(scroll.offset(), 0.0);
+        let reads_before = offset_reads.get();
+
+        harness.move_to(Point { x: 320.0, y: 240.0 });
+        harness.event(InputEvent::Wheel {
+            delta: Point { x: 0.0, y: 125.0 },
+        });
+        harness.frame();
+        harness.settle();
+
+        assert_eq!(scroll.offset(), 125.0);
+        assert_eq!(observed_offset.get(), 125.0);
+        assert!(offset_reads.get() > reads_before);
+        let row = row_bounds(&mut harness, 3);
+        assert_eq!(row.y0, -5.0);
+        assert_eq!(row.y1, 35.0);
+
+        let reads_settled = offset_reads.get();
+        harness.frame();
+        harness.frame();
+        assert_eq!(offset_reads.get(), reads_settled);
+    }
+
+    #[test]
+    fn fraction_seek_mounts_its_target_in_one_frame_and_keeps_its_anchor() {
+        let items: Rc<[u64]> = Rc::from((0..1000).collect::<Vec<_>>());
+        let scroll = ListScroll::new();
+        let mut harness = Harness::new(640.0, 480.0, 1.0, {
+            let scroll = scroll.clone();
+            move || {
+                virtual_list_keyed_with_scroll(
+                    move || Rc::clone(&items),
+                    |item| *item,
+                    40.0,
+                    |item| {
+                        panel()
+                            .height(px(80.0))
+                            .role(Role::Group)
+                            .accessible_label(format!("Key {item}"))
+                    },
+                    None,
+                    &scroll,
+                )
+                .height(px(480.0))
+            }
+        });
+        harness.frame();
+        harness.settle();
+        let before_extent = scroll.extent();
+        let wanted = 0.75 * (before_extent - scroll.viewport());
+        assert!(harness.app().semantics_nodes().iter().all(|node| {
+            node.label
+                .as_deref()
+                .and_then(|label| label.strip_prefix("Key "))
+                .and_then(|key| key.parse::<u64>().ok())
+                .is_none_or(|key| key < 500)
+        }));
+
+        scroll.seek_fraction(0.75);
+        harness.frame();
+
+        assert_eq!(scroll.offset(), wanted);
+        let target = harness
+            .app()
+            .semantics_nodes()
+            .into_iter()
+            .find_map(|node| {
+                let key = node
+                    .label
+                    .as_deref()?
+                    .strip_prefix("Key ")?
+                    .parse::<u64>()
+                    .ok()?;
+                (node.bounds.y0 <= 0.0 && node.bounds.y1 > 0.0).then_some((key, node.bounds))
+            })
+            .expect("the distant fraction target covers the viewport top in the seek frame");
+        assert!(target.0 > 500);
+        assert_eq!(target.1.height(), 80.0);
+
+        for _ in 0..3 {
+            harness.frame();
+            assert_eq!(row_bounds(&mut harness, target.0), target.1);
+        }
+        harness.settle();
+        assert!(scroll.extent() > before_extent);
+        assert!(scroll.offset() > wanted);
+        assert_eq!(row_bounds(&mut harness, target.0), target.1);
+    }
+
+    #[test]
+    fn offsets_and_fractions_clamp_invalid_values_to_the_scrollable_range() {
+        let items = RwSignal::new(Rc::from((0..100).collect::<Vec<u64>>()));
+        let scroll = ListScroll::new();
+        let mut harness = Harness::new(640.0, 480.0, 1.0, {
+            let scroll = scroll.clone();
+            move || fixed_list(items, None, &scroll)
+        });
+        harness.frame();
+        harness.settle();
+        assert_eq!(scroll.extent(), 4000.0);
+        let max = 3520.0;
+
+        for (requested, expected) in [
+            (-10.0, 0.0),
+            (40_000.0, max),
+            (f32::NAN, 0.0),
+            (f32::INFINITY, max),
+            (f32::NEG_INFINITY, 0.0),
+            (125.0, 125.0),
+        ] {
+            scroll.seek(requested);
+            harness.frame();
+            assert_eq!(scroll.offset(), expected, "offset request {requested:?}");
+            if expected == 0.0 {
+                assert_eq!(row_bounds(&mut harness, 0).y0, 0.0);
+            } else if expected == max {
+                assert_eq!(row_bounds(&mut harness, 99).y1, 480.0);
+            }
+        }
+
+        for (requested, expected) in [
+            (-0.25, 0.0),
+            (2.0, max),
+            (f32::NAN, 0.0),
+            (f32::INFINITY, max),
+            (f32::NEG_INFINITY, 0.0),
+            (0.25, 880.0),
+            (1.0, max),
+            (0.0, 0.0),
+        ] {
+            scroll.seek_fraction(requested);
+            harness.frame();
+            assert_eq!(scroll.offset(), expected, "fraction request {requested:?}");
+            if expected == 0.0 {
+                assert_eq!(row_bounds(&mut harness, 0).y0, 0.0);
+            } else if expected == max {
+                assert_eq!(row_bounds(&mut harness, 99).y1, 480.0);
+            } else {
+                assert_eq!(row_bounds(&mut harness, 22).y0, 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_last_seek_in_a_frame_applies_across_request_kinds() {
+        let items = RwSignal::new(Rc::from((0..100).collect::<Vec<u64>>()));
+        let scroll = ListScroll::new();
+        let mut harness = Harness::new(640.0, 480.0, 1.0, {
+            let scroll = scroll.clone();
+            move || fixed_list(items, None, &scroll)
+        });
+        harness.frame();
+        harness.settle();
+
+        scroll.seek_fraction(1.0);
+        scroll.seek(800.0);
+        harness.frame();
+        assert_eq!(scroll.offset(), 800.0);
+        assert_eq!(row_bounds(&mut harness, 20).y0, 0.0);
+
+        scroll.seek(1200.0);
+        scroll.seek_fraction(0.25);
+        harness.frame();
+        assert_eq!(scroll.offset(), 880.0);
+        assert_eq!(row_bounds(&mut harness, 22).y0, 0.0);
+
+        scroll.seek(100.0);
+        scroll.seek(1600.0);
+        harness.frame();
+        assert_eq!(scroll.offset(), 1600.0);
+        assert_eq!(row_bounds(&mut harness, 40).y0, 0.0);
+    }
+
+    #[test]
+    fn startup_seeks_wait_for_measurement_and_only_the_last_request_applies() {
+        let items = RwSignal::new(Rc::from((0..100).collect::<Vec<u64>>()));
+        let scroll = ListScroll::new();
+        scroll.seek(800.0);
+        scroll.seek_fraction(0.25);
+        scroll.seek(1200.0);
+        scroll.seek_fraction(0.75);
+        let mut harness = Harness::new(640.0, 480.0, 1.0, {
+            let scroll = scroll.clone();
+            move || fixed_list(items, None, &scroll)
+        });
+        assert_eq!(scroll.viewport(), 0.0);
+        harness.frame();
+        harness.frame();
+
+        assert_eq!(scroll.offset(), 2640.0);
+        assert_eq!(row_bounds(&mut harness, 66).y0, 0.0);
+        harness.settle();
+        assert_eq!(scroll.offset(), 2640.0);
+    }
+
+    #[test]
+    fn seeks_while_empty_stay_pending_until_items_arrive_and_last_seek_wins() {
+        let items: RwSignal<Rc<[u64]>> = RwSignal::new(Rc::from([]));
+        let scroll = ListScroll::new();
+        let mut harness = Harness::new(640.0, 480.0, 1.0, {
+            let scroll = scroll.clone();
+            let items = items.clone();
+            move || fixed_list(items, None, &scroll)
+        });
+        harness.frame();
+        harness.settle();
+        assert_eq!(scroll.extent(), 0.0);
+        scroll.seek_fraction(0.25);
+        harness.frame();
+        scroll.seek(1600.0);
+        harness.frame();
+        scroll.seek_fraction(0.75);
+        for _ in 0..3 {
+            harness.frame();
+            assert_eq!(scroll.offset(), 0.0);
+        }
+
+        items.set(Rc::from((0..100).collect::<Vec<_>>()));
+        harness.frame();
+
+        assert_eq!(scroll.offset(), 2640.0);
+        assert_eq!(row_bounds(&mut harness, 66).y0, 0.0);
+        harness.settle();
+        assert_eq!(scroll.offset(), 2640.0);
+    }
+
+    #[test]
+    fn seeking_away_releases_following_and_seeking_the_end_does_not_reenable_it() {
+        let items = RwSignal::new(Rc::from((0..100).collect::<Vec<u64>>()));
+        let following = RwSignal::new(true);
+        let scroll = ListScroll::new();
+        let mut harness = Harness::new(640.0, 480.0, 1.0, {
+            let scroll = scroll.clone();
+            let items = items.clone();
+            let following = following.clone();
+            move || fixed_list(items, None, &scroll).follow_end(following)
+        });
+        harness.frame();
+        harness.settle();
+        assert!(following.get());
+        assert_eq!(row_bounds(&mut harness, 99).y1, 480.0);
+
+        scroll.seek(800.0);
+        harness.frame();
+        assert!(!following.get());
+        assert_eq!(scroll.offset(), 800.0);
+        assert_eq!(row_bounds(&mut harness, 20).y0, 0.0);
+        items.set(Rc::from((0..120).collect::<Vec<_>>()));
+        for _ in 0..3 {
+            harness.frame();
+            assert!(!following.get());
+            assert_eq!(scroll.offset(), 800.0);
+            assert_eq!(row_bounds(&mut harness, 20).y0, 0.0);
+        }
+
+        scroll.seek_fraction(1.0);
+        harness.frame();
+        harness.settle();
+        assert!(!following.get());
+        assert_eq!(scroll.offset(), 4320.0);
+        assert_eq!(row_bounds(&mut harness, 119).y1, 480.0);
+        items.set(Rc::from((0..140).collect::<Vec<_>>()));
+        harness.frame();
+        harness.settle();
+        assert!(!following.get());
+        assert_eq!(scroll.offset(), 4320.0);
+        assert_eq!(row_bounds(&mut harness, 119).y1, 480.0);
+    }
+
+    #[test]
+    fn seeking_the_end_preserves_existing_following_after_an_append() {
+        let items = RwSignal::new(Rc::from((0..100).collect::<Vec<u64>>()));
+        let following = RwSignal::new(true);
+        let scroll = ListScroll::new();
+        let mut harness = Harness::new(640.0, 480.0, 1.0, {
+            let scroll = scroll.clone();
+            let items = items.clone();
+            let following = following.clone();
+            move || fixed_list(items, None, &scroll).follow_end(following)
+        });
+        harness.frame();
+        harness.settle();
+
+        scroll.seek_fraction(1.0);
+        harness.frame();
+        assert!(following.get());
+        assert_eq!(row_bounds(&mut harness, 99).y1, 480.0);
+        items.set(Rc::from((0..120).collect::<Vec<_>>()));
+        harness.frame();
+        harness.settle();
+
+        assert!(following.get());
+        assert_eq!(scroll.offset(), 4320.0);
+        assert_eq!(row_bounds(&mut harness, 119).y1, 480.0);
+    }
+
+    #[test]
+    fn extent_growth_from_taller_measurements_notifies_tracked_readers() {
+        let items: Rc<[u64]> = Rc::from((0..100).collect::<Vec<_>>());
+        let height = RwSignal::new(40.0);
+        let scroll = ListScroll::new();
+        let observed_extent = Rc::new(Cell::new(-1.0));
+        let extent_reads = Rc::new(Cell::new(0));
+        let mut harness = Harness::new(640.0, 480.0, 1.0, {
+            let scroll = scroll.clone();
+            let height = height.clone();
+            let observed_extent = Rc::clone(&observed_extent);
+            let extent_reads = Rc::clone(&extent_reads);
+            move || {
+                let reader = scroll.clone();
+                RenderEffect::new(move || {
+                    observed_extent.set(reader.extent());
+                    extent_reads.set(extent_reads.get() + 1);
+                });
+                virtual_list_keyed_with_scroll(
+                    move || Rc::clone(&items),
+                    |item| *item,
+                    40.0,
+                    move |item| {
+                        let height = height.clone();
+                        panel()
+                            .height(move || px(height.get()))
+                            .role(Role::Group)
+                            .accessible_label(format!("Key {item}"))
+                    },
+                    None,
+                    &scroll,
+                )
+                .height(px(480.0))
+            }
+        });
+        harness.frame();
+        harness.settle();
+        assert_eq!(scroll.extent(), 4000.0);
+        assert_eq!(observed_extent.get(), 4000.0);
+        let reads_before = extent_reads.get();
+
+        height.set(80.0);
+        harness.frame();
+        assert_eq!(row_bounds(&mut harness, 0).height(), 80.0);
+        harness.frame();
+        harness.settle();
+
+        let grown = scroll.extent();
+        assert!(grown > 4000.0);
+        assert!(grown < 8000.0);
+        assert_eq!(observed_extent.get(), grown);
+        assert!(extent_reads.get() > reads_before);
+        assert_eq!(scroll.viewport(), 480.0);
+        assert_eq!(scroll.offset(), 0.0);
+
+        scroll.seek_fraction(1.0);
+        harness.frame();
+        harness.settle();
+        assert!(scroll.extent() > grown);
+        assert_eq!(observed_extent.get(), scroll.extent());
+    }
+
+    #[test]
+    fn simultaneous_reveal_runs_after_seek_and_preserves_reveal_behavior() {
+        let items = RwSignal::new(Rc::from((0..100).collect::<Vec<u64>>()));
+        let reveal = RwSignal::new(None);
+        let scroll = ListScroll::new();
+        let mut harness = Harness::new(640.0, 480.0, 1.0, {
+            let scroll = scroll.clone();
+            let reveal = reveal.clone();
+            move || fixed_list(items, Some(reveal), &scroll)
+        });
+        harness.frame();
+        harness.settle();
+
+        for (seek, key, expected) in [
+            (800.0, 70, 2360.0),
+            (3520.0, 20, 800.0),
+            (800.0, 22, 800.0),
+            (1200.0, 1000, 1200.0),
+        ] {
+            scroll.seek(seek);
+            reveal.set(Some(key));
+            harness.frame();
+
+            assert_eq!(scroll.offset(), expected);
+            assert_eq!(reveal.get(), None);
+            if key < 100 {
+                let target = row_bounds(&mut harness, key);
+                assert_eq!(target.height(), 40.0);
+                assert!(target.y0 >= 0.0 && target.y1 <= 480.0);
+            }
+        }
+    }
+}
+
 mod revealing {
     use std::rc::Rc;
 

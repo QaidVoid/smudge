@@ -347,6 +347,59 @@ Writing `Some(key)` requests the row. The list scrolls the least distance needed
 
 The list resets the signal to `None` after consuming the request. A key missing from a nonempty, measured list clears the request without scrolling. While the list is empty or the viewport height is not yet measured, the request stays pending until both items and a height are available. A reveal whose resulting offset is before the end writes `false` to the `follow_end` signal, so the requested row stays in view as more items arrive. Setting that follow signal back to `true` resumes following.
 
+#### Reading and seeking the scroll
+
+Use `virtual_list_keyed_with_scroll` with a `ListScroll` handle to read a keyed list's position or move it without a row key. Import both from `smudge::widgets`, not the prelude. Clones of the handle share state. Give each list its own handle.
+
+The handle's `offset()`, `extent()` and `viewport()` return tracked `f32` values in vertical logical pixels. The total extent includes estimates for unmeasured rows and adjusts as measurements arrive one frame after paint. Read these values reactively when drawing a rail, so it follows scrolling and changing row heights. This fixed-height rail shows the current position and seeks on a primary pointer press:
+
+```rust
+use std::rc::Rc;
+
+use smudge::prelude::*;
+use smudge::widgets::{ListScroll, virtual_list_keyed_with_scroll};
+
+let build = || {
+    let items: RwSignal<Rc<[u32]>> = RwSignal::new((0..10_000_u32).collect());
+    let scroll = ListScroll::new();
+    let shown = scroll.clone();
+    let pressed = scroll.clone();
+
+    let list = virtual_list_keyed_with_scroll(
+        move || items.get(),
+        |item| *item,
+        24.0,
+        |item| label(format!("Item {item}")),
+        None,
+        &scroll,
+    )
+    .width(px(280.0))
+    .height(px(240.0));
+
+    let rail = canvas(move |painter| {
+        let extent = shown.extent();
+        let viewport = shown.viewport();
+        let maximum = (extent - viewport).max(0.0);
+        let fraction = if maximum > 0.0 { shown.offset() / maximum } else { 0.0 };
+        let marker = if extent > 0.0 { (240.0 * viewport / extent).clamp(8.0, 240.0) } else { 240.0 };
+        let top = fraction * (240.0 - marker);
+        painter.fill_rect(Rect::new(0.0, 0.0, 16.0, 240.0), Corners::ZERO, Color::rgb(60, 64, 72));
+        painter.fill_rect(Rect::new(0.0, top, 16.0, top + marker), Corners::ZERO, Color::rgb(80, 150, 255));
+    })
+    .width(px(16.0))
+    .height(px(240.0))
+    .on_pointer_down(move |at| pressed.seek_fraction(at.y / 240.0));
+
+    row().child(list).child(rail)
+};
+```
+
+Pass `build` to the app so the list is constructed inside its owner. The canvas redraws when the measurements it reads change. Its marker represents the viewport's share of the estimated extent, with a minimum height to keep it visible.
+
+`seek(offset)` requests a logical-pixel offset in `0..=max(extent - viewport, 0)`. `seek_fraction(fraction)` requests a fraction of that scrollable range, clamped to `0..=1`, using the measurements available when the request applies. Both treat NaN as zero and clamp negative and positive infinity to the corresponding endpoints. The last seek request before a flush wins. It waits while the list is empty or not yet measured, then mounts and anchors the destination rows. Reads report the applied position until the request runs.
+
+Seeking before the end releases `follow_end`. Seeking to the end does not enable following. The constructor's optional reveal signal is processed after a seek, so a simultaneous reveal can adjust the destination. Pass `Some(reveal)` when both controls are needed, or keep using `virtual_list_keyed_revealing` unchanged for key-only navigation.
+
 ## Canvas
 
 `canvas(draw)` draws whatever its closure paints: lines, curves and shapes, rectangles and text, in its own coordinates, with the origin at the top left of its content box. The closure runs again when a signal it read changes, or when the canvas moves or resizes, so a selection box, a grid or a gizmo follows its state. `painter.theme()` gives the window's theme, so a canvas can draw in its tokens' colors, and a canvas that asked for it draws again when the theme changes:
