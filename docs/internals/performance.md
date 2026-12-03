@@ -122,13 +122,22 @@ containers is asked for in one pass. Before the kept answers, every line of
 S14 was measured about twelve times per append. Now an append measures the
 new line and the line whose text changed.
 
-What a pass still redoes is the flexbox work. A container whose child
+What a pass still redoes is the container work. A container whose child
 changed is laid out again for every distinct query its ancestors make, and
 each of those visits all of its children, then the walk that turns the
-engine's output into rectangles visits every node. That work is linear in
-the number of lines, and with the reactive update of the keyed column,
-which rebuilds the whole key list on each append, it is what still grows
-in S14.
+engine's output into rectangles visits every node.
+
+A code block's lines sit in a block container rather than a flex column.
+The document scroll, the block's panel and its sideways scroll each ask
+the line column for its size under their own constraints. A flex column
+whose child changed answered each of those questions by sizing every line
+again, about fourteen questions per line per append in S14. A block asks
+an unchanged line the same question every time, and the layout engine
+answers it from what it kept, so an append asks each line one question.
+`FrameStats::measure_queries` counts these questions for a frame. The
+block still visits every line on each pass, and the walk over the
+rectangles still visits every node, so the layout pass stays linear in
+the number of lines.
 
 Reproduce the native measurement after building `smudge-bench` in release
 mode, choosing a logical CPU allowed by the process's affinity:

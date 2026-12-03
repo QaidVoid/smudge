@@ -506,6 +506,14 @@ impl View {
     }
 
     /// A keyed column whose leaves each shape one code line.
+    ///
+    /// The lines sit in a block rather than a flex column. Each container
+    /// around a code block asks the column for its size under its own
+    /// constraints, and a flex column that changed answers every such
+    /// question by sizing each line again. A block asks an unchanged line
+    /// the same few questions every time, which the layout engine answers
+    /// from what it kept, so a push that adds a line measures little more
+    /// than the new line.
     fn code_lines(&self, path: Rc<[u32]>) -> Element<Slot> {
         let nodes = self.nodes.clone();
         let at = Rc::clone(&path);
@@ -526,7 +534,7 @@ impl View {
                     .min_height(px(style.size * style.line_height))
             },
         )
-        .column()
+        .display(Display::Block)
         .align_items(Align::Start)
     }
 

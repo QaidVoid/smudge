@@ -207,3 +207,24 @@ fn task_names_include_their_code_lines_and_update_as_they_stream() {
         }
     }
 }
+
+#[test]
+fn a_pushed_code_line_asks_each_line_a_fixed_number_of_sizing_questions() {
+    const LINES: u32 = 1_000;
+    for blocks in [false, true] {
+        let source = MarkdownSource::new();
+        source.push("```\n");
+        for line in 0..LINES {
+            source.push(&format!("let value_{line} = {line};\n"));
+        }
+        let (mut harness, _) = view(&source, blocks, false);
+        source.push("let last = 0;\n");
+        harness.frame();
+        let queries = harness.app().stats().measure_queries;
+        assert!(
+            queries <= 2 * (LINES + 1) + 50,
+            "blocks={blocks}: {queries} sizing questions for {} lines",
+            LINES + 1
+        );
+    }
+}
