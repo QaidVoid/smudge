@@ -267,6 +267,17 @@ pub struct WindowOptions {
     /// [`app_id`](Self::app_id) names, and on macOS and the web the window
     /// has no icon, so the field has no effect there.
     pub icon: Option<smudge_core::image::Image>,
+    /// The id of a `<canvas>` element on the page that the window draws
+    /// into, on the web.
+    ///
+    /// `None`, the default, appends a new canvas to the page's body. With an
+    /// id, the window takes the page's own canvas, keeps the size and style
+    /// the page gives it instead of applying [`size`](Self::size), and
+    /// follows that size as it changes. An id that names no element, or an
+    /// element that is not a canvas, makes the run return
+    /// [`PlatformError::WebCanvas`] before the event loop starts. Off the web
+    /// the field is ignored.
+    pub web_canvas: Option<String>,
 }
 
 impl Default for WindowOptions {
@@ -291,6 +302,7 @@ impl Default for WindowOptions {
             min_size: None,
             app_id: None,
             icon: None,
+            web_canvas: None,
         }
     }
 }
@@ -314,6 +326,7 @@ impl std::fmt::Debug for WindowOptions {
             .field("min_size", &self.min_size)
             .field("app_id", &self.app_id)
             .field("icon", &self.icon.is_some())
+            .field("web_canvas", &self.web_canvas)
             .finish()
     }
 }
@@ -387,7 +400,9 @@ pub fn run<E: IntoElement + 'static>(
 ///
 /// - **Web:** the window is a canvas appended to the page's body, at
 ///   [`WindowOptions::size`] unless the page's style sheet sizes it with
-///   `!important`, and it follows the size the page gives it. The loop runs
+///   `!important`, and it follows the size the page gives it. With
+///   [`WindowOptions::web_canvas`], the window draws into that canvas of the
+///   page instead, at the size the page gives it. The loop runs
 ///   on the browser's own event loop, so this returns `Ok(())` as soon as
 ///   the loop is started, before the window opens. Only
 ///   failures before that point, such as a clear color that is not opaque,
@@ -398,7 +413,9 @@ pub fn run<E: IntoElement + 'static>(
 ///
 /// Returns [`PlatformError::ClearColor`] when [`WindowOptions::clear_color`]
 /// is not opaque, checked before the event loop is created,
-/// [`PlatformError::Renderer`] when the [`WindowOptions::renderer`] choice
+/// [`PlatformError::WebCanvas`] on the web when
+/// [`WindowOptions::web_canvas`] names no canvas of the page, also checked
+/// before then, [`PlatformError::Renderer`] when the [`WindowOptions::renderer`] choice
 /// or its environment override cannot be used, and otherwise the same errors
 /// as [`run`].
 ///
@@ -678,6 +695,8 @@ where
         return Err(PlatformError::ClearColor);
     }
     let renderer = options.renderer.with_env_override()?;
+    #[cfg(target_arch = "wasm32")]
+    let canvas = options.web_canvas.as_deref().map(web_canvas).transpose()?;
 
     let event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
@@ -693,8 +712,22 @@ where
         state: None,
         error: None,
         proxy,
+        #[cfg(target_arch = "wasm32")]
+        canvas,
     };
     Ok((event_loop, platform))
+}
+
+/// Finds the page's `<canvas>` element with the id `id`.
+#[cfg(target_arch = "wasm32")]
+fn web_canvas(id: &str) -> Result<web_sys::HtmlCanvasElement, PlatformError> {
+    use wasm_bindgen::JsCast;
+
+    web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.get_element_by_id(id))
+        .and_then(|element| element.dyn_into().ok())
+        .ok_or_else(|| PlatformError::WebCanvas(id.to_owned()))
 }
 
 /// Runs `platform` on `event_loop` until the window closes.
@@ -753,6 +786,10 @@ where
     /// The sender that messages from other threads and the accessibility
     /// adapter post their events through.
     proxy: winit::event_loop::EventLoopProxy<UserEvent>,
+    /// The page's canvas the window draws into, when
+    /// [`WindowOptions::web_canvas`] named one.
+    #[cfg(target_arch = "wasm32")]
+    canvas: Option<web_sys::HtmlCanvasElement>,
 }
 
 /// The setup a caller hands to [`run_with`], boxed so the platform state does
@@ -976,12 +1013,22 @@ where
                 )
             })
         };
-        let attributes = Window::default_attributes()
-            .with_title(self.options.title.clone())
-            .with_inner_size(LogicalSize::new(
+        let attributes = Window::default_attributes().with_title(self.options.title.clone());
+        #[cfg(target_arch = "wasm32")]
+        let page_canvas = self.canvas.take();
+        #[cfg(target_arch = "wasm32")]
+        let sized_by_page = page_canvas.is_some();
+        #[cfg(not(target_arch = "wasm32"))]
+        let sized_by_page = false;
+        let attributes = if sized_by_page {
+            attributes
+        } else {
+            attributes.with_inner_size(LogicalSize::new(
                 f64::from(self.options.size.width),
                 f64::from(self.options.size.height),
             ))
+        };
+        let attributes = attributes
             .with_decorations(self.options.decorations)
             .with_maximized(wayland && self.options.maximized)
             .with_window_icon(self.options.icon.as_ref().and_then(window_icon))
@@ -1018,7 +1065,10 @@ where
         #[cfg(target_arch = "wasm32")]
         let attributes = {
             use winit::platform::web::WindowAttributesExtWebSys;
-            attributes.with_append(true)
+            match page_canvas {
+                Some(canvas) => attributes.with_canvas(Some(canvas)),
+                None => attributes.with_append(true),
+            }
         };
         let window = Arc::new(
             event_loop

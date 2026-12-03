@@ -97,6 +97,11 @@ const PAGES: &[(&str, &str, &str)] = &[
         include_str!("text_and_input.rs"),
     ),
     (
+        "docs/guide/web.md",
+        include_str!("../../../guide/web.md"),
+        include_str!("web.rs"),
+    ),
+    (
         "docs/guide/widgets.md",
         include_str!("../../../guide/widgets.md"),
         include_str!("widgets.rs"),

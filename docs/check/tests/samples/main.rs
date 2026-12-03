@@ -37,4 +37,6 @@ mod testing;
 #[rustfmt::skip]
 mod text_and_input;
 #[rustfmt::skip]
+mod web;
+#[rustfmt::skip]
 mod widgets;

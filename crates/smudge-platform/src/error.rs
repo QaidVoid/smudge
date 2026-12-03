@@ -30,6 +30,13 @@ pub enum PlatformError {
     /// Presentation copies only the color channels of the surface into the
     /// window, so a clear color with any transparency cannot be shown.
     ClearColor,
+    /// The window options named a web canvas, through
+    /// [`WindowOptions::web_canvas`](crate::WindowOptions::web_canvas), that
+    /// the page does not have.
+    ///
+    /// This holds the id that names no element, or an element that is not a
+    /// `<canvas>`. Only the web reports it.
+    WebCanvas(String),
 }
 
 impl fmt::Display for PlatformError {
@@ -50,6 +57,12 @@ impl fmt::Display for PlatformError {
                 "the clear color must be opaque, because presentation drops \
                  the alpha channel of the surface"
             ),
+            PlatformError::WebCanvas(id) => {
+                write!(
+                    formatter,
+                    "the page has no `<canvas>` element with the id `{id}`"
+                )
+            }
         }
     }
 }
@@ -61,7 +74,7 @@ impl Error for PlatformError {
             PlatformError::Window(error) => Some(error),
             PlatformError::Surface(error) => Some(error),
             PlatformError::Renderer(_) => None,
-            PlatformError::ClearColor => None,
+            PlatformError::ClearColor | PlatformError::WebCanvas(_) => None,
         }
     }
 }

@@ -4,7 +4,7 @@
 
 ## What changes on the web
 
-- The window is a `<canvas>` appended to the page's body. It starts at `WindowOptions::size` and follows any size the page gives it, so a page that sizes the canvas to the viewport gets an application that resizes with the browser window and with page zoom. `commands::size()` reports its current logical size.
+- The window is a `<canvas>` appended to the page's body, or the page's own canvas when `WindowOptions::web_canvas` names one. An appended canvas starts at `WindowOptions::size`. Either follows any size the page gives it, so a page that sizes the canvas to the viewport gets an application that resizes with the browser window and with page zoom. `commands::size()` reports its current logical size.
 - The CPU renderer draws every frame. The `gpu` feature is a desktop feature.
 - `run` returns `Ok(())` as soon as the browser's event loop has started, before the first frame. Errors detected before that, such as a translucent clear color, still come back as an `Err`.
 - The bundled fonts and the fonts the application registers are the only fonts. `system-fonts` is not available.
@@ -62,6 +62,31 @@ wasm-bindgen --target web --out-dir web/pkg \
 The `!important` matters: the window sets an inline size on its canvas, and the page's rule overrides it.
 
 Serve the `web` directory with any static file server and open it. Browsers do not load ES modules from `file:` URLs, so opening the file directly does not work.
+
+## Draw into the page's canvas
+
+A page that lays out its own `<canvas>`, for example inside a column of other content, hands it to the window by its id instead of letting the window append one to the body:
+
+```html
+<canvas id="app" style="width: 640px; height: 400px"></canvas>
+```
+
+```rust
+use smudge::prelude::*;
+
+fn main() -> Result<(), PlatformError> {
+    run(
+        WindowOptions {
+            title: String::from("My app"),
+            web_canvas: Some(String::from("app")),
+            ..WindowOptions::default()
+        },
+        || label("Drawn into the page's canvas"),
+    )
+}
+```
+
+The window keeps the size and style the page gives the canvas, ignores `WindowOptions::size`, and follows the canvas when the page resizes it. When no element has the id, or the element is not a `<canvas>`, `run` returns `PlatformError::WebCanvas` before the event loop starts. On the desktop the option is ignored.
 
 ## Try the example
 
