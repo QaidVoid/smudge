@@ -611,7 +611,9 @@ impl WidgetTree {
     /// bounds are queued as damage at the old and the new shift and clip, and
     /// the display list pass later wraps the moved children in an offset
     /// scope so renderers draw them at the moved position without repainting
-    /// them.
+    /// them. A move that brings back into its clip a node whose motion
+    /// stopped asking for frames out of sight repaints it, so the motion
+    /// resumes.
     fn update_subtree(
         &mut self,
         id: WidgetId,
@@ -680,6 +682,7 @@ impl WidgetTree {
         node.paint_shift = shift;
         node.paint_rect = paint_rect;
         node.paint_content = paint_content;
+        let repaint = repaint || (changed && node.stalled && node.shows());
         let frame = ChildFrame::new(
             paint_rect,
             rect,

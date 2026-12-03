@@ -136,6 +136,17 @@ impl PaintedBounds {
             self.inside.translated(back),
         );
     }
+
+    /// Returns whether any of these bounds shows inside the clip.
+    fn shows(&self) -> bool {
+        let back = Point {
+            x: -self.shift.x,
+            y: -self.shift.y,
+        };
+        let inside = self.inside.translated(back).intersect(self.clip);
+        !self.bounds.translated(back).intersect(self.clip).is_empty()
+            || !self.inner.translated(back).intersect(inside).is_empty()
+    }
 }
 
 /// How many measure answers a node keeps between layout marks, which covers
@@ -275,6 +286,10 @@ struct Node {
     inner_ops: Vec<PaintOp>,
     /// The bounds the node painted last frame and the clip it painted under.
     painted: Option<PaintedBounds>,
+    /// Whether the widget reported motion at its last paint while nothing
+    /// it painted showed, so it asked for no frames, and a move that shows
+    /// it again repaints it.
+    stalled: bool,
     /// The springs that move the node's paint props, when its element asked
     /// for a transition.
     transition: Option<Box<Transition>>,
@@ -309,6 +324,15 @@ impl Node {
     /// projection.
     fn withdrawn(&self) -> bool {
         self.resolved.layout.hidden || self.exit.is_some()
+    }
+
+    /// Whether the node's rectangle or what it painted last shows inside
+    /// its clip. Only a node that shows asks for the frames its motion
+    /// needs, and the rectangle keeps a node in view asking while its
+    /// drawing passes out of the clip and back.
+    fn shows(&self) -> bool {
+        !self.rect.intersect(self.clip).is_empty()
+            || self.painted.as_ref().is_some_and(PaintedBounds::shows)
     }
 }
 
@@ -744,6 +768,7 @@ impl WidgetTree {
             ops: Vec::new(),
             inner_ops: Vec::new(),
             painted: None,
+            stalled: false,
             transition: None,
             opacity: 1.0,
             presence: None,

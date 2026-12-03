@@ -92,6 +92,7 @@ impl WidgetTree {
 
             node.ops.clear();
             node.inner_ops.clear();
+            let mut animating = false;
             if !node.clip.is_empty() {
                 self.theme.reset_consulted();
                 let style = match node.transition.as_deref_mut() {
@@ -168,9 +169,7 @@ impl WidgetTree {
                 }
                 node.widget.paint(&cx, &mut node.ops);
                 node.widget.paint_inside(&cx, &mut node.inner_ops);
-                if node.widget.animating(&cx) {
-                    self.animating.push(id);
-                }
+                animating = node.widget.animating(&cx);
                 node.uses_tokens = self.theme.consulted();
             } else {
                 // A node that paints nothing shows no theme value, and one
@@ -206,6 +205,10 @@ impl WidgetTree {
                 && node.painted != old
             {
                 bounds.damage(damage);
+            }
+            node.stalled = animating && !node.shows();
+            if animating && !node.stalled {
+                self.animating.push(id);
             }
             node.dirty = Dirty::Clean;
             painted += 1;
