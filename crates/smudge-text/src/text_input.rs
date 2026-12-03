@@ -255,6 +255,7 @@ impl Widget for TextInput {
                 text_origin,
                 color,
                 (f32::NEG_INFINITY, f32::INFINITY),
+                &[],
                 out,
             );
         }

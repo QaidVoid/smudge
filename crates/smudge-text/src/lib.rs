@@ -85,7 +85,7 @@ mod system;
 mod text_area;
 mod text_input;
 
-pub use input::{Editor, EditorParagraph};
+pub use input::{CaretRange, Editor, EditorParagraph};
 pub use label::{Label, LabelExt, label};
 pub use layout::TextLayout;
 pub use parley::FontFamily;

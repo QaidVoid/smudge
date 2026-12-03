@@ -9,6 +9,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ops::Range;
 
 use parley::FontData;
 use parley::PositionedLayoutItem;
@@ -69,6 +70,80 @@ pub(crate) fn glyph_runs<B: parley::Brush>(
     color: Color,
 ) -> Vec<GlyphRun> {
     glyph_runs_with(layout, origin, color, None)
+}
+
+/// Converts a uniform-style editor layout into range-colored paint runs.
+///
+/// Clusters and whole ligatures take the last intersecting highlight's
+/// color. Partitioning consumes the original positioned glyphs in visual
+/// order, so colors change neither positioning nor shaping.
+pub(crate) fn highlighted_glyph_runs(
+    layout: &parley::Layout<()>,
+    origin: Point,
+    color: Color,
+    highlights: &[(Range<usize>, Color)],
+) -> Vec<GlyphRun> {
+    if highlights.is_empty() {
+        return glyph_runs(layout, origin, color);
+    }
+    let mut runs = Vec::new();
+    let mut groups: Vec<(Range<usize>, usize)> = Vec::new();
+    for line in layout.lines() {
+        for item in line.items() {
+            let PositionedLayoutItem::GlyphRun(run) = item else {
+                continue;
+            };
+            let mut clusters = run.run().clusters().peekable();
+            while let Some(cluster) = clusters.next() {
+                let mut range = cluster.text_range();
+                let mut count = cluster.glyphs().count();
+                while let Some(continuation) =
+                    clusters.next_if(|next| next.is_ligature_continuation())
+                {
+                    range.end = continuation.text_range().end;
+                    count += continuation.glyphs().count();
+                }
+                groups.push((range, count));
+            }
+            if run.run().is_rtl() {
+                groups.reverse();
+            }
+            let mut parts = groups
+                .drain(..)
+                .filter(|(_, count)| *count > 0)
+                .map(|(range, count)| {
+                    let color = highlights
+                        .iter()
+                        .rev()
+                        .find(|(span, _)| {
+                            span.start < span.end
+                                && span.start < range.end
+                                && span.end > range.start
+                        })
+                        .map_or(color, |(_, color)| *color);
+                    (color, count)
+                })
+                .peekable();
+            let mut glyphs = run.positioned_glyphs();
+            while let Some((color, mut count)) = parts.next() {
+                while let Some((_, next_count)) = parts.next_if(|(next, _)| *next == color) {
+                    count += next_count;
+                }
+                runs.push(paint_run(
+                    run.run().font(),
+                    run.run().font_size(),
+                    run.run().synthesis(),
+                    coords_of(run.run()),
+                    glyphs
+                        .by_ref()
+                        .take(count)
+                        .map(|glyph| (glyph.id, origin.x + glyph.x, origin.y + glyph.y)),
+                    color,
+                ));
+            }
+        }
+    }
+    runs
 }
 
 /// Converts the glyph runs of any laid out text into paint operations' runs,

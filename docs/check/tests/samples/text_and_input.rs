@@ -207,6 +207,51 @@ fn area() {
 }
 
 #[test]
+fn area_caret_and_highlights() {
+    use smudge::text::CaretRange;
+
+    let draft = RwSignal::new(String::from("Ask /he about this"));
+    let selection = RwSignal::new(CaretRange::at(7));
+    let completing = draft.clone();
+    let caret = selection.clone();
+
+    let composer = column()
+        .child(text_area(draft).selection(selection).highlights(|text| {
+            let mut spans = Vec::new();
+            let mut offset = 0;
+            for part in text.split_inclusive(char::is_whitespace) {
+                let token = part.trim_end_matches(char::is_whitespace);
+                if token.starts_with('/') {
+                    spans.push((offset..offset + token.len(), ColorToken::ACCENT.into()));
+                }
+                offset += part.len();
+            }
+            spans
+        }))
+        .child(button("Complete /help").on_press(move || {
+            let range = caret.get();
+            if range.anchor != range.caret {
+                return;
+            }
+            let mut text = completing.get();
+            let Some(before) = text.get(..range.caret) else {
+                return;
+            };
+            let start = before
+                .char_indices()
+                .rev()
+                .find(|(_, ch)| ch.is_whitespace())
+                .map_or(0, |(at, ch)| at + ch.len_utf8());
+            if &before[start..] != "/he" {
+                return;
+            }
+            text.replace_range(start..range.caret, "/help");
+            completing.set(text);
+            caret.set(CaretRange::at(start + "/help".len()));
+        }));
+}
+
+#[test]
 fn area_keys() {
     use smudge::core::input::{Handled, Key};
 

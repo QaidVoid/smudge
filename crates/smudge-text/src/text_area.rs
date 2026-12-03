@@ -15,6 +15,7 @@
 //! height to make it clip and scroll instead.
 
 use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::rc::Rc;
 
 use smudge_core::element::{Element, Value};
@@ -24,18 +25,28 @@ use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, Semantics};
 use smudge_core::style::{Length, WritingDirection};
-use smudge_core::theme::ColorToken;
+use smudge_core::theme::{ColorToken, ColorValue};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Panel, Widget};
 use smudge_core::window::Cursor;
 
+use crate::CaretRange;
 use crate::chrome::{
-    Direction, InputChrome, ParagraphCache, Placeholder, SELECTION_ALPHA, apply_active,
-    apply_edit_count, apply_move, apply_outside_write, caret_node, handle_clipboard, handle_commit,
-    handle_focus, handle_move, handle_preedit, handle_press, handle_release, handle_wheel,
-    is_shortcut, outside_write, paint_paragraphs, paint_selection, types_text,
+    Direction, InputChrome, ParagraphCache, Placeholder, SELECTION_ALPHA, apply_active, apply_move,
+    apply_outside_write, caret_node, handle_clipboard, handle_commit, handle_focus, handle_move,
+    handle_preedit, handle_press, handle_release, handle_wheel, is_shortcut, paint_paragraphs,
+    paint_selection, types_text,
 };
 use crate::style::{TextStyle, current_text_style};
+
+/// The application's selection signal and the last range synchronized with it.
+struct SelectionBinding {
+    signal: RwSignal<CaretRange>,
+    synchronized: Option<CaretRange>,
+}
+
+/// A callback that colors byte ranges without changing text layout.
+type Highlights = Box<dyn Fn(&str) -> Vec<(Range<usize>, ColorValue)>>;
 
 /// A block of editable text.
 ///
@@ -46,6 +57,14 @@ use crate::style::{TextStyle, current_text_style};
 pub struct TextArea {
     /// The state shared with the handlers and the caret node.
     chrome: Rc<InputChrome>,
+    /// The optional application selection, shared with the synchronization source.
+    selection: Rc<RefCell<Option<SelectionBinding>>>,
+    /// The callback and its last text, so caret moves do not recompute colors.
+    highlights: Option<Highlights>,
+    highlighted_text: Option<String>,
+    spans: Vec<(Range<usize>, ColorValue)>,
+    /// Reused paint-time colors, resolved even when the glyph cache is valid.
+    resolved_highlights: RefCell<Vec<(Range<usize>, Color)>>,
     /// The text shown while the editor is empty.
     placeholder: RefCell<Placeholder>,
     /// The text style the editor lays out and the area paints with,
@@ -65,9 +84,19 @@ impl TextArea {
     /// Creates an area with an empty placeholder and the default style
     /// until the mount reads the ambient one, sharing the measured height
     /// and the relayout counter with its body.
-    fn new(chrome: Rc<InputChrome>, measured: Rc<Cell<f32>>, relayout: RwSignal<u64>) -> TextArea {
+    fn new(
+        chrome: Rc<InputChrome>,
+        measured: Rc<Cell<f32>>,
+        relayout: RwSignal<u64>,
+        selection: Rc<RefCell<Option<SelectionBinding>>>,
+    ) -> TextArea {
         TextArea {
             chrome,
+            selection,
+            highlights: None,
+            highlighted_text: None,
+            spans: Vec::new(),
+            resolved_highlights: RefCell::new(Vec::new()),
             placeholder: RefCell::new(Placeholder::new()),
             style: TextStyle::default(),
             runs: RefCell::new(None),
@@ -221,12 +250,20 @@ impl Widget for TextArea {
         } else {
             let top = scroll_y;
             let bottom = scroll_y + cx.content.height();
+            let mut highlights = self.resolved_highlights.borrow_mut();
+            highlights.clear();
+            highlights.extend(
+                self.spans
+                    .iter()
+                    .map(|(range, color)| (range.clone(), color.resolve(cx.theme))),
+            );
             paint_paragraphs(
                 &mut self.runs.borrow_mut(),
                 &self.chrome.editor,
                 text_origin,
                 color,
                 (top, bottom),
+                &highlights,
                 out,
             );
         }
@@ -247,7 +284,8 @@ impl Widget for TextArea {
 ///
 /// The area writes every edit to `value`, and a write to `value` from
 /// outside replaces the text and moves the caret to the end, so the two
-/// always agree:
+/// always agree. With [`TextAreaExt::selection`], the bound selection instead
+/// determines where the caret lands after a replacement:
 ///
 /// ```
 /// use smudge_core::reactive::{RwSignal, prelude::*};
@@ -302,9 +340,10 @@ pub fn text_area(value: RwSignal<String>) -> Element<TextArea> {
     let active_chrome = Rc::clone(&chrome);
     let commit_chrome = Rc::clone(&chrome);
     let preedit_chrome = Rc::clone(&chrome);
-    let edits_chrome = Rc::clone(&chrome);
     let caret_chrome = Rc::clone(&chrome);
-    let value_chrome = Rc::clone(&chrome);
+    let sync_chrome = Rc::clone(&chrome);
+    let selection = Rc::new(RefCell::new(None::<SelectionBinding>));
+    let tracked_selection = Rc::clone(&selection);
 
     let body = Element::new(Body {
         chrome: Rc::clone(&chrome),
@@ -317,35 +356,45 @@ pub fn text_area(value: RwSignal<String>) -> Element<TextArea> {
         |_, _| Dirty::Layout,
     );
 
-    Element::new(TextArea::new(Rc::clone(&chrome), measured, relayout))
-        .clip(true)
-        .cursor(Cursor::Text)
-        .column()
-        .min_height(|| line_floor(Value::Static(1)))
-        .invalid_style(|patch| patch.border_color(ColorToken::ERROR))
-        .bind(AmbientStyleKey, current_text_style, apply_ambient_style)
-        .bind(
-            ValueKey,
-            move || outside_write(&value_chrome, &value),
-            apply_value,
-        )
-        .bind(EditsKey, move || edits_chrome.edits.get(), apply_edits)
-        .bind(
-            ActiveKey,
-            move || active_chrome.track_active(),
-            apply_active,
-        )
-        .on_key(move |event| handle_key(&key_chrome, event))
-        .on_clipboard(move |action| handle_clipboard(&clipboard_chrome, action))
-        .on_pointer_down(move |position| handle_press(&press_chrome, position))
-        .on_pointer_move(move |position| handle_move(&move_chrome, position))
-        .on_pointer_up(move |position| handle_release(&up_chrome, position))
-        .on_wheel(move |delta| handle_wheel(&wheel_chrome, delta))
-        .on_focus(move |focused| handle_focus(&focus_chrome, focused))
-        .on_ime_commit(move |text| handle_commit(&commit_chrome, text))
-        .on_ime_preedit(move |text, cursor| handle_preedit(&preedit_chrome, text, cursor))
-        .child(body)
-        .child(caret_node(&caret_chrome))
+    Element::new(TextArea::new(
+        Rc::clone(&chrome),
+        measured,
+        relayout,
+        selection,
+    ))
+    .clip(true)
+    .cursor(Cursor::Text)
+    .column()
+    .min_height(|| line_floor(Value::Static(1)))
+    .invalid_style(|patch| patch.border_color(ColorToken::ERROR))
+    .bind(AmbientStyleKey, current_text_style, apply_ambient_style)
+    .bind(
+        ValueKey,
+        move || {
+            value.with(|_| ());
+            sync_chrome.edits.get();
+            if let Some(binding) = tracked_selection.borrow().as_ref() {
+                binding.signal.with(|_| ());
+            }
+        },
+        synchronize,
+    )
+    .bind(
+        ActiveKey,
+        move || active_chrome.track_active(),
+        apply_active,
+    )
+    .on_key(move |event| handle_key(&key_chrome, event))
+    .on_clipboard(move |action| handle_clipboard(&clipboard_chrome, action))
+    .on_pointer_down(move |position| handle_press(&press_chrome, position))
+    .on_pointer_move(move |position| handle_move(&move_chrome, position))
+    .on_pointer_up(move |position| handle_release(&up_chrome, position))
+    .on_wheel(move |delta| handle_wheel(&wheel_chrome, delta))
+    .on_focus(move |focused| handle_focus(&focus_chrome, focused))
+    .on_ime_commit(move |text| handle_commit(&commit_chrome, text))
+    .on_ime_preedit(move |text, cursor| handle_preedit(&preedit_chrome, text, cursor))
+    .child(body)
+    .child(caret_node(&caret_chrome))
 }
 
 /// The childless node inside an area that the layout engine measures.
@@ -444,6 +493,63 @@ pub trait TextAreaExt: Sized {
     /// ```
     fn on_key_first(self, handler: impl FnMut(&KeyEvent) -> Handled + 'static) -> Self;
 
+    /// Reads and sets the selection as directed byte offsets into the displayed text.
+    ///
+    /// Edits and caret moves update `signal` before the next frame paints. External
+    /// writes clamp both ends down to character boundaries. When value and
+    /// selection are written before a flush, the selection applies to the new
+    /// text, regardless of write order. With this binding, a value replacement
+    /// keeps the bound range, clamped to the replacement.
+    ///
+    /// Complete only a collapsed selection: inspect the text before `caret`,
+    /// find the token, then write the new value and its new selection from the
+    /// same handler. Writes before a flush merge without a batching call.
+    /// During composition offsets include the displayed preedit. An external
+    /// selection write ends composition before applying its offsets.
+    ///
+    /// ```
+    /// use smudge_core::reactive::{RwSignal, prelude::*};
+    /// use smudge_text::{CaretRange, TextAreaExt, text_area};
+    ///
+    /// let draft = RwSignal::new(String::from("/he rest"));
+    /// let selection = RwSignal::new(CaretRange::at(3));
+    /// let field = text_area(draft.clone()).selection(selection.clone());
+    /// let range = selection.get();
+    /// if range.anchor == range.caret {
+    ///     let mut text = draft.get();
+    ///     if text.get(..range.caret).is_some_and(|before| before.ends_with("/he")) {
+    ///         text.replace_range(range.caret - 3..range.caret, "/help");
+    ///         draft.set(text);
+    ///         selection.set(CaretRange::at(range.caret + 2));
+    ///     }
+    /// }
+    /// ```
+    fn selection(self, signal: RwSignal<CaretRange>) -> Self;
+
+    /// Colors byte ranges returned by `spans` whenever the displayed text changes.
+    ///
+    /// Ranges can arrive in any order. Later ranges win overlaps. Both ends
+    /// clamp to the text length and down to character boundaries. Empty and
+    /// reversed ranges color nothing. A glyph cluster, including a ligature,
+    /// takes the last range intersecting it and is painted only once.
+    /// Offsets include any input-method preedit. Tokens resolve at paint time,
+    /// so a theme switch changes colors without laying text out again.
+    /// Calling this again replaces the previous callback.
+    ///
+    /// ```
+    /// use smudge_core::reactive::RwSignal;
+    /// use smudge_core::theme::ColorToken;
+    /// use smudge_text::{TextAreaExt, text_area};
+    ///
+    /// let field = text_area(RwSignal::new(String::from("Hello @reader")))
+    ///     .highlights(|text| {
+    ///         text.match_indices("@reader")
+    ///             .map(|(start, word)| (start..start + word.len(), ColorToken::ACCENT.into()))
+    ///             .collect()
+    ///     });
+    /// ```
+    fn highlights(self, spans: impl Fn(&str) -> Vec<(Range<usize>, ColorValue)> + 'static) -> Self;
+
     /// Sets the text shown while the area is empty.
     ///
     /// The placeholder paints in the theme's muted text color, so a theme
@@ -468,8 +574,11 @@ struct AmbientStyleKey;
 /// The key of the area's value binding.
 struct ValueKey;
 
-/// The key of the area's edit counter binding.
-struct EditsKey;
+/// The key of the area's selection configuration.
+struct SelectionKey;
+
+/// The key of the area's highlight callback.
+struct HighlightsKey;
 
 /// The key of the area's binding that shows and hides its caret and selection.
 struct ActiveKey;
@@ -481,6 +590,25 @@ struct PlaceholderKey;
 struct RelayoutKey;
 
 impl TextAreaExt for Element<TextArea> {
+    fn selection(self, signal: RwSignal<CaretRange>) -> Self {
+        self.bind(SelectionKey, Value::Static(signal), |area, signal| {
+            *area.selection.borrow_mut() = Some(SelectionBinding {
+                signal,
+                synchronized: None,
+            });
+            Dirty::Clean
+        })
+    }
+
+    fn highlights(self, spans: impl Fn(&str) -> Vec<(Range<usize>, ColorValue)> + 'static) -> Self {
+        let spans: Highlights = Box::new(smudge_core::hot::wrap1_ref(spans));
+        self.bind(HighlightsKey, Value::Static(spans), |area, spans| {
+            area.highlights = Some(spans);
+            area.highlighted_text = None;
+            Dirty::Paint
+        })
+    }
+
     fn on_key_first(self, handler: impl FnMut(&KeyEvent) -> Handled + 'static) -> Self {
         let handler: crate::chrome::KeyFirst = Box::new(smudge_core::hot::wrap1_ref_mut(handler));
         self.bind(KeyFirstKey, Value::Static(handler), |field, handler| {
@@ -525,26 +653,56 @@ fn apply_ambient_style(area: &mut TextArea, ambient: TextStyle) -> Dirty {
     Dirty::Layout
 }
 
-/// Applies an outside write to the bound signal, which arrives as `None`
-/// when the write was the editor's own.
-fn apply_value(area: &mut TextArea, value: Option<String>) -> Dirty {
-    match value {
-        Some(value) => {
-            let dirty = apply_outside_write(&area.chrome, &value);
-            area.relayout_if_resized();
-            dirty
-        }
-        None => Dirty::Clean,
+/// Applies the latest text before the selection, then publishes local caret moves.
+fn synchronize(area: &mut TextArea, (): ()) -> Dirty {
+    let value = area
+        .chrome
+        .editor
+        .value()
+        .read(|value| (!area.chrome.editor.has_text(value)).then(|| value.clone()));
+    let replaced = value.is_some();
+    if let Some(value) = value {
+        apply_outside_write(&area.chrome, &value);
     }
-}
-
-/// Applies an editor state change the handlers made, and lays the body out
-/// again when the change resized the text, so an edit that adds or removes
-/// a line resizes the area in the frame that shows it.
-fn apply_edits(area: &mut TextArea, _edits: u64) -> Dirty {
-    let dirty = apply_edit_count(&area.chrome);
+    if let Some(binding) = area.selection.borrow_mut().as_mut() {
+        let requested = binding.signal.read(|range| *range);
+        if replaced || binding.synchronized != Some(requested) {
+            area.chrome.editor.set_caret_range(requested);
+            area.chrome.follow_caret.set(true);
+        }
+        let actual = area.chrome.editor.caret_range();
+        binding.synchronized = Some(actual);
+        if requested != actual {
+            binding.signal.set(actual);
+        }
+    }
+    if let Some(highlights) = &area.highlights
+        && area
+            .highlighted_text
+            .as_deref()
+            .is_none_or(|text| !area.chrome.editor.has_raw_text(text))
+    {
+        let text = area.chrome.editor.raw_text();
+        let boundary = |offset: usize| {
+            let mut offset = offset.min(text.len());
+            while !text.is_char_boundary(offset) {
+                offset -= 1;
+            }
+            offset
+        };
+        let spans = highlights(&text)
+            .into_iter()
+            .filter_map(|(range, color)| {
+                let range = boundary(range.start)..boundary(range.end);
+                (!range.is_empty()).then_some((range, color))
+            })
+            .collect::<Vec<_>>();
+        area.spans = spans;
+        area.highlighted_text = Some(text);
+    }
+    area.chrome.place_before_paint();
     area.relayout_if_resized();
-    dirty
+    Dirty::Paint
 }
 
 /// Writes the placeholder into the area.

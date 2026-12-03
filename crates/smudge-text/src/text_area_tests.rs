@@ -332,3 +332,556 @@ fn remount_uses_only_the_newest_callback() {
     assert_eq!(new_calls.get(), 2);
     assert_eq!(value.get(), "");
 }
+
+#[test]
+fn outside_value_and_selection_land_together_before_paint() {
+    TextSystem::bundled_only().install();
+    let value = RwSignal::new(String::from("old draft"));
+    let selection = RwSignal::new(crate::CaretRange::at(0));
+    let mut harness = Harness::new(240.0, 120.0, 1.0, || {
+        text_area(value.clone())
+            .selection(selection.clone())
+            .autofocus()
+    });
+    harness.frame();
+    for selection_first in [false, true] {
+        if selection_first {
+            selection.set(crate::CaretRange::at(2));
+            value.set(String::from("second draft"));
+        } else {
+            value.set(String::from("first draft"));
+            selection.set(crate::CaretRange::at(2));
+        }
+        harness.frame();
+        assert_eq!(selection.get(), crate::CaretRange::at(2));
+        harness.type_text("X");
+        assert_eq!(
+            value.get(),
+            if selection_first {
+                "seXcond draft"
+            } else {
+                "fiXrst draft"
+            }
+        );
+    }
+}
+
+#[test]
+fn typing_and_shift_left_publish_directed_selection_and_external_moves_apply() {
+    TextSystem::bundled_only().install();
+    let value = RwSignal::new(String::new());
+    let selection = RwSignal::new(crate::CaretRange::at(0));
+    let mut harness = Harness::new(240.0, 120.0, 1.0, || {
+        text_area(value.clone())
+            .selection(selection.clone())
+            .autofocus()
+    });
+    harness.frame();
+    harness.type_text("abc");
+    harness.frame();
+    assert_eq!(selection.get(), crate::CaretRange::at(3));
+    harness.press_key_with(
+        Key::ArrowLeft,
+        Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
+    harness.frame();
+    assert_eq!(
+        selection.get(),
+        crate::CaretRange {
+            anchor: 3,
+            caret: 2
+        }
+    );
+    selection.set(crate::CaretRange::at(1));
+    harness.frame();
+    harness.type_text("X");
+    harness.frame();
+    assert_eq!(value.get(), "aXbc");
+    assert_eq!(selection.get(), crate::CaretRange::at(2));
+    assert!(!harness.woken());
+}
+
+#[test]
+fn multibyte_selection_clamps_both_ends_and_preserves_direction() {
+    TextSystem::bundled_only().install();
+    let value = RwSignal::new(String::from("aé中\nz"));
+    let selection = RwSignal::new(crate::CaretRange {
+        anchor: usize::MAX,
+        caret: 2,
+    });
+    let mut harness = Harness::new(240.0, 120.0, 1.0, || {
+        text_area(value.clone())
+            .selection(selection.clone())
+            .autofocus()
+    });
+    harness.frame();
+    assert_eq!(
+        selection.get(),
+        crate::CaretRange {
+            anchor: 8,
+            caret: 1
+        }
+    );
+    harness.type_text("X");
+    harness.frame();
+    assert_eq!(value.get(), "aX");
+    assert_eq!(selection.get(), crate::CaretRange::at(2));
+    let editor = crate::Editor::new(RwSignal::new(String::new()));
+    editor.set_text("aé中\nz");
+    editor.set_caret_range(crate::CaretRange {
+        anchor: 5,
+        caret: 2,
+    });
+    assert_eq!(
+        editor.caret_range(),
+        crate::CaretRange {
+            anchor: 3,
+            caret: 1
+        }
+    );
+    assert_eq!(editor.selected_text().as_deref(), Some("é"));
+    editor.insert("Q");
+    assert_eq!(editor.text(), "aQ中\nz");
+}
+
+/// Reads shared glyph runs without accessing the editing widget's state.
+fn area_glyph_handles(harness: &mut Harness) -> Vec<Rc<smudge_core::paint::GlyphRun>> {
+    harness
+        .app()
+        .frame()
+        .list
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            smudge_core::paint::DisplayItem::Op(smudge_core::paint::PaintOp::Glyphs(run)) => {
+                Some(Rc::clone(run))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Reads glyph paint operations without accessing the editing widget's state.
+fn area_glyphs(harness: &mut Harness) -> Vec<smudge_core::paint::GlyphRun> {
+    area_glyph_handles(harness)
+        .into_iter()
+        .map(|run| run.as_ref().clone())
+        .collect()
+}
+
+#[test]
+fn highlights_partition_glyphs_and_theme_changes_only_repaint() {
+    use smudge_core::geometry::Color;
+    use smudge_core::theme::{ColorToken, Theme};
+    TextSystem::bundled_only().install();
+    let calls = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&calls);
+    let value = RwSignal::new(String::from("ab cd"));
+    let mut plain = Harness::new(240.0, 120.0, 1.0, || {
+        text_area(value.clone()).text_color(Color::BLACK)
+    });
+    let mut highlighted = Harness::new(240.0, 120.0, 1.0, || {
+        text_area(value.clone())
+            .text_color(Color::BLACK)
+            .highlights(move |_| {
+                counted.set(counted.get() + 1);
+                vec![(0..2, ColorToken::ACCENT.into())]
+            })
+    });
+    plain.frame();
+    highlighted.frame();
+    let original = area_glyphs(&mut plain);
+    let expected = original
+        .iter()
+        .flat_map(|run| run.glyphs.iter())
+        .collect::<Vec<_>>();
+    for theme in [Theme::light(), Theme::dark(), Theme::light()] {
+        let accent = theme.color(ColorToken::ACCENT);
+        highlighted.app().set_theme(theme);
+        highlighted.frame();
+        assert!(!highlighted.app().stats().layout_ran);
+        let runs = area_glyphs(&mut highlighted);
+        let actual = runs
+            .iter()
+            .flat_map(|run| run.glyphs.iter())
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected);
+        let colors = runs
+            .iter()
+            .flat_map(|run| std::iter::repeat_n(run.color, run.glyphs.len()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            colors,
+            vec![accent, accent, Color::BLACK, Color::BLACK, Color::BLACK]
+        );
+    }
+    assert_eq!(calls.get(), 1);
+}
+
+#[test]
+fn unordered_overlapping_highlights_clamp_and_later_ranges_win() {
+    use smudge_core::geometry::Color;
+    TextSystem::bundled_only().install();
+    let red = Color::rgb(200, 0, 0);
+    let blue = Color::rgb(0, 0, 200);
+    let green = Color::rgb(0, 200, 0);
+    let mut harness = Harness::new(240.0, 120.0, 1.0, || {
+        text_area(RwSignal::new(String::from("aé中z"))).highlights(move |_| {
+            vec![
+                (3..usize::MAX, green.into()),
+                (0..5, red.into()),
+                (2..4, blue.into()),
+                (8..9, blue.into()),
+            ]
+        })
+    });
+    harness.frame();
+    let runs = area_glyphs(&mut harness);
+    let colors = runs
+        .iter()
+        .flat_map(|run| std::iter::repeat_n(run.color, run.glyphs.len()))
+        .collect::<Vec<_>>();
+    assert_eq!(colors, vec![red, blue, green, green]);
+}
+
+#[test]
+fn changed_highlights_invalidate_cached_paragraph_colors() {
+    use smudge_core::geometry::Color;
+    TextSystem::bundled_only().install();
+    let value = RwSignal::new(String::from("a\ncat"));
+    let red = Color::rgb(200, 0, 0);
+    let blue = Color::rgb(0, 0, 200);
+    let mut harness = Harness::new(240.0, 120.0, 1.0, || {
+        text_area(value.clone())
+            .selection(RwSignal::new(crate::CaretRange {
+                anchor: 0,
+                caret: 1,
+            }))
+            .autofocus()
+            .highlights(move |text| {
+                vec![(
+                    2..text.len(),
+                    if text.starts_with('a') { red } else { blue }.into(),
+                )]
+            })
+    });
+    harness.frame();
+    assert_eq!(area_glyphs(&mut harness).last().unwrap().color, red);
+    harness.type_text("b");
+    harness.frame();
+    assert_eq!(area_glyphs(&mut harness).last().unwrap().color, blue);
+}
+
+#[test]
+fn highlight_partition_preserves_wrapped_bidi_and_ligature_glyphs() {
+    use smudge_core::geometry::Color;
+    TextSystem::bundled_only().install();
+    let highlight = Color::rgb(200, 0, 0);
+    let value = RwSignal::new(String::from(
+        "אבג\noffice a\u{301} אבג العربية\nsecond office line wraps here",
+    ));
+    let mut plain = Harness::new(100.0, 180.0, 1.0, || {
+        text_area(value.clone()).text_color(Color::BLACK)
+    });
+    let mut highlighted = Harness::new(100.0, 180.0, 1.0, || {
+        text_area(value.clone())
+            .text_color(Color::BLACK)
+            .highlights(move |text| vec![(2..text.len() - 2, highlight.into())])
+    });
+    plain.frame();
+    highlighted.frame();
+    let flatten = |runs: Vec<smudge_core::paint::GlyphRun>| {
+        runs.into_iter()
+            .flat_map(|run| {
+                run.glyphs
+                    .into_iter()
+                    .map(move |glyph| (run.font.id, glyph.id, glyph.x, glyph.y, run.color))
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut expected = flatten(area_glyphs(&mut plain));
+    assert!(expected.len() > 5);
+    for glyph in &mut expected {
+        glyph.4 = highlight;
+    }
+    expected[2].4 = Color::BLACK;
+    let end = expected.len();
+    expected[end - 2].4 = Color::BLACK;
+    expected[end - 1].4 = Color::BLACK;
+    assert_eq!(flatten(area_glyphs(&mut highlighted)), expected);
+}
+
+#[test]
+fn selection_binding_preserves_preedit_until_an_external_move() {
+    use smudge_core::geometry::Color;
+    TextSystem::bundled_only().install();
+    let preedit_color = Color::rgb(200, 0, 0);
+    let value = RwSignal::new(String::from("ab"));
+    let selection = RwSignal::new(crate::CaretRange::at(1));
+    let mut harness = Harness::new(240.0, 120.0, 1.0, || {
+        text_area(value.clone())
+            .selection(selection.clone())
+            .autofocus()
+            .text_color(Color::BLACK)
+            .highlights(move |text| {
+                text.match_indices('候')
+                    .map(|(start, word)| (start..start + word.len(), preedit_color.into()))
+                    .collect()
+            })
+    });
+    harness.frame();
+    harness.event(InputEvent::ImePreedit {
+        text: String::from("候"),
+        cursor: Some((3, 3)),
+    });
+    harness.frame();
+    assert_eq!(value.get(), "ab");
+    assert_eq!(selection.get(), crate::CaretRange::at(4));
+    let colors = area_glyphs(&mut harness)
+        .into_iter()
+        .flat_map(|run| std::iter::repeat_n(run.color, run.glyphs.len()))
+        .collect::<Vec<_>>();
+    assert_eq!(colors, vec![Color::BLACK, preedit_color, Color::BLACK]);
+    harness.frame();
+    harness.event(InputEvent::ImeCommit {
+        text: String::from("候"),
+    });
+    harness.frame();
+    assert_eq!(value.get(), "a候b");
+    selection.set(crate::CaretRange::at(1));
+    harness.frame();
+    harness.event(InputEvent::ImePreedit {
+        text: String::from("x"),
+        cursor: Some((1, 1)),
+    });
+    harness.frame();
+    selection.set(crate::CaretRange::at(0));
+    harness.frame();
+    harness.type_text("Q");
+    harness.frame();
+    assert_eq!(value.get(), "Qa候b");
+}
+
+#[test]
+fn highlights_follow_byte_offsets_when_an_earlier_paragraph_grows() {
+    use smudge_core::geometry::Color;
+    TextSystem::bundled_only().install();
+    let value = RwSignal::new(String::from("a\nbcde"));
+    let selection = RwSignal::new(crate::CaretRange::at(0));
+    let red = Color::rgb(200, 0, 0);
+    let mut harness = Harness::new(240.0, 120.0, 1.0, || {
+        text_area(value.clone())
+            .selection(selection.clone())
+            .autofocus()
+            .highlights(move |_| vec![(4..5, red.into())])
+    });
+    harness.frame();
+    let colored_id = |runs: Vec<smudge_core::paint::GlyphRun>| {
+        runs.into_iter()
+            .filter(|run| run.color == red)
+            .flat_map(|run| run.glyphs.into_iter().map(|glyph| glyph.id))
+            .collect::<Vec<_>>()
+    };
+    let before = colored_id(area_glyphs(&mut harness));
+    harness.type_text("X");
+    harness.frame();
+    assert_eq!(value.get(), "Xa\nbcde");
+    let after = colored_id(area_glyphs(&mut harness));
+    assert_eq!(before.len(), 1);
+    assert_eq!(after.len(), 1);
+    assert_ne!(before, after);
+    let editor = crate::Editor::new(RwSignal::new(String::new()));
+    editor.set_text("c");
+    let expected = editor.glyph_runs_at(smudge_core::geometry::Point::default(), red);
+    assert_eq!(after[0], expected[0].glyphs[0].id);
+}
+
+#[test]
+fn editing_one_highlighted_paragraph_reuses_other_paragraph_runs() {
+    use smudge_core::geometry::Color;
+    use smudge_core::theme::{ColorToken, Theme};
+    TextSystem::bundled_only().install();
+    let value = RwSignal::new(String::from("/a\n/b\n/c"));
+    let selection = RwSignal::new(crate::CaretRange::at(2));
+    let mut harness = Harness::new(240.0, 120.0, 1.0, || {
+        text_area(value.clone())
+            .selection(selection.clone())
+            .autofocus()
+            .text_color(Color::BLACK)
+            .highlights(|text| {
+                let mut start = 0;
+                text.split('\n')
+                    .map(|paragraph| {
+                        let range = start..start + paragraph.len();
+                        start += paragraph.len() + 1;
+                        (range, ColorToken::ACCENT.into())
+                    })
+                    .collect()
+            })
+    });
+    harness.app().set_theme(Theme::light());
+    harness.frame();
+    let before = area_glyph_handles(&mut harness);
+    assert_eq!(before.len(), 3);
+    harness.type_text("x");
+    harness.frame();
+    assert_eq!(value.get(), "/ax\n/b\n/c");
+    let after = area_glyph_handles(&mut harness);
+    assert_eq!(after.len(), 3);
+    assert!(!Rc::ptr_eq(&before[0], &after[0]));
+    for index in 1..3 {
+        assert!(Rc::ptr_eq(&before[index], &after[index]));
+    }
+    let dark = Theme::dark();
+    let accent = dark.color(ColorToken::ACCENT);
+    harness.app().set_theme(dark);
+    harness.frame();
+    assert!(!harness.app().stats().layout_ran);
+    let themed = area_glyph_handles(&mut harness);
+    assert_eq!(themed.len(), 3);
+    for (previous, current) in after.iter().zip(&themed) {
+        assert!(!Rc::ptr_eq(previous, current));
+        assert_eq!(current.color, accent);
+    }
+}
+
+#[test]
+fn undo_and_redo_publish_restored_directed_selection_without_replaying_requests() {
+    TextSystem::bundled_only().install();
+    let value = RwSignal::new(String::new());
+    let selection = RwSignal::new(crate::CaretRange::at(0));
+    let mut harness = Harness::new(240.0, 120.0, 1.0, || {
+        text_area(value.clone())
+            .selection(selection.clone())
+            .autofocus()
+    });
+    harness.frame();
+    harness.type_text("abcd");
+    harness.frame();
+    harness.press_key_with(
+        Key::ArrowLeft,
+        Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
+    harness.frame();
+    let directed = crate::CaretRange {
+        anchor: 4,
+        caret: 3,
+    };
+    assert_eq!(selection.get(), directed);
+    harness.type_text("X");
+    harness.frame();
+    assert_eq!(value.get(), "abcX");
+    harness.press_key(Key::Home);
+    harness.frame();
+    assert_eq!(selection.get(), crate::CaretRange::at(0));
+    let command = Modifiers {
+        control: cfg!(not(target_os = "macos")),
+        meta: cfg!(target_os = "macos"),
+        ..Modifiers::default()
+    };
+    harness.press_key_with(Key::Character(String::from("z")), command);
+    harness.frame();
+    assert_eq!(value.get(), "abcd");
+    assert_eq!(selection.get(), directed);
+    for _ in 0..2 {
+        harness.frame();
+        assert_eq!(selection.get(), directed);
+    }
+    harness.press_key_with(
+        Key::Character(String::from("z")),
+        Modifiers {
+            shift: true,
+            ..command
+        },
+    );
+    harness.frame();
+    assert_eq!(value.get(), "abcX");
+    assert_eq!(selection.get(), crate::CaretRange::at(0));
+    harness.frame();
+    assert_eq!(selection.get(), crate::CaretRange::at(0));
+    harness.type_text("Q");
+    harness.frame();
+    assert_eq!(value.get(), "QabcX");
+    assert_eq!(selection.get(), crate::CaretRange::at(1));
+}
+
+#[test]
+fn reversed_highlight_ranges_color_nothing() {
+    use smudge_core::geometry::Color;
+    TextSystem::bundled_only().install();
+    let mut harness = Harness::new(240.0, 120.0, 1.0, || {
+        text_area(RwSignal::new(String::from("abcdef")))
+            .text_color(Color::BLACK)
+            .highlights(|_| {
+                vec![(
+                    std::ops::Range { start: 5, end: 2 },
+                    Color::rgb(200, 0, 0).into(),
+                )]
+            })
+    });
+    harness.frame();
+    let runs = area_glyphs(&mut harness);
+    assert_eq!(runs.iter().map(|run| run.glyphs.len()).sum::<usize>(), 6);
+    assert!(runs.iter().all(|run| run.color == Color::BLACK));
+}
+
+#[test]
+fn caret_moves_do_not_recompute_highlights_but_preedit_changes_do() {
+    TextSystem::bundled_only().install();
+    let value = RwSignal::new("a paragraph of text\n".repeat(256));
+    let selection = RwSignal::new(crate::CaretRange::at(0));
+    let calls = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&calls);
+    let seen_len = Rc::new(Cell::new(0));
+    let measured = Rc::clone(&seen_len);
+    let mut harness = Harness::new(240.0, 120.0, 1.0, || {
+        text_area(value.clone())
+            .height(px(120.0))
+            .selection(selection.clone())
+            .autofocus()
+            .highlights(move |text| {
+                counted.set(counted.get() + 1);
+                measured.set(text.len());
+                Vec::new()
+            })
+    });
+    harness.frame();
+    assert_eq!(calls.get(), 1);
+    for _ in 0..8 {
+        harness.press_key(Key::ArrowRight);
+        harness.frame();
+        harness.press_key(Key::ArrowLeft);
+        harness.frame();
+        assert_eq!(calls.get(), 1);
+    }
+    let committed_len = value.get().len();
+    harness.event(InputEvent::ImePreedit {
+        text: String::from("候"),
+        cursor: Some((3, 3)),
+    });
+    harness.frame();
+    assert_eq!(calls.get(), 2);
+    assert_eq!(seen_len.get(), committed_len + 3);
+    harness.frame();
+    assert_eq!(calls.get(), 2);
+    harness.event(InputEvent::ImePreedit {
+        text: String::from("界"),
+        cursor: Some((3, 3)),
+    });
+    harness.frame();
+    assert_eq!(calls.get(), 3);
+    assert_eq!(seen_len.get(), committed_len + 3);
+    harness.event(InputEvent::ImePreedit {
+        text: String::new(),
+        cursor: None,
+    });
+    harness.frame();
+    assert_eq!(calls.get(), 4);
+    assert_eq!(seen_len.get(), committed_len);
+}

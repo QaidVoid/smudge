@@ -295,6 +295,62 @@ let field = text_area(draft.clone())
 
 The area is at least one line tall, and `min_lines(n)` raises that floor to `n` lines of the ambient text style, so a field of a few lines holds its size while the text is short and grows with it. Without an explicit height the area measures its whole text; with one it clips and scrolls, and the wheel scrolls it without moving the caret. A wheel the area cannot use, because its text fits or is already scrolled to its end in that direction, passes on to the page around it.
 
+### Caret, selection and colored ranges
+
+Bind `.selection(signal)` to a `RwSignal<CaretRange>` to read and set the caret and selection. `CaretRange { anchor, caret }` keeps both ends as byte offsets, including the direction of a selection. `CaretRange::at(offset)` makes a collapsed caret, and `range()` returns the ordered range. Edits and caret moves update the signal, and an external write moves the caret or selects text. Both ends are clamped to the text length and down to UTF-8 character boundaries.
+
+With selection bound, replacing the value retains the bound range, clamped to the new text, rather than moving the caret to the end. If a handler writes both the value and selection before the next flush, the area applies the value first and then the selection, regardless of write order. No batching call is needed.
+
+Complete only a collapsed selection. This button reads the token immediately before the caret, starting after the last whitespace, and replaces it only if it is `/he`. It writes the new value and then places the caret after `/help` in the same handler, preserving everything after the old caret:
+
+```rust
+use smudge::text::CaretRange;
+
+let draft = RwSignal::new(String::from("Ask /he about this"));
+let selection = RwSignal::new(CaretRange::at(7));
+let completing = draft.clone();
+let caret = selection.clone();
+
+let composer = column()
+    .child(text_area(draft).selection(selection).highlights(|text| {
+        let mut spans = Vec::new();
+        let mut offset = 0;
+        for part in text.split_inclusive(char::is_whitespace) {
+            let token = part.trim_end_matches(char::is_whitespace);
+            if token.starts_with('/') {
+                spans.push((offset..offset + token.len(), ColorToken::ACCENT.into()));
+            }
+            offset += part.len();
+        }
+        spans
+    }))
+    .child(button("Complete /help").on_press(move || {
+        let range = caret.get();
+        if range.anchor != range.caret {
+            return;
+        }
+        let mut text = completing.get();
+        let Some(before) = text.get(..range.caret) else {
+            return;
+        };
+        let start = before
+            .char_indices()
+            .rev()
+            .find(|(_, ch)| ch.is_whitespace())
+            .map_or(0, |(at, ch)| at + ch.len_utf8());
+        if &before[start..] != "/he" {
+            return;
+        }
+        text.replace_range(start..range.caret, "/help");
+        completing.set(text);
+        caret.set(CaretRange::at(start + "/help".len()));
+    }));
+```
+
+`.highlights(...)` takes a `Fn(&str) -> Vec<(Range<usize>, ColorValue)>` callback and colors the returned byte ranges whenever the displayed text changes. Here it colors slash commands with the theme's accent token. Ranges may arrive in any order, and later ranges win overlaps. Both ends clamp to the text length and down to UTF-8 character boundaries. Empty or reversed ranges color nothing. A glyph cluster, including a ligature, takes the last intersecting range's color as a whole and is painted only once. These colors affect painting only, not text size or layout, and a theme switch repaints token colors without laying text out again.
+
+During input-method composition, selection offsets and highlight ranges include the displayed preedit text, which is not yet in the value signal. An external selection write cancels composition before applying its offsets to the committed text. The completion handler uses `get(..caret)` so an offset not valid in the committed value does not panic.
+
 ### Area keys
 
 | Input | Action |

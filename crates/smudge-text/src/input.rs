@@ -26,7 +26,7 @@ use smudge_core::semantics::{TEXT_RUN_CAP, TextAffinity, TextOffset, TextRun, Te
 use smudge_core::style::WritingDirection;
 
 use crate::a11y::text_runs;
-use crate::glyphs::glyph_runs;
+use crate::glyphs::{glyph_runs, highlighted_glyph_runs};
 use crate::layout::{
     TextLayout, caret_rect, cursor_at_point, rtl_caret_cluster, rtl_cluster_edge, rtl_line_index,
     rtl_logical_end,
@@ -60,6 +60,52 @@ const UNDERLINE_THICKNESS: f32 = 1.0;
 /// This assumes an average glyph advance of a bit over half a font size
 /// and pads three advances.
 const IME_INFLATE: f32 = 1.8;
+
+/// A selection's fixed anchor and moving caret, as byte offsets into text.
+///
+/// The ends retain their direction. Use [`CaretRange::range`] when an ordered
+/// range is needed. In an [`Editor`], offsets refer to [`Editor::raw_text`],
+/// including any composing preedit or masking bullets.
+///
+/// ```
+/// use smudge_text::CaretRange;
+///
+/// let selection = CaretRange { anchor: 8, caret: 3 };
+/// assert_eq!(selection.range(), 3..8);
+/// assert_eq!(CaretRange::at(4).range(), 4..4);
+/// ```
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct CaretRange {
+    /// The fixed end from which the selection extends, in bytes.
+    pub anchor: usize,
+    /// The moving end of the selection, in bytes.
+    pub caret: usize,
+}
+
+impl CaretRange {
+    /// Returns a collapsed caret at the byte `offset`.
+    ///
+    /// ```
+    /// use smudge_text::CaretRange;
+    /// assert_eq!(CaretRange::at(3), CaretRange { anchor: 3, caret: 3 });
+    /// ```
+    pub fn at(offset: usize) -> Self {
+        Self {
+            anchor: offset,
+            caret: offset,
+        }
+    }
+
+    /// Returns the selected byte range in text order.
+    ///
+    /// ```
+    /// use smudge_text::CaretRange;
+    /// assert_eq!(CaretRange { anchor: 8, caret: 3 }.range(), 3..8);
+    /// ```
+    pub fn range(self) -> Range<usize> {
+        self.anchor.min(self.caret)..self.anchor.max(self.caret)
+    }
+}
 
 /// One text buffer bound to a signal, over any number of paragraphs.
 ///
@@ -666,6 +712,11 @@ impl Editor {
         self.buffer.borrow().clone()
     }
 
+    /// Compares displayed text, including preedit or masking bullets, without copying.
+    pub(crate) fn has_raw_text(&self, text: &str) -> bool {
+        *self.buffer.borrow() == text
+    }
+
     /// Returns the byte range of the selection, into [`Editor::raw_text`].
     ///
     /// The range is empty and both ends equal when the caret is collapsed.
@@ -675,6 +726,60 @@ impl Editor {
         let anchor = paragraphs.global(selection.anchor);
         let focus = paragraphs.global(selection.focus);
         anchor.min(focus)..anchor.max(focus)
+    }
+
+    /// Returns the selection's anchor and moving caret without ordering them.
+    ///
+    /// Both are byte offsets into [`Editor::raw_text`], including any
+    /// composing preedit or masking bullets.
+    ///
+    /// ```
+    /// use smudge_core::reactive::RwSignal;
+    /// use smudge_text::{CaretRange, Editor};
+    ///
+    /// let editor = Editor::new(RwSignal::new(String::new()));
+    /// editor.set_text("hello");
+    /// editor.set_caret_range(CaretRange { anchor: 4, caret: 1 });
+    /// assert_eq!(editor.caret_range(), CaretRange { anchor: 4, caret: 1 });
+    /// ```
+    pub fn caret_range(&self) -> CaretRange {
+        let paragraphs = self.paragraphs.borrow();
+        let selection = self.selection.borrow();
+        CaretRange {
+            anchor: paragraphs.global(selection.anchor),
+            caret: paragraphs.global(selection.focus),
+        }
+    }
+
+    /// Sets the selection's fixed anchor and moving caret, preserving direction.
+    ///
+    /// Cancels any composing preedit before applying the offsets. Each offset
+    /// is clamped to the resulting [`Editor::raw_text`] and moved down to a
+    /// UTF-8 character boundary. Offsets in a masked editor count bytes of its
+    /// bullets, not of the underlying text. This ends the open undo group
+    /// without changing the text or adding an undo step of its own.
+    ///
+    /// ```
+    /// use smudge_core::reactive::RwSignal;
+    /// use smudge_text::{CaretRange, Editor};
+    ///
+    /// let editor = Editor::new(RwSignal::new(String::new()));
+    /// editor.set_text("aéz");
+    /// editor.set_caret_range(CaretRange { anchor: usize::MAX, caret: 2 });
+    /// assert_eq!(editor.caret_range(), CaretRange { anchor: 4, caret: 1 });
+    /// ```
+    pub fn set_caret_range(&self, range: CaretRange) {
+        self.cancel_compose();
+        self.caret_move(|session| {
+            let anchor = char_boundary(session.buffer, range.anchor);
+            let caret = char_boundary(session.buffer, range.caret);
+            session.selection = Selection {
+                anchor: session.cursor_anchor(anchor),
+                focus: session.cursor_anchor(caret),
+                base: Base::Cluster,
+                h_pos: None,
+            };
+        });
     }
 
     /// Returns whether an input method is composing text in the editor.
@@ -1527,6 +1632,7 @@ impl Editor {
                 .expect("paragraphs built every layout");
             f(EditorParagraph {
                 layout,
+                start: paragraph.start,
                 stamp: paragraph.stamp,
                 y,
             });
@@ -1856,6 +1962,8 @@ const START: Anchor = Anchor {
 pub struct EditorParagraph<'a> {
     /// The paragraph's layout.
     layout: &'a TextLayout,
+    /// The paragraph's first byte offset in the editor's raw text.
+    start: usize,
     /// The editor's build count when the layout was built, which changes
     /// when the paragraph is laid out again.
     stamp: u64,
@@ -1864,6 +1972,11 @@ pub struct EditorParagraph<'a> {
 }
 
 impl EditorParagraph<'_> {
+    /// Returns the paragraph's byte range in the editor's displayed text.
+    pub(crate) fn byte_range(&self) -> Range<usize> {
+        self.start..self.start + self.layout.layout.text_len()
+    }
+
     /// Returns the stamp the paragraph's layout was built under, which
     /// changes when the paragraph is laid out again.
     pub fn stamp(&self) -> u64 {
@@ -1889,6 +2002,19 @@ impl EditorParagraph<'_> {
     /// caller's paint coordinates.
     pub fn glyph_runs_at(&self, origin: Point, color: Color) -> Vec<GlyphRun> {
         self.layout.glyph_runs_at(origin, color)
+    }
+
+    /// Converts this paragraph into glyph runs colored by paragraph-local ranges.
+    ///
+    /// Later intersecting highlights win. A cluster or ligature crossing a
+    /// boundary receives one color as a whole, without changing its layout.
+    pub(crate) fn highlighted_glyph_runs_at(
+        &self,
+        origin: Point,
+        color: Color,
+        highlights: &[(Range<usize>, Color)],
+    ) -> Vec<GlyphRun> {
+        highlighted_glyph_runs(&self.layout.layout, origin, color, highlights)
     }
 }
 

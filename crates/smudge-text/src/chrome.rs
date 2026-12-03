@@ -8,7 +8,7 @@
 //! its paste rule and its measurement.
 
 use std::cell::{Cell, RefCell};
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeInclusive};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
@@ -828,6 +828,8 @@ pub(crate) struct ParagraphCache {
 
 /// The glyph runs of one paragraph of the editor.
 struct PaintedParagraph {
+    /// Resolved highlight ranges relative to this paragraph's text.
+    highlights: Vec<(Range<usize>, Color)>,
     /// The paragraph's index in the editor.
     index: usize,
     /// The paragraph's offset from the top of the text, which an edit
@@ -848,13 +850,15 @@ struct PaintedParagraph {
 /// Paragraphs entirely outside the range paint nothing and cache nothing,
 /// so a tall document paints its viewport alone. A paragraph's runs are
 /// reused while they were built at the same origin and color, the
-/// paragraph sits where it sat, and its layout was not built again.
+/// paragraph sits where it sat, its layout was not built again, and its
+/// paragraph-relative highlight ranges and resolved colors match.
 pub(crate) fn paint_paragraphs(
     cache: &mut Option<ParagraphCache>,
     editor: &Editor,
     origin: Point,
     color: Color,
     visible: (f32, f32),
+    highlights: &[(Range<usize>, Color)],
     out: &mut Vec<PaintOp>,
 ) {
     let stale = match cache {
@@ -872,7 +876,7 @@ pub(crate) fn paint_paragraphs(
     let cache = cache.as_mut().expect("the cache is present");
     std::mem::swap(&mut cache.paragraphs, &mut cache.scratch);
     cache.paragraphs.clear();
-    let previous = &cache.scratch;
+    let previous = &mut cache.scratch;
     let painted = &mut cache.paragraphs;
     let mut index = 0usize;
     editor.paragraphs(|paragraph| {
@@ -885,24 +889,41 @@ pub(crate) fn paint_paragraphs(
             return;
         }
         let stamp = paragraph.stamp();
-        let cached = previous
-            .iter()
-            .find(|entry| entry.index == paragraph_index && entry.y == top && entry.stamp == stamp)
-            .map(|entry| entry.runs.clone());
-        let runs = cached.unwrap_or_else(|| {
-            let absolute = Point {
-                x: origin.x + offset.x,
-                y: origin.y + offset.y,
-            };
-            Rc::new(
-                paragraph
-                    .glyph_runs_at(absolute, color)
+        let bytes = paragraph.byte_range();
+        let local_highlights = || {
+            highlights.iter().filter_map(|(range, color)| {
+                let start = range.start.max(bytes.start);
+                let end = range.end.min(bytes.end);
+                (start < end).then(|| (start - bytes.start..end - bytes.start, *color))
+            })
+        };
+        let cached = previous.iter_mut().find(|entry| {
+            entry.index == paragraph_index
+                && entry.y == top
+                && entry.stamp == stamp
+                && entry.highlights.iter().cloned().eq(local_highlights())
+        });
+        let (runs, local_highlights) = match cached {
+            Some(entry) => (
+                Rc::clone(&entry.runs),
+                std::mem::take(&mut entry.highlights),
+            ),
+            None => {
+                let local_highlights = local_highlights().collect::<Vec<_>>();
+                let absolute = Point {
+                    x: origin.x + offset.x,
+                    y: origin.y + offset.y,
+                };
+                let runs = paragraph
+                    .highlighted_glyph_runs_at(absolute, color, &local_highlights)
                     .into_iter()
                     .map(Rc::new)
-                    .collect::<Vec<_>>(),
-            )
-        });
+                    .collect::<Vec<_>>();
+                (Rc::new(runs), local_highlights)
+            }
+        };
         painted.push(PaintedParagraph {
+            highlights: local_highlights,
             index: paragraph_index,
             y: top,
             stamp,

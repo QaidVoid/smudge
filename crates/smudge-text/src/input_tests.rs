@@ -525,3 +525,46 @@ fn a_masked_preedit_cursor_sits_on_the_bullet_of_its_grapheme() {
         assert_eq!(editor.selection(), start..end, "for the cursor {cursor:?}");
     }
 }
+
+#[test]
+fn setting_a_masked_caret_range_counts_bullet_bytes() {
+    crate::TextSystem::bundled_only().install();
+    let (editor, value) = line_editor(false);
+    editor.set_text("aé中z");
+    editor.set_masked(true);
+    assert_eq!(editor.raw_text(), "••••");
+    editor.set_caret_range(crate::CaretRange {
+        anchor: 8,
+        caret: 4,
+    });
+    assert_eq!(
+        editor.caret_range(),
+        crate::CaretRange {
+            anchor: 6,
+            caret: 3
+        }
+    );
+    assert_eq!(editor.selection(), 3..6);
+    assert_eq!(editor.selected_text(), None);
+    editor.insert("Q");
+    assert_eq!(value.get(), "aQ中z");
+    assert_eq!(editor.raw_text(), "••••");
+    assert_eq!(editor.caret_range(), crate::CaretRange::at(6));
+    editor.set_caret_range(crate::CaretRange::at(10));
+    assert_eq!(editor.caret_range(), crate::CaretRange::at(9));
+    editor.insert("R");
+    assert_eq!(value.get(), "aQ中Rz");
+    editor.set_caret_range(crate::CaretRange {
+        anchor: usize::MAX,
+        caret: 1,
+    });
+    assert_eq!(
+        editor.caret_range(),
+        crate::CaretRange {
+            anchor: 15,
+            caret: 0
+        }
+    );
+    editor.insert("done");
+    assert_eq!(value.get(), "done");
+}
