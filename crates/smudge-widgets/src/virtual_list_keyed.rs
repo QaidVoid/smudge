@@ -526,7 +526,7 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
                         if let Some(at) = state.index.position(&reveal_key) {
                             let top = state.index.offset_of(at);
                             let bottom = state.index.offset_of(at + 1);
-                            wanted = if top < wanted {
+                            wanted = if top <= wanted {
                                 top
                             } else if bottom > wanted + viewport {
                                 bottom - viewport

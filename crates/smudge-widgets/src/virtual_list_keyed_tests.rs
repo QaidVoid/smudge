@@ -98,6 +98,51 @@ mod revealing {
     }
 
     #[test]
+    fn revealing_a_tall_row_at_the_viewport_top_does_not_scroll() {
+        let items: Rc<[u64]> = Rc::from([0, 1, 2]);
+        let reveal = RwSignal::new(None);
+        let request = reveal.clone();
+        let mut harness = Harness::new(640.0, 480.0, 1.0, move || {
+            virtual_list_keyed_revealing(
+                move || Rc::clone(&items),
+                |item| *item,
+                800.0,
+                |item| {
+                    panel()
+                        .height(px(800.0))
+                        .role(Role::Group)
+                        .accessible_label(format!("Key {item}"))
+                },
+                request,
+            )
+            .height(px(480.0))
+        });
+        harness.frame();
+        harness.settle();
+        let before = harness
+            .app()
+            .semantics_nodes()
+            .into_iter()
+            .find(|node| node.label.as_deref() == Some("Key 0"))
+            .expect("the first tall row is mounted at the viewport top");
+        assert_eq!(before.bounds.y0, 0.0);
+        assert_eq!(before.bounds.height(), 800.0);
+
+        reveal.set(Some(0));
+        for _ in 0..3 {
+            harness.frame();
+            let target = harness
+                .app()
+                .semantics_nodes()
+                .into_iter()
+                .find(|node| node.label.as_deref() == Some("Key 0"))
+                .expect("the revealed tall row stays mounted");
+            assert_eq!(target.bounds, before.bounds);
+            assert_eq!(reveal.get(), None);
+        }
+    }
+
+    #[test]
     fn revealing_before_the_first_frame_waits_for_the_viewport_measurement() {
         let items: Rc<[u64]> = Rc::from((0..10_000).collect::<Vec<_>>());
         let reveal = RwSignal::new(None);
