@@ -173,26 +173,31 @@ let view = markdown(&source, options);
 ## Images
 
 Enable `image` in addition to `markdown` to use the loader. Supply
-`MarkdownOptions::images` to resolve standalone images on their own
-paragraphs or in list items. The destination is passed unchanged from the
-parser. Your app decides which locations to load. For example, this
-resolver recognizes one asset name:
+`MarkdownOptions::images` to resolve images. The destination is passed
+unchanged from the parser. Your app decides which locations to load. For
+example, this resolver recognizes two asset names:
 
 ```rust
 use smudge::image::{load_image, load_image_bytes};
 use smudge::markdown::{MarkdownOptions, MarkdownSource, markdown};
 
 let source = MarkdownSource::new();
-source.push("![Weekly totals](chart)");
+source.push("![Weekly totals](chart)\n\nSales rose ![up](arrow) this week.");
 let options = MarkdownOptions::default().images(|destination| match destination {
     "chart" => load_image("assets/totals.png"),
+    "arrow" => load_image("assets/arrow.png"),
     _ => load_image_bytes(Vec::new()),
 });
 let view = markdown(&source, options);
 ```
 
-A ready image is shown at natural size, shrinking proportionally to fit
-its column. Its description is its accessible label and remains the text
-shown while loading or if a load fails. Images mixed into prose, headings,
-links or tables stay as text. On the web use a resolver that supplies
+An image alone on its paragraph or list item is a picture. When it is
+ready, it shows at its natural size and shrinks proportionally to fit its
+column. An image inside prose, a heading, a link or a table cell shows in
+the line at its natural size, scaled down to the column's width when it is
+wider, with its bottom on the baseline, and the line breaks around it. A
+press on an image inside a link follows the link. In both cases the
+description is the accessible text and the text shown while the image loads
+or if the load fails. Selecting across an inline image highlights it, and
+copying gives its description. On the web, use a resolver that supplies
 encoded bytes instead of file paths.

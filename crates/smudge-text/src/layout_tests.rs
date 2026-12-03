@@ -1201,3 +1201,87 @@ fn aligned_rtl_backgrounds_merge_at_fractional_positions() {
         assert!((rects[0].0.x1 - 7.3 - width).abs() < 0.01);
     }
 }
+
+#[test]
+fn text_flows_around_an_inline_box() {
+    setup();
+    let style = TextStyle::default();
+    let before = "aaa bbb ";
+    let description = "a long description";
+    let text = format!("{before}{description} ccc");
+    let image_end = before.len() + description.len();
+    let boxed = crate::layout::SpanFont {
+        inline_box: Some(Size {
+            width: 40.0,
+            height: 30.0,
+        }),
+        ..crate::layout::SpanFont::default()
+    };
+    let spans = [
+        (0..before.len(), crate::layout::SpanFont::default()),
+        (before.len()..image_end, boxed),
+        (image_end..text.len(), crate::layout::SpanFont::default()),
+    ];
+    let layout = crate::layout::RichLayout::new(&text, &style, &spans, None, Default::default());
+    let plain = TextLayout::new(&format!("{before} ccc"), &style, None).size();
+    let size = layout.size();
+    let [(rect, span)] = layout.inline_boxes(Point::default())[..] else {
+        panic!("one inline box is laid out");
+    };
+    assert_eq!(span, 1);
+    assert!((rect.width() - 40.0).abs() < 0.01 && (rect.height() - 30.0).abs() < 0.01);
+    assert!(
+        (size.width - plain.width - 40.0).abs() < 0.5,
+        "the box adds its width and the description adds none: {} against {}",
+        size.width,
+        plain.width
+    );
+    assert!(size.height >= 30.0);
+    let after =
+        parley::Cursor::from_byte_index(&layout.layout, image_end, parley::Affinity::Downstream);
+    assert!(after.geometry(&layout.layout, 0.0).x0 as f32 >= rect.x1 - 0.5);
+    assert_eq!(layout.span_at(rect.x0 + 1.0, rect.y0 + 1.0), Some(1));
+
+    let wrapped = crate::layout::RichLayout::new(
+        &text,
+        &style,
+        &spans,
+        Some(plain.width.max(rect.x0) + 1.0),
+        Default::default(),
+    );
+    let [(moved, _)] = wrapped.inline_boxes(Point::default())[..] else {
+        panic!("one inline box is laid out");
+    };
+    assert!(
+        moved.x0.abs() < 0.01,
+        "a box that does not fit moves to the next line"
+    );
+    assert!(moved.y0 > 0.0);
+}
+
+#[test]
+fn min_content_with_an_inline_box_is_its_visible_text_alone() {
+    setup();
+    let style = TextStyle::default();
+    let text = "wide image";
+    let boxed = crate::layout::SpanFont {
+        inline_box: Some(Size {
+            width: 300.0,
+            height: 20.0,
+        }),
+        ..crate::layout::SpanFont::default()
+    };
+    let spans = [
+        (0..4, crate::layout::SpanFont::default()),
+        (4..5, crate::layout::SpanFont::default()),
+        (5..text.len(), boxed),
+    ];
+    let layout =
+        crate::layout::RichLayout::new(text, &style, &spans, Some(0.0), Default::default());
+    let word = TextLayout::new("wide", &style, None).size().width;
+    assert!(
+        (layout.size().width - word).abs() < 0.5,
+        "min content {} against the word's {word}",
+        layout.size().width
+    );
+}

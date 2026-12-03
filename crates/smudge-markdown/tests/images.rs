@@ -159,21 +159,118 @@ fn failed_standalone_image_keeps_its_description() {
     );
 }
 
+fn paragraph(harness: &mut Harness, starts: &str) -> SemanticsNode {
+    harness
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| {
+            node.value
+                .as_deref()
+                .is_some_and(|value| value.starts_with(starts))
+        })
+        .expect("the paragraph projects its text")
+}
+
 #[test]
-fn prose_headings_tables_and_links_do_not_call_the_resolver() {
+fn an_inline_image_sizes_its_span_to_the_image_once_it_loads() {
     let doc = MarkdownSource::new();
-    doc.push("See ![A](a) below.\n\n# ![B](b)\n\n| ![C](c) |\n| --- |\n\n[![D](d)](link)\n");
+    doc.push("See ![a chart](chart.png) here");
+    let storage = Rc::new(RefCell::new(None));
+    let record = Rc::clone(&storage);
+    let calls = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&calls);
+    let (mut h, wake) = view(
+        &doc,
+        MarkdownOptions::default().images(move |destination| {
+            assert_eq!(destination, "chart.png");
+            counted.set(counted.get() + 1);
+            load_into(&record, WIDE)
+        }),
+        300.0,
+        1.0,
+    );
+    for _ in 0..8 {
+        if storage.borrow().is_some() {
+            break;
+        }
+        h.frame();
+    }
+    if storage
+        .borrow()
+        .as_ref()
+        .expect("the image resolved")
+        .state()
+        == LoadState::Loading
+    {
+        let loading = paragraph(&mut h, "See").bounds;
+        assert!(loading.height() < 40.0, "{loading:?}");
+    }
+    wait_for_result(&mut h, &wake, &storage);
+    let text = paragraph(&mut h, "See");
+    assert_eq!(text.value.as_deref(), Some("See a chart here"));
+    let rect = text.bounds;
+    assert!(rect.height() >= 40.0, "{rect:?}");
+    let blue = (rect.x0 as u32..rect.x1 as u32)
+        .filter(|x| h.pixel(*x, rect.y0 as u32 + 2) == Some(BLUE))
+        .count();
+    assert!((79..=80).contains(&blue), "{blue} blue columns");
+    assert!(
+        h.app()
+            .semantics_nodes()
+            .iter()
+            .all(|node| node.role != Role::Image)
+    );
+
+    doc.push(" and more");
+    h.settle();
+    assert_eq!(
+        paragraph(&mut h, "See").value.as_deref(),
+        Some("See a chart here and more")
+    );
+    assert_eq!(
+        calls.get(),
+        1,
+        "the image source survives the paragraph's update"
+    );
+    assert!(matches!(
+        storage
+            .borrow()
+            .as_ref()
+            .expect("the image resolved")
+            .state(),
+        LoadState::Ready(_)
+    ));
+    let rect = paragraph(&mut h, "See").bounds;
+    assert!(rect.height() >= 40.0, "{rect:?}");
+}
+
+#[test]
+fn images_in_headings_tables_and_links_resolve_inline() {
+    let doc = MarkdownSource::new();
+    doc.push(
+        "# ![B](b)
+
+| ![C](c) |
+| --- |
+
+[![D](d)](link) and text
+",
+    );
+    let resolved = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&resolved);
     let (mut h, _) = view(
         &doc,
-        MarkdownOptions::default().images(|path| panic!("unexpected image: {path}")),
-        170.0,
+        MarkdownOptions::default().images(move |path| {
+            record.borrow_mut().push(path.to_owned());
+            load_image_bytes(WIDE)
+        }),
+        300.0,
         1.0,
     );
     h.settle();
-    let with = h.png();
-    let (mut plain, _) = view(&doc, MarkdownOptions::default(), 170.0, 1.0);
-    plain.settle();
-    assert_eq!(with, plain.png());
+    resolved.borrow_mut().sort();
+    assert_eq!(&*resolved.borrow(), &["b", "c", "d"]);
 }
 
 #[test]
@@ -333,4 +430,49 @@ fn scrolling_away_and_back_resolves_a_remounted_image() {
     assert_eq!(count.get(), 2);
     wait_for_result(&mut h, &wake, &storage);
     let _ = named_image(&mut h, "Chart");
+}
+
+#[test]
+fn a_press_on_a_linked_inline_image_follows_the_link() {
+    for (markdown_text, alt) in [
+        ("Go [![chart](a.png)](one) now", "chart"),
+        ("Go [![](a.png)](one) now", ""),
+    ] {
+        let doc = MarkdownSource::new();
+        doc.push(markdown_text);
+        let storage = Rc::new(RefCell::new(None));
+        let record = Rc::clone(&storage);
+        let followed = Rc::new(RefCell::new(Vec::new()));
+        let follow = Rc::clone(&followed);
+        let (mut h, wake) = view(
+            &doc,
+            MarkdownOptions::default()
+                .images(move |_| load_into(&record, WIDE))
+                .on_link(move |destination| follow.borrow_mut().push(destination.to_owned())),
+            300.0,
+            1.0,
+        );
+        wait_for_result(&mut h, &wake, &storage);
+        let rect = paragraph(&mut h, "Go").bounds;
+        assert_eq!(
+            paragraph(&mut h, "Go").value.as_deref(),
+            Some(format!("Go {alt} now").as_str())
+        );
+        let y = rect.y0 as u32 + 10;
+        let blue: Vec<u32> = (rect.x0 as u32..rect.x1 as u32)
+            .filter(|x| h.pixel(*x, y) == Some(BLUE))
+            .collect();
+        assert!(blue.len() >= 79, "the image shows for {alt:?}: {blue:?}");
+        let middle = smudge_core::geometry::Point {
+            x: blue[blue.len() / 2] as f32,
+            y: y as f32,
+        };
+        h.click(middle);
+        h.settle();
+        assert_eq!(
+            &*followed.borrow(),
+            &["one"],
+            "a press on the image with description {alt:?} follows its link"
+        );
+    }
 }

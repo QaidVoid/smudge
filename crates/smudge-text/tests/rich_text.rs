@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use insta::assert_binary_snapshot;
 use smudge_core::element::{Element, TOOLTIP_DELAY};
-use smudge_core::geometry::{Color, Point, Size};
+use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::style::{Align, px};
@@ -898,4 +898,181 @@ fn a_paragraph_with_backgrounds_and_strikes_draws_as_designed() {
     });
     harness.frame();
     assert_binary_snapshot!(".png", harness.png());
+}
+
+/// A paragraph with a 24 by 16 blue image in place of "passing badge",
+/// selectable in a scope whose clipboard the test reads.
+fn badge_paragraph() -> (Harness, smudge_core::clipboard::MemoryClipboard) {
+    use smudge_core::image::Image;
+    use smudge_text::{InlineImage, SelectableExt, selection_scope};
+
+    TextSystem::bundled_only().install();
+    let blue = Image::from_premultiplied_rgba(24, 16, [23, 63, 199, 255].repeat(24 * 16))
+        .expect("the buffer holds every pixel");
+    let mut harness = Harness::new(WINDOW.0, WINDOW.1, 1.0, move || {
+        let blue = blue.clone();
+        selection_scope(
+            || Rc::from([0]),
+            |_: &i32| String::from("Build passing badge today."),
+            move || {
+                let blue = blue.clone();
+                panel()
+                    .column()
+                    .align_items(Align::Start)
+                    .padding(px(INSET))
+                    .child(
+                        rich_text(move || {
+                            Rc::from([
+                                plain("Build "),
+                                Span::image(
+                                    "passing badge",
+                                    InlineImage {
+                                        image: blue.clone(),
+                                        size: Size {
+                                            width: 24.0,
+                                            height: 16.0,
+                                        },
+                                    },
+                                ),
+                                plain(" today."),
+                            ])
+                        })
+                        .selectable(0),
+                    )
+            },
+        )
+    });
+    let clipboard = smudge_core::clipboard::MemoryClipboard::default();
+    harness.app().set_clipboard(Box::new(clipboard.clone()));
+    harness.settle();
+    (harness, clipboard)
+}
+
+/// The rectangles of the frame's image operations and of its selection
+/// highlights.
+fn images_and_highlights(harness: &mut Harness) -> (Vec<Rect>, Vec<Rect>) {
+    use smudge_core::paint::{DisplayItem, PaintOp};
+
+    let frame = harness.app().frame();
+    let mut images = Vec::new();
+    let mut highlights = Vec::new();
+    for item in frame.list.items() {
+        match item {
+            DisplayItem::Op(PaintOp::Image { rect, .. }) => images.push(*rect),
+            DisplayItem::Op(PaintOp::FillRect { rect, color, .. }) if color.a == 96 => {
+                highlights.push(*rect)
+            }
+            _ => {}
+        }
+    }
+    (images, highlights)
+}
+
+#[test]
+fn an_inline_image_flows_in_the_line_and_selects_as_one_unit() {
+    use smudge_core::clipboard::Clipboard;
+    use smudge_core::input::{ClipboardAction, InputEvent};
+
+    let (mut harness, mut clipboard) = badge_paragraph();
+    let label = harness
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.role == Role::Label)
+        .expect("the paragraph projects");
+    assert_eq!(label.value.as_deref(), Some("Build passing badge today."));
+    let (images, highlights) = images_and_highlights(&mut harness);
+    let [image] = images[..] else {
+        panic!("one image paints: {images:?}");
+    };
+    assert!(highlights.is_empty());
+    assert!((image.width() - 24.0).abs() < 0.01 && (image.height() - 16.0).abs() < 0.01);
+    assert!(
+        image.x0 > label.bounds.x0 + 10.0,
+        "the image follows the first word"
+    );
+    assert!(
+        label.bounds.x1 < image.x1 + 60.0,
+        "the description takes no width: {label:?} {image:?}"
+    );
+
+    let y = (image.y0 + image.y1) / 2.0;
+    harness.button_down(Point {
+        x: image.x0 + 3.0,
+        y,
+    });
+    let end = Point {
+        x: image.x1 - 3.0,
+        y,
+    };
+    harness.move_to(end);
+    harness.button_up(end);
+    harness.settle();
+    let selection = harness
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.role == Role::Label)
+        .and_then(|node| node.text_selection)
+        .expect("the drag selects");
+    assert_eq!(
+        (selection.anchor.byte, selection.focus.byte),
+        (6, 6 + "passing badge".len()),
+        "a drag across the image selects its whole span"
+    );
+    harness.event(InputEvent::Clipboard(ClipboardAction::Copy));
+    assert_eq!(clipboard.get().as_deref(), Some("passing badge"));
+    let (_, highlights) = images_and_highlights(&mut harness);
+    assert!(
+        highlights.contains(&image),
+        "the selection highlights the image: {highlights:?}"
+    );
+    harness.assert_matches_full_repaint();
+    assert_binary_snapshot!(".png", harness.png());
+}
+
+#[test]
+fn an_inline_image_wider_than_its_paragraph_scales_down_to_fit() {
+    use smudge_core::image::Image;
+    use smudge_text::InlineImage;
+
+    let wide = Image::from_premultiplied_rgba(4, 2, [23, 63, 199, 255].repeat(8))
+        .expect("the buffer holds every pixel");
+    let mut harness = shaped_harness(
+        move || {
+            Rc::from([
+                plain("A "),
+                Span::image(
+                    "wide chart",
+                    InlineImage {
+                        image: wide.clone(),
+                        size: Size {
+                            width: 400.0,
+                            height: 100.0,
+                        },
+                    },
+                ),
+                plain(" below."),
+            ])
+        },
+        |paragraph| paragraph.width(px(200.0)),
+    );
+    harness.frame();
+    let (images, _) = images_and_highlights(&mut harness);
+    let [image] = images[..] else {
+        panic!("one image paints: {images:?}");
+    };
+    assert!(
+        (image.width() - 200.0).abs() < 0.01 && (image.height() - 50.0).abs() < 0.01,
+        "{image:?}"
+    );
+    let (left, _, right, _) = paragraph_rect(&harness);
+    assert!(
+        right - left <= 200.0 + 0.01,
+        "the paragraph keeps its width"
+    );
+    assert!(
+        image.x0 >= left - 0.01 && image.x1 <= right + 0.01,
+        "{image:?}"
+    );
 }

@@ -1,6 +1,6 @@
 //! The widget that shows a [`MarkdownSource`].
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use pulldown_cmark::Alignment;
@@ -8,7 +8,7 @@ use pulldown_cmark::Alignment;
 use smudge_core::element::{AnyElement, Element, IntoElement, Slot, for_each};
 use smudge_core::geometry::{Point, Size};
 use smudge_core::path::{LineCap, LineJoin, Path, Stroke};
-use smudge_core::reactive::{Memo, RenderEffect, RwSignal, prelude::*};
+use smudge_core::reactive::{Memo, Owner, RenderEffect, RwSignal, prelude::*};
 use smudge_core::semantics::{Announcer, Politeness, Role};
 use smudge_core::style::{Align, Display, Justify, Track, pct, px};
 use smudge_core::theme::{ColorToken, RadiusToken};
@@ -16,8 +16,8 @@ use smudge_core::widget::{Panel, panel};
 use smudge_core::window;
 use smudge_image::ImageSource;
 use smudge_text::{
-    FontWeight, RichText, RichTextExt, SelectableExt, Span, SpanStyle, current_text_style, label,
-    rich_text, selection_scope_appending,
+    FontWeight, InlineImage, RichText, RichTextExt, SelectableExt, Span, SpanStyle,
+    current_text_style, label, rich_text, selection_scope_appending,
 };
 use smudge_widgets::{
     ScrollAxis, ScrollExt, button, canvas, image, row, scroll, virtual_column_keyed,
@@ -30,7 +30,7 @@ use crate::source::{
 
 /// What a click on a link runs, with the link's destination.
 type LinkHandler = Rc<dyn Fn(&str)>;
-/// What a mounted standalone image calls with its parsed destination.
+/// What a mounted image calls with its parsed destination.
 type ImageResolver = Rc<dyn Fn(&str) -> ImageSource>;
 
 /// How a [`markdown`] or [`markdown_blocks`] view behaves, built with its methods.
@@ -49,7 +49,7 @@ pub struct MarkdownOptions {
     follow: Option<RwSignal<bool>>,
     /// What a click on a link runs.
     on_link: Option<LinkHandler>,
-    /// How the view resolves the standalone images it mounts.
+    /// How the view resolves the images it mounts.
     images: Option<ImageResolver>,
     /// Whether a screen reader speaks each block as it completes.
     announce: bool,
@@ -134,13 +134,16 @@ impl MarkdownOptions {
         self
     }
 
-    /// Resolves a standalone image destination when its block mounts.
+    /// Resolves an image destination when the text holding it mounts.
     ///
     /// The resolver decides which destinations to load and how to load them.
-    /// A ready image displays at its natural size or shrinks to the text
-    /// column's width, keeping its aspect ratio. Until it is ready, or if it
-    /// fails, the description shows as text. Images mixed into prose,
-    /// headings, links and table cells always show as text.
+    /// A ready image alone on its paragraph or list item displays at its
+    /// natural size or shrinks to the text column's width, keeping its
+    /// aspect ratio. A ready image inside prose, a heading, a link or a table
+    /// cell shows in the line at its natural size, or scaled down to the
+    /// text's width when it is wider, its bottom on the baseline. Until it
+    /// is ready, or if it fails, the description shows as text, and it stays
+    /// the text a screen reader reads and a copy takes.
     ///
     /// A streamed update resolves an image again only when its destination
     /// changes or it mounts again, for example after scrolling away.
@@ -190,7 +193,7 @@ const GAP: f32 = 8.0;
 /// chips, links, lists, read-only task checkboxes, block quotes, code blocks,
 /// thematic breaks and tables with aligned columns render.
 /// HTML shows as its source. By default an image shows as its description.
-/// Use [`MarkdownOptions::images`] to load standalone images.
+/// Use [`MarkdownOptions::images`] to load images.
 ///
 /// ```
 /// use smudge_markdown::{MarkdownOptions, MarkdownSource, markdown};
@@ -758,7 +761,7 @@ impl View {
             .column()
             .width(pct(100.0))
             .child(
-                self.leaf(path, 1.0)
+                self.leaf_with(path, 1.0, false)
                     .hidden(move || fallback.get().is_some()),
             )
             .child(
@@ -783,6 +786,13 @@ impl View {
     /// update in place while the block stays open, set at `scale` times the
     /// ambient font size.
     fn leaf(&self, path: Rc<[u32]>, scale: f32) -> Element<RichText> {
+        self.leaf_with(path, scale, true)
+    }
+
+    /// The paragraph [`View::leaf`] builds, which shows the images inside
+    /// it in its text when `inline_images` is set and the view resolves
+    /// images, and their descriptions otherwise.
+    fn leaf_with(&self, path: Rc<[u32]>, scale: f32, inline_images: bool) -> Element<RichText> {
         let nodes = self.nodes.clone();
         let at = Rc::clone(&path);
         let runs =
@@ -795,6 +805,8 @@ impl View {
             link_hints: self.options.link_hints,
             code_chips: key.as_ref().is_none_or(|leaf| leaf.line.is_none()),
             code_size: current_text_style().size * scale * INLINE_CODE_SCALE,
+            images: self.options.images.clone().filter(|_| inline_images),
+            loaded: RefCell::new(Vec::new()),
         };
         let text = rich_text(move || runs.with(|runs| inlines.spans(runs)));
         match key {
@@ -815,14 +827,24 @@ struct Inlines {
     code_chips: bool,
     /// The font size of inline code.
     code_size: f32,
+    /// How the paragraph resolves the images inside it, or `None` to show
+    /// their descriptions.
+    images: Option<ImageResolver>,
+    /// The source of each image destination in the paragraph, resolved once
+    /// while the destination stays.
+    loaded: RefCell<Vec<(String, ImageSource)>>,
 }
 
 impl Inlines {
     /// The spans that show `runs`. The runs of one link share one handler,
     /// so the paragraph keeps them one link where styles divide it.
+    ///
+    /// The runs of an image that has loaded join into one span that shows
+    /// the image in place of its description.
     fn spans(&self, runs: &[Inline]) -> Rc<[Span]> {
         let mut current: Option<(u32, Rc<dyn Fn()>)> = None;
-        runs.iter()
+        let plain: Vec<Span> = runs
+            .iter()
             .map(|run| {
                 let link = match (&run.link, &self.on_link) {
                     (Some(dest), Some(on_link)) => match &current {
@@ -857,7 +879,72 @@ impl Inlines {
                     },
                 )
             })
-            .collect()
+            .collect();
+        let mut spans: Vec<Span> = Vec::with_capacity(runs.len());
+        let mut shown_image = 0;
+        for (run, mut span) in runs.iter().zip(plain) {
+            let image = run
+                .image
+                .as_deref()
+                .and_then(|destination| self.image(destination));
+            match (image, spans.last_mut()) {
+                (Some(_), Some(last)) if shown_image == run.image_number => {
+                    last.text.push_str(&run.text);
+                }
+                (Some(image), _) => {
+                    span.image = Some(image);
+                    shown_image = run.image_number;
+                    spans.push(span);
+                }
+                (None, _) => {
+                    shown_image = 0;
+                    spans.push(span);
+                }
+            }
+        }
+        if self.images.is_some() {
+            self.loaded.borrow_mut().retain(|(destination, _)| {
+                runs.iter()
+                    .any(|run| run.image.as_deref() == Some(destination.as_str()))
+            });
+        }
+        Rc::from(spans)
+    }
+
+    /// The image at `destination` sized in logical pixels, once it has
+    /// loaded. The first call for a destination resolves it under the
+    /// paragraph's widget, so the load lives as long as the paragraph keeps
+    /// the destination.
+    fn image(&self, destination: &str) -> Option<InlineImage> {
+        let resolve = self.images.as_ref()?;
+        let known = self
+            .loaded
+            .borrow()
+            .iter()
+            .find(|(known, _)| known == destination)
+            .map(|(_, source)| source.clone());
+        let source = match known {
+            Some(source) => source,
+            None => {
+                let source = match Owner::widget_binding() {
+                    Some(owner) => owner.with(|| resolve(destination)),
+                    None => resolve(destination),
+                };
+                self.loaded
+                    .borrow_mut()
+                    .push((destination.to_owned(), source.clone()));
+                source
+            }
+        };
+        let image = source.image()?;
+        let scale = window::scale();
+        Some(InlineImage {
+            size: Size {
+                width: image.width() as f32 / scale,
+                height: image.height() as f32 / scale,
+            },
+            image,
+        })
     }
 }
 

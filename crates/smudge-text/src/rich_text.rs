@@ -21,6 +21,7 @@ use std::rc::Rc;
 use parley::{FontFamily, FontWeight};
 use smudge_core::element::{Element, Value};
 use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
+use smudge_core::image::Image;
 use smudge_core::paint::{GlyphRun, PaintOp};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, Semantics, TextSelection};
@@ -45,6 +46,29 @@ pub struct Span {
     pub text: String,
     /// What the span sets over the paragraph's style.
     pub style: SpanStyle,
+    /// The image that stands in for the text, or `None` to show the text.
+    ///
+    /// The text stays in the paragraph's text, so selection, copy and a
+    /// screen reader still read it, but it takes no space: the image takes
+    /// its place, flowing with the line as one unit. Changing only the image
+    /// repaints. Changing its size lays the paragraph out again.
+    pub image: Option<InlineImage>,
+}
+
+/// An image shown inline in a [`rich_text`] paragraph, in place of a span's
+/// text.
+///
+/// Its bottom sits on the line's baseline. A selection that covers the span
+/// highlights the image, and a press on it lands on the whole span.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlineImage {
+    /// The pixels, stretched over the image's box.
+    pub image: Image,
+    /// The size of the image's box in logical pixels, which is the most it
+    /// takes: when the paragraph is offered less width than this, the box
+    /// scales down to that width, keeping its aspect ratio, and the line
+    /// breaks around the scaled box.
+    pub size: Size,
 }
 
 impl Span {
@@ -53,6 +77,33 @@ impl Span {
         Span {
             text: text.into(),
             style,
+            image: None,
+        }
+    }
+
+    /// Creates a span that shows `image` in place of `description`, which
+    /// selection, copy and a screen reader read instead.
+    ///
+    /// ```
+    /// use smudge_core::geometry::Size;
+    /// use smudge_core::image::Image;
+    /// use smudge_text::{InlineImage, Span};
+    ///
+    /// let pixels = Image::from_premultiplied_rgba(1, 1, vec![0, 0, 255, 255])
+    ///     .expect("one pixel fills the buffer");
+    /// let badge = Span::image(
+    ///     "build passing",
+    ///     InlineImage {
+    ///         image: pixels,
+    ///         size: Size { width: 16.0, height: 16.0 },
+    ///     },
+    /// );
+    /// ```
+    pub fn image(description: impl Into<String>, image: InlineImage) -> Span {
+        Span {
+            text: description.into(),
+            style: SpanStyle::default(),
+            image: Some(image),
         }
     }
 
@@ -71,6 +122,7 @@ impl Span {
                 link: Some(Rc::new(smudge_core::hot::wrap(handler))),
                 ..SpanStyle::default()
             },
+            image: None,
         }
     }
 }
@@ -283,8 +335,11 @@ pub(crate) fn span_change(old: &[Span], new: &[Span]) -> SpanChange {
     }
     let mut change = SpanChange::Nothing;
     for (old, new) in old.iter().zip(new) {
-        if old.text != new.text || span_font(&old.style) != span_font(&new.style) {
+        if old.text != new.text || span_font(old) != span_font(new) {
             return SpanChange::Layout;
+        }
+        if old.image != new.image {
+            change = SpanChange::Colors;
         }
         if old.style.color != new.style.color
             || old.style.background != new.style.background
@@ -296,14 +351,17 @@ pub(crate) fn span_change(old: &[Span], new: &[Span]) -> SpanChange {
     change
 }
 
-/// The font style `style` sets, which is what the layout depends on.
-fn span_font(style: &SpanStyle) -> SpanFont {
+/// The font style `span` sets and the size of its image, which is what the
+/// layout depends on.
+fn span_font(span: &Span) -> SpanFont {
+    let style = &span.style;
     SpanFont {
         weight: style.weight,
         italic: style.italic,
         monospace: style.monospace,
         underline: style.link.is_some(),
         size: style.size,
+        inline_box: span.image.as_ref().map(|image| image.size),
     }
 }
 
@@ -370,18 +428,19 @@ impl RichText {
         *self.painted.borrow_mut() = None;
     }
 
-    /// Shapes the spans when no layout is kept, and breaks its lines at
+    /// Shapes the spans when no layout is kept or its inline boxes need
+    /// another size at `max_width`, and breaks its lines at
     /// `max_width`.
     fn shape_and_break(&mut self, max_width: Option<f32>) {
         let mut layout = self.layout.borrow_mut();
         match &mut *layout {
-            Some(layout) => layout.rebreak(max_width),
-            None => {
+            Some(layout) if layout.boxes_fit(max_width) => layout.rebreak(max_width),
+            _ => {
                 let fonts: Vec<(Range<usize>, SpanFont)> = self
                     .ranges
                     .iter()
                     .zip(self.spans.iter())
-                    .map(|(range, span)| (range.clone(), span_font(&span.style)))
+                    .map(|(range, span)| (range.clone(), span_font(span)))
                     .collect();
                 *layout = Some(RichLayout::new(
                     &self.text,
@@ -572,10 +631,11 @@ impl Widget for RichText {
                 }
             }
             let (runs, underlines) = rich_glyph_runs(layout, origin, &colors);
-            let mut ops: Vec<PaintOp> = runs
-                .into_iter()
-                .map(|run: GlyphRun| PaintOp::Glyphs(Rc::new(run)))
-                .collect();
+            let mut ops: Vec<PaintOp> = self.image_ops(layout, origin);
+            ops.extend(
+                runs.into_iter()
+                    .map(|run: GlyphRun| PaintOp::Glyphs(Rc::new(run))),
+            );
             ops.extend(
                 underlines
                     .into_iter()
@@ -625,6 +685,60 @@ impl Widget for RichText {
         }
         if let Some(painted) = painted.as_ref() {
             out.extend(painted.ops.iter().cloned());
+        }
+        if let Some(range) = &self.selected {
+            self.paint_selected_images(layout, scope_range(*range), cx, out);
+        }
+    }
+}
+
+impl RichText {
+    /// Returns an operation that paints each span's image over its inline
+    /// box, offset by `origin`.
+    fn image_ops(&self, layout: &RichLayout, origin: Point) -> Vec<PaintOp> {
+        if self.spans.iter().all(|span| span.image.is_none()) {
+            return Vec::new();
+        }
+        layout
+            .inline_boxes(origin)
+            .into_iter()
+            .filter_map(|(rect, span)| {
+                let image = self.spans.get(span)?.image.as_ref()?;
+                Some(PaintOp::Image {
+                    rect,
+                    radius: Corners::ZERO,
+                    image: image.image.clone(),
+                    tint: None,
+                })
+            })
+            .collect()
+    }
+
+    /// Highlights the inline box of every span that `range` of the joined
+    /// text covers, over its image.
+    fn paint_selected_images(
+        &self,
+        layout: &RichLayout,
+        range: Range<usize>,
+        cx: &PaintCx<'_>,
+        out: &mut Vec<PaintOp>,
+    ) {
+        if range.is_empty() || self.spans.iter().all(|span| span.image.is_none()) {
+            return;
+        }
+        let color = crate::selection::selection_color(cx);
+        for (rect, span) in layout.inline_boxes(cx.content.origin()) {
+            let covered = self
+                .ranges
+                .get(span)
+                .is_some_and(|text| text.start < range.end && range.start < text.end);
+            if covered {
+                out.push(PaintOp::FillRect {
+                    rect,
+                    radius: Corners::ZERO,
+                    color,
+                });
+            }
         }
     }
 }

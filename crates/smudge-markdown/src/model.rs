@@ -112,6 +112,12 @@ pub(crate) struct Inline {
     /// outside a link, which tells the runs of one link that its styles
     /// divide from the runs of a neighbouring link to the same place.
     pub(crate) link_number: u32,
+    /// The destination of the image whose description the run is part of,
+    /// if any.
+    pub(crate) image: Option<String>,
+    /// Which image of its block the run describes, counted from 1, or 0
+    /// outside an image, which tells two neighbouring images apart.
+    pub(crate) image_number: u32,
 }
 
 impl Inline {
@@ -124,6 +130,8 @@ impl Inline {
             && self.code == other.code
             && self.link == other.link
             && self.link_number == other.link_number
+            && self.image == other.image
+            && self.image_number == other.image_number
     }
 }
 
@@ -703,6 +711,7 @@ impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Reader<'a, I> {
         let mut runs: Vec<Inline> = Vec::new();
         let mut open: Vec<Tag<'a>> = Vec::new();
         let mut links = 0u32;
+        let mut images = 0u32;
         let mut image = None;
         let mut standalone = true;
         while let Some(event) = self.peek() {
@@ -733,10 +742,18 @@ impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Reader<'a, I> {
                     if matches!(tag, Tag::Link { .. }) {
                         links += 1;
                     }
+                    if matches!(tag, Tag::Image { .. }) {
+                        images += 1;
+                    }
                     open.push(tag);
                     continue;
                 }
                 Event::End(_) => {
+                    if let Some(Tag::Image { .. }) = open.last()
+                        && runs.last().is_none_or(|run| run.image_number != images)
+                    {
+                        runs.push(styled_run(&open, String::new(), false, (links, images)));
+                    }
                     open.pop();
                     continue;
                 }
@@ -760,19 +777,36 @@ impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Reader<'a, I> {
             if open.is_empty() && !text.trim().is_empty() {
                 standalone = false;
             }
-            push_run(&mut runs, &open, text, code, links);
+            push_run(&mut runs, &open, text, code, (links, images));
         }
         (runs, image.filter(|_| standalone))
     }
 }
 
 /// Appends `text` in the style the `open` inline elements give it to
-/// `runs`, joining the last run when the styles match. `links` counts the
-/// links begun so far, which numbers the one `text` sits in.
-fn push_run(runs: &mut Vec<Inline>, open: &[Tag<'_>], text: String, code: bool, links: u32) {
+/// `runs`, joining the last run when the styles match. The last argument
+/// holds the links and the images begun so far, which number the ones `text`
+/// sits in.
+fn push_run(
+    runs: &mut Vec<Inline>,
+    open: &[Tag<'_>],
+    text: String,
+    code: bool,
+    (links, images): (u32, u32),
+) {
     if text.is_empty() {
         return;
     }
+    let run = styled_run(open, text, code, (links, images));
+    match runs.last_mut() {
+        Some(last) if last.same_style(&run) => last.text.push_str(&run.text),
+        _ => runs.push(run),
+    }
+}
+
+/// A run of `text` in the style the `open` inline elements give it, in the
+/// link and the image the counts of those begun so far number.
+fn styled_run(open: &[Tag<'_>], text: String, code: bool, (links, images): (u32, u32)) -> Inline {
     let mut run = Inline {
         text,
         code,
@@ -787,13 +821,14 @@ fn push_run(runs: &mut Vec<Inline>, open: &[Tag<'_>], text: String, code: bool, 
                 run.link = Some(dest_url.to_string());
                 run.link_number = links;
             }
+            Tag::Image { dest_url, .. } => {
+                run.image = Some(dest_url.to_string());
+                run.image_number = images;
+            }
             _ => {}
         }
     }
-    match runs.last_mut() {
-        Some(last) if last.same_style(&run) => last.text.push_str(&run.text),
-        _ => runs.push(run),
-    }
+    run
 }
 
 /// A heading level as a number from 1 to 6.

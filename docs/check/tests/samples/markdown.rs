@@ -63,14 +63,15 @@ fn link_hints() {
 }
 
 #[test]
-fn resolving_a_standalone_image() {
+fn resolving_images() {
     use smudge::image::{load_image, load_image_bytes};
     use smudge::markdown::{MarkdownOptions, MarkdownSource, markdown};
 
     let source = MarkdownSource::new();
-    source.push("![Weekly totals](chart)");
+    source.push("![Weekly totals](chart)\n\nSales rose ![up](arrow) this week.");
     let options = MarkdownOptions::default().images(|destination| match destination {
         "chart" => load_image("assets/totals.png"),
+        "arrow" => load_image("assets/arrow.png"),
         _ => load_image_bytes(Vec::new()),
     });
     let view = markdown(&source, options);

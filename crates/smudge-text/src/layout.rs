@@ -988,6 +988,9 @@ pub(crate) struct SpanFont {
     pub(crate) underline: bool,
     /// The font size in logical pixels, or `None` for the base style's.
     pub(crate) size: Option<f32>,
+    /// The size in logical pixels of the box that stands in for the span's
+    /// text, or `None` when the span shows its text.
+    pub(crate) inline_box: Option<Size>,
 }
 
 /// A block of text whose spans each set their own font style, laid out in
@@ -1000,12 +1003,19 @@ pub(crate) struct SpanFont {
 pub(crate) struct RichLayout {
     /// The shaped and line-broken text.
     pub(crate) layout: parley::Layout<u32>,
+    /// The index and the byte range of every span an inline box stands in
+    /// for, with the box's natural size.
+    boxed: Vec<(usize, Range<usize>, Size)>,
+    /// The width the inline boxes were scaled to fit, or `None` when they
+    /// keep their natural size.
+    boxed_width: Option<f32>,
 }
 
 impl RichLayout {
     /// Lays out `text` with `base`, giving the byte range of each span the
     /// font style it sets, and wraps lines at `max_width` logical pixels, or
-    /// not at all when it is `None`.
+    /// not at all when it is `None`. An inline box wider than `max_width` is
+    /// scaled down to it, keeping its aspect ratio.
     ///
     /// The spans' ranges must lie on character boundaries of `text`.
     ///
@@ -1061,10 +1071,22 @@ impl RichLayout {
                 if let Some(size) = font.size {
                     builder.push(StyleProperty::FontSize(size), range.clone());
                 }
+                if let Some(size) = font.inline_box {
+                    push_inline_box(&mut builder, index, range.clone(), fitted(size, max_width));
+                }
             }
             let mut layout = builder.build(text);
             layout.break_all_lines(max_width);
-            RichLayout { layout }
+            let boxed = spans
+                .iter()
+                .enumerate()
+                .filter_map(|(index, (range, font))| Some((index, range.clone(), font.inline_box?)))
+                .collect();
+            RichLayout {
+                layout,
+                boxed,
+                boxed_width: max_width,
+            }
         })
     }
 
@@ -1171,18 +1193,103 @@ impl RichLayout {
     }
 
     /// Returns the span under the point `(x, y)`, relative to the layout's
-    /// top left, or `None` when the point is over no glyph.
+    /// top left, or `None` when the point is over no glyph and no inline box.
     ///
     /// parley maps a point above the first line to that line, and one below
     /// the last line to that one, so the point is checked against the text's
     /// height first.
     pub(crate) fn span_at(&self, x: f32, y: f32) -> Option<usize> {
+        if let Some((_, span)) = self.inline_box_at(x, y) {
+            return Some(span);
+        }
         if !(0.0..self.layout.height()).contains(&y) {
             return None;
         }
         let (cluster, _) = parley::Cluster::from_point_exact(&self.layout, x, y)?;
         Some(cluster.style().brush as usize)
     }
+
+    /// Returns the rectangle of every inline box, offset by `origin`, with
+    /// the index of the span it stands in for.
+    pub(crate) fn inline_boxes(&self, origin: Point) -> Vec<(Rect, usize)> {
+        let mut boxes = Vec::new();
+        for line in self.layout.lines() {
+            for item in line.items() {
+                if let PositionedLayoutItem::InlineBox(inline) = item {
+                    let x = origin.x + inline.x;
+                    let y = origin.y + inline.y;
+                    boxes.push((
+                        Rect::new(x, y, x + inline.width, y + inline.height),
+                        usize::try_from(inline.id).unwrap_or(usize::MAX),
+                    ));
+                }
+            }
+        }
+        boxes
+    }
+
+    /// Returns the inline box under the point `x`, `y`, relative to the top
+    /// left of the layout, with the index of the span it stands in for.
+    pub(crate) fn inline_box_at(&self, x: f32, y: f32) -> Option<(Rect, usize)> {
+        if self.boxed.is_empty() {
+            return None;
+        }
+        self.inline_boxes(Point { x: 0.0, y: 0.0 })
+            .into_iter()
+            .find(|(rect, _)| (rect.x0..rect.x1).contains(&x) && (rect.y0..rect.y1).contains(&y))
+    }
+
+    /// Returns the byte range of the text of span `span` when an inline box
+    /// stands in for it.
+    pub(crate) fn boxed_range(&self, span: usize) -> Option<Range<usize>> {
+        self.boxed
+            .iter()
+            .find(|(index, _, _)| *index == span)
+            .map(|(_, range, _)| range.clone())
+    }
+
+    /// Whether breaking the lines at `max_width` leaves every inline box at
+    /// the size it was laid out at, so the text need not be shaped again.
+    pub(crate) fn boxes_fit(&self, max_width: Option<f32>) -> bool {
+        self.boxed
+            .iter()
+            .all(|(_, _, size)| fitted(*size, self.boxed_width) == fitted(*size, max_width))
+    }
+}
+
+/// Returns `size` scaled down to `max_width`, keeping its aspect ratio, when
+/// it is wider, and `size` itself otherwise.
+fn fitted(size: Size, max_width: Option<f32>) -> Size {
+    match max_width {
+        Some(width) if size.width > width && size.width > 0.0 => Size {
+            width: width.max(0.0),
+            height: size.height * width.max(0.0) / size.width,
+        },
+        _ => size,
+    }
+}
+
+/// Makes the span `index`, which covers `range`, stand in as an inline box of
+/// `size` at its start, its text shaped at no size, so it keeps its bytes in
+/// the text and takes no advance of its own.
+///
+/// The box's bottom sits on the baseline.
+fn push_inline_box(
+    builder: &mut parley::RangedBuilder<'_, u32>,
+    index: usize,
+    range: Range<usize>,
+    size: Size,
+) {
+    builder.push(StyleProperty::FontSize(0.0), range.clone());
+    builder.push_inline_box(parley::InlineBox {
+        id: index as u64,
+        kind: parley::InlineBoxKind::InFlow,
+        index: range.start,
+        width: size.width.max(0.0),
+        height: size.height.max(0.0),
+        baseline: None,
+        vertical_align: parley::VerticalAlign::BASELINE,
+    });
 }
 
 #[cfg(test)]

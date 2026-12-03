@@ -74,7 +74,7 @@ fn a_point_over_a_span_maps_to_that_span() {
     let fonts: Vec<_> = [0..6, 6..11]
         .into_iter()
         .zip(&spans)
-        .map(|(range, span)| (range, span_font(&span.style)))
+        .map(|(range, span)| (range, span_font(span)))
         .collect();
     let layout = RichLayout::new(
         "Hello world",
@@ -158,7 +158,7 @@ fn emphasis_draws_with_the_bundled_italic_faces() {
     for (part, style) in texts.iter().zip(&styles) {
         let start = text.len();
         text.push_str(part);
-        ranges.push((start..text.len(), span_font(style)));
+        ranges.push((start..text.len(), span_font(&Span::new("", style.clone()))));
     }
     let layout = RichLayout::new(
         &text,

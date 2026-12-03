@@ -430,6 +430,7 @@ fn spans_keep_their_weight_in_the_default_family_of_an_app_fonts_build() {
         monospace: false,
         underline: false,
         size: None,
+        inline_box: None,
     };
     let bold = SpanFont {
         weight: Some(FontWeight::BOLD),

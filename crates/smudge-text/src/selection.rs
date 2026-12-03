@@ -41,8 +41,8 @@ use web_time::Instant;
 use crate::chrome::{DOUBLE_CLICK_DISTANCE, DOUBLE_CLICK_TIME, SELECTION_ALPHA};
 use crate::label::{Label, LabelLayout};
 use crate::layout::{
-    CutPlacement, TextLayout, aligned_rtl, caret_rect, cursor_at_point, rtl_cluster_edge,
-    rtl_line_index, rtl_logical_end,
+    CutPlacement, RichLayout, TextLayout, aligned_rtl, caret_rect, cursor_at_point,
+    rtl_cluster_edge, rtl_line_index, rtl_logical_end,
 };
 use crate::rich_text::{LayoutSink, RichText};
 
@@ -1211,6 +1211,14 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
     }
 }
 
+/// The color a selection highlights with, the one the text inputs use.
+pub(crate) fn selection_color(cx: &PaintCx<'_>) -> Color {
+    Color {
+        a: SELECTION_ALPHA,
+        ..cx.theme.color(ColorToken::ACCENT)
+    }
+}
+
 /// Paints the rectangles of `range` in `layout`, placed at the node's
 /// content box, in the selection color the text inputs use.
 ///
@@ -1226,10 +1234,7 @@ pub(crate) fn paint_selected<B: Brush>(
     cx: &PaintCx<'_>,
     out: &mut Vec<PaintOp>,
 ) {
-    let color = Color {
-        a: SELECTION_ALPHA,
-        ..cx.theme.color(ColorToken::ACCENT)
-    };
+    let color = selection_color(cx);
     let origin = cx.content.origin();
     let bottom = shown.map_or(f32::INFINITY, |shown| origin.y + shown);
     let mut emit = |mut area: Rect, index| {
@@ -1292,6 +1297,26 @@ fn hit<K, B: Brush>(key: K, layout: &parley::Layout<B>, at: Point) -> Hit<K> {
         word,
         cursor: aligned_rtl(layout).then_some(cursor),
     }
+}
+
+/// Returns what lies under `at` when it is inside an inline box of `layout`:
+/// the start of the span the box stands in for on the side where the text
+/// begins, its end on the other, and the whole span as the word, so the
+/// span selects as one unit.
+fn box_hit<K>(key: K, layout: &RichLayout, at: Point) -> Option<Hit<K>> {
+    let (rect, span) = layout.inline_box_at(at.x, at.y)?;
+    let range = layout.boxed_range(span)?;
+    let before = (at.x < (rect.x0 + rect.x1) / 2.0) != layout.layout.is_rtl();
+    let offset = if before { range.start } else { range.end };
+    Some(Hit {
+        at: Endpoint {
+            key,
+            offset,
+            affinity: TextAffinity::Downstream,
+        },
+        word: range,
+        cursor: None,
+    })
 }
 
 /// Maps pointer hits in a cut RTL line back to the uncut text. The marker
@@ -1662,7 +1687,10 @@ impl SelectableExt for Element<RichText> {
                 return;
             };
             if let Some(layout) = shared.borrow().as_ref() {
-                scope.drag_over(hit(key.clone(), &layout.layout, at));
+                scope.drag_over(
+                    box_hit(key.clone(), layout, at)
+                        .unwrap_or_else(|| hit(key.clone(), &layout.layout, at)),
+                );
             }
         })
     }

@@ -114,6 +114,7 @@ fn a_slanted_bold_run_claims_the_ink_of_its_widened_sheared_outlines() {
         monospace: false,
         underline: false,
         size: None,
+        inline_box: None,
     };
     let layout = RichLayout::new(
         text,
@@ -180,6 +181,7 @@ fn link_span(text: &str) -> crate::rich_text::Span {
             link: Some(Rc::new(|| {})),
             ..Default::default()
         },
+        image: None,
     }
 }
 

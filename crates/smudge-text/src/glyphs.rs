@@ -260,6 +260,9 @@ pub(crate) fn rich_glyph_runs(
             let PositionedLayoutItem::GlyphRun(run) = item else {
                 continue;
             };
+            if run.run().font_size() == 0.0 {
+                continue;
+            }
             let color = colors
                 .get(run.style().brush as usize)
                 .copied()
