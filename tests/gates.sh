@@ -12,21 +12,21 @@
 # target/gates/<step>.log, and a failing step prints its log.
 set -uo pipefail
 
-root="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$root"
+if ! root="$(cd "$(dirname "$0")/.." && pwd)" || ! cd "$root"; then
+    echo "FAIL  checkout root" >&2
+    exit 1
+fi
 target="${CARGO_TARGET_DIR:-$root/target}"
 logs="$target/gates"
 mkdir -p "$logs"
 
 wasm_crates=(smudge-core smudge-cpu smudge-image smudge-platform smudge-text smudge-widgets smudge-markdown smudge-devtools smudge)
 
-# The files the change touches: the working copy's change against its parent
-# with jj, or the uncommitted and staged changes against HEAD with git.
 changed_files() {
     if jj root >/dev/null 2>&1; then
         jj diff --name-only -r @
     else
-        git diff --name-only HEAD
+        git diff --name-only HEAD && git ls-files --others --exclude-standard
     fi
 }
 
@@ -62,7 +62,10 @@ consumers=true
 wasm=true
 frame=true
 if [[ "${1:-}" == "--changed" ]]; then
-    files="$(changed_files)"
+    if ! files="$(changed_files)"; then
+        echo "FAIL  change discovery" >&2
+        exit 1
+    fi
     # A change outside the crates, docs and tests, such as the workspace
     # manifest, the toolchain or this script, needs every gate.
     if ! grep -qvE '^(crates/|docs/|tests/consumers/|README\.md|CHANGELOG\.md|AGENTS\.md)' <<<"$files"; then
@@ -74,7 +77,10 @@ if [[ "${1:-}" == "--changed" ]]; then
 fi
 
 if ! $full; then
-    crates="$( (grep -oE '^crates/[^/]+' <<<"$files" | cut -d/ -f2; grep -q '^docs/' <<<"$files" && echo docs-check; grep -q '^README\.md' <<<"$files" && echo docs-check) | sort -u | with_dependents)"
+    if ! crates="$(awk -F/ '/^crates\/[^/]+/ { print $2 } /^(docs\/|README\.md)/ { print "docs-check" }' <<<"$files" | sort -u | with_dependents)"; then
+        echo "FAIL  change discovery" >&2
+        exit 1
+    fi
     # bash's process substitution needs /dev/fd, which some systems have
     # no symlink for, so read the names through a here-string instead.
     tests=()
