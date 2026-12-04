@@ -58,9 +58,19 @@ echo 'consumer: the machine'"'"'s fonts alone draw text'
 echo 'consumer: the app'"'"'s own fonts alone draw text'
 ( cd app-fonts-only && cargo test -q && cargo check -q --target wasm32-unknown-unknown )
 
+check_headless() {
+    target="$1"
+    shift
+    headless_deps="$(cd headless && cargo tree --edges normal --prefix none "$@")"
+    if printf '%s\n' "$headless_deps" | grep -Eq '^(smudge-platform|winit) v'; then
+        echo "the headless consumer depends on the window stack on $target" >&2
+        exit 1
+    fi
+}
+
 echo 'consumer: a headless build needs no window or dock serialization dependency'
 ( cd headless && cargo check -q )
-headless_deps="$(cd headless && cargo tree --edges normal --prefix none)"
+check_headless native
 if printf '%s\n' "$headless_deps" | grep -Eq '^serde(_core|_derive)? v'; then
     echo 'the headless consumer depends on serde without opting in' >&2
     exit 1
@@ -93,6 +103,7 @@ echo 'consumer: the wasm font rule'
 ( cd guide-app && cargo check -q --target wasm32-unknown-unknown --no-default-features --features bundled-fonts )
 ( cd guide-app && cargo check -q --target wasm32-unknown-unknown --no-default-features --features app-fonts )
 ( cd headless && cargo check -q --target wasm32-unknown-unknown )
+check_headless wasm32-unknown-unknown --target wasm32-unknown-unknown
 expect_fail 'guide-app on wasm with system fonts only' sh -c 'cd guide-app && cargo check -q --target wasm32-unknown-unknown --no-default-features --features system-fonts'
 
 echo 'consumer: application code reaches the runtime and the text system through calls'
