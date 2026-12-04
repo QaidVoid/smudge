@@ -33,6 +33,7 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Weak};
 
+/// Raw native handle types and traits matching the window backend.
 pub use winit::raw_window_handle;
 use winit::raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,

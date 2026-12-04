@@ -80,9 +80,46 @@ rfd = "0.17.2"
 serde = { version = "1", default-features = false, features = ["std", "derive"] }
 serde_json = "1"
 smudge-test = { path = "../smudge-test" }
+smudge-text = { path = "../smudge-text", default-features = false, features = ["bundled-fonts"] }
 
 [package.metadata.docs.rs]
 all-features = true
+
+[[example]]
+name = "counter"
+required-features = ["window"]
+
+[[example]]
+name = "data_views"
+required-features = ["window"]
+
+[[example]]
+name = "editor"
+required-features = ["window"]
+
+[[example]]
+name = "files"
+required-features = ["window"]
+
+[[example]]
+name = "hot"
+required-features = ["window"]
+
+[[example]]
+name = "lists"
+required-features = ["window"]
+
+[[example]]
+name = "pointer"
+required-features = ["window"]
+
+[[example]]
+name = "scrolling"
+required-features = ["window"]
+
+[[example]]
+name = "tour"
+required-features = ["window"]
 
 [[example]]
 name = "docking"

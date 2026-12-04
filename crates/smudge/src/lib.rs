@@ -9,8 +9,10 @@
 //! the label.
 //!
 //! ```no_run
+//! # #[cfg(feature = "window")]
 //! use smudge::prelude::*;
 //!
+//! # #[cfg(feature = "window")]
 //! fn main() -> Result<(), PlatformError> {
 //!     let count = RwSignal::new(0_u32);
 //!     let press = count.clone();
@@ -44,6 +46,8 @@
 //!         |app| app.set_theme(Theme::dark()),
 //!     )
 //! }
+//! # #[cfg(not(feature = "window"))]
+//! # fn main() {}
 //! ```
 //!
 //! The runnable versions of this and two larger applications live in
@@ -71,7 +75,7 @@
 //! - **Desktop:** the CPU renderer presents through the window's buffer. With
 //!   the `gpu` feature, a vello renderer draws the same display list on the
 //!   GPU. Windows start on the CPU renderer either way, and
-//!   [`window::RendererChoice::Auto`] asks for the GPU when the adapter is a
+//!   `window::RendererChoice::Auto` asks for the GPU when the adapter is a
 //!   real GPU, falling back to the CPU renderer on a software rasterizer.
 //! - **Web:** the CPU renderer runs in a browser on `wasm32-unknown-unknown`;
 //!   `crates/smudge-platform/examples/web` holds a buildable web example.
@@ -84,8 +88,8 @@
 //!   build in which the text crate gets no font feature fails to compile,
 //!   whichever crate the feature is enabled on.
 //! - **Hot reload:** with the `hot-reload` feature, on Linux, an application
-//!   started through [`window::run_view`] or
-//!   [`window::run_view_with`] under a patch builder remounts its
+//!   started through `window::run_view` or
+//!   `window::run_view_with` under a patch builder remounts its
 //!   root through the patched code after every patch, and keeps the state it
 //!   passed in. Everywhere else both are plain runs.
 
@@ -117,7 +121,7 @@ pub mod hot {
 /// window state it reads, and the pointer cursors.
 ///
 /// This is the core's window module under a name that does not clash with
-/// [`window`], the windowing layer that applies the commands.
+/// `window`, the windowing layer that applies the commands.
 ///
 /// ```
 /// use smudge::commands::{self, ResizeEdge};
@@ -137,9 +141,11 @@ pub mod hot {
 /// ```
 pub use smudge_core::window as commands;
 
+/// Window creation, input and presentation, available with the `window` feature.
 #[cfg(feature = "window")]
 pub use smudge_platform as window;
 
+/// GPU rendering and drawing into GPU views, available with the `gpu` feature.
 #[cfg(feature = "gpu")]
 pub use smudge_gpu as gpu;
 
