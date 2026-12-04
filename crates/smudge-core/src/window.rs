@@ -58,7 +58,7 @@
 //!     .child(panel().height(px(8.0)).hidden(|| window::maximized()));
 //! ```
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use crate::geometry::{Point, Size};
@@ -390,7 +390,9 @@ pub fn reduced_motion() -> bool {
     let Some(book) = running_book() else {
         return false;
     };
-    book.borrow().reduced_motion.get()
+    let book = book.borrow();
+    book.read_reduced_motion.set(true);
+    book.reduced_motion.get()
 }
 
 /// Appends `command` to the command queue of the application the running
@@ -503,6 +505,7 @@ pub(crate) fn new_book(root: &Owner, scale: f32) -> Rc<RefCell<WindowBook>> {
         maximized,
         focused,
         reduced_motion,
+        read_reduced_motion: Cell::new(false),
         scale,
         direction,
     }))
@@ -534,6 +537,8 @@ pub(crate) struct WindowBook {
     /// [`App::set_reduced_motion`](crate::app::App::set_reduced_motion)
     /// last set it. A binding that reads it runs again when it flips.
     reduced_motion: RwSignal<bool>,
+    /// Whether a widget has read the reduced-motion preference.
+    pub(crate) read_reduced_motion: Cell<bool>,
     /// The physical pixels per logical pixel the window last reported.
     scale: RwSignal<f32>,
     /// The application default writing direction.

@@ -1220,10 +1220,7 @@ where
         ))]
         let scheme_watcher_started = app.follows_color_scheme();
 
-        // Only an app with a transition reads the reduced-motion setting, so
-        // the watcher waits for one, as the scheme watcher waits for a
-        // follower.
-        let motion_watcher_started = app.has_transitions();
+        let motion_watcher_started = app.wants_system_reduced_motion();
         if motion_watcher_started {
             watch_reduced_motion(&mut app, &self.proxy);
         }
@@ -1519,7 +1516,7 @@ where
                 let _ = proxy.send_event(PlatformEvent::ColorSchemeChanged(report));
             });
         }
-        if !state.motion_watcher_started && state.app.has_transitions() {
+        if !state.motion_watcher_started && state.app.wants_system_reduced_motion() {
             state.motion_watcher_started = true;
             watch_reduced_motion(&mut state.app, &self.proxy);
         }
@@ -1603,7 +1600,7 @@ where
         // that arrived in it lets the window go idle. A transition the frame
         // mounted starts the watcher now, before its first motion.
         let driven = paced || state.is_animating();
-        if !state.motion_watcher_started && state.app.has_transitions() {
+        if !state.motion_watcher_started && state.app.wants_system_reduced_motion() {
             state.motion_watcher_started = true;
             watch_reduced_motion(&mut state.app, &self.proxy);
         }
@@ -2062,10 +2059,6 @@ where
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        self.wait_for_timers(event_loop);
-        // A command from a timer or a channel handler runs here, so an idle
-        // window that queues one applies it without waiting for an input
-        // event.
         if let Some(state) = self.state.as_mut() {
             // The end of an event batch is when a run of per-file events with
             // nothing between them is complete and reports.
@@ -2093,6 +2086,9 @@ where
                     }
                 }
             }
+        }
+        self.wait_for_timers(event_loop);
+        if let Some(state) = self.state.as_mut() {
             state.apply_window_commands(event_loop);
             state.update_cursor();
         }
@@ -2199,6 +2195,7 @@ impl WindowState {
             {
                 self.a11y.set_title(title);
                 self.a11y_full = true;
+                self.update_a11y();
             }
         }
         if let Some(icon) = self.app.take_window_icon() {

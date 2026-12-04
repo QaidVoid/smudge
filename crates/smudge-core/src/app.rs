@@ -873,12 +873,16 @@ impl App {
 
     /// Whether a node of the app has ever mounted with a
     /// [`transition`](crate::element::Element::transition).
-    ///
-    /// The windowing layer watches the system's reduced-motion setting only
-    /// once it is true, so an app that never moves anything holds no
-    /// connection to the desktop for it.
     pub fn has_transitions(&self) -> bool {
         self.tree.transitions_mounted()
+    }
+
+    /// Whether this app has mounted a transition or read the reduced-motion
+    /// preference through [`crate::window::reduced_motion`].
+    ///
+    /// The windowing layer uses this to start observing the system setting.
+    pub fn wants_system_reduced_motion(&self) -> bool {
+        self.has_transitions() || self.window.borrow().read_reduced_motion.get()
     }
 
     /// Whether anything still moves, so the next frame has motion to

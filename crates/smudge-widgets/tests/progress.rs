@@ -453,3 +453,15 @@ fn reduced_motion_leaves_a_pulse_in_the_light_theme() {
 fn reduced_motion_leaves_a_pulse_in_the_dark_theme() {
     insta::assert_binary_snapshot!(".png", still_window(Theme::dark()).png());
 }
+
+#[test]
+fn a_spinner_requests_the_system_reduced_motion_preference_without_a_transition() {
+    let mut plain = window(panel);
+    plain.frame();
+    assert!(!plain.app().wants_system_reduced_motion());
+
+    let mut animated = window(spinner);
+    animated.frame();
+    assert!(!animated.app().has_transitions());
+    assert!(animated.app().wants_system_reduced_motion());
+}

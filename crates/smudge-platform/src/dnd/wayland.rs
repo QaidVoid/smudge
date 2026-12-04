@@ -190,7 +190,9 @@ impl WaylandDnd {
             // A dispatch that failed means the connection broke, which ends
             // every further drag. What queued before the failure still
             // reaches the app.
-            self.state.offer = None;
+            if self.state.offer.take().is_some_and(|offer| offer.files) {
+                self.state.events.push(InputEvent::FileHoverCancelled);
+            }
         }
         let _ = self.connection.flush();
         std::mem::take(&mut self.state.events)
