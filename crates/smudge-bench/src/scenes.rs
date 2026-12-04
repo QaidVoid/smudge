@@ -19,7 +19,7 @@ use smudge_core::element::Element;
 use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::input::{InputEvent, Key, KeyEvent, Modifiers, PointerButton};
 use smudge_core::reactive::{self, RwSignal, prelude::*};
-use smudge_core::style::{Align, Edges, Length, px};
+use smudge_core::style::{Align, Edges, Length, Shadow, px};
 use smudge_core::theme::ColorToken;
 use smudge_core::widget::{Panel, panel};
 use smudge_markdown::{MarkdownOptions, MarkdownSource, markdown, markdown_blocks};
@@ -136,6 +136,10 @@ type SetText = Box<dyn Fn(String)>;
 /// The setters are the signals' write ends, in the order the scene mounted
 /// them. [`Scene::step`] writes the values the current frame needs.
 pub(crate) struct Driver {
+    /// The number of steps before each repeat's measurements.
+    warmup: u64,
+    /// The ink and shadow switches of the large static tree.
+    display_list: Option<DisplayListScene>,
     /// The write ends of the animated colors, in mount order.
     colors: Vec<SetColor>,
     /// The write ends of the animated texts, in mount order.
@@ -155,6 +159,12 @@ pub(crate) struct Driver {
     agent: Option<AgentScene>,
     /// Whether each group of scattered boxes shows its alternate color.
     scattered_alternate: [bool; SCATTERED_GROUPS],
+}
+
+/// The paint switches of the large static tree.
+struct DisplayListScene {
+    alternate_ink: RwSignal<bool>,
+    shadow: RwSignal<bool>,
 }
 
 /// One entry of the agent transcript scene.
@@ -211,8 +221,10 @@ struct KeyedScene {
 
 impl Driver {
     /// Creates an empty driver.
-    fn new() -> Driver {
+    fn new(warmup: u32) -> Driver {
         Driver {
+            warmup: u64::from(warmup),
+            display_list: None,
             colors: Vec::new(),
             texts: Vec::new(),
             injected_at: None,
@@ -280,8 +292,8 @@ impl Scene {
     /// the reactive runtime expects a build closure. Pass it to
     /// [`smudge_core::app::App::new`] or the platform's run functions as the
     /// build closure, and give the driver to the frame tick.
-    pub(crate) fn mount(&self) -> (impl FnOnce() -> Element<Panel>, Shared) {
-        let driver: Shared = Rc::new(RefCell::new(Driver::new()));
+    pub(crate) fn mount(&self, warmup: u32) -> (impl FnOnce() -> Element<Panel>, Shared) {
+        let driver: Shared = Rc::new(RefCell::new(Driver::new(warmup)));
         let fill = Rc::clone(&driver);
         let mount = self.mount;
         let build = move || (mount)(&mut fill.borrow_mut());
@@ -319,7 +331,9 @@ impl Scene {
 /// The agent transcript follows the end of a keyed list of 5,000 replies,
 /// tool cards and diffs while its newest reply streams. The scattered boxes
 /// scene changes the colors of 50 boxes at a time across a large surface.
-static SCENES: [Scene; 16] = [
+/// The large static tree repaints one label and periodically adds or removes
+/// a shadow before a long run of unchanged operations.
+static SCENES: [Scene; 17] = [
     Scene {
         key: "s1",
         viewport: Size {
@@ -463,6 +477,12 @@ static SCENES: [Scene; 16] = [
         },
         mount: mount_scattered_boxes,
         step: step_scattered_boxes,
+    },
+    Scene {
+        key: "s17",
+        viewport: Size::new(VIEWPORT.0, VIEWPORT.1),
+        mount: mount_large_display_list,
+        step: step_large_display_list,
     },
 ];
 
@@ -1440,6 +1460,83 @@ fn frame_seed(scene_seed: u64, frame: u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     scene_seed ^ (z ^ (z >> 31))
+}
+
+/// Mounts the fixed tree with a long tail of unchanged drawing operations.
+fn mount_large_display_list(driver: &mut Driver) -> Element<Panel> {
+    const NODES: usize = 100_000;
+    const COLUMNS: usize = 400;
+    const SIDE: f32 = 3.0;
+
+    let alternate_ink = RwSignal::new(false);
+    let shadow = RwSignal::new(false);
+    driver.display_list = Some(DisplayListScene {
+        alternate_ink: alternate_ink.clone(),
+        shadow: shadow.clone(),
+    });
+
+    let shadow_on = Rc::<[Shadow]>::from([Shadow::new(
+        Point { x: 4.0, y: 4.0 },
+        0.0,
+        Color::rgb(120, 180, 255),
+    )]);
+    let shadow_off = Rc::<[Shadow]>::from([]);
+    let front = panel()
+        .absolute()
+        .inset(display_list_inset(8.0, 8.0))
+        .width(px(32.0))
+        .height(px(24.0))
+        .background(Color::rgb(84, 152, 220))
+        .shadows(move || {
+            if shadow.get() {
+                Rc::clone(&shadow_on)
+            } else {
+                Rc::clone(&shadow_off)
+            }
+        });
+    let live_label = label("Live")
+        .absolute()
+        .inset(display_list_inset(56.0, 8.0))
+        .width(px(96.0))
+        .height(px(32.0))
+        .text_color(move || label_color(u64::from(alternate_ink.get())).into());
+
+    panel()
+        .child(front)
+        .child(live_label)
+        .children((0..NODES - 3).map(|index| {
+            let x = (index % COLUMNS) as f32 * SIDE;
+            let y = 50.0 + (index / COLUMNS) as f32 * SIDE;
+            panel()
+                .absolute()
+                .inset(display_list_inset(x, y))
+                .width(px(SIDE))
+                .height(px(SIDE))
+                .background(Color::rgb(70, 74, 88))
+        }))
+}
+
+/// Positions an absolute child from the top left of the scene.
+fn display_list_inset(x: f32, y: f32) -> Edges<Length> {
+    Edges {
+        top: px(y),
+        right: Length::Auto,
+        bottom: Length::Auto,
+        left: px(x),
+    }
+}
+
+/// Changes the label ink and toggles the first shadow every tenth step.
+fn step_large_display_list(driver: &Shared, _app: &mut App, frame: u64) {
+    let driver = driver.borrow();
+    if let Some(scene) = &driver.display_list {
+        scene
+            .alternate_ink
+            .update(|alternate| *alternate = !*alternate);
+        if frame % 10 == (driver.warmup + 9) % 10 {
+            scene.shadow.update(|shown| *shown = !*shown);
+        }
+    }
 }
 
 #[cfg(test)]

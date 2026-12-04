@@ -10,8 +10,12 @@ use smudge_core::theme::{ColorToken, Theme};
 use super::{App, LABELS, Scene, Shared};
 
 fn mount(key: &str) -> (&'static Scene, Shared, App) {
+    mount_with_warmup(key, 0)
+}
+
+fn mount_with_warmup(key: &str, warmup: u32) -> (&'static Scene, Shared, App) {
     let scene = Scene::by_key(key).expect("the scene is available from the command line");
-    let (build, driver) = scene.mount();
+    let (build, driver) = scene.mount(warmup);
     let mut app = App::new(
         AppConfig {
             viewport: scene.viewport,
@@ -365,4 +369,68 @@ fn scattered_boxes_stay_in_place_and_fifty_change_color_each_step() {
         previous = current;
     }
     assert!(changed_once.into_iter().all(|changed| changed));
+}
+
+#[test]
+fn a_large_static_tree_repaints_its_label_and_splices_at_the_front_every_tenth_measurement() {
+    let (scene, driver, mut app) = mount_with_warmup("s17", 3);
+    assert_eq!(scene.viewport.width, 1280.0);
+    assert_eq!(scene.viewport.height, 800.0);
+    let mut mounted = 0;
+    let mut labels = 0;
+    app.visit_nodes(|depth, kind, rect| {
+        assert!(depth <= 1);
+        assert!(!rect.is_empty());
+        mounted += 1;
+        labels += usize::from(kind.rsplit("::").next() == Some("Label"));
+    });
+    assert_eq!(mounted, 100_000);
+    assert_eq!(labels, 1);
+
+    let initial = app.frame().list.items().to_vec();
+    let [
+        front @ DisplayItem::Op(PaintOp::FillRect { .. }),
+        DisplayItem::Op(PaintOp::Glyphs(initial_ink)),
+        tail @ ..,
+    ] = initial.as_slice()
+    else {
+        panic!("the first two operations are the front fill and label glyphs");
+    };
+    assert!(!initial_ink.glyphs.is_empty());
+    assert_eq!(tail.len(), 99_997);
+    for (index, item) in tail.iter().enumerate() {
+        let DisplayItem::Op(PaintOp::FillRect { rect, .. }) = item else {
+            panic!("tail item {index} paints a box");
+        };
+        let x = (index % 400) as f32 * 3.0;
+        let y = 50.0 + (index / 400) as f32 * 3.0;
+        assert_eq!(*rect, Rect::new(x, y, x + 3.0, y + 3.0));
+    }
+
+    let mut ink = initial_ink.color;
+    let mut shadow = false;
+    for frame in (0..13).chain(0..23) {
+        scene.step(&driver, &mut app, frame);
+        let output = app.frame();
+        let items = output.list.items();
+        let toggled = matches!(frame, 2 | 12 | 22);
+        shadow ^= toggled;
+        assert_eq!(items.len(), 99_999 + usize::from(shadow), "step {frame}");
+        let items = if shadow {
+            assert!(matches!(items[0], DisplayItem::Op(PaintOp::Shadow { .. })));
+            &items[1..]
+        } else {
+            items
+        };
+        assert_eq!(&items[0], front);
+        let DisplayItem::Op(PaintOp::Glyphs(run)) = &items[1] else {
+            panic!("the label follows the front fill");
+        };
+        assert_ne!(run.color, ink, "step {frame}");
+        assert_eq!(run.glyphs, initial_ink.glyphs);
+        ink = run.color;
+        assert!(&items[2..] == tail, "the emitted tail stays intact");
+        assert!(!app.stats().layout_ran, "step {frame}");
+        assert_eq!(app.stats().nodes_painted, 1 + u32::from(toggled));
+    }
 }

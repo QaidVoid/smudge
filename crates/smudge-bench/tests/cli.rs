@@ -27,4 +27,5 @@ fn an_invalid_scene_shows_the_same_choices_as_help() {
         .and_then(|(_, flags)| flags.split_whitespace().next())
         .expect("help lists scene keys after --scene");
     assert!(keys.split('|').any(|key| key == "s16"));
+    assert!(keys.split('|').any(|key| key == "s17"));
 }

@@ -531,7 +531,7 @@ struct MountRecord {
 /// repeat, so samples taken around the setup would charge it to the frames.
 fn run_headless(args: &Args, repeat: u32) -> Result<(RepeatRun, Option<AdapterRecord>), String> {
     let scene = args.scene;
-    let (build, driver) = scene.mount();
+    let (build, driver) = scene.mount(args.warmup);
     let build_start = Instant::now();
     let mut app = App::new(app_config(args), build);
     let build_us = us(build_start.elapsed());
@@ -664,7 +664,7 @@ fn run_window(args: &Args) -> Result<(Vec<RepeatRun>, Option<AdapterRecord>), Pl
     let scene = args.scene;
     let per_repeat = u64::from(args.warmup) + u64::from(args.frames);
     let repeats = u64::from(args.repeats);
-    let (build, driver) = scene.mount();
+    let (build, driver) = scene.mount(args.warmup);
 
     let records = Rc::new(RefCell::new(Vec::with_capacity(
         args.frames as usize * args.repeats as usize,
