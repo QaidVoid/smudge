@@ -482,7 +482,7 @@ let mark = canvas(move |painter| {
 
 ## Popups and overlays
 
-`overlay(open, placement, build)` opens the element `build` returns over the whole window while `open` reads `true`. It escapes every clip around the node it belongs to, so a popup inside a scroll view is not cut at the view's edge, and it draws over the window in the popups' layer, the last opened on top. `overlay_in` opens one in another layer: tooltips draw above popups, each dialog above everything opened before it, with its own popups and tooltips above it, and toasts above everything:
+`overlay(open, placement, build)` opens the element `build` returns over the whole window while `open` reads `true`. It escapes every clip around the node it belongs to, so a popup inside a scroll view is not cut at the view's edge, and it draws over the window in the popups' layer, the last opened on top. `overlay_in` opens one in another layer: tooltips draw above popups, each dialog above everything opened before it, with its own popups and tooltips above it, then toasts. A popup or tooltip hosted by a toast is placed from its current host rectangle and draws above the toast:
 
 ```rust
 use smudge::core::element::Placement;
@@ -605,7 +605,7 @@ A toast shows for four seconds, `show_for` sets another time, and a press closes
 
 A toast of a kind shows what it reports in its colors: `show_kind(ToastKind::Error, "The export failed")` draws a border in the error color on a tint of it, and `show_kind_for` sets its time too. `Success`, `Info`, `Warning` and `Error` each take their own colors from the theme, in light and in dark. An error is spoken at once, as `show_urgent` does, and the other kinds politely. The reader hears the message alone, so word each message for what it reports, since its colors say nothing to a reader.
 
-Every popup, menu, tooltip, dialog and toast draws in a layer of its own kind: the app's popups and then its tooltips, then each dialog in the order it opened, with what opens from inside it above it, and the toasts above everything. Losing the window's input focus closes popups and tooltips, and leaves dialogs and toasts open.
+Every popup, menu, tooltip, dialog and toast draws in a layer of its own kind: the app's popups and then its tooltips, then each dialog in the order it opened, with what opens from inside it above it, then the toasts. A popup, floating panel or tooltip opened from inside a toast is placed from that toast's current position and drawn above it. Losing the window's input focus closes popups and tooltips, and leaves dialogs and toasts open.
 
 ## Separators and hyperlinks
 

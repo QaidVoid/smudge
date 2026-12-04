@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use smudge_core::element::{Element, Layer, Placement};
-use smudge_core::geometry::{Color, Point};
+use smudge_core::geometry::{Color, Point, Size};
 use smudge_core::input::{InputEvent, Key};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::Role;
@@ -693,4 +693,102 @@ fn press_raises_a_float_but_not_over_its_popup_or_the_app_outside() {
     harness.settle();
     assert_eq!(keys.get(), 1);
     assert!(first_open.get() && second_open.get());
+}
+
+/// The color of a toast's content.
+const TOAST_CONTENT: Color = Color::rgb(180, 60, 40);
+/// The color of a toast's tooltip.
+const TOAST_TOOLTIP: Color = Color::rgb(40, 160, 100);
+
+/// A toast with a tooltip and separate counters for their presses.
+fn toast_with_tooltip(placement: Placement) -> (Harness, RwSignal<bool>, Count, Count) {
+    let tooltip = RwSignal::new(false);
+    let toast_presses = Rc::new(Cell::new(0));
+    let tooltip_presses = Rc::new(Cell::new(0));
+    let harness = Harness::new(200.0, 120.0, 1.0, {
+        let tooltip = tooltip.clone();
+        let toast_presses = Rc::clone(&toast_presses);
+        let tooltip_presses = Rc::clone(&tooltip_presses);
+        move || {
+            panel().overlay_in(
+                Layer::Toast,
+                RwSignal::new(true),
+                Placement::BottomRight,
+                move || {
+                    let toast_presses = Rc::clone(&toast_presses);
+                    let tooltip_presses = Rc::clone(&tooltip_presses);
+                    panel().child(
+                        panel()
+                            .width(px(80.0))
+                            .height(px(50.0))
+                            .background(TOAST_CONTENT)
+                            .on_press(move || toast_presses.set(toast_presses.get() + 1))
+                            .overlay_in(Layer::Tooltip, tooltip.clone(), placement, move || {
+                                let tooltip_presses = Rc::clone(&tooltip_presses);
+                                panel()
+                                    .width(px(30.0))
+                                    .height(px(20.0))
+                                    .background(TOAST_TOOLTIP)
+                                    .on_press(move || {
+                                        tooltip_presses.set(tooltip_presses.get() + 1)
+                                    })
+                            }),
+                    )
+                },
+            )
+        }
+    });
+    (harness, tooltip, toast_presses, tooltip_presses)
+}
+
+#[test]
+fn a_toasts_tooltip_follows_its_content_in_the_first_resized_frame() {
+    let (mut harness, tooltip, _, _) = toast_with_tooltip(Placement::Above);
+    harness.frame();
+    tooltip.set(true);
+    harness.frame();
+    assert!(shows(&harness, 130, 80, TOAST_CONTENT));
+    assert!(shows(&harness, 130, 60, TOAST_TOOLTIP));
+
+    harness.app().set_viewport(
+        Size {
+            width: 280.0,
+            height: 160.0,
+        },
+        1.0,
+    );
+    harness.frame();
+
+    assert!(shows(&harness, 210, 120, TOAST_CONTENT));
+    assert_eq!(
+        (
+            shows(&harness, 210, 100, TOAST_TOOLTIP),
+            shows(&harness, 130, 60, TOAST_TOOLTIP),
+        ),
+        (true, false),
+        "the tooltip is at the new anchor and not the old one in the first resized frame"
+    );
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn a_toasts_tooltip_paints_over_its_content_and_takes_the_press() {
+    let (mut harness, tooltip, toast_presses, tooltip_presses) =
+        toast_with_tooltip(Placement::At(Point { x: 20.0, y: 10.0 }));
+    harness.frame();
+    let overlap = Point { x: 150.0, y: 90.0 };
+    assert!(shows(&harness, 150, 90, TOAST_CONTENT));
+    harness.click(overlap);
+    assert_eq!((toast_presses.get(), tooltip_presses.get()), (1, 0));
+
+    tooltip.set(true);
+    harness.frame();
+    let tooltip_visible = shows(&harness, 150, 90, TOAST_TOOLTIP);
+    harness.click(overlap);
+    assert_eq!(
+        (tooltip_visible, toast_presses.get(), tooltip_presses.get()),
+        (true, 1, 1),
+        "the tooltip covers the toast and only the tooltip hears the second press"
+    );
+    harness.assert_matches_full_repaint();
 }

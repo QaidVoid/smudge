@@ -61,10 +61,10 @@ pub enum Placement {
 ///
 /// From the bottom: the app's tree, floating panels, popups, then tooltips,
 /// then each open dialog in the order it opened, each with its own floating
-/// panels, popups and tooltips above it, and the toasts on top of everything. An overlay
-/// opened from inside a dialog joins that dialog's popups and tooltips, so
-/// a dropdown in a dialog draws above the dialog and below a dialog opened
-/// after it. Within one layer, the overlay opened last draws on top.
+/// panels, popups and tooltips above it, then the toasts. A floating panel,
+/// popup or tooltip joins the stack of its enclosing dialog or toast. A
+/// toast's overlays are placed and drawn above the toast. Within one layer,
+/// the overlay opened last draws on top.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Layer {
@@ -209,10 +209,9 @@ pub(crate) struct Overlay {
     pub(crate) passes_pointer: bool,
     /// The layer it draws in.
     pub(crate) layer: Layer,
-    /// Where it sorts among the overlays: the dialog it belongs to, by the
-    /// order the dialogs opened, zero for the app's tree and the most for a
-    /// toast, then its rank in that dialog's layers, then the order it
-    /// opened in.
+    /// The stack, layer rank and opening order. The app's tree has stack
+    /// zero, dialogs take their opening order, and toasts share the
+    /// highest stack.
     pub(crate) order: (u64, u8, u64),
 }
 
@@ -431,9 +430,9 @@ impl WidgetTree {
         let opened = self.overlay_count;
         match layer {
             Layer::Dialog => (opened, 0, opened),
-            Layer::Floating => (self.dialog_stack(host), 1, opened),
-            Layer::Popup => (self.dialog_stack(host), 2, opened),
-            Layer::Tooltip => (self.dialog_stack(host), 3, opened),
+            Layer::Floating => (self.overlay_stack(host), 1, opened),
+            Layer::Popup => (self.overlay_stack(host), 2, opened),
+            Layer::Tooltip => (self.overlay_stack(host), 3, opened),
             Layer::Toast => (u64::MAX, 0, opened),
         }
     }
@@ -480,14 +479,12 @@ impl WidgetTree {
         self.overlays.insert(end - 1, overlay);
     }
 
-    fn dialog_stack(&self, host: WidgetId) -> u64 {
+    fn overlay_stack(&self, host: WidgetId) -> u64 {
         let mut next = Some(host);
         while let Some(id) = next {
-            if let Some(overlay) = self
-                .overlays
-                .iter()
-                .find(|overlay| overlay.root == id && overlay.layer == Layer::Dialog)
-            {
+            if let Some(overlay) = self.overlays.iter().find(|overlay| {
+                overlay.root == id && matches!(overlay.layer, Layer::Dialog | Layer::Toast)
+            }) {
                 return overlay.order.0;
             }
             next = self.nodes.get(id).and_then(|node| node.parent);
@@ -510,10 +507,10 @@ impl WidgetTree {
                 continue;
             };
             if self.is_within(host, subtree) {
-                let dialog = self.dialog_stack(host);
-                if self.overlays[at].order.0 != dialog {
+                let stack = self.overlay_stack(host);
+                if self.overlays[at].order.0 != stack {
                     self.queue_subtree_damage(root);
-                    self.overlays[at].order.0 = dialog;
+                    self.overlays[at].order.0 = stack;
                     restacked = true;
                 }
             }
