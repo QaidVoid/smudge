@@ -1,3 +1,4 @@
+use super::READ_LIMIT;
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
@@ -69,7 +70,7 @@ fn read_returns_everything_written_before_the_pipe_closes() {
     let sent = text.clone();
     let writing = std::thread::spawn(move || writer.write_all(sent.as_bytes()));
     assert_eq!(
-        read_to_end(reader, Duration::from_secs(10)),
+        read_to_end(reader, Duration::from_secs(10), READ_LIMIT),
         Some(text.into_bytes())
     );
     writing
@@ -82,7 +83,7 @@ fn read_returns_everything_written_before_the_pipe_closes() {
 fn read_of_a_closed_empty_pipe_is_empty_text() {
     let (reader, writer) = std::io::pipe().expect("a pipe opens");
     drop(writer);
-    assert_eq!(read_to_end(reader, SHORT), Some(Vec::new()));
+    assert_eq!(read_to_end(reader, SHORT, READ_LIMIT), Some(Vec::new()));
 }
 
 #[test]
@@ -90,7 +91,7 @@ fn read_gives_up_on_a_writer_that_never_closes() {
     let (reader, mut writer) = std::io::pipe().expect("a pipe opens");
     writer.write_all(b"partial").expect("the write succeeds");
     let start = Instant::now();
-    assert_eq!(read_to_end(reader, SHORT), None);
+    assert_eq!(read_to_end(reader, SHORT, READ_LIMIT), None);
     assert!(start.elapsed() < Duration::from_secs(5));
     drop(writer);
 }
@@ -98,7 +99,7 @@ fn read_gives_up_on_a_writer_that_never_closes() {
 #[test]
 fn read_gives_up_on_a_writer_that_never_writes() {
     let (reader, writer) = std::io::pipe().expect("a pipe opens");
-    assert_eq!(read_to_end(reader, SHORT), None);
+    assert_eq!(read_to_end(reader, SHORT, READ_LIMIT), None);
     drop(writer);
 }
 
@@ -107,7 +108,7 @@ fn copy_serves_its_text_and_closes_the_pipe() {
     let (reader, writer) = std::io::pipe().expect("a pipe opens");
     serve(Arc::from("copied text"), OwnedFd::from(writer));
     assert_eq!(
-        read_to_end(reader, Duration::from_secs(10)),
+        read_to_end(reader, Duration::from_secs(10), READ_LIMIT),
         Some(b"copied text".to_vec())
     );
 }
@@ -120,7 +121,7 @@ fn copy_serves_all_of_a_large_text_through_a_non_blocking_pipe() {
     let text: String = "0123456789abcdef".repeat(16 * 1024);
     serve(Arc::from(text.as_str()), writer);
     assert_eq!(
-        read_to_end(reader, Duration::from_secs(10)),
+        read_to_end(reader, Duration::from_secs(10), READ_LIMIT),
         Some(text.into_bytes())
     );
 }
@@ -167,4 +168,17 @@ fn copy_keeps_serving_a_slow_reader_that_keeps_reading() {
 fn paste_replaces_invalid_utf8_instead_of_refusing_it() {
     assert_eq!(decode(b"caf\xe9 ok".to_vec()), "caf\u{fffd} ok");
     assert_eq!(decode("café".as_bytes().to_vec()), "café");
+}
+
+#[test]
+fn paste_accepts_the_limit_but_rejects_one_more_byte() {
+    for (input, expected) in [
+        (b"abc".as_slice(), Some(b"abc".to_vec())),
+        (b"abcd".as_slice(), None),
+    ] {
+        let (reader, mut writer) = std::io::pipe().expect("a pipe opens");
+        writer.write_all(input).expect("the write succeeds");
+        drop(writer);
+        assert_eq!(read_to_end(reader, SHORT, 3), expected);
+    }
 }

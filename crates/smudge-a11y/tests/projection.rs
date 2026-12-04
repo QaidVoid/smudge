@@ -1808,6 +1808,20 @@ impl Widget for Selected {
     }
 }
 
+fn selected_update(
+    runs: Vec<TextRun>,
+    anchor: TextOffset,
+    focus: TextOffset,
+) -> accesskit::TreeUpdate {
+    let mut app = app_with(move || {
+        Element::new(Panel)
+            .role(Role::Group)
+            .child(Element::new(Selected(runs, TextSelection { anchor, focus })).height(px(40.0)))
+    });
+    let mut projection = Projection::new("Smudge");
+    update_after_frame(&mut app, &mut projection, true)
+}
+
 /// The selection the projection sends for a field of `runs` with the
 /// selection from `anchor` to `focus`, as (run, character) pairs, with the
 /// text a reader reads from it.
@@ -1816,13 +1830,7 @@ fn selection_of(
     anchor: TextOffset,
     focus: TextOffset,
 ) -> ((usize, usize), (usize, usize), String) {
-    let mut app = app_with(move || {
-        Element::new(Panel)
-            .role(Role::Group)
-            .child(Element::new(Selected(runs, TextSelection { anchor, focus })).height(px(40.0)))
-    });
-    let mut projection = Projection::new("Smudge");
-    let update = update_after_frame(&mut app, &mut projection, true);
+    let update = selected_update(runs, anchor, focus);
     let field = node_with_role(&update, AccessKitRole::TextInput);
     let selection = *field
         .text_selection()
@@ -1866,6 +1874,65 @@ fn a_selection_reaches_a_reader_across_lines() {
     let (anchor, focus, text) = selection_of(two_lines(), at(1), at(4));
     assert_eq!((anchor, focus), ((0, 1), (1, 1)));
     assert_eq!(text, "b\nc");
+}
+
+#[test]
+fn an_overflowing_run_is_omitted_and_upstream_selection_still_maps() {
+    let mut bad = run("x", 0.0);
+    bad.start = usize::MAX;
+    let mut first = run("ab", 0.0);
+    first.continues_line = true;
+    let mut second = run("cd", 0.0);
+    second.start = 2;
+    second.continues_line = true;
+    let update = selected_update(
+        vec![bad, first, second],
+        TextOffset {
+            byte: 0,
+            affinity: TextAffinity::Upstream,
+        },
+        at(3),
+    );
+    let runs: Vec<_> = update
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == AccessKitRole::TextRun)
+        .collect();
+    let [(first_id, first), (second_id, second)] = runs.as_slice() else {
+        panic!("expected exactly two text runs");
+    };
+    assert_eq!(first.value(), Some("ab"));
+    assert_eq!(second.value(), Some("cd"));
+    assert_eq!(first.previous_on_line(), None);
+    assert_eq!(first.next_on_line(), Some(*second_id));
+    assert_eq!(second.previous_on_line(), Some(*first_id));
+    assert_eq!(second.next_on_line(), None);
+
+    let field = node_with_role(&update, AccessKitRole::TextInput);
+    assert_eq!(field.children(), &[*first_id, *second_id]);
+    assert_eq!(
+        field.text_selection(),
+        Some(&accesskit::TextSelection {
+            anchor: accesskit::TextPosition {
+                node: *first_id,
+                character_index: 0,
+            },
+            focus: accesskit::TextPosition {
+                node: *second_id,
+                character_index: 1,
+            },
+        })
+    );
+}
+
+#[test]
+fn a_run_with_overflowing_character_lengths_is_omitted() {
+    let mut bad = run("x", 0.0);
+    bad.start = usize::MAX - 1;
+    bad.character_lengths[0] = 2;
+    let (anchor, focus, text) = selection_of(vec![bad, run("ab", 0.0)], at(0), at(1));
+    assert_eq!((anchor, focus), ((0, 0), (0, 1)));
+    assert_eq!(text, "a");
 }
 
 #[test]

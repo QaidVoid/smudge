@@ -9,7 +9,7 @@ use super::{
     ActiveEventLoop, ApplicationHandler, DeviceEvent, DeviceId, InputEvent, IntoElement, Platform,
     UserEvent, WindowEvent, WindowId,
 };
-use crate::web_clipboard::{BrowserClipboard, Listener};
+use crate::web_clipboard::Listener;
 
 /// Keeps the application reachable during synchronous DOM clipboard events.
 pub(super) struct WebPlatform<E: IntoElement, B: FnOnce() -> E> {
@@ -46,7 +46,7 @@ where
             return;
         };
         let weak = Rc::downgrade(&self.platform);
-        let clipboard = BrowserClipboard::default();
+        let clipboard = state.browser_clipboard.clone();
         let Ok(listeners) = clipboard.listen(&canvas, move |action| {
             let Some(platform) = weak.upgrade() else {
                 return;
@@ -70,7 +70,6 @@ where
             .devtools
             .app
             .set_clipboard(Box::new(clipboard.clone()));
-        state.app.set_clipboard(Box::new(clipboard));
         self.listeners = listeners;
     }
 

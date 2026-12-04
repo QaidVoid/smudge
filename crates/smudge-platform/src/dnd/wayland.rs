@@ -5,6 +5,7 @@
 //! pointer. This client therefore adopts that display and binds its own
 //! `wl_data_device` beside whatever the windowing library holds: both hear
 //! the drags, and the windowing library's, which has none, ignores them.
+//! File drops come only from the first seat advertised when the client opens.
 //!
 //! A reading thread follows the shared socket and wakes the loop for every
 //! read. The windowing library reads the socket whenever it turns
@@ -21,9 +22,10 @@
 //! windowing library's own loop, and asks the drag source for its file
 //! list at the drop, which answers or stalls for at most one second.
 
-use std::ffi::c_void;
+use std::ffi::OsString;
 use std::io::{ErrorKind, PipeReader, Read};
 use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,6 +43,7 @@ use wayland_client::protocol::{
 };
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, event_created_child};
 use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+use winit::window::Window;
 
 /// The type a file manager offers its file list under.
 const URI_LIST_MIME: &str = "text/uri-list";
@@ -75,13 +78,10 @@ const SEAT_VERSION: u32 = 5;
 /// Opens the drag-and-drop client of a Wayland window, or `None` when the
 /// client cannot start, as [`WaylandDnd::open`] documents.
 pub(crate) fn open_for_window(
-    window: &impl HasDisplayHandle,
+    window: &Arc<Window>,
     wake: impl Fn() + Send + Sync + 'static,
 ) -> Option<WaylandDnd> {
-    let RawDisplayHandle::Wayland(handle) = window.display_handle().ok()?.as_raw() else {
-        return None;
-    };
-    WaylandDnd::open(handle.display.as_ptr(), wake)
+    WaylandDnd::open(Arc::clone(window), wake)
 }
 
 /// The drag-and-drop client of one window.
@@ -99,6 +99,9 @@ pub(crate) struct WaylandDnd {
     /// The reading thread, joined on drop. Open fails when the thread
     /// cannot spawn, so this is always some.
     reader: Option<JoinHandle<()>>,
+    /// Owns the foreign display. This must be the last field so it outlives
+    /// the reader and all Wayland objects held by the client.
+    _window: Arc<Window>,
 }
 
 impl WaylandDnd {
@@ -110,10 +113,11 @@ impl WaylandDnd {
     /// compositor offers no data device manager of at least
     /// [`MANAGER_VERSION`], no seat at all, or the reading thread cannot
     /// spawn, which leaves the window without file drops.
-    pub(crate) fn open(
-        display: *mut c_void,
-        wake: impl Fn() + Send + Sync + 'static,
-    ) -> Option<WaylandDnd> {
+    fn open(window: Arc<Window>, wake: impl Fn() + Send + Sync + 'static) -> Option<WaylandDnd> {
+        let RawDisplayHandle::Wayland(handle) = window.display_handle().ok()?.as_raw() else {
+            return None;
+        };
+        let display = handle.display.as_ptr();
         // SAFETY: the display is the one behind the window's raw display
         // handle, which the windowing library keeps for the whole run of
         // the window, as long as this client lives. The connection shares
@@ -133,7 +137,7 @@ impl WaylandDnd {
                         state.manager =
                             Some(registry.bind(global.name, MANAGER_VERSION, &handle, ()));
                     }
-                    "wl_seat" if global.version >= 1 => {
+                    "wl_seat" if global.version >= 1 && state.seat.is_none() => {
                         let version = global.version.min(SEAT_VERSION);
                         state.seat = Some(registry.bind(global.name, version, &handle, ()));
                     }
@@ -172,6 +176,7 @@ impl WaylandDnd {
             state,
             stop,
             reader: Some(reader),
+            _window: window,
         })
     }
 
@@ -520,7 +525,7 @@ fn receive_files(offer: wl_data_offer::WlDataOffer, conn: &Connection) -> Vec<Pa
     let Some(bytes) = read_to_end(reader, READ_TIMEOUT) else {
         return Vec::new();
     };
-    paths_from_uri_list(&String::from_utf8_lossy(&bytes))
+    paths_from_uri_list(&bytes)
 }
 
 /// Reads `reader` until the writer closes it.
@@ -561,38 +566,41 @@ fn read_to_end(mut reader: PipeReader, timeout: Duration) -> Option<Vec<u8>> {
 ///
 /// Every line is one URI. Lines that name no `file` URI, that name a file
 /// on another host, or that start with a comment mark yield nothing, and
-/// the percent escapes of the rest are decoded. A line that ends in a
-/// carriage return keeps its paths, which is the form the protocol writes.
-fn paths_from_uri_list(list: &str) -> Vec<PathBuf> {
-    list.lines()
-        .filter_map(|line| {
-            let uri = line.trim_end_matches('\r');
-            if uri.is_empty() || uri.starts_with('#') {
+/// the percent escapes of the rest are decoded. A path containing a NUL
+/// byte yields nothing. A line that ends in a carriage return keeps its
+/// paths, which is the form the protocol writes.
+fn paths_from_uri_list(list: &[u8]) -> Vec<PathBuf> {
+    list.split(|&byte| byte == b'\n')
+        .filter_map(|mut uri| {
+            while let Some(line) = uri.strip_suffix(b"\r") {
+                uri = line;
+            }
+            if uri.is_empty() || uri.starts_with(b"#") {
                 return None;
             }
-            let rest = uri.strip_prefix("file://")?;
+            let rest = uri.strip_prefix(b"file://")?;
             // A URI with no authority names a file of this machine, and so
             // does one whose authority is exactly `localhost`. An authority
             // of another machine names a file this app cannot open.
-            let path = match rest.strip_prefix("localhost") {
-                Some(path) if path.starts_with('/') => path,
-                None if rest.starts_with('/') => rest,
+            let path = match rest.strip_prefix(b"localhost") {
+                Some(path) if path.starts_with(b"/") => path,
+                None if rest.starts_with(b"/") => rest,
                 _ => return None,
             };
-            if path.is_empty() {
+            let path = percent_decode(path);
+            if path.contains(&0) {
                 return None;
             }
-            Some(PathBuf::from(percent_decode(path)))
+            Some(PathBuf::from(OsString::from_vec(path)))
         })
         .collect()
 }
 
-/// Decodes the percent escapes of a URI into UTF-8.
+/// Decodes the percent escapes of a URI into bytes.
 ///
 /// A byte sequence that is not a valid escape stays as it is, so a list
 /// that is not quite a list still yields what it can.
-fn percent_decode(raw: &str) -> String {
-    let bytes = raw.as_bytes();
+fn percent_decode(bytes: &[u8]) -> Vec<u8> {
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
@@ -608,7 +616,7 @@ fn percent_decode(raw: &str) -> String {
         decoded.push(bytes[index]);
         index += 1;
     }
-    String::from_utf8_lossy(&decoded).into_owned()
+    decoded
 }
 
 #[path = "wayland_tests.rs"]

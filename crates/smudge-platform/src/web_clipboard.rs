@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use smudge_core::clipboard::Clipboard;
+use smudge_core::clipboard::{Clipboard, MemoryClipboard};
 use smudge_core::input::ClipboardAction;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{
@@ -15,9 +15,19 @@ use web_sys::{
 const TEXT: &str = "text/plain";
 
 /// The clipboard view installed in the application and its tools.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct BrowserClipboard {
     current: Rc<RefCell<Option<Transfer>>>,
+    fallback: Rc<RefCell<Option<MemoryClipboard>>>,
+}
+
+impl Default for BrowserClipboard {
+    fn default() -> Self {
+        Self {
+            current: Rc::default(),
+            fallback: Rc::new(RefCell::new(Some(MemoryClipboard::default()))),
+        }
+    }
 }
 
 struct Transfer {
@@ -28,6 +38,9 @@ struct Transfer {
 
 impl Clipboard for BrowserClipboard {
     fn get(&mut self) -> Option<String> {
+        if let Some(memory) = self.fallback.try_borrow_mut().ok()?.as_mut() {
+            return memory.get();
+        }
         let current = self.current.try_borrow().ok()?;
         let transfer = current.as_ref()?;
         if transfer.action != ClipboardAction::Paste {
@@ -46,6 +59,14 @@ impl Clipboard for BrowserClipboard {
     }
 
     fn try_set(&mut self, text: String) -> bool {
+        match self.fallback.try_borrow_mut() {
+            Ok(mut fallback) => {
+                if let Some(memory) = fallback.as_mut() {
+                    return memory.try_set(text);
+                }
+            }
+            Err(_) => return false,
+        }
         let Ok(current) = self.current.try_borrow() else {
             return false;
         };
@@ -66,7 +87,8 @@ impl BrowserClipboard {
     ///
     /// Accepts events from the canvas or the document body only while the
     /// canvas has focus. The keydown listener stays on the canvas. If any
-    /// registration fails, the listeners already installed are removed.
+    /// registration fails, the listeners already installed are removed. The
+    /// clipboard uses its in-memory fallback until registration succeeds.
     pub(crate) fn listen(
         &self,
         canvas: &HtmlCanvasElement,
@@ -110,6 +132,7 @@ impl BrowserClipboard {
                 },
             )?);
         }
+        self.fallback.borrow_mut().take();
         Ok(listeners)
     }
 

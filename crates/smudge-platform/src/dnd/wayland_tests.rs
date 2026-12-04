@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -127,7 +128,7 @@ fn non_file_drag_motion_does_not_report_file_hover() {
 
 #[test]
 fn a_plain_list_yields_the_paths_of_its_file_uris() {
-    let list = "file:///tmp/a.txt\r\nfile:///home/user/b c.txt\r\n";
+    let list = b"file:///tmp/a.txt\r\nfile:///home/user/b c.txt\r\n";
 
     assert_eq!(
         paths_from_uri_list(list),
@@ -137,7 +138,7 @@ fn a_plain_list_yields_the_paths_of_its_file_uris() {
 
 #[test]
 fn percent_escapes_decode_into_the_paths_they_name() {
-    let list = "file:///home/user/My%20File.txt\r\nfile:///home/user/%C3%A9.txt\r\n";
+    let list = b"file:///home/user/My%20File.txt\r\nfile:///home/user/%C3%A9.txt\r\n";
 
     assert_eq!(
         paths_from_uri_list(list),
@@ -146,8 +147,35 @@ fn percent_escapes_decode_into_the_paths_they_name() {
 }
 
 #[test]
+fn percent_escapes_preserve_non_utf8_path_bytes() {
+    let paths = paths_from_uri_list(b"file:///tmp/%FF\r\n");
+
+    let [path] = paths.as_slice() else {
+        panic!("expected one path, got {paths:?}");
+    };
+    assert_eq!(path.as_os_str().as_bytes(), b"/tmp/\xFF");
+}
+
+#[test]
+fn raw_non_utf8_path_bytes_are_preserved() {
+    let paths = paths_from_uri_list(b"file:///tmp/\xFF\r\n");
+
+    let [path] = paths.as_slice() else {
+        panic!("expected one path, got {paths:?}");
+    };
+    assert_eq!(path.as_os_str().as_bytes(), b"/tmp/\xFF");
+}
+
+#[test]
+fn paths_with_nul_are_skipped_without_discarding_other_paths() {
+    let list = b"file:///tmp/%00.txt\r\nfile:///tmp/a\0b\r\nfile:///tmp/ok\r\n";
+
+    assert_eq!(paths_from_uri_list(list), [PathBuf::from("/tmp/ok")]);
+}
+
+#[test]
 fn a_localhost_host_names_a_file_of_this_machine() {
-    let list = "file://localhost/tmp/a.txt\r\n";
+    let list = b"file://localhost/tmp/a.txt\r\n";
 
     assert_eq!(paths_from_uri_list(list), [PathBuf::from("/tmp/a.txt")]);
 }
@@ -162,7 +190,7 @@ fn lines_that_are_no_local_file_yield_nothing() {
         "not a uri at all\r\n",
     );
 
-    assert_eq!(paths_from_uri_list(list), Vec::<PathBuf>::new());
+    assert_eq!(paths_from_uri_list(list.as_bytes()), Vec::<PathBuf>::new());
 }
 
 #[test]
@@ -172,7 +200,7 @@ fn an_authority_that_only_starts_like_localhost_yields_nothing() {
         "file://localhostfoo/tmp/a.txt",
         "file://localhost",
     ] {
-        assert!(paths_from_uri_list(uri).is_empty(), "{uri}");
+        assert!(paths_from_uri_list(uri.as_bytes()).is_empty(), "{uri}");
     }
 }
 
@@ -209,7 +237,7 @@ fn a_pipe_over_the_limit_yields_nothing() {
 
 #[test]
 fn an_escape_that_is_not_one_stays_as_it_is() {
-    let list = "file:///tmp/100%.txt\r\n";
+    let list = b"file:///tmp/100%.txt\r\n";
 
     assert_eq!(paths_from_uri_list(list), [PathBuf::from("/tmp/100%.txt")]);
 }

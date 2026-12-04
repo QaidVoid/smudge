@@ -5,7 +5,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use smudge_core::app::{App, AppConfig, FrameOutput, FrameStats, RepaintMode};
-use smudge_core::clipboard::{Clipboard, MemoryClipboard};
+#[cfg(not(target_arch = "wasm32"))]
+use smudge_core::clipboard::MemoryClipboard;
 use smudge_core::element::{AnyElement, IntoElement};
 use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::input::InputEvent;
@@ -827,6 +828,9 @@ const FIRST_FRAME_HOLD: Duration = Duration::from_secs(1);
 
 /// One live window and everything it presents.
 struct WindowState {
+    /// The browser clipboard shared with the canvas listeners.
+    #[cfg(target_arch = "wasm32")]
+    browser_clipboard: crate::web_clipboard::BrowserClipboard,
     /// The window the surface presents to.
     ///
     /// The shared handle is an `Arc` because the wgpu surface target must be
@@ -1138,6 +1142,14 @@ where
             build,
         );
         app.set_window_state(geometry);
+        #[cfg(not(target_arch = "wasm32"))]
+        app.set_clipboard(
+            crate::clipboard::open().unwrap_or_else(|| Box::new(MemoryClipboard::default())),
+        );
+        #[cfg(target_arch = "wasm32")]
+        let browser_clipboard = crate::web_clipboard::BrowserClipboard::default();
+        #[cfg(target_arch = "wasm32")]
+        app.set_clipboard(Box::new(browser_clipboard.clone()));
         if let Some(configure) = self.configure.take() {
             app.configure(configure);
         }
@@ -1282,16 +1294,6 @@ where
         )))]
         window.request_redraw();
 
-        // The app gets the system clipboard when it can be opened, and an
-        // in-memory one when it cannot, so cut, copy and paste keep working
-        // inside the app either way. On the web the event listeners replace
-        // the in-memory clipboard once attached to the canvas.
-        #[cfg(not(target_arch = "wasm32"))]
-        let clipboard: Box<dyn Clipboard> =
-            crate::clipboard::open().unwrap_or_else(|| Box::new(MemoryClipboard::default()));
-        #[cfg(target_arch = "wasm32")]
-        let clipboard: Box<dyn Clipboard> = Box::new(MemoryClipboard::default());
-        app.set_clipboard(clipboard);
         // Some backends send no focus event for a window that starts without
         // the input focus, so the state is seeded before the first frame.
         app.handle_event(InputEvent::WindowFocus(window.has_focus()));
@@ -1328,13 +1330,15 @@ where
         ))]
         let dnd = {
             let proxy = self.proxy.clone();
-            crate::dnd::open_for_window(window.as_ref(), move || {
+            crate::dnd::open_for_window(&window, move || {
                 let _ = proxy.send_event(PlatformEvent::Dnd);
             })
         };
         Ok(WindowState {
             window,
             app,
+            #[cfg(target_arch = "wasm32")]
+            browser_clipboard,
             geometry,
             translator: EventTranslator::new(),
             #[cfg(all(
@@ -2248,19 +2252,20 @@ impl WindowState {
         let cursor = self.devtools.cursor(&self.app);
         #[cfg(not(feature = "_devtools"))]
         let cursor = self.app.cursor();
-        let locked = self.app.pointer_locked();
-        if locked != self.pointer_locked {
-            self.pointer_locked = locked;
-            if locked {
-                let _ = self
-                    .window
+        let requested = self.app.pointer_locked();
+        if requested != self.pointer_locked {
+            let result = if requested {
+                self.window
                     .set_cursor_grab(CursorGrabMode::Locked)
-                    .or_else(|_| self.window.set_cursor_grab(CursorGrabMode::Confined));
+                    .or_else(|_| self.window.set_cursor_grab(CursorGrabMode::Confined))
             } else {
-                let _ = self.window.set_cursor_grab(CursorGrabMode::None);
+                self.window.set_cursor_grab(CursorGrabMode::None)
+            };
+            if result.is_ok() {
+                self.pointer_locked = requested;
             }
         }
-        let visible = !locked && cursor != Cursor::Hidden;
+        let visible = !self.pointer_locked && cursor != Cursor::Hidden;
         if visible != self.cursor_visible {
             self.cursor_visible = visible;
             self.window.set_cursor_visible(visible);

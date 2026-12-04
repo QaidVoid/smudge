@@ -327,9 +327,14 @@ impl Projection {
         nodes: &mut Vec<(NodeId, Node)>,
     ) {
         let id = NodeId(node.id.as_u64());
+        let runs: Vec<_> = node
+            .text_runs
+            .iter()
+            .filter_map(|run| run_end(run).map(|end| (run, end)))
+            .collect();
         let mut ids = self.runs.remove(&id).unwrap_or_default();
-        ids.truncate(node.text_runs.len());
-        while ids.len() < node.text_runs.len() {
+        ids.truncate(runs.len());
+        while ids.len() < runs.len() {
             let run = self.next_synthetic();
             ids.push(run);
         }
@@ -350,12 +355,11 @@ impl Projection {
         // among the node's children.
         let mut members: Vec<Vec<usize>> = vec![Vec::new(); node.links.len()];
         let mut children = Vec::with_capacity(ids.len() + node.children.len());
-        for (index, (run, run_id)) in node.text_runs.iter().zip(&ids).enumerate() {
-            let end = run.start + run.text.len();
+        for (index, ((run, end), run_id)) in runs.iter().zip(&ids).enumerate() {
             let link = node
                 .links
                 .iter()
-                .position(|range| run.start < range.end && range.start < end);
+                .position(|range| run.start < range.end && range.start < *end);
             match link {
                 Some(link) => {
                     if members[link].is_empty() {
@@ -372,8 +376,8 @@ impl Projection {
             && !ids.is_empty()
         {
             out.set_text_selection(accesskit::TextSelection {
-                anchor: text_position(&node.text_runs, &ids, selection.anchor),
-                focus: text_position(&node.text_runs, &ids, selection.focus),
+                anchor: text_position(&runs, &ids, selection.anchor),
+                focus: text_position(&runs, &ids, selection.focus),
             });
         }
         if !ids.is_empty() {
@@ -384,24 +388,25 @@ impl Projection {
             if members.is_empty() {
                 continue;
             }
-            let mut out = build_link(&node.text_runs, &ids, members, scale);
+            let mut out = build_link(&runs, &ids, members, scale);
             if node.disabled {
                 out.set_disabled();
             }
             nodes.push((*link, out));
         }
-        let sent_runs: &[TextRun] = if send_runs { &node.text_runs } else { &[] };
-        for (index, (run, run_id)) in sent_runs.iter().zip(&ids).enumerate() {
-            let mut out = build_run(run, scale);
-            if run.continues_line && index > 0 {
-                out.set_previous_on_line(ids[index - 1]);
+        if send_runs {
+            for (index, ((run, _), run_id)) in runs.iter().zip(&ids).enumerate() {
+                let mut out = build_run(run, scale);
+                if run.continues_line && index > 0 {
+                    out.set_previous_on_line(ids[index - 1]);
+                }
+                if let Some((next, _)) = runs.get(index + 1)
+                    && next.continues_line
+                {
+                    out.set_next_on_line(ids[index + 1]);
+                }
+                nodes.push((*run_id, out));
             }
-            if let Some(next) = node.text_runs.get(index + 1)
-                && next.continues_line
-            {
-                out.set_next_on_line(ids[index + 1]);
-            }
-            nodes.push((*run_id, out));
         }
         if !ids.is_empty() {
             self.runs.insert(id, ids);
@@ -444,7 +449,6 @@ fn digest(node: &SemanticsNode, scale: f32) -> u64 {
     (node.row_index, node.column_index).hash(&mut hasher);
     (node.row_count, node.column_count).hash(&mut hasher);
     node.text_selection.hash(&mut hasher);
-    node.text_runs.len().hash(&mut hasher);
     for link in &node.links {
         (link.start, link.end).hash(&mut hasher);
     }
@@ -470,7 +474,7 @@ fn digest(node: &SemanticsNode, scale: f32) -> u64 {
 fn runs_digest(node: &SemanticsNode, scale: f32) -> u64 {
     let mut hasher = DefaultHasher::new();
     scale.to_bits().hash(&mut hasher);
-    for run in &node.text_runs {
+    for run in node.text_runs.iter().filter(|run| run_end(run).is_some()) {
         (run.start, run.right_to_left, run.continues_line).hash(&mut hasher);
         run.text.hash(&mut hasher);
         run.character_lengths.hash(&mut hasher);
@@ -598,30 +602,46 @@ fn build_node(node: &SemanticsNode, scale: f32) -> Node {
     out
 }
 
+fn run_end(run: &TextRun) -> Option<usize> {
+    let end = run.start.checked_add(run.text.len())?;
+    if run.character_lengths.len() > (usize::MAX - run.start) / usize::from(u8::MAX) {
+        run.character_lengths
+            .iter()
+            .try_fold(run.start, |at, length| at.checked_add(usize::from(*length)))?;
+    }
+    Some(end)
+}
+
 /// Returns where `offset` into the text `runs` hold lands: on the character
 /// that holds its byte, or past the last character of the last run, which
 /// is where a caret after all the text sits, in an empty last run when the
 /// text ends in a line break. Upstream affinity at a run boundary chooses
 /// the end of the preceding run, except when a hard break starts a new
 /// line. `ids` names the runs in the same order and is not empty.
-fn text_position(runs: &[TextRun], ids: &[NodeId], offset: TextOffset) -> accesskit::TextPosition {
+fn text_position(
+    runs: &[(&TextRun, usize)],
+    ids: &[NodeId],
+    offset: TextOffset,
+) -> accesskit::TextPosition {
     let byte = offset.byte;
-    for (index, (run, id)) in runs.iter().zip(ids).enumerate() {
+    for (index, ((run, _), id)) in runs.iter().zip(ids).enumerate() {
         let mut at = run.start;
         for (character, length) in run.character_lengths.iter().enumerate() {
-            let end = at + usize::from(*length);
+            let Some(end) = at.checked_add(usize::from(*length)) else {
+                break;
+            };
             if (at..end).contains(&byte) {
                 if offset.affinity == TextAffinity::Upstream
                     && byte == run.start
                     && let Some(previous) = index.checked_sub(1)
-                    && runs[previous].start + runs[previous].text.len() == byte
-                    && !runs[previous].text.ends_with([
+                    && runs[previous].1 == byte
+                    && !runs[previous].0.text.ends_with([
                         '\n', '\r', '\u{0b}', '\u{0c}', '\u{85}', '\u{2028}', '\u{2029}',
                     ])
                 {
                     return accesskit::TextPosition {
                         node: ids[previous],
-                        character_index: runs[previous].character_lengths.len(),
+                        character_index: runs[previous].0.character_lengths.len(),
                     };
                 }
                 return accesskit::TextPosition {
@@ -635,22 +655,22 @@ fn text_position(runs: &[TextRun], ids: &[NodeId], offset: TextOffset) -> access
     let last = runs.len().min(ids.len()) - 1;
     accesskit::TextPosition {
         node: ids[last],
-        character_index: runs[last].character_lengths.len(),
+        character_index: runs[last].0.character_lengths.len(),
     }
 }
 
 /// Builds the link node that holds the runs of `runs` at `members`, named
 /// by their text and pressed with a click. `ids` names the runs.
-fn build_link(runs: &[TextRun], ids: &[NodeId], members: &[usize], scale: f32) -> Node {
+fn build_link(runs: &[(&TextRun, usize)], ids: &[NodeId], members: &[usize], scale: f32) -> Node {
     let mut out = Node::new(AccessKitRole::Link);
     let text: String = members
         .iter()
-        .map(|index| runs[*index].text.as_str())
+        .map(|index| runs[*index].0.text.as_str())
         .collect();
     out.set_label(text.trim_end_matches('\n').to_owned());
     let mut bounds: Option<Rect> = None;
     for index in members {
-        let run = runs[*index].bounds;
+        let run = runs[*index].0.bounds;
         bounds = Some(bounds.map_or(run, |bounds| bounds.union(run)));
     }
     if let Some(bounds) = bounds {

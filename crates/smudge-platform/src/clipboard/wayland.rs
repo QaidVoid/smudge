@@ -58,6 +58,9 @@ const READ_TIMEOUT: Duration = Duration::from_secs(1);
 /// The size of each read from the pipe a paste receives its text through.
 const READ_CHUNK: usize = 16 * 1024;
 
+/// The most bytes accepted from an incoming paste offer.
+const READ_LIMIT: usize = 64 * 1024 * 1024;
+
 /// How long a copy keeps waiting for the pasting application to make room
 /// in its pipe before it gives up on that paste.
 ///
@@ -174,7 +177,7 @@ impl Clipboard for WaylandClipboard {
             return None;
         }
         let left = deadline.checked_duration_since(Instant::now())?;
-        read_to_end(reader, left).map(decode)
+        read_to_end(reader, left, READ_LIMIT).map(decode)
     }
 
     fn set(&mut self, text: String) {
@@ -275,7 +278,7 @@ fn flush_within(connection: &Connection, timeout: Duration) -> bool {
 ///
 /// Returns `None` when the writer neither finishes nor closes the pipe
 /// within `timeout`, or when reading fails.
-fn read_to_end(mut pipe: PipeReader, timeout: Duration) -> Option<Vec<u8>> {
+fn read_to_end(mut pipe: PipeReader, timeout: Duration, limit: usize) -> Option<Vec<u8>> {
     let deadline = Instant::now() + timeout;
     let mut bytes = Vec::new();
     let mut chunk = [0; READ_CHUNK];
@@ -291,7 +294,10 @@ fn read_to_end(mut pipe: PipeReader, timeout: Duration) -> Option<Vec<u8>> {
         }
         match pipe.read(&mut chunk) {
             Ok(0) => return Some(bytes),
-            Ok(read) => bytes.extend_from_slice(&chunk[..read]),
+            Ok(read) if read <= limit.saturating_sub(bytes.len()) => {
+                bytes.extend_from_slice(&chunk[..read]);
+            }
+            Ok(_) => return None,
             Err(error) if error.kind() == ErrorKind::Interrupted => {}
             Err(_) => return None,
         }
