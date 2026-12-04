@@ -194,12 +194,12 @@ fn form() {
     let preview = email.clone();
     
     let form = column()
-        .gap(Size { width: 0.0, height: 8.0 })
+        .gap(8.0)
         .child(
             text_input(email)
                 .width(px(280.0))
                 .height(px(32.0))
-                .padding_xy(Size { width: 8.0, height: 6.0 })
+                .padding_xy(Size::new(8.0, 6.0))
                 .placeholder("you@example.com")
                 .border(1.0)
                 .border_color(ColorToken::BORDER),
@@ -214,7 +214,7 @@ fn password_form() {
     let masked = shown.clone();
     
     let fields = column()
-        .gap(Size { width: 0.0, height: 8.0 })
+        .gap(8.0)
         .child(
             text_input(password)
                 .password(move || !masked.get())
@@ -328,7 +328,7 @@ fn canvas() {
     use smudge::core::input::{Handled, Key};
     
     let canvas = panel()
-        .size(Size { width: 320.0, height: 200.0 })
+        .size(Size::new(320.0, 200.0))
         .focusable()
         .on_pointer_down(|at| println!("pressed at {}, {}", at.x, at.y))
         .on_key(|event| {
@@ -366,7 +366,7 @@ fn middle_drag() {
     let (grab, pan) = (RwSignal::new(Point::default()), offset.clone());
     let start = grab.clone();
     let view = panel()
-        .size(Size { width: 320.0, height: 200.0 })
+        .size(Size::new(320.0, 200.0))
         .on_button_down(move |event| {
             if event.button != PointerButton::Middle {
                 return Handled::No;

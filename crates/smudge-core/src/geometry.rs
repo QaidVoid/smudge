@@ -23,6 +23,20 @@ pub struct Size {
     pub height: f32,
 }
 
+impl Size {
+    /// Creates a size from a width and height in logical pixels.
+    ///
+    /// ```
+    /// use smudge_core::geometry::Size;
+    ///
+    /// let size = Size::new(280.0, 140.0);
+    /// assert_eq!((size.width, size.height), (280.0, 140.0));
+    /// ```
+    pub const fn new(width: f32, height: f32) -> Self {
+        Self { width, height }
+    }
+}
+
 /// An axis-aligned rectangle in logical pixels, stored as its minimum and
 /// maximum corners.
 ///

@@ -255,6 +255,21 @@ impl From<ColorToken> for Value<ColorValue> {
     }
 }
 
+impl From<f32> for Value<Size> {
+    /// Uses the same number of logical pixels on both axes.
+    ///
+    /// ```
+    /// use smudge_core::element::Value;
+    /// use smudge_core::geometry::Size;
+    ///
+    /// assert!(matches!(Value::<Size>::from(8.0), Value::Static(size)
+    ///     if size == Size::new(8.0, 8.0)));
+    /// ```
+    fn from(length: f32) -> Value<Size> {
+        Value::Static(Size::new(length, length))
+    }
+}
+
 impl From<f32> for Value<RadiusValue> {
     fn from(radius: f32) -> Value<RadiusValue> {
         Value::Static(radius.into())

@@ -281,6 +281,28 @@ pub struct WindowOptions {
     pub web_canvas: Option<String>,
 }
 
+impl WindowOptions {
+    /// Sets the window title and its requested size in logical pixels.
+    /// All other options keep their defaults.
+    ///
+    /// ```
+    /// use smudge_core::geometry::Size;
+    /// use smudge_platform::WindowOptions;
+    ///
+    /// let options = WindowOptions::new("Counter", Size::new(280.0, 140.0));
+    /// assert_eq!(options.title, "Counter");
+    /// assert_eq!(options.size, Size::new(280.0, 140.0));
+    /// assert_eq!(options.decorations, WindowOptions::default().decorations);
+    /// ```
+    pub fn new(title: impl Into<String>, size: Size) -> Self {
+        Self {
+            title: title.into(),
+            size,
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for WindowOptions {
     fn default() -> Self {
         WindowOptions {

@@ -19,7 +19,7 @@ fn a_press_repaints_the_button_and_the_label_only() {
 
     let mut app = App::new(
         AppConfig {
-            viewport: Size { width: 280.0, height: 140.0 },
+            viewport: Size::new(280.0, 140.0),
             scale: 1.0,
             clear_color: Color::rgb(16, 17, 21),
             repaint: RepaintMode::Damage,
@@ -75,7 +75,7 @@ fn space_toggles_the_focused_checkbox() {
     let toggled = wrap.clone();
     let mut app = App::new(
         AppConfig {
-            viewport: Size { width: 240.0, height: 80.0 },
+            viewport: Size::new(240.0, 80.0),
             scale: 1.0,
             clear_color: Color::WHITE,
             repaint: RepaintMode::Damage,
@@ -172,7 +172,7 @@ fn the_close_button_asks_to_close_the_window() {
 
     let mut app = App::new(
         AppConfig {
-            viewport: Size { width: 200.0, height: 100.0 },
+            viewport: Size::new(200.0, 100.0),
             scale: 1.0,
             clear_color: Color::rgb(16, 17, 21),
             repaint: RepaintMode::Damage,

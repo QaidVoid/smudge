@@ -13,7 +13,7 @@ fn desktop_file_drop_zone() {
     let dropped = paths.clone();
 
     let zone = panel()
-        .size(Size { width: 280.0, height: 96.0 })
+        .size(Size::new(280.0, 96.0))
         .padding(px(16.0))
         .border(2.0)
         .border_color(move || {

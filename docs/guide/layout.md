@@ -10,8 +10,8 @@ Most widget constructors return an `Element<W>`, where `W` is the widget type. A
 use smudge::prelude::*;
 
 let toolbar = row()
-    .padding(px(8.0))
-    .gap(Size { width: 8.0, height: 0.0 })
+    .padding_xy(8.0)
+    .gap(8.0)
     .align_items(Align::Center)
     .child(button("Open"))
     .child(button("Save").primary())
@@ -68,7 +68,7 @@ let sidebar = column()
     .padding(px(12.0));
 ```
 
-`size` sets both dimensions at once in pixels, `padding_xy` sets horizontal and vertical padding separately, and `margin` adds space outside the border.
+`size(Size::new(width, height))` sets both dimensions in logical pixels. Use `padding_xy(8.0)` for the same padding on all sides or `padding_xy(Size::new(16.0, 8.0))` for different horizontal and vertical padding. `margin` adds space outside the border.
 
 ## Flex layout
 
@@ -77,7 +77,7 @@ A panel lays its children out along its direction, which is a row unless you cal
 | Method | What it controls |
 |---|---|
 | `direction(Direction::Row)`, `.row()`, `.column()` | The main axis. |
-| `gap(Size { width, height })` | Space between adjacent children. |
+| `gap(8.0)` or `gap(Size::new(width, height))` | Space between adjacent children, in logical pixels. A single value sets both axes. |
 | `align_items(Align::...)` | Cross-axis placement: `Start`, `Center`, `End` or `Stretch`. |
 | `align_self(Align::...)` | A child's own cross-axis placement, over its parent's `align_items`. |
 | `justify_content(Justify::...)` | Main-axis placement: `Start`, `Center`, `End` or `SpaceBetween`. |
@@ -88,7 +88,7 @@ A panel lays its children out along its direction, which is a row unless you cal
 let header = row()
     .justify_content(Justify::SpaceBetween)
     .align_items(Align::Center)
-    .padding_xy(Size { width: 16.0, height: 8.0 })
+    .padding_xy(Size::new(16.0, 8.0))
     .child(label("Inbox"))
     .child(button("Compose").primary());
 ```
@@ -107,7 +107,7 @@ use smudge::core::style::Track;
 let name = RwSignal::new(String::new());
 
 let form = grid([Track::Px(110.0), Track::Fr(1.0)])
-    .gap(Size { width: 12.0, height: 8.0 })
+    .gap(Size::new(12.0, 8.0))
     .child(label("Name"))
     .child(text_input(name));
 ```
@@ -158,7 +158,7 @@ use smudge::core::style::Edges;
 let badge = panel()
     .absolute()
     .inset(Edges { top: px(-4.0), right: px(-4.0), bottom: Length::Auto, left: Length::Auto })
-    .size(Size { width: 12.0, height: 12.0 })
+    .size(Size::new(12.0, 12.0))
     .corner_radius(6.0)
     .background(Color::rgb(255, 64, 64));
 ```

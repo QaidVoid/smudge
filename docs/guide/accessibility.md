@@ -34,7 +34,7 @@ use smudge::prelude::*;
 use smudge::core::semantics::Role;
 
 let close = panel()
-    .size(Size { width: 28.0, height: 28.0 })
+    .size(Size::new(28.0, 28.0))
     .focusable()
     .activate_on_keys()
     .role(Role::Button)

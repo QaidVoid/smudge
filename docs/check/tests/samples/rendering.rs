@@ -19,10 +19,8 @@ use smudge::prelude::*;
 fn main() -> Result<(), PlatformError> {
     run_with(
         WindowOptions {
-            title: String::from("Notes"),
-            size: Size { width: 640.0, height: 480.0 },
             clear_color: Color::rgb(16, 17, 21),
-            ..WindowOptions::default()
+            ..WindowOptions::new("Notes", Size::new(640.0, 480.0))
         },
         || label("Hello"),
         |app| app.set_theme(Theme::dark()),
@@ -226,7 +224,7 @@ mod app_state {
         if let Some(window) = &state.window {
             let [width, height] = window.size;
             if window.size.iter().all(|&side| side.is_finite() && side > 0.0) {
-                options.size = Size { width, height };
+                options.size = Size::new(width, height);
             }
             options.position = window.position.map(|[x, y]| Point { x, y });
             options.maximized = window.maximized;

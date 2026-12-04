@@ -25,7 +25,7 @@ let saves = RwSignal::new(0_u32);
 let save = saves.clone();
 
 let actions = row()
-    .gap(Size { width: 8.0, height: 0.0 })
+    .gap(8.0)
     .child(button("Cancel"))
     .child(button("Save").primary().on_press(move || save.update(|n| *n += 1)));
 ```
@@ -49,7 +49,7 @@ let name = RwSignal::new(String::new());
 let field = text_input(name.clone())
     .width(pct(100.0))
     .height(px(32.0))
-    .padding_xy(Size { width: 8.0, height: 6.0 })
+    .padding_xy(Size::new(8.0, 6.0))
     .placeholder("Your name")
     .border(1.0)
     .border_color(ColorToken::BORDER);
@@ -615,7 +615,7 @@ Every popup, menu, tooltip, dialog and toast draws in a layer of its own kind: t
 use smudge::widgets::separator;
 
 let form = column()
-    .gap(Size { width: 0.0, height: 8.0 })
+    .gap(8.0)
     .child(label("Account"))
     .child(separator())
     .child(label("Appearance"));
@@ -651,7 +651,7 @@ use smudge::widgets::{color_picker, slider};
 let brush = RwSignal::new(Color::rgb(230, 150, 60));
 let opacity = RwSignal::new(0.8_f64);
 let side = column()
-    .gap(Size { width: 0.0, height: 10.0 })
+    .gap(10.0)
     .child(color_picker(brush).accessible_label("Brush color"))
     .child(slider(opacity, 0.0..=1.0, 0.05).accessible_label("Opacity"));
 ```
@@ -740,7 +740,7 @@ let done = RwSignal::new(Some(0.25_f32));
 let share = done.clone();
 
 let status = column()
-    .gap(Size { width: 8.0, height: 0.0 })
+    .gap(Size::new(8.0, 0.0))
     .child(progress(move || share.get()).width(px(160.0)))
     .child(spinner());
 ```

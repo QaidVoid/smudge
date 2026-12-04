@@ -20,8 +20,8 @@ fn toolbar() {
     use smudge::prelude::*;
     
     let toolbar = row()
-        .padding(px(8.0))
-        .gap(Size { width: 8.0, height: 0.0 })
+        .padding_xy(8.0)
+        .gap(8.0)
         .align_items(Align::Center)
         .child(button("Open"))
         .child(button("Save").primary())
@@ -68,7 +68,7 @@ fn header() {
     let header = row()
         .justify_content(Justify::SpaceBetween)
         .align_items(Align::Center)
-        .padding_xy(Size { width: 16.0, height: 8.0 })
+        .padding_xy(Size::new(16.0, 8.0))
         .child(label("Inbox"))
         .child(button("Compose").primary());
 }
@@ -80,7 +80,7 @@ fn grid_form() {
     let name = RwSignal::new(String::new());
     
     let form = grid([Track::Px(110.0), Track::Fr(1.0)])
-        .gap(Size { width: 12.0, height: 8.0 })
+        .gap(Size::new(12.0, 8.0))
         .child(label("Name"))
         .child(text_input(name));
 }
@@ -117,7 +117,7 @@ fn badge() {
     let badge = panel()
         .absolute()
         .inset(Edges { top: px(-4.0), right: px(-4.0), bottom: Length::Auto, left: Length::Auto })
-        .size(Size { width: 12.0, height: 12.0 })
+        .size(Size::new(12.0, 12.0))
         .corner_radius(6.0)
         .background(Color::rgb(255, 64, 64));
 }

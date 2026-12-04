@@ -40,7 +40,7 @@ let selected = RwSignal::new(false);
 let shown = selected.clone();
 
 let chip = panel()
-    .size(Size { width: 80.0, height: 28.0 })
+    .size(Size::new(80.0, 28.0))
     .corner_radius(8.0)
     .background(move || {
         if shown.get() { Color::rgb(212, 255, 63) } else { Color::rgb(42, 46, 55) }.into()

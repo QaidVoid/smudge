@@ -43,10 +43,7 @@ fn view(state: &State) -> AnyElement {
     let shown = state.count.clone();
     column()
         .padding(px(24.0))
-        .gap(Size {
-            width: 0.0,
-            height: 12.0,
-        })
+        .gap(Size::new(0.0, 12.0))
         .align_items(Align::Center)
         .child(
             button("Count up")
@@ -59,14 +56,7 @@ fn view(state: &State) -> AnyElement {
 
 fn main() -> Result<(), PlatformError> {
     run_view(
-        WindowOptions {
-            title: String::from("Counter"),
-            size: Size {
-                width: 320.0,
-                height: 160.0,
-            },
-            ..WindowOptions::default()
-        },
+        WindowOptions::new("Counter", Size::new(320.0, 160.0)),
         State {
             count: RwSignal::new(0),
         },

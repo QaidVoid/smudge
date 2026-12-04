@@ -16,7 +16,7 @@ let name_field = name.clone();
 let email_field = email.clone();
 
 let form = grid([Track::Px(110.0), Track::Fr(1.0)])
-    .gap(Size { width: 12.0, height: 8.0 })
+    .gap(Size::new(12.0, 8.0))
     .child(label("Name"))
     .child(text_input(name_field))
     .child(label("Email"))

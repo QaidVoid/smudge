@@ -28,24 +28,19 @@ fn main() -> Result<(), PlatformError> {
     let count = RwSignal::new(0_u32);
     let press = count.clone();
     let shown = count.clone();
+    let increment = move || press.update(|count| *count += 1);
 
     run_with(
         WindowOptions {
-            title: String::from("Counter"),
-            size: Size { width: 280.0, height: 140.0 },
             clear_color: Color::rgb(16, 17, 21),
-            ..WindowOptions::default()
+            ..WindowOptions::new("Counter", Size::new(280.0, 140.0))
         },
         move || {
             column()
                 .padding(px(24.0))
-                .gap(Size { width: 0.0, height: 12.0 })
+                .gap(Size::new(0.0, 12.0))
                 .align_items(Align::Center)
-                .child(
-                    button("Count up")
-                        .primary()
-                        .on_press(move || press.update(|count| *count += 1)),
-                )
+                .child(button("Count up").primary().on_press(increment))
                 .child(label(move || format!("Clicked {} times", shown.get())))
         },
         |app| app.set_theme(Theme::dark()),
@@ -63,10 +58,10 @@ cargo run --release
 
 ## What happens
 
-1. `RwSignal::new(0)` creates the state. Cloning a signal handle is cheap and every clone names the same signal, so one clone moves into the button's handler and one into the label.
+1. `RwSignal::new(0_u32)` creates the state. Cloning a signal handle is cheap and every clone names the same signal, so one clone moves into the button's handler and one into the label.
 2. `run_with` opens the window with these options and calls the build closure once. The `column` and its children are mounted and stay mounted. The last closure sets the app up before the first frame; here it picks the dark theme, so the text contrasts with the dark clear color. `run` is the shorter form that takes the options and the build closure, with no setup closure.
 3. The label gets a closure instead of a string. Smudge runs it once to get the first text, and records that it read `shown`.
-4. A press calls `press.update(...)`, which changes the value and marks the label's closure to run again. Nothing is drawn yet.
+4. A press calls `increment`, which updates the signal through `press` and marks the label's closure to run again. Nothing is drawn yet.
 5. The window schedules a frame. The closure runs, the label lays out its new text, and only the label's rectangle and the button's pressed state are repainted and presented.
 
 ::: tip See the damage
@@ -75,7 +70,7 @@ Set `show_damage: true` and every present tints the pixels that frame repainted.
 
 ## The `WindowOptions` fields
 
-A window opens with `WindowOptions::default()`, and a sample spells out only the fields it changes, with `..WindowOptions::default()` for the rest. [Windows and renderers](./rendering) describes them all. The ones you will change most:
+Use `WindowOptions::new(title, size)` to set the title and size and leave the other fields at their defaults. To override another field, use struct update syntax as the counter does for `clear_color`. [Windows and renderers](./rendering) describes them all. The ones you will change most:
 
 | Field | What it does |
 |---|---|

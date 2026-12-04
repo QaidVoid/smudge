@@ -146,7 +146,7 @@ fn transitions() {
 fn tags() {
     use smudge::core::style::Edges;
     let tags = row()
-        .gap(Size { width: 6.0, height: 0.0 })
+        .gap(6.0)
         .style_children(|style| {
             style.layout.padding = Edges::all(px(4.0));
             style.paint.background = Some(ColorToken::SURFACE_HOVER.into());
