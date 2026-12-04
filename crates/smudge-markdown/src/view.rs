@@ -59,7 +59,8 @@ pub struct MarkdownOptions {
     code_header: bool,
     /// Whether a link shows its destination in a tooltip on hover.
     link_hints: bool,
-    /// The grammars code blocks highlight with, read when the view is built.
+    /// The grammars and the theme code blocks highlight with, read when the
+    /// view is built.
     syntaxes: CodeSyntaxes,
 }
 

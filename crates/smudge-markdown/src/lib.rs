@@ -23,7 +23,9 @@ mod view;
 pub use code_view::{CodeView, code_view};
 pub use diff_view::{DiffView, diff_view, diff_view_from_unified};
 #[cfg(feature = "syntax-highlighting")]
-pub use highlight::provide_code_syntaxes;
+pub use highlight::{
+    CodeStyle, CodeTheme, InvalidSelector, provide_code_syntaxes, provide_code_theme,
+};
 pub use source::MarkdownSource;
 pub use unified_diff::DiffParseError;
 pub use view::{MarkdownOptions, markdown, markdown_blocks};

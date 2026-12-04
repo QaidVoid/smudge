@@ -143,6 +143,32 @@ fn your_own_grammars() {
 }
 
 #[test]
+fn your_own_code_colors() {
+    use smudge::markdown::{CodeStyle, CodeTheme, InvalidSelector, code_view, provide_code_theme};
+    use smudge::prelude::*;
+
+    const PARAMETER: ColorToken = ColorToken("code_parameter");
+
+    let mut light = Theme::light();
+    light.colors.insert(PARAMETER.0, Color::rgb(140, 70, 0));
+    let mut dark = Theme::dark();
+    dark.colors.insert(PARAMETER.0, Color::rgb(240, 170, 90));
+
+    let build = || -> Result<_, InvalidSelector> {
+        let theme = CodeTheme::bundled().rule(
+            "variable.parameter",
+            CodeStyle {
+                color: Some(PARAMETER.into()),
+                italic: Some(true),
+                ..CodeStyle::default()
+            },
+        )?;
+        provide_code_theme(theme);
+        Ok(code_view("fn id(n: u32) -> u32 { n }\n", "rust").height(px(240.0)))
+    };
+}
+
+#[test]
 fn unified_diffs() {
     use smudge::markdown::{diff_view, diff_view_from_unified};
     use smudge::prelude::px;

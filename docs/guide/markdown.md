@@ -193,6 +193,49 @@ let build = || {
 };
 ```
 
+### Your own code colors
+
+An app can choose how each grammar scope looks, beyond the six code tokens.
+A `CodeTheme` is an ordered list of rules. Each rule pairs a scope selector,
+such as `entity.name.function` or `comment - comment.block`, with a
+`CodeStyle` that may set a color, a weight and an italic face. A field left
+`None` is left to the other rules. For each property, the rule whose selector
+matches the code most specifically wins, and on a tie the later rule wins.
+`CodeTheme::bundled()` is the default look, so extend it to change a part of
+it, or start from `CodeTheme::new()`, which shows plain monospace text.
+`rule` returns an `InvalidSelector` error for a selector that does not parse.
+
+Call `provide_code_theme` while building a view. Fenced code, `code_view`
+and `diff_view` built under that owner then use the theme, and views built
+elsewhere keep the bundled one. A color may be a code token, a token the
+app defines, or a literal color. A token follows theme switches without
+layout, but the app's themes must define every token its rules name.
+
+```rust
+use smudge::markdown::{CodeStyle, CodeTheme, InvalidSelector, code_view, provide_code_theme};
+use smudge::prelude::*;
+
+const PARAMETER: ColorToken = ColorToken("code_parameter");
+
+let mut light = Theme::light();
+light.colors.insert(PARAMETER.0, Color::rgb(140, 70, 0));
+let mut dark = Theme::dark();
+dark.colors.insert(PARAMETER.0, Color::rgb(240, 170, 90));
+
+let build = || -> Result<_, InvalidSelector> {
+    let theme = CodeTheme::bundled().rule(
+        "variable.parameter",
+        CodeStyle {
+            color: Some(PARAMETER.into()),
+            italic: Some(true),
+            ..CodeStyle::default()
+        },
+    )?;
+    provide_code_theme(theme);
+    Ok(code_view("fn id(n: u32) -> u32 { n }\n", "rust").height(px(240.0)))
+};
+```
+
 ## Diff views
 
 Use `diff_view(old, new)` to compare two source strings, or

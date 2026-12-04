@@ -234,3 +234,180 @@ fn physical_line_end_closes_line_comments_but_not_multiline_strings() {
     highlighter.line(5, "end\"\"\"");
     assert_color(&highlighter.line(6, next), next, "42", C::CODE_NUMBER);
 }
+
+#[cfg(feature = "syntax-highlighting")]
+fn stack(scopes: &str) -> Vec<Scope> {
+    scopes
+        .split_whitespace()
+        .map(|scope| Scope::new(scope).expect("fixture has a valid scope"))
+        .collect()
+}
+
+#[cfg(feature = "syntax-highlighting")]
+fn colored(color: ColorToken) -> CodeStyle {
+    CodeStyle {
+        color: Some(color.into()),
+        ..CodeStyle::default()
+    }
+}
+
+#[cfg(feature = "syntax-highlighting")]
+#[test]
+fn the_more_specific_selector_wins_whatever_the_rule_order() {
+    use ColorToken as C;
+    let string = stack("source.rust string.quoted.double.rust");
+    for theme in [
+        CodeTheme::new()
+            .rule("string", colored(C::CODE_STRING))
+            .and_then(|theme| theme.rule("string.quoted.double", colored(C::CODE_TYPE))),
+        CodeTheme::new()
+            .rule("string.quoted.double", colored(C::CODE_TYPE))
+            .and_then(|theme| theme.rule("string", colored(C::CODE_STRING))),
+    ] {
+        let theme = theme.expect("fixture selectors parse");
+        assert_eq!(theme.resolve(&string).color, Some(C::CODE_TYPE.into()));
+    }
+}
+
+#[cfg(feature = "syntax-highlighting")]
+#[test]
+fn the_later_of_two_identical_selectors_wins() {
+    use ColorToken as C;
+    let theme = CodeTheme::new()
+        .rule("keyword", colored(C::CODE_KEYWORD))
+        .and_then(|theme| theme.rule("keyword", colored(C::CODE_NUMBER)))
+        .expect("fixture selectors parse");
+    let keyword = stack("source.rust keyword.control.rust");
+    assert_eq!(theme.resolve(&keyword).color, Some(C::CODE_NUMBER.into()));
+}
+
+#[cfg(feature = "syntax-highlighting")]
+#[test]
+fn an_excluded_scope_is_left_to_other_rules() {
+    use ColorToken as C;
+    let theme = CodeTheme::new()
+        .rule("source", colored(C::CODE_TYPE))
+        .and_then(|theme| theme.rule("comment - comment.block", colored(C::CODE_COMMENT)))
+        .expect("fixture selectors parse");
+    let line = stack("source.rust comment.line.double-slash.rust");
+    let block = stack("source.rust comment.block.rust");
+    assert_eq!(theme.resolve(&line).color, Some(C::CODE_COMMENT.into()));
+    assert_eq!(theme.resolve(&block).color, Some(C::CODE_TYPE.into()));
+}
+
+#[cfg(feature = "syntax-highlighting")]
+#[test]
+fn a_property_the_winning_rule_leaves_unset_comes_from_another_rule() {
+    use ColorToken as C;
+    use smudge_text::FontWeight;
+    let theme = CodeTheme::new()
+        .rule(
+            "entity.name",
+            CodeStyle {
+                weight: Some(FontWeight::BOLD),
+                ..CodeStyle::default()
+            },
+        )
+        .and_then(|theme| theme.rule("entity.name.function", colored(C::CODE_FUNCTION)))
+        .expect("fixture selectors parse");
+    let spans = Highlighter::new(
+        Some("rust"),
+        &CodeSyntaxes {
+            set: None,
+            theme: Some(Arc::new(theme)),
+        },
+    )
+    .line(0, "fn greet() {}");
+    let name = spans
+        .iter()
+        .find(|span| span.text == "greet")
+        .expect("the function name is its own span");
+    assert_eq!(name.style.color, Some(C::CODE_FUNCTION.into()));
+    assert_eq!(name.style.weight, Some(FontWeight::BOLD));
+    assert!(spans.iter().all(|span| span.style.monospace));
+}
+
+#[cfg(feature = "syntax-highlighting")]
+#[test]
+fn an_empty_theme_highlights_nothing() {
+    let syntaxes = CodeSyntaxes {
+        set: None,
+        theme: Some(Arc::new(CodeTheme::new())),
+    };
+    let text = "fn id() { let n = 42; } /* note */";
+    let spans = Highlighter::new(Some("rust"), &syntaxes).line(0, text);
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0].text, text);
+    assert_eq!(spans[0].style.color, None);
+    assert_eq!(spans[0].style.weight, None);
+    assert!(!spans[0].style.italic);
+}
+
+#[cfg(feature = "syntax-highlighting")]
+#[test]
+fn a_selector_that_does_not_parse_is_rejected() {
+    let error = CodeTheme::new()
+        .rule("a.b.c.d.e.f.g.h.i", CodeStyle::default())
+        .expect_err("a scope has at most eight atoms");
+    assert!(error.to_string().contains("a.b.c.d.e.f.g.h.i"));
+}
+
+#[cfg(feature = "syntax-highlighting")]
+#[test]
+fn spans_split_where_only_the_weight_or_slant_changes() {
+    use smudge_text::FontWeight;
+    let theme = CodeTheme::new()
+        .rule(
+            "entity.name.function",
+            CodeStyle {
+                weight: Some(FontWeight::BOLD),
+                ..CodeStyle::default()
+            },
+        )
+        .and_then(|theme| {
+            theme.rule(
+                "constant.numeric",
+                CodeStyle {
+                    italic: Some(true),
+                    ..CodeStyle::default()
+                },
+            )
+        })
+        .expect("fixture selectors parse");
+    let syntaxes = CodeSyntaxes {
+        set: None,
+        theme: Some(Arc::new(theme)),
+    };
+    let spans = Highlighter::new(Some("rust"), &syntaxes).line(0, "fn greet() { 42 }");
+    let texts: Vec<_> = spans.iter().map(|span| span.text.as_str()).collect();
+    assert_eq!(texts, ["fn ", "greet", "() { ", "42", " }"]);
+    assert_eq!(spans[1].style.weight, Some(FontWeight::BOLD));
+    assert!(spans[3].style.italic);
+}
+
+/// The built-in code token the bundled theme colors `scopes` with.
+#[cfg(feature = "syntax-highlighting")]
+fn scope_token(scopes: &[Scope]) -> Option<ColorToken> {
+    match CodeTheme::bundled().resolve(scopes).color {
+        Some(ColorValue::Token(token)) => Some(token),
+        _ => None,
+    }
+}
+
+#[cfg(feature = "syntax-highlighting")]
+#[test]
+fn an_empty_selector_sets_a_default_that_other_rules_override() {
+    use ColorToken as C;
+    let theme = CodeTheme::new()
+        .rule("comment", colored(C::CODE_COMMENT))
+        .and_then(|theme| theme.rule("", colored(C::CODE_TYPE)))
+        .expect("the fixture selectors parse");
+    assert_eq!(
+        theme.resolve(&stack("source.rust")).color,
+        Some(C::CODE_TYPE.into())
+    );
+    assert_eq!(
+        theme.resolve(&stack("source.rust comment.line")).color,
+        Some(C::CODE_COMMENT.into())
+    );
+}

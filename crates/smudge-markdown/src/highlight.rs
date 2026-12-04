@@ -2,44 +2,77 @@
 
 use std::rc::Rc;
 
-use smudge_core::theme::ColorToken;
 use smudge_text::{Span, SpanStyle};
 
 #[cfg(feature = "syntax-highlighting")]
 use smudge_core::reactive::{provide_context, use_context};
 #[cfg(feature = "syntax-highlighting")]
+use smudge_core::theme::{ColorToken, ColorValue};
+#[cfg(feature = "syntax-highlighting")]
+use smudge_text::FontWeight;
+#[cfg(feature = "syntax-highlighting")]
 use std::sync::{Arc, OnceLock};
 #[cfg(feature = "syntax-highlighting")]
-use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxSet};
+use syntect::highlighting::ScopeSelectors;
+#[cfg(feature = "syntax-highlighting")]
+use syntect::parsing::{MatchPower, ParseState, Scope, ScopeStack, SyntaxSet};
 
-/// The grammars code views built under the current owner highlight with.
+/// The grammars and the theme code views built under the current owner
+/// highlight with.
 ///
-/// Holds no set when none was provided, which stands for the bundled
-/// collection, so options that are never shown load nothing.
+/// Holds no set or theme when none was provided, which stands for the
+/// bundled one, so options that are never shown load nothing.
 #[derive(Clone, Default)]
 pub(crate) struct CodeSyntaxes {
     #[cfg(feature = "syntax-highlighting")]
     set: Option<Arc<SyntaxSet>>,
+    #[cfg(feature = "syntax-highlighting")]
+    theme: Option<Arc<CodeTheme>>,
 }
 
+#[cfg(feature = "syntax-highlighting")]
+#[derive(Clone)]
+struct ProvidedSyntaxes(Arc<SyntaxSet>);
+
+#[cfg(feature = "syntax-highlighting")]
+#[derive(Clone)]
+struct ProvidedTheme(Arc<CodeTheme>);
+
 impl CodeSyntaxes {
-    /// Returns the set the closest ancestor provided with
-    /// [`provide_code_syntaxes`], or the bundled collection.
+    /// Returns the set and the theme the closest ancestors provided with
+    /// [`provide_code_syntaxes`] and [`provide_code_theme`], or the bundled
+    /// ones.
     pub(crate) fn current() -> Self {
         #[cfg(feature = "syntax-highlighting")]
-        if let Some(provided) = use_context::<CodeSyntaxes>() {
-            return provided;
-        }
+        return Self {
+            set: use_context::<ProvidedSyntaxes>().map(|provided| provided.0),
+            theme: use_context::<ProvidedTheme>().map(|provided| provided.0),
+        };
+        #[cfg(not(feature = "syntax-highlighting"))]
         Self::default()
     }
 
-    /// Whether both name the same set.
+    /// Whether both name the same set and the same theme.
     #[cfg(feature = "syntax-highlighting")]
     pub(crate) fn same(&self, other: &CodeSyntaxes) -> bool {
-        match (&self.set, &other.set) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
+        fn same<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
+            match (a, b) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+        }
+        same(&self.set, &other.set) && same(&self.theme, &other.theme)
+    }
+
+    #[cfg(feature = "syntax-highlighting")]
+    fn resolve_theme(&self) -> Arc<CodeTheme> {
+        match &self.theme {
+            Some(theme) => Arc::clone(theme),
+            None => {
+                static THEME: OnceLock<Arc<CodeTheme>> = OnceLock::new();
+                Arc::clone(THEME.get_or_init(|| Arc::new(CodeTheme::bundled())))
+            }
         }
     }
 
@@ -76,9 +109,231 @@ impl CodeSyntaxes {
 /// ```
 #[cfg(feature = "syntax-highlighting")]
 pub fn provide_code_syntaxes(syntaxes: SyntaxSet) {
-    provide_context(CodeSyntaxes {
-        set: Some(Arc::new(syntaxes)),
-    });
+    provide_context(ProvidedSyntaxes(Arc::new(syntaxes)));
+}
+
+/// How code views style each grammar scope: an ordered list of rules.
+///
+/// Each rule pairs a scope selector with a [`CodeStyle`]. For every run of
+/// code, each property is taken from the matching rule whose selector
+/// matches the run's scopes most specifically, and on a tie from the later
+/// rule. A property no matching rule sets keeps the code's default: the
+/// text color, the regular weight and the upright face.
+/// With the `syntax-highlighting` feature.
+///
+/// ```
+/// use smudge_core::geometry::Color;
+/// use smudge_core::theme::ColorToken;
+/// use smudge_markdown::{CodeStyle, CodeTheme};
+/// use smudge_text::FontWeight;
+///
+/// let theme = CodeTheme::bundled()
+///     .rule(
+///         "entity.name.function",
+///         CodeStyle {
+///             color: Some(Color::rgb(0x2a, 0x7a, 0xe2).into()),
+///             ..CodeStyle::default()
+///         },
+///     )?
+///     .rule(
+///         "keyword, storage.modifier",
+///         CodeStyle {
+///             color: Some(ColorToken::CODE_KEYWORD.into()),
+///             weight: Some(FontWeight::BOLD),
+///             italic: None,
+///         },
+///     )?;
+/// # Ok::<(), smudge_markdown::InvalidSelector>(())
+/// ```
+#[cfg(feature = "syntax-highlighting")]
+#[derive(Clone, Debug, Default)]
+pub struct CodeTheme {
+    rules: Vec<(ScopeSelectors, CodeStyle)>,
+}
+
+/// The look a [`CodeTheme`] rule gives the code its selector matches.
+///
+/// A field left `None` leaves that property to the other rules.
+/// With the `syntax-highlighting` feature.
+#[cfg(feature = "syntax-highlighting")]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CodeStyle {
+    /// The text color: a code token, a token the app's themes define, or a
+    /// literal color. A token follows theme switches without layout.
+    pub color: Option<ColorValue>,
+    /// The font weight.
+    pub weight: Option<FontWeight>,
+    /// Whether the text is set in the italic face.
+    pub italic: Option<bool>,
+}
+
+/// The error [`CodeTheme::rule`] returns for a selector that does not parse.
+/// With the `syntax-highlighting` feature.
+#[cfg(feature = "syntax-highlighting")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvalidSelector {
+    selector: String,
+}
+
+#[cfg(feature = "syntax-highlighting")]
+impl std::fmt::Display for InvalidSelector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "invalid scope selector {:?}", self.selector)
+    }
+}
+
+#[cfg(feature = "syntax-highlighting")]
+impl std::error::Error for InvalidSelector {}
+
+#[cfg(feature = "syntax-highlighting")]
+impl CodeTheme {
+    /// Returns a theme with no rules, which shows code as plain monospace
+    /// text.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns the theme code views use when none is provided.
+    ///
+    /// It colors comments, strings, numbers, keywords, functions and types
+    /// with the built-in code tokens. Extend it with [`rule`](Self::rule) to
+    /// override a part of it.
+    pub fn bundled() -> Self {
+        use ColorToken as C;
+        let rules = [
+            ("comment", C::CODE_COMMENT),
+            ("string", C::CODE_STRING),
+            ("punctuation.definition.string", C::CODE_STRING),
+            ("constant.character.escape", C::CODE_STRING),
+            ("constant.numeric", C::CODE_NUMBER),
+            ("storage.type.numeric", C::CODE_NUMBER),
+            ("constant.language", C::CODE_KEYWORD),
+            ("keyword", C::CODE_KEYWORD),
+            ("storage.modifier", C::CODE_KEYWORD),
+            ("storage.type.function", C::CODE_KEYWORD),
+            ("storage.type.class", C::CODE_KEYWORD),
+            ("storage.type.struct", C::CODE_KEYWORD),
+            ("storage.type.enum", C::CODE_KEYWORD),
+            ("storage.type.trait", C::CODE_KEYWORD),
+            ("storage.type.impl", C::CODE_KEYWORD),
+            ("storage.type.module", C::CODE_KEYWORD),
+            ("storage.type.type", C::CODE_KEYWORD),
+            ("storage.type", C::CODE_TYPE),
+            ("entity.name.function", C::CODE_FUNCTION),
+            ("support.function", C::CODE_FUNCTION),
+            ("entity.name.type", C::CODE_TYPE),
+            ("entity.name.class", C::CODE_TYPE),
+            ("entity.name.tag", C::CODE_TYPE),
+            ("support.type", C::CODE_TYPE),
+            ("support.class", C::CODE_TYPE),
+            ("markup.heading", C::CODE_KEYWORD),
+            ("markup.inserted", C::CODE_STRING),
+            ("markup.deleted", C::CODE_COMMENT),
+        ];
+        rules
+            .into_iter()
+            .fold(Self::new(), |theme, (selector, token)| {
+                theme
+                    .rule(
+                        selector,
+                        CodeStyle {
+                            color: Some(token.into()),
+                            ..CodeStyle::default()
+                        },
+                    )
+                    .expect("the bundled selectors parse")
+            })
+    }
+
+    /// Adds a rule after the existing ones.
+    ///
+    /// `selector` uses the scope selector syntax of grammar themes:
+    /// scopes such as `string.quoted` match every scope they prefix, a
+    /// space-separated path such as `meta.function string` matches a scope
+    /// nested in another, `-` excludes a path, and commas separate
+    /// alternatives.
+    /// An empty selector matches all code with the lowest specificity, so
+    /// its rule sets a default that every other matching rule overrides.
+    ///
+    /// ```
+    /// use smudge_markdown::{CodeStyle, CodeTheme};
+    ///
+    /// let theme = CodeTheme::new().rule(
+    ///     "comment - comment.block.documentation",
+    ///     CodeStyle {
+    ///         italic: Some(true),
+    ///         ..CodeStyle::default()
+    ///     },
+    /// )?;
+    /// # Ok::<(), smudge_markdown::InvalidSelector>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvalidSelector`] when `selector` does not parse, for
+    /// example when a scope has more than eight dot-separated parts.
+    pub fn rule(mut self, selector: &str, style: CodeStyle) -> Result<CodeTheme, InvalidSelector> {
+        let selectors = selector
+            .parse::<ScopeSelectors>()
+            .map_err(|_| InvalidSelector {
+                selector: selector.to_owned(),
+            })?;
+        self.rules.push((selectors, style));
+        Ok(self)
+    }
+
+    fn resolve(&self, scopes: &[Scope]) -> CodeStyle {
+        fn take<T>(winner: &mut Option<(MatchPower, T)>, power: MatchPower, value: Option<T>) {
+            if let Some(value) = value
+                && winner.as_ref().is_none_or(|(best, _)| power >= *best)
+            {
+                *winner = Some((power, value));
+            }
+        }
+        let (mut color, mut weight, mut italic) = (None, None, None);
+        for (selector, style) in &self.rules {
+            if let Some(power) = selector.does_match(scopes) {
+                take(&mut color, power, style.color);
+                take(&mut weight, power, style.weight);
+                take(&mut italic, power, style.italic);
+            }
+        }
+        CodeStyle {
+            color: color.map(|(_, value)| value),
+            weight: weight.map(|(_, value)| value),
+            italic: italic.map(|(_, value)| value),
+        }
+    }
+}
+
+/// Provides the theme that code blocks, [`code_view`](crate::code_view) and
+/// [`diff_view`](crate::diff_view) built under the current owner are styled
+/// with.
+///
+/// `theme` replaces [`CodeTheme::bundled`] for those views. Views built
+/// elsewhere keep the bundled theme. A view reads the theme when it is
+/// built, so a later call does not reach views that already exist.
+/// With the `syntax-highlighting` feature.
+///
+/// ```
+/// use smudge_core::theme::ColorToken;
+/// use smudge_markdown::{CodeStyle, CodeTheme, code_view, provide_code_theme};
+///
+/// let build = || -> Result<_, smudge_markdown::InvalidSelector> {
+///     provide_code_theme(CodeTheme::bundled().rule(
+///         "variable.parameter",
+///         CodeStyle {
+///             color: Some(ColorToken::CODE_TYPE.into()),
+///             italic: Some(true),
+///             ..CodeStyle::default()
+///         },
+///     )?);
+///     Ok(code_view("fn id(n: u32) -> u32 { n }\n", "rust"))
+/// };
+/// ```
+#[cfg(feature = "syntax-highlighting")]
+pub fn provide_code_theme(theme: CodeTheme) {
+    provide_context(ProvidedTheme(Arc::new(theme)));
 }
 
 /// A code block's syntax state, indexed by physical line.
@@ -86,6 +341,8 @@ pub fn provide_code_syntaxes(syntaxes: SyntaxSet) {
 pub(crate) struct Highlighter {
     #[cfg(feature = "syntax-highlighting")]
     set: Option<Arc<SyntaxSet>>,
+    #[cfg(feature = "syntax-highlighting")]
+    theme: Option<Arc<CodeTheme>>,
     #[cfg(feature = "syntax-highlighting")]
     checkpoints: Vec<Checkpoint>,
 }
@@ -116,6 +373,7 @@ impl Highlighter {
                 let parser = ParseState::new(syntax);
                 return Self {
                     set: Some(Arc::clone(&set)),
+                    theme: Some(syntaxes.resolve_theme()),
                     checkpoints: vec![Checkpoint {
                         parser,
                         scopes: ScopeStack::new(),
@@ -141,14 +399,16 @@ impl Highlighter {
     /// Styles the next physical line and keeps only the resulting state.
     pub(crate) fn advance(&mut self, text: &str) -> Rc<[Span]> {
         #[cfg(feature = "syntax-highlighting")]
-        if let (Some(set), Some(checkpoint)) = (&self.set, self.checkpoints.last_mut()) {
+        if let (Some(set), Some(theme), Some(checkpoint)) =
+            (&self.set, &self.theme, self.checkpoints.last_mut())
+        {
             let mut next = checkpoint.clone();
-            if let Some(spans) = next.line(text, set) {
+            if let Some(spans) = next.line(text, set, theme) {
                 *checkpoint = next;
                 return spans;
             }
         }
-        Rc::from([code_span(text, None)])
+        Rc::from([code_span(text)])
     }
 
     /// Styles one complete physical line, without its line ending in `text`.
@@ -157,12 +417,12 @@ impl Highlighter {
     /// start again at its first changed line. A gap with no checkpoint is plain.
     pub(crate) fn line(&mut self, index: usize, text: &str) -> Rc<[Span]> {
         #[cfg(feature = "syntax-highlighting")]
-        if let Some(set) = &self.set
+        if let (Some(set), Some(theme)) = (&self.set, &self.theme)
             && self.checkpoints.len() > index
         {
             self.checkpoints.truncate(index + 1);
             let mut next = self.checkpoints[index].clone();
-            if let Some(spans) = next.line(text, set) {
+            if let Some(spans) = next.line(text, set, theme) {
                 self.checkpoints.push(next);
                 return spans;
             }
@@ -170,16 +430,15 @@ impl Highlighter {
         }
         #[cfg(not(feature = "syntax-highlighting"))]
         let _ = index;
-        Rc::from([code_span(text, None)])
+        Rc::from([code_span(text)])
     }
 }
 
-fn code_span(text: &str, token: Option<ColorToken>) -> Span {
+fn code_span(text: &str) -> Span {
     Span::new(
         text,
         SpanStyle {
             monospace: true,
-            color: token.map(Into::into),
             ..SpanStyle::default()
         },
     )
@@ -206,7 +465,7 @@ struct Checkpoint {
 
 #[cfg(feature = "syntax-highlighting")]
 impl Checkpoint {
-    fn line(&mut self, text: &str, set: &SyntaxSet) -> Option<Rc<[Span]>> {
+    fn line(&mut self, text: &str, set: &SyntaxSet, theme: &CodeTheme) -> Option<Rc<[Span]>> {
         let mut physical = String::with_capacity(text.len() + 1);
         physical.push_str(text);
         physical.push('\n');
@@ -221,73 +480,39 @@ impl Checkpoint {
             }
             let end = offset.min(text.len());
             if end != start {
-                self.add_span(&mut spans, text.get(start..end)?);
+                self.add_span(&mut spans, text.get(start..end)?, theme);
                 start = end;
             }
             self.scopes.apply(&op).ok()?;
         }
         if start < text.len() || spans.is_empty() {
-            self.add_span(&mut spans, text.get(start..)?);
+            self.add_span(&mut spans, text.get(start..)?, theme);
         }
         Some(spans.into())
     }
 
-    fn add_span(&self, spans: &mut Vec<Span>, text: &str) {
-        let token = scope_token(self.scopes.as_slice());
+    fn add_span(&self, spans: &mut Vec<Span>, text: &str, theme: &CodeTheme) {
+        let style = theme.resolve(self.scopes.as_slice());
+        let italic = style.italic.unwrap_or(false);
         if let Some(last) = spans.last_mut()
-            && last.style.color == token.map(Into::into)
+            && last.style.color == style.color
+            && last.style.weight == style.weight
+            && last.style.italic == italic
         {
             last.text.push_str(text);
         } else {
-            spans.push(code_span(text, token));
+            spans.push(Span::new(
+                text,
+                SpanStyle {
+                    monospace: true,
+                    color: style.color,
+                    weight: style.weight,
+                    italic,
+                    ..SpanStyle::default()
+                },
+            ));
         }
     }
-}
-
-#[cfg(feature = "syntax-highlighting")]
-fn scope_token(scopes: &[Scope]) -> Option<ColorToken> {
-    use ColorToken as C;
-    static RULES: OnceLock<Vec<(Scope, ColorToken)>> = OnceLock::new();
-    let rules = RULES.get_or_init(|| {
-        [
-            ("comment", C::CODE_COMMENT),
-            ("string", C::CODE_STRING),
-            ("punctuation.definition.string", C::CODE_STRING),
-            ("constant.character.escape", C::CODE_STRING),
-            ("constant.numeric", C::CODE_NUMBER),
-            ("storage.type.numeric", C::CODE_NUMBER),
-            ("constant.language", C::CODE_KEYWORD),
-            ("keyword", C::CODE_KEYWORD),
-            ("storage.modifier", C::CODE_KEYWORD),
-            ("storage.type.function", C::CODE_KEYWORD),
-            ("storage.type.class", C::CODE_KEYWORD),
-            ("storage.type.struct", C::CODE_KEYWORD),
-            ("storage.type.enum", C::CODE_KEYWORD),
-            ("storage.type.trait", C::CODE_KEYWORD),
-            ("storage.type.impl", C::CODE_KEYWORD),
-            ("storage.type.module", C::CODE_KEYWORD),
-            ("storage.type.type", C::CODE_KEYWORD),
-            ("storage.type", C::CODE_TYPE),
-            ("entity.name.function", C::CODE_FUNCTION),
-            ("support.function", C::CODE_FUNCTION),
-            ("entity.name.type", C::CODE_TYPE),
-            ("entity.name.class", C::CODE_TYPE),
-            ("entity.name.tag", C::CODE_TYPE),
-            ("support.type", C::CODE_TYPE),
-            ("support.class", C::CODE_TYPE),
-            ("markup.heading", C::CODE_KEYWORD),
-            ("markup.inserted", C::CODE_STRING),
-            ("markup.deleted", C::CODE_COMMENT),
-        ]
-        .into_iter()
-        .filter_map(|(prefix, color)| Scope::new(prefix).ok().map(|scope| (scope, color)))
-        .collect()
-    });
-    scopes.iter().rev().find_map(|scope| {
-        rules
-            .iter()
-            .find_map(|(prefix, color)| prefix.is_prefix_of(*scope).then_some(*color))
-    })
 }
 
 #[cfg(test)]
