@@ -260,6 +260,18 @@ fn area() {
 }
 
 #[test]
+fn long_document_area() {
+    use smudge::text::{TextDocument, text_area_document};
+
+    let draft = RwSignal::new(TextDocument::from("One line\nAnother line"));
+    let area = text_area_document(draft.clone())
+        .width(px(480.0))
+        .height(px(320.0));
+
+    let contents = draft.get().to_string();
+}
+
+#[test]
 fn area_caret_and_highlights() {
     use smudge::text::CaretRange;
 

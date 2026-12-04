@@ -94,6 +94,34 @@ All four label scenes repaint the whole surface in these runs. In a separate bef
 
 In this earlier settings form run, a slider-only frame damaged 932 of 1,280,000 pixels. Hover changes covered more of the form and contributed to the p95 in damage mode.
 
+### Long documents in a text area, headless
+
+The `edit` benchmark of `smudge-text` types at the end of a focused 1280 by 800 text area and times each keystroke from the key event through the next frame's layout and paint. It does not rasterize or present. The documents hold about 1 KiB, 1 MiB and 10 MiB of prose. Each cell pools three processes of 30 warm-up and 300 measured operations, pinned to logical CPU 6 on a Ryzen 7 7700 with Rust 1.100.1 on Linux 7.2.13_1. The two editors ran in alternating order within each repeat, with no competing build, and background work took between 1.1 and 12.5 percent of the machine's CPU time.
+
+The previous editor kept its text in one `String` and its undo history as copies of it. The current editor keeps a rope, records undo as edits, and finds paragraphs through a tree of prefix sums. `text_area_document` binds a `TextDocument`, which shares the rope. `text_area` binds a `String`, so every edit still copies the whole text into the signal.
+
+| Size | Operation | `String` editor | `text_area_document` | `text_area` |
+|---|---|---:|---:|---:|
+| 1 KiB | Keystroke in a word | 26.1 / 28.7 µs | 26.5 / 29.9 µs | 26.8 / 29.6 µs |
+| 1 KiB | Keystroke opening an undo step | 20.6 / 24.4 µs | 21.3 / 24.6 µs | 21.2 / 23.5 µs |
+| 1 KiB | Undo of a word | 20.6 / 21.4 µs | 21.5 / 22.3 µs | 21.4 / 23.1 µs |
+| 1 MiB | Keystroke in a word | 314 / 348 µs | 26.0 / 28.1 µs | 82.9 / 90.1 µs |
+| 1 MiB | Keystroke opening an undo step | 331 / 370 µs | 27.6 / 30.2 µs | 81.4 / 91.2 µs |
+| 1 MiB | Undo of a word | 1.20 / 1.27 ms | 29.9 / 31.5 µs | 84.2 / 94.5 µs |
+| 10 MiB | Keystroke in a word | 11.2 / 14.3 ms | 26.4 / 40.4 µs | 1.28 / 1.85 ms |
+| 10 MiB | Keystroke opening an undo step | 12.2 / 14.7 ms | 37.5 / 65.6 µs | 1.42 / 1.91 ms |
+| 10 MiB | Undo of a word | 21.3 / 23.1 ms | 40.3 / 48.6 µs | 1.37 / 1.81 ms |
+
+Each cell is the median and the p95. With `text_area_document`, a keystroke and an undo cost about the same at every size. With `text_area`, the copy into the signal grows with the document.
+
+Reproduce one cell by building the benchmark and running its executable directly:
+
+```sh
+cargo bench -p smudge-text --bench edit --no-run
+SMUDGE_EDIT_MODE=widget SMUDGE_EDIT_SIZE=10MiB SMUDGE_EDIT_CASE=undo \
+    SMUDGE_EDIT_BINDING=document taskset -c 6 <the executable cargo printed>
+```
+
 ### Streaming code, headless
 
 S14 streams 2,000 lines of `let value = 123456;` into one open fenced code

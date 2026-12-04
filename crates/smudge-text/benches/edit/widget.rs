@@ -4,19 +4,52 @@ use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 use smudge_core::app::{App, AppConfig, RepaintMode};
+use smudge_core::element::Element;
 use smudge_core::geometry::{Color, Size};
 use smudge_core::input::{InputEvent, Key, KeyEvent, Modifiers};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::px;
 use smudge_core::timer::VirtualClock;
-use smudge_text::{TextSystem, text_area};
+use smudge_text::{TextArea, TextDocument, TextSystem, text_area, text_area_document};
 
 use super::WORD;
 
-/// A focused area bound to a string with a saved copy for verification.
+/// Selects the widget binding while sharing the same event sequence and timer.
+enum Binding {
+    String(RwSignal<String>),
+    Document(RwSignal<TextDocument>),
+}
+
+impl Binding {
+    fn new(original: &str) -> Self {
+        match std::env::var("SMUDGE_EDIT_BINDING").as_deref() {
+            Ok("string") | Err(std::env::VarError::NotPresent) => {
+                Self::String(RwSignal::new(original.to_owned()))
+            }
+            Ok("document") => Self::Document(RwSignal::new(TextDocument::from(original))),
+            _ => panic!("SMUDGE_EDIT_BINDING must be string or document"),
+        }
+    }
+
+    fn area(&self) -> Element<TextArea> {
+        match self {
+            Self::String(value) => text_area(value.clone()),
+            Self::Document(value) => text_area_document(value.clone()),
+        }
+    }
+
+    fn verify(&self, check: impl FnOnce(&str)) {
+        match self {
+            Self::String(value) => value.read(|value| check(value)),
+            Self::Document(value) => value.read(|value| check(&value.to_string())),
+        }
+    }
+}
+
+/// A focused area with a saved copy of the fixture for verification.
 pub(super) struct Area {
     app: App,
-    value: RwSignal<String>,
+    value: Binding,
     original: String,
 }
 
@@ -24,7 +57,7 @@ impl Area {
     /// Mounts the fixed area and moves to EOF through keyboard dispatch.
     pub(super) fn new(original: String) -> Self {
         TextSystem::bundled_only().install();
-        let value = RwSignal::new(original.clone());
+        let value = Binding::new(&original);
         let config = AppConfig {
             viewport: Size::new(1280.0, 800.0),
             scale: 1.0,
@@ -33,10 +66,7 @@ impl Area {
         };
         let start = Instant::now();
         let mut app = App::with_clock(config, VirtualClock::new(start).into(), || {
-            text_area(value.clone())
-                .width(px(1280.0))
-                .height(px(800.0))
-                .autofocus()
+            value.area().width(px(1280.0)).height(px(800.0)).autofocus()
         });
         app.handle_event(InputEvent::WindowFocus(true));
         assert!(app.frame().full);
@@ -71,7 +101,7 @@ impl Area {
 
     /// Verifies the complete binding and the exact appended suffix.
     fn verify(&self, appended: usize) {
-        self.value.read(|actual| {
+        self.value.verify(|actual| {
             assert_eq!(actual.len(), self.original.len() + appended);
             let (prefix, suffix) = actual.as_bytes().split_at(self.original.len());
             assert!(

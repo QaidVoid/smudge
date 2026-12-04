@@ -1,8 +1,8 @@
 //! The editing engine behind a text input and a text area.
 //!
 //! [`Editor`] keeps the bound signal in step with every edit and turns its
-//! layouts into the glyph runs and geometry a widget paints. The text is
-//! one string, cut into paragraphs at its line breaks, and each paragraph
+//! layouts into the glyph runs and geometry a widget paints. It stores
+//! text in a rope indexed by its line breaks, and each paragraph
 //! is laid out on its own: an edit re-lays out the paragraphs it touched
 //! and leaves the rest of a large document shaped as it was, so typing
 //! stays cheap in a document far larger than the screen. All of parley
@@ -12,7 +12,9 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::ops::Range;
+use std::ops::{Deref, Range};
+
+use crop::{Rope, RopeSlice};
 
 use parley::Cluster;
 use parley::editing::Cursor;
@@ -26,7 +28,9 @@ use smudge_core::semantics::{TEXT_RUN_CAP, TextAffinity, TextOffset, TextRun, Te
 use smudge_core::style::WritingDirection;
 
 use crate::a11y::text_runs;
+use crate::document::TextDocument;
 use crate::glyphs::{glyph_runs, highlighted_glyph_runs};
+use crate::input_index::{Metrics, ParagraphIndex};
 use crate::layout::{
     TextLayout, caret_rect, cursor_at_point, rtl_caret_cluster, rtl_cluster_edge, rtl_line_index,
     rtl_logical_end,
@@ -40,9 +44,9 @@ use icu_segmenter::GraphemeClusterSegmenter;
 /// Older undo steps are forgotten past this, but the newest one is always
 /// kept, so a text larger than the bound can still undo once.
 ///
-/// Every step keeps the whole text it restores, so the bound is in bytes: a
-/// short text keeps thousands of steps and a text of several megabytes a
-/// few.
+/// Steps keep only the bytes the edits inserted or removed. The logical
+/// limit also charges each step by the size of the text it restores, so
+/// large documents keep their previous undo depth without copying text.
 const HISTORY_BYTES: usize = 8 << 20;
 
 /// How wide the highlight of a selected line break is, in font sizes.
@@ -129,9 +133,9 @@ impl CaretRange {
 /// sequence panics.
 pub struct Editor {
     /// The signal the text is bound to.
-    value: RwSignal<String>,
+    value: Binding,
     /// The text of the editor, including any composing preedit.
-    buffer: RefCell<String>,
+    buffer: RefCell<Rope>,
     /// The paragraphs the buffer is cut into, with their layout caches.
     paragraphs: RefCell<ParagraphTable>,
     /// Where the selection sits.
@@ -189,15 +193,42 @@ fn grapheme_index(text: &str, byte: usize) -> usize {
         .count()
 }
 
-/// The text and selection of an editor at one moment.
-struct Snapshot {
-    /// The text, without any composing preedit, unmasked.
-    text: String,
-    /// The selection, as the engine keeps it.
+/// A binding publishes either a complete string or a shared document revision.
+enum Binding {
+    String(RwSignal<String>),
+    Document {
+        signal: RwSignal<TextDocument>,
+        applied: RefCell<Option<TextDocument>>,
+    },
+}
+
+/// A byte-range replacement, in the real text even when it is masked.
+struct Delta {
+    start: usize,
+    removed: String,
+    inserted: String,
+}
+
+/// The selection to restore in the text on one side of an undo step.
+#[derive(Clone, Copy)]
+struct HistorySelection {
     selection: Selection,
-    /// Whether the editor masked its text, which tells whether the
-    /// selection counts bytes of the mask or of the text.
     masked: bool,
+}
+
+/// One undo step, possibly containing several consecutive edits.
+struct Step {
+    deltas: Vec<Delta>,
+    before: HistorySelection,
+    after: HistorySelection,
+    bytes: usize,
+    logical_bytes: usize,
+}
+
+impl Delta {
+    fn cost(&self) -> usize {
+        size_of::<Self>() + self.removed.len() + self.inserted.len()
+    }
 }
 
 /// What kind of change an edit made, which decides the edits it groups with.
@@ -224,60 +255,62 @@ enum Grouping {
 /// The undo and redo steps of one editor.
 #[derive(Default)]
 struct History {
-    /// The states before each step, oldest first.
-    undo: VecDeque<Snapshot>,
-    /// The states undo left, most recently undone last.
-    redo: Vec<Snapshot>,
-    /// The bytes the steps of both lists hold, which [`HISTORY_BYTES`]
-    /// bounds.
+    undo: VecDeque<Step>,
+    redo: Vec<Step>,
     bytes: usize,
-    /// The kind of the last edit and the selection it left, which the next
-    /// edit of the same kind joins when it starts where that one ended.
-    /// A caret move closes it.
+    logical_bytes: usize,
     open: Option<(EditKind, Range<usize>)>,
 }
 
 impl History {
-    /// The bytes one step holds.
-    fn cost(snapshot: &Snapshot) -> usize {
-        snapshot.text.len() + size_of::<Snapshot>()
-    }
-
-    /// Adds a step to undo, forgetting the oldest steps past the byte bound.
-    fn push_undo(&mut self, snapshot: Snapshot) {
-        self.bytes += Self::cost(&snapshot);
-        self.undo.push_back(snapshot);
-        while self.bytes > HISTORY_BYTES && self.undo.len() > 1 {
-            if let Some(oldest) = self.undo.pop_front() {
-                self.bytes -= Self::cost(&oldest);
-            }
+    fn record(
+        &mut self,
+        delta: Delta,
+        before: HistorySelection,
+        after: HistorySelection,
+        continues: bool,
+        previous_len: usize,
+    ) {
+        for step in self.redo.drain(..) {
+            self.bytes -= step.bytes;
+            self.logical_bytes -= step.logical_bytes;
         }
+        let cost = delta.cost();
+        if continues && let Some(step) = self.undo.back_mut() {
+            step.deltas.push(delta);
+            step.after = after;
+            step.bytes += cost;
+            self.bytes += cost;
+        } else {
+            let bytes = size_of::<Step>() + cost;
+            let logical_bytes = History::logical_cost(previous_len);
+            self.logical_bytes += logical_bytes;
+            self.undo.push_back(Step {
+                deltas: vec![delta],
+                before,
+                after,
+                bytes,
+                logical_bytes,
+            });
+            self.bytes += bytes;
+            #[cfg(test)]
+            SNAPSHOTS.with(|steps| steps.set(steps.get() + 1));
+        }
+        self.evict();
     }
 
-    /// Takes the newest undo step.
-    fn pop_undo(&mut self) -> Option<Snapshot> {
-        let snapshot = self.undo.pop_back()?;
-        self.bytes -= Self::cost(&snapshot);
-        Some(snapshot)
+    fn logical_cost(len: usize) -> usize {
+        len + size_of::<(String, HistorySelection)>()
     }
 
-    /// Adds a step to redo.
-    fn push_redo(&mut self, snapshot: Snapshot) {
-        self.bytes += Self::cost(&snapshot);
-        self.redo.push(snapshot);
-    }
-
-    /// Takes the newest redo step.
-    fn pop_redo(&mut self) -> Option<Snapshot> {
-        let snapshot = self.redo.pop()?;
-        self.bytes -= Self::cost(&snapshot);
-        Some(snapshot)
-    }
-
-    /// Forgets every redo step.
-    fn clear_redo(&mut self) {
-        for snapshot in self.redo.drain(..) {
-            self.bytes -= Self::cost(&snapshot);
+    fn evict(&mut self) {
+        while (self.bytes > HISTORY_BYTES || self.logical_bytes > HISTORY_BYTES)
+            && self.undo.len() > 1
+        {
+            if let Some(oldest) = self.undo.pop_front() {
+                self.bytes -= oldest.bytes;
+                self.logical_bytes -= oldest.logical_bytes;
+            }
         }
     }
 }
@@ -339,125 +372,153 @@ struct Compose {
 
 /// One paragraph of an editor's buffer, with its layout cache.
 struct Paragraph {
-    /// Byte offset of the paragraph's first byte in the buffer.
-    start: usize,
-    /// Byte length of the paragraph, without the line break that ends it.
     len: usize,
-    /// The laid out paragraph, or `None` when it needs building.
+    break_after: bool,
     layout: Option<TextLayout>,
-    /// The editor's build count when the layout was built or wrapped
-    /// again. A paragraph whose layout is missing was not built yet.
     stamp: u64,
+}
+
+impl Paragraph {
+    fn entry(len: usize, break_after: bool) -> (Self, Metrics) {
+        let paragraph = Self {
+            len,
+            break_after,
+            layout: None,
+            stamp: 0,
+        };
+        let metrics = paragraph.metrics();
+        (paragraph, metrics)
+    }
+
+    fn metrics(&self) -> Metrics {
+        let mut metrics = Metrics {
+            bytes: self.len + usize::from(self.break_after),
+            ..Metrics::default()
+        };
+        if let Some(layout) = &self.layout {
+            let size = layout.size();
+            metrics.height = f64::from(size.height);
+            metrics.width = size.width;
+            metrics.full_width = layout.layout.full_width();
+        } else {
+            metrics.missing = 1;
+        }
+        metrics
+    }
+}
+
+/// A paragraph visited with its byte and vertical offsets.
+struct PositionedParagraph<'a> {
+    start: usize,
+    y: f32,
+    paragraph: &'a Paragraph,
+}
+
+impl Deref for PositionedParagraph<'_> {
+    type Target = Paragraph;
+
+    fn deref(&self) -> &Paragraph {
+        self.paragraph
+    }
+}
+
+#[derive(Default)]
+struct Paragraphs(ParagraphIndex<Paragraph>);
+
+impl Deref for Paragraphs {
+    type Target = ParagraphIndex<Paragraph>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Paragraphs {
+    fn iter(&self) -> impl Iterator<Item = PositionedParagraph<'_>> {
+        self.positioned_from(0)
+    }
+
+    fn positioned_from(&self, index: usize) -> impl Iterator<Item = PositionedParagraph<'_>> {
+        let prefix = self.prefix(index);
+        let mut start = prefix.bytes;
+        let mut y = prefix.height;
+        self.iter_from(index).map(move |paragraph| {
+            let entry = PositionedParagraph {
+                start,
+                y: y as f32,
+                paragraph,
+            };
+            let metrics = paragraph.metrics();
+            start += metrics.bytes;
+            y += metrics.height;
+            entry
+        })
+    }
 }
 
 /// The paragraphs an editor's buffer is cut into, in text order.
 #[derive(Default)]
 struct ParagraphTable {
-    /// One entry per line break plus one for the text after the last one,
-    /// so the table is never empty and covers the buffer exactly. Each
-    /// paragraph but the last is followed by its line break in the buffer.
-    paragraphs: Vec<Paragraph>,
+    paragraphs: Paragraphs,
 }
 
 impl ParagraphTable {
-    /// The global byte offset of a paragraph-local anchor.
-    fn global(&self, anchor: Anchor) -> usize {
-        self.paragraphs[anchor.paragraph].start + anchor.index
+    fn start(&self, index: usize) -> usize {
+        self.paragraphs.prefix(index).bytes
     }
 
-    /// The paragraph and local index of a global byte offset.
-    ///
-    /// The line break that ends a paragraph belongs to that paragraph's
-    /// span, so an offset on the break itself names the paragraph before
-    /// it, at the end of its text.
+    fn global(&self, anchor: Anchor) -> usize {
+        self.start(anchor.paragraph) + anchor.index
+    }
+
     fn locate(&self, byte: usize) -> (usize, usize) {
         let paragraph = self.index_at(byte);
-        (paragraph, byte - self.paragraphs[paragraph].start)
+        (paragraph, byte - self.start(paragraph))
     }
 
-    /// The index of the paragraph whose span holds `byte`.
     fn index_at(&self, byte: usize) -> usize {
-        self.paragraphs
-            .partition_point(|paragraph| paragraph.start <= byte)
-            - 1
+        self.paragraphs.at_byte(byte)
     }
 
-    /// Re-cuts the whole buffer into paragraphs, keeping no layouts.
+    #[cfg(test)]
     fn rebuild(&mut self, buffer: &str) {
-        let mut paragraphs = Vec::new();
-        let mut start = 0;
-        for (offset, byte) in buffer.bytes().enumerate() {
-            if byte == b'\n' {
-                paragraphs.push(Paragraph {
-                    start,
-                    len: offset - start,
-                    layout: None,
-                    stamp: 0,
-                });
-                start = offset + 1;
-            }
-        }
-        paragraphs.push(Paragraph {
-            start,
-            len: buffer.len() - start,
-            layout: None,
-            stamp: 0,
-        });
-        self.paragraphs = paragraphs;
+        self.rebuild_rope(&Rope::from(buffer));
     }
 
-    /// Re-cuts the buffer into paragraphs after an edit replaced `range`
-    /// with `replacement`, keeping every layout whose paragraph text the
-    /// edit did not touch.
-    ///
-    /// The buffer already holds the edited text: the table follows it. The
-    /// paragraphs before the edit keep their layouts, the paragraphs after
-    /// it keep theirs with shifted offsets, and the paragraphs the
-    /// replacement straddled are laid out again on the next need. A range
-    /// that reaches the next paragraph's start consumed the line break that
-    /// separated the two, so that paragraph's text belongs to the
-    /// replacement's last piece and cuts together with it.
+    fn rebuild_rope(&mut self, buffer: &Rope) {
+        let mut entries = Vec::new();
+        let mut len = 0;
+        for chunk in buffer.chunks() {
+            let mut rest = chunk;
+            while let Some(at) = rest.find('\n') {
+                entries.push(Paragraph::entry(len + at, true));
+                len = 0;
+                rest = &rest[at + 1..];
+            }
+            len += rest.len();
+        }
+        entries.push(Paragraph::entry(len, false));
+        let previous = self.paragraphs.len();
+        self.paragraphs.0.splice(0..previous, entries.into_iter());
+    }
+
     fn splice(&mut self, range: Range<usize>, replacement: &str) {
         let first = self.index_at(range.start);
-        let mut last = if range.is_empty() {
-            first
-        } else {
-            self.index_at(range.end - 1)
-        };
-        if !range.is_empty()
-            && last + 1 < self.paragraphs.len()
-            && range.end == self.paragraphs[last + 1].start
-        {
-            last += 1;
-        }
-        let first_start = self.paragraphs[first].start;
-        let last_end = self.paragraphs[last].start + self.paragraphs[last].len;
-        let head = range.start - first_start;
-        let tail = last_end.saturating_sub(range.end);
-        self.paragraphs.drain(first..=last);
-
-        let delta = replacement.len() as isize - (range.end - range.start) as isize;
-        for paragraph in self.paragraphs[first..].iter_mut() {
-            paragraph.start = (paragraph.start as isize + delta) as usize;
-        }
-
-        let pieces: Vec<&str> = replacement.split('\n').collect();
-        let last_piece = pieces.len() - 1;
-        let mut entries = Vec::with_capacity(pieces.len());
-        let mut start = first_start;
-        for (index, piece) in pieces.iter().enumerate() {
-            let len = piece.len()
-                + if index == 0 { head } else { 0 }
-                + if index == last_piece { tail } else { 0 };
-            entries.push(Paragraph {
-                start,
-                len,
-                layout: None,
-                stamp: 0,
-            });
-            start += len + 1;
-        }
-        self.paragraphs.splice(first..first, entries);
+        let last = self.index_at(range.end);
+        let head = range.start - self.start(first);
+        let paragraph = &self.paragraphs[last];
+        let tail = (self.start(last) + paragraph.len).saturating_sub(range.end);
+        let break_after = paragraph.break_after;
+        let count = replacement.bytes().filter(|&byte| byte == b'\n').count() + 1;
+        let mut pieces = replacement.split('\n');
+        let entries = (0..count).map(|index| {
+            let piece = pieces.next().expect("piece count matches iteration");
+            let ending = index + 1 == count;
+            let len =
+                piece.len() + if index == 0 { head } else { 0 } + if ending { tail } else { 0 };
+            Paragraph::entry(len, !ending || break_after)
+        });
+        self.paragraphs.0.splice(first..last + 1, entries);
     }
 }
 
@@ -468,7 +529,7 @@ impl Editor {
     /// fills when its widget applies the signal's current value. Binding
     /// `value` through a widget does that on mount.
     pub fn new(value: RwSignal<String>) -> Editor {
-        Editor::with_lines(value, false)
+        Editor::with_lines(Binding::String(value), false)
     }
 
     /// Creates an editor of one line bound to `value`, starting empty.
@@ -492,17 +553,29 @@ impl Editor {
     /// assert_eq!(value.get(), "one two");
     /// ```
     pub fn single_line(value: RwSignal<String>) -> Editor {
-        Editor::with_lines(value, true)
+        Editor::with_lines(Binding::String(value), true)
+    }
+
+    /// Creates the editor used by a document-bound area.
+    pub(crate) fn document(signal: RwSignal<TextDocument>) -> Editor {
+        Editor::with_lines(
+            Binding::Document {
+                signal,
+                applied: RefCell::new(None),
+            },
+            false,
+        )
     }
 
     /// Creates an empty editor bound to `value`, of one line when
     /// `single_line` is set.
-    fn with_lines(value: RwSignal<String>, single_line: bool) -> Editor {
+    fn with_lines(value: Binding, single_line: bool) -> Editor {
+        let buffer = Rope::new();
         let mut paragraphs = ParagraphTable::default();
-        paragraphs.rebuild("");
+        paragraphs.rebuild_rope(&buffer);
         Editor {
             value,
-            buffer: RefCell::new(String::new()),
+            buffer: RefCell::new(buffer),
             paragraphs: RefCell::new(paragraphs),
             selection: RefCell::new(Selection {
                 anchor: START,
@@ -558,9 +631,8 @@ impl Editor {
         let (anchor, focus) = (convert(anchor), convert(focus));
         *self.secret.borrow_mut() = masked.then_some(text);
         self.session(|session| {
-            session.buffer.clear();
-            session.buffer.push_str(&shown);
-            session.table.rebuild(session.buffer);
+            *session.buffer = Rope::from(shown.as_ref());
+            session.table.rebuild_rope(session.buffer);
             session.selection.anchor = anchor;
             session.selection.focus = focus;
             session.selection.h_pos = None;
@@ -581,11 +653,11 @@ impl Editor {
             match self.compose.borrow().as_ref() {
                 Some(compose) => {
                     let mut text = String::new();
-                    text.push_str(&buffer[..compose.range.start]);
-                    text.push_str(&buffer[compose.range.end..]);
+                    append_slice(&mut text, &buffer, 0..compose.range.start);
+                    append_slice(&mut text, &buffer, compose.range.end..buffer.byte_len());
                     text
                 }
-                None => buffer.clone(),
+                None => buffer.to_string(),
             }
         } else {
             self.text()
@@ -594,7 +666,10 @@ impl Editor {
 
     /// Returns the signal the text is bound to.
     pub fn value(&self) -> RwSignal<String> {
-        self.value.clone()
+        let Binding::String(value) = &self.value else {
+            unreachable!("only the string-bound editor is public");
+        };
+        value.clone()
     }
 
     /// Applies `style` to the text the editor lays out.
@@ -649,15 +724,18 @@ impl Editor {
         if old_width == width && old_alignment == alignment {
             return;
         }
-        // The width only decides where lines break, so the paragraphs keep
-        // their shaping and wrap again.
-        for paragraph in self.paragraphs.borrow_mut().paragraphs.iter_mut() {
-            if let Some(layout) = paragraph.layout.as_mut() {
-                layout.rebreak_editor(width, alignment);
-                self.builds.set(self.builds.get() + 1);
-                paragraph.stamp = self.builds.get();
-            }
-        }
+        self.paragraphs
+            .borrow_mut()
+            .paragraphs
+            .0
+            .update_all(|paragraph| {
+                if let Some(layout) = paragraph.layout.as_mut() {
+                    layout.rebreak_editor(width, alignment);
+                    self.builds.set(self.builds.get() + 1);
+                    paragraph.stamp = self.builds.get();
+                }
+                paragraph.metrics()
+            });
     }
 
     /// Returns the text of the editor, without any composing preedit.
@@ -669,12 +747,12 @@ impl Editor {
         let compose = self.compose.borrow();
         match compose.as_ref() {
             Some(compose) => {
-                let mut text = String::with_capacity(buffer.len() - compose.range.len());
-                text.push_str(&buffer[..compose.range.start]);
-                text.push_str(&buffer[compose.range.end..]);
+                let mut text = String::with_capacity(buffer.byte_len() - compose.range.len());
+                append_slice(&mut text, &buffer, 0..compose.range.start);
+                append_slice(&mut text, &buffer, compose.range.end..buffer.byte_len());
                 text
             }
-            None => buffer.clone(),
+            None => buffer.to_string(),
         }
     }
 
@@ -685,7 +763,7 @@ impl Editor {
             .borrow()
             .as_ref()
             .map_or(0, |compose| compose.range.len());
-        self.buffer.borrow().len() == preedit
+        self.buffer.borrow().byte_len() == preedit
     }
 
     /// Returns whether the editor holds exactly `text`.
@@ -696,10 +774,12 @@ impl Editor {
         let buffer = self.buffer.borrow();
         match self.compose.borrow().as_ref() {
             Some(compose) => {
-                let (head, tail) = (&buffer[..compose.range.start], &buffer[compose.range.end..]);
-                text.len() == head.len() + tail.len()
-                    && text.starts_with(head)
-                    && text.ends_with(tail)
+                let head = compose.range.start;
+                let tail = buffer.byte_len() - compose.range.end;
+                text.len() == head + tail
+                    && text.is_char_boundary(head)
+                    && buffer.byte_slice(..head) == text[..head]
+                    && buffer.byte_slice(compose.range.end..) == text[head..]
             }
             None => *buffer == text,
         }
@@ -709,7 +789,7 @@ impl Editor {
     /// preedit: its text, or its bullets while it
     /// [masks](Editor::set_masked) them.
     pub fn raw_text(&self) -> String {
-        self.buffer.borrow().clone()
+        self.buffer.borrow().to_string()
     }
 
     /// Compares displayed text, including preedit or masking bullets, without copying.
@@ -771,8 +851,8 @@ impl Editor {
     pub fn set_caret_range(&self, range: CaretRange) {
         self.cancel_compose();
         self.caret_move(|session| {
-            let anchor = char_boundary(session.buffer, range.anchor);
-            let caret = char_boundary(session.buffer, range.caret);
+            let anchor = rope_boundary(session.buffer, range.anchor);
+            let caret = rope_boundary(session.buffer, range.caret);
             session.selection = Selection {
                 anchor: session.cursor_anchor(anchor),
                 focus: session.cursor_anchor(caret),
@@ -835,19 +915,7 @@ impl Editor {
             // which a small line height can push past the text's own top
             // and bottom, and an anchor outside the text means nothing to
             // an input method.
-            let height: f32 = session
-                .table
-                .paragraphs
-                .iter()
-                .map(|paragraph| {
-                    paragraph
-                        .layout
-                        .as_ref()
-                        .expect("refresh built every layout")
-                        .size()
-                        .height
-                })
-                .sum();
+            let height = session.table.paragraphs.total().height as f32;
             let style = self.style.borrow();
             let inflate = IME_INFLATE * style.size;
             let (left, right) = match session.alignment_width {
@@ -880,9 +948,13 @@ impl Editor {
         self.session(|session| {
             session.refresh_all();
             let mut rects = Vec::new();
-            let mut y = 0.0;
-            for paragraph in &session.table.paragraphs {
+            let first = session.table.index_at(range.start);
+            for paragraph in session.table.paragraphs.positioned_from(first) {
                 let start = paragraph.start;
+                if start >= range.end {
+                    break;
+                }
+                let y = paragraph.y;
                 let len = paragraph.len;
                 let layout = paragraph
                     .layout
@@ -912,7 +984,6 @@ impl Editor {
                         ));
                     }
                 }
-                y += layout.size().height;
             }
             rects
         })
@@ -940,10 +1011,14 @@ impl Editor {
         } else {
             Cow::Borrowed(text)
         };
+        self.reset_buffer(Rope::from(shown.as_ref()));
+        self.sync_text();
+    }
+
+    fn reset_buffer(&self, buffer: Rope) {
         self.session(|session| {
-            session.buffer.clear();
-            session.buffer.push_str(&shown);
-            session.table.rebuild(session.buffer);
+            *session.buffer = buffer;
+            session.table.rebuild_rope(session.buffer);
             let end = session.document_end();
             session.selection = Selection {
                 anchor: end,
@@ -954,7 +1029,6 @@ impl Editor {
         });
         *self.history.borrow_mut() = History::default();
         *self.compose.borrow_mut() = None;
-        self.sync_text();
     }
 
     /// Inserts `text` at the caret, replacing the selection.
@@ -1028,7 +1102,7 @@ impl Editor {
         if range.is_empty() || self.is_masked() {
             return None;
         }
-        Some(self.buffer.borrow()[range].to_owned())
+        Some(self.buffer.borrow().byte_slice(range).to_string())
     }
 
     /// Shows, updates or clears the text an input method is composing.
@@ -1080,12 +1154,12 @@ impl Editor {
             let (replaced, start, insertion_affinity) =
                 if let Some(previous) = self.compose.borrow_mut().as_ref() {
                     let range = previous.range.clone();
-                    session.buffer.replace_range(range.clone(), text);
+                    session.buffer.replace(range.clone(), text);
                     let start = range.start;
                     (range, start, previous.insertion_affinity)
                 } else {
                     let start = session.selection_range().start;
-                    session.buffer.insert_str(start, text);
+                    session.buffer.replace(start..start, text);
                     (start..start, start, session.selection.focus.affinity)
                 };
             let range = start..start + text.len();
@@ -1118,7 +1192,7 @@ impl Editor {
                     return;
                 };
                 let range = compose.range;
-                session.buffer.replace_range(range.clone(), "");
+                session.buffer.replace(range.clone(), "");
                 session.table.splice(range.clone(), "");
                 let caret = session.anchor_at(
                     range.start,
@@ -1243,15 +1317,19 @@ impl Editor {
         if self.is_composing() {
             return;
         }
-        let Some(previous) = self.history.borrow_mut().pop_undo() else {
+        let Some(mut step) = self.history.borrow_mut().undo.pop_back() else {
             return;
         };
-        let current = self.snapshot();
+        step.after = self.history_selection();
+        let replaced = History::logical_cost(self.committed_len());
+        self.restore(&step, false);
         let mut history = self.history.borrow_mut();
-        history.push_redo(current);
+        history.logical_bytes = history.logical_bytes - step.logical_bytes + replaced;
+        step.logical_bytes = replaced;
+        history.redo.push(step);
         history.open = None;
         drop(history);
-        self.restore(previous);
+        self.sync_text();
     }
 
     /// Redoes the last undone step, or does nothing when there is none.
@@ -1261,15 +1339,20 @@ impl Editor {
         if self.is_composing() {
             return;
         }
-        let Some(next) = self.history.borrow_mut().pop_redo() else {
+        let Some(mut step) = self.history.borrow_mut().redo.pop() else {
             return;
         };
-        let current = self.snapshot();
+        step.before = self.history_selection();
+        let replaced = History::logical_cost(self.committed_len());
+        self.restore(&step, true);
         let mut history = self.history.borrow_mut();
-        history.push_undo(current);
+        history.logical_bytes = history.logical_bytes - step.logical_bytes + replaced;
+        step.logical_bytes = replaced;
+        history.undo.push_back(step);
         history.open = None;
+        history.evict();
         drop(history);
-        self.restore(next);
+        self.sync_text();
     }
 
     /// Moves the caret one grapheme to the left, in visual order.
@@ -1529,45 +1612,50 @@ impl Editor {
     fn size(&self, include_whitespace: bool) -> Size {
         self.session(|session| {
             session.refresh_all();
+            let paragraphs = &session.table.paragraphs;
+            let total = paragraphs.total();
             let mut size = Size {
-                width: 0.0,
-                height: 0.0,
+                width: total.width,
+                height: total.height as f32,
             };
-            let selection = include_whitespace.then(|| session.selection_range());
-            for (index, paragraph) in session.table.paragraphs.iter().enumerate() {
+            if !include_whitespace {
+                return size;
+            }
+            size.width = size.width.max(total.full_width);
+            let range = session.selection_range();
+            if range.is_empty() {
+                return size;
+            }
+            let first = session.table.index_at(range.start);
+            for paragraph in paragraphs.positioned_from(first) {
+                let start = paragraph.start;
+                if start >= range.end {
+                    break;
+                }
+                let end = start + paragraph.len;
                 let layout = paragraph
                     .layout
                     .as_ref()
                     .expect("refresh built every layout");
-                let width = if let Some(range) = &selection {
-                    let break_width = if index + 1 < session.table.paragraphs.len()
-                        && range.contains(&(paragraph.start + paragraph.len))
-                        && let Some(line) = layout.layout.lines().next_back()
+                if paragraph.break_after
+                    && range.contains(&end)
+                    && let Some(line) = layout.layout.lines().next_back()
+                {
+                    size.width = size
+                        .width
+                        .max(line.metrics().advance + session.style.size * NEWLINE_WIDTH);
+                }
+                if range.start < end {
+                    let local = range.start.saturating_sub(start)..range.end.min(end) - start;
+                    for line in layout
+                        .layout
+                        .lines()
+                        .take_while(|line| line.text_range().start < local.end)
                     {
-                        line.metrics().advance + session.style.size * NEWLINE_WIDTH
-                    } else {
-                        0.0
-                    };
-                    let mut width = layout.layout.full_width().max(break_width);
-                    if range.start < paragraph.start + paragraph.len && paragraph.start < range.end
-                    {
-                        let local = range.start.saturating_sub(paragraph.start)
-                            ..range.end.saturating_sub(paragraph.start);
-                        for line in layout
-                            .layout
-                            .lines()
-                            .take_while(|line| line.text_range().start < local.end)
-                        {
-                            let cue = crate::layout::rtl_break_cue(&line, &local);
-                            width = width.max(line.metrics().advance + cue);
-                        }
+                        let cue = crate::layout::rtl_break_cue(&line, &local);
+                        size.width = size.width.max(line.metrics().advance + cue);
                     }
-                    width
-                } else {
-                    layout.size().width
-                };
-                size.width = size.width.max(width);
-                size.height += layout.size().height;
+                }
             }
             size
         })
@@ -1589,8 +1677,7 @@ impl Editor {
         self.session(|session| {
             session.refresh_all();
             let mut runs = Vec::new();
-            let mut y = 0.0;
-            for paragraph in &session.table.paragraphs {
+            for paragraph in session.table.paragraphs.iter() {
                 let layout = paragraph
                     .layout
                     .as_ref()
@@ -1599,11 +1686,10 @@ impl Editor {
                     &layout.layout,
                     Point {
                         x: origin.x,
-                        y: origin.y + y,
+                        y: origin.y + paragraph.y,
                     },
                     color,
                 ));
-                y += layout.size().height;
             }
             runs
         })
@@ -1621,22 +1707,36 @@ impl Editor {
     /// # Panics
     ///
     /// Panics under the conditions of [`TextSystem::with`].
-    pub fn paragraphs(&self, mut f: impl FnMut(EditorParagraph<'_>)) {
+    pub fn paragraphs(&self, f: impl FnMut(EditorParagraph<'_>)) {
+        self.visible_paragraphs(EVERYWHERE, f);
+    }
+
+    /// Walks paragraphs whose vertical extents meet the visible rows.
+    pub(crate) fn visible_paragraphs(
+        &self,
+        visible: (f32, f32),
+        mut f: impl FnMut(EditorParagraph<'_>),
+    ) {
         self.session(|session| session.refresh_all());
         let table = self.paragraphs.borrow();
-        let mut y = 0.0;
-        for paragraph in &table.paragraphs {
+        let first = table.paragraphs.at_y(visible.0).saturating_sub(1);
+        for paragraph in table.paragraphs.positioned_from(first) {
             let layout = paragraph
                 .layout
                 .as_ref()
                 .expect("paragraphs built every layout");
+            if paragraph.y > visible.1 {
+                break;
+            }
+            if paragraph.y + layout.size().height < visible.0 {
+                continue;
+            }
             f(EditorParagraph {
                 layout,
                 start: paragraph.start,
                 stamp: paragraph.stamp,
-                y,
+                y: paragraph.y,
             });
-            y += layout.size().height;
         }
     }
 
@@ -1660,7 +1760,6 @@ impl Editor {
         let table = self.paragraphs.borrow();
         let selection = self.selection.borrow();
         let mut runs = Vec::new();
-        let mut y = 0.0;
         let count = table.paragraphs.len();
         let alignment = self.alignment_width.get();
         for (index, paragraph) in table.paragraphs.iter().enumerate() {
@@ -1669,12 +1768,12 @@ impl Editor {
                 .as_ref()
                 .expect("refresh built every layout");
             let end = paragraph.start + paragraph.len;
-            let top = origin.y + y;
+            let top = origin.y + paragraph.y;
             let first = runs.len();
             runs.extend(
                 text_runs(
                     &layout.layout,
-                    &buffer[paragraph.start..end],
+                    &slice_text(buffer.byte_slice(paragraph.start..end)),
                     Point {
                         x: origin.x,
                         y: top,
@@ -1741,7 +1840,6 @@ impl Editor {
                     continues_line: has_text,
                 });
             }
-            y += height;
         }
         let offset = |mut anchor: Anchor| {
             if alignment.is_some() {
@@ -1784,33 +1882,65 @@ impl Editor {
         }
     }
 
-    /// Writes the editor's text into the bound signal, when it changed.
-    ///
-    /// An equal write would wake every binding that reads the signal for
-    /// nothing, so the comparison is what keeps an idle editor from asking
-    /// for frames.
-    fn sync_text(&self) {
-        if !self.value.read(|current| self.has_text(current)) {
-            self.value.set(self.text());
+    /// Subscribes to external replacement without tracking the writeback.
+    pub(crate) fn track_binding(&self) {
+        match &self.value {
+            Binding::String(value) => value.with(|_| ()),
+            Binding::Document { signal, .. } => signal.with(|_| ()),
         }
     }
 
-    /// Runs one edit of `kind` and records it in the undo history.
-    ///
-    /// `f` returns whether it changed the text, and an edit that changes no
-    /// text records nothing. One that [`Grouping::Joins`] extends the open
-    /// step when the last edit was of the same kind and left the selection
-    /// where this one starts, and otherwise starts a step of its own, which
-    /// is the only time the text is copied for undo, right before the text
-    /// first changes. Any edit discards the steps redo could have taken, and
-    /// one that is [`Grouping::Alone`] leaves no step open behind it.
+    /// Applies a binding replacement, ignoring the editor's own writeback.
+    pub(crate) fn synchronize_binding(&self) -> bool {
+        match &self.value {
+            Binding::String(value) => {
+                let replacement = value.read(|text| (!self.has_text(text)).then(|| text.clone()));
+                let Some(replacement) = replacement else {
+                    return false;
+                };
+                self.set_text(&replacement);
+            }
+            Binding::Document { signal, applied } => {
+                let replacement = signal.read(|document| {
+                    (applied.borrow().as_ref() != Some(document)).then(|| document.clone())
+                });
+                let Some(mut replacement) = replacement else {
+                    return false;
+                };
+                if replacement.has_cr {
+                    let normalized = normalize_breaks(&replacement.to_string()).into_owned();
+                    replacement = TextDocument::normalized(Rope::from(normalized.as_str()));
+                    signal.set(replacement.clone());
+                }
+                self.reset_buffer(replacement.rope.clone());
+                *applied.borrow_mut() = Some(replacement);
+            }
+        }
+        true
+    }
+
+    /// Publishes a committed edit. A document revision shares the rope root.
+    fn sync_text(&self) {
+        match &self.value {
+            Binding::String(value) => {
+                if !value.read(|current| self.has_text(current)) {
+                    value.set(self.text());
+                }
+            }
+            Binding::Document { signal, applied } => {
+                let document = TextDocument::normalized(self.buffer.borrow().clone());
+                *applied.borrow_mut() = Some(document.clone());
+                signal.set(document);
+            }
+        }
+    }
+
+    /// Records one replacement, joining the open undo step when appropriate.
     fn edit(&self, kind: EditKind, grouping: Grouping, f: impl FnOnce(&mut Session<'_>) -> bool) {
-        // An edit while composing ends the composition first, so the edit
-        // acts on the committed text and the preedit never shifts across an
-        // edit.
         self.cancel_compose();
         let starts = self.selection();
-        let selection = *self.selection.borrow();
+        let before = self.history_selection();
+        let previous_len = self.committed_len();
         let continues = grouping == Grouping::Joins
             && self
                 .history
@@ -1818,98 +1948,58 @@ impl Editor {
                 .open
                 .as_ref()
                 .is_some_and(|(open, ended)| *open == kind && *ended == starts);
-        let (changed, before) = self.session_keeping(!continues, f);
-        if !changed {
-            return;
-        }
+        let (_, delta) = self.in_session(f);
+        let Some(delta) = delta else { return };
         let mut history = self.history.borrow_mut();
-        if let Some(text) = before {
-            history.push_undo(Snapshot {
-                text,
-                selection,
-                masked: self.is_masked(),
-            });
-        }
-        history.clear_redo();
+        history.record(
+            delta,
+            before,
+            self.history_selection(),
+            continues,
+            previous_len,
+        );
         history.open = (grouping != Grouping::Alone).then(|| (kind, self.selection()));
         drop(history);
         self.sync_text();
     }
 
-    /// Returns the text and the selection as they are now.
-    fn snapshot(&self) -> Snapshot {
-        Snapshot {
-            // A snapshot only happens outside compositions, where the
-            // buffer is the committed text, or its mask.
-            text: match self.secret.borrow().as_ref() {
-                Some(secret) => copy_for_undo(secret),
-                None => copy_for_undo(&self.buffer.borrow()),
-            },
+    fn committed_len(&self) -> usize {
+        self.secret
+            .borrow()
+            .as_ref()
+            .map_or_else(|| self.buffer.borrow().byte_len(), String::len)
+    }
+
+    fn history_selection(&self) -> HistorySelection {
+        HistorySelection {
             selection: *self.selection.borrow(),
             masked: self.is_masked(),
         }
     }
 
-    /// Puts the text and the selection of `snapshot` back, and writes the
-    /// text to the bound signal.
-    ///
-    /// Only the bytes between the longest common start and end of the two
-    /// texts are replaced, so the paragraphs outside them keep their
-    /// layouts and an undo in a large document lays out what it changed.
-    fn restore(&self, snapshot: Snapshot) {
-        let masked = self.is_masked();
-        let shown = if masked {
-            mask_of(&snapshot.text)
-        } else {
-            snapshot.text.clone()
-        };
-        // A step taken before the mask was switched counts its selection in
-        // the other text, which maps over by grapheme.
-        let convert = |anchor: Anchor| {
-            let index = match (snapshot.masked, masked) {
-                (false, true) => grapheme_index(&snapshot.text, anchor.index) * MASK.len_utf8(),
-                (true, false) => grapheme_offset(&snapshot.text, anchor.index / MASK.len_utf8()),
-                _ => anchor.index,
-            };
-            Anchor { index, ..anchor }
-        };
-        let selection = Selection {
-            anchor: convert(snapshot.selection.anchor),
-            focus: convert(snapshot.selection.focus),
-            ..snapshot.selection
-        };
-        if masked {
-            *self.secret.borrow_mut() = Some(snapshot.text);
-        }
+    /// Replays one step in forward order for redo or backward order for undo.
+    fn restore(&self, step: &Step, forward: bool) {
         self.session(|session| {
-            let range = changed_range(session.buffer, &shown);
-            let kept_end = session.buffer.len() - range.end;
-            let replacement = &shown[range.start..shown.len() - kept_end];
-            if !range.is_empty() || !replacement.is_empty() {
-                session.buffer.replace_range(range.clone(), replacement);
-                session.table.splice(range, replacement);
+            if forward {
+                for delta in &step.deltas {
+                    session.replay(delta, true);
+                }
+            } else {
+                for delta in step.deltas.iter().rev() {
+                    session.replay(delta, false);
+                }
             }
-            session.selection = selection;
+            let saved = if forward { step.after } else { step.before };
+            session.selection = session.convert_selection(saved);
         });
-        self.sync_text();
     }
 
     /// Lets `f` act on the editor's text, paragraph table and selection.
-    ///
-    /// The session borrows the parts an operation touches and works on a
-    /// copy of the selection, which the editor stores back afterwards.
     fn session<R>(&self, f: impl FnOnce(&mut Session<'_>) -> R) -> R {
-        self.session_keeping(false, f).0
+        self.in_session(f).0
     }
 
-    /// Runs `f` as [`Editor::session`] does and, when `keep_before` is set,
-    /// returns the text as it was before `f` first changed it, or `None`
-    /// when `f` changed nothing.
-    fn session_keeping<R>(
-        &self,
-        keep_before: bool,
-        f: impl FnOnce(&mut Session<'_>) -> R,
-    ) -> (R, Option<String>) {
+    fn in_session<R>(&self, f: impl FnOnce(&mut Session<'_>) -> R) -> (R, Option<Delta>) {
         let mut buffer = self.buffer.borrow_mut();
         let mut table = self.paragraphs.borrow_mut();
         let style = self.style.borrow();
@@ -1924,12 +2014,11 @@ impl Editor {
             alignment_width: self.alignment_width.get(),
             builds: &self.builds,
             selection: *self.selection.borrow(),
-            keep_before,
-            before: None,
+            delta: None,
         };
         let result = f(&mut session);
         *self.selection.borrow_mut() = session.selection;
-        (result, session.before)
+        (result, session.delta)
     }
 
     /// Runs a caret move, which ends the open undo step: text typed after
@@ -1942,9 +2031,14 @@ impl Editor {
 
     /// Drops every paragraph layout so the next need rebuilds them.
     fn invalidate_layouts(&self) {
-        for paragraph in self.paragraphs.borrow_mut().paragraphs.iter_mut() {
-            paragraph.layout = None;
-        }
+        self.paragraphs
+            .borrow_mut()
+            .paragraphs
+            .0
+            .update_all(|paragraph| {
+                paragraph.layout = None;
+                paragraph.metrics()
+            });
     }
 }
 
@@ -2030,7 +2124,7 @@ struct Session<'a> {
     /// alongside the mask in the buffer.
     secret: Option<&'a mut String>,
     /// The editor's text, including any composing preedit, or its mask.
-    buffer: &'a mut String,
+    buffer: &'a mut Rope,
     /// The paragraphs the buffer is cut into, with their layout caches.
     table: &'a mut ParagraphTable,
     /// The font style the paragraphs lay out with.
@@ -2043,10 +2137,8 @@ struct Session<'a> {
     builds: &'a Cell<u64>,
     /// A copy of the selection the operation works on.
     selection: Selection,
-    /// Whether the first change copies the text as it was, for undo.
-    keep_before: bool,
-    /// The text as it was before the first change, when one was kept.
-    before: Option<String>,
+    /// The replacement recorded by this session, if it edited committed text.
+    delta: Option<Delta>,
 }
 
 impl Session<'_> {
@@ -2072,7 +2164,7 @@ impl Session<'_> {
         let affinity = if byte == 0 {
             // No cluster ends at the start of the text.
             Affinity::Downstream
-        } else if byte >= self.buffer.len() || upstream {
+        } else if byte >= self.buffer.byte_len() || upstream {
             Affinity::Upstream
         } else {
             Affinity::Downstream
@@ -2108,29 +2200,41 @@ impl Session<'_> {
         if self.table.paragraphs[index].layout.is_some() {
             return;
         }
-        let paragraph = &self.table.paragraphs[index];
-        let text = &self.buffer[paragraph.start..paragraph.start + paragraph.len];
-        let mut layout =
-            TextSystem::with(|system| TextLayout::build(text, self.style, self.direction, system));
-        layout.rebreak_editor(self.width, self.alignment_width);
-        self.builds.set(self.builds.get() + 1);
-        let paragraph = &mut self.table.paragraphs[index];
-        paragraph.layout = Some(layout);
-        paragraph.stamp = self.builds.get();
+        let start = self.table.start(index);
+        let mut build = make_layout_builder(
+            self.buffer,
+            self.style,
+            self.direction,
+            self.width,
+            self.alignment_width,
+            self.builds,
+            start,
+        );
+        self.table.paragraphs.0.update(index, &mut build);
     }
 
-    /// Builds every paragraph layout that is missing.
+    /// Builds every missing layout without walking clean subtrees after an edit.
     fn refresh_all(&mut self) {
-        if !self
-            .table
-            .paragraphs
-            .iter()
-            .any(|paragraph| paragraph.layout.is_none())
-        {
+        let paragraphs = &mut self.table.paragraphs;
+        let missing = paragraphs.total().missing;
+        if missing == 0 {
             return;
         }
-        for index in 0..self.table.paragraphs.len() {
-            self.ensure(index);
+        if missing > paragraphs.len() / 2 && paragraphs.len() > 1 {
+            let mut build = make_layout_builder(
+                self.buffer,
+                self.style,
+                self.direction,
+                self.width,
+                self.alignment_width,
+                self.builds,
+                0,
+            );
+            paragraphs.0.update_all(&mut build);
+        } else {
+            while let Some(index) = self.table.paragraphs.first_missing() {
+                self.ensure(index);
+            }
         }
     }
 
@@ -2149,38 +2253,15 @@ impl Session<'_> {
     ///
     /// A point below the last paragraph names the last one.
     fn paragraph_at_y(&mut self, y: f32) -> (usize, f32) {
-        let mut offset = 0.0;
-        let mut index = 0;
-        loop {
-            self.ensure(index);
-            let height = self.table.paragraphs[index]
-                .layout
-                .as_ref()
-                .expect("ensure built the layout")
-                .size()
-                .height;
-            if y < offset + height || index + 1 >= self.table.paragraphs.len() {
-                return (index, offset);
-            }
-            offset += height;
-            index += 1;
-        }
+        self.refresh_all();
+        let index = self.table.paragraphs.at_y(y);
+        (index, self.table.paragraphs.prefix(index).height as f32)
     }
 
-    /// The offset the paragraph sits at from the top of the text, building
-    /// the layouts the sum runs over.
+    /// The offset the paragraph sits at from the top of the text.
     fn offset_of(&mut self, index: usize) -> f32 {
-        let mut offset = 0.0;
-        for i in 0..index {
-            self.ensure(i);
-            offset += self.table.paragraphs[i]
-                .layout
-                .as_ref()
-                .expect("ensure built the layout")
-                .size()
-                .height;
-        }
-        offset
+        self.refresh_all();
+        self.table.paragraphs.prefix(index).height as f32
     }
 
     /// The left edge of the caret's line for tracking RTL overflow.
@@ -2227,8 +2308,12 @@ impl Session<'_> {
         let newline_width = NEWLINE_WIDTH * self.style.size;
         let count = self.table.paragraphs.len();
         let meets = |rect: &Rect| rect.y1 >= visible.0 && rect.y0 <= visible.1;
-        let mut y = 0.0;
-        for (index, paragraph) in self.table.paragraphs.iter().enumerate() {
+        let first = self
+            .table
+            .index_at(range.start)
+            .max(self.table.paragraphs.at_y(visible.0).saturating_sub(1));
+        for (index, paragraph) in (first..).zip(self.table.paragraphs.positioned_from(first)) {
+            let y = paragraph.y;
             let start = paragraph.start;
             let end = start + paragraph.len;
             let layout = paragraph
@@ -2240,7 +2325,6 @@ impl Session<'_> {
                 break;
             }
             if range.start > end || y + height < visible.0 {
-                y += height;
                 continue;
             }
             if range.start < end && range.end > start {
@@ -2303,7 +2387,6 @@ impl Session<'_> {
                     f(area);
                 }
             }
-            y += height;
         }
     }
 
@@ -2334,71 +2417,95 @@ impl Session<'_> {
         caret_byte: usize,
         upstream: bool,
     ) -> bool {
-        if let Some(secret) = self.secret.as_deref_mut() {
-            // The buffer holds the mask: the range counts bullets, which map
-            // to the text's graphemes one for one, and the text goes in as
-            // bullets too. This is the one place the two meet.
+        let (changed, caret_byte) = if let Some(secret) = self.secret.as_deref_mut() {
             let bullet = MASK.len_utf8();
             let real = grapheme_offset(secret, range.start / bullet)
                 ..grapheme_offset(secret, range.end / bullet);
-            let real_caret = if caret_byte > range.start {
-                real.start + text.len()
-            } else {
-                real.start
-            };
-            if secret[real.clone()] == *text {
-                let caret = grapheme_index(secret, real_caret) * bullet;
-                let caret = self.anchor_at(caret, upstream);
-                self.selection = Selection {
-                    anchor: caret,
-                    focus: caret,
-                    base: Base::Cluster,
-                    h_pos: None,
+            let real_caret = real.start
+                + if caret_byte > range.start {
+                    text.len()
+                } else {
+                    0
                 };
-                return false;
+            let changed = secret[real.clone()] != *text;
+            if changed {
+                self.delta = Some(Delta {
+                    start: real.start,
+                    removed: secret[real.clone()].to_owned(),
+                    inserted: text.to_owned(),
+                });
+                secret.replace_range(real, text);
             }
-            if self.keep_before && self.before.is_none() {
-                self.before = Some(copy_for_undo(secret));
-            }
-            secret.replace_range(real, text);
-            // An edit can join graphemes or split them, as a combining mark
-            // typed on its own does, so the mask is counted again from the
-            // whole text. The editor holds one line, which lays out again
-            // after any edit anyway.
-            let shown = mask_of(secret);
             let caret = grapheme_index(secret, real_caret) * bullet;
-            let all = 0..self.buffer.len();
-            self.buffer.replace_range(all.clone(), &shown);
-            self.table.splice(all, &shown);
-            let caret = self.anchor_at(caret, upstream);
-            self.selection = Selection {
-                anchor: caret,
-                focus: caret,
-                base: Base::Cluster,
-                h_pos: None,
-            };
-            return true;
-        }
-        let changed = self.buffer[range.clone()] != *text;
-        if changed {
-            if self.keep_before && self.before.is_none() {
-                self.before = Some(copy_for_undo(self.buffer));
+            if changed {
+                let shown = mask_of(secret);
+                self.apply_replacement(0..self.buffer.byte_len(), &shown);
             }
-            if range.is_empty() {
-                self.buffer.insert_str(range.start, text);
-            } else {
-                self.buffer.replace_range(range.clone(), text);
+            (changed, caret)
+        } else {
+            let slice = self.buffer.byte_slice(range.clone());
+            let changed = slice != text;
+            if changed {
+                self.delta = Some(Delta {
+                    start: range.start,
+                    removed: slice.to_string(),
+                    inserted: text.to_owned(),
+                });
+                self.apply_replacement(range, text);
             }
-            self.table.splice(range, text);
-        }
-        let caret = self.anchor_at(caret_byte, upstream);
-        self.selection = Selection {
-            anchor: caret,
-            focus: caret,
-            base: Base::Cluster,
-            h_pos: None,
+            (changed, caret_byte)
         };
+        let caret = self.anchor_at(caret_byte, upstream);
+        self.set_focus(caret, false);
         changed
+    }
+
+    fn apply_replacement(&mut self, range: Range<usize>, text: &str) {
+        self.buffer.replace(range.clone(), text);
+        self.table.splice(range, text);
+    }
+
+    fn replay(&mut self, delta: &Delta, forward: bool) {
+        let (removed, inserted) = if forward {
+            (&delta.removed, &delta.inserted)
+        } else {
+            (&delta.inserted, &delta.removed)
+        };
+        let range = delta.start..delta.start + removed.len();
+        if let Some(secret) = self.secret.as_deref_mut() {
+            secret.replace_range(range, inserted);
+            let shown = mask_of(secret);
+            self.apply_replacement(0..self.buffer.byte_len(), &shown);
+        } else {
+            self.apply_replacement(range, inserted);
+        }
+    }
+
+    fn convert_selection(&self, saved: HistorySelection) -> Selection {
+        if saved.masked == self.secret.is_some() {
+            return saved.selection;
+        }
+        let plain = self.secret.as_ref().map_or_else(
+            || slice_text(self.buffer.byte_slice(..)),
+            |text| Cow::Borrowed(text.as_str()),
+        );
+        let convert = |anchor: Anchor| {
+            let index = if saved.masked {
+                grapheme_offset(&plain, anchor.index / MASK.len_utf8())
+            } else {
+                grapheme_index(&plain, anchor.index) * MASK.len_utf8()
+            };
+            Anchor { index, ..anchor }
+        };
+        Selection {
+            anchor: convert(saved.selection.anchor),
+            focus: convert(saved.selection.focus),
+            base: match saved.selection.base {
+                Base::Word(ends) => Base::Word(ends.map(convert)),
+                Base::Cluster => Base::Cluster,
+            },
+            ..saved.selection
+        }
     }
 
     /// Moves the focus one cluster left or right, in visual order.
@@ -2592,14 +2699,14 @@ impl Session<'_> {
         if self.secret.is_some() {
             return (self.table.global(focus) > 0).then_some(0);
         }
-        let start = self.table.paragraphs[focus.paragraph].start;
+        let start = self.table.start(focus.paragraph);
         if focus.index == 0 {
             if focus.paragraph == 0 {
                 return None;
             }
             let previous = focus.paragraph - 1;
             let len = self.table.paragraphs[previous].len;
-            let previous_start = self.table.paragraphs[previous].start;
+            let previous_start = self.table.start(previous);
             return self.with_layout(previous, |layout| {
                 let cursor = Cursor::from_byte_index(&layout.layout, len, Affinity::Downstream);
                 Some(previous_start + cursor.previous_logical_word(&layout.layout).index())
@@ -2618,16 +2725,16 @@ impl Session<'_> {
     /// directly.
     fn word_after(&mut self, focus: Anchor) -> Option<usize> {
         if self.secret.is_some() {
-            let end = self.buffer.len();
+            let end = self.buffer.byte_len();
             return (self.table.global(focus) < end).then_some(end);
         }
-        let start = self.table.paragraphs[focus.paragraph].start;
+        let start = self.table.start(focus.paragraph);
         if focus.index >= self.table.paragraphs[focus.paragraph].len {
             if focus.paragraph + 1 >= self.table.paragraphs.len() {
                 return None;
             }
             let next = focus.paragraph + 1;
-            let next_start = self.table.paragraphs[next].start;
+            let next_start = self.table.start(next);
             return self.with_layout(next, |layout| {
                 let cursor = Cursor::from_byte_index(&layout.layout, 0, Affinity::Downstream);
                 Some(next_start + cursor.next_logical_word(&layout.layout).index())
@@ -2883,7 +2990,7 @@ impl Session<'_> {
         if focus.paragraph == 0 && focus.index == 0 {
             return None;
         }
-        let start = self.table.paragraphs[focus.paragraph].start;
+        let start = self.table.start(focus.paragraph);
         if focus.index == 0 {
             // The cluster before the caret is the line break that ends the
             // previous paragraph, which no layout holds.
@@ -2905,9 +3012,7 @@ impl Session<'_> {
             paragraph_start + range.start
         } else {
             // A combining mark comes off before the whole cluster does.
-            let text = &self.buffer[paragraph_start..end];
-            let (start, _) = text.char_indices().next_back()?;
-            paragraph_start + start
+            rope_boundary(self.buffer, end.checked_sub(1)?)
         };
         Some(start..end)
     }
@@ -2916,7 +3021,7 @@ impl Session<'_> {
     /// when there is nothing after it.
     fn forward_delete_range(&mut self, focus: Anchor) -> Option<Range<usize>> {
         let paragraph = &self.table.paragraphs[focus.paragraph];
-        let start = paragraph.start;
+        let start = self.table.start(focus.paragraph);
         let len = paragraph.len;
         if focus.index >= len {
             if focus.paragraph + 1 >= self.table.paragraphs.len() {
@@ -2950,37 +3055,56 @@ fn normalize_breaks(text: &str) -> Cow<'_, str> {
     Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
-/// Copies `text` for an undo or redo step.
-fn copy_for_undo(text: &str) -> String {
-    #[cfg(test)]
-    SNAPSHOTS.with(|snapshots| snapshots.set(snapshots.get() + 1));
-    text.to_owned()
+/// Adds the requested bytes without joining the rope chunks first.
+fn append_slice(text: &mut String, rope: &Rope, range: Range<usize>) {
+    for chunk in rope.byte_slice(range).chunks() {
+        text.push_str(chunk);
+    }
 }
 
-/// Returns the byte range of `current` that differs from `target`: the
-/// bytes between the longest start and the longest end the two share,
-/// without overlapping, on character boundaries of both.
-///
-/// Replacing that range of `current` with the matching middle of `target`
-/// gives `target`.
-fn changed_range(current: &str, target: &str) -> Range<usize> {
-    let (a, b) = (current.as_bytes(), target.as_bytes());
-    let mut start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
-    while !current.is_char_boundary(start) {
-        start -= 1;
+/// Returns the text of `slice`, borrowed when it lies in one chunk.
+fn slice_text(slice: RopeSlice<'_>) -> Cow<'_, str> {
+    let mut chunks = slice.chunks();
+    match (chunks.next(), chunks.next()) {
+        (None, _) => Cow::Borrowed(""),
+        (Some(only), None) => Cow::Borrowed(only),
+        _ => Cow::Owned(slice.to_string()),
     }
-    let limit = a.len().min(b.len()) - start;
-    let mut end = a
-        .iter()
-        .rev()
-        .zip(b.iter().rev())
-        .take(limit)
-        .take_while(|(x, y)| x == y)
-        .count();
-    while !current.is_char_boundary(a.len() - end) {
-        end -= 1;
+}
+
+/// Returns `byte` clamped to `rope` and snapped down to a character
+/// boundary.
+fn rope_boundary(rope: &Rope, byte: usize) -> usize {
+    let mut byte = byte.min(rope.byte_len());
+    while !rope.is_char_boundary(byte) {
+        byte -= 1;
     }
-    start..a.len() - end
+    byte
+}
+
+fn make_layout_builder<'a>(
+    buffer: &'a Rope,
+    style: &'a TextStyle,
+    direction: WritingDirection,
+    width: Option<f32>,
+    alignment: Option<f32>,
+    builds: &'a Cell<u64>,
+    mut start: usize,
+) -> impl FnMut(&mut Paragraph) -> Metrics + 'a {
+    move |paragraph| {
+        if paragraph.layout.is_none() {
+            let text = slice_text(buffer.byte_slice(start..start + paragraph.len));
+            let mut layout =
+                TextSystem::with(|system| TextLayout::build(&text, style, direction, system));
+            layout.rebreak_editor(width, alignment);
+            builds.set(builds.get() + 1);
+            paragraph.stamp = builds.get();
+            paragraph.layout = Some(layout);
+        }
+        let metrics = paragraph.metrics();
+        start += metrics.bytes;
+        metrics
+    }
 }
 
 /// Returns `byte` clamped to `text` and snapped down to a character
@@ -3180,8 +3304,7 @@ fn visual_word_boundary<B: parley::Brush>(
 
 #[cfg(test)]
 thread_local! {
-    /// How many times this thread copied an editor's text for undo, which
-    /// tests read to tell an edit that copied from one that did not.
+    /// How many undo steps this thread opened and saved text for.
     pub(crate) static SNAPSHOTS: Cell<usize> = const { Cell::new(0) };
 }
 

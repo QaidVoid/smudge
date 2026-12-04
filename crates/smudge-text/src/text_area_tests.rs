@@ -886,3 +886,110 @@ fn caret_moves_do_not_recompute_highlights_but_preedit_changes_do() {
     assert_eq!(calls.get(), 4);
     assert_eq!(seen_len.get(), committed_len);
 }
+
+#[test]
+fn string_and_document_areas_keep_the_same_text_and_caret_through_history() {
+    use crate::{CaretRange, TextDocument, text_area_document};
+
+    TextSystem::bundled_only().install();
+    let string = RwSignal::new(String::from("initial\r\n"));
+    let document = RwSignal::new(TextDocument::from("initial\r\n"));
+    let string_range = RwSignal::new(CaretRange::at(usize::MAX));
+    let document_range = RwSignal::new(CaretRange::at(usize::MAX));
+    let mut string_area = Harness::new(240.0, 120.0, 1.0, || {
+        text_area(string.clone())
+            .selection(string_range.clone())
+            .autofocus()
+    });
+    let mut document_area = Harness::new(240.0, 120.0, 1.0, || {
+        text_area_document(document.clone())
+            .selection(document_range.clone())
+            .autofocus()
+    });
+    let equal = |text: &str, caret: CaretRange| {
+        assert_eq!(string.get(), text);
+        assert_eq!(document.get().to_string(), text);
+        assert_eq!(string_range.get(), caret);
+        assert_eq!(document_range.get(), caret);
+    };
+    let sync = |string_area: &mut Harness, document_area: &mut Harness| {
+        string_area.frame();
+        document_area.frame();
+    };
+    sync(&mut string_area, &mut document_area);
+    equal("initial\n", CaretRange::at(8));
+    for area in [&mut string_area, &mut document_area] {
+        area.type_text("x");
+        area.type_text("y");
+    }
+    sync(&mut string_area, &mut document_area);
+    equal("initial\nxy", CaretRange::at(10));
+    let reversed = CaretRange {
+        anchor: 10,
+        caret: 8,
+    };
+    string_range.set(reversed);
+    document_range.set(reversed);
+    sync(&mut string_area, &mut document_area);
+    for area in [&mut string_area, &mut document_area] {
+        area.type_text("é");
+    }
+    sync(&mut string_area, &mut document_area);
+    equal("initial\né", CaretRange::at(10));
+    let undo = Modifiers {
+        control: cfg!(not(target_os = "macos")),
+        meta: cfg!(target_os = "macos"),
+        ..Modifiers::default()
+    };
+    let redo = Modifiers {
+        shift: true,
+        ..undo
+    };
+    for (modifiers, text, caret) in [
+        (undo, "initial\nxy", reversed),
+        (undo, "initial\n", CaretRange::at(8)),
+        (undo, "initial\n", CaretRange::at(8)),
+        (redo, "initial\nxy", reversed),
+        (redo, "initial\né", CaretRange::at(10)),
+        (redo, "initial\né", CaretRange::at(10)),
+    ] {
+        for area in [&mut string_area, &mut document_area] {
+            area.press_key_with(Key::Character(String::from("z")), modifiers);
+        }
+        sync(&mut string_area, &mut document_area);
+        equal(text, caret);
+    }
+}
+
+#[test]
+fn an_edit_notifies_a_memo_subscriber_of_the_new_document_revision() {
+    use crate::{TextDocument, text_area_document};
+    use smudge_core::reactive::{Memo, RenderEffect};
+
+    TextSystem::bundled_only().install();
+    let document = RwSignal::new(TextDocument::default());
+    let read = document.clone();
+    let memo = Memo::new(move || read.get());
+    let observed = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&observed);
+    let _effect = RenderEffect::new(move || record.borrow_mut().push(memo.get().to_string()));
+    let mut area = Harness::new(240.0, 120.0, 1.0, || {
+        text_area_document(document.clone()).autofocus()
+    });
+    area.frame();
+    assert_eq!(*observed.borrow(), [""]);
+    area.type_text("a");
+    area.frame();
+    area.type_text("b");
+    area.frame();
+    assert_eq!(*observed.borrow(), ["", "a", "ab"]);
+    let select_all = Modifiers {
+        control: cfg!(not(target_os = "macos")),
+        meta: cfg!(target_os = "macos"),
+        ..Modifiers::default()
+    };
+    area.press_key_with(Key::Character(String::from("a")), select_all);
+    area.type_text("ab");
+    area.frame();
+    assert_eq!(*observed.borrow(), ["", "a", "ab", "ab"]);
+}

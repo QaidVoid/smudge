@@ -39,6 +39,7 @@
 
 mod a11y;
 mod chrome;
+mod document;
 mod fallback;
 
 /// Whether the build carries a font source of its own: the bundled faces,
@@ -75,6 +76,7 @@ const _: () = assert!(
 mod fonts;
 mod glyphs;
 mod input;
+mod input_index;
 mod label;
 mod layout;
 mod line_breaks;
@@ -86,6 +88,7 @@ mod text_area;
 mod text_input;
 mod tooltip;
 
+pub use document::TextDocument;
 pub use input::{CaretRange, Editor, EditorParagraph};
 pub use label::{Label, LabelExt, label};
 pub use layout::TextLayout;
@@ -98,7 +101,7 @@ pub use rich_text::{
 pub use selection::{SelectableExt, SelectionKeys, selection_scope, selection_scope_appending};
 pub use style::{TextStyle, current_text_style, provide_text_style};
 pub use system::{FontError, TextSystem};
-pub use text_area::{TextArea, TextAreaExt, text_area};
+pub use text_area::{TextArea, TextAreaExt, text_area, text_area_document};
 pub use text_input::{PressHold, TextInput, TextInputExt, text_input};
 pub use tooltip::TooltipExt;
 

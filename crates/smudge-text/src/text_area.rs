@@ -30,15 +30,15 @@ use smudge_core::tree::Dirty;
 use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Panel, Widget};
 use smudge_core::window::Cursor;
 
-use crate::CaretRange;
 use crate::chrome::{
     Direction, InputChrome, ParagraphCache, Placeholder, SELECTION_ALPHA, apply_active, apply_move,
-    apply_outside_write, caret_node, handle_clipboard, handle_commit, handle_focus, handle_move,
-    handle_preedit, handle_press, handle_release, handle_wheel, is_shortcut, paint_paragraphs,
-    paint_selection, types_text,
+    caret_node, handle_clipboard, handle_commit, handle_focus, handle_move, handle_preedit,
+    handle_press, handle_release, handle_wheel, is_shortcut, paint_paragraphs, paint_selection,
+    types_text,
 };
 use crate::style::{TextStyle, current_text_style};
 use crate::system::font_generation;
+use crate::{CaretRange, Editor, TextDocument};
 
 /// The application's selection signal and the last range synchronized with it.
 struct SelectionBinding {
@@ -292,7 +292,9 @@ impl Widget for TextArea {
 ///
 /// The area writes every edit to `value`, and a write to `value` from
 /// outside replaces the text and moves the caret to the end, so the two
-/// always agree. With [`TextAreaExt::selection`], the bound selection instead
+/// always agree. Each edit copies the entire text into the signal. For long
+/// documents use [`text_area_document`] to share the text instead.
+/// With [`TextAreaExt::selection`], the bound selection instead
 /// determines where the caret lands after a replacement:
 ///
 /// ```
@@ -333,7 +335,33 @@ impl Widget for TextArea {
 /// both show again when the window comes back.
 #[track_caller]
 pub fn text_area(value: RwSignal<String>) -> Element<TextArea> {
-    let chrome = Rc::new(InputChrome::new(value.clone(), true));
+    build_area(Editor::new(value))
+}
+
+/// Creates an area that edits a shared document without copying its entire text on each edit.
+///
+/// The input, layout and selection behavior is the same as [`text_area`]. An
+/// outside revision replaces the text. The editor normalizes carriage returns
+/// to line feeds, as it does for a string binding. Convert the document to a
+/// string when the caller needs a contiguous copy. A configured
+/// [`TextAreaExt::highlights`] callback still receives the full displayed text.
+///
+/// ```
+/// use smudge_core::reactive::{RwSignal, prelude::*};
+/// use smudge_text::{TextAreaExt, TextDocument, text_area_document};
+///
+/// let draft = RwSignal::new(TextDocument::from("First line\nSecond line"));
+/// let field = text_area_document(draft.clone()).min_lines(4);
+/// let saved = draft.get().to_string();
+/// ```
+#[track_caller]
+pub fn text_area_document(document: RwSignal<TextDocument>) -> Element<TextArea> {
+    build_area(Editor::document(document))
+}
+
+#[track_caller]
+fn build_area(editor: Editor) -> Element<TextArea> {
+    let chrome = Rc::new(InputChrome::with_editor(editor, true));
     let measured = Rc::new(Cell::new(0.0));
     let relayout = crate::signal(0u64);
     let relayout_source = relayout.clone();
@@ -380,7 +408,7 @@ pub fn text_area(value: RwSignal<String>) -> Element<TextArea> {
     .bind(
         ValueKey,
         move || {
-            value.with(|_| ());
+            sync_chrome.editor.track_binding();
             sync_chrome.edits.get();
             if let Some(binding) = tracked_selection.borrow().as_ref() {
                 binding.signal.with(|_| ());
@@ -664,14 +692,9 @@ fn apply_ambient_style(area: &mut TextArea, ambient: TextStyle) -> Dirty {
 
 /// Applies the latest text before the selection, then publishes local caret moves.
 fn synchronize(area: &mut TextArea, (): ()) -> Dirty {
-    let value = area
-        .chrome
-        .editor
-        .value()
-        .read(|value| (!area.chrome.editor.has_text(value)).then(|| value.clone()));
-    let replaced = value.is_some();
-    if let Some(value) = value {
-        apply_outside_write(&area.chrome, &value);
+    let replaced = area.chrome.editor.synchronize_binding();
+    if replaced {
+        area.chrome.follow_caret.set(true);
     }
     if let Some(binding) = area.selection.borrow_mut().as_mut() {
         let requested = binding.signal.read(|range| *range);

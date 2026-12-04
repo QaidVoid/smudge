@@ -360,6 +360,23 @@ let field = text_area(draft.clone())
 
 The area is at least one line tall, and `min_lines(n)` raises that floor to `n` lines of the ambient text style, so a field of a few lines holds its size while the text is short and grows with it. Without an explicit height the area measures its whole text; with one it clips and scrolls, and the wheel scrolls it without moving the caret. A wheel the area cannot use, because its text fits or is already scrolled to its end in that direction, passes on to the page around it.
 
+### Long documents
+
+Use `text_area_document` with a `RwSignal<TextDocument>` when edits to a long document should not copy the whole text on each change. Cloning a `TextDocument` shares its storage. Values compare by revision, so a clone compares equal while a new edit produces a different value. Request a `String` only when a contiguous copy is needed, for example when saving.
+
+```rust
+use smudge::text::{TextDocument, text_area_document};
+
+let draft = RwSignal::new(TextDocument::from("One line\nAnother line"));
+let area = text_area_document(draft.clone())
+    .width(px(480.0))
+    .height(px(320.0));
+
+let contents = draft.get().to_string();
+```
+
+Use `text_area` for short fields or when the rest of the app already expects a `String`. That binding copies the complete text on every edit. A highlights callback still receives the full displayed text with either binding, and projecting the document for a screen reader still reads its contents.
+
 ### Caret, selection and colored ranges
 
 Bind `.selection(signal)` to a `RwSignal<CaretRange>` to read and set the caret and selection. `CaretRange { anchor, caret }` keeps both ends as byte offsets, including the direction of a selection. `CaretRange::at(offset)` makes a collapsed caret, and `range()` returns the ordered range. Edits and caret moves update the signal, and an external write moves the caret or selects text. Both ends are clamped to the text length and down to UTF-8 character boundaries.

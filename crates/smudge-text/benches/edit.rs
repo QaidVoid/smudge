@@ -11,6 +11,8 @@
 //! and so on, matching the historical mix.
 //! Mode `smoke` takes only a size and verifies a widget mount, append,
 //! reset and word undo.
+//! The widget binds a `String` signal by default. Set `SMUDGE_EDIT_BINDING`
+//! to `document` to bind a `TextDocument` signal instead.
 //!
 //! The widget path includes event dispatch and one application frame at
 //! 1280 by 800 and scale 1. It does not rasterize, present, poll an input

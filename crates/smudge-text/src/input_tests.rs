@@ -568,3 +568,80 @@ fn setting_a_masked_caret_range_counts_bullet_bytes() {
     editor.insert("done");
     assert_eq!(value.get(), "done");
 }
+
+proptest! {
+    #[test]
+    fn rope_edits_and_history_match_string_and_fresh_paragraph_prefixes(
+        initial in text(),
+        operations in proptest::collection::vec((0u8..5, any::<usize>(), any::<usize>(), text()), 1..28),
+    ) {
+        crate::TextSystem::bundled_only().install();
+        let value = smudge_core::reactive::RwSignal::new(String::new());
+        let editor = Editor::new(value.clone());
+        let style = crate::TextStyle::default();
+        let width = Some(43.0);
+        editor.set_style(&style);
+        editor.set_wrap_width(width);
+        editor.set_text(&initial);
+        let mut expected = initial;
+        let mut undo = Vec::new();
+        let mut redo = Vec::new();
+        for (kind, a, b, insertion) in operations {
+            match kind {
+                0 => {
+                    if let Some(previous) = undo.pop() {
+                        redo.push(std::mem::replace(&mut expected, previous));
+                    }
+                    editor.undo();
+                }
+                1 => {
+                    if let Some(next) = redo.pop() {
+                        undo.push(std::mem::replace(&mut expected, next));
+                    }
+                    editor.redo();
+                }
+                _ => {
+                    let a = boundary(&expected, a % (expected.len() + 1));
+                    let b = boundary(&expected, b % (expected.len() + 1));
+                    let range = a.min(b)..a.max(b);
+                    editor.set_caret_range(super::CaretRange { anchor: a, caret: b });
+                    if expected[range.clone()] != insertion {
+                        undo.push(expected.clone());
+                        redo.clear();
+                        expected.replace_range(range, &insertion);
+                    }
+                    if insertion.is_empty() {
+                        editor.delete_selection();
+                    } else {
+                        editor.paste(&insertion);
+                    }
+                }
+            }
+            prop_assert_eq!(editor.text(), expected.as_str());
+            prop_assert_eq!(value.get(), expected.as_str());
+
+            let direct = crate::TextSystem::with(|system| {
+                let mut bytes = 0;
+                let mut height = 0.0f64;
+                let mut max_width = 0.0f32;
+                let mut prefixes = Vec::new();
+                for paragraph in expected.split('\n') {
+                    let mut layout = crate::TextLayout::build(paragraph, &style, Default::default(), system);
+                    layout.rebreak_editor(width, None);
+                    let size = layout.size();
+                    prefixes.push((bytes..bytes + paragraph.len(), height as f32, size));
+                    bytes += paragraph.len() + 1;
+                    height += f64::from(size.height);
+                    max_width = max_width.max(size.width);
+                }
+                (prefixes, smudge_core::geometry::Size::new(max_width, height as f32))
+            });
+            let mut observed = Vec::new();
+            editor.paragraphs(|paragraph| {
+                observed.push((paragraph.byte_range(), paragraph.offset().y, paragraph.size()));
+            });
+            prop_assert_eq!(observed, direct.0);
+            prop_assert_eq!(editor.layout_size(), direct.1);
+        }
+    }
+}

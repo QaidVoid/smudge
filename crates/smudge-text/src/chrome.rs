@@ -179,13 +179,19 @@ impl InputChrome {
     /// breaks; a one-line widget does neither, and its editor turns every
     /// line break into a space.
     pub(crate) fn new(value: RwSignal<String>, multi_line: bool) -> InputChrome {
+        let editor = if multi_line {
+            Editor::new(value)
+        } else {
+            Editor::single_line(value)
+        };
+        Self::with_editor(editor, multi_line)
+    }
+
+    /// Creates the shared widget state for an existing editor.
+    pub(crate) fn with_editor(editor: Editor, multi_line: bool) -> Self {
         InputChrome {
             key_first: RefCell::new(None),
-            editor: if multi_line {
-                Editor::new(value)
-            } else {
-                Editor::single_line(value)
-            },
+            editor,
             edits: RwSignal::new(0),
             caret: RwSignal::new(None),
             caret_on: RwSignal::new(true),
@@ -831,8 +837,6 @@ pub(crate) struct ParagraphCache {
 struct PaintedParagraph {
     /// Resolved highlight ranges relative to this paragraph's text.
     highlights: Vec<(Range<usize>, Color)>,
-    /// The paragraph's index in the editor.
-    index: usize,
     /// The paragraph's offset from the top of the text, which an edit
     /// above changes without laying this paragraph out again.
     y: f32,
@@ -879,16 +883,9 @@ pub(crate) fn paint_paragraphs(
     cache.paragraphs.clear();
     let previous = &mut cache.scratch;
     let painted = &mut cache.paragraphs;
-    let mut index = 0usize;
-    editor.paragraphs(|paragraph| {
-        let paragraph_index = index;
-        index += 1;
+    editor.visible_paragraphs(visible, |paragraph| {
         let offset = paragraph.offset();
         let top = offset.y;
-        let bottom = top + paragraph.size().height;
-        if bottom < visible.0 || top > visible.1 {
-            return;
-        }
         let stamp = paragraph.stamp();
         let bytes = paragraph.byte_range();
         let local_highlights = || {
@@ -899,8 +896,7 @@ pub(crate) fn paint_paragraphs(
             })
         };
         let cached = previous.iter_mut().find(|entry| {
-            entry.index == paragraph_index
-                && entry.y == top
+            entry.y == top
                 && entry.stamp == stamp
                 && entry.highlights.iter().cloned().eq(local_highlights())
         });
@@ -925,7 +921,6 @@ pub(crate) fn paint_paragraphs(
         };
         painted.push(PaintedParagraph {
             highlights: local_highlights,
-            index: paragraph_index,
             y: top,
             stamp,
             runs,
