@@ -3301,6 +3301,7 @@ dependencies = [
  "insta",
  "proptest",
  "pulldown-cmark",
+ "similar",
  "smudge-core",
  "smudge-image",
  "smudge-test",

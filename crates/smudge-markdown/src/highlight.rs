@@ -52,6 +52,29 @@ impl Highlighter {
         Self::default()
     }
 
+    /// Reports whether a grammar was selected for this block.
+    pub(crate) fn is_active(&self) -> bool {
+        #[cfg(feature = "syntax-highlighting")]
+        {
+            !self.checkpoints.is_empty()
+        }
+        #[cfg(not(feature = "syntax-highlighting"))]
+        false
+    }
+
+    /// Styles the next physical line and keeps only the resulting state.
+    pub(crate) fn advance(&mut self, text: &str) -> Rc<[Span]> {
+        #[cfg(feature = "syntax-highlighting")]
+        if let Some(checkpoint) = self.checkpoints.last_mut() {
+            let mut next = checkpoint.clone();
+            if let Some(spans) = next.line(text, syntax_set()) {
+                *checkpoint = next;
+                return spans;
+            }
+        }
+        Rc::from([code_span(text, None)])
+    }
+
     /// Styles one complete physical line, without its line ending in `text`.
     ///
     /// Start at zero and pass successive lines in order. To replace a suffix,

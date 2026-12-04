@@ -166,6 +166,43 @@ and `CODE_NUMBER`. Changing their values repaints without laying out the
 text again. A streaming append continues from cached state. Highlighting
 thousands of lines for the first time can take longer than one frame.
 
+## Diff views
+
+Use `diff_view(old, new)` to compare two source strings, or
+`diff_view_from_unified(patch)` to show a unified patch. The second form
+returns an error for a malformed hunk. Both show old and new line numbers,
+hunk headings, and `+` and `−` marks. The `DIFF_ADDED` and `DIFF_REMOVED`
+color tokens set the backgrounds of changed lines. A row that lacks
+a final newline is marked `⏎ missing`.
+
+```rust
+use smudge::markdown::{diff_view, diff_view_from_unified};
+use smudge::prelude::px;
+
+let _comparison = diff_view("let count = 1;\n", "let count = 2;\n")
+    .language("rust")
+    .height(px(240.0));
+
+let patch = "--- a/main.rs\n+++ b/main.rs\n@@ -1 +1 @@\n-let count = 1;\n+let count = 2;\n";
+let _review = diff_view_from_unified(patch)
+    .expect("the example contains a complete hunk")
+    .wrap(true)
+    .height(px(240.0));
+```
+
+With `syntax-highlighting`, patches can get their grammar from the file
+headers. Set `.language("rust")` to select one explicitly. Each hunk starts
+with fresh syntax state because the patch may omit preceding lines. Without a
+recognized grammar or with highlighting disabled, the text stays monochrome.
+Highlighting starts when a row mounts. A jump into a previously unseen hunk
+also colors the preceding lines of that hunk to recover its syntax state.
+
+Give the view a bounded height. Only rows near the viewport mount. By
+default, long lines scroll sideways in the same viewport, including the
+line numbers. Use `.wrap(true)` to reflow long lines instead. A wrapped
+line still has one set of line numbers, at its top. To determine the horizontal
+scroll extent, the unwrapped view measures all lines before showing them.
+
 ## Code block headers
 
 `MarkdownOptions::code_header(true)` shows a header row above each code

@@ -11,7 +11,7 @@
 fn showing() {
     use smudge::markdown::{MarkdownOptions, MarkdownSource, markdown};
     use smudge::prelude::*;
-    
+
     let reply = MarkdownSource::new();
     let following = RwSignal::new(true);
     let view = markdown(
@@ -21,7 +21,7 @@ fn showing() {
             .on_link(|destination| println!("open {destination}")),
     )
     .height(px(480.0));
-    
+
     reply.push("# Answer\n\nThe build ");
     reply.push("**passed**.\n");
 }
@@ -123,6 +123,22 @@ fn highlighted_code() {
     use smudge::prelude::px;
 
     let _view = code_view("fn main() { println!(\"hello\"); }\n", "rust")
+        .wrap(true)
+        .height(px(240.0));
+}
+
+#[test]
+fn unified_diffs() {
+    use smudge::markdown::{diff_view, diff_view_from_unified};
+    use smudge::prelude::px;
+
+    let _comparison = diff_view("let count = 1;\n", "let count = 2;\n")
+        .language("rust")
+        .height(px(240.0));
+
+    let patch = "--- a/main.rs\n+++ b/main.rs\n@@ -1 +1 @@\n-let count = 1;\n+let count = 2;\n";
+    let _review = diff_view_from_unified(patch)
+        .expect("the example contains a complete hunk")
         .wrap(true)
         .height(px(240.0));
 }

@@ -69,6 +69,10 @@ impl ColorToken {
     pub const CODE_TYPE: ColorToken = ColorToken("code_type");
     /// A numeric literal in highlighted code.
     pub const CODE_NUMBER: ColorToken = ColorToken("code_number");
+    /// The background of a source line added by a diff.
+    pub const DIFF_ADDED: ColorToken = ColorToken("diff_added");
+    /// The background of a source line removed by a diff.
+    pub const DIFF_REMOVED: ColorToken = ColorToken("diff_removed");
     /// The color of interactive accents, such as a primary button.
     pub const ACCENT: ColorToken = ColorToken("accent");
     /// The accent color while the pointer is over a control that uses it.
@@ -378,6 +382,8 @@ impl Theme {
                 (ColorToken::CODE_FUNCTION, Color::rgb(9, 71, 145)),
                 (ColorToken::CODE_TYPE, Color::rgb(25, 84, 100)),
                 (ColorToken::CODE_NUMBER, Color::rgb(137, 55, 17)),
+                (ColorToken::DIFF_ADDED, Color::rgb(222, 244, 226)),
+                (ColorToken::DIFF_REMOVED, Color::rgb(252, 229, 230)),
                 (ColorToken::ACCENT, Color::rgb(0, 95, 204)),
                 (ColorToken::ACCENT_HOVER, Color::rgb(0, 84, 181)),
                 (ColorToken::ACCENT_PRESSED, Color::rgb(0, 71, 153)),
@@ -419,6 +425,8 @@ impl Theme {
                 (ColorToken::CODE_FUNCTION, Color::rgb(143, 197, 251)),
                 (ColorToken::CODE_TYPE, Color::rgb(126, 215, 222)),
                 (ColorToken::CODE_NUMBER, Color::rgb(242, 179, 119)),
+                (ColorToken::DIFF_ADDED, Color::rgb(31, 57, 39)),
+                (ColorToken::DIFF_REMOVED, Color::rgb(64, 37, 42)),
                 (ColorToken::ACCENT, Color::rgb(77, 163, 255)),
                 (ColorToken::ACCENT_HOVER, Color::rgb(110, 180, 255)),
                 (ColorToken::ACCENT_PRESSED, Color::rgb(140, 196, 255)),

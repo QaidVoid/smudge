@@ -11,13 +11,17 @@
 //! counts on its own.
 
 mod code_view;
+mod diff_view;
 mod document;
 mod highlight;
 mod model;
 mod source;
 mod split;
+mod unified_diff;
 mod view;
 
 pub use code_view::{CodeView, code_view};
+pub use diff_view::{DiffView, diff_view, diff_view_from_unified};
 pub use source::MarkdownSource;
+pub use unified_diff::DiffParseError;
 pub use view::{MarkdownOptions, markdown, markdown_blocks};

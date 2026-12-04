@@ -9,6 +9,7 @@ version.workspace = true
 
 [dependencies]
 pulldown-cmark = { version = "0.13.6", default-features = false }
+similar = { version = "2.7.0", default-features = false, features = ["text"] }
 smudge-core = { version = "0.4.0", path = "../smudge-core" }
 smudge-image = { version = "0.4.0", path = "../smudge-image", default-features = false }
 smudge-text = { version = "0.4.0", path = "../smudge-text", default-features = false }

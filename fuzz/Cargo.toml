@@ -49,3 +49,10 @@ path = "fuzz_targets/image_decode.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "unified_diff"
+path = "fuzz_targets/unified_diff.rs"
+test = false
+doc = false
+bench = false
