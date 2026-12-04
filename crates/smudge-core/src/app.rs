@@ -61,7 +61,8 @@ pub struct Remounted {
 pub struct AppConfig {
     /// The size of the window in logical pixels.
     pub viewport: Size,
-    /// The number of physical pixels per logical pixel.
+    /// The number of physical pixels per logical pixel. Non-finite or
+    /// non-positive values are replaced with 1.0 when the app starts.
     pub scale: f32,
     /// The color a renderer fills the surface with before it replays the
     /// display list.
@@ -112,7 +113,8 @@ pub struct FrameStats {
     /// rectangle.
     pub damage_pixels: u64,
     /// How many physical pixels the damage covered before the merge step
-    /// collapsed the rectangles, counting an overlap once per rectangle.
+    /// collapsed the rectangles, counting an overlap once per rectangle and
+    /// saturating at `u64::MAX`.
     ///
     /// Together with [`FrameStats::damage_pixels`] this shows what the merge
     /// step traded: rectangles for area.
@@ -275,10 +277,13 @@ impl App {
     /// creates is scheduled on it too. A test passes a
     /// [`VirtualClock`](crate::timer::VirtualClock) and advances it by hand.
     pub fn with_clock<E: IntoElement>(
-        config: AppConfig,
+        mut config: AppConfig,
         clock: Clock,
         build: impl FnOnce() -> E,
     ) -> App {
+        if !config.scale.is_finite() || config.scale <= 0.0 {
+            config.scale = 1.0;
+        }
         reactive::init();
         let root = Owner::new();
         let timers = Rc::new(RefCell::new(TimerBook::new(clock)));
@@ -551,13 +556,16 @@ impl App {
     ///
     /// The viewport is in logical pixels and the scale is the number of
     /// physical pixels per logical pixel. A viewport that differs from the last
-    /// one also runs the layout pass again.
+    /// one also runs the layout pass again. A non-finite or non-positive
+    /// scale leaves the current scale unchanged.
     pub fn set_viewport(&mut self, viewport: Size, scale: f32) {
         self.config.viewport = viewport;
-        self.config.scale = scale;
-        self.tree.set_scale(scale);
         self.force_full = true;
-        crate::window::set_scale(&self.window, scale);
+        if scale.is_finite() && scale > 0.0 {
+            self.config.scale = scale;
+            self.tree.set_scale(scale);
+            crate::window::set_scale(&self.window, scale);
+        }
     }
 
     /// Changes how much of the surface each frame repaints, and makes the next
@@ -1686,3 +1694,7 @@ impl Drop for QuietWakes {
         self.0.quiet.set(false);
     }
 }
+
+#[cfg(test)]
+#[path = "app_tests.rs"]
+mod tests;

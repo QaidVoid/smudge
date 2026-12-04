@@ -277,8 +277,8 @@ pub struct PaintCx<'a> {
 
 /// A container that paints a background and a border and does nothing else.
 ///
-/// A border whose four sides differ in width is painted at the widest side,
-/// because a single stroke carries a single width.
+/// Each side of a solid border paints at its own width. A dashed border
+/// uses the widest side for all four sides.
 pub struct Panel;
 
 /// Creates a [`Panel`] with the default style.

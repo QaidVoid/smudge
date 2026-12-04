@@ -199,7 +199,12 @@ impl DamageAccumulator {
                 self.out.push(intersection);
             }
         }
-        self.pre_merge_pixels = self.out.iter().map(|rect| rect.area()).sum();
+        self.pre_merge_pixels = self
+            .out
+            .iter()
+            .map(|rect| u128::from(rect.area()))
+            .sum::<u128>()
+            .min(u128::from(u64::MAX)) as u64;
         self.merge(surface);
         &self.out
     }

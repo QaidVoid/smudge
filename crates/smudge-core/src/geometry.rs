@@ -280,10 +280,10 @@ impl PixelRect {
         }
         let max_x = surface_width as f32;
         let max_y = surface_height as f32;
-        let x0 = (rect.x0 * scale).floor().clamp(0.0, max_x) as u32;
-        let y0 = (rect.y0 * scale).floor().clamp(0.0, max_y) as u32;
-        let x1 = (rect.x1 * scale).ceil().clamp(0.0, max_x) as u32;
-        let y1 = (rect.y1 * scale).ceil().clamp(0.0, max_y) as u32;
+        let x0 = ((rect.x0 * scale).floor().clamp(0.0, max_x) as u32).min(surface_width);
+        let y0 = ((rect.y0 * scale).floor().clamp(0.0, max_y) as u32).min(surface_height);
+        let x1 = ((rect.x1 * scale).ceil().clamp(0.0, max_x) as u32).min(surface_width);
+        let y1 = ((rect.y1 * scale).ceil().clamp(0.0, max_y) as u32).min(surface_height);
         if x1 <= x0 || y1 <= y0 {
             return None;
         }

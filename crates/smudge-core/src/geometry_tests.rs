@@ -367,3 +367,17 @@ fn hsla_keeps_its_alpha_and_hsl_builds_a_const() {
     );
     assert!(Color::hsl(0.0, 0.0, 0.0).is_opaque());
 }
+
+#[test]
+fn logical_damage_stays_inside_a_surface_whose_f32_width_rounds_up() {
+    let rect = PixelRect::from_logical(Rect::new(0.0, 0.0, 20_000_000.0, 1.0), 1.0, 16_777_219, 1);
+    assert_eq!(
+        rect,
+        Some(PixelRect {
+            x: 0,
+            y: 0,
+            width: 16_777_219,
+            height: 1
+        })
+    );
+}

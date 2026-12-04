@@ -352,3 +352,21 @@ fn clear_removes_collected_damage() {
     assert!(damage.is_empty());
     assert!(damage.finish(1.0, 100, 100).is_empty());
 }
+
+#[test]
+fn overlapping_damage_saturates_the_pre_merge_pixel_total() {
+    let extent = 4_294_967_296.0;
+    let full = Rect::new(0.0, 0.0, extent, extent);
+    let mut damage = accumulate(&[full, full]);
+    let (rects, before_merge) = damage.finish_measured(1.0, u32::MAX, u32::MAX);
+    assert_eq!(before_merge, u64::MAX);
+    assert_eq!(
+        rects,
+        &[PixelRect {
+            x: 0,
+            y: 0,
+            width: u32::MAX,
+            height: u32::MAX
+        }]
+    );
+}

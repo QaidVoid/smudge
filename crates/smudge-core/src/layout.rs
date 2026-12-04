@@ -505,24 +505,23 @@ impl WidgetTree {
                 self.re_resolve(cover);
             }
         }
-        let roots: Vec<(taffy::NodeId, TaffySize<TaffySpace>)> = std::iter::once((root, available))
-            .chain(self.overlays.iter().map(|overlay| {
-                let space = if overlay.placement == Placement::Cover {
-                    available
-                } else {
-                    content_sized
-                };
-                (overlay.root, space)
-            }))
-            .map(|(id, space)| (self.nodes[id].taffy, space))
-            .collect();
         let WidgetTree {
             nodes,
             taffy,
+            overlays,
             measure_queries,
             ..
         } = self;
-        for (layout_root, space) in roots {
+        let roots = std::iter::once((root, available)).chain(overlays.iter().map(|overlay| {
+            let space = if overlay.placement == Placement::Cover {
+                available
+            } else {
+                content_sized
+            };
+            (overlay.root, space)
+        }));
+        for (id, space) in roots {
+            let layout_root = nodes[id].taffy;
             taffy
                 .compute_layout_with_measure(
                     layout_root,

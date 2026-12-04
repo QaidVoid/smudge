@@ -1,4 +1,4 @@
-//! A frame must not allocate for the channels it drains.
+//! A frame must not allocate for idle channels or a warmed layout.
 //!
 //! This file is its own test binary so that its counting allocator sees no
 //! other test's allocations while it measures.
@@ -64,7 +64,7 @@ fn idle_frame_allocations(app: &mut App) -> usize {
 }
 
 #[test]
-fn live_channels_add_no_allocation_to_an_idle_frame() {
+fn frame_allocations_do_not_grow_for_idle_channels_or_layout_roots() {
     let mut plain = App::new(config(), panel);
     let without = idle_frame_allocations(&mut plain);
 
@@ -82,4 +82,35 @@ fn live_channels_add_no_allocation_to_an_idle_frame() {
         "an idle frame with live channels allocates no more than one without"
     );
     assert_eq!(holder.borrow().len(), 3, "the senders stay alive");
+    a_layout_pass_does_not_allocate_a_root_list();
+}
+
+/// Compares a warmed resize with a forced repaint that skips layout.
+fn a_layout_pass_does_not_allocate_a_root_list() {
+    let mut app = App::new(config(), panel);
+    let old = config().viewport;
+    let resized = Size {
+        width: old.width + 1.0,
+        ..old
+    };
+    for viewport in [old, resized, old, resized, old] {
+        app.set_viewport(viewport, 1.0);
+        app.frame();
+    }
+
+    app.set_viewport(old, 1.0);
+    let before = ALLOCATIONS.load(Ordering::Relaxed);
+    app.frame();
+    let without_layout = ALLOCATIONS.load(Ordering::Relaxed) - before;
+    assert!(!app.stats().layout_ran);
+
+    app.set_viewport(resized, 1.0);
+    let before = ALLOCATIONS.load(Ordering::Relaxed);
+    app.frame();
+    let with_layout = ALLOCATIONS.load(Ordering::Relaxed) - before;
+    assert!(app.stats().layout_ran);
+    assert_eq!(
+        with_layout, without_layout,
+        "a warmed layout needs no extra allocations"
+    );
 }

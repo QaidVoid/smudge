@@ -5,8 +5,7 @@
 //! parent, so keys bubble to the host and its owner hangs under the host's,
 //! but the host does not list it among its children. Layout, the display
 //! list, hit testing and the accessibility tree reach it through
-//! [`WidgetTree::overlays`] instead, after the main tree. Decision 0015
-//! records the model.
+//! [`WidgetTree::overlays`] instead, after the main tree.
 
 use crate::geometry::{Point, Rect, Size};
 use crate::input::{Key, KeyEvent};
@@ -209,9 +208,10 @@ pub(crate) struct Overlay {
     pub(crate) passes_pointer: bool,
     /// The layer it draws in.
     pub(crate) layer: Layer,
-    /// The stack, layer rank and opening order. The app's tree has stack
-    /// zero, dialogs take their opening order, and toasts share the
-    /// highest stack.
+    /// Where it sorts among the overlays: the dialog it belongs to, by the
+    /// order the dialogs opened, zero for the app's tree and the most for a
+    /// toast, then its rank in that dialog's layers, then the order it
+    /// opened in.
     pub(crate) order: (u64, u8, u64),
 }
 
