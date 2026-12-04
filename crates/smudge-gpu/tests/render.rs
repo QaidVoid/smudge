@@ -1,7 +1,6 @@
 //! Renders frames on a real GPU adapter and checks the pixels they produce.
 //!
-//! Every test skips with a printed reason when the machine has no GPU
-//! adapter, so a missing adapter can never fail a run.
+//! Every test skips with a printed reason if adapter or device setup fails.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -12,31 +11,38 @@ use smudge_core::paint::{DisplayList, FontBlob, GlyphRun, PaintOp, PositionedGly
 use smudge_core::renderer::Renderer;
 use smudge_core::style::Edges;
 use smudge_cpu::CpuRenderer;
-use smudge_gpu::GpuRenderer;
+use smudge_gpu::{GpuError, GpuRenderer, device_features, device_limits, instance, wgpu};
 use smudge_text::{FontWeight, Span, SpanStyle, TextSystem, label, rich_text};
 
 /// The size of the test surface, in physical pixels.
 const SIZE: u32 = 64;
 
-/// Returns a renderer like [`GpuRenderer::headless`], on a device requested
-/// without the pipeline cache feature, so the tests write no cache file.
-fn headless_renderer(width: u32, height: u32) -> Option<GpuRenderer> {
+const WIDE: u32 = 128;
+
+fn headless_device() -> Option<(wgpu::Device, wgpu::Queue)> {
     use futures_executor::block_on;
-    use smudge_gpu::{device_limits, instance, wgpu};
-    let adapter =
-        block_on(instance().request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
-    let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+
+    let adapter = block_on(instance().request_adapter(&wgpu::RequestAdapterOptions::default()))
+        .inspect_err(|error| {
+            eprintln!("skipping: could not request a headless GPU adapter: {error}")
+        })
+        .ok()?;
+    block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         required_limits: device_limits(&adapter),
+        required_features: device_features(&adapter) & !wgpu::Features::PIPELINE_CACHE,
         ..Default::default()
     }))
-    .ok()?;
-    Some(GpuRenderer::new(device, queue, width, height))
+    .inspect_err(|error| eprintln!("skipping: could not request a headless GPU device: {error}"))
+    .ok()
+}
+
+fn headless_renderer(width: u32, height: u32) -> Option<GpuRenderer> {
+    let (device, queue) = headless_device()?;
+    Some(GpuRenderer::new(device, queue, width, height).expect("the test extent is valid"))
 }
 
 /// Renders `ops` onto a white surface and returns the pixels.
-fn rendered(ops: &[PaintOp], scale: f32) -> Vec<u8> {
-    let mut renderer = headless_renderer(SIZE, SIZE)
-        .unwrap_or_else(|| panic!("the GPU adapter disappeared between tests"));
+fn rendered(renderer: &mut GpuRenderer, ops: &[PaintOp], scale: f32) -> Vec<u8> {
     let mut list = DisplayList::new();
     list.extend_ops(ops);
     list.finish();
@@ -47,29 +53,7 @@ fn rendered(ops: &[PaintOp], scale: f32) -> Vec<u8> {
         clear_color: Color::WHITE,
         scale,
     });
-    renderer.read_pixels()
-}
-
-/// The side of the surface [`rendered_on`] draws on when a test needs more
-/// room than [`SIZE`] gives, in physical pixels.
-const WIDE: u32 = 128;
-
-/// Renders `ops` onto a white surface `size` pixels square and returns the
-/// pixels.
-fn rendered_on(ops: &[PaintOp], scale: f32, size: u32) -> Vec<u8> {
-    let mut renderer = headless_renderer(size, size)
-        .unwrap_or_else(|| panic!("the GPU adapter disappeared between tests"));
-    let mut list = DisplayList::new();
-    list.extend_ops(ops);
-    list.finish();
-    renderer.render(&FrameOutput {
-        list: &list,
-        damage: &[],
-        full: true,
-        clear_color: Color::WHITE,
-        scale,
-    });
-    renderer.read_pixels()
+    renderer.read_pixels().expect("GPU readback succeeded")
 }
 
 /// Returns the pixel at `x`, `y` in physical pixels.
@@ -79,9 +63,60 @@ fn pixel_at(pixels: &[u8], x: u32, y: u32) -> [u8; 4] {
 }
 
 #[test]
+fn a_target_with_a_zero_side_returns_zero_extent() {
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    for (width, height) in [(0, SIZE), (SIZE, 0)] {
+        match GpuRenderer::new(device.clone(), queue.clone(), width, height) {
+            Err(GpuError::ZeroExtent {
+                width: actual_width,
+                height: actual_height,
+            }) => assert_eq!((actual_width, actual_height), (width, height)),
+            Err(error) => panic!("expected ZeroExtent for {width}x{height}, got {error:?}"),
+            Ok(_) => panic!("expected ZeroExtent for {width}x{height}, but construction succeeded"),
+        }
+    }
+}
+
+#[test]
+fn a_target_one_pixel_over_the_device_limit_returns_surface_too_large() {
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let limit = device.limits().max_texture_dimension_2d;
+    for (width, height) in [(limit + 1, 1), (1, limit + 1)] {
+        match GpuRenderer::new(device.clone(), queue.clone(), width, height) {
+            Err(GpuError::SurfaceTooLarge {
+                width: actual_width,
+                height: actual_height,
+                limit: actual_limit,
+            }) => assert_eq!(
+                (actual_width, actual_height, actual_limit),
+                (width, height, limit)
+            ),
+            Err(error) => panic!("expected SurfaceTooLarge for {width}x{height}, got {error:?}"),
+            Ok(_) => {
+                panic!("expected SurfaceTooLarge for {width}x{height}, but construction succeeded")
+            }
+        }
+    }
+}
+
+#[test]
+fn reading_pixels_from_a_destroyed_device_returns_an_error() {
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let renderer = GpuRenderer::new(device.clone(), queue, SIZE, SIZE)
+        .expect("the device can render a surface of the fixture size");
+    device.destroy();
+    assert!(renderer.read_pixels().is_err());
+}
+
+#[test]
 fn image_tints_replace_rgb_multiply_alpha_and_leave_cached_pixels_unchanged() {
     let Some(mut renderer) = headless_renderer(SIZE, SIZE) else {
-        eprintln!("skipping: no GPU adapter available for the headless renderer");
         return;
     };
     let mut source = Vec::new();
@@ -126,7 +161,7 @@ fn image_tints_replace_rgb_multiply_alpha_and_leave_cached_pixels_unchanged() {
                 clear_color: Color::rgba(0, 0, 0, 0),
                 scale,
             });
-            let pixels = renderer.read_pixels();
+            let pixels = renderer.read_pixels().expect("GPU readback succeeded");
             for (x, expected) in [6, 14].into_iter().zip(expected) {
                 let actual = pixel_at(&pixels, (x as f32 * scale) as u32, (6.0 * scale) as u32);
                 for (actual, expected) in actual.into_iter().zip(expected) {
@@ -149,11 +184,11 @@ fn image_tints_replace_rgb_multiply_alpha_and_leave_cached_pixels_unchanged() {
 
 #[test]
 fn a_filled_rect_covers_its_center_and_leaves_the_clear_color_outside() {
-    let Some(_) = headless_renderer(SIZE, SIZE) else {
-        eprintln!("skipping: no GPU adapter available for the headless renderer");
+    let Some(mut renderer) = headless_renderer(SIZE, SIZE) else {
         return;
     };
     let pixels = rendered(
+        &mut renderer,
         &[PaintOp::FillRect {
             rect: Rect::new(16.0, 16.0, 48.0, 48.0),
             radius: Corners::ZERO,
@@ -170,13 +205,13 @@ fn a_filled_rect_covers_its_center_and_leaves_the_clear_color_outside() {
 
 #[test]
 fn the_scale_factor_maps_logical_rects_to_physical_pixels() {
-    let Some(_) = headless_renderer(SIZE, SIZE) else {
-        eprintln!("skipping: no GPU adapter available for the headless renderer");
+    let Some(mut renderer) = headless_renderer(SIZE, SIZE) else {
         return;
     };
     // At scale 2 the logical rect covers the same physical pixels as the
     // scale 1 rect of the other test.
     let pixels = rendered(
+        &mut renderer,
         &[PaintOp::FillRect {
             rect: Rect::new(8.0, 8.0, 24.0, 24.0),
             radius: Corners::ZERO,
@@ -191,11 +226,11 @@ fn the_scale_factor_maps_logical_rects_to_physical_pixels() {
 
 #[test]
 fn a_stroke_draws_inside_its_rectangle() {
-    let Some(_) = headless_renderer(SIZE, SIZE) else {
-        eprintln!("skipping: no GPU adapter available for the headless renderer");
+    let Some(mut renderer) = headless_renderer(SIZE, SIZE) else {
         return;
     };
     let pixels = rendered(
+        &mut renderer,
         &[PaintOp::StrokeRect {
             rect: Rect::new(8.0, 8.0, 56.0, 56.0),
             radius: Corners::ZERO,
@@ -214,11 +249,11 @@ fn a_stroke_draws_inside_its_rectangle() {
 
 #[test]
 fn a_side_of_width_zero_draws_nothing_where_it_cuts_through_pixels() {
-    let Some(_) = headless_renderer(SIZE, SIZE) else {
-        eprintln!("skipping: no GPU adapter available for the headless renderer");
+    let Some(mut renderer) = headless_renderer(SIZE, SIZE) else {
         return;
     };
     let pixels = rendered(
+        &mut renderer,
         &[PaintOp::StrokeSides {
             rect: Rect::new(8.0, 4.5, 56.0, 40.5),
             radius: Corners::ZERO,
@@ -255,8 +290,7 @@ fn a_side_of_width_zero_draws_nothing_where_it_cuts_through_pixels() {
 
 #[test]
 fn a_side_wider_than_the_rounded_rectangle_allows_draws_nothing_outside_it() {
-    let Some(_) = headless_renderer(SIZE, SIZE) else {
-        eprintln!("skipping: no GPU adapter available for the headless renderer");
+    let Some(mut renderer) = headless_renderer(WIDE, WIDE) else {
         return;
     };
     let sides = |top: f32, right: f32, bottom: f32| Edges {
@@ -291,7 +325,8 @@ fn a_side_wider_than_the_rounded_rectangle_allows_draws_nothing_outside_it() {
     let color = Color::rgb(20, 20, 20);
     for (rect, radius, widths, scale) in cases {
         let radius = Corners::all(radius);
-        let border = rendered_on(
+        let border = rendered(
+            &mut renderer,
             &[PaintOp::StrokeSides {
                 rect,
                 radius,
@@ -299,16 +334,15 @@ fn a_side_wider_than_the_rounded_rectangle_allows_draws_nothing_outside_it() {
                 color,
             }],
             scale,
-            WIDE,
         );
-        let shape = rendered_on(
+        let shape = rendered(
+            &mut renderer,
             &[PaintOp::FillRect {
                 rect,
                 radius,
                 color,
             }],
             scale,
-            WIDE,
         );
         for y in 0..WIDE {
             for x in 0..WIDE {
@@ -331,8 +365,7 @@ fn a_side_wider_than_the_rounded_rectangle_allows_draws_nothing_outside_it() {
 
 #[test]
 fn a_pushed_clip_limits_what_after_it_draws() {
-    let Some(_) = headless_renderer(SIZE, SIZE) else {
-        eprintln!("skipping: no GPU adapter available for the headless renderer");
+    let Some(mut renderer) = headless_renderer(SIZE, SIZE) else {
         return;
     };
     let mut list = DisplayList::new();
@@ -344,8 +377,6 @@ fn a_pushed_clip_limits_what_after_it_draws() {
     });
     list.pop_clip();
     list.finish();
-    let mut renderer = headless_renderer(SIZE, SIZE)
-        .unwrap_or_else(|| panic!("the GPU adapter disappeared between tests"));
     renderer.render(&FrameOutput {
         list: &list,
         damage: &[],
@@ -353,15 +384,14 @@ fn a_pushed_clip_limits_what_after_it_draws() {
         clear_color: Color::WHITE,
         scale: 1.0,
     });
-    let pixels = renderer.read_pixels();
+    let pixels = renderer.read_pixels().expect("GPU readback succeeded");
     assert_eq!(pixel_at(&pixels, 8, 32), [200, 30, 40, 255]);
     assert_eq!(pixel_at(&pixels, 32, 32), [255, 255, 255, 255]);
 }
 
 #[test]
 fn an_offset_moves_what_after_it_draws() {
-    let Some(_) = headless_renderer(SIZE, SIZE) else {
-        eprintln!("skipping: no GPU adapter available for the headless renderer");
+    let Some(mut renderer) = headless_renderer(SIZE, SIZE) else {
         return;
     };
     let mut list = DisplayList::new();
@@ -378,8 +408,6 @@ fn an_offset_moves_what_after_it_draws() {
         color: Color::rgb(30, 40, 200),
     });
     list.finish();
-    let mut renderer = headless_renderer(SIZE, SIZE)
-        .unwrap_or_else(|| panic!("the GPU adapter disappeared between tests"));
     renderer.render(&FrameOutput {
         list: &list,
         damage: &[],
@@ -387,7 +415,7 @@ fn an_offset_moves_what_after_it_draws() {
         clear_color: Color::WHITE,
         scale: 1.0,
     });
-    let pixels = renderer.read_pixels();
+    let pixels = renderer.read_pixels().expect("GPU readback succeeded");
     assert_eq!(pixel_at(&pixels, 24, 24), [200, 30, 40, 255]);
     assert_eq!(pixel_at(&pixels, 55, 55), [30, 40, 200, 255]);
     assert_eq!(
@@ -404,8 +432,7 @@ fn an_offset_moves_what_after_it_draws() {
 
 #[test]
 fn an_offset_is_in_logical_pixels_at_any_scale() {
-    let Some(_) = headless_renderer(SIZE, SIZE) else {
-        eprintln!("skipping: no GPU adapter available for the headless renderer");
+    let Some(mut renderer) = headless_renderer(SIZE, SIZE) else {
         return;
     };
     let mut list = DisplayList::new();
@@ -417,8 +444,6 @@ fn an_offset_is_in_logical_pixels_at_any_scale() {
     });
     list.pop_offset();
     list.finish();
-    let mut renderer = headless_renderer(SIZE, SIZE)
-        .unwrap_or_else(|| panic!("the GPU adapter disappeared between tests"));
     renderer.render(&FrameOutput {
         list: &list,
         damage: &[],
@@ -426,7 +451,7 @@ fn an_offset_is_in_logical_pixels_at_any_scale() {
         clear_color: Color::WHITE,
         scale: 2.0,
     });
-    let pixels = renderer.read_pixels();
+    let pixels = renderer.read_pixels().expect("GPU readback succeeded");
     // The fill lands at (12, 8) to (18, 14) logical, 24 to 36 by 16 to 28
     // physical. An offset applied after the scale would put it at 14 to 26
     // by 10 to 22.
@@ -440,8 +465,7 @@ fn an_offset_is_in_logical_pixels_at_any_scale() {
 
 #[test]
 fn a_clip_under_an_offset_clips_where_the_offset_puts_it() {
-    let Some(_) = headless_renderer(SIZE, SIZE) else {
-        eprintln!("skipping: no GPU adapter available for the headless renderer");
+    let Some(mut renderer) = headless_renderer(SIZE, SIZE) else {
         return;
     };
     let mut list = DisplayList::new();
@@ -455,8 +479,6 @@ fn a_clip_under_an_offset_clips_where_the_offset_puts_it() {
     list.pop_clip();
     list.pop_offset();
     list.finish();
-    let mut renderer = headless_renderer(SIZE, SIZE)
-        .unwrap_or_else(|| panic!("the GPU adapter disappeared between tests"));
     renderer.render(&FrameOutput {
         list: &list,
         damage: &[],
@@ -464,7 +486,7 @@ fn a_clip_under_an_offset_clips_where_the_offset_puts_it() {
         clear_color: Color::WHITE,
         scale: 1.0,
     });
-    let pixels = renderer.read_pixels();
+    let pixels = renderer.read_pixels().expect("GPU readback succeeded");
     assert_eq!(pixel_at(&pixels, 12, 32), [200, 30, 40, 255]);
     assert_eq!(
         pixel_at(&pixels, 24, 32),
@@ -508,7 +530,6 @@ fn ink_bounds(pixels: &[u8], width: usize) -> Option<(usize, usize, usize, usize
 #[test]
 fn text_lands_where_the_cpu_renderer_draws_it() {
     let Some(mut gpu) = headless_renderer(320, 80) else {
-        eprintln!("skipping: no GPU adapter available for the headless renderer");
         return;
     };
     TextSystem::bundled_only().install();
@@ -530,7 +551,8 @@ fn text_lands_where_the_cpu_renderer_draws_it() {
     gpu.render(&frame);
 
     let expected = ink_bounds(cpu.pixels(), 320).expect("the CPU renderer drew the text");
-    let actual = ink_bounds(&gpu.read_pixels(), 320).expect("the GPU renderer drew the text");
+    let actual = ink_bounds(&gpu.read_pixels().expect("GPU readback succeeded"), 320)
+        .expect("the GPU renderer drew the text");
     let close = |a: usize, b: usize| a.abs_diff(b) <= 2;
     assert!(
         close(actual.0, expected.0)
@@ -543,8 +565,7 @@ fn text_lands_where_the_cpu_renderer_draws_it() {
 
 #[test]
 fn a_run_in_a_font_that_does_not_parse_draws_nothing() {
-    let Some(_) = headless_renderer(SIZE, SIZE) else {
-        eprintln!("skipping: no GPU adapter available for the headless renderer");
+    let Some(mut renderer) = headless_renderer(SIZE, SIZE) else {
         return;
     };
     let run = GlyphRun {
@@ -565,7 +586,7 @@ fn a_run_in_a_font_that_does_not_parse_draws_nothing() {
         }],
         ink_bounds: Rect::new(8.0, 16.0, 24.0, 36.0),
     };
-    let pixels = rendered(&[PaintOp::Glyphs(Rc::new(run))], 1.0);
+    let pixels = rendered(&mut renderer, &[PaintOp::Glyphs(Rc::new(run))], 1.0);
     assert!(
         pixels
             .as_chunks::<4>()
@@ -624,13 +645,15 @@ fn mono_on_both(
     let mut cpu = CpuRenderer::new(320, 80);
     cpu.render(&frame);
     gpu.render(&frame);
-    (cpu.pixels().to_vec(), gpu.read_pixels())
+    (
+        cpu.pixels().to_vec(),
+        gpu.read_pixels().expect("GPU readback succeeded"),
+    )
 }
 
 #[test]
 fn synthetic_bold_and_slant_match_the_cpu_renderer() {
     let Some(mut gpu) = headless_renderer(320, 80) else {
-        eprintln!("skipping: no GPU adapter available for the headless renderer");
         return;
     };
     let (cpu_regular, gpu_regular) = mono_on_both(&mut gpu, "Smudge", None, false);

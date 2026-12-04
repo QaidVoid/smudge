@@ -7,9 +7,10 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use smudge_core::app::{App, AppConfig, RepaintMode};
-use smudge_core::geometry::{Color, Size};
+use smudge_core::app::{App, AppConfig, FrameOutput, RepaintMode};
+use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::image::Image;
+use smudge_core::paint::{DisplayItem, DisplayList, PaintOp};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::renderer::Renderer;
 use smudge_core::style::{Edges, Length, px};
@@ -120,10 +121,11 @@ fn the_renderer_composites_what_the_view_drew_where_the_view_is() {
     let draws = Rc::new(Cell::new(0));
     let mut app = app(blue.clone(), Rc::clone(&draws), None);
     let (width, height) = app.surface_size();
-    let mut renderer = GpuRenderer::new(device, queue, width, height);
+    let mut renderer =
+        GpuRenderer::new(device, queue, width, height).expect("the target size is valid");
 
     renderer.render(&app.frame());
-    let pixels = renderer.read_pixels();
+    let pixels = renderer.read_pixels().expect("the frame can be read back");
     assert_eq!(pixel(&pixels, width, 40, 25), [255, 0, 0, 255], "inside");
     assert_eq!(
         pixel(&pixels, width, 10, 25),
@@ -143,8 +145,86 @@ fn the_renderer_composites_what_the_view_drew_where_the_view_is() {
     blue.set(true);
     renderer.render(&app.frame());
     assert_eq!(draws.get(), 2, "a change of what it reads draws it again");
-    let pixels = renderer.read_pixels();
+    let pixels = renderer.read_pixels().expect("the frame can be read back");
     assert_eq!(pixel(&pixels, width, 40, 25), [0, 0, 255, 255]);
+}
+
+#[test]
+fn a_gpu_view_draws_only_when_visible_through_clips_and_offsets() {
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("skipping: no GPU adapter available for the headless renderer");
+        return;
+    };
+    let drawn_size = Rc::new(Cell::new(None));
+    let recorded = Rc::clone(&drawn_size);
+    let mut app = App::new(
+        AppConfig {
+            viewport: VIEWPORT,
+            scale: 1.0,
+            clear_color: Color::WHITE,
+            repaint: RepaintMode::Damage,
+        },
+        move || {
+            let recorded = Rc::clone(&recorded);
+            gpu_view(move |frame| {
+                recorded.set(Some((frame.width, frame.height)));
+                clear(&frame, Color::rgb(255, 0, 0));
+            })
+            .width(px(40.0))
+            .height(px(30.0))
+        },
+    );
+    let painted = app.frame();
+    let (radius, content) = painted
+        .list
+        .items()
+        .iter()
+        .find_map(|item| match item {
+            DisplayItem::Op(PaintOp::External {
+                radius, content, ..
+            }) => Some((*radius, Rc::clone(content))),
+            _ => None,
+        })
+        .expect("the GPU view paints external content");
+    let mut list = DisplayList::new();
+    list.push_clip(Rect::new(0.0, 0.0, 24.0, 30.0));
+    list.push_offset(Point { x: 10.0, y: 2.0 });
+    list.push_clip(Rect::new(10.0, 0.0, 32.0, 30.0));
+    list.push_op(PaintOp::External {
+        rect: Rect::new(20.0, 10.0, 60.0, 40.0),
+        radius,
+        content: Rc::clone(&content),
+    });
+    list.pop_clip();
+    list.pop_offset();
+    list.pop_clip();
+    list.finish();
+
+    let width = 80;
+    let mut renderer =
+        GpuRenderer::new(device, queue, width, 60).expect("the target size is valid");
+    fn frame(list: &DisplayList) -> FrameOutput<'_> {
+        FrameOutput {
+            list,
+            damage: &[],
+            full: true,
+            clear_color: Color::WHITE,
+            scale: 2.0,
+        }
+    }
+    renderer.render(&frame(&list));
+    assert_eq!(drawn_size.get(), None, "a fully clipped view must not draw");
+
+    list.push_op(PaintOp::External {
+        rect: Rect::new(32.0, 10.0, 72.0, 40.0),
+        radius,
+        content,
+    });
+    list.finish();
+    renderer.render(&frame(&list));
+    assert_eq!(drawn_size.get(), Some((80, 60)));
+    let pixels = renderer.read_pixels().expect("the frame can be read back");
+    assert_eq!(pixel(&pixels, width, 72, 32), [255, 0, 0, 255]);
 }
 
 #[test]

@@ -629,8 +629,8 @@ fn headless_renderer(
                 let adapter = AdapterRecord::from(renderer.adapter_summary());
                 Ok((Box::new(AwaitedGpu(renderer)), Some(adapter)))
             }
-            None => Err(String::from(
-                "no GPU adapter is available for the headless renderer",
+            None => Err(format!(
+                "could not create a headless GPU renderer for {width} by {height} pixels"
             )),
         },
     }

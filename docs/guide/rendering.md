@@ -165,7 +165,9 @@ The window creates its GPU device itself. A program that renders through `smudge
 - `smudge::gpu::device_limits(&adapter)` returns the limits to request the device with. They raise the storage binding and buffer size limits to what the adapter offers. A device created with the default limits fails validation on a large scene, which wgpu reports as a panic.
 - `smudge::gpu::device_features(&adapter)` returns the features to request the device with. On a Vulkan adapter they enable the application pipeline cache, and the renderer then loads vello's compiled pipelines from one file per adapter in your cache directory instead of compiling them on every start. An adapter without cache support gets no features, and the renderer compiles its pipelines as before.
 
-`GpuRenderer::headless` does all of it for an offscreen renderer.
+`GpuRenderer::new` and `GpuSurface::new` return `GpuError::ZeroExtent` if either target dimension is zero, or `GpuError::SurfaceTooLarge` if a dimension exceeds the device limit. `GpuRenderer::read_pixels` also returns a `GpuError` if the readback fails.
+
+`GpuRenderer::headless` sets up the device and creates an offscreen renderer. It returns `None` if it cannot set up the device or create the renderer for the requested size. On Windows the pipeline cache uses `%LOCALAPPDATA%` and ignores `XDG_CACHE_HOME`.
 
 ### Drawing with wgpu inside the interface
 

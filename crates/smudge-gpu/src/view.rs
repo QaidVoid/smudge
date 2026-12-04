@@ -21,6 +21,8 @@ use vello::wgpu::{
     TextureUsages, TextureView, TextureViewDescriptor,
 };
 
+use crate::encoder::Visibility;
+
 /// The format of the textures a [`gpu_view`] draws into.
 ///
 /// vello copies each one into its image atlas, which holds this format, so
@@ -239,12 +241,14 @@ pub(crate) struct Views {
     targets: HashMap<u64, Target>,
     /// How many frames were prepared, for the stamps.
     frame: u64,
+    /// Scratch for the current display list's clips and offsets.
+    visibility: Visibility,
 }
 
 impl Views {
-    /// Has every view of `frames` that needs it draw into its texture, with
-    /// textures at most `max_side` pixels on a side, and releases the
-    /// textures of views the frames no longer show.
+    /// Draws visible views that need updating and releases textures for
+    /// views no list shows. `size` is the surface size in physical pixels,
+    /// and textures are at most `max_side` pixels on a side.
     pub(crate) fn prepare(
         &mut self,
         device: &Device,
@@ -252,86 +256,97 @@ impl Views {
         renderer: &mut vello::Renderer,
         frames: &[&FrameOutput<'_>],
         max_side: u32,
+        size: (u32, u32),
     ) {
         self.frame += 1;
-        let items = frames.iter().flat_map(|frame| {
-            frame
-                .list
-                .items()
-                .iter()
-                .map(move |item| (frame.scale, item))
-        });
-        for (scale, item) in items {
-            let DisplayItem::Op(PaintOp::External { rect, content, .. }) = item else {
-                continue;
-            };
-            let Some(source) = content
-                .source
-                .as_ref()
-                .and_then(|source| source.downcast_ref::<ViewSource>())
-            else {
-                continue;
-            };
-            let side = |length: f32| {
-                let pixels = (length * scale).ceil();
-                (pixels.is_finite() && pixels >= 1.0).then(|| (pixels as u32).min(max_side))
-            };
-            let (Some(width), Some(height)) = (side(rect.width()), side(rect.height())) else {
-                continue;
-            };
-            let target = self.targets.get(&content.id).filter(|target| {
-                target.texture.width() == width && target.texture.height() == height
-            });
-            if target.is_none() {
-                if let Some(old) = self.targets.remove(&content.id) {
-                    renderer.override_image(&old.image, None);
+        for frame in frames {
+            self.visibility.reset(frame.scale, size);
+            for item in frame.list.items() {
+                let DisplayItem::Op(PaintOp::External { rect, content, .. }) = item else {
+                    match item {
+                        DisplayItem::PushClip(rect) => {
+                            self.visibility.push_clip(*rect);
+                        }
+                        DisplayItem::PopClip => {
+                            self.visibility.pop_clip();
+                        }
+                        DisplayItem::PushOffset(delta) => self.visibility.push_offset(*delta),
+                        DisplayItem::PopOffset => self.visibility.pop_offset(),
+                        _ => {}
+                    }
+                    continue;
+                };
+                if self.visibility.shown(*rect).is_none() {
+                    continue;
                 }
-                let texture = device.create_texture(&TextureDescriptor {
-                    label: Some("smudge gpu view"),
-                    size: Extent3d {
+                let Some(source) = content
+                    .source
+                    .as_ref()
+                    .and_then(|source| source.downcast_ref::<ViewSource>())
+                else {
+                    continue;
+                };
+                let side = |length: f32| {
+                    let pixels = (length * frame.scale).ceil();
+                    (pixels.is_finite() && pixels >= 1.0).then(|| (pixels as u32).min(max_side))
+                };
+                let (Some(width), Some(height)) = (side(rect.width()), side(rect.height())) else {
+                    continue;
+                };
+                let target = self.targets.get(&content.id).filter(|target| {
+                    target.texture.width() == width && target.texture.height() == height
+                });
+                if target.is_none() {
+                    if let Some(old) = self.targets.remove(&content.id) {
+                        renderer.override_image(&old.image, None);
+                    }
+                    let texture = device.create_texture(&TextureDescriptor {
+                        label: Some("smudge gpu view"),
+                        size: Extent3d {
+                            width,
+                            height,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: TextureDimension::D2,
+                        format: VIEW_FORMAT,
+                        usage: TextureUsages::RENDER_ATTACHMENT
+                            | TextureUsages::COPY_SRC
+                            | TextureUsages::COPY_DST
+                            | TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                    });
+                    let view = texture.create_view(&TextureViewDescriptor::default());
+                    let image = renderer.register_texture(texture.clone());
+                    self.targets.insert(
+                        content.id,
+                        Target {
+                            texture,
+                            view,
+                            image,
+                            drawn: None,
+                            used: 0,
+                        },
+                    );
+                }
+                let target = self
+                    .targets
+                    .get_mut(&content.id)
+                    .expect("the target was just made");
+                target.used = self.frame;
+                if target.drawn != Some(content.generation) {
+                    (source.render.borrow_mut())(GpuFrame {
+                        device,
+                        queue,
+                        target: &target.view,
+                        format: VIEW_FORMAT,
                         width,
                         height,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: TextureDimension::D2,
-                    format: VIEW_FORMAT,
-                    usage: TextureUsages::RENDER_ATTACHMENT
-                        | TextureUsages::COPY_SRC
-                        | TextureUsages::COPY_DST
-                        | TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                });
-                let view = texture.create_view(&TextureViewDescriptor::default());
-                let image = renderer.register_texture(texture.clone());
-                self.targets.insert(
-                    content.id,
-                    Target {
-                        texture,
-                        view,
-                        image,
-                        drawn: None,
-                        used: 0,
-                    },
-                );
-            }
-            let target = self
-                .targets
-                .get_mut(&content.id)
-                .expect("the target was just made");
-            target.used = self.frame;
-            if target.drawn != Some(content.generation) {
-                (source.render.borrow_mut())(GpuFrame {
-                    device,
-                    queue,
-                    target: &target.view,
-                    format: VIEW_FORMAT,
-                    width,
-                    height,
-                });
-                target.drawn = Some(content.generation);
-                renderer.mark_override_image_dirty(&target.image);
+                    });
+                    target.drawn = Some(content.generation);
+                    renderer.mark_override_image_dirty(&target.image);
+                }
             }
         }
         let frame = self.frame;

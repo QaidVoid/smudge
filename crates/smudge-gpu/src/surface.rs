@@ -13,9 +13,9 @@ use smudge_core::app::FrameOutput;
 use vello::RenderParams;
 use vello::wgpu::util::TextureBlitter;
 use vello::wgpu::{
-    Adapter, CommandEncoderDescriptor, CompositeAlphaMode, CurrentSurfaceTexture, Device, Extent3d,
-    PresentMode, Queue, Surface, SurfaceColorSpace, SurfaceConfiguration, SurfaceTexture, Texture,
-    TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureView,
+    self, Adapter, CommandEncoderDescriptor, CompositeAlphaMode, CurrentSurfaceTexture, Device,
+    Extent3d, PresentMode, Queue, Surface, SurfaceColorSpace, SurfaceConfiguration, SurfaceTexture,
+    Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureView,
     TextureViewDescriptor,
 };
 
@@ -36,13 +36,20 @@ fn pick_format(formats: &[TextureFormat]) -> Option<TextureFormat> {
     formats.iter().copied().find(is_vello_format)
 }
 
-/// Something that stopped a [`GpuSurface`] from being created or from drawing
-/// a frame.
+/// A failure in GPU renderer setup, presentation, or pixel readback.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum GpuError {
     /// The surface offered no format the presenter can render into.
     UnsupportedFormat,
-    /// The surface is larger than the device can texture.
+    /// The target has a zero width or height.
+    ZeroExtent {
+        /// The target width in physical pixels.
+        width: u32,
+        /// The target height in physical pixels.
+        height: u32,
+    },
+    /// The target is larger than the device can texture.
     SurfaceTooLarge {
         /// The width of the surface in physical pixels.
         width: u32,
@@ -55,9 +62,22 @@ pub enum GpuError {
     ///
     /// The window must be rebuilt with a new surface to keep presenting.
     SurfaceLost,
-    /// The device rejected a vello render, which means the device cannot run
-    /// the shaders vello needs or has become unusable.
+    /// Vello could not initialize or render on the device.
     Render(vello::Error),
+    /// The backend cannot report errors synchronously for a readback.
+    ReadbackUnavailable,
+    /// The GPU reported an error while preparing or submitting a readback.
+    ReadbackDevice(wgpu::Error),
+    /// The device could not finish polling the readback submission.
+    ReadbackPoll(wgpu::PollError),
+    /// The backend panicked while polling, which can happen on device loss.
+    ReadbackPollPanicked,
+    /// The readback mapping callback was dropped without reporting a result.
+    ReadbackReceive(std::sync::mpsc::RecvError),
+    /// The readback buffer could not be mapped.
+    ReadbackMap(wgpu::BufferAsyncError),
+    /// The mapped readback buffer could not be accessed.
+    ReadbackRange(wgpu::MapRangeError),
 }
 
 impl fmt::Display for GpuError {
@@ -67,6 +87,9 @@ impl fmt::Display for GpuError {
                 formatter,
                 "the window surface offers no format the GPU renderer supports"
             ),
+            GpuError::ZeroExtent { width, height } => {
+                write!(formatter, "a {width}x{height} GPU target has a zero extent")
+            }
             GpuError::SurfaceTooLarge {
                 width,
                 height,
@@ -78,7 +101,35 @@ impl fmt::Display for GpuError {
             GpuError::SurfaceLost => {
                 write!(formatter, "the window surface or the device was lost")
             }
-            GpuError::Render(error) => write!(formatter, "the vello render failed: {error}"),
+            GpuError::Render(error) => write!(formatter, "the vello renderer failed: {error}"),
+            GpuError::ReadbackUnavailable => {
+                write!(
+                    formatter,
+                    "the GPU backend does not support synchronous readback"
+                )
+            }
+            GpuError::ReadbackDevice(error) => write!(formatter, "GPU readback failed: {error}"),
+            GpuError::ReadbackPoll(error) => {
+                write!(formatter, "polling GPU readback failed: {error}")
+            }
+            GpuError::ReadbackPollPanicked => {
+                write!(formatter, "the GPU backend panicked while polling readback")
+            }
+            GpuError::ReadbackReceive(error) => {
+                write!(
+                    formatter,
+                    "receiving the GPU readback result failed: {error}"
+                )
+            }
+            GpuError::ReadbackMap(error) => {
+                write!(formatter, "mapping the GPU readback buffer failed: {error}")
+            }
+            GpuError::ReadbackRange(error) => {
+                write!(
+                    formatter,
+                    "accessing the mapped GPU readback buffer failed: {error}"
+                )
+            }
         }
     }
 }
@@ -87,9 +138,17 @@ impl Error for GpuError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             GpuError::Render(error) => Some(error),
+            GpuError::ReadbackDevice(error) => Some(error),
+            GpuError::ReadbackPoll(error) => Some(error),
+            GpuError::ReadbackReceive(error) => Some(error),
+            GpuError::ReadbackMap(error) => Some(error),
+            GpuError::ReadbackRange(error) => Some(error),
             GpuError::UnsupportedFormat
+            | GpuError::ZeroExtent { .. }
             | GpuError::SurfaceTooLarge { .. }
-            | GpuError::SurfaceLost => None,
+            | GpuError::SurfaceLost
+            | GpuError::ReadbackUnavailable
+            | GpuError::ReadbackPollPanicked => None,
         }
     }
 }
@@ -132,9 +191,7 @@ pub struct GpuSurface {
 impl GpuSurface {
     /// Configures `surface` for `adapter` and returns a presenter for it.
     ///
-    /// The device's texture limit must fit the surface; a larger surface
-    /// returns [`GpuError::SurfaceTooLarge`] instead of a renderer. Request
-    /// the device with [`device_limits`](crate::device_limits) and
+    /// Request the device with [`device_limits`](crate::device_limits) and
     /// [`device_features`](crate::device_features): with the default limits a
     /// large scene fails validation, which wgpu reports as a panic, and
     /// without [`wgpu::Features::PIPELINE_CACHE`] vello's pipelines are
@@ -143,16 +200,16 @@ impl GpuSurface {
     ///
     /// # Errors
     ///
-    /// Returns [`GpuError::UnsupportedFormat`] when the surface offers no
-    /// format the presenter can render into, and
-    /// [`GpuError::SurfaceTooLarge`] when `width` or `height` exceeds the
-    /// device's `max_texture_dimension_2d` limit.
+    /// Returns [`GpuError::ZeroExtent`] when `width` or `height` is zero,
+    /// [`GpuError::SurfaceTooLarge`] when either exceeds the device's
+    /// `max_texture_dimension_2d` limit, [`GpuError::UnsupportedFormat`]
+    /// when the surface offers no supported format, or [`GpuError::Render`]
+    /// when Vello reports an initialization error.
     ///
     /// # Panics
     ///
-    /// Panics when the device cannot create the vello pipelines, which means
-    /// the device cannot run the shaders vello needs. That is a broken device
-    /// state rather than input a caller can provoke.
+    /// Panics if a texture acquired from `surface` is still alive, because
+    /// wgpu cannot reconfigure a surface while one of its textures is out.
     pub fn new(
         surface: Surface<'static>,
         adapter: &Adapter,
@@ -161,6 +218,9 @@ impl GpuSurface {
         width: u32,
         height: u32,
     ) -> Result<GpuSurface, GpuError> {
+        if width == 0 || height == 0 {
+            return Err(GpuError::ZeroExtent { width, height });
+        }
         let limit = device.limits().max_texture_dimension_2d;
         if width > limit || height > limit {
             return Err(GpuError::SurfaceTooLarge {
@@ -186,7 +246,7 @@ impl GpuSurface {
         let cache = crate::pipeline_cache::open(&device);
         let renderer =
             vello::Renderer::new(&device, crate::renderer::vello_options(cache.as_ref()))
-                .expect("the device cannot create the vello pipelines");
+                .map_err(GpuError::Render)?;
         if let Some(cache) = &cache {
             crate::pipeline_cache::save(&device, cache);
         }
@@ -362,8 +422,22 @@ impl GpuSurface {
             ..
         } = self;
         match over {
-            Some(over) => encoder.prepare_views(device, queue, renderer, &[frame, over]),
-            None => encoder.prepare_views(device, queue, renderer, &[frame]),
+            Some(over) => encoder.prepare_views(
+                device,
+                queue,
+                renderer,
+                &[frame, over],
+                params.width,
+                params.height,
+            ),
+            None => encoder.prepare_views(
+                device,
+                queue,
+                renderer,
+                &[frame],
+                params.width,
+                params.height,
+            ),
         }
         encoder.encode(frame, params.width, params.height);
         if let Some(over) = over {

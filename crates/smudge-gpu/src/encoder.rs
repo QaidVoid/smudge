@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use smudge_core::app::FrameOutput;
-use smudge_core::geometry::{Color, Corners, Rect};
+use smudge_core::geometry::{Color, Corners, Point, Rect};
 use smudge_core::paint::{DisplayItem, EMBOLDEN_MITER_LIMIT, FontBlob, PaintOp};
 use smudge_core::path::{
     FillRule, LineCap, LineJoin, Path, PathPaint, Segment, Stroke as PathStroke,
@@ -39,11 +39,8 @@ pub(crate) struct Encoder {
     /// Scratch for the outline of a border ring or a path, reused across
     /// operations.
     ring: BezPath,
-    /// The transform of each open offset scope, reused across frames.
-    offsets: Vec<Affine>,
-    /// The visible area outside each open clip, in physical pixels, reused
-    /// across frames.
-    clips: Vec<KurboRect>,
+    /// Scratch for the current display list's clips and offsets.
+    visibility: Visibility,
     /// The textures the app's GPU views draw into.
     views: Views,
 }
@@ -61,24 +58,32 @@ impl Encoder {
                 max_side: max_texture_side.clamp(1, ATLAS_SIDE),
             },
             ring: BezPath::new(),
-            offsets: Vec::new(),
-            clips: Vec::new(),
+            visibility: Visibility::default(),
             views: Views::default(),
         }
     }
 
     /// Has the GPU views of `frames` that need it draw into their textures
     /// with `device` and `queue`, before the frame is encoded and
-    /// `renderer` composites them.
+    /// `renderer` composites them. Views outside the `width` by `height`
+    /// physical surface or their clips are skipped.
     pub(crate) fn prepare_views(
         &mut self,
         device: &vello::wgpu::Device,
         queue: &vello::wgpu::Queue,
         renderer: &mut vello::Renderer,
         frames: &[&FrameOutput<'_>],
+        width: u32,
+        height: u32,
     ) {
-        self.views
-            .prepare(device, queue, renderer, frames, self.images.max_side);
+        self.views.prepare(
+            device,
+            queue,
+            renderer,
+            frames,
+            self.images.max_side,
+            (width, height),
+        );
     }
 
     /// Replaces the scene's contents with `frame`'s display list, for a
@@ -105,20 +110,8 @@ impl Encoder {
     /// holds, for a surface of `width` by `height` physical pixels, as a
     /// list drawn over another one, such as the devtools overlay, needs.
     pub(crate) fn append(&mut self, frame: &FrameOutput<'_>, width: u32, height: u32) {
-        let transform = Affine::scale(f64::from(frame.scale));
-        // The display list is balanced by construction, but a stray `PopClip`
-        // or `PopGroup` in a release build would pop a vello layer that was
-        // never pushed, so the depths are tracked here and leftover layers
-        // are closed before rendering.
-        let mut depth = 0usize;
+        self.visibility.reset(frame.scale, (width, height));
         let mut groups = 0usize;
-        // The translation the offset scopes around an item apply to it, which
-        // composes with the scale instead of costing a layer per scope.
-        let mut offset = Affine::IDENTITY;
-        self.offsets.clear();
-        // The part of the surface the clips around an item leave visible.
-        let mut visible = KurboRect::new(0.0, 0.0, f64::from(width), f64::from(height));
-        self.clips.clear();
         for item in frame.list.items() {
             match item {
                 DisplayItem::Op(op) => encode_op(
@@ -127,34 +120,21 @@ impl Encoder {
                     &mut self.ring,
                     &mut self.images,
                     &self.views,
-                    transform * offset,
-                    visible,
+                    &self.visibility,
                     op,
                 ),
                 DisplayItem::PushClip(rect) => {
-                    depth += 1;
-                    let clip = kurbo_rect(*rect);
+                    let clip = self.visibility.push_clip(*rect);
                     self.scene
-                        .push_clip_layer(Fill::NonZero, transform * offset, &clip);
-                    self.clips.push(visible);
-                    visible = visible.intersect((transform * offset).transform_rect_bbox(clip));
+                        .push_clip_layer(Fill::NonZero, self.visibility.transform(), &clip);
                 }
                 DisplayItem::PopClip => {
-                    if depth > 0 {
-                        depth -= 1;
+                    if self.visibility.pop_clip() {
                         self.scene.pop_layer();
-                        visible = self.clips.pop().unwrap_or(visible);
                     }
                 }
-                DisplayItem::PushOffset(delta) => {
-                    self.offsets.push(offset);
-                    offset *= Affine::translate((f64::from(delta.x), f64::from(delta.y)));
-                }
-                DisplayItem::PopOffset => {
-                    // A stray pop in a release build keeps the offset it has,
-                    // as with clips.
-                    offset = self.offsets.pop().unwrap_or(offset);
-                }
+                DisplayItem::PushOffset(delta) => self.visibility.push_offset(*delta),
+                DisplayItem::PopOffset => self.visibility.pop_offset(),
                 DisplayItem::PushGroup(opacity) => {
                     groups += 1;
                     let opacity = if opacity.is_nan() {
@@ -167,7 +147,7 @@ impl Encoder {
                         BlendMode::default(),
                         opacity,
                         Affine::IDENTITY,
-                        &visible,
+                        &self.visibility.visible,
                     );
                 }
                 DisplayItem::PopGroup if groups > 0 => {
@@ -178,7 +158,7 @@ impl Encoder {
                 _ => {}
             }
         }
-        for _ in 0..depth + groups {
+        for _ in 0..self.visibility.clips.len() + groups {
             self.scene.pop_layer();
         }
     }
@@ -190,28 +170,91 @@ impl Encoder {
     }
 }
 
+/// Tracks rectangular visibility in physical pixels through one display list.
+#[derive(Default)]
+pub(crate) struct Visibility {
+    scale: Affine,
+    offset: Affine,
+    offsets: Vec<Affine>,
+    visible: KurboRect,
+    clips: Vec<KurboRect>,
+}
+
+impl Visibility {
+    /// Starts a display list at `scale` on the given physical surface.
+    pub(crate) fn reset(&mut self, scale: f32, (width, height): (u32, u32)) {
+        self.scale = Affine::scale(f64::from(scale));
+        self.offset = Affine::IDENTITY;
+        self.offsets.clear();
+        self.visible = KurboRect::new(0.0, 0.0, f64::from(width), f64::from(height));
+        self.clips.clear();
+    }
+
+    /// Maps the current offset scope's logical coordinates into physical pixels.
+    fn transform(&self) -> Affine {
+        self.scale * self.offset
+    }
+
+    /// Clips the visible area to `rect` and returns the clip in local coordinates.
+    pub(crate) fn push_clip(&mut self, rect: Rect) -> KurboRect {
+        let clip = kurbo_rect(rect);
+        self.clips.push(self.visible);
+        self.visible = self
+            .visible
+            .intersect(self.transform().transform_rect_bbox(clip));
+        clip
+    }
+
+    /// Restores the previous visible area, returning whether a clip was open.
+    pub(crate) fn pop_clip(&mut self) -> bool {
+        let Some(visible) = self.clips.pop() else {
+            return false;
+        };
+        self.visible = visible;
+        true
+    }
+
+    /// Starts a scope translated by `delta` logical pixels.
+    pub(crate) fn push_offset(&mut self, delta: Point) {
+        self.offsets.push(self.offset);
+        self.offset *= Affine::translate((f64::from(delta.x), f64::from(delta.y)));
+    }
+
+    /// Restores the translation from before the last offset, if one is open.
+    pub(crate) fn pop_offset(&mut self) {
+        self.offset = self.offsets.pop().unwrap_or(self.offset);
+    }
+
+    /// Returns the physical rectangle `rect` covers when it has positive
+    /// area and intersects the visible area.
+    pub(crate) fn shown(&self, rect: Rect) -> Option<KurboRect> {
+        let finite = [rect.x0, rect.y0, rect.x1, rect.y1]
+            .iter()
+            .all(|edge| edge.is_finite());
+        if !(finite && rect.width() > 0.0 && rect.height() > 0.0) {
+            return None;
+        }
+        let drawn = self.transform().transform_rect_bbox(kurbo_rect(rect));
+        let shown = drawn.intersect(self.visible);
+        (shown.width() > 0.0 && shown.height() > 0.0).then_some(drawn)
+    }
+}
+
 /// Encodes one paint operation.
 ///
-/// The transform scales logical coordinates to physical pixels and carries
-/// the translation of the offset scopes around the operation. `visible` is
-/// the part of the surface the clips around the operation leave, in physical
-/// pixels. Image tinting isolates the cached image before applying source-in,
+/// Image tinting isolates the cached image before applying source-in,
 /// so the tint cannot replace the backdrop. Its layer bounds extend one
 /// physical pixel past the image to avoid clipping fractional edges again.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the encoder's caches are split borrows of one struct"
-)]
 fn encode_op(
     scene: &mut Scene,
     fonts: &mut HashMap<(u64, u32), Option<FontData>>,
     ring: &mut BezPath,
     images: &mut ImageCache,
     views: &Views,
-    transform: Affine,
-    visible: KurboRect,
+    visibility: &Visibility,
     op: &PaintOp,
 ) {
+    let transform = visibility.transform();
     match *op {
         PaintOp::FillRect {
             rect,
@@ -306,7 +349,7 @@ fn encode_op(
             ref image,
             tint,
         } => {
-            if let Some(drawn) = shown(transform, visible, rect) {
+            if let Some(drawn) = visibility.shown(rect) {
                 let brush = images.brush(image, drawn.width(), drawn.height());
                 if let Some(tint) = tint {
                     let bounds = drawn.inflate(1.0, 1.0);
@@ -344,7 +387,7 @@ fn encode_op(
             radius,
             ref content,
         } => {
-            let Some(drawn) = shown(transform, visible, rect) else {
+            let Some(drawn) = visibility.shown(rect) else {
                 return;
             };
             if let Some(image) = views.image(content.id) {
@@ -364,20 +407,6 @@ fn encode_op(
         // An operation added after this renderer draws nothing here.
         _ => {}
     }
-}
-
-/// Returns the physical rectangle `rect` covers under `transform`, when it
-/// has an area and some of it lies in `visible`.
-fn shown(transform: Affine, visible: KurboRect, rect: Rect) -> Option<KurboRect> {
-    let finite = [rect.x0, rect.y0, rect.x1, rect.y1]
-        .iter()
-        .all(|edge| edge.is_finite());
-    if !(finite && rect.width() > 0.0 && rect.height() > 0.0) {
-        return None;
-    }
-    let drawn = transform.transform_rect_bbox(kurbo_rect(rect));
-    let shown = drawn.intersect(visible);
-    (shown.width() > 0.0 && shown.height() > 0.0).then_some(drawn)
 }
 
 /// Draws `brush` stretched over `rect`, rounded by `radius`.

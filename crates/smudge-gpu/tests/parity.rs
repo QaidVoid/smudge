@@ -6,13 +6,11 @@
 //! so both images are straight alpha, and each channel is compared by its mean
 //! and maximum absolute difference and by the fraction of channel values that
 //! differ by more than 8. The two rasterizers anti-alias differently, so byte
-//! equality is not the goal; the tolerances were calibrated on the runs
-//! recorded in the parity thresholds decision, and a value past one means one
-//! renderer changed under the other.
+//! equality is not the goal. The tolerances are based on measured differences.
 //!
-//! The test skips with a printed reason when the machine has no GPU adapter,
-//! so a missing adapter can never fail a run. On a violation it writes both
-//! images and their difference under `target/smudge-test-failures/parity/`.
+//! The tests skip with a printed reason if adapter or device setup fails. On a
+//! parity violation the scene comparison writes both images and their
+//! difference under `target/smudge-test-failures/parity/`.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -27,7 +25,7 @@ use smudge_core::style::{Align, Edges, Length, Shadow, px};
 use smudge_core::widget::{Panel, panel};
 use smudge_cpu::CpuRenderer;
 use smudge_gpu::wgpu::{Device, Queue};
-use smudge_gpu::{GpuRenderer, wgpu};
+use smudge_gpu::{GpuRenderer, device_features, device_limits, instance, wgpu};
 use smudge_text::{LabelExt, TextSystem, label};
 use smudge_widgets::{ImageExt, image};
 
@@ -285,7 +283,6 @@ type Scene = (&'static str, fn() -> Element<Panel>);
 #[test]
 fn both_renderers_draw_the_feature_subset_within_the_calibrated_tolerances() {
     let Some((device, queue, adapter)) = headless_device() else {
-        eprintln!("skipping: no GPU adapter available for the headless renderer");
         return;
     };
     eprintln!("parity adapter: {adapter}");
@@ -310,14 +307,15 @@ fn both_renderers_draw_the_feature_subset_within_the_calibrated_tolerances() {
             let frame = app.frame();
             let mut cpu = CpuRenderer::new(width, height);
             cpu.render(&frame);
-            let gpu = gpu_renderers
-                .entry((width, height))
-                .or_insert_with(|| GpuRenderer::new(device.clone(), queue.clone(), width, height));
+            let gpu = gpu_renderers.entry((width, height)).or_insert_with(|| {
+                GpuRenderer::new(device.clone(), queue.clone(), width, height)
+                    .expect("the test extent is valid")
+            });
             gpu.render(&frame);
 
             let mut cpu_pixels = cpu.pixels().to_vec();
             unpremultiply(&mut cpu_pixels);
-            let gpu_pixels = gpu.read_pixels();
+            let gpu_pixels = gpu.read_pixels().expect("GPU readback succeeded");
             let metrics = compare(&cpu_pixels, &gpu_pixels);
             print_metrics(name, scale, &metrics);
 
@@ -348,7 +346,6 @@ fn small_blur_shadows_sample_pixel_centers_at_each_scale() {
     use smudge_core::paint::{DisplayList, PaintOp};
 
     let Some((device, queue, adapter)) = headless_device() else {
-        eprintln!("skipping: no GPU adapter available for the headless renderer");
         return;
     };
     eprintln!("parity adapter: {adapter}");
@@ -390,9 +387,13 @@ fn small_blur_shadows_sample_pixel_centers_at_each_scale() {
         };
         let mut cpu = CpuRenderer::new(width, height);
         cpu.render(&frame);
-        let mut gpu = GpuRenderer::new(device.clone(), queue.clone(), width, height);
+        let mut gpu = GpuRenderer::new(device.clone(), queue.clone(), width, height)
+            .expect("the test extent is valid");
         gpu.render(&frame);
-        let metrics = compare(cpu.pixels(), &gpu.read_pixels());
+        let metrics = compare(
+            cpu.pixels(),
+            &gpu.read_pixels().expect("GPU readback succeeded"),
+        );
         print_metrics("small blur shadows", scale, &metrics);
         for (channel, metric) in ["r", "g", "b", "a"].iter().zip(metrics) {
             if metric.max > 1 || metric.mean > 0.01 {
@@ -417,7 +418,6 @@ fn invalid_or_zero_blur_shadows_match_rounded_fills() {
     use smudge_core::paint::{DisplayList, PaintOp};
 
     let Some((device, queue, adapter)) = headless_device() else {
-        eprintln!("skipping: no GPU adapter available for the headless renderer");
         return;
     };
     eprintln!("parity adapter: {adapter}");
@@ -456,7 +456,8 @@ fn invalid_or_zero_blur_shadows_match_rounded_fills() {
     for scale in SCALES {
         let width = (VIEWPORT.width * scale) as u32;
         let height = (VIEWPORT.height * scale) as u32;
-        let mut gpu = GpuRenderer::new(device.clone(), queue.clone(), width, height);
+        let mut gpu = GpuRenderer::new(device.clone(), queue.clone(), width, height)
+            .expect("the test extent is valid");
         let mut frame = FrameOutput {
             list: &fills,
             damage: &[],
@@ -465,11 +466,12 @@ fn invalid_or_zero_blur_shadows_match_rounded_fills() {
             scale,
         };
         gpu.render(&frame);
-        let expected = gpu.read_pixels();
+        let expected = gpu.read_pixels().expect("GPU readback succeeded");
         frame.list = &shadows;
         gpu.render(&frame);
+        let actual = gpu.read_pixels().expect("GPU readback succeeded");
         assert!(
-            gpu.read_pixels() == expected,
+            actual == expected,
             "invalid and zero blur draw ordinary fitted rounded fills at scale {scale}"
         );
     }
@@ -478,7 +480,6 @@ fn invalid_or_zero_blur_shadows_match_rounded_fills() {
 #[test]
 fn an_evicted_image_uploads_again_and_renders_identically() {
     let Some((device, queue, adapter)) = headless_device() else {
-        eprintln!("skipping: no GPU adapter available for the headless renderer");
         return;
     };
     eprintln!("parity adapter: {adapter}");
@@ -497,7 +498,8 @@ fn an_evicted_image_uploads_again_and_renders_identically() {
         repaint: RepaintMode::Full,
     };
     let (width, height) = (VIEWPORT.width as u32, VIEWPORT.height as u32);
-    let mut gpu = GpuRenderer::new(device.clone(), queue.clone(), width, height);
+    let mut gpu = GpuRenderer::new(device.clone(), queue.clone(), width, height)
+        .expect("the test extent is valid");
     let sources = image_sources(0);
     let stand_ins = image_sources(97);
 
@@ -507,7 +509,7 @@ fn an_evicted_image_uploads_again_and_renders_identically() {
     });
     let frame = app.frame();
     gpu.render(&frame);
-    let first = gpu.read_pixels();
+    let first = gpu.read_pixels().expect("GPU readback succeeded");
 
     let mut between = Vec::new();
     for _ in 0..3 {
@@ -516,23 +518,24 @@ fn an_evicted_image_uploads_again_and_renders_identically() {
             move || images_of(stand_ins)
         });
         gpu.render(&idle.frame());
-        between = gpu.read_pixels();
+        between = gpu.read_pixels().expect("GPU readback succeeded");
     }
     assert_ne!(first, between, "the stand-ins draw different pixels");
 
     let mut app = App::new(config(), move || images_of(sources));
     let frame = app.frame();
     gpu.render(&frame);
-    let again = gpu.read_pixels();
+    let again = gpu.read_pixels().expect("GPU readback succeeded");
     assert_eq!(
         first, again,
         "an image that outlived its cache entry renders the same bytes"
     );
 
-    let mut fresh = GpuRenderer::new(device, queue, width, height);
+    let mut fresh =
+        GpuRenderer::new(device, queue, width, height).expect("the test extent is valid");
     fresh.render(&frame);
     assert_eq!(
-        fresh.read_pixels(),
+        fresh.read_pixels().expect("GPU readback succeeded"),
         again,
         "the re-upload matches a cold upload"
     );
@@ -541,7 +544,6 @@ fn an_evicted_image_uploads_again_and_renders_identically() {
 #[test]
 fn an_image_wider_than_the_gpu_atlas_draws_downscaled() {
     let Some((device, queue, adapter)) = headless_device() else {
-        eprintln!("skipping: no GPU adapter available for the headless renderer");
         return;
     };
     eprintln!("parity adapter: {adapter}");
@@ -587,9 +589,9 @@ fn an_image_wider_than_the_gpu_atlas_draws_downscaled() {
     });
     let (width, height) = app.surface_size();
     let frame = app.frame();
-    let mut gpu = GpuRenderer::new(device, queue, width, height);
+    let mut gpu = GpuRenderer::new(device, queue, width, height).expect("the test extent is valid");
     gpu.render(&frame);
-    let gpu_pixels = gpu.read_pixels();
+    let gpu_pixels = gpu.read_pixels().expect("GPU readback succeeded");
     let mut cpu = CpuRenderer::new(width, height);
     cpu.render(&frame);
     let mut cpu_pixels = cpu.pixels().to_vec();
@@ -623,7 +625,6 @@ fn an_image_wider_than_the_gpu_atlas_draws_downscaled() {
 #[test]
 fn a_gallery_of_camera_photos_draws_every_photo() {
     let Some((device, queue, adapter)) = headless_device() else {
-        eprintln!("skipping: no GPU adapter available for the headless renderer");
         return;
     };
     eprintln!("parity adapter: {adapter}");
@@ -655,7 +656,6 @@ fn a_gallery_of_camera_photos_draws_every_photo() {
 #[test]
 fn thumbnails_clipped_out_of_view_leave_the_visible_ones_drawn() {
     let Some((device, queue, adapter)) = headless_device() else {
-        eprintln!("skipping: no GPU adapter available for the headless renderer");
         return;
     };
     eprintln!("parity adapter: {adapter}");
@@ -710,9 +710,10 @@ fn assert_images_drawn<E: smudge_core::element::IntoElement + 'static>(
     let mut app = App::new(config, scene);
     let (surface_width, surface_height) = app.surface_size();
     let frame = app.frame();
-    let mut gpu = GpuRenderer::new(device, queue, surface_width, surface_height);
+    let mut gpu = GpuRenderer::new(device, queue, surface_width, surface_height)
+        .expect("the test extent is valid");
     gpu.render(&frame);
-    let gpu_pixels = gpu.read_pixels();
+    let gpu_pixels = gpu.read_pixels().expect("GPU readback succeeded");
     let mut cpu = CpuRenderer::new(surface_width, surface_height);
     cpu.render(&frame);
     let mut cpu_pixels = cpu.pixels().to_vec();
@@ -771,22 +772,23 @@ fn sized_image(
         })
 }
 
-/// Requests an adapter the way [`GpuRenderer::headless`] does, from
-/// [`smudge_gpu::instance`] with the limits of
-/// [`smudge_gpu::device_limits`], and returns its device, queue and a
-/// readable name, or `None` when no adapter works.
 fn headless_device() -> Option<(Device, Queue, String)> {
-    let options = wgpu::RequestAdapterOptions::default();
-    let adapter =
-        futures_executor::block_on(smudge_gpu::instance().request_adapter(&options)).ok()?;
+    use futures_executor::block_on;
+
+    let adapter = block_on(instance().request_adapter(&wgpu::RequestAdapterOptions::default()))
+        .inspect_err(|error| {
+            eprintln!("skipping: could not request a headless GPU adapter: {error}")
+        })
+        .ok()?;
     let info = adapter.get_info();
     let name = format!("{} on {:?}", info.name, info.backend);
-    let (device, queue) =
-        futures_executor::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_limits: smudge_gpu::device_limits(&adapter),
-            ..Default::default()
-        }))
-        .ok()?;
+    let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: device_limits(&adapter),
+        required_features: device_features(&adapter) & !wgpu::Features::PIPELINE_CACHE,
+        ..Default::default()
+    }))
+    .inspect_err(|error| eprintln!("skipping: could not request a headless GPU device: {error}"))
+    .ok()?;
     Some((device, queue, name))
 }
 

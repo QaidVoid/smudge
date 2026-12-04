@@ -8,8 +8,9 @@
 //!
 //! - The cache is one file per adapter under an owner-private directory in
 //!   the user's cache location, shared by every Smudge app of that user.
-//!   The directory and the file are checked for type, owner and permissions
-//!   before any byte is read.
+//!   The directory and file are checked for type on all platforms and for
+//!   owner and permissions on Unix before any byte is read. On Windows the
+//!   cache relies on the privacy of `%LOCALAPPDATA%`.
 //! - A header carries a magic, a format version, the adapter's
 //!   [`wgpu::util::pipeline_cache_key`], and the payload's length and hash.
 //!   The whole file is verified before the cache is created.
@@ -176,13 +177,13 @@ fn read_validated(dir: &Path, key: &str) -> Option<Vec<u8>> {
 }
 
 /// Returns the cache directory of the user this process runs as: the
-/// `smudge` directory inside `$XDG_CACHE_HOME` when it is set and not empty,
-/// inside `%LOCALAPPDATA%` on Windows, inside `~/Library/Caches` on macOS,
-/// and inside `~/.cache` elsewhere.
+/// `smudge` directory inside `%LOCALAPPDATA%` on Windows. On other platforms
+/// it uses an absolute `$XDG_CACHE_HOME` when set, `~/Library/Caches` by
+/// default on macOS, and `~/.cache` by default elsewhere.
 ///
-/// Returns `None` when no home is known, and the app then runs with no
-/// cache.
+/// Returns `None` when no cache location is known.
 pub(crate) fn cache_dir() -> Option<PathBuf> {
+    #[cfg(not(target_os = "windows"))]
     if let Some(home) = std::env::var_os("XDG_CACHE_HOME")
         && !home.is_empty()
         && Path::new(&home).is_absolute()

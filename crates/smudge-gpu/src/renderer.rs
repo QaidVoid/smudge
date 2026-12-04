@@ -1,6 +1,11 @@
 //! The GPU renderer that encodes a display list into a vello scene and
 //! renders it to an owned texture.
 
+use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
 use futures_executor::block_on;
 use smudge_core::app::FrameOutput;
 use smudge_core::renderer::Renderer;
@@ -14,7 +19,7 @@ use vello::wgpu::{
 };
 
 use crate::encoder::{Encoder, peniko_color};
-use crate::pipeline_cache;
+use crate::{GpuError, pipeline_cache};
 
 /// Returns the device limits a renderer's device should be created with.
 ///
@@ -104,13 +109,14 @@ const ROW_ALIGNMENT: u32 = 256;
 ///
 /// # Panics
 ///
-/// Panics when the device cannot create or run the vello pipelines, which
+/// Rendering panics when the device cannot run the vello pipelines, which
 /// means the device cannot run the shaders vello needs. That is a broken
 /// device state rather than input a caller can provoke.
 ///
 /// # Examples
 ///
 /// ```
+/// # fn main() -> Result<(), smudge_gpu::GpuError> {
 /// use smudge_core::app::FrameOutput;
 /// use smudge_core::geometry::{Color, Corners, Rect};
 /// use smudge_core::paint::{DisplayList, PaintOp};
@@ -121,7 +127,7 @@ const ROW_ALIGNMENT: u32 = 256;
 /// let adapter = block_on(instance().request_adapter(&wgpu::RequestAdapterOptions::default()))
 ///     .ok();
 /// let Some(adapter) = adapter else {
-///     return;
+///     return Ok(());
 /// };
 /// // This example requests no pipeline cache feature, so running it writes
 /// // no cache file. An application asks for `device_features` too.
@@ -131,9 +137,9 @@ const ROW_ALIGNMENT: u32 = 256;
 /// }))
 /// .ok();
 /// let Some((device, queue)) = device else {
-///     return;
+///     return Ok(());
 /// };
-/// let mut renderer = GpuRenderer::new(device, queue, 64, 64);
+/// let mut renderer = GpuRenderer::new(device, queue, 64, 64)?;
 /// let mut list = DisplayList::new();
 /// list.push_op(PaintOp::FillRect {
 ///     rect: Rect::new(0.0, 0.0, 64.0, 64.0),
@@ -148,8 +154,10 @@ const ROW_ALIGNMENT: u32 = 256;
 ///     clear_color: Color::WHITE,
 ///     scale: 1.0,
 /// });
-/// let pixels = renderer.read_pixels();
+/// let pixels = renderer.read_pixels()?;
 /// assert_eq!(pixels.len(), 64 * 64 * 4);
+/// # Ok(())
+/// # }
 /// ```
 ///
 /// [`FrameOutput`]: smudge_core::app::FrameOutput
@@ -163,9 +171,8 @@ pub struct GpuRenderer {
     width: u32,
     /// The height of the texture in physical pixels.
     height: u32,
-    /// The texture vello renders into and its view, or `None` when the
-    /// surface has no pixel.
-    target: Option<(Texture, TextureView)>,
+    /// The texture vello renders into and its view.
+    target: (Texture, TextureView),
     /// The vello renderer, which holds the compiled pipelines.
     renderer: vello::Renderer,
     /// The scene encoder of the current frame, reused across frames.
@@ -210,34 +217,38 @@ impl GpuRenderer {
     /// Creates a renderer for a device, drawing onto a texture of `width` by
     /// `height` physical pixels.
     ///
-    /// A surface with a zero extent holds no texture, and
-    /// [`GpuRenderer::render`] and [`GpuRenderer::read_pixels`] then do
-    /// nothing. Request the device with [`device_limits`] and
+    /// Request the device with [`device_limits`] and
     /// [`device_features`]: with the default limits a large scene fails
     /// validation, which wgpu reports as a panic, and without
     /// [`wgpu::Features::PIPELINE_CACHE`] vello's pipelines are compiled on
     /// every start instead of loaded from the user's pipeline cache.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics when `width` or `height` exceeds the device's
-    /// `max_texture_dimension_2d` limit, which a caller can read from
-    /// [`Device::limits`] beforehand, and under the conditions of the
-    /// [`# Panics`](Self#panics) section.
-    pub fn new(device: Device, queue: Queue, width: u32, height: u32) -> GpuRenderer {
+    /// Returns [`GpuError::ZeroExtent`] when `width` or `height` is zero,
+    /// [`GpuError::SurfaceTooLarge`] when either exceeds the device's
+    /// `max_texture_dimension_2d` limit, or [`GpuError::Render`] when
+    /// Vello reports an initialization error.
+    pub fn new(device: Device, queue: Queue, width: u32, height: u32) -> Result<Self, GpuError> {
+        if width == 0 || height == 0 {
+            return Err(GpuError::ZeroExtent { width, height });
+        }
         let limit = device.limits().max_texture_dimension_2d;
-        assert!(
-            width <= limit && height <= limit,
-            "a {width}x{height} surface exceeds the device's texture limit of {limit}"
-        );
+        if width > limit || height > limit {
+            return Err(GpuError::SurfaceTooLarge {
+                width,
+                height,
+                limit,
+            });
+        }
         let cache = pipeline_cache::open(&device);
         let renderer = vello::Renderer::new(&device, vello_options(cache.as_ref()))
-            .expect("the device cannot create the vello pipelines");
+            .map_err(GpuError::Render)?;
         if let Some(cache) = &cache {
             pipeline_cache::save(&device, cache);
         }
         let target = create_target(&device, width, height);
-        GpuRenderer {
+        Ok(Self {
             device,
             queue,
             width,
@@ -245,7 +256,7 @@ impl GpuRenderer {
             target,
             renderer,
             encoder: Encoder::new(limit),
-        }
+        })
     }
 
     /// Creates a renderer on a GPU adapter chosen without a window, so tests
@@ -256,18 +267,16 @@ impl GpuRenderer {
     /// path does. That lets a machine pin the backend without a rebuild, for
     /// example to measure a software rasterizer.
     ///
-    /// Returns `None` when no adapter can be created, or when the chosen
-    /// adapter cannot provide a device, which is how a machine without a GPU
-    /// reports itself.
-    ///
-    /// # Panics
-    ///
-    /// Panics under the conditions of [`GpuRenderer::new`]. The device has
-    /// the limits of [`device_limits`] and the features of
-    /// [`device_features`], which allow 8192 pixels on each side, the
-    /// adapter's maximum storage buffer binding size, and the application
-    /// pipeline cache where the adapter offers one.
+    /// Returns `None` when no adapter or device is available, or when
+    /// [`GpuRenderer::new`] returns an error, including for a zero or oversized
+    /// target. The device uses [`device_limits`] and [`device_features`],
+    /// which allow 8192 pixels on each side, the adapter's maximum storage
+    /// buffer binding size, and the application pipeline cache where the
+    /// adapter offers one.
     pub fn headless(width: u32, height: u32) -> Option<GpuRenderer> {
+        if width == 0 || height == 0 {
+            return None;
+        }
         // The environment override matches the window path, so one set of
         // variables picks the backend for both.
         let adapter =
@@ -278,7 +287,7 @@ impl GpuRenderer {
             ..Default::default()
         }))
         .ok()?;
-        Some(GpuRenderer::new(device, queue, width, height))
+        Self::new(device, queue, width, height).ok()
     }
 
     /// Returns the adapter the renderer draws on, as plain strings.
@@ -291,18 +300,20 @@ impl GpuRenderer {
 
     /// Returns the rendered frame as straight-alpha RGBA8 pixels, row-major
     /// with no padding between rows, which is the layout vello writes.
+    /// Blocks until the copy and mapping are complete. This requires a
+    /// backend that can report GPU errors synchronously.
     ///
-    /// The result is empty when the surface has no pixel.
+    /// # Errors
     ///
-    /// # Panics
-    ///
-    /// Panics when the device is lost, or when the readback buffer cannot be
-    /// mapped after the copy completed. Both are broken device states rather
-    /// than input a caller can provoke.
-    pub fn read_pixels(&self) -> Vec<u8> {
-        let Some((texture, _)) = &self.target else {
-            return Vec::new();
-        };
+    /// Returns a [`GpuError`] if the GPU cannot complete the readback, including
+    /// device loss, polling failures, or failures to receive or access the
+    /// mapped buffer. Returns [`GpuError::ReadbackUnavailable`] when the
+    /// backend does not support synchronous readback.
+    pub fn read_pixels(&self) -> Result<Vec<u8>, GpuError> {
+        let oom = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let (texture, _) = &self.target;
         let stride = self.stride();
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("smudge readback"),
@@ -331,24 +342,40 @@ impl GpuRenderer {
                 depth_or_array_layers: 1,
             },
         );
-        self.queue.submit([encoder.finish()]);
+        let submission_index = self.queue.submit([encoder.finish()]);
 
         let (sender, receiver) = std::sync::mpsc::channel();
         buffer.slice(..).map_async(MapMode::Read, move |result| {
             let _ = sender.send(result);
         });
-        self.device
-            .poll(PollType::wait_indefinitely())
-            .expect("the device was lost while reading pixels back");
+        let errors = [validation.pop(), internal.pop(), oom.pop()];
+        let mut context = Context::from_waker(Waker::noop());
+        for error in errors {
+            match pin!(error).poll(&mut context) {
+                Poll::Ready(None) => {}
+                Poll::Ready(Some(error)) => return Err(GpuError::ReadbackDevice(error)),
+                Poll::Pending => return Err(GpuError::ReadbackUnavailable),
+            }
+        }
+
+        let device = &self.device;
+        catch_unwind(AssertUnwindSafe(|| {
+            device.poll(PollType::Wait {
+                submission_index: Some(submission_index),
+                timeout: None,
+            })
+        }))
+        .map_err(|_| GpuError::ReadbackPollPanicked)?
+        .map_err(GpuError::ReadbackPoll)?;
         receiver
             .recv()
-            .expect("the readback callback ran during the poll")
-            .expect("the readback buffer could not be mapped");
+            .map_err(GpuError::ReadbackReceive)?
+            .map_err(GpuError::ReadbackMap)?;
 
         let mapped = buffer
             .slice(..)
             .get_mapped_range()
-            .expect("the readback buffer was already mapped");
+            .map_err(GpuError::ReadbackRange)?;
         let mut pixels = Vec::with_capacity(self.width as usize * self.height as usize * 4);
         for row in 0..self.height {
             let start = row as usize * stride as usize;
@@ -356,7 +383,7 @@ impl GpuRenderer {
         }
         drop(mapped);
         buffer.unmap();
-        pixels
+        Ok(pixels)
     }
 
     /// Blocks until the GPU has executed every render submitted so far.
@@ -384,9 +411,6 @@ impl GpuRenderer {
 
 impl Renderer for GpuRenderer {
     fn render(&mut self, frame: &FrameOutput<'_>) {
-        let Some((_, view)) = &self.target else {
-            return;
-        };
         let params = RenderParams {
             base_color: peniko_color(frame.clear_color),
             width: self.width,
@@ -398,9 +422,17 @@ impl Renderer for GpuRenderer {
             queue,
             renderer,
             encoder,
+            target: (_, view),
             ..
         } = self;
-        encoder.prepare_views(device, queue, renderer, &[frame]);
+        encoder.prepare_views(
+            device,
+            queue,
+            renderer,
+            &[frame],
+            params.width,
+            params.height,
+        );
         encoder.encode(frame, params.width, params.height);
         renderer
             .render_to_texture(device, queue, encoder.scene(), view, &params)
@@ -409,13 +441,7 @@ impl Renderer for GpuRenderer {
 }
 
 /// Creates the texture vello renders into.
-///
-/// Returns `None` when the surface has no pixel, because wgpu cannot create a
-/// texture with a zero extent.
-fn create_target(device: &Device, width: u32, height: u32) -> Option<(Texture, TextureView)> {
-    if width == 0 || height == 0 {
-        return None;
-    }
+fn create_target(device: &Device, width: u32, height: u32) -> (Texture, TextureView) {
     let texture = device.create_texture(&TextureDescriptor {
         label: Some("smudge gpu surface"),
         size: Extent3d {
@@ -431,7 +457,7 @@ fn create_target(device: &Device, width: u32, height: u32) -> Option<(Texture, T
         view_formats: &[],
     });
     let view = texture.create_view(&TextureViewDescriptor::default());
-    Some((texture, view))
+    (texture, view)
 }
 
 #[cfg(test)]
