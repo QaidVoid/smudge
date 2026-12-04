@@ -116,3 +116,13 @@ fn streaming_code() {
     reply.push("\nprintln!(\"{value}\");\n");
     reply.push("```\n");
 }
+
+#[test]
+fn highlighted_code() {
+    use smudge::markdown::code_view;
+    use smudge::prelude::px;
+
+    let _view = code_view("fn main() { println!(\"hello\"); }\n", "rust")
+        .wrap(true)
+        .height(px(240.0));
+}

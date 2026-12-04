@@ -15,7 +15,7 @@ use smudge_core::theme::Theme;
 use smudge_core::widget::panel;
 use smudge_core::window::Cursor;
 use smudge_test::Harness;
-use smudge_text::{FontWeight, RichText, Span, SpanStyle, TextSystem, rich_text};
+use smudge_text::{FontWeight, RichText, RichTextWrapExt, Span, SpanStyle, TextSystem, rich_text};
 
 /// The window the paragraphs sit in.
 const WINDOW: (f32, f32) = (320.0, 120.0);
@@ -144,6 +144,74 @@ fn a_text_change_lays_the_paragraph_out() {
 
     assert!(report.layout_ran, "a text change lays the paragraph out");
     harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn emergency_wrapping_reflows_mounted_rich_text_without_changing_its_value() {
+    const WIDTH: f32 = 80.0;
+    const FIRST: &str = "LongUnbrokenIdentifier";
+    const SECOND: &str = "AvecUneLettreAccentuéee";
+    let source = format!("{FIRST}{SECOND}");
+    let enabled = RwSignal::new(false);
+    let bound = enabled.clone();
+    let mut harness = shaped_harness(
+        || Rc::from([plain(FIRST), plain(SECOND)]),
+        move |paragraph| {
+            let bound = bound.clone();
+            paragraph
+                .width(px(WIDTH))
+                .overflow_wrap_anywhere(move || bound.get())
+        },
+    );
+    let paragraph = |harness: &mut Harness| {
+        harness
+            .app()
+            .semantics_nodes()
+            .into_iter()
+            .find(|node| node.role == Role::Label)
+            .expect("the paragraph projects")
+    };
+    let lines = |node: &SemanticsNode| {
+        node.text_runs
+            .iter()
+            .filter(|run| !run.continues_line)
+            .count()
+    };
+
+    harness.frame();
+    let original = paragraph(&mut harness);
+    assert_eq!(lines(&original), 1);
+    assert!(
+        original
+            .text_runs
+            .iter()
+            .any(|run| run.bounds.width() > WIDTH)
+    );
+
+    enabled.set(true);
+    assert!(harness.frame().layout_ran);
+    let wrapped = paragraph(&mut harness);
+    assert_eq!(wrapped.id, original.id);
+    assert!(lines(&wrapped) > 1);
+    assert!(
+        wrapped
+            .text_runs
+            .iter()
+            .all(|run| run.bounds.width() <= WIDTH)
+    );
+    assert_eq!(wrapped.value.as_deref(), Some(source.as_str()));
+    let joined: String = wrapped
+        .text_runs
+        .iter()
+        .map(|run| run.text.as_str())
+        .collect();
+    assert_eq!(joined, source);
+
+    enabled.set(false);
+    assert!(harness.frame().layout_ran);
+    let restored = paragraph(&mut harness);
+    assert_eq!(restored.id, original.id);
+    assert_eq!(restored.text_runs, original.text_runs);
 }
 
 #[test]

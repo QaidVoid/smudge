@@ -560,7 +560,7 @@ impl View {
         let total = count.clone();
         RenderEffect::new(move || {
             let code = nodes.with(|nodes| match node_at(nodes, &at) {
-                Some(Node::Code { text, .. }) => Some(text.clone()),
+                Some(Node::Code { text, language, .. }) => Some((text.clone(), language.clone())),
                 _ => None,
             });
             let len = written.borrow_mut().update(code);
@@ -579,7 +579,7 @@ impl View {
                     .texts
                     .get(line as usize)
                     .cloned()
-                    .unwrap_or_else(|| RwSignal::new(String::new()));
+                    .unwrap_or_else(|| RwSignal::new(Rc::from([])));
                 let mut line_path = path.to_vec();
                 line_path.push(line);
                 view.code_line(&line_path, text)
@@ -591,21 +591,11 @@ impl View {
     }
 
     /// One code line at `path`, selectable as one leaf, showing `text`.
-    fn code_line(&self, path: &[u32], text: RwSignal<String>) -> Element<RichText> {
+    fn code_line(&self, path: &[u32], text: RwSignal<Rc<[Span]>>) -> Element<RichText> {
         let key = self
             .nodes
             .read(|nodes| leaf_at(self.block.generation, nodes, path));
-        let line = rich_text(move || {
-            text.with(|text| {
-                Rc::from(vec![Span::new(
-                    text.clone(),
-                    SpanStyle {
-                        monospace: true,
-                        ..SpanStyle::default()
-                    },
-                )])
-            })
-        });
+        let line = rich_text(move || text.get());
         match key {
             Some(key) => line.selectable(key),
             None => line,
@@ -888,10 +878,10 @@ struct CodeLines {
     /// text stays owned by the block until then, since a signal has no
     /// dispose of its own.
     owner: Option<Owner>,
-    /// The code text the lines were last read from.
-    code: Option<CodeText>,
-    /// One signal per line, holding the line's text.
-    texts: Vec<RwSignal<String>>,
+    /// The code text and language the lines were last read from.
+    code: Option<(CodeText, Option<String>)>,
+    /// One signal per line, holding the line's styled text.
+    texts: Vec<RwSignal<Rc<[Span]>>>,
 }
 
 impl CodeLines {
@@ -900,21 +890,23 @@ impl CodeLines {
     /// When `code` is the text read last time, appending left every line
     /// unchanged but the last one read, so only that line and the lines
     /// after it are read again. Otherwise every line is.
-    fn update(&mut self, code: Option<CodeText>) -> usize {
-        let len = code.as_ref().map_or(0, CodeText::lines_len);
-        let appended = matches!((&self.code, &code), (Some(old), Some(new)) if old.shares(new));
+    fn update(&mut self, code: Option<(CodeText, Option<String>)>) -> usize {
+        let len = code.as_ref().map_or(0, |(code, _)| code.lines_len());
+        let appended = matches!((&self.code, &code),
+            (Some((old, old_language)), Some((new, new_language)))
+                if old.shares(new) && old_language == new_language);
         let from = if appended {
             self.texts.len().saturating_sub(1)
         } else {
             0
         };
         self.texts.truncate(len);
-        if let Some(code) = &code {
+        if let Some((code, language)) = &code {
             for index in from..len {
-                let text = code.line(index).unwrap_or_default();
+                let text = code.spans(index, language.as_deref());
                 match self.texts.get(index) {
                     Some(line) => {
-                        if line.read(|line| *line != text) {
+                        if line.read(|line| !Rc::ptr_eq(line, &text) && *line != text) {
                             line.set(text);
                         }
                     }

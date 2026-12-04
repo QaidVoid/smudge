@@ -133,6 +133,39 @@ source.push(
 let view = markdown(&source, MarkdownOptions::default());
 ```
 
+## Highlighted code
+
+Enable `syntax-highlighting` on `smudge` to color code. It includes
+`markdown` and is off by default. Recognized fences use the first word of
+the information string as their language. An empty or unknown language
+keeps the code plain. `code_view` displays standalone source code even
+without highlighting. It scrolls long lines sideways and mounts only the
+rows near the viewport. Use `.wrap(true)` to wrap long lines instead.
+Selection copies the source text, without the visual wraps or colors. Unwrapped views measure
+all lines once to size the horizontal scroll range, then remeasure only
+the changed suffix. Use line feeds or carriage-return line-feed pairs to
+separate source rows.
+
+```rust
+use smudge::markdown::code_view;
+use smudge::prelude::px;
+
+let _view = code_view("fn main() { println!(\"hello\"); }\n", "rust")
+    .wrap(true)
+    .height(px(240.0));
+```
+
+It includes grammars for over 200 languages, among them Bash, C, C++, C#,
+CSS, diff, Dockerfile, Go, HTML, Java, JavaScript, JSON, Kotlin, Lua,
+Makefile, Markdown, PHP, Python, Ruby, Rust, SQL, Swift, TOML, TypeScript
+and YAML. A fence names its language by name or file extension, such as
+`rust` or `rs`. Support covers common syntax, not every version or embedded
+language. Colors are theme tokens:
+`CODE_KEYWORD`, `CODE_STRING`, `CODE_COMMENT`, `CODE_FUNCTION`, `CODE_TYPE`
+and `CODE_NUMBER`. Changing their values repaints without laying out the
+text again. A streaming append continues from cached state. Highlighting
+thousands of lines for the first time can take longer than one frame.
+
 ## Code block headers
 
 `MarkdownOptions::code_header(true)` shows a header row above each code

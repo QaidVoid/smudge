@@ -34,7 +34,7 @@ use smudge_core::window::Cursor;
 use crate::a11y::{scope_range, scope_selection, text_runs};
 use crate::glyphs::rich_glyph_runs;
 use crate::label::wrap_width;
-use crate::layout::{RichLayout, SpanFont, break_rtl};
+use crate::layout::{RichLayout, RichLayoutOptions, SpanFont, break_rtl};
 use crate::style::{TextStyle, current_text_style};
 use crate::system::font_generation;
 use crate::tooltip::tooltip_box;
@@ -274,6 +274,7 @@ pub struct RichText {
     /// after every change that invalidates it.
     layout: Rc<RefCell<Option<RichLayout>>>,
     direction: WritingDirection,
+    overflow_wrap_anywhere: bool,
     aligned_width: Cell<Option<f32>>,
     /// The width the lines were last broken at, `None` for max content, or
     /// `None` inside `None` when nothing is laid out.
@@ -411,6 +412,7 @@ impl RichText {
             font_generation: 0,
             layout,
             direction: WritingDirection::default(),
+            overflow_wrap_anywhere: false,
             aligned_width: Cell::new(None),
             broken_width: None,
             min_content: None,
@@ -451,7 +453,10 @@ impl RichText {
                     &self.style,
                     &fonts,
                     max_width,
-                    self.direction,
+                    RichLayoutOptions {
+                        direction: self.direction,
+                        overflow_wrap_anywhere: self.overflow_wrap_anywhere,
+                    },
                 ));
             }
         }
@@ -924,6 +929,40 @@ pub trait RichTextExt: Sized {
     /// Sets the family of the spans that are not monospace, which lays the
     /// paragraph out again.
     fn family(self, family: FontFamily<'static>) -> Self;
+}
+
+/// Builder method for emergency line breaks in a [`rich_text`] element.
+///
+/// Import this trait to enable wrapping long unbroken text:
+///
+/// ```
+/// use std::rc::Rc;
+///
+/// use smudge_text::{RichTextWrapExt, Span, SpanStyle, rich_text};
+///
+/// let paragraph = rich_text(Rc::from([Span::new("VeryLongIdentifier", SpanStyle::default())]))
+///     .overflow_wrap_anywhere(true);
+/// ```
+pub trait RichTextWrapExt: Sized {
+    /// Allows extra breaks inside otherwise unbreakable text when needed to
+    /// fit the available width. This is off by default and does not modify the
+    /// underlying text. Changing the setting lays the paragraph out again.
+    fn overflow_wrap_anywhere(self, enabled: impl Into<Value<bool>>) -> Self;
+}
+
+struct OverflowWrapKey;
+
+impl RichTextWrapExt for Element<RichText> {
+    fn overflow_wrap_anywhere(self, enabled: impl Into<Value<bool>>) -> Self {
+        self.bind(OverflowWrapKey, enabled, |rich, enabled| {
+            if rich.overflow_wrap_anywhere == enabled {
+                return Dirty::Clean;
+            }
+            rich.overflow_wrap_anywhere = enabled;
+            rich.invalidate_layout();
+            Dirty::Layout
+        })
+    }
 }
 
 /// The key of a paragraph's ambient text style binding.

@@ -47,9 +47,9 @@ fn code_lines_streamed_after_mount_are_disposed_with_their_block() {
         ..CodeLines::default()
     };
     let code = CodeText::from("first\n");
-    lines.update(Some(code.clone()));
+    lines.update(Some((code.clone(), None)));
     code.append("second\n");
-    lines.update(Some(code));
+    lines.update(Some((code, None)));
     let streamed = lines.texts[1].clone();
     let observer = Owner::new();
     let runs = Rc::new(Cell::new(0));
@@ -60,7 +60,35 @@ fn code_lines_streamed_after_mount_are_disposed_with_their_block() {
         })
     });
     block.cleanup();
-    lines.texts[1].set(String::from("changed"));
+    lines.texts[1].set(Rc::from([]));
     flush();
     assert_eq!(runs.get(), 1, "a disposed line still notified its reader");
+}
+
+#[cfg(feature = "syntax-highlighting")]
+#[test]
+fn fenced_code_reuses_cached_highlights_on_appends_and_remounts() {
+    use crate::highlight::HIGHLIGHTED_LINES;
+
+    TextSystem::bundled_only().install();
+    let source = MarkdownSource::new();
+    source.push("```rust\nfn main() {}\nlet n = 1;\n");
+    let shown = source.clone();
+    let build = move || markdown_blocks(&shown, MarkdownOptions::default()).width(pct(100.0));
+    HIGHLIGHTED_LINES.set(0);
+    let mut harness = Harness::new(400.0, 240.0, 1.0, build.clone());
+    harness.frame();
+    harness.settle();
+    assert_eq!(HIGHLIGHTED_LINES.get(), 2);
+    HIGHLIGHTED_LINES.set(0);
+    source.push("let next = 2;\n");
+    harness.settle();
+    assert_eq!(HIGHLIGHTED_LINES.get(), 1);
+    source.push("```\n\nNext.\n");
+    harness.settle();
+    HIGHLIGHTED_LINES.set(0);
+    harness.app().remount(build);
+    harness.frame();
+    harness.settle();
+    assert_eq!(HIGHLIGHTED_LINES.get(), 0);
 }

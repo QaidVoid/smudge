@@ -1187,7 +1187,10 @@ fn aligned_rtl_backgrounds_merge_at_fractional_positions() {
         &TextStyle::default(),
         &[(0..text.len(), crate::layout::SpanFont::default())],
         None,
-        RightToLeft,
+        crate::layout::RichLayoutOptions {
+            direction: RightToLeft,
+            ..Default::default()
+        },
     );
     for step in 0..100 {
         let width = 160.0 + step as f32 * 0.13;

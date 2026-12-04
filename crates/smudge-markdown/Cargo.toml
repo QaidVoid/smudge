@@ -13,6 +13,8 @@ smudge-core = { version = "0.4.0", path = "../smudge-core" }
 smudge-image = { version = "0.4.0", path = "../smudge-image", default-features = false }
 smudge-text = { version = "0.4.0", path = "../smudge-text", default-features = false }
 smudge-widgets = { version = "0.4.0", path = "../smudge-widgets", default-features = false }
+syntect = { version = "5.3.0", default-features = false, features = ["parsing", "dump-load", "regex-fancy"], optional = true }
+two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"], optional = true }
 unicase = { version = "2.10.0", default-features = false }
 
 [lints]
@@ -21,6 +23,7 @@ workspace = true
 [dev-dependencies]
 insta = "1.49.0"
 proptest = "1.12.0"
+smudge-core = { path = "../smudge-core", features = ["devtools"] }
 smudge-image = { path = "../smudge-image", default-features = false, features = ["png"] }
 smudge-test = { path = "../smudge-test" }
 
@@ -32,3 +35,4 @@ bundled-fonts = ["smudge-text/bundled-fonts", "smudge-widgets/bundled-fonts"]
 # Counts the fonts the app registers itself as its font source, as the
 # feature of the same name in the text crate describes.
 app-fonts = ["smudge-text/app-fonts", "smudge-widgets/app-fonts"]
+syntax-highlighting = ["dep:syntect", "dep:two-face"]

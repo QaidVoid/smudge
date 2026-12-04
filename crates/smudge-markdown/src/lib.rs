@@ -10,11 +10,14 @@
 //! limit on how much text references may expand to, which each block
 //! counts on its own.
 
+mod code_view;
 mod document;
+mod highlight;
 mod model;
 mod source;
 mod split;
 mod view;
 
+pub use code_view::{CodeView, code_view};
 pub use source::MarkdownSource;
 pub use view::{MarkdownOptions, markdown, markdown_blocks};

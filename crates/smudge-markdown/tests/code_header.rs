@@ -41,7 +41,7 @@ fn the_copy_button_puts_the_block_s_text_on_the_clipboard() {
 
 #[test]
 fn a_code_block_with_its_header_draws_as_designed() {
-    let (mut harness, _) = view_of("```rust\nlet answer = 42;\nprintln!(\"{answer}\");\n```\n");
+    let (mut harness, _) = view_of("```plain\nlet answer = 42;\nprintln!(\"{answer}\");\n```\n");
     harness.frame();
     harness.assert_matches_full_repaint();
     insta::assert_binary_snapshot!(".png", harness.png());

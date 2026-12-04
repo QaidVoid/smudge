@@ -2,6 +2,7 @@
 //! definitions of the whole document.
 
 use std::cell::RefCell;
+use std::fmt;
 use std::iter::Peekable;
 use std::ops::Range;
 use std::rc::Rc;
@@ -10,6 +11,11 @@ use pulldown_cmark::{
     Alignment, BrokenLink, CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Options, Parser,
     Tag, TagEnd,
 };
+
+use smudge_text::{Span, SpanStyle};
+
+#[cfg(feature = "syntax-highlighting")]
+use crate::highlight::Highlighter;
 
 /// The parser extensions every parse uses, the splitter's included, so a
 /// block parses the same wherever it is read.
@@ -23,14 +29,46 @@ pub(crate) fn options() -> Options {
 /// end frame versus 0.741 ms near its start. Sharing the bytes and indexing
 /// line starts avoids copying the block for each append. Layout and other
 /// work over existing lines remain separate frame costs.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default)]
 pub(crate) struct CodeText(Rc<RefCell<CodeStorage>>);
 
 /// Code bytes and the starts of actual lines, without a trailing sentinel.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Default)]
 struct CodeStorage {
     text: String,
     starts: Vec<usize>,
+    #[cfg(feature = "syntax-highlighting")]
+    highlights: Option<CodeHighlights>,
+}
+
+#[cfg(feature = "syntax-highlighting")]
+struct CodeHighlights {
+    language: String,
+    engine: Highlighter,
+    lines: Vec<Rc<[Span]>>,
+}
+
+impl fmt::Debug for CodeText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("CodeText")
+            .field(&self.0.borrow().text)
+            .finish()
+    }
+}
+
+impl PartialEq for CodeText {
+    fn eq(&self, other: &Self) -> bool {
+        self.shares(other) || self.0.borrow().text == other.0.borrow().text
+    }
+}
+
+impl Eq for CodeText {}
+
+fn line_slice<'a>(text: &'a str, starts: &[usize], index: usize) -> Option<&'a str> {
+    let start = *starts.get(index)?;
+    let end = starts.get(index + 1).copied().unwrap_or(text.len());
+    let line = &text[start..end];
+    Some(line.strip_suffix('\n').unwrap_or(line))
 }
 
 impl CodeText {
@@ -44,18 +82,52 @@ impl CodeText {
         #[cfg(test)]
         LINE_READS.set(LINE_READS.get() + 1);
         let storage = self.0.borrow();
-        let start = *storage.starts.get(index)?;
-        let end = storage
-            .starts
-            .get(index + 1)
-            .copied()
-            .unwrap_or(storage.text.len());
-        Some(
-            storage.text[start..end]
-                .strip_suffix('\n')
-                .unwrap_or(&storage.text[start..end])
-                .to_owned(),
-        )
+        line_slice(&storage.text, &storage.starts, index).map(str::to_owned)
+    }
+
+    /// Renders one line as monospace spans, reusing highlighted spans even
+    /// when the same block is shown again after leaving the viewport.
+    pub(crate) fn spans(&self, index: usize, language: Option<&str>) -> Rc<[Span]> {
+        #[cfg(feature = "syntax-highlighting")]
+        if let Some(language) = language {
+            let mut storage = self.0.borrow_mut();
+            let CodeStorage {
+                text,
+                starts,
+                highlights,
+            } = &mut *storage;
+            if highlights
+                .as_ref()
+                .is_none_or(|cache| cache.language != language)
+            {
+                *highlights = Some(CodeHighlights {
+                    language: language.to_owned(),
+                    engine: Highlighter::new(Some(language)),
+                    lines: Vec::new(),
+                });
+            }
+            if let Some(cache) = highlights {
+                while cache.lines.len() <= index {
+                    let at = cache.lines.len();
+                    let Some(line) = line_slice(text, starts, at) else {
+                        return Rc::from([]);
+                    };
+                    #[cfg(test)]
+                    LINE_READS.set(LINE_READS.get() + 1);
+                    cache.lines.push(cache.engine.line(at, line));
+                }
+                return Rc::clone(&cache.lines[index]);
+            }
+        }
+        #[cfg(not(feature = "syntax-highlighting"))]
+        let _ = language;
+        Rc::from([Span::new(
+            self.line(index).unwrap_or_default(),
+            SpanStyle {
+                monospace: true,
+                ..SpanStyle::default()
+            },
+        )])
     }
 
     /// Whether `other` is this same text rather than an equal copy, so
@@ -78,6 +150,14 @@ impl CodeText {
         let offset = storage.text.len();
         if storage.text.is_empty() || storage.text.ends_with('\n') {
             storage.starts.push(offset);
+        } else {
+            #[cfg(feature = "syntax-highlighting")]
+            {
+                let index = storage.starts.len().saturating_sub(1);
+                if let Some(cache) = &mut storage.highlights {
+                    cache.lines.truncate(index);
+                }
+            }
         }
         storage.starts.extend(
             text.match_indices('\n')

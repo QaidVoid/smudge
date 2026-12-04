@@ -51,6 +51,7 @@ hot-reload = ["window", "smudge-platform/hot-reload", "smudge-widgets/hot-reload
 # Markdown rendered from a source that grows while it shows, through the
 # `markdown` module.
 markdown = ["dep:smudge-markdown"]
+syntax-highlighting = ["markdown", "smudge-markdown/syntax-highlighting"]
 # Dock layout serialization through the widgets crate, with storage left to the app.
 serde = ["smudge-widgets/serde"]
 # Devtools drawn over the running app: a key shows the panel over the

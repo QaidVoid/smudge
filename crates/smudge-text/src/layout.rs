@@ -17,7 +17,9 @@ use parley::StyleProperty;
 use parley::fontique::Synthesis;
 use parley::layout::{Affinity, ClusterSide, YieldData};
 use parley::style::LineHeight;
-use parley::{Alignment, BaseDirection, Brush, Cluster, Cursor, PositionedLayoutItem};
+use parley::{
+    Alignment, BaseDirection, Brush, Cluster, Cursor, OverflowWrap, PositionedLayoutItem,
+};
 use smudge_core::geometry::{Point, Rect, Size};
 use smudge_core::style::WritingDirection;
 
@@ -1015,6 +1017,12 @@ pub(crate) struct RichLayout {
     boxed_width: Option<f32>,
 }
 
+#[derive(Default)]
+pub(crate) struct RichLayoutOptions {
+    pub(crate) direction: WritingDirection,
+    pub(crate) overflow_wrap_anywhere: bool,
+}
+
 impl RichLayout {
     /// Lays out `text` with `base`, giving the byte range of each span the
     /// font style it sets, and wraps lines at `max_width` logical pixels, or
@@ -1032,7 +1040,7 @@ impl RichLayout {
         base: &TextStyle,
         spans: &[(Range<usize>, SpanFont)],
         max_width: Option<f32>,
-        direction: WritingDirection,
+        options: RichLayoutOptions,
     ) -> RichLayout {
         TextSystem::with(|system| {
             let family = system.fallback.stack(&base.family);
@@ -1040,8 +1048,11 @@ impl RichLayout {
                 system
                     .rich_layouts
                     .ranged_builder(&mut system.fonts, text, 1.0, false);
-            if direction == WritingDirection::RightToLeft {
+            if options.direction == WritingDirection::RightToLeft {
                 builder.set_base_direction(BaseDirection::Rtl);
+            }
+            if options.overflow_wrap_anywhere {
+                builder.push_default(StyleProperty::OverflowWrap(OverflowWrap::Anywhere));
             }
             builder.push_default(StyleProperty::FontFamily(family));
             builder.push_default(StyleProperty::FontSize(base.size));

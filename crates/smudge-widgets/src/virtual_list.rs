@@ -13,13 +13,13 @@
 
 use std::rc::Rc;
 
-use smudge_core::element::{Element, IntoElement, for_each};
+use smudge_core::element::{Element, IntoElement, Value, for_each};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::Role;
 use smudge_core::style::{Edges, Length, px};
 use smudge_core::widget::panel;
 
-use crate::scroll::{ScrollExt, ScrollView, scroll_with_visible_height};
+use crate::scroll::{ScrollAxis, ScrollExt, ScrollView, scroll_with_visible_height};
 
 /// The rows mounted above and below the viewport, so a small scroll shows
 /// content in the frame before the mount follows it.
@@ -81,6 +81,46 @@ pub fn virtual_list<E: IntoElement>(
     row_height: f32,
     row: impl Fn(usize) -> E + 'static,
 ) -> Element<ScrollView> {
+    build_list(count, row_height, None, row)
+}
+
+/// Creates a fixed-height [`virtual_list`] that also scrolls horizontally.
+///
+/// `content_width` is the width of the whole list, including rows that are
+/// not currently mounted. Supply a fixed or reactive length in logical pixels.
+/// A common width keeps the horizontal extent stable as the vertical window
+/// moves. Give the returned view a bounded width and height.
+///
+/// Do not replace the axis or the vertical offset using [`ScrollExt`].
+///
+/// ```
+/// use smudge_core::style::px;
+/// use smudge_text::label;
+/// use smudge_widgets::virtual_list_with_width;
+///
+/// let list = virtual_list_with_width(|| 100_000, 24.0, px(640.0), |index| {
+///     label(format!("Row {index}"))
+/// })
+/// .width(px(320.0))
+/// .height(px(480.0));
+/// ```
+#[track_caller]
+pub fn virtual_list_with_width<E: IntoElement>(
+    count: impl Fn() -> usize + 'static,
+    row_height: f32,
+    content_width: impl Into<Value<Length>>,
+    row: impl Fn(usize) -> E + 'static,
+) -> Element<ScrollView> {
+    build_list(count, row_height, Some(content_width.into()), row)
+}
+
+#[track_caller]
+fn build_list<E: IntoElement>(
+    count: impl Fn() -> usize + 'static,
+    row_height: f32,
+    content_width: Option<Value<Length>>,
+    row: impl Fn(usize) -> E + 'static,
+) -> Element<ScrollView> {
     let row_height = if row_height.is_finite() && row_height > 0.0 {
         row_height
     } else {
@@ -112,8 +152,6 @@ pub fn virtual_list<E: IntoElement>(
         },
         |&index| index,
         move |index| {
-            // A column stretches the row's content to the list's width, as
-            // any column does with its children.
             panel()
                 .column()
                 .absolute()
@@ -131,8 +169,6 @@ pub fn virtual_list<E: IntoElement>(
 
     let height_count = Rc::clone(&count);
     let size_count = Rc::clone(&count);
-    // A column stretches the keyed slot to the list's width, which the
-    // absolutely positioned rows then span.
     let content = panel()
         .column()
         .height(move || px(height_count() as f32 * row_height))
@@ -140,5 +176,17 @@ pub fn virtual_list<E: IntoElement>(
         .accessible_set_size(move || size_count())
         .child(rows);
 
-    scroll_with_visible_height(content, visible, None, crate::signal(None), true).offset(offset)
+    let vertical_only = content_width.is_none();
+    let content = match content_width {
+        Some(width) => content.width(width),
+        None => content,
+    };
+    let view =
+        scroll_with_visible_height(content, visible, None, crate::signal(None), vertical_only)
+            .offset(offset);
+    if vertical_only {
+        view
+    } else {
+        view.axis(ScrollAxis::Both)
+    }
 }

@@ -1,0 +1,7 @@
+---
+source: crates/smudge-markdown/tests/highlighted_code.rs
+assertion_line: 49
+expression: "rendered(SOURCE, Theme::dark()).png()"
+extension: png
+snapshot_kind: binary
+---

@@ -92,7 +92,9 @@ pub use layout::TextLayout;
 pub use parley::FontFamily;
 pub use parley::FontWeight;
 pub use parley::GenericFamily;
-pub use rich_text::{InlineImage, RichText, RichTextExt, Span, SpanStyle, rich_text};
+pub use rich_text::{
+    InlineImage, RichText, RichTextExt, RichTextWrapExt, Span, SpanStyle, rich_text,
+};
 pub use selection::{SelectableExt, SelectionKeys, selection_scope, selection_scope_appending};
 pub use style::{TextStyle, current_text_style, provide_text_style};
 pub use system::{FontError, TextSystem};

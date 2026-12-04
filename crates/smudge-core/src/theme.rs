@@ -57,6 +57,18 @@ impl ColorToken {
     pub const TEXT: ColorToken = ColorToken("text");
     /// The color of secondary text, such as captions and placeholders.
     pub const TEXT_MUTED: ColorToken = ColorToken("text_muted");
+    /// A reserved word in highlighted code.
+    pub const CODE_KEYWORD: ColorToken = ColorToken("code_keyword");
+    /// A string or character literal in highlighted code.
+    pub const CODE_STRING: ColorToken = ColorToken("code_string");
+    /// A comment in highlighted code.
+    pub const CODE_COMMENT: ColorToken = ColorToken("code_comment");
+    /// A function or method name in highlighted code.
+    pub const CODE_FUNCTION: ColorToken = ColorToken("code_function");
+    /// A type name in highlighted code.
+    pub const CODE_TYPE: ColorToken = ColorToken("code_type");
+    /// A numeric literal in highlighted code.
+    pub const CODE_NUMBER: ColorToken = ColorToken("code_number");
     /// The color of interactive accents, such as a primary button.
     pub const ACCENT: ColorToken = ColorToken("accent");
     /// The accent color while the pointer is over a control that uses it.
@@ -360,6 +372,12 @@ impl Theme {
                 (ColorToken::SURFACE_SELECTED, Color::rgb(204, 229, 255)),
                 (ColorToken::TEXT, Color::rgb(26, 26, 26)),
                 (ColorToken::TEXT_MUTED, Color::rgb(102, 102, 102)),
+                (ColorToken::CODE_KEYWORD, Color::rgb(119, 29, 105)),
+                (ColorToken::CODE_STRING, Color::rgb(25, 92, 57)),
+                (ColorToken::CODE_COMMENT, Color::rgb(85, 96, 101)),
+                (ColorToken::CODE_FUNCTION, Color::rgb(9, 71, 145)),
+                (ColorToken::CODE_TYPE, Color::rgb(25, 84, 100)),
+                (ColorToken::CODE_NUMBER, Color::rgb(137, 55, 17)),
                 (ColorToken::ACCENT, Color::rgb(0, 95, 204)),
                 (ColorToken::ACCENT_HOVER, Color::rgb(0, 84, 181)),
                 (ColorToken::ACCENT_PRESSED, Color::rgb(0, 71, 153)),
@@ -395,6 +413,12 @@ impl Theme {
                 (ColorToken::SURFACE_SELECTED, Color::rgb(28, 60, 94)),
                 (ColorToken::TEXT, Color::rgb(240, 240, 240)),
                 (ColorToken::TEXT_MUTED, Color::rgb(153, 153, 153)),
+                (ColorToken::CODE_KEYWORD, Color::rgb(238, 145, 221)),
+                (ColorToken::CODE_STRING, Color::rgb(156, 215, 157)),
+                (ColorToken::CODE_COMMENT, Color::rgb(165, 183, 190)),
+                (ColorToken::CODE_FUNCTION, Color::rgb(143, 197, 251)),
+                (ColorToken::CODE_TYPE, Color::rgb(126, 215, 222)),
+                (ColorToken::CODE_NUMBER, Color::rgb(242, 179, 119)),
                 (ColorToken::ACCENT, Color::rgb(77, 163, 255)),
                 (ColorToken::ACCENT_HOVER, Color::rgb(110, 180, 255)),
                 (ColorToken::ACCENT_PRESSED, Color::rgb(140, 196, 255)),

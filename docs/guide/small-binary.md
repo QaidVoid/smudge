@@ -174,6 +174,14 @@ The same setup measured the raster formats `image-webp` and `image-ico` on 2026-
 | WebP increase | 142,172 | 49,377 | 134,079 | 48,449 |
 | ICO increase | 2,773 | 863 | 2,591 | 1,230 |
 
+### Syntax highlighting
+
+`syntax-highlighting` is off by default. In a release probe that highlighted
+runtime input, the engine and its grammars added 3,178,184 bytes to
+stripped native `lists` and 2,746,891 bytes to a standalone wasm module.
+Leave it off if you only need plain monospace code. Fenced code and the
+standalone viewer still scroll, wrap where requested, select and copy.
+
 ## Where the bytes go
 
 The defaults row splits into these areas, in bytes of the stripped binary. Each symbol counts toward the area of the crate its name belongs to, and generic code compiled for a crate counts toward that crate. The clipboard row also takes Smudge's own Wayland clipboard client and the data-control protocol code it uses. The unwind tables, relocations and unnamed data are read from the binary's sections.

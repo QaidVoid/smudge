@@ -1,5 +1,6 @@
 ---
 source: crates/smudge-markdown/tests/code_header.rs
+assertion_line: 47
 expression: harness.png()
 extension: png
 snapshot_kind: binary
