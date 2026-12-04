@@ -1,6 +1,6 @@
 //! Headless layout, scrolling and selection in a standalone source viewer.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use smudge_core::clipboard::{Clipboard, MemoryClipboard};
 use smudge_core::geometry::{Point, Rect};
@@ -40,14 +40,14 @@ fn rows(harness: &mut Harness) -> Vec<Rect> {
     rows
 }
 
-fn glyphs(harness: &mut Harness) -> Vec<Rc<GlyphRun>> {
+fn glyphs(harness: &mut Harness) -> Vec<Arc<GlyphRun>> {
     harness
         .app()
         .display_list()
         .items()
         .iter()
         .filter_map(|item| match item {
-            DisplayItem::Op(PaintOp::Glyphs(run)) => Some(Rc::clone(run)),
+            DisplayItem::Op(PaintOp::Glyphs(run)) => Some(Arc::clone(run)),
             _ => None,
         })
         .collect()
@@ -84,7 +84,7 @@ fn a_large_code_view_mounts_only_rows_near_each_vertical_position() {
     assert!(
         middle_glyphs
             .iter()
-            .all(|run| !top_glyphs.iter().any(|old| Rc::ptr_eq(run, old)))
+            .all(|run| !top_glyphs.iter().any(|old| Arc::ptr_eq(run, old)))
     );
     harness.assert_matches_full_repaint();
 
@@ -116,7 +116,7 @@ fn scrolling_reuses_surviving_row_paint_and_paints_new_rows() {
     assert!(
         after
             .iter()
-            .all(|run| before.iter().any(|old| Rc::ptr_eq(run, old)))
+            .all(|run| before.iter().any(|old| Arc::ptr_eq(run, old)))
     );
 
     wheel(&mut harness, 0.0, 34.0);
@@ -126,12 +126,12 @@ fn scrolling_reuses_surviving_row_paint_and_paints_new_rows() {
     assert!(
         advanced
             .iter()
-            .any(|run| after.iter().any(|old| Rc::ptr_eq(run, old)))
+            .any(|run| after.iter().any(|old| Arc::ptr_eq(run, old)))
     );
     assert!(
         advanced
             .iter()
-            .any(|run| !after.iter().any(|old| Rc::ptr_eq(run, old)))
+            .any(|run| !after.iter().any(|old| Arc::ptr_eq(run, old)))
     );
     harness.assert_matches_full_repaint();
 }
@@ -158,7 +158,7 @@ fn sideways_scroll_moves_all_rows_and_uses_the_width_of_unmounted_rows() {
     assert!(
         after
             .iter()
-            .all(|run| cached.iter().any(|old| Rc::ptr_eq(run, old)))
+            .all(|run| cached.iter().any(|old| Arc::ptr_eq(run, old)))
     );
 
     wheel(&mut harness, 0.0, 100_000.0);

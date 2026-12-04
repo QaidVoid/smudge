@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use crate::geometry::{Color, Corners, Rect};
 use crate::paint::PaintOp;
 use crate::style::{Edges, Style};
@@ -13,14 +15,15 @@ fn rect() -> Rect {
 fn paint(style: &Style) -> Vec<PaintOp> {
     let mut ops = Vec::new();
     Panel.paint(
-        &PaintCx {
-            rect: rect(),
-            content: rect(),
+        &PaintCx::synthetic(
+            rect(),
+            rect(),
             style,
-            theme: &Theme::light(),
-            now: 0.0,
-            reduced_motion: false,
-        },
+            &Theme::light(),
+            0.0,
+            false,
+            &RefCell::default(),
+        ),
         &mut ops,
     );
     ops

@@ -15,7 +15,7 @@ use crate::damage::DamageAccumulator;
 use crate::element::{IntoElement, UpdateQueue, mount};
 use crate::geometry::{Color, PixelRect, Point, Rect, Size};
 use crate::input::{InputEvent, Modifiers};
-use crate::paint::DisplayList;
+use crate::paint::{DisplayList, ExternalTable};
 use crate::reactive::prelude::{Get, Set};
 use crate::reactive::runtime::Scope;
 use crate::reactive::{self, Owner, RenderEffect, RwSignal};
@@ -76,6 +76,8 @@ pub struct AppConfig {
 pub struct FrameOutput<'a> {
     /// The operations to replay, in paint order.
     pub list: &'a DisplayList,
+    /// External content referenced by the list, for replay on the calling thread.
+    pub externals: &'a ExternalTable,
     /// The physical rectangles that changed since the previous frame.
     pub damage: &'a [PixelRect],
     /// Whether the frame repaints the whole surface.
@@ -172,6 +174,9 @@ pub struct App {
     damage: DamageAccumulator,
     /// The display list of the last frame that built one.
     list: DisplayList,
+    /// The last list's registrations if a remount replaced its tree.
+    #[cfg(feature = "devtools")]
+    remounted_externals: Option<ExternalTable>,
     /// The settings the frame uses.
     config: AppConfig,
     /// The pointer position the last pointer event reported, in logical
@@ -321,6 +326,8 @@ impl App {
             queue,
             damage: DamageAccumulator::new(),
             list: DisplayList::new(),
+            #[cfg(feature = "devtools")]
+            remounted_externals: None,
             config,
             pointer: Point::default(),
             modifiers: Modifiers::default(),
@@ -516,6 +523,9 @@ impl App {
             kept.map(|kept| crate::reactive::carry::take(self.build_owner.data(), kept))
         };
         let focus = self.tree.focus_path();
+        #[cfg(feature = "devtools")]
+        self.remounted_externals
+            .get_or_insert_with(|| self.tree.externals().clone());
         self.tree.unmount_root();
         self.build_owner.cleanup();
         self.build_owner = self._root.child();
@@ -1385,6 +1395,10 @@ impl App {
         let list_start = Instant::now();
         if full || self.stats.nodes_painted > 0 || !self.damage.is_empty() {
             self.tree.build_display_list(&mut self.list);
+            #[cfg(feature = "devtools")]
+            {
+                self.remounted_externals = None;
+            }
         }
         self.stats.list = list_start.elapsed();
 
@@ -1413,6 +1427,7 @@ impl App {
 
         FrameOutput {
             list: &self.list,
+            externals: self.tree.externals(),
             damage,
             full,
             clear_color: self.config.clear_color,
@@ -1532,6 +1547,16 @@ impl App {
     #[cfg(feature = "devtools")]
     pub fn display_list(&self) -> &DisplayList {
         &self.list
+    }
+
+    /// Returns the external content for replaying [`App::display_list`].
+    /// After a remount, this still holds the content of the last frame until
+    /// a new display list replaces it.
+    #[cfg(feature = "devtools")]
+    pub fn externals(&self) -> &ExternalTable {
+        self.remounted_externals
+            .as_ref()
+            .unwrap_or_else(|| self.tree.externals())
     }
 
     /// Returns the color each frame clears the surface with.

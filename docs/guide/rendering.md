@@ -128,6 +128,8 @@ The icon arrives a frame or more after the window opens, because the SVG renders
 
 Both draw the same display list, and a parity test compares their pixels on the shapes, borders and text the library uses, at scale 1 and 2, so they stay visually the same.
 
+On native targets, the CPU renderer can divide a repaint of at least 500,000 damaged physical pixels among up to four threads, including the calling thread. Smaller repaints and all web repaints stay on one thread. App-drawn views stay on the calling thread. When another operation draws over a view within the damaged area, or the view is inside an opacity group, the CPU renderer keeps the frame on one thread to preserve its drawing order.
+
 ### Choosing one
 
 `RendererChoice` picks the renderer:

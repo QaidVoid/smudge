@@ -153,6 +153,8 @@ pub(crate) struct GlyphCache {
     /// The bytes of mask the current generation holds.
     bytes: usize,
     budget: usize,
+    #[cfg(not(target_family = "wasm"))]
+    epoch: u64,
     hits: u64,
     misses: u64,
 }
@@ -175,6 +177,8 @@ impl GlyphCache {
             instances: HashMap::new(),
             bytes: 0,
             budget,
+            #[cfg(not(target_family = "wasm"))]
+            epoch: 0,
             hits: 0,
             misses: 0,
         }
@@ -199,6 +203,10 @@ impl GlyphCache {
             return number;
         }
         if self.instances.len() >= MAX_INSTANCES {
+            #[cfg(not(target_family = "wasm"))]
+            {
+                self.epoch = self.epoch.wrapping_add(1);
+            }
             self.instances.clear();
             self.current.retain(|key, _| key.instance == 0);
             self.previous.retain(|key, _| key.instance == 0);
@@ -231,6 +239,10 @@ impl GlyphCache {
                 self.misses += 1;
                 let mask = rasterize(key, font, coords)?;
                 if self.bytes + mask.size_in_bytes() > self.budget {
+                    #[cfg(not(target_family = "wasm"))]
+                    {
+                        self.epoch = self.epoch.wrapping_add(1);
+                    }
                     self.previous = std::mem::take(&mut self.current);
                     self.bytes = 0;
                 }
@@ -240,6 +252,28 @@ impl GlyphCache {
         } else {
             self.hits += 1;
         }
+        self.current.get(&key)
+    }
+
+    /// Changes whenever warming may invalidate a previously visited mask or instance.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// Looks up an instance without registering new coordinates.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn resident_instance(&self, coords: &[i16]) -> Option<u32> {
+        if coords.iter().all(|&coord| coord == 0) {
+            Some(0)
+        } else {
+            self.instances.get(coords).copied()
+        }
+    }
+
+    /// Looks up a mask that the warm pass visited without invalidation.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn resident_entry(&self, key: MaskKey) -> Option<&GlyphMask> {
         self.current.get(&key)
     }
 

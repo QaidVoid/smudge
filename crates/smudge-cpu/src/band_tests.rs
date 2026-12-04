@@ -1,0 +1,262 @@
+//! Observable native band dispatch and parity with the serial repaint.
+
+use std::rc::Rc;
+
+use smudge_core::image::Image;
+use smudge_core::paint::External;
+use smudge_core::path::{Path, PathPaint};
+
+use super::*;
+
+const WIDTH: u32 = 1024;
+const HEIGHT: u32 = 640;
+const DAMAGE: PixelRect = PixelRect {
+    x: 11,
+    y: 17,
+    width: 999,
+    height: 611,
+};
+
+/// Paints two fresh surfaces and reports the dispatched worker count.
+fn compare(frame: &FrameOutput<'_>, limit: usize, expected_workers: usize) -> CpuRenderer {
+    let mut serial = CpuRenderer::new(WIDTH, HEIGHT);
+    assert_eq!(serial.render_with_workers(frame, 1), 1);
+    let mut candidate = CpuRenderer::new(WIDTH, HEIGHT);
+    assert_eq!(
+        candidate.render_with_workers(frame, limit),
+        expected_workers
+    );
+    assert_eq!(first_difference(&serial, &candidate), None);
+    candidate
+}
+
+/// Builds a frame with transparent clear so alpha changes remain visible.
+fn frame<'a>(
+    list: &'a DisplayList,
+    externals: &'a ExternalTable,
+    damage: &'a [PixelRect],
+    scale: f32,
+) -> FrameOutput<'a> {
+    FrameOutput {
+        list,
+        externals,
+        damage,
+        full: false,
+        clear_color: Color::TRANSPARENT,
+        scale,
+    }
+}
+
+/// Registers a solid premultiplied external image with a non-thread-safe source.
+fn external(externals: &mut ExternalTable, rect: Rect, color: [u8; 4]) -> PaintOp {
+    let image = Image::from_premultiplied_rgba(1, 1, color.to_vec())
+        .expect("the data holds one complete pixel");
+    let source = Rc::new(std::cell::Cell::new(1));
+    PaintOp::External {
+        rect,
+        radius: Corners::all(7.0),
+        id: externals.insert(Rc::new(External::new(1, 0, Some(image), Some(source)))),
+    }
+}
+
+#[test]
+fn damage_below_half_a_megapixel_stays_on_the_caller() {
+    let list = list_of(fill(Rect::new(0.0, 0.0, 996.0, 640.0), Color::BLACK));
+    let externals = ExternalTable::default();
+    for (height, workers) in [(499, 1), (500, 4)] {
+        let area = PixelRect {
+            width: 1000,
+            height,
+            ..DAMAGE
+        };
+        let renderer = compare(&frame(&list, &externals, &[area], 1.0), 8, workers);
+        assert_eq!(pixel(&renderer, 400, 400), BLACK);
+        assert_eq!(pixel(&renderer, 0, 0), [0; 4]);
+    }
+}
+
+#[test]
+fn overlapping_damage_below_half_a_megapixel_stays_on_the_caller() {
+    let list = list_of(fill(Rect::new(0.0, 0.0, 1024.0, 640.0), Color::BLACK));
+    let externals = ExternalTable::default();
+    let damage = [
+        PixelRect {
+            width: 1000,
+            height: 300,
+            ..DAMAGE
+        },
+        PixelRect {
+            y: 117,
+            width: 1000,
+            height: 300,
+            ..DAMAGE
+        },
+    ];
+    let result = compare(&frame(&list, &externals, &damage, 1.0), 4, 1);
+    assert_eq!(pixel(&result, 400, 400), BLACK);
+    assert_eq!(pixel(&result, 400, 420), [0; 4]);
+}
+
+#[test]
+fn a_clipped_external_tail_replays_in_order_above_the_bands() {
+    let mut list = DisplayList::new();
+    let mut externals = ExternalTable::default();
+    list.push_offset(Point { x: 17.0, y: 15.0 });
+    list.push_clip(Rect::new(45.25, 132.5, 235.5, 451.0));
+    list.push_op(external(
+        &mut externals,
+        Rect::new(15.0, 95.0, 275.0, 469.0),
+        [140, 20, 0, 160],
+    ));
+    list.push_op(external(
+        &mut externals,
+        Rect::new(25.0, 100.0, 240.0, 418.0),
+        [0, 30, 140, 192],
+    ));
+    list.pop_clip();
+    list.pop_offset();
+    list.push_op(fill(Rect::new(400.0, 52.0, 550.0, 510.0), Color::BLACK));
+    list.finish();
+
+    let result = compare(&frame(&list, &externals, &[DAMAGE], 1.0), 4, 4);
+    assert_eq!(pixel(&result, 120, 220), [35, 35, 140, 232]);
+    assert_eq!(pixel(&result, 61, 220), [0; 4]);
+    assert_eq!(pixel(&result, 420, 220), BLACK);
+}
+
+#[test]
+fn drawing_above_an_external_image_stays_in_serial_paint_order() {
+    let mut list = DisplayList::new();
+    let mut externals = ExternalTable::default();
+    list.push_op(external(
+        &mut externals,
+        Rect::new(10.0, 40.0, 220.0, 520.0),
+        [150, 0, 0, 160],
+    ));
+    list.push_op(fill(Rect::new(100.0, 80.0, 320.0, 550.0), Color::BLACK));
+    list.finish();
+
+    let result = compare(&frame(&list, &externals, &[DAMAGE], 1.0), 4, 1);
+    assert_eq!(pixel(&result, 103, 350), BLACK);
+    assert_eq!(pixel(&result, 40, 350), [150, 0, 0, 160]);
+}
+
+#[test]
+fn an_external_image_inside_a_group_keeps_the_groups_opacity() {
+    let mut list = DisplayList::new();
+    let mut externals = ExternalTable::default();
+    list.push_group(0.5);
+    list.push_op(external(
+        &mut externals,
+        Rect::new(10.0, 40.0, 220.0, 520.0),
+        [150, 0, 0, 160],
+    ));
+    list.pop_group();
+    list.finish();
+
+    let result = compare(&frame(&list, &externals, &[DAMAGE], 1.0), 4, 1);
+    assert_eq!(pixel(&result, 40, 350), [75, 0, 0, 80]);
+}
+
+#[test]
+fn offset_clips_glyphs_and_paths_in_nested_groups_match_across_bands() {
+    TextSystem::bundled_only().install();
+    let mut list = DisplayList::new();
+    list.push_group(0.7);
+    list.push_offset(Point {
+        x: 12.325,
+        y: 19.175,
+    });
+    list.push_clip(Rect::new(53.5, 10.1, 410.65, 416.125));
+    list.push_op(fill(
+        Rect::new(0.0, 13.0, 430.0, 426.0),
+        Color::rgba(240, 60, 10, 130),
+    ));
+    list.push_group(0.65);
+    list.push_offset(Point {
+        x: 3.175,
+        y: -6.375,
+    });
+    let path = Path::polygon([
+        Point { x: 7.243, y: 9.57 },
+        Point {
+            x: 330.675,
+            y: 22.412,
+        },
+        Point {
+            x: 181.319,
+            y: 445.14,
+        },
+    ]);
+    list.push_op(PaintOp::Path(Arc::new(PathPaint::filled(
+        path,
+        Color::rgba(4, 100, 196, 210),
+    ))));
+    for y in [108.75, 236.75, 364.75] {
+        let layout = TextLayout::new(
+            "Ag",
+            &TextStyle {
+                size: 28.0,
+                ..TextStyle::default()
+            },
+            None,
+        );
+        for run in layout.glyph_runs_at(Point { x: 91.325, y }, Color::WHITE) {
+            list.push_op(PaintOp::Glyphs(Arc::new(run)));
+        }
+    }
+    list.pop_offset();
+    list.pop_group();
+    list.pop_clip();
+    list.pop_offset();
+    list.pop_group();
+    list.finish();
+
+    let externals = ExternalTable::default();
+    let damage = [DAMAGE];
+    let frame = frame(&list, &externals, &damage, 1.25);
+    for workers in [2, 4] {
+        let result = compare(&frame, workers, workers);
+        assert_eq!(pixel(&result, 70, 350), [0; 4]);
+        assert_ne!(pixel(&result, 130, 350), [0; 4]);
+    }
+}
+
+#[test]
+fn an_unreadable_glyph_mask_keeps_the_frame_serial() {
+    TextSystem::bundled_only().install();
+    let mut run = TextLayout::new("Ag", &TextStyle::default(), None)
+        .glyph_runs_at(Point { x: 30.0, y: 40.0 }, Color::BLACK)
+        .into_iter()
+        .next()
+        .expect("the label shapes one run");
+    run.glyphs[0].id = u32::MAX;
+    let list = list_of(PaintOp::Glyphs(Arc::new(run)));
+    compare(
+        &frame(&list, &ExternalTable::default(), &[DAMAGE], 1.0),
+        4,
+        1,
+    );
+}
+
+#[test]
+fn instance_number_reuse_during_warming_keeps_the_frame_serial() {
+    TextSystem::bundled_only().install();
+    let run = TextLayout::new("Ag", &TextStyle::default(), None)
+        .glyph_runs_at(Point { x: 30.0, y: 40.0 }, Color::BLACK)
+        .into_iter()
+        .next()
+        .expect("the label shapes one run");
+    let mut list = DisplayList::new();
+    for coord in 1..=crate::glyph_cache::MAX_INSTANCES + 1 {
+        let mut run = run.clone();
+        run.coords = vec![coord as i16];
+        list.push_op(PaintOp::Glyphs(Arc::new(run)));
+    }
+    list.finish();
+    compare(
+        &frame(&list, &ExternalTable::default(), &[DAMAGE], 1.0),
+        4,
+        1,
+    );
+}

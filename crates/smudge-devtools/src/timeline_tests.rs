@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::time::Duration;
 
 use smudge_core::geometry::Rect;
@@ -28,14 +29,7 @@ fn painted(timeline: Timeline) -> Vec<PaintOp> {
     let theme = Theme::dark();
     let mut out = Vec::new();
     view.paint(
-        &PaintCx {
-            rect,
-            content: rect,
-            style: &style,
-            theme: &theme,
-            now: 0.0,
-            reduced_motion: false,
-        },
+        &PaintCx::synthetic(rect, rect, &style, &theme, 0.0, false, &RefCell::default()),
         &mut out,
     );
     out

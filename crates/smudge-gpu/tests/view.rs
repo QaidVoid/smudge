@@ -10,7 +10,7 @@ use std::rc::Rc;
 use smudge_core::app::{App, AppConfig, FrameOutput, RepaintMode};
 use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::image::Image;
-use smudge_core::paint::{DisplayItem, DisplayList, PaintOp};
+use smudge_core::paint::{DisplayItem, DisplayList, ExternalTable, PaintOp};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::renderer::Renderer;
 use smudge_core::style::{Edges, Length, px};
@@ -175,14 +175,12 @@ fn a_gpu_view_draws_only_when_visible_through_clips_and_offsets() {
         },
     );
     let painted = app.frame();
-    let (radius, content) = painted
+    let (radius, id) = painted
         .list
         .items()
         .iter()
         .find_map(|item| match item {
-            DisplayItem::Op(PaintOp::External {
-                radius, content, ..
-            }) => Some((*radius, Rc::clone(content))),
+            DisplayItem::Op(PaintOp::External { radius, id, .. }) => Some((*radius, *id)),
             _ => None,
         })
         .expect("the GPU view paints external content");
@@ -193,7 +191,7 @@ fn a_gpu_view_draws_only_when_visible_through_clips_and_offsets() {
     list.push_op(PaintOp::External {
         rect: Rect::new(20.0, 10.0, 60.0, 40.0),
         radius,
-        content: Rc::clone(&content),
+        id,
     });
     list.pop_clip();
     list.pop_offset();
@@ -203,25 +201,26 @@ fn a_gpu_view_draws_only_when_visible_through_clips_and_offsets() {
     let width = 80;
     let mut renderer =
         GpuRenderer::new(device, queue, width, 60).expect("the target size is valid");
-    fn frame(list: &DisplayList) -> FrameOutput<'_> {
+    fn frame<'a>(list: &'a DisplayList, externals: &'a ExternalTable) -> FrameOutput<'a> {
         FrameOutput {
             list,
+            externals,
             damage: &[],
             full: true,
             clear_color: Color::WHITE,
             scale: 2.0,
         }
     }
-    renderer.render(&frame(&list));
+    renderer.render(&frame(&list, painted.externals));
     assert_eq!(drawn_size.get(), None, "a fully clipped view must not draw");
 
     list.push_op(PaintOp::External {
         rect: Rect::new(32.0, 10.0, 72.0, 40.0),
         radius,
-        content,
+        id,
     });
     list.finish();
-    renderer.render(&frame(&list));
+    renderer.render(&frame(&list, painted.externals));
     assert_eq!(drawn_size.get(), Some((80, 60)));
     let pixels = renderer.read_pixels().expect("the frame can be read back");
     assert_eq!(pixel(&pixels, width, 72, 32), [255, 0, 0, 255]);

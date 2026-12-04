@@ -4,7 +4,7 @@
 use smudge_core::app::FrameOutput;
 use smudge_core::geometry::PixelRect;
 
-use crate::renderer::Painter;
+use crate::renderer::{Format, Painter};
 
 /// A renderer that draws the damaged rectangles of each frame straight into a
 /// buffer the caller owns, one `u32` per pixel in the `0x00RRGGBB` format
@@ -20,14 +20,15 @@ use crate::renderer::Painter;
 /// previous frame, the frame's own damage.
 ///
 /// Glyph masks and the per frame plan of drawable operations survive between
-/// frames, as they do in [`crate::CpuRenderer`].
+/// frames, as they do in [`crate::CpuRenderer`]. The same rules determine
+/// when a repaint uses multiple threads.
 ///
 /// # Examples
 ///
 /// ```
 /// use smudge_core::app::FrameOutput;
 /// use smudge_core::geometry::{Color, PixelRect};
-/// use smudge_core::paint::DisplayList;
+/// use smudge_core::paint::{DisplayList, ExternalTable};
 /// use smudge_cpu::XrgbRenderer;
 ///
 /// let mut renderer = XrgbRenderer::new(4, 4);
@@ -43,6 +44,7 @@ use crate::renderer::Painter;
 /// renderer.render_into(
 ///     &FrameOutput {
 ///         list: &list,
+///         externals: &ExternalTable::default(),
 ///         damage: &damage,
 ///         full: true,
 ///         clear_color: Color::WHITE,
@@ -115,9 +117,7 @@ impl XrgbRenderer {
         );
         let pixels: &mut [u8] = bytemuck::cast_slice_mut(buffer);
         self.painter
-            .paint(pixels, width, height, frame, |pixels, rect| {
-                to_xrgb(pixels, width, rect);
-            });
+            .paint(pixels, width, height, frame, Format::Xrgb, None);
     }
 }
 
@@ -127,7 +127,7 @@ impl XrgbRenderer {
 /// The conversion works on whole words, which a measurement of a 1270 by 40
 /// pixel band showed 3.4 times as fast as rewriting each pixel's four bytes:
 /// 5.1 against 17.2 microseconds.
-fn to_xrgb(pixels: &mut [u8], width: u32, rect: PixelRect) {
+pub(crate) fn to_xrgb(pixels: &mut [u8], width: u32, rect: PixelRect) {
     // The bytes are the caller's buffer of words seen as bytes, so they keep
     // the alignment of a word and the cast back cannot fail.
     let words: &mut [u32] = bytemuck::cast_slice_mut(pixels);

@@ -4,6 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::ops::RangeInclusive;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use smudge_core::element::{AnyElement, Element, IntoElement, Value};
@@ -1908,7 +1909,7 @@ impl Widget for Spinner {
             start,
             ARC_SWEEP,
         );
-        out.push(PaintOp::Path(Rc::new(PathPaint::stroked(
+        out.push(PaintOp::Path(Arc::new(PathPaint::stroked(
             arc,
             Stroke::new(width, color)
                 .with_join(LineJoin::Round)

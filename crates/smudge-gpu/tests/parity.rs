@@ -343,7 +343,7 @@ fn both_renderers_draw_the_feature_subset_within_the_calibrated_tolerances() {
 fn small_blur_shadows_sample_pixel_centers_at_each_scale() {
     use smudge_core::app::FrameOutput;
     use smudge_core::geometry::{PixelRect, Rect};
-    use smudge_core::paint::{DisplayList, PaintOp};
+    use smudge_core::paint::{DisplayList, ExternalTable, PaintOp};
 
     let Some((device, queue, adapter)) = headless_device() else {
         return;
@@ -380,6 +380,7 @@ fn small_blur_shadows_sample_pixel_centers_at_each_scale() {
         }];
         let frame = FrameOutput {
             list: &list,
+            externals: &ExternalTable::default(),
             damage: &damage,
             full: true,
             clear_color: Color::WHITE,
@@ -415,7 +416,7 @@ fn small_blur_shadows_sample_pixel_centers_at_each_scale() {
 fn invalid_or_zero_blur_shadows_match_rounded_fills() {
     use smudge_core::app::FrameOutput;
     use smudge_core::geometry::Rect;
-    use smudge_core::paint::{DisplayList, PaintOp};
+    use smudge_core::paint::{DisplayList, ExternalTable, PaintOp};
 
     let Some((device, queue, adapter)) = headless_device() else {
         return;
@@ -460,6 +461,7 @@ fn invalid_or_zero_blur_shadows_match_rounded_fills() {
             .expect("the test extent is valid");
         let mut frame = FrameOutput {
             list: &fills,
+            externals: &ExternalTable::default(),
             damage: &[],
             full: true,
             clear_color: Color::WHITE,

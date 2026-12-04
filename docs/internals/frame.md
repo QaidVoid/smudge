@@ -53,6 +53,10 @@ When an app animates with a tick and a frame comes out with no damage, the windo
 
 The CPU renderer keeps last frame's pixels. For each damaged rectangle, it clips the display list to that rectangle, skips every operation that does not intersect it, and draws the rest. Pixels outside the damage are never touched, so the result is identical to drawing the whole frame, at the cost of the damaged area. Glyphs are rasterized once into a cache and reused.
 
+On native targets, a large repaint can split the destination into horizontal bands at 32-physical-pixel tile row boundaries. The caller draws one band and can launch up to three more, depending on available parallelism and the rows the damage reaches. They share the display list and a prepared replay plan, with separate destination slices and scratch space. The calling thread prepares glyph masks before dispatch. A damaged area under 500,000 pixels, or a frame whose glyph masks cannot all be kept resident, stays on the caller. When the damage list does not cheaply establish enough distinct pixels, it also stays serial. The web renderer always uses one thread.
+
+External content stays in a separate table on the calling thread. The CPU renderer draws eligible external fallback images after the bands join, with their original clips and offsets. If drawing them last would change paint order within the damage, or if they are inside an opacity group, the frame stays serial.
+
 The GPU renderer draws the whole display list every frame. Damage still decides whether a frame happens at all.
 
 ## 8. Present

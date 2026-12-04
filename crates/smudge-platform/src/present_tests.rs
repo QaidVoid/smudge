@@ -3,7 +3,7 @@
 
 use smudge_core::app::FrameOutput;
 use smudge_core::geometry::{Color, Corners, PixelRect, Rect};
-use smudge_core::paint::{DisplayList, PaintOp};
+use smudge_core::paint::{DisplayList, ExternalTable, PaintOp};
 use smudge_cpu::{CpuRenderer, XrgbRenderer};
 
 use super::{
@@ -374,6 +374,7 @@ fn full_xrgb(list: &DisplayList, scale: f32) -> Vec<u32> {
     let mut renderer = CpuRenderer::new(CHAIN_SIZE, CHAIN_SIZE);
     renderer.render(&FrameOutput {
         list,
+        externals: &ExternalTable::default(),
         damage: &[PixelRect {
             x: 0,
             y: 0,
@@ -460,6 +461,7 @@ fn direct_presents_match_a_full_repaint_at_every_buffer_age() {
                 let age = presented_at[slot].map_or(0, |at: usize| (frame_index - at) as u8);
                 let output = FrameOutput {
                     list: &list,
+                    externals: &ExternalTable::default(),
                     damage: &damage,
                     full,
                     clear_color: Color::WHITE,
@@ -501,6 +503,7 @@ fn a_frame_without_damage_draws_only_what_the_buffer_misses() {
     let mut region = Vec::new();
     let frame = FrameOutput {
         list: &list,
+        externals: &ExternalTable::default(),
         damage: &[],
         full: false,
         clear_color: Color::WHITE,
@@ -616,6 +619,7 @@ fn run_frames(
         let list = boxes_list(&[(at, Color::rgba(30, 90, 200, 180))]);
         let frame = FrameOutput {
             list: &list,
+            externals: &ExternalTable::default(),
             damage: &damage,
             full: index == 0,
             clear_color: Color::WHITE,
@@ -676,6 +680,7 @@ fn a_resize_forgets_the_frames_presented_before_it() {
         let list = boxes_list(&[(to, Color::rgba(30, 90, 200, 180))]);
         let frame = FrameOutput {
             list: &list,
+            externals: &ExternalTable::default(),
             damage: &damage,
             full: false,
             clear_color: Color::WHITE,
@@ -745,8 +750,10 @@ fn overlay_over_frames(reports_ages: bool) {
     run_frames(&mut frames, &mut chain, 6, |_, _| {});
 
     let overlay = overlay_list();
+    let externals = ExternalTable::default();
     let over = |damage: &'static [PixelRect]| FrameOutput {
         list: &overlay,
+        externals: &externals,
         damage,
         full: false,
         clear_color: Color::TRANSPARENT,
@@ -772,6 +779,7 @@ fn overlay_over_frames(reports_ages: bool) {
         let list = app_frame(at);
         let frame = FrameOutput {
             list: &list,
+            externals: &ExternalTable::default(),
             damage: &damage,
             full: false,
             clear_color: Color::WHITE,
@@ -811,6 +819,7 @@ fn overlay_over_frames(reports_ages: bool) {
         let list = app_frame(at);
         let frame = FrameOutput {
             list: &list,
+            externals: &ExternalTable::default(),
             damage: &damage,
             full: false,
             clear_color: Color::WHITE,
@@ -844,6 +853,7 @@ fn a_change_in_the_overlay_alone_presents() {
     let list = app_frame(Rect::new(2.0, 2.0, 14.0, 12.0));
     let still = FrameOutput {
         list: &list,
+        externals: &ExternalTable::default(),
         damage: &[],
         full: false,
         clear_color: Color::WHITE,
@@ -852,6 +862,7 @@ fn a_change_in_the_overlay_alone_presents() {
     let overlay = overlay_list();
     let quiet = FrameOutput {
         list: &overlay,
+        externals: &ExternalTable::default(),
         damage: &[],
         full: false,
         clear_color: Color::TRANSPARENT,

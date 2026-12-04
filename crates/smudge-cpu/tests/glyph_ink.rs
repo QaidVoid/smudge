@@ -6,10 +6,11 @@
 //! comparison of damaged and full repaints could see it.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use smudge_core::app::{App, AppConfig, FrameOutput, RepaintMode};
 use smudge_core::geometry::{Color, PixelRect, Point, Rect, Size};
-use smudge_core::paint::{DisplayItem, DisplayList, GlyphRun, PaintOp};
+use smudge_core::paint::{DisplayItem, DisplayList, ExternalTable, GlyphRun, PaintOp};
 use smudge_cpu::CpuRenderer;
 use smudge_text::{
     FontFamily, FontWeight, Span, SpanStyle, TextLayout, TextStyle, TextSystem, rich_text,
@@ -23,11 +24,12 @@ const TEXT: &str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ
 fn render(runs: &[GlyphRun], width: u32, height: u32, scale: f32) -> Vec<u8> {
     let mut list = DisplayList::new();
     for run in runs {
-        list.push_op(PaintOp::Glyphs(Rc::new(run.clone())));
+        list.push_op(PaintOp::Glyphs(Arc::new(run.clone())));
     }
     list.finish();
     let mut renderer = CpuRenderer::new(width, height);
     renderer.render(&FrameOutput {
+        externals: &ExternalTable::default(),
         list: &list,
         damage: &[PixelRect {
             x: 0,

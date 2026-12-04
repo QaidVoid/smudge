@@ -434,3 +434,56 @@ fn a_large_static_tree_repaints_its_label_and_splices_at_the_front_every_tenth_m
         assert_eq!(app.stats().nodes_painted, 1 + u32::from(toggled));
     }
 }
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn banded_raster_matches_serial_pixels_in_every_scene() {
+    const WARMUP: u32 = 30;
+    for scene in Scene::all() {
+        for scale in [1.0, 2.0] {
+            let (build, driver) = scene.mount(WARMUP);
+            let mut app = App::new(
+                AppConfig {
+                    viewport: scene.viewport,
+                    scale,
+                    clear_color: crate::CLEAR_COLOR,
+                    repaint: RepaintMode::Damage,
+                },
+                build,
+            );
+            app.set_theme(Theme::dark());
+            let (width, height) = app.surface_size();
+            let mut serial = smudge_cpu::CpuRenderer::new(width, height);
+            let mut banded = smudge_cpu::CpuRenderer::new(width, height);
+            for _ in 0..crate::MOUNT_FRAME_CAP {
+                let frame = app.frame();
+                serial.render_with_workers(&frame, 1);
+                banded.render_with_workers(&frame, 4);
+                if app.stats().nodes_painted == 0 {
+                    break;
+                }
+            }
+            for index in 0..=u64::from(WARMUP) + 10 {
+                scene.step(&driver, &mut app, index);
+                let frame = app.frame();
+                serial.render_with_workers(&frame, 1);
+                let workers = banded.render_with_workers(&frame, 4);
+                if index == u64::from(WARMUP) || index == u64::from(WARMUP) + 10 {
+                    let first_difference = serial
+                        .pixels()
+                        .iter()
+                        .zip(banded.pixels())
+                        .position(|(expected, actual)| expected != actual);
+                    assert_eq!(
+                        first_difference, None,
+                        "{} at {scale}x, frame {index}, with {workers} workers",
+                        scene.key
+                    );
+                    if scene.key == "s1" {
+                        assert_eq!(workers, 4, "large damage must exercise all four bands");
+                    }
+                }
+            }
+        }
+    }
+}

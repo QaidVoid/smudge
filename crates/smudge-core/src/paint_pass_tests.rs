@@ -1,6 +1,8 @@
+use std::rc::Rc;
+
 use crate::damage::DamageAccumulator;
 use crate::geometry::{Color, Corners, PixelRect, Rect, Size};
-use crate::paint::PaintOp;
+use crate::paint::{DisplayItem, DisplayList, External, ExternalId, PaintOp};
 use crate::style::{Align, Direction, Length, Overflow, Style};
 use crate::tree::WidgetTree;
 use crate::widget::{PaintCx, Panel, Widget};
@@ -17,6 +19,40 @@ impl Widget for Mark {
             color: Color::BLACK,
         });
     }
+}
+
+struct ExternalMark(Rc<External>);
+
+impl ExternalMark {
+    fn new(generation: u64) -> Self {
+        Self(Rc::new(External::new(7, generation, None, None)))
+    }
+}
+
+impl Widget for ExternalMark {
+    fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
+        out.push(PaintOp::External {
+            rect: cx.rect,
+            radius: Corners::ZERO,
+            id: cx.register_external(Rc::clone(&self.0)),
+        });
+    }
+
+    fn paint_inside(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
+        self.paint(cx, out);
+    }
+}
+
+fn external_ids(tree: &WidgetTree) -> Vec<ExternalId> {
+    let mut list = DisplayList::new();
+    tree.build_display_list(&mut list);
+    list.items()
+        .iter()
+        .filter_map(|item| match item {
+            DisplayItem::Op(PaintOp::External { id, .. }) => Some(*id),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The viewport every test lays its tree out for.
@@ -247,6 +283,124 @@ fn hiding_a_node_damages_only_where_it_painted() {
         }],
         "the hidden node clears its old pixels and paints nowhere else"
     );
+}
+
+#[test]
+fn repaint_replaces_only_the_registrations_of_the_widget_that_paints() {
+    let mut tree = WidgetTree::new();
+    let root = tree.insert(None, Box::new(Panel), packing());
+    let first = tree.insert(
+        Some(root),
+        Box::new(ExternalMark::new(1)),
+        fixed(20.0, 20.0),
+    );
+    tree.insert(
+        Some(root),
+        Box::new(ExternalMark::new(2)),
+        fixed(20.0, 20.0),
+    );
+    let mut damage = DamageAccumulator::new();
+    tree.layout(VIEWPORT);
+    paint_frame(&mut tree, &mut damage);
+
+    let original = external_ids(&tree);
+    let [outer, inner, other_outer, other_inner] = original.as_slice() else {
+        panic!("each widget paints an external operation inside and outside its border");
+    };
+    assert_ne!(outer, inner, "even the same content gets two IDs");
+    assert_ne!(other_outer, other_inner);
+    for (&id, generation) in original.iter().zip([1, 1, 2, 2]) {
+        let content = tree
+            .externals()
+            .get(id)
+            .expect("the replay finds the content");
+        assert_eq!(content.id, 7);
+        assert_eq!(content.generation, generation);
+    }
+
+    tree.apply_paint(first, |paint| paint.opacity = 0.5);
+    paint_frame(&mut tree, &mut damage);
+    let updated = external_ids(&tree);
+    assert_eq!(updated.len(), 4);
+    assert_eq!(&updated[2..], &original[2..]);
+    for (&old, &new) in original[..2].iter().zip(&updated[..2]) {
+        assert!(tree.externals().get(old).is_none());
+        assert_eq!(
+            tree.externals().get(new).map(|content| content.generation),
+            Some(1)
+        );
+    }
+    for &id in &updated[2..] {
+        assert_eq!(
+            tree.externals().get(id).map(|content| content.generation),
+            Some(2)
+        );
+    }
+}
+
+#[test]
+fn hiding_or_removing_a_widget_releases_its_external_registrations() {
+    let mut tree = WidgetTree::new();
+    let root = tree.insert(None, Box::new(Panel), packing());
+    let child = tree.insert(
+        Some(root),
+        Box::new(ExternalMark::new(1)),
+        fixed(20.0, 20.0),
+    );
+    let mut damage = DamageAccumulator::new();
+    tree.layout(VIEWPORT);
+    paint_frame(&mut tree, &mut damage);
+    let original = external_ids(&tree);
+    assert_eq!(original.len(), 2);
+
+    tree.apply_layout(child, |layout| layout.hidden = true);
+    tree.layout(VIEWPORT);
+    paint_frame(&mut tree, &mut damage);
+    assert!(external_ids(&tree).is_empty());
+    for id in original {
+        assert!(tree.externals().get(id).is_none());
+    }
+
+    tree.apply_layout(child, |layout| layout.hidden = false);
+    tree.layout(VIEWPORT);
+    paint_frame(&mut tree, &mut damage);
+    let visible = external_ids(&tree);
+    assert_eq!(visible.len(), 2);
+    tree.remove(child);
+    for id in visible {
+        assert!(tree.externals().get(id).is_none());
+    }
+}
+
+#[test]
+fn detaching_a_kept_widget_preserves_its_cached_registrations() {
+    let mut tree = WidgetTree::new();
+    let root = tree.insert(None, Box::new(Panel), packing());
+    let child = tree.insert(
+        Some(root),
+        Box::new(ExternalMark::new(1)),
+        fixed(20.0, 20.0),
+    );
+    let mut damage = DamageAccumulator::new();
+    tree.layout(VIEWPORT);
+    paint_frame(&mut tree, &mut damage);
+    let original = external_ids(&tree);
+    assert_eq!(original.len(), 2);
+
+    tree.park_kept_child(child);
+    assert!(external_ids(&tree).is_empty());
+    for &id in &original {
+        assert!(tree.externals().get(id).is_some());
+    }
+
+    tree.move_subtree(child, root, 0);
+    tree.finish_kept_moves();
+    tree.layout(VIEWPORT);
+    paint_frame(&mut tree, &mut damage);
+    assert_eq!(external_ids(&tree), original);
+    for id in original {
+        assert!(tree.externals().get(id).is_some());
+    }
 }
 
 #[test]

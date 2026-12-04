@@ -3,6 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use smudge_core::element::{Element, Value};
 use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
@@ -86,7 +87,7 @@ impl Painter {
     pub fn draw(&mut self, paint: PathPaint) {
         let mut paint = paint;
         paint.path = paint.path.translated(self.place.origin);
-        self.ops.push(PaintOp::Path(Rc::new(paint)));
+        self.ops.push(PaintOp::Path(Arc::new(paint)));
     }
 
     /// Fills `path` with `color`.
@@ -182,7 +183,7 @@ impl Painter {
             layout
                 .glyph_runs_at(origin, color)
                 .into_iter()
-                .map(|run| PaintOp::Glyphs(Rc::new(run))),
+                .map(|run| PaintOp::Glyphs(Arc::new(run))),
         );
         layout.size()
     }

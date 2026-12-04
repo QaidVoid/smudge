@@ -47,9 +47,22 @@ Damaged area is the sum of the areas of the output rectangles. Percentages use t
 
 S16, S2 and S9 qualified on the first capture. S1 qualified on the second capture, which ran the tile grid first, and S13 qualified on the third. The first S13 pair showed a **+44.2%** median change, with other busy share between 64.9 and 77.1 percent across its six repeats. The first qualifying S13 pair showed **−3.49%** instead. The contrast shows that the observed median difference depends on the capture. It does not establish the cause of the difference or prove a speedup in the settings form.
 
+## Parallel CPU raster, headless
+
+A release comparison on the same desktop measured the serial renderer against native banded raster on four distinct physical cores, with both processes restricted to the same four logical CPUs. All runs used CPU damage mode at scale 1, 1280 by 800 for S1 and S4, 1920 by 1080 for S2, and 640 by 2000 for S13, and three repeats of 30 warm-up and 300 measured frames. The table pools every measured frame in the first pair per scene with at most 25 percent other host busy time in each repeat. Host load does not establish how busy the selected cores were. These are headless results, not window timings.
+
+| Scene | Raster median / p95, serial | Raster median / p95, banded | Frame median, serial to banded |
+|---|---:|---:|---:|
+| S1 | 3,764.308 / 4,016.407 µs | 1,130.814 / 1,591.590 µs | 3,899.567 to 1,271.843 µs |
+| S2 | 27.360 / 31.600 µs | 27.970 / 35.279 µs | 36.729 to 35.920 µs |
+| S4 | 1,196.893 / 1,294.153 µs | 858.075 / 1,141.174 µs | 3,631.089 to 3,404.830 µs |
+| S13 | 11.820 / 32.720 µs | 11.740 / 32.000 µs | 48.160 to 47.440 µs |
+
+S1 median raster was 3.33 times as fast, and process peak RSS went from 14,068 to 14,264 KiB. S2 and S13 stayed below the 500,000-pixel dispatch threshold during measurement. The frame totals include all timed phases through raster and exclude scene input and presentation.
+
 ## On a desktop, CPU renderer
 
-A Ryzen 7 7700 on Linux, one thread doing the work. Headless frames are 1280 by 800 (S2: 1920 by 1080) and include everything up to finished pixels. Window frames add the copy to the window buffer and were drawn in a tiled window of 1270 by 1388.
+These historical runs used a Ryzen 7 7700 on Linux and one raster thread. Headless frames are 1280 by 800 (S2: 1920 by 1080) and include everything up to finished pixels. Window frames add the copy to the window buffer and were drawn in a tiled window of 1270 by 1388.
 
 | Scene | Damage, headless | Full, headless | Damage, window | Full, window |
 |---|---|---|---|---|

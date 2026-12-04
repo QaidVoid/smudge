@@ -3,7 +3,7 @@
 use smudge_core::app::FrameOutput;
 use smudge_core::geometry::{Color, Corners, PixelRect, Rect};
 use smudge_core::image::Image;
-use smudge_core::paint::{DisplayList, PaintOp};
+use smudge_core::paint::{DisplayList, ExternalTable, PaintOp};
 use smudge_cpu::{CpuRenderer, XrgbRenderer};
 
 /// Builds an image from complete premultiplied RGBA texels.
@@ -37,12 +37,14 @@ fn whole(size: u32) -> PixelRect {
 
 /// Builds a frame that preserves alpha in its clear color.
 fn frame<'a>(
+    externals: &'a ExternalTable,
     list: &'a DisplayList,
     damage: &'a [PixelRect],
     scale: f32,
     clear_color: Color,
 ) -> FrameOutput<'a> {
     FrameOutput {
+        externals,
         list,
         damage,
         full: false,
@@ -54,7 +56,8 @@ fn frame<'a>(
 /// Checks the observable pixels in both renderer formats.
 fn assert_pixels(list: &DisplayList, size: u32, expected: &[[u8; 4]]) {
     let damage = [whole(size)];
-    let frame = frame(list, &damage, 1.0, Color::TRANSPARENT);
+    let externals = ExternalTable::default();
+    let frame = frame(&externals, list, &damage, 1.0, Color::TRANSPARENT);
     let mut cpu = CpuRenderer::new(size, size);
     cpu.render(&frame);
     assert_eq!(cpu.pixels().as_chunks::<4>().0, expected);
@@ -175,7 +178,13 @@ fn tinted_image_keeps_rounded_coverage_clip_and_damage_on_both_surfaces() {
         let all = [whole(size)];
         let clear = Color::rgba(20, 40, 60, 128);
         let mut expected = CpuRenderer::new(size, size);
-        expected.render(&frame(&reference, &all, scale, clear));
+        expected.render(&frame(
+            &ExternalTable::default(),
+            &reference,
+            &all,
+            scale,
+            clear,
+        ));
         let at = |x: u32, y: u32| {
             let start = ((y * size + x) * 4) as usize;
             &expected.pixels()[start..start + 4]
@@ -202,7 +211,14 @@ fn tinted_image_keeps_rounded_coverage_clip_and_damage_on_both_surfaces() {
         let mut xrgb = XrgbRenderer::new(size, size);
         let mut words = vec![0xff12_3456; (size * size) as usize];
         for area in &damage {
-            let frame = frame(&tinted, std::slice::from_ref(area), scale, clear);
+            let externals = ExternalTable::default();
+            let frame = frame(
+                &externals,
+                &tinted,
+                std::slice::from_ref(area),
+                scale,
+                clear,
+            );
             cpu.render(&frame);
             xrgb.render_into(&frame, &mut words);
         }
@@ -223,7 +239,10 @@ fn tinted_image_keeps_rounded_coverage_clip_and_damage_on_both_surfaces() {
             height: 1,
         };
         words.fill(0xff12_3456);
-        xrgb.render_into(&frame(&tinted, &[area], scale, clear), &mut words);
+        xrgb.render_into(
+            &frame(&ExternalTable::default(), &tinted, &[area], scale, clear),
+            &mut words,
+        );
         for (index, &word) in words.iter().enumerate() {
             if index == (area.y * size + area.x) as usize {
                 assert_eq!(word, expected_words[index]);

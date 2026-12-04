@@ -19,7 +19,7 @@ use smudge_core::app::{App, AppConfig, FrameOutput, RepaintMode};
 use smudge_core::element::IntoElement;
 use smudge_core::geometry::{Color, PixelRect, Point, Rect, Size};
 use smudge_core::input::{InputEvent, Key, KeyEvent, Modifiers, PointerButton};
-use smudge_core::paint::DisplayList;
+use smudge_core::paint::{DisplayList, ExternalTable};
 use smudge_core::timer::VirtualClock;
 use smudge_cpu::{CpuRenderer, XrgbRenderer};
 
@@ -106,6 +106,8 @@ pub struct Harness {
     framed: bool,
     /// The display list of the last frame, kept for the comparison.
     list: DisplayList,
+    /// External content retained with the last frame's display list.
+    externals: ExternalTable,
     /// The damage of the last frame, kept for the failure message.
     damage: Vec<PixelRect>,
     /// The scale of the last frame.
@@ -172,6 +174,7 @@ impl Harness {
             app,
             framed: false,
             list: DisplayList::new(),
+            externals: ExternalTable::default(),
             damage: Vec::new(),
             scale,
             clear_color: clear,
@@ -199,6 +202,7 @@ impl Harness {
             buffer,
             framed,
             list,
+            externals,
             damage,
             scale,
             clear_color,
@@ -217,6 +221,7 @@ impl Harness {
             renderer.render(&output);
             direct.render_into(&output, buffer);
             *list = output.list.clone();
+            externals.clone_from(output.externals);
             *damage = output.damage.to_vec();
             *scale = output.scale;
             *clear_color = output.clear_color;
@@ -500,6 +505,7 @@ impl Harness {
         let mut full = CpuRenderer::new(width, height);
         full.render(&FrameOutput {
             list: &self.list,
+            externals: &self.externals,
             damage: &[PixelRect {
                 x: 0,
                 y: 0,

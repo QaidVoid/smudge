@@ -2,7 +2,7 @@
 //! a check mark and chevrons.
 
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use smudge_core::element::{Element, Value};
 use smudge_core::geometry::{Color, Point, Rect};
@@ -69,7 +69,7 @@ impl Widget for Mark {
             Shape::Down => ([at(0.2, 0.35), at(0.5, 0.65), at(0.8, 0.35)], 1.5),
             Shape::Up => ([at(0.2, 0.65), at(0.5, 0.35), at(0.8, 0.65)], 1.5),
         };
-        let op = PaintOp::Path(Rc::new(PathPaint::stroked(
+        let op = PaintOp::Path(Arc::new(PathPaint::stroked(
             Path::polyline(points),
             Stroke::new(width, color)
                 .with_cap(LineCap::Round)

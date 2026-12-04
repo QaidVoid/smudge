@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use smudge_core::app::FrameOutput;
 use smudge_core::geometry::{Color, Corners, PixelRect, Rect};
-use smudge_core::paint::{DisplayList, PaintOp};
+use smudge_core::paint::{DisplayList, ExternalTable, PaintOp};
 use smudge_cpu::CpuRenderer;
 
 /// How many allocations have been made.
@@ -65,6 +65,7 @@ fn second_frame_allocations(list: &DisplayList) -> usize {
         },
     ];
     let frame = FrameOutput {
+        externals: &ExternalTable::default(),
         list,
         damage: &damage,
         full: false,

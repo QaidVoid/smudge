@@ -561,6 +561,7 @@ impl Devtools {
         let mut renderer = CpuRenderer::new(width, height);
         renderer.render(&FrameOutput {
             list: &list,
+            externals: app.externals(),
             damage: &[PixelRect {
                 x: 0,
                 y: 0,

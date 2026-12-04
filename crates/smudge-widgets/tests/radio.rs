@@ -1,7 +1,7 @@
 //! Radio groups: choosing by press and by keys, the one Tab stop, the
 //! disabled choices the arrows pass over, and what a screen reader hears.
 
-use smudge_core::geometry::{Point, Size};
+use smudge_core::geometry::{Point, Rect, Size};
 use smudge_core::input::{Key, Modifiers};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Checked, Role, SemanticsNode};
@@ -491,30 +491,32 @@ fn a_choice_change_repaints_only_the_two_choices_it_touches() {
         !report.layout_ran,
         "a choice change repaints without laying out"
     );
-    let pixels = harness.app().stats().damage_pixels as f32;
-    let budget = vanilla.area() + strawberry.area();
-    assert!(
-        pixels <= budget,
-        "{pixels} damage pixels stayed within the two choices' {budget}"
-    );
-    // The damage is in physical pixels and the window runs at scale 1.0, so
-    // the two are the same size here.
+    let changed = vanilla.union(strawberry);
+    let unchanged = named(&mut harness, "Mint").bounds;
     for rect in &report.damage {
-        let (left, top) = (rect.x as f32, rect.y as f32);
-        let (right, bottom) = (left + rect.width as f32, top + rect.height as f32);
-        let on_vanilla = left >= vanilla.x0 - 1.0
-            && right <= vanilla.x1 + 1.0
-            && top >= vanilla.y0 - 1.0
-            && bottom <= vanilla.y1 + 1.0;
-        let on_strawberry = left >= strawberry.x0 - 1.0
-            && right <= strawberry.x1 + 1.0
-            && top >= strawberry.y0 - 1.0
-            && bottom <= strawberry.y1 + 1.0;
+        let left = rect.x as f32;
+        let top = rect.y as f32;
+        let bounds = Rect::new(
+            left,
+            top,
+            left + rect.width as f32,
+            top + rect.height as f32,
+        );
         assert!(
-            on_vanilla || on_strawberry,
-            "damage stayed on the choice that gained the dot and the one that lost it: {rect:?}"
+            bounds.x0 >= changed.x0 - 1.0
+                && bounds.y0 >= changed.y0 - 1.0
+                && bounds.x1 <= changed.x1 + 1.0
+                && bounds.y1 <= changed.y1 + 1.0
+                && bounds.intersect(unchanged).height() <= 1.0,
+            "damage stayed within the bounds of the two changed choices: {rect:?}"
         );
     }
+    let pixels: u64 = report.damage.iter().map(|rect| rect.area()).sum();
+    let budget = vanilla.area() + strawberry.area();
+    assert!(
+        pixels as f32 <= budget,
+        "{pixels} damage pixels stayed within the two choices' {budget}"
+    );
     harness.assert_matches_full_repaint();
 }
 

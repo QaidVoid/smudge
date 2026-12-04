@@ -17,11 +17,13 @@
 //! second is where new pixels appear. A node that moved therefore damages both
 //! of its rectangles, and a node that only changed color damages one.
 
+use std::cell::RefCell;
+
 use crate::damage::DamageAccumulator;
 use crate::geometry::Rect;
 use crate::paint::PaintOp;
 use crate::style::shown_opacity;
-use crate::widget::PaintCx;
+use crate::widget::{PaintCx, PaintExternals};
 
 use super::{Dirty, PaintedBounds, WidgetId, WidgetTree};
 
@@ -90,6 +92,7 @@ impl WidgetTree {
                 bounds.damage(damage);
             }
 
+            self.externals.repaint_widget(id);
             node.ops.clear();
             node.inner_ops.clear();
             let mut animating = false;
@@ -124,6 +127,8 @@ impl WidgetTree {
                     node.opacity = opacity;
                     self.opacity_changed.push(id);
                 }
+                let externals = RefCell::new(&mut self.externals);
+                let register = |content| externals.borrow_mut().insert_for_widget(id, content);
                 let cx = PaintCx {
                     rect: node.paint_rect,
                     content: node.paint_content,
@@ -135,6 +140,7 @@ impl WidgetTree {
                         .unwrap_or_default()
                         .as_secs_f64(),
                     reduced_motion: self.reduced_motion,
+                    externals: PaintExternals::Widget(&register),
                 };
                 if let Some(layers) = &style.paint.shadows {
                     let corners = style.paint.corner_radius.resolve(&self.theme);

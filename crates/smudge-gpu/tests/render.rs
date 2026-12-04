@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use smudge_core::app::{App, AppConfig, FrameOutput, RepaintMode};
 use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
-use smudge_core::paint::{DisplayList, FontBlob, GlyphRun, PaintOp, PositionedGlyph};
+use smudge_core::paint::{
+    DisplayList, ExternalTable, FontBlob, GlyphRun, PaintOp, PositionedGlyph,
+};
 use smudge_core::renderer::Renderer;
 use smudge_core::style::Edges;
 use smudge_cpu::CpuRenderer;
@@ -48,6 +50,7 @@ fn rendered(renderer: &mut GpuRenderer, ops: &[PaintOp], scale: f32) -> Vec<u8> 
     list.finish();
     renderer.render(&FrameOutput {
         list: &list,
+        externals: &ExternalTable::default(),
         damage: &[],
         full: true,
         clear_color: Color::WHITE,
@@ -156,6 +159,7 @@ fn image_tints_replace_rgb_multiply_alpha_and_leave_cached_pixels_unchanged() {
             list.finish();
             renderer.render(&FrameOutput {
                 list: &list,
+                externals: &ExternalTable::default(),
                 damage: &[],
                 full: true,
                 clear_color: Color::rgba(0, 0, 0, 0),
@@ -379,6 +383,7 @@ fn a_pushed_clip_limits_what_after_it_draws() {
     list.finish();
     renderer.render(&FrameOutput {
         list: &list,
+        externals: &ExternalTable::default(),
         damage: &[],
         full: true,
         clear_color: Color::WHITE,
@@ -410,6 +415,7 @@ fn an_offset_moves_what_after_it_draws() {
     list.finish();
     renderer.render(&FrameOutput {
         list: &list,
+        externals: &ExternalTable::default(),
         damage: &[],
         full: true,
         clear_color: Color::WHITE,
@@ -446,6 +452,7 @@ fn an_offset_is_in_logical_pixels_at_any_scale() {
     list.finish();
     renderer.render(&FrameOutput {
         list: &list,
+        externals: &ExternalTable::default(),
         damage: &[],
         full: true,
         clear_color: Color::WHITE,
@@ -481,6 +488,7 @@ fn a_clip_under_an_offset_clips_where_the_offset_puts_it() {
     list.finish();
     renderer.render(&FrameOutput {
         list: &list,
+        externals: &ExternalTable::default(),
         damage: &[],
         full: true,
         clear_color: Color::WHITE,
@@ -586,7 +594,7 @@ fn a_run_in_a_font_that_does_not_parse_draws_nothing() {
         }],
         ink_bounds: Rect::new(8.0, 16.0, 24.0, 36.0),
     };
-    let pixels = rendered(&mut renderer, &[PaintOp::Glyphs(Rc::new(run))], 1.0);
+    let pixels = rendered(&mut renderer, &[PaintOp::Glyphs(Arc::new(run))], 1.0);
     assert!(
         pixels
             .as_chunks::<4>()

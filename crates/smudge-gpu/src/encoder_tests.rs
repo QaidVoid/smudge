@@ -1,9 +1,11 @@
 //! Tests for the encoder's image cache.
 
+use std::rc::Rc;
+
 use smudge_core::app::FrameOutput;
 use smudge_core::geometry::{Color, Corners, Rect};
 use smudge_core::image::Image;
-use smudge_core::paint::{DisplayList, PaintOp};
+use smudge_core::paint::{DisplayList, External, ExternalTable, PaintOp};
 
 use super::{Encoder, downscale, fitted_side, fitted_size};
 
@@ -30,6 +32,7 @@ fn encode(encoder: &mut Encoder, list: &DisplayList) {
     encoder.encode(
         &FrameOutput {
             list,
+            externals: &ExternalTable::default(),
             damage: &[],
             full: true,
             clear_color: Color::WHITE,
@@ -73,6 +76,51 @@ fn cached(encoder: &Encoder, image: &Image) -> bool {
 fn image() -> Image {
     Image::from_premultiplied_rgba(2, 1, vec![10, 20, 30, 255, 40, 50, 60, 255])
         .expect("two pixels fill the buffer")
+}
+
+#[test]
+fn base_and_overlay_frames_use_their_own_external_fallbacks() {
+    let with_fallback = |source_id, fallback: &Image| {
+        let mut externals = ExternalTable::default();
+        let id = externals.insert(Rc::new(External::new(
+            source_id,
+            0,
+            Some(fallback.clone()),
+            None,
+        )));
+        let mut list = DisplayList::new();
+        list.push_op(PaintOp::External {
+            rect: Rect::new(0.0, 0.0, 8.0, 8.0),
+            radius: Corners::ZERO,
+            id,
+        });
+        list.finish();
+        (list, externals)
+    };
+    let base = image();
+    let over = image();
+    let (base_list, base_externals) = with_fallback(1, &base);
+    let (over_list, over_externals) = with_fallback(2, &over);
+    let frame = FrameOutput {
+        list: &base_list,
+        externals: &base_externals,
+        damage: &[],
+        full: true,
+        clear_color: Color::WHITE,
+        scale: 1.0,
+    };
+    let mut encoder = Encoder::new(8192);
+    encoder.encode(&frame, SURFACE, SURFACE);
+    assert!(cached(&encoder, &base));
+    assert!(!cached(&encoder, &over));
+
+    let overlay = FrameOutput {
+        list: &over_list,
+        externals: &over_externals,
+        ..frame
+    };
+    encoder.append(&overlay, SURFACE, SURFACE);
+    assert!(cached(&encoder, &over));
 }
 
 #[test]

@@ -5,12 +5,14 @@
 //! a queue, and the frame applies them.
 
 use std::any::Any;
+use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::element::Element;
 use crate::geometry::{Color, Corners, Point, Rect, Size};
 use crate::input::ImePurpose;
-use crate::paint::PaintOp;
+use crate::paint::{External, ExternalId, ExternalTable, PaintOp};
 use crate::path::{Dash, Path, PathPaint, Stroke};
 use crate::semantics::{Role, Semantics};
 use crate::style::{Style, WritingDirection};
@@ -273,6 +275,76 @@ pub struct PaintCx<'a> {
     /// Whether animations stand still, as the app last read the setting,
     /// so a widget that animates stands still and pulses instead.
     pub reduced_motion: bool,
+    /// Where the widget registers content for its external operations.
+    pub(crate) externals: PaintExternals<'a>,
+}
+
+/// The target for external content emitted by a paint context.
+pub(crate) enum PaintExternals<'a> {
+    /// Registers content for the current node in the tree's table.
+    Widget(&'a dyn Fn(Rc<External>) -> ExternalId),
+    /// Registers content directly in a caller's table.
+    Synthetic(&'a RefCell<ExternalTable>),
+}
+
+impl<'a> PaintCx<'a> {
+    /// Builds a paint context for calling a widget's paint methods without an app.
+    ///
+    /// Use the same external table when replaying the operations the widget
+    /// emits. Do not hold a borrow of the table while the widget paints.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::cell::RefCell;
+    /// use smudge_core::geometry::Rect;
+    /// use smudge_core::style::Style;
+    /// use smudge_core::theme::Theme;
+    /// use smudge_core::widget::{PaintCx, Panel, Widget};
+    ///
+    /// let rect = Rect::new(0.0, 0.0, 8.0, 8.0);
+    /// let style = Style::default();
+    /// let theme = Theme::light();
+    /// let externals = RefCell::default();
+    /// let cx = PaintCx::synthetic(rect, rect, &style, &theme, 0.0, false, &externals);
+    /// Panel.paint(&cx, &mut Vec::new());
+    /// ```
+    pub fn synthetic(
+        rect: Rect,
+        content: Rect,
+        style: &'a Style,
+        theme: &'a Theme,
+        now: f64,
+        reduced_motion: bool,
+        externals: &'a RefCell<ExternalTable>,
+    ) -> Self {
+        Self {
+            rect,
+            content,
+            style,
+            theme,
+            now,
+            reduced_motion,
+            externals: PaintExternals::Synthetic(externals),
+        }
+    }
+
+    /// Registers external content for an operation emitted by this paint.
+    ///
+    /// Use the returned ID in [`PaintOp::External`]. A widget registers again
+    /// every time it paints instead of reusing an ID from an earlier paint.
+    /// The tree keeps registrations for operations it replays without repainting.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the process has exhausted its 64-bit registration IDs or if
+    /// the table of a synthetic context is already borrowed.
+    pub fn register_external(&self, content: Rc<External>) -> ExternalId {
+        match self.externals {
+            PaintExternals::Widget(register) => register(content),
+            PaintExternals::Synthetic(table) => table.borrow_mut().insert(content),
+        }
+    }
 }
 
 /// A container that paints a background and a border and does nothing else.
@@ -358,7 +430,7 @@ fn dashed_border(rect: Rect, radius: Corners, width: f32, color: Color, dash: Da
     let path = corner(path, line.x1 - tr, line.y0 + tr, tr, -FRAC_PI_2);
     let path = corner(path, line.x1 - br, line.y1 - br, br, 0.0);
     let path = corner(path, line.x0 + bl, line.y1 - bl, bl, FRAC_PI_2);
-    PaintOp::Path(Rc::new(PathPaint::stroked(
+    PaintOp::Path(Arc::new(PathPaint::stroked(
         path.close(),
         Stroke::new(width, color).with_dash(dash),
     )))

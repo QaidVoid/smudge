@@ -1,6 +1,10 @@
 use super::*;
 use crate::element::Element;
+#[cfg(feature = "devtools")]
+use crate::geometry::Corners;
 use crate::paint::PaintOp;
+#[cfg(feature = "devtools")]
+use crate::paint::{DisplayItem, External, ExternalId};
 use crate::widget::{MeasureInput, PaintCx, Widget, panel};
 use std::cell::Cell;
 
@@ -28,6 +32,59 @@ impl Widget for ScaleProbe {
     }
 
     fn paint(&self, _: &PaintCx<'_>, _: &mut Vec<PaintOp>) {}
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn devtools_can_replay_external_content_from_before_a_remount() {
+    struct View(u64);
+
+    impl Widget for View {
+        fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
+            out.push(PaintOp::External {
+                rect: cx.rect,
+                radius: Corners::ZERO,
+                id: cx.register_external(Rc::new(External::new(7, self.0, None, None))),
+            });
+        }
+    }
+
+    fn registration(list: &DisplayList) -> ExternalId {
+        let [DisplayItem::Op(PaintOp::External { id, .. })] = list.items() else {
+            panic!("the view paints one external operation");
+        };
+        *id
+    }
+
+    let mut app = App::new(config(1.0), || Element::new(View(1)));
+    let frame = app.frame();
+    let old = registration(frame.list);
+    assert_eq!(
+        frame.externals.get(old).map(|content| content.generation),
+        Some(1)
+    );
+    let snapshot = frame.externals.clone();
+
+    app.remount(|| Element::new(View(2)));
+    app.remount(|| Element::new(View(3)));
+    assert_eq!(registration(app.display_list()), old);
+    assert_eq!(
+        app.externals().get(old).map(|content| content.generation),
+        Some(1)
+    );
+
+    let frame = app.frame();
+    let new = registration(frame.list);
+    assert_eq!(
+        frame.externals.get(new).map(|content| content.generation),
+        Some(3)
+    );
+    assert!(app.externals().get(old).is_none());
+    assert_eq!(
+        app.externals().get(new).map(|content| content.generation),
+        Some(3)
+    );
+    assert_eq!(snapshot.get(old).map(|content| content.generation), Some(1));
 }
 
 #[test]

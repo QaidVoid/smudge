@@ -2,13 +2,18 @@
 //! damaged rectangles of each one.
 
 use smudge_core::app::FrameOutput;
-use smudge_core::geometry::{PixelRect, Point};
+use smudge_core::geometry::{Color, PixelRect, Point};
 use smudge_core::paint::DisplayItem;
 use smudge_core::renderer::Renderer;
 use tiny_skia::Pixmap;
 
-use crate::draw::{Canvas, Layers, RasterPlan, Step, Surface, Walked, walk};
+use crate::draw::{Canvas, GlyphMasks, Layers, RasterPlan, Step, Surface, Walked, walk};
 use crate::glyph_cache::GlyphCache;
+use crate::xrgb::to_xrgb;
+
+#[cfg(not(target_family = "wasm"))]
+#[path = "parallel.rs"]
+mod parallel;
 
 /// A renderer that keeps a premultiplied RGBA surface between frames and
 /// repaints only the damaged rectangles of each frame.
@@ -23,17 +28,20 @@ use crate::glyph_cache::GlyphCache;
 /// with the surface, so a glyph is rasterized once no matter how often it is
 /// repainted.
 ///
-/// A frame allocates nothing once the surface has seen a frame like it: the
-/// per frame plan of drawable operations reuses its buffers, the layers that
-/// groups draw into reuse theirs, and a glyph seen before comes from the
-/// cache.
+/// The raster plan, group layers and path scratch are reused across frames.
+/// On native targets, damage of at least 500,000 physical pixels can use
+/// up to four threads, including the caller. External images always draw on
+/// the caller. When they are inside opacity groups or under later drawing
+/// in the damage, the entire repaint stays serial. Complex overlapping damage
+/// can also stay serial when it cannot be partitioned or replayed without
+/// changing the result. WebAssembly always renders on the caller.
 ///
 /// # Examples
 ///
 /// ```
 /// use smudge_core::app::FrameOutput;
 /// use smudge_core::geometry::{Color, PixelRect};
-/// use smudge_core::paint::DisplayList;
+/// use smudge_core::paint::{DisplayList, ExternalTable};
 /// use smudge_cpu::CpuRenderer;
 ///
 /// let mut renderer = CpuRenderer::new(4, 4);
@@ -47,6 +55,7 @@ use crate::glyph_cache::GlyphCache;
 ///
 /// renderer.render(&FrameOutput {
 ///     list: &list,
+///     externals: &ExternalTable::default(),
 ///     damage: &damage,
 ///     full: true,
 ///     clear_color: Color::WHITE,
@@ -71,11 +80,53 @@ pub(crate) struct Painter {
     /// The display list's drawable operations and groups of the frame being
     /// repainted, with their buffers reused between frames.
     plan: RasterPlan,
-    /// The layers groups draw into, with their buffers reused between frames.
+    /// The scratch for work performed by the caller.
+    scratch: Scratch,
+    /// The scratch kept for spawned band workers.
+    #[cfg(not(target_family = "wasm"))]
+    workers: [Scratch; parallel::MAX_WORKERS - 1],
+    /// Visible external image operations collected in paint order.
+    #[cfg(not(target_family = "wasm"))]
+    external_tail: Vec<crate::draw::PlannedOp>,
+}
+
+/// Buffers that can be reused between paint regions and frames.
+struct Scratch {
     layers: Layers,
-    /// The pixels a path is rasterized into before it blends, reused
-    /// between paths and frames.
     paths: Vec<u8>,
+}
+
+impl Scratch {
+    /// Creates empty paint scratch for the caller or one worker.
+    fn new() -> Self {
+        Self {
+            layers: Layers::new(),
+            paths: Vec::new(),
+        }
+    }
+}
+
+/// The final format of the caller's surface.
+#[derive(Copy, Clone)]
+pub(crate) enum Format {
+    /// Preserve the premultiplied bytes computed while drawing.
+    Rgba,
+    /// Rewrite the painted pixels into window buffer words.
+    Xrgb,
+}
+
+impl Format {
+    /// Converts `rect` on the canvas, relative to the start of its backing slice.
+    fn finish(self, canvas: &mut Canvas<'_>, rect: PixelRect) {
+        if matches!(self, Self::Xrgb) {
+            let local = PixelRect {
+                x: rect.x - canvas.left,
+                y: rect.y - canvas.top,
+                ..rect
+            };
+            to_xrgb(canvas.pixels, canvas.width, local);
+        }
+    }
 }
 
 impl Painter {
@@ -84,17 +135,16 @@ impl Painter {
         Painter {
             glyphs: GlyphCache::new(),
             plan: RasterPlan::new(),
-            layers: Layers::new(),
-            paths: Vec::new(),
+            scratch: Scratch::new(),
+            #[cfg(not(target_family = "wasm"))]
+            workers: std::array::from_fn(|_| Scratch::new()),
+            #[cfg(not(target_family = "wasm"))]
+            external_tail: Vec::new(),
         }
     }
 
-    /// Clears and repaints each rectangle of [`FrameOutput::damage`] in
-    /// `pixels`, a premultiplied RGBA8 surface of `width` by `height` pixels,
-    /// and hands each rectangle to `finish` once it is painted.
-    ///
-    /// A rectangle reads and writes only its own pixels, so `finish` may
-    /// rewrite them in another format before the next rectangle is painted.
+    /// Clears and repaints the damage and reports how many threads painted it.
+    /// `limit` overrides automatic worker selection when supplied.
     ///
     /// # Panics
     ///
@@ -106,8 +156,9 @@ impl Painter {
         width: u32,
         height: u32,
         frame: &FrameOutput<'_>,
-        mut finish: impl FnMut(&mut [u8], PixelRect),
-    ) {
+        format: Format,
+        limit: Option<usize>,
+    ) -> usize {
         for rect in frame.damage {
             assert!(
                 inside_surface(*rect, width, height),
@@ -116,54 +167,96 @@ impl Painter {
             );
         }
         if pixels.is_empty() || frame.damage.is_empty() {
-            return;
+            return 1;
         }
-        let mut canvas = Canvas {
-            pixels,
+        let surface = Surface {
             width,
-            left: 0,
-            top: 0,
-            surface: (width, height),
+            height,
             scale: frame.scale,
-            glyphs: &mut self.glyphs,
-            paths: &mut self.paths,
         };
-        // A group needs the pixels all its operations cover before it can
-        // draw, which only the plan collects.
-        let grouped = frame
-            .list
-            .items()
-            .iter()
-            .any(|item| matches!(item, DisplayItem::PushGroup(_)));
-        match frame.damage {
-            [rect] if !grouped => {
-                // One rectangle repaints in a single walk, without collecting
-                // the operations first.
-                paint_single(
-                    &mut canvas,
-                    &mut self.plan.clips,
-                    &mut self.plan.offsets,
-                    frame,
-                    *rect,
-                    height,
-                );
-                finish(canvas.pixels, *rect);
-            }
-            damage => {
-                self.plan
-                    .build(frame.list.items(), frame.scale, width, height);
-                for &rect in damage {
-                    paint_rect(
-                        &mut canvas,
-                        &mut self.layers,
-                        frame,
-                        self.plan.steps(),
-                        rect,
-                    );
-                    finish(canvas.pixels, rect);
-                }
-            }
+        #[cfg(not(target_family = "wasm"))]
+        let bands = parallel::Bands::new(surface, frame.damage, limit);
+        #[cfg(not(target_family = "wasm"))]
+        let parallel = bands.is_some();
+        #[cfg(target_family = "wasm")]
+        let parallel = {
+            let _ = limit;
+            false
+        };
+        let items = frame.list.items();
+        if !parallel
+            && let [rect] = frame.damage
+            && !items
+                .iter()
+                .any(|item| matches!(item, DisplayItem::PushGroup(_)))
+        {
+            let mut canvas = serial_canvas(
+                pixels,
+                surface,
+                frame,
+                &mut self.glyphs,
+                &mut self.scratch.paths,
+            );
+            paint_single(
+                &mut canvas,
+                &mut self.plan.clips,
+                &mut self.plan.offsets,
+                frame,
+                *rect,
+                height,
+            );
+            format.finish(&mut canvas, *rect);
+            return 1;
         }
+
+        self.plan.build(items, frame.scale, width, height);
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(bands) = bands
+            && let Some(workers) = self.paint_bands(pixels, surface, frame, format, bands)
+        {
+            return workers;
+        }
+
+        let mut canvas = serial_canvas(
+            pixels,
+            surface,
+            frame,
+            &mut self.glyphs,
+            &mut self.scratch.paths,
+        );
+        for &rect in frame.damage {
+            paint_rect(
+                &mut canvas,
+                &mut self.scratch.layers,
+                items,
+                frame.clear_color,
+                self.plan.steps(),
+                rect,
+            );
+            format.finish(&mut canvas, rect);
+        }
+        1
+    }
+}
+
+/// Borrows the cache and scratch for painting the whole surface on the caller.
+fn serial_canvas<'a>(
+    pixels: &'a mut [u8],
+    surface: Surface,
+    frame: &FrameOutput<'a>,
+    glyphs: &'a mut GlyphCache,
+    paths: &'a mut Vec<u8>,
+) -> Canvas<'a> {
+    Canvas {
+        pixels,
+        width: surface.width,
+        left: 0,
+        top: 0,
+        surface: (surface.width, surface.height),
+        scale: surface.scale,
+        glyphs: GlyphMasks::Live(glyphs),
+        externals: Some(frame.externals),
+        paths,
     }
 }
 
@@ -209,9 +302,31 @@ impl CpuRenderer {
     /// That is a broken invariant of the caller, not input from outside the
     /// library.
     pub fn render(&mut self, frame: &FrameOutput<'_>) {
+        self.render_internal(frame, None);
+    }
+
+    /// Repaints with an explicit worker limit and returns the number of paint
+    /// threads used, including the caller. A limit below two forces serial
+    /// drawing. Limits above four are capped at four. Damage and ordering
+    /// constraints still apply, and WebAssembly always returns one.
+    ///
+    /// This testing and benchmarking entry point does not query available
+    /// parallelism. Use [`Self::render`] for automatic selection.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the damage reaches outside the surface, as in [`Self::render`].
+    #[doc(hidden)]
+    pub fn render_with_workers(&mut self, frame: &FrameOutput<'_>, limit: usize) -> usize {
+        self.render_internal(frame, Some(limit))
+    }
+
+    /// Repaints the surface with automatic or explicit worker selection.
+    fn render_internal(&mut self, frame: &FrameOutput<'_>, limit: Option<usize>) -> usize {
         let (width, height) = (self.width(), self.height());
         let pixels = self.pixmap.as_mut().map_or(&mut [][..], Pixmap::data_mut);
-        self.painter.paint(pixels, width, height, frame, |_, _| {});
+        self.painter
+            .paint(pixels, width, height, frame, Format::Rgba, limit)
     }
 
     /// Returns the surface width in physical pixels.
@@ -266,12 +381,12 @@ fn inside_surface(rect: PixelRect, width: u32, height: u32) -> bool {
 fn paint_rect(
     canvas: &mut Canvas<'_>,
     layers: &mut Layers,
-    frame: &FrameOutput<'_>,
+    items: &[DisplayItem],
+    clear: Color,
     plan: &[Step],
     rect: PixelRect,
 ) {
-    canvas.clear(rect, frame.clear_color);
-    let items = frame.list.items();
+    canvas.clear(rect, clear);
     for step in plan {
         match *step {
             Step::Op(planned) => {

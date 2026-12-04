@@ -18,6 +18,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use parley::FontFamily;
 use parley::FontWeight;
@@ -77,7 +78,7 @@ pub struct Label {
     /// request never depends on the width other calls measured at.
     min_content: Option<Size>,
     /// The glyph runs of the current layout, with the origin and the resolved
-    /// color they were built at. Paint operations share them through an `Rc`.
+    /// color they were built at. Paint operations share them through an `Arc`.
     runs: RefCell<Option<CachedRuns>>,
     /// The font generation the shaped text was laid out under.
     font_generation: u64,
@@ -184,7 +185,7 @@ struct CachedRuns {
     /// The color every run was built with.
     color: Color,
     /// The runs, shared by the paint operations that show them.
-    runs: Vec<Rc<GlyphRun>>,
+    runs: Vec<Arc<GlyphRun>>,
 }
 
 impl Label {
@@ -389,7 +390,7 @@ impl Label {
             let runs = layout
                 .glyph_runs_at(origin, color)
                 .into_iter()
-                .map(Rc::new)
+                .map(Arc::new)
                 .collect();
             *cache = Some(CachedRuns {
                 origin,

@@ -2,6 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use smudge_core::input::{Handled, InputEvent, Key, KeyEvent, Modifiers};
 use smudge_core::reactive::{RwSignal, prelude::*};
@@ -448,7 +449,7 @@ fn multibyte_selection_clamps_both_ends_and_preserves_direction() {
 }
 
 /// Reads shared glyph runs without accessing the editing widget's state.
-fn area_glyph_handles(harness: &mut Harness) -> Vec<Rc<smudge_core::paint::GlyphRun>> {
+fn area_glyph_handles(harness: &mut Harness) -> Vec<Arc<smudge_core::paint::GlyphRun>> {
     harness
         .app()
         .frame()
@@ -457,7 +458,7 @@ fn area_glyph_handles(harness: &mut Harness) -> Vec<Rc<smudge_core::paint::Glyph
         .iter()
         .filter_map(|item| match item {
             smudge_core::paint::DisplayItem::Op(smudge_core::paint::PaintOp::Glyphs(run)) => {
-                Some(Rc::clone(run))
+                Some(Arc::clone(run))
             }
             _ => None,
         })
@@ -731,9 +732,9 @@ fn editing_one_highlighted_paragraph_reuses_other_paragraph_runs() {
     assert_eq!(value.get(), "/ax\n/b\n/c");
     let after = area_glyph_handles(&mut harness);
     assert_eq!(after.len(), 3);
-    assert!(!Rc::ptr_eq(&before[0], &after[0]));
+    assert!(!Arc::ptr_eq(&before[0], &after[0]));
     for index in 1..3 {
-        assert!(Rc::ptr_eq(&before[index], &after[index]));
+        assert!(Arc::ptr_eq(&before[index], &after[index]));
     }
     let dark = Theme::dark();
     let accent = dark.color(ColorToken::ACCENT);
@@ -743,7 +744,7 @@ fn editing_one_highlighted_paragraph_reuses_other_paragraph_runs() {
     let themed = area_glyph_handles(&mut harness);
     assert_eq!(themed.len(), 3);
     for (previous, current) in after.iter().zip(&themed) {
-        assert!(!Rc::ptr_eq(previous, current));
+        assert!(!Arc::ptr_eq(previous, current));
         assert_eq!(current.color, accent);
     }
 }

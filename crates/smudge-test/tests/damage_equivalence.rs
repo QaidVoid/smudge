@@ -44,6 +44,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
@@ -829,7 +830,7 @@ impl Widget for TextBlock {
         }
         let layout = &cache.as_ref().expect("the layout was just built").1;
         for run in layout.glyph_runs_at(cx.rect.origin(), self.color) {
-            out.push(PaintOp::Glyphs(Rc::new(run)));
+            out.push(PaintOp::Glyphs(Arc::new(run)));
         }
     }
 }

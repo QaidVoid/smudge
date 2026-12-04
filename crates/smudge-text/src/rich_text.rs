@@ -17,6 +17,7 @@ use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use parley::{FontFamily, FontWeight};
 use smudge_core::element::{Element, Value};
@@ -643,7 +644,7 @@ impl Widget for RichText {
             let mut ops: Vec<PaintOp> = self.image_ops(layout, origin);
             ops.extend(
                 runs.into_iter()
-                    .map(|run: GlyphRun| PaintOp::Glyphs(Rc::new(run))),
+                    .map(|run: GlyphRun| PaintOp::Glyphs(Arc::new(run))),
             );
             ops.extend(
                 underlines

@@ -4,12 +4,12 @@
 //! [`CpuRenderer`] shows once its alpha is dropped, which is what a window
 //! presented before this renderer existed.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use smudge_core::app::FrameOutput;
 use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
 use smudge_core::image::Image;
-use smudge_core::paint::{DisplayList, PaintOp};
+use smudge_core::paint::{DisplayList, ExternalTable, PaintOp};
 use smudge_text::{TextLayout, TextStyle, TextSystem};
 
 use crate::{CpuRenderer, XrgbRenderer};
@@ -21,8 +21,14 @@ const SIZE: u32 = 48;
 const UNTOUCHED: u32 = 0xff12_3456;
 
 /// Builds a frame of `list` that repaints `damage` at `scale`.
-fn frame<'a>(list: &'a DisplayList, damage: &'a [PixelRect], scale: f32) -> FrameOutput<'a> {
+fn frame<'a>(
+    externals: &'a ExternalTable,
+    list: &'a DisplayList,
+    damage: &'a [PixelRect],
+    scale: f32,
+) -> FrameOutput<'a> {
     FrameOutput {
+        externals,
         list,
         damage,
         full: false,
@@ -73,7 +79,7 @@ fn scene(step: u32) -> DisplayList {
         x: 4.0 + shift,
         y: 14.0,
     });
-    list.push_op(PaintOp::Glyphs(Rc::new(run)));
+    list.push_op(PaintOp::Glyphs(Arc::new(run)));
     list.pop_offset();
     list.push_clip(Rect::new(18.0, 16.0, 31.0, 31.0));
     list.push_op(PaintOp::Image {
@@ -107,7 +113,7 @@ fn checker() -> Image {
 /// premultiplied pixels of [`CpuRenderer`] as `0x00RRGGBB` words.
 fn full_repaint(list: &DisplayList, scale: f32) -> Vec<u32> {
     let mut renderer = CpuRenderer::new(SIZE, SIZE);
-    renderer.render(&frame(list, &[whole()], scale));
+    renderer.render(&frame(&ExternalTable::default(), list, &[whole()], scale));
     renderer
         .pixels()
         .as_chunks::<4>()
@@ -137,7 +143,10 @@ fn a_full_frame_fills_the_buffer_like_a_full_repaint() {
         let mut renderer = XrgbRenderer::new(SIZE, SIZE);
         let mut buffer = vec![UNTOUCHED; (SIZE * SIZE) as usize];
 
-        renderer.render_into(&frame(&list, &[whole()], scale), &mut buffer);
+        renderer.render_into(
+            &frame(&ExternalTable::default(), &list, &[whole()], scale),
+            &mut buffer,
+        );
 
         assert_eq!(
             first_difference(&buffer, &full_repaint(&list, scale)),
@@ -173,11 +182,17 @@ fn damaged_frames_keep_the_buffer_equal_to_a_full_repaint() {
     ];
     let mut renderer = XrgbRenderer::new(SIZE, SIZE);
     let mut buffer = vec![UNTOUCHED; (SIZE * SIZE) as usize];
-    renderer.render_into(&frame(&scene(0), &[whole()], 1.0), &mut buffer);
+    renderer.render_into(
+        &frame(&ExternalTable::default(), &scene(0), &[whole()], 1.0),
+        &mut buffer,
+    );
 
     for step in 1..8 {
         let list = scene(step);
-        renderer.render_into(&frame(&list, &damage, 1.0), &mut buffer);
+        renderer.render_into(
+            &frame(&ExternalTable::default(), &list, &damage, 1.0),
+            &mut buffer,
+        );
 
         assert_eq!(
             first_difference(&buffer, &full_repaint(&list, 1.0)),
@@ -199,7 +214,10 @@ fn pixels_outside_the_damage_keep_the_buffer_contents() {
         height: 9,
     };
 
-    renderer.render_into(&frame(&list, &[rect], 1.0), &mut buffer);
+    renderer.render_into(
+        &frame(&ExternalTable::default(), &list, &[rect], 1.0),
+        &mut buffer,
+    );
 
     for (index, &pixel) in buffer.iter().enumerate() {
         let (x, y) = (index as u32 % SIZE, index as u32 / SIZE);
@@ -216,5 +234,71 @@ fn render_panics_when_the_buffer_has_another_size() {
     let mut renderer = XrgbRenderer::new(SIZE, SIZE);
     let mut buffer = vec![0; 10];
 
-    renderer.render_into(&frame(&list, &[whole()], 1.0), &mut buffer);
+    renderer.render_into(
+        &frame(&ExternalTable::default(), &list, &[whole()], 1.0),
+        &mut buffer,
+    );
+}
+
+#[test]
+#[cfg(not(target_family = "wasm"))]
+fn banded_xrgb_converts_overlapping_damage_and_leaves_other_words_alone() {
+    use super::Format;
+
+    let width = 1024;
+    let height = 640;
+    let list = scene(3);
+    let externals = ExternalTable::default();
+    let damage = [
+        PixelRect {
+            x: 3,
+            y: 12,
+            width: 1000,
+            height: 512,
+        },
+        PixelRect {
+            x: 800,
+            y: 259,
+            width: 213,
+            height: 307,
+        },
+    ];
+    let frame = FrameOutput {
+        clear_color: Color::rgba(17, 36, 237, 211),
+        ..frame(&externals, &list, &damage, 1.0)
+    };
+
+    let mut serial = XrgbRenderer::new(width, height);
+    let mut expected = vec![UNTOUCHED; (width * height) as usize];
+    assert_eq!(
+        serial.painter.paint(
+            bytemuck::cast_slice_mut(&mut expected),
+            width,
+            height,
+            &frame,
+            Format::Xrgb,
+            Some(1)
+        ),
+        1
+    );
+
+    let mut banded = XrgbRenderer::new(width, height);
+    let mut actual = vec![UNTOUCHED; (width * height) as usize];
+    assert_eq!(
+        banded.painter.paint(
+            bytemuck::cast_slice_mut(&mut actual),
+            width,
+            height,
+            &frame,
+            Format::Xrgb,
+            Some(4)
+        ),
+        4
+    );
+    assert_eq!(actual.iter().zip(&expected).position(|(a, b)| a != b), None);
+    let at = |x, y| actual[(x + y * width) as usize];
+    assert_eq!(at(805, 320), 0x000e_1ec4);
+    assert_eq!(at(1005, 550), 0x000e_1ec4);
+    assert_eq!(at(790, 550), UNTOUCHED);
+    assert_eq!(at(805, 0), UNTOUCHED);
 }

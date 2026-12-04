@@ -3,11 +3,11 @@
 //! Every test drives the public API, so what it checks is what a caller sees:
 //! the pixels of the surface after a frame.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use smudge_core::app::FrameOutput;
 use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
-use smudge_core::paint::{DisplayList, GlyphRun, PaintOp};
+use smudge_core::paint::{DisplayList, ExternalTable, GlyphRun, PaintOp};
 use smudge_text::{TextLayout, TextStyle, TextSystem};
 
 use crate::CpuRenderer;
@@ -27,6 +27,7 @@ const CLEAR: Color = Color::WHITE;
 /// Renders `list` for the physical rectangles in `damage`.
 fn render(renderer: &mut CpuRenderer, list: &DisplayList, damage: &[PixelRect], scale: f32) {
     renderer.render(&FrameOutput {
+        externals: &ExternalTable::default(),
         list,
         damage,
         full: false,
@@ -467,6 +468,7 @@ fn an_image_blends_over_a_translucent_surface() {
         height: 2,
     }];
     renderer.render(&FrameOutput {
+        externals: &ExternalTable::default(),
         list: &list,
         damage: &damage,
         full: true,
@@ -506,6 +508,7 @@ fn a_fully_transparent_texel_leaves_the_surface_alone() {
         height: 2,
     }];
     renderer.render(&FrameOutput {
+        externals: &ExternalTable::default(),
         list: &list,
         damage: &damage,
         full: true,
@@ -558,6 +561,7 @@ fn a_wide_image_indexes_rows_by_its_true_width() {
         height: 2,
     }];
     renderer.render(&FrameOutput {
+        externals: &ExternalTable::default(),
         list: &list,
         damage: &damage,
         full: true,
@@ -773,10 +777,10 @@ fn text_under_an_offset_draws_the_same_bytes_as_translated_text() {
 
     let mut list = DisplayList::new();
     list.push_offset(Point { x: 10.0, y: 12.0 });
-    list.push_op(PaintOp::Glyphs(Rc::new(run)));
+    list.push_op(PaintOp::Glyphs(Arc::new(run)));
     list.pop_offset();
     list.finish();
-    let translated = list_of(PaintOp::Glyphs(Rc::new(moved)));
+    let translated = list_of(PaintOp::Glyphs(Arc::new(moved)));
 
     let mut shifted = CpuRenderer::new(40, 40);
     render(&mut shifted, &list, &[surface(40)], 1.0);
@@ -889,6 +893,7 @@ fn groups_a_list_leaves_open_still_draw_their_inner_pixels() {
         height: 32,
     }];
     renderer.render(&FrameOutput {
+        externals: &ExternalTable::default(),
         list: &list,
         damage: &damage,
         full: true,
@@ -908,3 +913,7 @@ fn groups_a_list_leaves_open_still_draw_their_inner_pixels() {
         "the outer square drew"
     );
 }
+
+#[cfg(not(target_family = "wasm"))]
+#[path = "band_tests.rs"]
+mod bands;

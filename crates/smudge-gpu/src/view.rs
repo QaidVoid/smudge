@@ -87,6 +87,12 @@ impl Widget for GpuView {
         let right = cx.rect.x1 - cx.content.x1;
         let bottom = cx.rect.y1 - cx.content.y1;
         let inner = |radius: f32, a: f32, b: f32| (radius - a.max(b)).max(0.0);
+        let id = cx.register_external(Rc::new(External::new(
+            self.id,
+            self.generation,
+            self.fallback.clone(),
+            Some(Rc::clone(&self.source)),
+        )));
         out.push(PaintOp::External {
             rect: cx.content,
             radius: Corners {
@@ -95,12 +101,7 @@ impl Widget for GpuView {
                 bottom_right: inner(radius.bottom_right, right, bottom),
                 bottom_left: inner(radius.bottom_left, left, bottom),
             },
-            content: Rc::new(External::new(
-                self.id,
-                self.generation,
-                self.fallback.clone(),
-                Some(Rc::clone(&self.source)),
-            )),
+            id,
         });
     }
 }
@@ -262,7 +263,7 @@ impl Views {
         for frame in frames {
             self.visibility.reset(frame.scale, size);
             for item in frame.list.items() {
-                let DisplayItem::Op(PaintOp::External { rect, content, .. }) = item else {
+                let DisplayItem::Op(PaintOp::External { rect, id, .. }) = item else {
                     match item {
                         DisplayItem::PushClip(rect) => {
                             self.visibility.push_clip(*rect);
@@ -279,6 +280,9 @@ impl Views {
                 if self.visibility.shown(*rect).is_none() {
                     continue;
                 }
+                let Some(content) = frame.externals.get(*id) else {
+                    continue;
+                };
                 let Some(source) = content
                     .source
                     .as_ref()

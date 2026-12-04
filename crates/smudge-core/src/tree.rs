@@ -20,7 +20,7 @@ use crate::animation::{Presence, Spring, Transition};
 use crate::damage::DamageAccumulator;
 use crate::element::FocusTarget;
 use crate::geometry::{Point, Rect, Size};
-use crate::paint::PaintOp;
+use crate::paint::{ExternalTable, PaintOp};
 use crate::reactive::{Owner, RwSignal};
 use crate::semantics::{
     A11yChanges, Checked, Role, Semantics, SemanticsNode, SortDirection, ValueRange,
@@ -433,6 +433,8 @@ pub(crate) struct WidgetTree {
     overlay_count: u64,
     /// Nodes that need painting, in the order they were first marked.
     paint_queue: Vec<WidgetId>,
+    /// External content registered by cached node paints.
+    externals: ExternalTable,
     /// Whether any node needs a new layout pass.
     layout_dirty: bool,
     /// The painted bounds the next frame must repaint: the nodes removed
@@ -588,6 +590,7 @@ impl WidgetTree {
             overlays: Vec::new(),
             overlay_count: 0,
             paint_queue: Vec::new(),
+            externals: ExternalTable::default(),
             layout_dirty: false,
             pending_damage: Vec::new(),
             viewport: None,
@@ -634,6 +637,11 @@ impl WidgetTree {
             walk: Vec::new(),
             exited: Vec::new(),
         }
+    }
+
+    /// Returns the content associated with external operations in the list.
+    pub(crate) fn externals(&self) -> &ExternalTable {
+        &self.externals
     }
 
     /// Adds a node as [`WidgetTree::insert_owned`] does, with its owner under
@@ -953,6 +961,7 @@ impl WidgetTree {
             self.taffy
                 .remove(taffy)
                 .expect("every widget node has a live layout node");
+            self.externals.remove_widget(current);
             self.nodes.remove(current);
             removed_taffy.push(taffy);
         }

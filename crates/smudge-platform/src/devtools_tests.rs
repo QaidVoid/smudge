@@ -6,7 +6,7 @@ use smudge_core::app::{App, AppConfig, FrameOutput, RepaintMode};
 use smudge_core::element::Element;
 use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect, Size};
 use smudge_core::input::{Handled, InputEvent, Key, KeyEvent, Modifiers, PointerButton};
-use smudge_core::paint::{DisplayItem, DisplayList, PaintOp};
+use smudge_core::paint::{DisplayItem, DisplayList, ExternalTable, PaintOp};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{pct, px};
 use smudge_core::widget::Panel;
@@ -639,6 +639,7 @@ fn the_damage_tint_matches_the_fixed_damage_overlay_pixel_for_pixel() {
         for (list, damage) in [(boxed(from), &whole[..]), (boxed(to), &moved[..])] {
             let frame = FrameOutput {
                 list: &list,
+                externals: &ExternalTable::default(),
                 damage,
                 full: false,
                 clear_color: Color::WHITE,

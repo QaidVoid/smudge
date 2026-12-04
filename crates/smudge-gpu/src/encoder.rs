@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use smudge_core::app::FrameOutput;
 use smudge_core::geometry::{Color, Corners, Point, Rect};
-use smudge_core::paint::{DisplayItem, EMBOLDEN_MITER_LIMIT, FontBlob, PaintOp};
+use smudge_core::paint::{DisplayItem, EMBOLDEN_MITER_LIMIT, ExternalTable, FontBlob, PaintOp};
 use smudge_core::path::{
     FillRule, LineCap, LineJoin, Path, PathPaint, Segment, Stroke as PathStroke,
 };
@@ -114,15 +114,7 @@ impl Encoder {
         let mut groups = 0usize;
         for item in frame.list.items() {
             match item {
-                DisplayItem::Op(op) => encode_op(
-                    &mut self.scene,
-                    &mut self.fonts,
-                    &mut self.ring,
-                    &mut self.images,
-                    &self.views,
-                    &self.visibility,
-                    op,
-                ),
+                DisplayItem::Op(op) => encode_op(self, frame.externals, op),
                 DisplayItem::PushClip(rect) => {
                     let clip = self.visibility.push_clip(*rect);
                     self.scene
@@ -245,15 +237,15 @@ impl Visibility {
 /// Image tinting isolates the cached image before applying source-in,
 /// so the tint cannot replace the backdrop. Its layer bounds extend one
 /// physical pixel past the image to avoid clipping fractional edges again.
-fn encode_op(
-    scene: &mut Scene,
-    fonts: &mut HashMap<(u64, u32), Option<FontData>>,
-    ring: &mut BezPath,
-    images: &mut ImageCache,
-    views: &Views,
-    visibility: &Visibility,
-    op: &PaintOp,
-) {
+fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
+    let Encoder {
+        scene,
+        fonts,
+        ring,
+        images,
+        views,
+        visibility,
+    } = encoder;
     let transform = visibility.transform();
     match *op {
         PaintOp::FillRect {
@@ -382,12 +374,11 @@ fn encode_op(
                 }
             }
         }
-        PaintOp::External {
-            rect,
-            radius,
-            ref content,
-        } => {
+        PaintOp::External { rect, radius, id } => {
             let Some(drawn) = visibility.shown(rect) else {
+                return;
+            };
+            let Some(content) = externals.get(id) else {
                 return;
             };
             if let Some(image) = views.image(content.id) {

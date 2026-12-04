@@ -10,7 +10,7 @@
 use std::ops::Range;
 
 use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
-use smudge_core::paint::{DisplayItem, GlyphRun, PaintOp};
+use smudge_core::paint::{DisplayItem, ExternalTable, GlyphRun, PaintOp};
 use smudge_core::path::{FillRule, LineCap, LineJoin, Path, PathPaint, Segment, Stroke};
 use smudge_core::style::Edges;
 
@@ -376,8 +376,8 @@ impl Layers {
                 }
                 None => {
                     let surface = PixelRect {
-                        x: 0,
-                        y: 0,
+                        x: base.left,
+                        y: base.top,
                         width: base.width,
                         height: (base.pixels.len() / 4 / base.width.max(1) as usize) as u32,
                     };
@@ -414,7 +414,8 @@ impl Layers {
             top: region.y,
             surface: base.surface,
             scale: base.scale,
-            glyphs: base.glyphs,
+            glyphs: base.glyphs.reborrow(),
+            externals: base.externals,
             paths: base.paths,
         };
         canvas.draw(op, area, offset);
@@ -450,6 +451,26 @@ fn composite(layer: &Layer, region: PixelRect, target: &mut [u8], target_region:
     }
 }
 
+/// Glyph access for serial drawing or a band with resident masks.
+pub(crate) enum GlyphMasks<'a> {
+    /// Serial drawing can rasterize cache misses.
+    Live(&'a mut GlyphCache),
+    /// Bands share one cache, warmed before dispatch.
+    #[cfg(not(target_family = "wasm"))]
+    Resident(&'a GlyphCache),
+}
+
+impl GlyphMasks<'_> {
+    /// Borrows the same cache for a layer drawn inside this canvas.
+    fn reborrow(&mut self) -> GlyphMasks<'_> {
+        match self {
+            Self::Live(cache) => GlyphMasks::Live(cache),
+            #[cfg(not(target_family = "wasm"))]
+            Self::Resident(cache) => GlyphMasks::Resident(cache),
+        }
+    }
+}
+
 /// The pixels a draw lands in and the scale that logical coordinates
 /// convert with.
 pub(crate) struct Canvas<'a> {
@@ -466,7 +487,9 @@ pub(crate) struct Canvas<'a> {
     /// Physical pixels per logical pixel.
     pub(crate) scale: f32,
     /// The cache of rasterized glyph masks, shared across frames.
-    pub(crate) glyphs: &'a mut GlyphCache,
+    pub(crate) glyphs: GlyphMasks<'a>,
+    /// The caller's external content. Worker canvases never hold the table.
+    pub(crate) externals: Option<&'a ExternalTable>,
     /// The pixels a path is rasterized into, shared across frames.
     pub(crate) paths: &'a mut Vec<u8>,
 }
@@ -566,12 +589,12 @@ impl Canvas<'_> {
                 tint,
             } => self.draw_image(maybe_translated(rect, offset), radius, image, tint, area),
             PaintOp::Path(ref paint) => self.draw_path(paint, area, offset),
-            PaintOp::External {
-                rect,
-                radius,
-                ref content,
-            } => {
-                if let Some(image) = &content.fallback {
+            PaintOp::External { rect, radius, id } => {
+                if let Some(image) = self
+                    .externals
+                    .and_then(|table| table.get(id))
+                    .and_then(|content| content.fallback.as_ref())
+                {
                     self.draw_image(maybe_translated(rect, offset), radius, image, None, area);
                 }
             }
@@ -791,64 +814,34 @@ impl Canvas<'_> {
     /// nothing, and so does a glyph whose mask, widened and slanted, would be
     /// wider or taller than the largest mask the cache rasterizes.
     fn draw_glyphs(&mut self, run: &GlyphRun, area: PixelRect, offset: Point) {
-        let size_px = run.size * self.scale;
-        if !run.size.is_finite()
-            || run.size <= 0.0
-            || !size_px.is_finite()
-            || size_px <= 0.0
-            || size_px > MAX_GLYPH_SIZE
-        {
+        let Some(placement) = GlyphPlacement::new(run, self.scale, offset) else {
             return;
-        }
-        // The size the masks are rasterized at, quantized to 1/64 of a pixel,
-        // is what the cache keys a glyph by.
-        let size = (size_px * 64.0).round() as i32;
-        if size <= 0 {
-            return;
-        }
-        let (embolden, skew) = run.synthesis();
-        let embolden = (embolden * self.scale * 64.0).round() as i32;
-        let skew = (skew * 64.0).round() as i32;
-        let instance = self.glyphs.instance(&run.coords);
+        };
         let Canvas {
             pixels,
             width,
             left,
             top,
-            scale,
             glyphs,
             ..
         } = self;
-        let scale = *scale;
-        let shift_x = offset.x * scale;
-        let shift_y = offset.y * scale;
-        for glyph in &run.glyphs {
-            let x = glyph.x * scale + shift_x;
-            let y = (glyph.y * scale + shift_y).round();
-            // Only positions far past any surface are skipped, so the integer
-            // placement below cannot overflow. A bearing is not bounded by
-            // the mask size, so nothing closer may be skipped, and the clip to
-            // `area` handles everything in between.
-            if !(-PLACEMENT_LIMIT..=PLACEMENT_LIMIT).contains(&x)
-                || !(-PLACEMENT_LIMIT..=PLACEMENT_LIMIT).contains(&y)
-            {
-                continue;
+        let instance = match glyphs {
+            GlyphMasks::Live(cache) => cache.instance(&run.coords),
+            #[cfg(not(target_family = "wasm"))]
+            GlyphMasks::Resident(cache) => {
+                let Some(instance) = cache.resident_instance(&run.coords) else {
+                    return;
+                };
+                instance
             }
-            let origin_x = x.floor();
-            let subpixel = ((x - origin_x) * 4.0) as u32 % 4;
-            let key = MaskKey {
-                font_id: run.font.id,
-                font_index: run.font.index,
-                glyph_id: glyph.id,
-                instance,
-                size,
-                embolden,
-                skew,
-                subpixel,
+        };
+        for (key, origin_x, y) in placement.positions(instance) {
+            let entry = match glyphs {
+                GlyphMasks::Live(cache) => cache.entry(key, &run.font, &run.coords),
+                #[cfg(not(target_family = "wasm"))]
+                GlyphMasks::Resident(cache) => cache.resident_entry(key),
             };
-            let Some(entry) = glyphs.entry(key, &run.font, &run.coords) else {
-                continue;
-            };
+            let Some(entry) = entry else { continue };
             let (mask_width, mask_height) = (entry.width(), entry.height());
             if mask_width == 0 || mask_height == 0 {
                 continue;
@@ -857,8 +850,8 @@ impl Canvas<'_> {
             // The mask is placed at the glyph's baseline origin, offset by its
             // bearings. Intersecting with `area` keeps every write inside the
             // run's ink bounds and the clip, which is what the damage covers.
-            let x0 = origin_x as i64 + i64::from(entry.left());
-            let y0 = y as i64 + i64::from(entry.top());
+            let x0 = origin_x + i64::from(entry.left());
+            let y0 = y + i64::from(entry.top());
             let x1 = x0 + i64::from(mask_width);
             let y1 = y0 + i64::from(mask_height);
             let ix0 = x0.max(i64::from(area.x));
@@ -987,6 +980,88 @@ impl Canvas<'_> {
     fn index(&self, x: u32, y: u32) -> usize {
         ((y - self.top) as usize * self.width as usize + (x - self.left) as usize) * 4
     }
+}
+
+/// The cache key and physical placement shared by warming and drawing a run.
+struct GlyphPlacement<'a> {
+    run: &'a GlyphRun,
+    scale: f32,
+    shift_x: f32,
+    shift_y: f32,
+    size: i32,
+    embolden: i32,
+    skew: i32,
+}
+
+impl<'a> GlyphPlacement<'a> {
+    /// Quantizes a drawable run's size and synthesis to the cache key units.
+    fn new(run: &'a GlyphRun, scale: f32, offset: Point) -> Option<Self> {
+        let size_px = run.size * scale;
+        if !run.size.is_finite()
+            || run.size <= 0.0
+            || !size_px.is_finite()
+            || size_px <= 0.0
+            || size_px > MAX_GLYPH_SIZE
+        {
+            return None;
+        }
+        let size = (size_px * 64.0).round() as i32;
+        if size <= 0 {
+            return None;
+        }
+        let (embolden, skew) = run.synthesis();
+        Some(Self {
+            run,
+            scale,
+            shift_x: offset.x * scale,
+            shift_y: offset.y * scale,
+            size,
+            embolden: (embolden * scale * 64.0).round() as i32,
+            skew: (skew * 64.0).round() as i32,
+        })
+    }
+
+    /// Yields the mask key and integer origin for each glyph that can be placed.
+    fn positions(&self, instance: u32) -> impl Iterator<Item = (MaskKey, i64, i64)> {
+        self.run.glyphs.iter().filter_map(move |glyph| {
+            let x = glyph.x * self.scale + self.shift_x;
+            let y = (glyph.y * self.scale + self.shift_y).round();
+            if !(-PLACEMENT_LIMIT..=PLACEMENT_LIMIT).contains(&x)
+                || !(-PLACEMENT_LIMIT..=PLACEMENT_LIMIT).contains(&y)
+            {
+                return None;
+            }
+            let origin_x = x.floor();
+            let key = MaskKey {
+                font_id: self.run.font.id,
+                font_index: self.run.font.index,
+                glyph_id: glyph.id,
+                instance,
+                size: self.size,
+                embolden: self.embolden,
+                skew: self.skew,
+                subpixel: ((x - origin_x) * 4.0) as u32 % 4,
+            };
+            Some((key, origin_x as i64, y as i64))
+        })
+    }
+}
+
+/// Warms all masks a band can read for `run`. An unreadable mask prevents dispatch.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn warm_glyphs(
+    cache: &mut GlyphCache,
+    run: &GlyphRun,
+    scale: f32,
+    offset: Point,
+) -> bool {
+    let Some(placement) = GlyphPlacement::new(run, scale, offset) else {
+        return true;
+    };
+    let instance = cache.instance(&run.coords);
+    placement
+        .positions(instance)
+        .all(|(key, _, _)| cache.entry(key, &run.font, &run.coords).is_some())
 }
 
 /// A rectangle in physical pixels whose corners are quarter ellipses.

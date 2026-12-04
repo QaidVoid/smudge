@@ -6,12 +6,12 @@
 //! scale and one at a fractional scale, where every logical coordinate lands
 //! between pixels.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use insta::assert_binary_snapshot;
 use smudge_core::app::FrameOutput;
 use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
-use smudge_core::paint::{DisplayItem, DisplayList, PaintOp};
+use smudge_core::paint::{DisplayItem, DisplayList, ExternalTable, PaintOp};
 use smudge_core::style::Edges;
 use smudge_cpu::CpuRenderer;
 use smudge_text::{FontFamily, FontWeight, TextLayout, TextStyle, TextSystem};
@@ -67,6 +67,7 @@ fn render(width: u32, height: u32, scale: f32) -> Vec<u8> {
         height,
     }];
     renderer.render(&FrameOutput {
+        externals: &ExternalTable::default(),
         list: &list,
         damage: &damage,
         full: true,
@@ -137,6 +138,7 @@ fn render_list(list: &DisplayList, width: u32, height: u32, scale: f32) -> Vec<u
         height,
     }];
     renderer.render(&FrameOutput {
+        externals: &ExternalTable::default(),
         list,
         damage: &damage,
         full: true,
@@ -189,7 +191,7 @@ fn text_scene() -> DisplayList {
         color: Color::WHITE,
     });
     for run in layout.glyph_runs_at(Point { x: 4.0, y: 4.0 }, Color::BLACK) {
-        list.push_op(PaintOp::Glyphs(Rc::new(run)));
+        list.push_op(PaintOp::Glyphs(Arc::new(run)));
     }
     list.finish();
     list
@@ -228,6 +230,7 @@ fn render_text(width: u32, height: u32, scale: f32) -> Vec<u8> {
         height,
     }];
     renderer.render(&FrameOutput {
+        externals: &ExternalTable::default(),
         list: &list,
         damage: &damage,
         full: true,
@@ -351,6 +354,7 @@ fn a_group_repainted_through_part_of_it_matches_a_full_repaint() {
             height: 32,
         }];
         renderer.render(&FrameOutput {
+            externals: &ExternalTable::default(),
             list: &list,
             damage: &damage,
             full: true,
@@ -369,6 +373,7 @@ fn a_group_repainted_through_part_of_it_matches_a_full_repaint() {
         height: 32,
     }];
     renderer.render(&FrameOutput {
+        externals: &ExternalTable::default(),
         list: &blank,
         damage: &everything,
         full: true,
@@ -384,6 +389,7 @@ fn a_group_repainted_through_part_of_it_matches_a_full_repaint() {
         height: 9,
     };
     renderer.render(&FrameOutput {
+        externals: &ExternalTable::default(),
         list: &list,
         damage: &[part],
         full: false,
@@ -434,7 +440,7 @@ fn render_variable_weights() -> (Vec<Vec<i16>>, Vec<u8>, Vec<u32>) {
         for run in layout.glyph_runs_at(origin, Color::BLACK) {
             assert_eq!(run.embolden, 0.0, "the weight axis draws the weight");
             coords.push(run.coords.clone());
-            list.push_op(PaintOp::Glyphs(Rc::new(run)));
+            list.push_op(PaintOp::Glyphs(Arc::new(run)));
         }
     }
     list.finish();
@@ -448,6 +454,7 @@ fn render_variable_weights() -> (Vec<Vec<i16>>, Vec<u8>, Vec<u32>) {
         height,
     }];
     renderer.render(&FrameOutput {
+        externals: &ExternalTable::default(),
         list: &list,
         damage: &damage,
         full: true,
@@ -505,6 +512,7 @@ fn render_border(widths: Edges<f32>, radius: f32) -> CpuRenderer {
     let (width, height) = (48, 40);
     let mut renderer = CpuRenderer::new(width, height);
     renderer.render(&FrameOutput {
+        externals: &ExternalTable::default(),
         list: &list,
         damage: &[PixelRect {
             x: 0,
@@ -613,6 +621,7 @@ fn border_pixels(list: &DisplayList, damage: Option<PixelRect>) -> Vec<u8> {
     let mut blank = DisplayList::new();
     blank.finish();
     renderer.render(&FrameOutput {
+        externals: &ExternalTable::default(),
         list: if damage.is_some() { &blank } else { list },
         damage: &[everything],
         full: true,
@@ -621,6 +630,7 @@ fn border_pixels(list: &DisplayList, damage: Option<PixelRect>) -> Vec<u8> {
     });
     if let Some(part) = damage {
         renderer.render(&FrameOutput {
+            externals: &ExternalTable::default(),
             list,
             damage: &[part],
             full: false,
@@ -738,7 +748,7 @@ fn path_scene() -> DisplayList {
 
     let point = |x: f32, y: f32| Point { x, y };
     let mut list = DisplayList::new();
-    let mut push = |paint: PathPaint| list.push_op(PaintOp::Path(Rc::new(paint)));
+    let mut push = |paint: PathPaint| list.push_op(PaintOp::Path(Arc::new(paint)));
     let star = |cx: f32, cy: f32| {
         Path::polygon((0..5).map(|index| {
             let angle =

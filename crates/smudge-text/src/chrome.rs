@@ -10,6 +10,7 @@
 use std::cell::{Cell, RefCell};
 use std::ops::{Range, RangeInclusive};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 
 use smudge_core::clipboard;
@@ -840,7 +841,7 @@ struct PaintedParagraph {
     stamp: u64,
     /// The runs, shared by the cache entries that reuse them and by the
     /// paint operations that show them.
-    runs: Rc<Vec<Rc<GlyphRun>>>,
+    runs: Rc<Vec<Arc<GlyphRun>>>,
 }
 
 /// Appends the glyph runs of the editor's text for the paragraphs whose
@@ -917,7 +918,7 @@ pub(crate) fn paint_paragraphs(
                 let runs = paragraph
                     .highlighted_glyph_runs_at(absolute, color, &local_highlights)
                     .into_iter()
-                    .map(Rc::new)
+                    .map(Arc::new)
                     .collect::<Vec<_>>();
                 (Rc::new(runs), local_highlights)
             }
@@ -956,7 +957,7 @@ struct CachedRuns {
     /// The color every run was built with.
     color: Color,
     /// The runs, shared by the paint operations that show them.
-    runs: Vec<Rc<GlyphRun>>,
+    runs: Vec<Arc<GlyphRun>>,
 }
 
 impl Placeholder {
@@ -1016,7 +1017,7 @@ impl Placeholder {
             let runs = layout
                 .glyph_runs_at(origin, color)
                 .into_iter()
-                .map(Rc::new)
+                .map(Arc::new)
                 .collect();
             self.runs = Some(CachedRuns {
                 origin,

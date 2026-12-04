@@ -2,7 +2,7 @@
 
 use smudge_core::app::FrameOutput;
 use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
-use smudge_core::paint::{DisplayList, PaintOp};
+use smudge_core::paint::{DisplayList, ExternalTable, PaintOp};
 
 use crate::{CpuRenderer, XrgbRenderer};
 
@@ -34,12 +34,14 @@ fn list_of(op: PaintOp) -> DisplayList {
 }
 
 fn frame<'a>(
+    externals: &'a ExternalTable,
     list: &'a DisplayList,
     damage: &'a [PixelRect],
     scale: f32,
     clear_color: Color,
 ) -> FrameOutput<'a> {
     FrameOutput {
+        externals,
         list,
         damage,
         full: false,
@@ -50,7 +52,13 @@ fn frame<'a>(
 
 fn render(op: PaintOp, scale: f32) -> CpuRenderer {
     let mut renderer = CpuRenderer::new(WIDTH, HEIGHT);
-    renderer.render(&frame(&list_of(op), &[FULL], scale, Color::TRANSPARENT));
+    renderer.render(&frame(
+        &ExternalTable::default(),
+        &list_of(op),
+        &[FULL],
+        scale,
+        Color::TRANSPARENT,
+    ));
     renderer
 }
 
@@ -202,8 +210,15 @@ fn shadow_replays_offsets_clips_groups_and_damage_on_both_surfaces() {
         },
     ];
     let mut expected = CpuRenderer::new(WIDTH, HEIGHT);
-    expected.render(&frame(&translated, &[FULL], 1.25, Color::WHITE));
-    let tiled_frame = frame(&scoped, &tiles, 1.25, Color::WHITE);
+    expected.render(&frame(
+        &ExternalTable::default(),
+        &translated,
+        &[FULL],
+        1.25,
+        Color::WHITE,
+    ));
+    let externals = ExternalTable::default();
+    let tiled_frame = frame(&externals, &scoped, &tiles, 1.25, Color::WHITE);
     let mut tiled = CpuRenderer::new(WIDTH, HEIGHT);
     tiled.render(&tiled_frame);
     assert!(

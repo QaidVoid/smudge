@@ -16,11 +16,14 @@
 //! A renderer skips items whose bounds miss the damaged area, so
 //! [`PaintOp::bounds`] must cover every pixel an operation can change.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::geometry::{Color, Corners, Point, Rect};
 use crate::style::Edges;
+use crate::tree::WidgetId;
 
 /// The bytes of one font file, shared by every glyph run that uses it.
 ///
@@ -226,9 +229,9 @@ pub enum PaintOp {
     },
     /// A shaped run of glyphs, painted in one font, size and color.
     ///
-    /// The run is shared in an `Rc` so that rebuilding the display list for a
+    /// The run is shared in an `Arc` so that rebuilding the display list for a
     /// frame in which text did not change copies no glyph vectors.
-    Glyphs(Rc<GlyphRun>),
+    Glyphs(Arc<GlyphRun>),
     /// A premultiplied RGBA image stretched over a rounded rectangle.
     Image {
         /// Area the image stretches over.
@@ -243,7 +246,7 @@ pub enum PaintOp {
         tint: Option<Color>,
     },
     /// A path filled, stroked, or both, as its paint says.
-    Path(Rc<crate::path::PathPaint>),
+    Path(Arc<crate::path::PathPaint>),
     /// Content the app draws itself, stretched over a rounded rectangle: a
     /// texture the GPU renderer has the app draw, or the image the app
     /// draws on the CPU for the CPU renderer.
@@ -252,13 +255,16 @@ pub enum PaintOp {
         rect: Rect,
         /// The radius of each corner the content is rounded by.
         radius: Corners,
-        /// What draws the content.
-        content: Rc<External>,
+        /// The registration to look up in the frame's [`ExternalTable`].
+        id: ExternalId,
     },
 }
 
-/// Content an app draws itself rather than through paint operations, as
-/// [`PaintOp::External`] carries it.
+/// Content an app draws itself rather than through paint operations.
+///
+/// It stays in the frame's [`ExternalTable`] so the calling thread can draw
+/// it without requiring the source to be thread-safe. [`PaintOp::External`]
+/// carries only the registration ID.
 ///
 /// A renderer that can draw the content through `source` does, and draws
 /// it again whenever `generation` changes. Any other draws `fallback`, the
@@ -317,6 +323,109 @@ impl std::fmt::Debug for External {
             )
             .field("source", &self.source.is_some())
             .finish()
+    }
+}
+
+/// Identifies one registration of [`External`] content in an [`ExternalTable`].
+///
+/// Separate registrations get different IDs even when they share the same
+/// [`External::id`]. Use the content ID, not this registration ID, to cache
+/// the renderer's resources for the content across repaints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ExternalId(u64);
+
+static NEXT_EXTERNAL_ID: AtomicU64 = AtomicU64::new(1);
+
+/// The external content needed to replay a display list on the calling thread.
+///
+/// Cloning the table preserves its registrations and shares their content.
+/// Keep the table or its clone with the corresponding display list when
+/// retaining a frame for later replay.
+#[derive(Clone, Debug, Default)]
+pub struct ExternalTable {
+    entries: HashMap<ExternalId, Rc<External>>,
+    by_widget: HashMap<WidgetId, Vec<ExternalId>>,
+}
+
+impl ExternalTable {
+    /// Returns the content registered under `id`, or `None` if it is absent.
+    /// A renderer skips operations whose registrations are missing.
+    pub fn get(&self, id: ExternalId) -> Option<&External> {
+        self.entries.get(&id).map(Rc::as_ref)
+    }
+
+    /// Registers content for a hand-built frame and returns its new ID.
+    ///
+    /// A widget instead registers through
+    /// [`PaintCx::register_external`](crate::widget::PaintCx::register_external).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::rc::Rc;
+    /// use smudge_core::geometry::{Corners, Rect};
+    /// use smudge_core::paint::{DisplayList, External, ExternalTable, PaintOp};
+    ///
+    /// let mut externals = ExternalTable::default();
+    /// let id = externals.insert(Rc::new(External::new(1, 0, None, None)));
+    /// let mut list = DisplayList::new();
+    /// list.push_op(PaintOp::External {
+    ///     rect: Rect::new(0.0, 0.0, 8.0, 8.0),
+    ///     radius: Corners::ZERO,
+    ///     id,
+    /// });
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics if the process has exhausted its 64-bit registration IDs.
+    pub fn insert(&mut self, content: Rc<External>) -> ExternalId {
+        let mut raw = NEXT_EXTERNAL_ID.load(Ordering::Relaxed);
+        let id = loop {
+            let next = raw
+                .checked_add(1)
+                .expect("external registration IDs have not been exhausted");
+            match NEXT_EXTERNAL_ID.compare_exchange_weak(
+                raw,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break ExternalId(raw),
+                Err(current) => raw = current,
+            }
+        };
+        self.entries.insert(id, content);
+        id
+    }
+
+    /// Ties the new registration to the paint that produced it.
+    pub(crate) fn insert_for_widget(
+        &mut self,
+        owner: WidgetId,
+        content: Rc<External>,
+    ) -> ExternalId {
+        let id = self.insert(content);
+        self.by_widget.entry(owner).or_default().push(id);
+        id
+    }
+
+    /// Clears the last paint's registrations and keeps their index capacity.
+    pub(crate) fn repaint_widget(&mut self, owner: WidgetId) {
+        if let Some(ids) = self.by_widget.get_mut(&owner) {
+            for id in ids.drain(..) {
+                self.entries.remove(&id);
+            }
+        }
+    }
+
+    /// Releases the registrations of an unmounted widget and its index.
+    pub(crate) fn remove_widget(&mut self, owner: WidgetId) {
+        if let Some(ids) = self.by_widget.remove(&owner) {
+            for id in ids {
+                self.entries.remove(&id);
+            }
+        }
     }
 }
 

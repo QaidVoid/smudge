@@ -119,7 +119,7 @@ const ROW_ALIGNMENT: u32 = 256;
 /// # fn main() -> Result<(), smudge_gpu::GpuError> {
 /// use smudge_core::app::FrameOutput;
 /// use smudge_core::geometry::{Color, Corners, Rect};
-/// use smudge_core::paint::{DisplayList, PaintOp};
+/// use smudge_core::paint::{DisplayList, ExternalTable, PaintOp};
 /// use smudge_core::renderer::Renderer;
 /// use smudge_gpu::{GpuRenderer, device_limits, instance, wgpu};
 /// use futures_executor::block_on;
@@ -149,6 +149,7 @@ const ROW_ALIGNMENT: u32 = 256;
 /// list.finish();
 /// renderer.render(&FrameOutput {
 ///     list: &list,
+///     externals: &ExternalTable::default(),
 ///     damage: &[],
 ///     full: true,
 ///     clear_color: Color::WHITE,

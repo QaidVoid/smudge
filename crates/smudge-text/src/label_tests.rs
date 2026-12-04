@@ -3,6 +3,8 @@
 //! Every test installs a bundled-only system first, so no layout depends on
 //! the fonts installed on the machine running the tests.
 
+use std::cell::RefCell;
+
 use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::paint::PaintOp;
 use smudge_core::style::Style;
@@ -33,14 +35,8 @@ fn painted_glyphs(label: &Label) -> Vec<(u32, f32, f32)> {
     let style = Style::default();
     let theme = Theme::light();
     let rect = Rect::new(0.0, 0.0, 400.0, 200.0);
-    let cx = PaintCx {
-        rect,
-        content: rect,
-        style: &style,
-        theme: &theme,
-        now: 0.0,
-        reduced_motion: false,
-    };
+    let externals = RefCell::default();
+    let cx = PaintCx::synthetic(rect, rect, &style, &theme, 0.0, false, &externals);
     let mut ops = Vec::new();
     label.paint(&cx, &mut ops);
     ops.iter()
