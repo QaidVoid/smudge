@@ -6,26 +6,100 @@ use smudge_core::theme::ColorToken;
 use smudge_text::{Span, SpanStyle};
 
 #[cfg(feature = "syntax-highlighting")]
-use std::sync::OnceLock;
+use smudge_core::reactive::{provide_context, use_context};
+#[cfg(feature = "syntax-highlighting")]
+use std::sync::{Arc, OnceLock};
 #[cfg(feature = "syntax-highlighting")]
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxSet};
+
+/// The grammars code views built under the current owner highlight with.
+///
+/// Holds no set when none was provided, which stands for the bundled
+/// collection, so options that are never shown load nothing.
+#[derive(Clone, Default)]
+pub(crate) struct CodeSyntaxes {
+    #[cfg(feature = "syntax-highlighting")]
+    set: Option<Arc<SyntaxSet>>,
+}
+
+impl CodeSyntaxes {
+    /// Returns the set the closest ancestor provided with
+    /// [`provide_code_syntaxes`], or the bundled collection.
+    pub(crate) fn current() -> Self {
+        #[cfg(feature = "syntax-highlighting")]
+        if let Some(provided) = use_context::<CodeSyntaxes>() {
+            return provided;
+        }
+        Self::default()
+    }
+
+    /// Whether both name the same set.
+    #[cfg(feature = "syntax-highlighting")]
+    pub(crate) fn same(&self, other: &CodeSyntaxes) -> bool {
+        match (&self.set, &other.set) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    #[cfg(feature = "syntax-highlighting")]
+    fn resolve(&self) -> Arc<SyntaxSet> {
+        match &self.set {
+            Some(set) => Arc::clone(set),
+            None => bundled(),
+        }
+    }
+}
+
+/// Provides the grammars that code blocks, [`code_view`](crate::code_view)
+/// and [`diff_view`](crate::diff_view) built under the current owner
+/// highlight with.
+///
+/// `syntaxes` replaces the bundled collection for those views: a language it
+/// lacks renders plain. Views built elsewhere keep the bundled collection.
+/// A view reads the set when it is built, so a later call does not reach
+/// views that already exist. The set is the one of the [`syntect`] crate this
+/// crate re-exports, version 5.3. With the `syntax-highlighting` feature.
+///
+/// ```
+/// use smudge_markdown::syntect::dumps::from_dump_file;
+/// use smudge_markdown::syntect::parsing::SyntaxSet;
+/// use smudge_markdown::{code_view, provide_code_syntaxes};
+///
+/// let build = || {
+///     if let Ok(syntaxes) = from_dump_file::<SyntaxSet, _>("grammars.packdump") {
+///         provide_code_syntaxes(syntaxes);
+///     }
+///     code_view("fn main() {}\n", "rust")
+/// };
+/// ```
+#[cfg(feature = "syntax-highlighting")]
+pub fn provide_code_syntaxes(syntaxes: SyntaxSet) {
+    provide_context(CodeSyntaxes {
+        set: Some(Arc::new(syntaxes)),
+    });
+}
 
 /// A code block's syntax state, indexed by physical line.
 #[derive(Default)]
 pub(crate) struct Highlighter {
     #[cfg(feature = "syntax-highlighting")]
+    set: Option<Arc<SyntaxSet>>,
+    #[cfg(feature = "syntax-highlighting")]
     checkpoints: Vec<Checkpoint>,
 }
 
 impl Highlighter {
-    /// Starts a block with the named grammar, or plain monospace if none is available.
-    pub(crate) fn new(language: Option<&str>) -> Self {
+    /// Starts a block with the named grammar from `syntaxes`, or plain
+    /// monospace if none is available.
+    pub(crate) fn new(language: Option<&str>, syntaxes: &CodeSyntaxes) -> Self {
         #[cfg(feature = "syntax-highlighting")]
         if let Some(language) = language
             .map(str::trim)
             .filter(|language| !language.is_empty())
         {
-            let set = syntax_set();
+            let set = syntaxes.resolve();
             let token = match language.to_ascii_lowercase().as_str() {
                 "bash" | "sh" | "shell" => "Bourne Again Shell (bash)",
                 "csharp" => "C#",
@@ -39,16 +113,18 @@ impl Highlighter {
                 .find_syntax_by_token(token)
                 .filter(|syntax| !syntax.hidden && syntax.name != "Plain Text")
             {
+                let parser = ParseState::new(syntax);
                 return Self {
+                    set: Some(Arc::clone(&set)),
                     checkpoints: vec![Checkpoint {
-                        parser: ParseState::new(syntax),
+                        parser,
                         scopes: ScopeStack::new(),
                     }],
                 };
             }
         }
         #[cfg(not(feature = "syntax-highlighting"))]
-        let _ = language;
+        let _ = (language, syntaxes);
         Self::default()
     }
 
@@ -65,9 +141,9 @@ impl Highlighter {
     /// Styles the next physical line and keeps only the resulting state.
     pub(crate) fn advance(&mut self, text: &str) -> Rc<[Span]> {
         #[cfg(feature = "syntax-highlighting")]
-        if let Some(checkpoint) = self.checkpoints.last_mut() {
+        if let (Some(set), Some(checkpoint)) = (&self.set, self.checkpoints.last_mut()) {
             let mut next = checkpoint.clone();
-            if let Some(spans) = next.line(text, syntax_set()) {
+            if let Some(spans) = next.line(text, set) {
                 *checkpoint = next;
                 return spans;
             }
@@ -81,10 +157,12 @@ impl Highlighter {
     /// start again at its first changed line. A gap with no checkpoint is plain.
     pub(crate) fn line(&mut self, index: usize, text: &str) -> Rc<[Span]> {
         #[cfg(feature = "syntax-highlighting")]
-        if self.checkpoints.len() > index {
+        if let Some(set) = &self.set
+            && self.checkpoints.len() > index
+        {
             self.checkpoints.truncate(index + 1);
             let mut next = self.checkpoints[index].clone();
-            if let Some(spans) = next.line(text, syntax_set()) {
+            if let Some(spans) = next.line(text, set) {
                 self.checkpoints.push(next);
                 return spans;
             }
@@ -108,9 +186,9 @@ fn code_span(text: &str, token: Option<ColorToken>) -> Span {
 }
 
 #[cfg(feature = "syntax-highlighting")]
-fn syntax_set() -> &'static SyntaxSet {
-    static SET: OnceLock<SyntaxSet> = OnceLock::new();
-    SET.get_or_init(two_face::syntax::extra_newlines)
+fn bundled() -> Arc<SyntaxSet> {
+    static SET: OnceLock<Arc<SyntaxSet>> = OnceLock::new();
+    Arc::clone(SET.get_or_init(|| Arc::new(two_face::syntax::extra_newlines())))
 }
 
 #[cfg(all(test, feature = "syntax-highlighting"))]

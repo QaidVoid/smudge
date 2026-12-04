@@ -14,6 +14,7 @@ use pulldown_cmark::{
 
 use smudge_text::{Span, SpanStyle};
 
+use crate::highlight::CodeSyntaxes;
 #[cfg(feature = "syntax-highlighting")]
 use crate::highlight::Highlighter;
 
@@ -44,6 +45,7 @@ struct CodeStorage {
 #[cfg(feature = "syntax-highlighting")]
 struct CodeHighlights {
     language: String,
+    syntaxes: CodeSyntaxes,
     engine: Highlighter,
     lines: Vec<Rc<[Span]>>,
 }
@@ -87,7 +89,12 @@ impl CodeText {
 
     /// Renders one line as monospace spans, reusing highlighted spans even
     /// when the same block is shown again after leaving the viewport.
-    pub(crate) fn spans(&self, index: usize, language: Option<&str>) -> Rc<[Span]> {
+    pub(crate) fn spans(
+        &self,
+        index: usize,
+        language: Option<&str>,
+        syntaxes: &CodeSyntaxes,
+    ) -> Rc<[Span]> {
         #[cfg(feature = "syntax-highlighting")]
         if let Some(language) = language {
             let mut storage = self.0.borrow_mut();
@@ -98,11 +105,12 @@ impl CodeText {
             } = &mut *storage;
             if highlights
                 .as_ref()
-                .is_none_or(|cache| cache.language != language)
+                .is_none_or(|cache| cache.language != language || !cache.syntaxes.same(syntaxes))
             {
                 *highlights = Some(CodeHighlights {
                     language: language.to_owned(),
-                    engine: Highlighter::new(Some(language)),
+                    syntaxes: syntaxes.clone(),
+                    engine: Highlighter::new(Some(language), syntaxes),
                     lines: Vec::new(),
                 });
             }
@@ -120,7 +128,7 @@ impl CodeText {
             }
         }
         #[cfg(not(feature = "syntax-highlighting"))]
-        let _ = language;
+        let _ = (language, syntaxes);
         Rc::from([Span::new(
             self.line(index).unwrap_or_default(),
             SpanStyle {

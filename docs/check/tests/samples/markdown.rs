@@ -128,6 +128,21 @@ fn highlighted_code() {
 }
 
 #[test]
+fn your_own_grammars() {
+    use smudge::markdown::syntect::dumps::from_dump_file;
+    use smudge::markdown::syntect::parsing::SyntaxSet;
+    use smudge::markdown::{code_view, provide_code_syntaxes};
+    use smudge::prelude::px;
+
+    let build = || {
+        if let Ok(syntaxes) = from_dump_file::<SyntaxSet, _>("grammars.packdump") {
+            provide_code_syntaxes(syntaxes);
+        }
+        code_view("fn main() {}\n", "rust").height(px(240.0))
+    };
+}
+
+#[test]
 fn unified_diffs() {
     use smudge::markdown::{diff_view, diff_view_from_unified};
     use smudge::prelude::px;

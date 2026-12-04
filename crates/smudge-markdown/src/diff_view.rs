@@ -15,7 +15,7 @@ use smudge_text::{
 };
 use smudge_widgets::{row, virtual_list_keyed, virtual_list_with_width};
 
-use crate::highlight::Highlighter;
+use crate::highlight::{CodeSyntaxes, Highlighter};
 use crate::unified_diff::{DiffKind, DiffLine, DiffParseError, parse};
 
 /// Shows a unified line diff with line numbers and one row per source line.
@@ -302,6 +302,7 @@ impl Line {
 }
 
 struct SyntaxRows {
+    syntaxes: CodeSyntaxes,
     hunks: Vec<HunkSyntax>,
 }
 
@@ -332,7 +333,10 @@ impl SyntaxRows {
                 _ => {}
             }
         }
-        Self { hunks }
+        Self {
+            syntaxes: CodeSyntaxes::current(),
+            hunks,
+        }
     }
 
     fn row(&mut self, lines: &[Line], index: usize) -> Rc<[Span]> {
@@ -342,9 +346,9 @@ impl SyntaxRows {
             if let Some(hunk) = hunk.checked_sub(1).and_then(|i| self.hunks.get_mut(i))
                 && hunk.language.is_some()
             {
-                let cursor = hunk
-                    .cursor
-                    .get_or_insert_with(|| SyntaxCursor::new(hunk.language.as_deref()));
+                let cursor = hunk.cursor.get_or_insert_with(|| {
+                    SyntaxCursor::new(hunk.language.as_deref(), &self.syntaxes)
+                });
                 if cursor.new.is_active() {
                     let offset = index - hunk.start;
                     while cursor.rows.len() <= offset {
@@ -373,10 +377,10 @@ struct SyntaxCursor {
 }
 
 impl SyntaxCursor {
-    fn new(language: Option<&str>) -> Self {
+    fn new(language: Option<&str>, syntaxes: &CodeSyntaxes) -> Self {
         Self {
-            old: Highlighter::new(language),
-            new: Highlighter::new(language),
+            old: Highlighter::new(language, syntaxes),
+            new: Highlighter::new(language, syntaxes),
             rows: Vec::new(),
         }
     }

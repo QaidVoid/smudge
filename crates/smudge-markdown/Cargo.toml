@@ -27,6 +27,7 @@ proptest = "1.12.0"
 smudge-core = { path = "../smudge-core", features = ["devtools"] }
 smudge-image = { path = "../smudge-image", default-features = false, features = ["png"] }
 smudge-test = { path = "../smudge-test" }
+syntect = { version = "5.3.0", default-features = false, features = ["parsing", "dump-load", "regex-fancy", "default-syntaxes"] }
 
 [features]
 default = ["bundled-fonts"]

@@ -12,7 +12,7 @@ use smudge_text::{
 };
 use smudge_widgets::{virtual_list_keyed, virtual_list_with_width};
 
-use crate::highlight::Highlighter;
+use crate::highlight::{CodeSyntaxes, Highlighter};
 
 /// A selectable, read-only source viewer with virtualized lines.
 ///
@@ -97,6 +97,7 @@ impl IntoElement for CodeView {
                 };
                 let copy = source.clone();
                 let language = self.language.clone();
+                let syntaxes = CodeSyntaxes::current();
                 selection_scope(
                     {
                         let keys = keys.clone();
@@ -108,7 +109,7 @@ impl IntoElement for CodeView {
                         style.family = FontFamily::from(GenericFamily::Monospace);
                         let line_height = style.size * style.line_height;
                         let state = Rc::new(RefCell::new(Highlights {
-                            highlighter: Highlighter::new(Some(&language)),
+                            highlighter: Highlighter::new(Some(&language), &syntaxes),
                             source: None,
                             spans: Vec::new(),
                         }));

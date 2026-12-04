@@ -166,6 +166,33 @@ and `CODE_NUMBER`. Changing their values repaints without laying out the
 text again. A streaming append continues from cached state. Highlighting
 thousands of lines for the first time can take longer than one frame.
 
+### Your own grammars
+
+An app can give the highlighter its own syntax set, to add a language the
+bundled collection lacks or to share a set it already loads. Call
+`provide_code_syntaxes` while building a view. Fenced code, `code_view` and
+`diff_view` built under that owner then use the set, and a language it
+lacks stays plain. Views built elsewhere keep the bundled collection, which
+stays linked as the fallback. A view reads the set when it is built. The set
+is a `SyntaxSet` of the `syntect` crate, version 5.3, which
+`smudge::markdown::syntect` re-exports so the versions match. Build it from
+grammars that expect a trailing newline on each line, as syntect's
+`newlines` sets do.
+
+```rust
+use smudge::markdown::syntect::dumps::from_dump_file;
+use smudge::markdown::syntect::parsing::SyntaxSet;
+use smudge::markdown::{code_view, provide_code_syntaxes};
+use smudge::prelude::px;
+
+let build = || {
+    if let Ok(syntaxes) = from_dump_file::<SyntaxSet, _>("grammars.packdump") {
+        provide_code_syntaxes(syntaxes);
+    }
+    code_view("fn main() {}\n", "rust").height(px(240.0))
+};
+```
+
 ## Diff views
 
 Use `diff_view(old, new)` to compare two source strings, or

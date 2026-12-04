@@ -8,6 +8,7 @@ use smudge_test::Harness;
 use smudge_text::TextSystem;
 
 use super::{CodeLines, MarkdownOptions, markdown_blocks};
+use crate::highlight::CodeSyntaxes;
 use crate::model::{CodeText, LINE_READS};
 use crate::source::MarkdownSource;
 
@@ -47,9 +48,9 @@ fn code_lines_streamed_after_mount_are_disposed_with_their_block() {
         ..CodeLines::default()
     };
     let code = CodeText::from("first\n");
-    lines.update(Some((code.clone(), None)));
+    lines.update(Some((code.clone(), None)), &CodeSyntaxes::default());
     code.append("second\n");
-    lines.update(Some((code, None)));
+    lines.update(Some((code, None)), &CodeSyntaxes::default());
     let streamed = lines.texts[1].clone();
     let observer = Owner::new();
     let runs = Rc::new(Cell::new(0));

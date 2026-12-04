@@ -3,14 +3,14 @@ use super::*;
 #[test]
 fn missing_or_unknown_language_keeps_plain_monospace_text() {
     for language in [None, Some(""), Some("not-a-language")] {
-        assert_plain(Highlighter::new(language));
+        assert_plain(Highlighter::new(language, &CodeSyntaxes::default()));
     }
 }
 
 #[cfg(not(feature = "syntax-highlighting"))]
 #[test]
 fn known_language_stays_plain_when_highlighting_is_disabled() {
-    assert_plain(Highlighter::new(Some("rust")));
+    assert_plain(Highlighter::new(Some("rust"), &CodeSyntaxes::default()));
 }
 
 fn assert_plain(mut highlighter: Highlighter) {
@@ -51,7 +51,7 @@ fn all_six_scope_families_use_theme_tokens() {
     );
 
     let text = "fn greet() -> u32 { let s = \"🦀\"; 42 } // comment";
-    let spans = Highlighter::new(Some("rS")).line(0, text);
+    let spans = Highlighter::new(Some("rS"), &CodeSyntaxes::default()).line(0, text);
     for (needle, token) in [
         ("fn", C::CODE_KEYWORD),
         ("greet", C::CODE_FUNCTION),
@@ -171,7 +171,7 @@ fn embedded_grammars_color_tokens() {
 
 #[cfg(feature = "syntax-highlighting")]
 fn assert_fixture(lang: &str, lines: &str, needle: &str, token: ColorToken) {
-    let mut highlighter = Highlighter::new(Some(lang));
+    let mut highlighter = Highlighter::new(Some(lang), &CodeSyntaxes::default());
     let mut found = false;
     for (index, line) in lines.lines().enumerate() {
         let spans = highlighter.line(index, line);
@@ -187,7 +187,7 @@ fn assert_fixture(lang: &str, lines: &str, needle: &str, token: ColorToken) {
 #[test]
 fn append_and_suffix_replacement_resume_from_their_cached_line() {
     use ColorToken as C;
-    let mut highlighter = Highlighter::new(Some("rust"));
+    let mut highlighter = Highlighter::new(Some("rust"), &CodeSyntaxes::default());
     highlighter.line(0, "/* comment starts");
     let prior = "still a comment";
     assert_color(&highlighter.line(1, prior), prior, prior, C::CODE_COMMENT);
@@ -217,7 +217,7 @@ fn append_and_suffix_replacement_resume_from_their_cached_line() {
 #[test]
 fn physical_line_end_closes_line_comments_but_not_multiline_strings() {
     use ColorToken as C;
-    let mut highlighter = Highlighter::new(Some("python"));
+    let mut highlighter = Highlighter::new(Some("python"), &CodeSyntaxes::default());
     let comment = "# line comment 42";
     assert_color(
         &highlighter.line(0, comment),

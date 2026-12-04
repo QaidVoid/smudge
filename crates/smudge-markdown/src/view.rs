@@ -23,6 +23,7 @@ use smudge_widgets::{
     ScrollAxis, ScrollExt, button, canvas, image, row, scroll, virtual_column_keyed,
 };
 
+use crate::highlight::CodeSyntaxes;
 use crate::model::{CodeText, Inline, Node};
 use crate::source::{
     BlockKey, Leaf, MarkdownSource, children_at, inlines_at, leaf_at, node_at, node_start,
@@ -58,6 +59,8 @@ pub struct MarkdownOptions {
     code_header: bool,
     /// Whether a link shows its destination in a tooltip on hover.
     link_hints: bool,
+    /// The grammars code blocks highlight with, read when the view is built.
+    syntaxes: CodeSyntaxes,
 }
 
 impl MarkdownOptions {
@@ -208,7 +211,10 @@ pub fn markdown(source: &MarkdownSource, options: MarkdownOptions) -> Element<Pa
     let texts = source.clone();
     let rows = source.clone();
     let announce = options.announce;
-    let options = Rc::new(options);
+    let options = Rc::new(MarkdownOptions {
+        syntaxes: CodeSyntaxes::current(),
+        ..options
+    });
     let view = selection_scope_appending(
         move || keys.leaves(),
         move |leaf: &Leaf| texts.leaf_text(leaf),
@@ -285,7 +291,10 @@ pub fn markdown_blocks(source: &MarkdownSource, options: MarkdownOptions) -> Ele
     let texts = source.clone();
     let rows = source.clone();
     let announce = options.announce;
-    let options = Rc::new(options);
+    let options = Rc::new(MarkdownOptions {
+        syntaxes: CodeSyntaxes::current(),
+        ..options
+    });
     let view = selection_scope_appending(
         move || keys.leaves(),
         move |leaf: &Leaf| texts.leaf_text(leaf),
@@ -558,12 +567,13 @@ impl View {
         let at = Rc::clone(&path);
         let written = Rc::clone(&lines);
         let total = count.clone();
+        let syntaxes = self.options.syntaxes.clone();
         RenderEffect::new(move || {
             let code = nodes.with(|nodes| match node_at(nodes, &at) {
                 Some(Node::Code { text, language, .. }) => Some((text.clone(), language.clone())),
                 _ => None,
             });
-            let len = written.borrow_mut().update(code);
+            let len = written.borrow_mut().update(code, &syntaxes);
             if total.read(|total| *total != len) {
                 total.set(len);
             }
@@ -890,7 +900,11 @@ impl CodeLines {
     /// When `code` is the text read last time, appending left every line
     /// unchanged but the last one read, so only that line and the lines
     /// after it are read again. Otherwise every line is.
-    fn update(&mut self, code: Option<(CodeText, Option<String>)>) -> usize {
+    fn update(
+        &mut self,
+        code: Option<(CodeText, Option<String>)>,
+        syntaxes: &CodeSyntaxes,
+    ) -> usize {
         let len = code.as_ref().map_or(0, |(code, _)| code.lines_len());
         let appended = matches!((&self.code, &code),
             (Some((old, old_language)), Some((new, new_language)))
@@ -903,7 +917,7 @@ impl CodeLines {
         self.texts.truncate(len);
         if let Some((code, language)) = &code {
             for index in from..len {
-                let text = code.spans(index, language.as_deref());
+                let text = code.spans(index, language.as_deref(), syntaxes);
                 match self.texts.get(index) {
                     Some(line) => {
                         if line.read(|line| !Rc::ptr_eq(line, &text) && *line != text) {

@@ -22,6 +22,13 @@ mod view;
 
 pub use code_view::{CodeView, code_view};
 pub use diff_view::{DiffView, diff_view, diff_view_from_unified};
+#[cfg(feature = "syntax-highlighting")]
+pub use highlight::provide_code_syntaxes;
 pub use source::MarkdownSource;
 pub use unified_diff::DiffParseError;
 pub use view::{MarkdownOptions, markdown, markdown_blocks};
+
+/// The syntax highlighting crate whose `SyntaxSet` [`provide_code_syntaxes`]
+/// takes, version 5.3. With the `syntax-highlighting` feature.
+#[cfg(feature = "syntax-highlighting")]
+pub use syntect;
