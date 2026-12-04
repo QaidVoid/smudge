@@ -22,4 +22,9 @@ fn an_invalid_scene_shows_the_same_choices_as_help() {
         Some(help.as_str())
     );
     assert!(help.contains("s10|s11|s12|s13"));
+    let keys = help
+        .split_once("--scene ")
+        .and_then(|(_, flags)| flags.split_whitespace().next())
+        .expect("help lists scene keys after --scene");
+    assert!(keys.split('|').any(|key| key == "s16"));
 }

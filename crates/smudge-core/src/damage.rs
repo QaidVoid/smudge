@@ -1,52 +1,15 @@
-//! Damage accumulation and merging.
+//! Damage accumulation in physical pixel tiles.
 //!
-//! The paint pass reports what changed as logical rectangles. A renderer
-//! repaints each physical rectangle it is handed separately, so many small
-//! rectangles cost per-rectangle overhead while one large rectangle costs area.
-//! [`DamageAccumulator`] converts the logical rectangles to physical pixels,
-//! merges the pairs that are cheap to replace with their union, and falls back
-//! to a single full-surface rectangle once the damaged area grows large enough
-//! that separate rectangles stop paying for themselves.
-//!
-//! The cost of merging grows quickly with the number of input rectangles,
-//! because the merge compares every pair. On a scene of 600 boxes that all
-//! change on every frame, it takes about 1.5 percent of the frame. Damage that
-//! stays scattered past a fixed rectangle count skips the reduction that
-//! would shrink it and collapses to the full surface instead, because that
-//! reduction is cubic and soon costs more than a full repaint.
+//! The paint pass reports logical bounds and their clips. After rounding and
+//! clipping in physical pixels, the accumulator bounds damage within each
+//! touched tile. Runs of adjacent tiles share one repaint rectangle, and
+//! identical runs in consecutive rows can share it too.
 
 use crate::geometry::{PixelRect, Rect};
 
-/// How much larger a merged rectangle may be than the two it replaces before
-/// merging costs more area than it saves.
-///
-/// The benchmark suite tunes this value.
-const MERGE_SLACK: f64 = 1.3;
-
-/// The largest number of rectangles the output may hold.
-///
-/// The benchmark suite tunes this value.
-const MAX_RECTS: usize = 16;
-
-/// The fraction of the surface above which the output collapses to a single
-/// full-surface rectangle.
-///
-/// The benchmark suite tunes this value.
-const FULL_FRAME_RATIO: f64 = 0.6;
-
-/// The number of rectangles above which the output collapses to one
-/// full-surface rectangle instead of being reduced to [`MAX_RECTS`].
-///
-/// The reduction merges one pair at a time and searches every remaining pair
-/// for each merge, which is cubic in the number of rectangles. Measured in a
-/// release build on a frame that changed scattered boxes in a grid: the
-/// damage step spent about 46 ms on 500 rectangles, 291 ms on 1000 and 2.3 s
-/// on 2000, nearly all of it in the reduction. A full repaint of a
-/// 1920 by 1080 surface holding 600 rounded boxes costs about 3.7 ms on the
-/// same machine, so past this limit a full repaint is the cheaper choice,
-/// while at 64 rectangles the reduction still costs well under a
-/// millisecond.
-const REDUCE_LIMIT: usize = 64;
+const TILE_SIZE: u32 = 32;
+const MAX_GRID_TILES: u64 = 256 * 1024;
+const FULL_FRAME_RATIO: (u64, u64) = (3, 5);
 
 /// A logical rectangle a node painted, with the clip it was drawn under.
 ///
@@ -82,6 +45,12 @@ pub(crate) struct DamageAccumulator {
     /// The pixel area the rectangles covered after conversion and before the
     /// merge step, recorded by the last [`DamageAccumulator::finish`].
     pre_merge_pixels: u64,
+    /// Physical input rectangles retained separately from the merged output.
+    physical: Vec<PixelRect>,
+    /// Tile scratch reused across frames.
+    grid: TileGrid,
+    /// Sorted slab edges used for surfaces that exceed the tile table.
+    union_edges: Vec<u32>,
 }
 
 impl DamageAccumulator {
@@ -149,25 +118,14 @@ impl DamageAccumulator {
     /// Converts the collected rectangles to physical pixels, merges them, and
     /// clamps them to the surface.
     ///
-    /// Every returned rectangle is non-empty and inside the surface, and
-    /// together they cover every pixel the added rectangles touch. An empty
-    /// slice means nothing needs repainting.
+    /// Every returned rectangle is non-empty and inside the surface. They do
+    /// not overlap, and together they cover every pixel the inputs touch.
+    /// A single clipped rectangle passes through unchanged. With multiple
+    /// rectangles, the output becomes the full surface when the damage bounds
+    /// inside the tiles cover more than three fifths of the surface. A surface
+    /// too large for the tile table uses the exact union instead.
     ///
-    /// The output holds at most a fixed number of rectangles. Pairs whose union
-    /// is barely larger than the two of them are merged. Overlapping
-    /// rectangles are not always merged: two that cross, such as a wide bar
-    /// and a tall bar, stay separate because their union is mostly empty, and
-    /// a renderer then paints the pixels they share twice, with the same
-    /// result. Once the output covers more than a fixed fraction of the
-    /// surface, or the whole surface was marked with
-    /// [`DamageAccumulator::add_full`], the output is one rectangle covering
-    /// the surface. The same collapse happens when more rectangles survive the
-    /// merge than a fixed limit, because the reduction that would shrink them
-    /// costs more than repainting the surface.
-    ///
-    /// The returned slice is valid until the next call to
-    /// [`DamageAccumulator::clear`], and the internal buffers are reused, so
-    /// calling this on consecutive frames does not allocate.
+    /// The internal buffers are retained across frames.
     pub(crate) fn finish(
         &mut self,
         scale: f32,
@@ -175,6 +133,7 @@ impl DamageAccumulator {
         surface_height: u32,
     ) -> &[PixelRect] {
         self.out.clear();
+        self.grid.clear();
         self.pre_merge_pixels = 0;
         let Some(surface) = surface_rect(surface_width, surface_height) else {
             return &self.out;
@@ -202,10 +161,10 @@ impl DamageAccumulator {
         self.pre_merge_pixels = self
             .out
             .iter()
-            .map(|rect| u128::from(rect.area()))
-            .sum::<u128>()
-            .min(u128::from(u64::MAX)) as u64;
-        self.merge(surface);
+            .fold(0u64, |sum, rect| sum.saturating_add(rect.area()));
+        if self.out.len() > 1 {
+            self.merge(surface);
+        }
         &self.out
     }
 
@@ -230,50 +189,230 @@ impl DamageAccumulator {
     pub(crate) fn clear(&mut self) {
         self.clipped.clear();
         self.out.clear();
+        self.grid.clear();
         self.full = false;
     }
 
-    /// Merges the physical rectangles in `self.out` in place and collapses them
-    /// to the whole surface when they cover enough of it.
     fn merge(&mut self, surface: PixelRect) {
-        loop {
-            let before = self.out.len();
-            let mut i = 0;
-            while i < self.out.len() {
-                let mut j = i + 1;
-                while j < self.out.len() {
-                    if should_merge(self.out[i], self.out[j]) {
-                        self.out[i] = self.out[i].union(self.out[j]);
-                        self.out.swap_remove(j);
-                    } else {
-                        j += 1;
-                    }
-                }
-                i += 1;
-            }
-            if self.out.len() == before {
-                break;
-            }
-        }
-
-        if self.out.len() > REDUCE_LIMIT {
+        let (num, denom) = FULL_FRAME_RATIO;
+        let area = surface.area();
+        let limit = area / denom * num + area % denom * num / denom;
+        if self.out.iter().any(|rect| rect.area() > limit) {
             self.out.clear();
             self.out.push(surface);
             return;
         }
 
-        while self.out.len() > MAX_RECTS {
-            let (i, j) = cheapest_pair(&self.out);
-            self.out[i] = self.out[i].union(self.out[j]);
-            self.out.swap_remove(j);
-        }
-
-        let total: u128 = self.out.iter().map(|rect| u128::from(rect.area())).sum();
-        if total as f64 > FULL_FRAME_RATIO * surface.area() as f64 {
+        std::mem::swap(&mut self.out, &mut self.physical);
+        self.out.clear();
+        let columns = surface.width.div_ceil(TILE_SIZE);
+        let rows = surface.height.div_ceil(TILE_SIZE);
+        let tiles = u64::from(columns) * u64::from(rows);
+        let covered = if tiles <= MAX_GRID_TILES {
+            self.grid.merge(
+                &self.physical,
+                columns as usize,
+                tiles as usize,
+                &mut self.out,
+                limit,
+            )
+        } else {
+            exact_union(
+                &mut self.physical,
+                &mut self.union_edges,
+                &mut self.out,
+                limit,
+            )
+        };
+        if covered > limit {
             self.out.clear();
             self.out.push(surface);
         }
     }
+}
+
+/// Retains the tile table and tracks occupied cells so empty rows need not be
+/// visited when clearing the grid or emitting runs.
+#[derive(Debug, Default)]
+struct TileGrid {
+    /// Per-tile bounds, with zero width for unoccupied tiles.
+    bounds: Vec<PixelRect>,
+    /// Flat indices of tiles that must be emitted and cleared.
+    occupied: Vec<usize>,
+    /// Runs in the previous row, eligible for vertical merging.
+    previous: Vec<Run>,
+    /// Runs gathered for the row being emitted.
+    current: Vec<Run>,
+}
+
+/// An occupied column span in a single tile row.
+#[derive(Debug)]
+struct Run {
+    /// First occupied column.
+    start: usize,
+    /// Last occupied column, inclusive.
+    end: usize,
+    /// Index of the output rectangle carrying this run.
+    output: usize,
+}
+
+impl TileGrid {
+    fn clear(&mut self) {
+        for index in self.occupied.drain(..) {
+            self.bounds[index] = PixelRect::default();
+        }
+    }
+
+    fn merge(
+        &mut self,
+        inputs: &[PixelRect],
+        columns: usize,
+        tiles: usize,
+        out: &mut Vec<PixelRect>,
+        limit: u64,
+    ) -> u64 {
+        if self.bounds.len() < tiles {
+            self.bounds.resize(tiles, PixelRect::default());
+        }
+        let mut covered = 0;
+        for rect in inputs {
+            covered += self.mark(*rect, columns);
+            if covered > limit {
+                return covered;
+            }
+        }
+        self.emit_runs(columns, out);
+        covered
+    }
+
+    fn mark(&mut self, rect: PixelRect, columns: usize) -> u64 {
+        let right = rect.x + rect.width;
+        let bottom = rect.y + rect.height;
+        let mut added = 0;
+        for row in rect.y / TILE_SIZE..=(bottom - 1) / TILE_SIZE {
+            let top = rect.y.max(row * TILE_SIZE);
+            let end_y = bottom.min((row * TILE_SIZE).saturating_add(TILE_SIZE));
+            for col in rect.x / TILE_SIZE..=(right - 1) / TILE_SIZE {
+                let left = rect.x.max(col * TILE_SIZE);
+                let end_x = right.min((col * TILE_SIZE).saturating_add(TILE_SIZE));
+                let part = PixelRect {
+                    x: left,
+                    y: top,
+                    width: end_x - left,
+                    height: end_y - top,
+                };
+                let index = row as usize * columns + col as usize;
+                let tile = &mut self.bounds[index];
+                if tile.width == 0 {
+                    self.occupied.push(index);
+                    *tile = part;
+                    added += part.area();
+                } else {
+                    let merged = tile.union(part);
+                    added += merged.area() - tile.area();
+                    *tile = merged;
+                }
+            }
+        }
+        added
+    }
+
+    fn emit_runs(&mut self, columns: usize, out: &mut Vec<PixelRect>) {
+        self.occupied.sort_unstable();
+        self.previous.clear();
+        let mut next_row = 0;
+        for mut row_tiles in self.occupied.chunk_by(|a, b| a / columns == b / columns) {
+            let row = row_tiles[0] / columns;
+            if row != next_row {
+                self.previous.clear();
+            }
+            next_row = row + 1;
+            self.current.clear();
+            let mut previous = self.previous.iter().peekable();
+            while let Some((&first, rest)) = row_tiles.split_first() {
+                let mut last = first;
+                let mut bounds = self.bounds[first];
+                let mut count = 0;
+                for &index in rest {
+                    if index != last + 1 {
+                        break;
+                    }
+                    last = index;
+                    bounds = bounds.union(self.bounds[index]);
+                    count += 1;
+                }
+                row_tiles = &rest[count..];
+                let start = first % columns;
+                let end = last % columns;
+                while previous.next_if(|run| run.start < start).is_some() {}
+                let output = if let Some(run) =
+                    previous.next_if(|run| run.start == start && run.end == end)
+                {
+                    out[run.output] = out[run.output].union(bounds);
+                    run.output
+                } else {
+                    out.push(bounds);
+                    out.len() - 1
+                };
+                self.current.push(Run { start, end, output });
+            }
+            std::mem::swap(&mut self.previous, &mut self.current);
+        }
+    }
+}
+
+/// Unions rectangles in horizontal slabs defined by their vertical edges.
+/// This keeps oversized surface dimensions from driving allocation or work.
+fn exact_union(
+    inputs: &mut [PixelRect],
+    edges: &mut Vec<u32>,
+    out: &mut Vec<PixelRect>,
+    limit: u64,
+) -> u64 {
+    edges.clear();
+    edges.extend(
+        inputs
+            .iter()
+            .flat_map(|rect| [rect.y, rect.y + rect.height]),
+    );
+    edges.sort_unstable();
+    edges.dedup();
+    inputs.sort_unstable_by_key(|rect| rect.x);
+    let mut covered = 0;
+    for slab in edges.windows(2) {
+        let (top, bottom) = (slab[0], slab[1]);
+        let intervals = inputs
+            .iter()
+            .filter(|rect| rect.y <= top && rect.y + rect.height >= bottom);
+        let mut last: Option<PixelRect> = None;
+        for rect in intervals {
+            let right = rect.x + rect.width;
+            if let Some(span) = &mut last
+                && rect.x <= span.x + span.width
+            {
+                span.width = (span.x + span.width).max(right) - span.x;
+                continue;
+            }
+            if let Some(span) = last {
+                covered += span.area();
+                out.push(span);
+            }
+            last = Some(PixelRect {
+                x: rect.x,
+                y: top,
+                width: rect.width,
+                height: bottom - top,
+            });
+        }
+        if let Some(span) = last {
+            covered += span.area();
+            out.push(span);
+        }
+        if covered > limit {
+            break;
+        }
+    }
+    covered
 }
 
 /// Returns the rectangle covering the whole surface, or `None` when the surface
@@ -288,41 +427,6 @@ fn surface_rect(width: u32, height: u32) -> Option<PixelRect> {
         width,
         height,
     })
-}
-
-/// Returns `true` when two rectangles are cheap enough to replace with their
-/// union.
-///
-/// The comparison is on areas alone. It merges a pair whose union adds little
-/// area, including two long thin rectangles that nearly touch and most
-/// overlapping pairs. It keeps apart a pair whose union would be mostly empty,
-/// including two bars that cross.
-fn should_merge(a: PixelRect, b: PixelRect) -> bool {
-    let combined = a.area() as f64 + b.area() as f64;
-    a.union(b).area() as f64 <= MERGE_SLACK * combined
-}
-
-/// Returns the indices of the pair of rectangles whose union adds the least
-/// area beyond the area of the pair.
-///
-/// # Panics
-///
-/// Panics when `rects` holds fewer than two rectangles.
-fn cheapest_pair(rects: &[PixelRect]) -> (usize, usize) {
-    debug_assert!(rects.len() >= 2, "a pair needs two rectangles");
-    let mut best = (0, 1);
-    let mut best_added = u64::MAX;
-    for i in 0..rects.len() {
-        for j in (i + 1)..rects.len() {
-            let pair = rects[i].area().saturating_add(rects[j].area());
-            let added = rects[i].union(rects[j]).area().saturating_sub(pair);
-            if added < best_added {
-                best_added = added;
-                best = (i, j);
-            }
-        }
-    }
-    best
 }
 
 #[cfg(test)]

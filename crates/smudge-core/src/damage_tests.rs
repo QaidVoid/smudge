@@ -2,20 +2,19 @@ use super::*;
 use crate::geometry::{Point, Size};
 use proptest::prelude::*;
 
-/// A logical rectangle that partly lies inside and partly outside a small
-/// surface.
 fn any_logical_rect() -> impl Strategy<Value = Rect> {
-    (-8.0f32..24.0, -8.0f32..24.0, 0.0f32..24.0, 0.0f32..24.0).prop_map(|(x, y, width, height)| {
-        Rect::from_origin_size(Point { x, y }, Size { width, height })
-    })
+    (-12.0f32..78.0, -12.0f32..66.0, 0.0f32..41.0, 0.0f32..41.0).prop_map(
+        |(x, y, width, height)| Rect::from_origin_size(Point { x, y }, Size { width, height }),
+    )
 }
 
-/// A small logical rectangle placed anywhere on a large surface, so that most
-/// pairs are too far apart to merge.
-fn any_scattered_rect() -> impl Strategy<Value = Rect> {
-    (0.0f32..500.0, 0.0f32..500.0, 1.0f32..6.0, 1.0f32..6.0).prop_map(|(x, y, width, height)| {
-        Rect::from_origin_size(Point { x, y }, Size { width, height })
-    })
+fn pixels(x: u32, y: u32, width: u32, height: u32) -> PixelRect {
+    PixelRect {
+        x,
+        y,
+        width,
+        height,
+    }
 }
 
 fn accumulate(rects: &[Rect]) -> DamageAccumulator {
@@ -28,227 +27,185 @@ fn accumulate(rects: &[Rect]) -> DamageAccumulator {
 
 proptest! {
     #[test]
-    fn finished_damage_covers_every_pixel_the_input_rects_touch(
-        rects in prop::collection::vec(any_logical_rect(), 0..6),
-        scale in 1.0f32..3.0,
+    fn output_is_disjoint_and_covers_every_clipped_input_pixel(
+        inputs in prop::collection::vec(
+            (any_logical_rect(), prop::option::of(any_logical_rect()), prop::option::of(any_logical_rect())),
+            0..32,
+        ),
+        scale in prop_oneof![Just(1.0f32), Just(1.25), Just(1.5), Just(2.0)],
+        width in 65u32..104,
+        height in 65u32..104,
     ) {
-        const WIDTH: u32 = 16;
-        const HEIGHT: u32 = 16;
-
-        let mut damage = accumulate(&rects);
-        let output = damage.finish(scale, WIDTH, HEIGHT);
-        for rect in &rects {
-            let Some(touched) = PixelRect::from_logical(*rect, scale, WIDTH, HEIGHT) else {
-                continue;
-            };
-            for y in touched.y..touched.y + touched.height {
-                for x in touched.x..touched.x + touched.width {
-                    let pixel = PixelRect { x, y, width: 1, height: 1 };
-                    prop_assert!(
-                        output.iter().any(|out| out.contains_rect(pixel)),
-                        "damage {:?} misses pixel {:?} touched by {:?} at scale {}",
-                        output,
-                        (x, y),
-                        rect,
-                        scale
-                    );
+        let mut damage = DamageAccumulator::new();
+        for &(bounds, clip, inside) in &inputs {
+            if let Some(inside) = inside {
+                damage.add_clipped_inside(bounds, clip.unwrap_or(bounds), inside);
+            } else {
+                damage.add_clipped(bounds, clip.unwrap_or(bounds));
+            }
+        }
+        let output = damage.finish(scale, width, height);
+        for (index, &rect) in output.iter().enumerate() {
+            prop_assert!(rect.area() > 0 && pixels(0, 0, width, height).contains_rect(rect));
+            for &other in &output[..index] {
+                prop_assert!(rect.intersect(other).is_none(), "{rect:?} overlaps {other:?}");
+            }
+        }
+        let mut covered = vec![false; (width * height) as usize];
+        for rect in output {
+            for y in rect.y..rect.y + rect.height {
+                let left = (y * width + rect.x) as usize;
+                covered[left..left + rect.width as usize].fill(true);
+            }
+        }
+        for (bounds, clip, inside) in inputs {
+            let mut touched = PixelRect::from_logical(bounds, scale, width, height);
+            for clip in clip.into_iter().chain(inside) {
+                let clip = PixelRect::from_logical(clip, scale, width, height);
+                touched = touched.and_then(|rect| clip.and_then(|clip| rect.intersect(clip)));
+            }
+            if let Some(rect) = touched {
+                for y in rect.y..rect.y + rect.height {
+                    for x in rect.x..rect.x + rect.width {
+                        prop_assert!(covered[(y * width + x) as usize], "missing pixel ({}, {}) in {:?}", x, y, output);
+                    }
                 }
             }
         }
     }
-
-    #[test]
-    fn finished_damage_is_non_empty_and_inside_the_surface(
-        rects in prop::collection::vec(any_logical_rect(), 0..12),
-        scale in 0.5f32..3.0,
-        surface_width in 1u32..32,
-        surface_height in 1u32..32,
-    ) {
-        let mut damage = accumulate(&rects);
-        for rect in damage.finish(scale, surface_width, surface_height) {
-            prop_assert!(
-                rect.width > 0 && rect.height > 0,
-                "empty damage rect {:?}",
-                rect
-            );
-            prop_assert!(
-                u64::from(rect.x) + u64::from(rect.width) <= u64::from(surface_width),
-                "damage {:?} overflows the surface width {}",
-                rect,
-                surface_width
-            );
-            prop_assert!(
-                u64::from(rect.y) + u64::from(rect.height) <= u64::from(surface_height),
-                "damage {:?} overflows the surface height {}",
-                rect,
-                surface_height
-            );
-        }
-    }
-
-    #[test]
-    fn finished_damage_holds_at_most_the_rect_cap(
-        rects in prop::collection::vec(any_scattered_rect(), 0..64),
-    ) {
-        let mut damage = accumulate(&rects);
-        let output = damage.finish(1.0, 512, 512);
-        prop_assert!(
-            output.len() <= MAX_RECTS,
-            "damage holds {} rects, above the cap of {}",
-            output.len(),
-            MAX_RECTS
-        );
-    }
-
-    #[test]
-    fn many_scattered_rects_stay_covered_under_the_cap(
-        rects in prop::collection::vec(any_scattered_rect(), 65..110),
-    ) {
-        let mut damage = accumulate(&rects);
-        let output = damage.finish(1.0, 512, 512);
-        prop_assert!(
-            output.len() <= MAX_RECTS,
-            "damage holds {} rects, above the cap of {}",
-            output.len(),
-            MAX_RECTS
-        );
-        for rect in &rects {
-            let Some(touched) = PixelRect::from_logical(*rect, 1.0, 512, 512) else {
-                continue;
-            };
-            prop_assert!(
-                output.iter().any(|out| out.contains_rect(touched)),
-                "damage {:?} misses {:?}",
-                output,
-                touched
-            );
-        }
-    }
 }
 
 #[test]
-fn two_crossing_bars_stay_separate() {
-    let mut damage = accumulate(&[
-        Rect::new(0.0, 45.0, 100.0, 55.0),
-        Rect::new(45.0, 0.0, 55.0, 100.0),
-    ]);
-
-    assert_eq!(
-        damage.finish(1.0, 1000, 1000).len(),
-        2,
-        "a union that is mostly empty costs more than painting the shared pixels twice"
+fn one_clipped_rect_passes_through_even_above_the_area_limit() {
+    let mut damage = DamageAccumulator::new();
+    damage.add_clipped_inside(
+        Rect::new(-2.0, -2.0, 90.0, 80.0),
+        Rect::new(1.0, 1.0, 99.0, 99.0),
+        Rect::new(0.0, 0.0, 99.0, 70.25),
     );
+    damage.add_clipped(
+        Rect::new(101.0, 101.0, 102.0, 102.0),
+        Rect::new(101.0, 101.0, 102.0, 102.0),
+    );
+    assert_eq!(damage.finish(1.25, 100, 100), &[pixels(1, 1, 99, 87)]);
 }
 
 #[test]
-fn two_far_apart_small_rects_stay_separate() {
+fn two_changes_in_one_tile_emit_their_bounds() {
     let mut damage = accumulate(&[
-        Rect::new(0.0, 0.0, 20.0, 20.0),
-        Rect::new(60.0, 60.0, 80.0, 80.0),
+        Rect::new(34.0, 33.0, 36.0, 35.0),
+        Rect::new(52.0, 51.0, 54.0, 53.0),
+    ]);
+    assert_eq!(damage.finish(1.0, 96, 96), &[pixels(34, 33, 20, 20)]);
+}
+
+#[test]
+fn a_diagonal_across_many_tiles_stays_separate() {
+    let rects: Vec<_> = (0..80)
+        .map(|tile| {
+            let start = (tile * 32 + 4) as f32;
+            Rect::new(start, start, start + 2.0, start + 2.0)
+        })
+        .collect();
+    let expected: Vec<_> = (0..80)
+        .map(|tile| pixels(tile * 32 + 4, tile * 32 + 4, 2, 2))
+        .collect();
+    assert_eq!(accumulate(&rects).finish(1.0, 2560, 2560), expected);
+}
+
+#[test]
+fn matching_runs_merge_only_across_consecutive_rows() {
+    let mut damage = accumulate(&[
+        Rect::new(26.0, 3.0, 36.0, 8.0),
+        Rect::new(21.0, 55.0, 40.0, 60.0),
+        Rect::new(21.0, 66.0, 25.0, 69.0),
+        Rect::new(18.0, 131.0, 25.0, 136.0),
     ]);
     assert_eq!(
-        damage.finish(1.0, 100, 100),
+        damage.finish(1.0, 128, 160),
         &[
-            PixelRect {
-                x: 0,
-                y: 0,
-                width: 20,
-                height: 20,
-            },
-            PixelRect {
-                x: 60,
-                y: 60,
-                width: 20,
-                height: 20,
-            },
+            pixels(21, 3, 19, 57),
+            pixels(21, 66, 4, 3),
+            pixels(18, 131, 7, 5),
         ]
     );
 }
 
 #[test]
-fn two_overlapping_rects_merge_into_one() {
+fn fallback_counts_tile_bounds_and_requires_strictly_more_than_sixty_percent() {
     let mut damage = accumulate(&[
-        Rect::new(0.0, 0.0, 10.0, 10.0),
-        Rect::new(5.0, 5.0, 15.0, 15.0),
+        Rect::new(0.0, 0.0, 60.0, 32.0),
+        Rect::new(0.0, 32.0, 60.0, 64.0),
+    ]);
+    assert_eq!(damage.finish(1.0, 100, 64), &[pixels(0, 0, 60, 64)]);
+    damage.add_clipped(
+        Rect::new(60.0, 32.0, 61.0, 33.0),
+        Rect::new(60.0, 32.0, 61.0, 33.0),
+    );
+    assert_eq!(damage.finish(1.0, 100, 64), &[pixels(0, 0, 100, 64)]);
+}
+
+#[test]
+fn merged_run_area_does_not_trigger_the_full_surface_fallback() {
+    let mut damage = accumulate(&[
+        Rect::new(0.0, 0.0, 1.0, 1.0),
+        Rect::new(63.0, 31.0, 64.0, 32.0),
+    ]);
+    assert_eq!(damage.finish(1.0, 64, 40), &[pixels(0, 0, 64, 32)]);
+}
+
+#[test]
+fn tile_grid_does_not_keep_damage_from_the_previous_frame() {
+    let mut damage = accumulate(&[
+        Rect::new(1.0, 1.0, 2.0, 2.0),
+        Rect::new(65.0, 65.0, 66.0, 66.0),
     ]);
     assert_eq!(
-        damage.finish(1.0, 100, 100),
-        &[PixelRect {
-            x: 0,
-            y: 0,
-            width: 15,
-            height: 15,
-        }]
+        damage.finish(1.0, 128, 128),
+        &[pixels(1, 1, 1, 1), pixels(65, 65, 1, 1)]
+    );
+    damage.clear();
+    damage.add_clipped(
+        Rect::new(10.0, 10.0, 11.0, 11.0),
+        Rect::new(10.0, 10.0, 11.0, 11.0),
+    );
+    damage.add_clipped(
+        Rect::new(65.0, 1.0, 66.0, 2.0),
+        Rect::new(65.0, 1.0, 66.0, 2.0),
+    );
+    assert_eq!(
+        damage.finish(1.0, 128, 128),
+        &[pixels(10, 10, 1, 1), pixels(65, 1, 1, 1)]
     );
 }
 
 #[test]
-fn damage_over_sixty_percent_of_the_surface_becomes_one_rect() {
-    let mut damage = accumulate(&[Rect::new(0.0, 0.0, 100.0, 80.0)]);
+fn oversized_surface_keeps_a_disjoint_partial_union() {
+    let extent = 2_147_483_648.0;
+    let mut damage = accumulate(&[
+        Rect::new(0.0, 0.0, extent, 64.0),
+        Rect::new(16.0, 16.0, 32.0, extent),
+    ]);
+    let output = damage.finish(1.0, u32::MAX, u32::MAX);
     assert_eq!(
-        damage.finish(1.0, 100, 100),
-        &[PixelRect {
-            x: 0,
-            y: 0,
-            width: 100,
-            height: 100,
-        }]
+        output.iter().map(|r| r.area()).sum::<u64>(),
+        (extent as u64) * 64 + (extent as u64 - 64) * 16
     );
-}
-
-#[test]
-fn scattered_damage_beyond_the_reduce_limit_becomes_one_full_rect() {
-    let rects: Vec<Rect> = (0..=REDUCE_LIMIT)
-        .map(|index| {
-            let x = (index % 16) as f32 * 32.0;
-            let y = (index / 16) as f32 * 32.0;
-            Rect::new(x, y, x + 2.0, y + 2.0)
-        })
-        .collect();
-    let mut damage = accumulate(&rects);
-
-    assert_eq!(
-        damage.finish(1.0, 512, 512),
-        &[PixelRect {
-            x: 0,
-            y: 0,
-            width: 512,
-            height: 512,
-        }],
-        "the reduction is cubic in the rect count, so damage past the limit \
-         collapses to the surface instead of being reduced"
-    );
-}
-
-#[test]
-fn exactly_the_reduce_limit_rects_still_reduce_to_the_cap() {
-    let rects: Vec<Rect> = (0..REDUCE_LIMIT)
-        .map(|index| {
-            let x = (index % 8) as f32 * 128.0;
-            let y = (index / 8) as f32 * 128.0;
-            Rect::new(x, y, x + 2.0, y + 2.0)
-        })
-        .collect();
-    let mut damage = accumulate(&rects);
-    let output = damage.finish(1.0, 2048, 2048);
-
-    assert_eq!(
-        output.len(),
-        MAX_RECTS,
-        "the reduction still runs at the limit"
-    );
-    for rect in &rects {
-        let pixels = PixelRect {
-            x: rect.x0 as u32,
-            y: rect.y0 as u32,
-            width: 2,
-            height: 2,
-        };
-        assert!(
-            output.iter().any(|out| out.contains_rect(pixels)),
-            "damage {output:?} misses {pixels:?}"
-        );
+    for (index, rect) in output.iter().enumerate() {
+        for other in &output[..index] {
+            assert!(rect.intersect(*other).is_none());
+        }
     }
+    assert!(
+        output
+            .iter()
+            .any(|r| r.contains_rect(pixels(extent as u32 - 1, 63, 1, 1)))
+    );
+    assert!(
+        output
+            .iter()
+            .any(|r| r.contains_rect(pixels(31, extent as u32 - 1, 1, 1)))
+    );
 }
 
 #[test]
@@ -265,37 +222,6 @@ fn a_full_frame_is_one_rect_covering_the_surface() {
             height: 30,
         }]
     );
-}
-
-#[test]
-fn more_than_sixteen_rects_merge_down_to_the_cap() {
-    let rects: Vec<Rect> = (0..20)
-        .map(|index| {
-            let offset = index as f32 * 10.0;
-            Rect::new(offset, offset, offset + 1.0, offset + 1.0)
-        })
-        .collect();
-    let mut damage = accumulate(&rects);
-    let output = damage.finish(1.0, 200, 200);
-    assert!(
-        output.len() <= MAX_RECTS,
-        "damage holds {} rects",
-        output.len()
-    );
-    for rect in &rects {
-        let pixel = PixelRect {
-            x: rect.x0 as u32,
-            y: rect.y0 as u32,
-            width: 1,
-            height: 1,
-        };
-        assert!(
-            output.iter().any(|out| out.contains_rect(pixel)),
-            "damage {:?} misses pixel {:?}",
-            output,
-            pixel
-        );
-    }
 }
 
 #[test]

@@ -1,7 +1,7 @@
-//! Checks the work the label and settings scenes produce before rasterization.
+//! Checks the work benchmark scenes produce before rasterization.
 
 use smudge_core::app::{AppConfig, RepaintMode};
-use smudge_core::geometry::Rect;
+use smudge_core::geometry::{Color, Rect};
 use smudge_core::paint::{DisplayItem, PaintOp};
 use smudge_core::reactive::Read;
 use smudge_core::semantics::{Role, SemanticsNode};
@@ -303,4 +303,66 @@ fn the_agent_transcript_keeps_few_rows_mounted_while_its_newest_reply_grows() {
     };
     assert_eq!(entries, 5_000);
     assert_eq!(text(4_997), first_step);
+}
+
+fn scattered_fills(app: &mut App) -> Vec<(Rect, Color)> {
+    app.frame()
+        .list
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            DisplayItem::Op(PaintOp::FillRect { rect, color, .. }) => Some((*rect, *color)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn scattered_boxes_stay_in_place_and_fifty_change_color_each_step() {
+    let initial = {
+        let (scene, _driver, mut app) = mount("s16");
+        assert_eq!(scene.viewport.width, 1920.0);
+        assert_eq!(scene.viewport.height, 1080.0);
+        scattered_fills(&mut app)
+    };
+    assert_eq!(initial.len(), 500);
+    let mut quadrants = [0; 4];
+    for (index, &(rect, _)) in initial.iter().enumerate() {
+        assert_eq!(rect.width(), 20.0);
+        assert_eq!(rect.height(), 20.0);
+        assert!(rect.x0 >= 0.0 && rect.y0 >= 0.0);
+        assert!(rect.x1 <= 1920.0 && rect.y1 <= 1080.0);
+        assert!(
+            initial[..index]
+                .iter()
+                .all(|&(other, _)| rect.intersect(other).is_empty())
+        );
+        let quadrant = usize::from(rect.x0 >= 960.0) + 2 * usize::from(rect.y0 >= 540.0);
+        quadrants[quadrant] += 1;
+    }
+    assert!(quadrants.into_iter().all(|count| count >= 50));
+
+    let (scene, driver, mut app) = mount("s16");
+    let mut previous = scattered_fills(&mut app);
+    assert_eq!(previous, initial);
+    let mut changed_once = [false; 500];
+    for frame in (0..23).chain(0..13) {
+        scene.step(&driver, &mut app, frame);
+        let current = scattered_fills(&mut app);
+        assert_eq!(current.len(), 500);
+        let mut changed = 0;
+        for (index, (&(prev_rect, prev_color), &(rect, color))) in
+            previous.iter().zip(&current).enumerate()
+        {
+            assert_eq!(rect, prev_rect);
+            if color != prev_color {
+                changed += 1;
+                changed_once[index] = true;
+            }
+        }
+        assert_eq!(changed, 50, "frame {frame}");
+        assert!(!app.stats().layout_ran);
+        previous = current;
+    }
+    assert!(changed_once.into_iter().all(|changed| changed));
 }

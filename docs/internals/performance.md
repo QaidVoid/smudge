@@ -19,8 +19,33 @@
 | S13 | One slider in a 50-row settings form changes value. Hover moves to the next row every ten frames. The 640 by 2000 headless viewport fits the whole form. |
 | S14 | Twenty bytes append to one open fenced code block per frame, growing to 2,000 lines. |
 | S15 | A coding-agent transcript: a keyed list of 5,000 replies, code replies, tool cards and diffs follows its end. Twenty bytes append to the newest reply per frame, and a new reply starts every 120 frames. |
+| S16 | Exactly 50 of 500 seeded, nonoverlapping 20 by 20 boxes scattered across the surface change color, cycling through ten groups. |
 
-Each scene runs in two modes. **Damage** is the default: repaint only what changed. **Full** repaints the whole surface every frame, which is what a renderer without damage tracking does. Each run is 30 warm-up frames and 300 measured frames, repeated three times, and the tables give the median frame time and, where noted, the 95th percentile (p95). These measurements track performance trends. CI does not use them as pass or fail thresholds.
+The benchmark offers two modes. **Damage** is the default: repaint only what changed. **Full** repaints the whole surface every frame, which is what a renderer without damage tracking does. Each run is 30 warm-up frames and 300 measured frames, repeated three times, and the tables give the median frame time and, where noted, the 95th percentile (p95). These measurements track performance trends. CI does not use them as pass or fail thresholds.
+
+## Tile damage, headless
+
+This comparison measures pairwise rectangle merging against the [tile grid](/internals/frame) used in the damage stage. Both release builds ran headless in CPU damage mode, pinned to logical CPU 6 on a Ryzen 7 7700 with Linux 7.2.13_1 and Rust 1.100.1. All runs used scale 1. S1 and S9 ran at 1280 by 800, S2 and S16 at 1920 by 1080, and S13 at 640 by 2000. Frame totals sum the timed phases through raster, excluding scene input and window presentation. These are not measurements of window or GPU performance. The other measurements on this page are historical and separate from this comparison.
+
+Each build ran three repeats per scene, with 30 warm-up and 300 measured frames per repeat. For each scene, the table uses the first complete pair in which `other_busy_share` was at most 25 percent in all six repeats. This is the share of total machine CPU time spent busy outside the benchmark process. The selection is by load, not by frame time. Each result pools all 900 measured frames per build, dropping none, and uses nearest-rank percentiles.
+
+| S16 metric | Pairwise merger | Tile grid |
+|---|---:|---:|
+| Maximum damaged area in any measured frame | 470,678 pixels (22.699%) | 27,603 pixels (1.331%) |
+| Damage phase, median / p95 | 40.019 / 43.040 µs | 2.250 / 2.420 µs |
+| Raster, median / p95 | 76.870 / 86.750 µs | 46.819 / 51.279 µs |
+| Frame total, median / p95 | 132.069 / 143.489 µs | 62.900 / 67.950 µs |
+
+Damaged area is the sum of the areas of the output rectangles. Percentages use the full 2,073,600-pixel surface. In the selected S16 pair, the grid kept every measured frame below 20 percent damaged area and the median damage phase below 0.1 ms. None of the four controls exceeded a 5 percent increase in median frame time.
+
+| Control scene | Pairwise frame median | Tile grid frame median | Change |
+|---|---:|---:|---:|
+| S1 | 3,953.950 µs | 3,890.820 µs | −1.597% |
+| S2 | 37.160 µs | 36.580 µs | −1.561% |
+| S9 | 67.919 µs | 68.010 µs | +0.134% |
+| S13 | 49.320 µs | 47.600 µs | −3.487% |
+
+S16, S2 and S9 qualified on the first capture. S1 qualified on the second capture, which ran the tile grid first, and S13 qualified on the third. The first S13 pair showed a **+44.2%** median change, with other busy share between 64.9 and 77.1 percent across its six repeats. The first qualifying S13 pair showed **−3.49%** instead. The contrast shows that the observed median difference depends on the capture. It does not establish the cause of the difference or prove a speedup in the settings form.
 
 ## On a desktop, CPU renderer
 
@@ -36,7 +61,7 @@ A Ryzen 7 7700 on Linux, one thread doing the work. Headless frames are 1280 by 
 | S6 | 125 µs | 155 µs | 294 µs | 1.24 ms |
 | S9 | **37 µs** | 87 µs | **75 µs** | 1.06 ms |
 
-Where little changes, damage tracking turns milliseconds into microseconds: S2 is 150 times cheaper than a full repaint headless and 90 times cheaper in a window. Where everything changes (S1, S3), damage costs about the same as a full repaint, though collecting and merging rectangles still takes time.
+In these runs, where little changes, damage tracking turns milliseconds into microseconds: S2 is 150 times cheaper than a full repaint headless and 90 times cheaper in a window. Where everything changes (S1, S3), damage costs about the same as a full repaint, though collecting and merging rectangles still takes time.
 
 ### Text and settings form, headless
 
@@ -54,7 +79,7 @@ Background activity can inflate the tail. Each scene and mode uses the first cap
 
 All four label scenes repaint the whole surface in these runs. In a separate before-and-after measurement, reusing label layout buffers cut allocation calls in S4 from 10,713 to 7,413 per frame.
 
-In the settings form, a slider-only frame damages 932 of 1,280,000 pixels. Hover changes cover more of the form and contribute to the p95 in damage mode.
+In this earlier settings form run, a slider-only frame damaged 932 of 1,280,000 pixels. Hover changes covered more of the form and contributed to the p95 in damage mode.
 
 ### Streaming code, headless
 

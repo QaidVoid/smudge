@@ -1,7 +1,6 @@
 //! The fixed scenes the benchmark measures.
 //!
-//! A scene is a tree of panels plus a driver that writes the same state for
-//! the same frame index, so every repeat of a run measures identical work.
+//! A scene is a tree of panels plus a driver that advances it by frame index.
 //! A window run mounts once, so a scene whose state outlives a repeat resets
 //! it at the start of the next, or documents the exception when the state is
 //! not the driver's to reset.
@@ -17,10 +16,10 @@ use std::time::Instant;
 
 use smudge_core::app::App;
 use smudge_core::element::Element;
-use smudge_core::geometry::{Color, Point, Size};
+use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::input::{InputEvent, Key, KeyEvent, Modifiers, PointerButton};
 use smudge_core::reactive::{self, RwSignal, prelude::*};
-use smudge_core::style::{Align, px};
+use smudge_core::style::{Align, Edges, Length, px};
 use smudge_core::theme::ColorToken;
 use smudge_core::widget::{Panel, panel};
 use smudge_markdown::{MarkdownOptions, MarkdownSource, markdown, markdown_blocks};
@@ -58,6 +57,14 @@ const S5_SEED: u64 = 0x5EED_0005;
 const S7_SEED: u64 = 0x5EED_0007;
 const S8_SEED: u64 = 0x5EED_0008;
 const S15_SEED: u64 = 0x5EED_0015;
+const S16_SEED: u64 = 0x5EED_0016;
+
+const SCATTERED_WIDTH: u64 = 1920;
+const SCATTERED_HEIGHT: u64 = 1080;
+const SCATTERED_SIDE: u64 = 20;
+const SCATTERED_GROUPS: usize = 10;
+const SCATTERED_CHANGES: usize = 50;
+const SCATTERED_COLORS: [Color; 2] = [Color::rgb(84, 152, 220), Color::rgb(224, 140, 72)];
 
 /// The shared scene viewport, in logical pixels.
 const VIEWPORT: (f32, f32) = (1280.0, 800.0);
@@ -146,6 +153,8 @@ pub(crate) struct Driver {
     settings_volume: Option<RwSignal<f64>>,
     /// The entries the agent transcript scene grows, once it mounted.
     agent: Option<AgentScene>,
+    /// Whether each group of scattered boxes shows its alternate color.
+    scattered_alternate: [bool; SCATTERED_GROUPS],
 }
 
 /// One entry of the agent transcript scene.
@@ -212,6 +221,7 @@ impl Driver {
             code: None,
             settings_volume: None,
             agent: None,
+            scattered_alternate: [false; SCATTERED_GROUPS],
         }
     }
 
@@ -281,9 +291,8 @@ impl Scene {
     /// Writes the state of `frame` into the scene and injects its scripted
     /// event into `app`.
     ///
-    /// The values are a function of the frame index alone, so a run is
-    /// reproducible from its seed. The step runs before the frame, so the
-    /// frame it precedes shows what it wrote.
+    /// The step runs before the frame, so the frame it precedes shows what
+    /// it wrote. The seed and step sequence make a run reproducible.
     pub(crate) fn step(&self, driver: &Shared, app: &mut App, frame: u64) {
         (self.step)(driver, app, frame);
     }
@@ -305,11 +314,12 @@ impl Scene {
 /// blocks, 20 bytes a frame. The ninth types into a focused text field, one
 /// keystroke per frame. The next three vary every label's width, only the
 /// labels' colors, and one label's width, respectively. The settings scene
-/// changes one slider and moves hover across its rows. The final scene
+/// changes one slider and moves hover across its rows. The next scene
 /// streams 2,000 lines into one open fenced code block, 20 bytes per frame.
-/// The last is an agent transcript: a keyed list of 5,000 replies, tool
-/// cards and diffs that follows its end while its newest reply streams.
-static SCENES: [Scene; 15] = [
+/// The agent transcript follows the end of a keyed list of 5,000 replies,
+/// tool cards and diffs while its newest reply streams. The scattered boxes
+/// scene changes the colors of 50 boxes at a time across a large surface.
+static SCENES: [Scene; 16] = [
     Scene {
         key: "s1",
         viewport: Size {
@@ -445,6 +455,15 @@ static SCENES: [Scene; 15] = [
         mount: mount_agent,
         step: step_agent,
     },
+    Scene {
+        key: "s16",
+        viewport: Size {
+            width: SCATTERED_WIDTH as f32,
+            height: SCATTERED_HEIGHT as f32,
+        },
+        mount: mount_scattered_boxes,
+        step: step_scattered_boxes,
+    },
 ];
 
 /// Mounts the animated box grid of the first scene.
@@ -465,6 +484,57 @@ fn step_boxes(driver: &Shared, _app: &mut App, frame: u64) {
     let driver = &mut *driver.borrow_mut();
     for set_color in &driver.colors {
         set_color(rng.color());
+    }
+}
+
+/// Places nonoverlapping boxes in a seeded order independent of frame timing.
+fn mount_scattered_boxes(driver: &mut Driver) -> Element<Panel> {
+    let mut rng = Xorshift::new(S16_SEED);
+    let count = SCATTERED_GROUPS * SCATTERED_CHANGES;
+    let mut placed = Vec::with_capacity(count);
+    let mut root = panel();
+    let side = SCATTERED_SIDE as f32;
+    while placed.len() < count {
+        let x = (rng.next() % (SCATTERED_WIDTH - SCATTERED_SIDE + 1)) as f32;
+        let y = (rng.next() % (SCATTERED_HEIGHT - SCATTERED_SIDE + 1)) as f32;
+        let rect = Rect::new(x, y, x + side, y + side);
+        if placed
+            .iter()
+            .any(|&other| !rect.intersect(other).is_empty())
+        {
+            continue;
+        }
+        placed.push(rect);
+        let (color, set_color) = reactive::signal_local(SCATTERED_COLORS[0]);
+        driver.register_color(Box::new(move |color| set_color.set(color)));
+        root = root.child(
+            panel()
+                .absolute()
+                .inset(Edges {
+                    top: px(y),
+                    right: Length::Auto,
+                    bottom: Length::Auto,
+                    left: px(x),
+                })
+                .width(px(side))
+                .height(px(side))
+                .background(move || color.get().into()),
+        );
+    }
+    root
+}
+
+/// Cycles through groups in seeded placement order. Window repeats keep
+/// each group's current color so even the first step changes only one group.
+fn step_scattered_boxes(driver: &Shared, _app: &mut App, frame: u64) {
+    let mut driver = driver.borrow_mut();
+    let group = (frame % SCATTERED_GROUPS as u64) as usize;
+    let alternate = &mut driver.scattered_alternate[group];
+    *alternate = !*alternate;
+    let color = SCATTERED_COLORS[usize::from(*alternate)];
+    let start = group * SCATTERED_CHANGES;
+    for set_color in &driver.colors[start..start + SCATTERED_CHANGES] {
+        set_color(color);
     }
 }
 

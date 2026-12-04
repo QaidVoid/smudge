@@ -1,6 +1,6 @@
 # Anatomy of a frame
 
-<p class="lead">Every frame, windowed or headless, runs the same pipeline. Each stage does work only for what changed, and the output is a display list plus the rectangles of pixels that differ from the last frame.</p>
+<p class="lead">Every frame, windowed or headless, runs the same pipeline. Each stage does work only for what changed, and the output is a display list plus rectangles covering the pixels that may have changed since the last frame.</p>
 
 ```text
  messages ─► flush ─► layout ─► paint ─► display list ─► damage ─► raster ─► present
@@ -39,7 +39,13 @@ The frame walks the tree and concatenates the nodes' cached operations, in paint
 
 Each node that painted again reports two rectangles: where it drew last frame and where it draws now. A node that moved without repainting, such as a scrolled row, reports its old and new positions. Together these are the frame's damage, in logical pixels.
 
-The damage is converted to physical pixels and merged: two rectangles whose union costs little more than the pair are replaced by the union, because a renderer pays a fixed cost per rectangle. When the damage covers most of the surface, or stays scattered across too many rectangles, it collapses to one full-surface rectangle, because repainting everything is then cheaper.
+Paint bounds and each clip, including nested clips, are scaled and rounded outward to physical pixels separately. They are clamped to the surface before being intersected, so a pixel partly covered by a clip is not missed. An empty result needs no repaint, and a single surviving rectangle passes through unchanged. An explicit full repaint returns the whole surface without converting or merging the collected rectangles.
+
+With multiple rectangles, each rectangle marks the 32 by 32 physical pixel tiles it touches. Each occupied tile keeps the bounding rectangle of the pieces inside it, not the whole tile. The accumulator sorts the occupied tiles in row order, makes a run out of each stretch of adjacent occupied tiles in a row, and combines runs in consecutive rows only when their start and end columns match. Each result is the bounding rectangle of the damage bounds in its run or combined runs. The results do not overlap, but can include unchanged pixels. The buffers are reused across frames, and only occupied tiles need to be cleared.
+
+If any one input rectangle exceeds 60 percent of the surface, the merge returns one full-surface rectangle without building the grid. Otherwise the grid uses the same cutoff on the sum of the bounding areas inside the tiles, before combining runs. If the surface would need more than 262,144 tiles, the accumulator instead splits at the rectangles' top and bottom edges and merges overlapping or touching horizontal spans in each slab. The cutoff then applies to the exact union area. A large rectangle count alone never forces a full repaint.
+
+The output is still a list of rectangles for the renderer and presenter. See [the headless tile damage comparison](/internals/performance#tile-damage-headless) for the measured effect on scattered changes.
 
 When an app animates with a tick and a frame comes out with no damage, the window skips the present, because the screen already shows that picture. A frame the window system asked for, for example after the window was uncovered, presents in full to restore it.
 
@@ -62,7 +68,5 @@ A press on the counter's button, from the [quick start](/guide/quick-start):
 | Flush | The label's text closure runs once. |
 | Layout | The label measures its new text. The column around it checks whether its size changed. |
 | Paint | The label and the button, whose pressed color changed. |
-| Damage | Two small rectangles. |
-| Raster and present | Those rectangles, a few thousand pixels. |
-
-The rest of the window does not run any code at all.
+| Damage | Small rectangles around the label and button. |
+| Raster and present | Those rectangles, typically a few thousand pixels with CPU rendering and partial presentation. |
