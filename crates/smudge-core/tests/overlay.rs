@@ -614,3 +614,125 @@ fn a_below_end_popup_meets_the_end_edge_its_opener_writes_toward() {
         assert_eq!((ink.x0, ink.y0), (x0, 30.0), "{direction:?}");
     }
 }
+
+#[test]
+fn a_focus_removed_from_an_overlay_goes_back_to_where_it_came_from() {
+    let (open, item) = (RwSignal::new(true), RwSignal::new(true));
+    let focused = Rc::new(Cell::new(false));
+    let (field_focus, shown, kept) = (Rc::clone(&focused), open.clone(), item.clone());
+    let mut harness = Harness::new(200.0, 120.0, 1.0, move || {
+        let (field_focus, kept) = (Rc::clone(&field_focus), kept.clone());
+        panel()
+            .child(
+                panel()
+                    .width(px(40.0))
+                    .height(px(20.0))
+                    .focusable()
+                    .autofocus()
+                    .on_focus(move |on| field_focus.set(on)),
+            )
+            .child(panel().width(px(10.0)).height(px(10.0)).overlay(
+                shown.clone(),
+                Placement::Below,
+                move || {
+                    let kept = kept.clone();
+                    panel().child(show(
+                        move || kept.get(),
+                        || panel().width(px(60.0)).height(px(20.0)).focusable(),
+                    ))
+                },
+            ))
+    });
+    harness.frame();
+    assert!(focused.get(), "the field holds the focus");
+
+    harness.press_key(Key::Tab);
+    harness.frame();
+    assert!(!focused.get(), "Tab moved the focus into the overlay");
+    item.set(false);
+    harness.frame();
+    assert!(
+        focused.get(),
+        "removing the focused node gave the focus back"
+    );
+
+    item.set(true);
+    harness.frame();
+    harness.press_key(Key::Tab);
+    harness.frame();
+    assert!(!focused.get(), "Tab moved the focus into the overlay again");
+    open.set(false);
+    harness.frame();
+    assert!(focused.get(), "closing the overlay gave the focus back");
+}
+
+/// A focusable field, shown while `field` holds and disabled while
+/// `disabled` does, beside an overlay with a focusable item shown while
+/// `item` holds. `focused` follows the field's focus.
+fn field_beside_overlay(
+    field: RwSignal<bool>,
+    disabled: RwSignal<bool>,
+    item: RwSignal<bool>,
+    focused: Rc<Cell<bool>>,
+) -> Harness {
+    Harness::new(200.0, 120.0, 1.0, move || {
+        let (focused, field, disabled, item) = (
+            Rc::clone(&focused),
+            field.clone(),
+            disabled.clone(),
+            item.clone(),
+        );
+        panel()
+            .child(show(
+                move || field.get(),
+                move || {
+                    let focused = Rc::clone(&focused);
+                    panel()
+                        .width(px(40.0))
+                        .height(px(20.0))
+                        .focusable()
+                        .disabled({
+                            let disabled = disabled.clone();
+                            move || disabled.get()
+                        })
+                        .on_focus(move |on| focused.set(on))
+                },
+            ))
+            .child(panel().width(px(10.0)).height(px(10.0)).overlay(
+                RwSignal::new(true),
+                Placement::Below,
+                move || {
+                    let item = item.clone();
+                    panel().child(show(
+                        move || item.get(),
+                        || panel().width(px(60.0)).height(px(20.0)).focusable(),
+                    ))
+                },
+            ))
+    })
+}
+
+#[test]
+fn a_focus_removed_from_an_overlay_does_not_return_to_a_node_since_disabled() {
+    let (field, disabled, item) = (
+        RwSignal::new(true),
+        RwSignal::new(false),
+        RwSignal::new(true),
+    );
+    let focused = Rc::new(Cell::new(false));
+    let mut harness =
+        field_beside_overlay(field, disabled.clone(), item.clone(), Rc::clone(&focused));
+    harness.frame();
+    harness.press_key(Key::Tab);
+    harness.frame();
+    assert!(focused.get(), "Tab focused the field");
+    harness.press_key(Key::Tab);
+    harness.frame();
+    assert!(!focused.get(), "Tab moved the focus into the overlay");
+
+    disabled.set(true);
+    harness.frame();
+    item.set(false);
+    harness.frame();
+    assert!(!focused.get(), "a disabled field is not given the focus");
+}

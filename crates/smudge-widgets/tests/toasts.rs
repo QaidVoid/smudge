@@ -1,20 +1,28 @@
 //! Toasts, driven by the harness clock.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
-use smudge_core::geometry::{Color, Point};
+use smudge_core::element::Placement;
+use smudge_core::geometry::{Color, Point, Rect};
+use smudge_core::input::Key;
 use smudge_core::reactive::RwSignal;
 use smudge_core::semantics::Politeness;
 use smudge_core::theme::{ColorToken, Theme};
 use smudge_test::Harness;
 use smudge_text::{TextSystem, text_input};
-use smudge_widgets::{MAX_TOASTS, ToastKind, Toasts, column, toast_host};
+use smudge_widgets::{MAX_TOASTS, Toast, ToastKind, Toasts, column, toast_host, toast_host_at};
 
 /// A window of 400 by 300 with a field that holds the focus and the toast
 /// host, and the handle that shows toasts in it.
 fn scene() -> (Harness, Toasts) {
+    scene_with(Toasts::new())
+}
+
+/// The scene of [`scene`] around the handle `toasts`.
+fn scene_with(toasts: Toasts) -> (Harness, Toasts) {
     TextSystem::bundled_only().install();
-    let toasts = Toasts::new();
     let host = toasts.clone();
     let mut harness = Harness::new(400.0, 300.0, 1.0, move || {
         column()
@@ -419,4 +427,249 @@ fn each_toast_is_announced_once_and_none_takes_the_focus() {
         Some("Name"),
         "the field keeps the focus"
     );
+}
+
+/// A toast that says `message` and whose `label` action counts its presses.
+fn with_action(message: &str, label: &str) -> (Toast, Rc<Cell<u32>>) {
+    let presses = Rc::new(Cell::new(0));
+    let count = Rc::clone(&presses);
+    let toast = Toast::new(message).action(label, move || count.set(count.get() + 1));
+    (toast, presses)
+}
+
+/// The bounds of the node labeled or valued `name`.
+fn bounds_of(harness: &mut Harness, name: &str) -> Rect {
+    harness
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.label.as_deref() == Some(name) || node.value.as_deref() == Some(name))
+        .unwrap_or_else(|| panic!("{name} shows"))
+        .bounds
+}
+
+/// Clicks the middle of `bounds`.
+fn click_in(harness: &mut Harness, bounds: Rect) {
+    harness.click(Point {
+        x: (bounds.x0 + bounds.x1) / 2.0,
+        y: (bounds.y0 + bounds.y1) / 2.0,
+    });
+    harness.settle();
+}
+
+/// The label of the node that holds the focus.
+fn focused(harness: &mut Harness) -> Option<String> {
+    harness
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.focused)
+        .and_then(|node| node.label)
+}
+
+#[test]
+fn pressing_the_action_runs_it_once_and_closes_the_toast() {
+    let (mut harness, toasts) = scene();
+    let (toast, presses) = with_action("Toast deleted", "Undo");
+    toasts.show_toast(toast);
+    harness.settle();
+    let undo = bounds_of(&mut harness, "Undo");
+    click_in(&mut harness, undo);
+    assert_eq!(presses.get(), 1);
+    assert!(shown(&mut harness).is_empty());
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn pressing_the_card_closes_the_toast_without_running_the_action() {
+    let (mut harness, toasts) = scene();
+    let (toast, presses) = with_action("Toast deleted", "Undo");
+    toasts.show_toast(toast);
+    harness.settle();
+    let message = bounds_of(&mut harness, "Toast deleted");
+    click_in(&mut harness, message);
+    assert_eq!(presses.get(), 0);
+    assert!(shown(&mut harness).is_empty());
+}
+
+#[test]
+fn tab_reaches_the_actions_oldest_first_and_escape_gives_the_focus_back() {
+    let (mut harness, toasts) = scene();
+    toasts.show("Toast plain");
+    let (first, _) = with_action("Toast first", "Undo first");
+    let (second, _) = with_action("Toast second", "Undo second");
+    toasts.show_toast(first);
+    toasts.show_toast(second);
+    harness.settle();
+    assert_eq!(focused(&mut harness).as_deref(), Some("Name"));
+
+    harness.press_key(Key::Tab);
+    harness.settle();
+    assert_eq!(focused(&mut harness).as_deref(), Some("Undo first"));
+    harness.press_key(Key::Tab);
+    harness.settle();
+    assert_eq!(focused(&mut harness).as_deref(), Some("Undo second"));
+
+    harness.press_key(Key::Escape);
+    harness.settle();
+    assert_eq!(shown(&mut harness), ["Toast plain", "Toast first"]);
+    assert_eq!(focused(&mut harness).as_deref(), Some("Name"));
+}
+
+#[test]
+fn the_focus_goes_back_when_the_action_closes_the_toast() {
+    let (mut harness, toasts) = scene();
+    let (toast, presses) = with_action("Toast deleted", "Undo");
+    toasts.show_toast(toast);
+    harness.settle();
+    harness.press_key(Key::Tab);
+    harness.settle();
+    assert_eq!(focused(&mut harness).as_deref(), Some("Undo"));
+
+    harness.press_key(Key::Enter);
+    harness.settle();
+    assert_eq!(presses.get(), 1);
+    assert!(shown(&mut harness).is_empty());
+    assert_eq!(focused(&mut harness).as_deref(), Some("Name"));
+}
+
+#[test]
+fn the_focus_on_the_action_pauses_the_toast_until_it_leaves() {
+    let (mut harness, toasts) = scene();
+    let (toast, _) = with_action("Toast held", "Undo");
+    toasts.show_toast(toast.duration(Duration::from_millis(1_000)));
+    harness.settle();
+    wait(&mut harness, 400);
+    harness.press_key(Key::Tab);
+    harness.settle();
+    wait(&mut harness, 3_000);
+    assert_eq!(shown(&mut harness), ["Toast held"], "the focus holds it");
+
+    harness.press_key(Key::Tab);
+    harness.settle();
+    assert_eq!(focused(&mut harness).as_deref(), Some("Name"));
+    wait(&mut harness, 500);
+    assert_eq!(
+        shown(&mut harness),
+        ["Toast held"],
+        "the 600 ms it had left run on"
+    );
+    wait(&mut harness, 200);
+    assert!(shown(&mut harness).is_empty());
+}
+
+#[test]
+fn a_toast_with_an_action_shows_for_ten_seconds() {
+    let (mut harness, toasts) = scene();
+    let (toast, _) = with_action("Toast deleted", "Undo");
+    toasts.show_toast(toast);
+    harness.settle();
+    wait(&mut harness, 9_900);
+    assert_eq!(shown(&mut harness), ["Toast deleted"]);
+    wait(&mut harness, 200);
+    assert!(shown(&mut harness).is_empty());
+}
+
+#[test]
+fn a_limit_sets_how_many_toasts_stack_and_zero_keeps_one() {
+    let (mut harness, toasts) = scene_with(Toasts::with_limit(5));
+    for index in 0..7 {
+        toasts.show(format!("Toast {index}"));
+    }
+    harness.settle();
+    assert_eq!(
+        shown(&mut harness),
+        ["Toast 2", "Toast 3", "Toast 4", "Toast 5", "Toast 6"]
+    );
+
+    let (mut harness, toasts) = scene_with(Toasts::with_limit(0));
+    toasts.show("Toast 0");
+    toasts.show("Toast 1");
+    harness.settle();
+    assert_eq!(shown(&mut harness), ["Toast 1"]);
+}
+
+/// A counter and a handler that increments it.
+fn counter() -> (Rc<Cell<u32>>, impl FnMut() + 'static) {
+    let count = Rc::new(Cell::new(0));
+    let bump = Rc::clone(&count);
+    (count, move || bump.set(bump.get() + 1))
+}
+
+#[test]
+fn a_card_with_on_press_runs_it_on_a_press_or_enter_and_closes() {
+    let (mut harness, toasts) = scene();
+    let (presses, on_press) = counter();
+    toasts.show_toast(Toast::new("Toast finished").on_press(on_press));
+    harness.settle();
+    let card = bounds_of(&mut harness, "Toast finished");
+    click_in(&mut harness, card);
+    assert_eq!(presses.get(), 1);
+    assert!(shown(&mut harness).is_empty());
+
+    let (presses, on_press) = counter();
+    toasts.show_toast(Toast::new("Toast finished").on_press(on_press));
+    harness.settle();
+    harness.press_key(Key::Tab);
+    harness.settle();
+    assert_eq!(focused(&mut harness).as_deref(), Some("Toast finished"));
+    harness.press_key(Key::Enter);
+    harness.settle();
+    assert_eq!(presses.get(), 1);
+    assert!(shown(&mut harness).is_empty());
+    assert_eq!(focused(&mut harness).as_deref(), Some("Name"));
+}
+
+#[test]
+fn the_action_never_runs_the_cards_on_press() {
+    let (mut harness, toasts) = scene();
+    let (presses, on_press) = counter();
+    let (acted, action) = counter();
+    toasts.show_toast(
+        Toast::new("Toast finished")
+            .on_press(on_press)
+            .action("Undo", action),
+    );
+    harness.settle();
+    let undo = bounds_of(&mut harness, "Undo");
+    click_in(&mut harness, undo);
+    assert_eq!((acted.get(), presses.get()), (1, 0));
+    assert!(shown(&mut harness).is_empty());
+
+    let (presses, on_press) = counter();
+    let (acted, action) = counter();
+    toasts.show_toast(
+        Toast::new("Toast finished")
+            .on_press(on_press)
+            .action("Undo", action),
+    );
+    harness.settle();
+    harness.press_key(Key::Tab);
+    harness.press_key(Key::Tab);
+    harness.settle();
+    assert_eq!(focused(&mut harness).as_deref(), Some("Undo"));
+    harness.press_key(Key::Enter);
+    harness.settle();
+    assert_eq!((acted.get(), presses.get()), (1, 0));
+}
+
+#[test]
+fn a_top_right_host_stacks_the_newest_toast_at_the_top() {
+    TextSystem::bundled_only().install();
+    let toasts = Toasts::new();
+    let host = toasts.clone();
+    let mut harness = Harness::new(400.0, 300.0, 1.0, move || {
+        column().child(toast_host_at(&host, Placement::TopRight))
+    });
+    harness.settle();
+    toasts.show("Toast old");
+    toasts.show("Toast new");
+    harness.settle();
+    let (old, new) = (
+        bounds_of(&mut harness, "Toast old"),
+        bounds_of(&mut harness, "Toast new"),
+    );
+    assert!(new.y1 <= old.y0, "the newest above: {new:?} {old:?}");
+    assert!(new.y0 < 50.0 && new.x0 > 200.0, "at the top right: {new:?}");
+    assert!(old.x0 > 200.0, "on the right: {old:?}");
 }

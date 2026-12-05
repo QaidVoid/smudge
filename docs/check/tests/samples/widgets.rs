@@ -410,6 +410,25 @@ fn toast_sample() {
 }
 
 #[test]
+fn toast_action_sample() {
+    use smudge::widgets::{Toast, Toasts, toast_host};
+
+    let toasts = Toasts::with_limit(6);
+    let deleted = RwSignal::new(false);
+    let notify = toasts.clone();
+
+    let page = column()
+        .child(button("Delete").on_press(move || {
+            deleted.set(true);
+            let undo = deleted.clone();
+            notify.show_toast(
+                Toast::new("Message deleted").action("Undo", move || undo.set(false)),
+            );
+        }))
+        .child(toast_host(&toasts));
+}
+
+#[test]
 fn separator_sample() {
     use smudge::widgets::separator;
 

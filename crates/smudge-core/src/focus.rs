@@ -522,7 +522,46 @@ impl WidgetTree {
         if let Some(new) = id {
             self.push_a11y(new);
         }
+        self.record_overlay_entry(old, id);
         self.run_focus_within(old, id, &[]);
+    }
+
+    /// Records `old` as the node the focus came from in each overlay that
+    /// `new` lies inside and `old` does not.
+    fn record_overlay_entry(&mut self, old: Option<WidgetId>, new: Option<WidgetId>) {
+        let Some(new) = new else {
+            return;
+        };
+        for at in 0..self.overlays.len() {
+            let top = self.overlays[at].root;
+            if self.is_within(new, top) && old.is_none_or(|old| !self.is_within(old, top)) {
+                self.overlays[at].entered_from = old;
+            }
+        }
+    }
+
+    /// Returns where the focus goes when `focused`, inside the nodes
+    /// `removed`, is removed: the node it came from into the innermost
+    /// overlay around it that recorded one still alive, and otherwise none.
+    pub(super) fn overlay_return(
+        &self,
+        focused: WidgetId,
+        removed: &[WidgetId],
+    ) -> Option<WidgetId> {
+        let mut next = Some(focused);
+        while let Some(current) = next {
+            let back = self
+                .overlays
+                .iter()
+                .find(|overlay| overlay.root == current)
+                .and_then(|overlay| overlay.entered_from)
+                .filter(|back| self.nodes.contains_key(*back) && !removed.contains(back));
+            if back.is_some() {
+                return back;
+            }
+            next = self.nodes.get(current).and_then(|node| node.parent);
+        }
+        None
     }
 
     /// Runs `on_focus_within` of the nodes the focus left, with `false`,

@@ -601,7 +601,29 @@ let page = column()
     .child(toast_host(&toasts));
 ```
 
-A toast shows for four seconds, `show_for` sets another time, and a press closes it sooner. Its timer pauses while the pointer is over it. At most four show at once, the newest at the bottom, and a fifth closes the oldest. A toast never takes the focus: a screen reader hears it through the host's announcer, politely, or at once with `show_urgent`. Call `show` on the window's thread, from a handler or from the handler of a message a worker sent.
+A toast shows for four seconds, `show_for` sets another time, and a press closes it sooner. Its timer pauses while the pointer is over it. At most four show at once, the newest at the bottom, and a fifth closes the oldest. `Toasts::with_limit(limit)` makes a handle that shows another number at once, and at least one. A toast without an action never takes the focus: a screen reader hears it through the host's announcer, politely, or at once with `show_urgent`. Call `show` on the window's thread, from a handler or from the handler of a message a worker sent.
+
+A `Toast` built and shown with `show_toast` can carry one action, such as an Undo. The action is a button after the message. Pressing it runs the action and closes the toast, while a press elsewhere on the toast only closes it. A toast with an action shows for ten seconds unless `.duration` sets another time, and `.kind` and `.urgent` work as `show_kind` and `show_urgent` do:
+
+```rust
+use smudge::widgets::{Toast, Toasts, toast_host};
+
+let toasts = Toasts::with_limit(6);
+let deleted = RwSignal::new(false);
+let notify = toasts.clone();
+
+let page = column()
+    .child(button("Delete").on_press(move || {
+        deleted.set(true);
+        let undo = deleted.clone();
+        notify.show_toast(
+            Toast::new("Message deleted").action("Undo", move || undo.set(false)),
+        );
+    }))
+    .child(toast_host(&toasts));
+```
+
+The keyboard reaches the action: Tab moves to the toasts' action buttons after the window's last focusable node, in the order the toasts show on screen, and Escape with the focus inside a toast closes it. The toast's timer pauses while the focus is inside it. `Toast::on_press(handler)` makes the whole card the target, as for a toast that says a download finished and opens it: a press on the card, or Enter or Space while it holds the focus, runs the handler and closes the toast. Such a card is a focusable button labeled with the message, and a press on its action never runs the handler. `toast_host_at(&toasts, Placement::TopRight)` draws the stack in another corner of the window, and a top corner shows the newest toast at the top. When a toast that holds the focus closes, by its action, Escape, a press, or the limit making room for a new one, the focus goes back to the node that held it before it moved into the toasts. A screen reader announces the message alone and finds the action as an ordinary button, so word the message so it makes sense without the action.
 
 A toast of a kind shows what it reports in its colors: `show_kind(ToastKind::Error, "The export failed")` draws a border in the error color on a tint of it, and `show_kind_for` sets its time too. `Success`, `Info`, `Warning` and `Error` each take their own colors from the theme, in light and in dark. An error is spoken at once, as `show_urgent` does, and the other kinds politely. The reader hears the message alone, so word each message for what it reports, since its colors say nothing to a reader.
 

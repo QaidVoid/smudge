@@ -43,9 +43,18 @@ pub enum Placement {
     /// Over the whole window, its top node laid out at the window's size,
     /// as a dialog's backdrop is.
     Cover,
-    /// In the window's bottom right corner, as toasts are. Give the top node
-    /// a margin to keep it off the edges.
+    /// In the window's bottom right corner, as toasts are by default. Give
+    /// the top node a margin to keep it off the edges.
     BottomRight,
+    /// In the window's bottom left corner, as [`Placement::BottomRight`] is
+    /// in the right one.
+    BottomLeft,
+    /// In the window's top right corner, as [`Placement::BottomRight`] is
+    /// in the bottom one.
+    TopRight,
+    /// In the window's top left corner, as [`Placement::BottomRight`] is in
+    /// the bottom right one.
+    TopLeft,
     /// At a point in window coordinates, keeping at least 32 logical
     /// pixels, or the overlay's full size if smaller, visible on each axis.
     Window(Point),
@@ -87,7 +96,13 @@ impl Placement {
     fn anchored_to_node(self) -> bool {
         !matches!(
             self,
-            Placement::At(_) | Placement::Cover | Placement::BottomRight | Placement::Window(_)
+            Placement::At(_)
+                | Placement::Cover
+                | Placement::BottomRight
+                | Placement::BottomLeft
+                | Placement::TopRight
+                | Placement::TopLeft
+                | Placement::Window(_)
         )
     }
 
@@ -156,6 +171,9 @@ impl Placement {
             }
             Placement::Cover => (0.0, 0.0),
             Placement::BottomRight => (viewport.width - width, viewport.height - height),
+            Placement::BottomLeft => (0.0, viewport.height - height),
+            Placement::TopRight => (viewport.width - width, 0.0),
+            Placement::TopLeft => (0.0, 0.0),
             Placement::At(at) => {
                 let (px, py) = (anchor.x0 + at.x, anchor.y0 + at.y);
                 let x = if px + width > viewport.width && px - width >= 0.0 {
@@ -213,6 +231,10 @@ pub(crate) struct Overlay {
     /// toast, then its rank in that dialog's layers, then the order it
     /// opened in.
     pub(crate) order: (u64, u8, u64),
+    /// The node that held the focus when the focus last moved into the
+    /// overlay from outside it, where the focus goes back when the node
+    /// inside that holds it is removed.
+    pub(crate) entered_from: Option<WidgetId>,
 }
 
 impl Overlay {

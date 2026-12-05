@@ -829,6 +829,7 @@ impl WidgetTree {
                 passes_pointer: opening.passes_pointer,
                 layer: opening.layer,
                 order,
+                entered_from: None,
             },
         );
         self.mark(id, Dirty::Layout);
@@ -841,8 +842,10 @@ impl WidgetTree {
     /// Each removed node cleans its reactive owner up, which stops its
     /// bindings, and contributes its last painted bounds to the removed
     /// damage. The node is detached from its parent, which is marked for
-    /// layout. A removed node loses the focus and the press capture. A stale
-    /// id does nothing.
+    /// layout. A removed node loses the focus and the press capture. A focus
+    /// removed from inside an overlay goes back to the node that held it
+    /// before it entered the overlay, when that node can still take it. A
+    /// stale id does nothing.
     pub(crate) fn remove(&mut self, id: WidgetId) {
         self.remove_subtree(id, true);
     }
@@ -912,7 +915,11 @@ impl WidgetTree {
                     .filter(|back| !order.contains(back));
                 opener.or(trap.restore)
             })
-            .filter(|restore| !order.contains(restore));
+            .filter(|restore| !order.contains(restore))
+            .or_else(|| {
+                let focused = self.focused.filter(|focused| order.contains(focused))?;
+                self.overlay_return(focused, &order)
+            });
         self.overlays
             .retain(|overlay| !order.contains(&overlay.root));
         self.retain_drag_observer_origin(&order);

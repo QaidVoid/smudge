@@ -3226,7 +3226,8 @@ impl<W: Widget> Element<W> {
     /// room, shifts to stay inside the window, and follows the node as a
     /// scroll moves it, and its size comes from its content alone. Placed
     /// with [`Placement::Cover`] it takes the window's size, and with
-    /// [`Placement::BottomRight`] it sits in the window's corner.
+    /// [`Placement::BottomRight`] or another corner it sits in that corner
+    /// of the window.
     ///
     /// Escape, a press outside the overlay and the window losing the input
     /// focus write `false` to `open`, which closes it. A press on this node
