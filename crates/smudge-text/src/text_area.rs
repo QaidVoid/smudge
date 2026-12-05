@@ -424,6 +424,7 @@ fn build_area(editor: Editor) -> Element<TextArea> {
     .on_key(move |event| handle_key(&key_chrome, event))
     .on_clipboard(move |action| handle_clipboard(&clipboard_chrome, action))
     .on_pointer_down(move |position| handle_press(&press_chrome, position))
+    .keep_pointer_drag()
     .on_pointer_move(move |position| handle_move(&move_chrome, position))
     .on_pointer_up(move |position| handle_release(&up_chrome, position))
     .on_wheel(move |delta| handle_wheel(&wheel_chrome, delta))

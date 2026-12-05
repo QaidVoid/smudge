@@ -854,6 +854,7 @@ pub fn rich_text(spans: impl Into<Value<Rc<[Span]>>>) -> Element<RichText> {
 
     let down_link = Rc::clone(&link_at);
     let down_pressed = Rc::clone(&pressed);
+    let cancel_pressed = Rc::clone(&pressed);
     let up_links = Rc::clone(&links);
     let region_link = Rc::clone(&link_at);
     let move_link = Rc::clone(&link_at);
@@ -887,6 +888,7 @@ pub fn rich_text(spans: impl Into<Value<Rc<[Span]>>>) -> Element<RichText> {
             }
         })
         .on_pointer_down(move |point| down_pressed.set(down_link(point)))
+        .on_pointer_cancel(move || cancel_pressed.set(None))
         .on_pointer_up(move |point| {
             let Some(span) = pressed.take() else {
                 return;

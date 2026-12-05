@@ -73,6 +73,45 @@ fn copy_all(harness: &mut Harness, clipboard: &mut MemoryClipboard) -> Option<St
 }
 
 #[test]
+fn copy_keeps_the_markdown_selection_after_clicking_a_link() {
+    let source = MarkdownSource::new();
+    source.push("Kept text.\n\n[Link](/target)");
+    TextSystem::bundled_only().install();
+    let followed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let clicked = followed.clone();
+    let mut harness = Harness::new(WINDOW.0, WINDOW.1, 1.0, move || {
+        let clicked = clicked.clone();
+        smudge_core::widget::panel().child(
+            markdown(
+                &source,
+                MarkdownOptions::default().on_link(move |_| clicked.set(true)),
+            )
+            .width(pct(100.0))
+            .height(px(WINDOW.1)),
+        )
+    });
+    let mut clipboard = MemoryClipboard::default();
+    harness.app().set_clipboard(Box::new(clipboard.clone()));
+    harness.frame();
+    harness.settle();
+    let rows = paragraphs(&harness);
+    let point = |row: usize, x| Point {
+        x,
+        y: (rows[row].0 + rows[row].1) / 2.0,
+    };
+    harness.button_down(point(0, 1.0));
+    harness.move_to(point(0, 300.0));
+    harness.button_up(point(0, 300.0));
+    harness.press_key_with(Key::Character(String::from("c")), command());
+    assert_eq!(clipboard.get().as_deref(), Some("Kept text."));
+    clipboard.set(String::from("sentinel"));
+    harness.click(point(1, 10.0));
+    assert!(followed.get(), "the link still activates");
+    harness.press_key_with(Key::Character(String::from("c")), command());
+    assert_eq!(clipboard.get().as_deref(), Some("Kept text."));
+}
+
+#[test]
 fn an_append_repaints_the_open_block_alone() {
     let source = MarkdownSource::new();
     source.push("The first paragraph.\n\nThe second one.\n\nThe third");

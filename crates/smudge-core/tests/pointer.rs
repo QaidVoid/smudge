@@ -2065,3 +2065,87 @@ fn a_drag_beside_a_list_inside_a_page_stays_with_the_list() {
         "the pointer beside the list reaches the list at its edge"
     );
 }
+
+#[test]
+fn hover_only_keeps_held_hover_and_observes_a_drag_without_click_capture() {
+    let (hovered, hover) = hover_log("child");
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let drag = log.clone();
+    let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
+        scene(
+            panel()
+                .width(px(50.0))
+                .height(px(25.0))
+                .on_drag(move |step| {
+                    drag.borrow_mut().push(step);
+                    Handled::No
+                })
+                .child(panel().width(px(40.0)).height(px(20.0)).on_hover(hover)),
+        )
+    });
+    harness.frame();
+    harness.button_down(Point { x: 10.0, y: 10.0 });
+    let outside = Point { x: 60.0, y: 24.0 };
+    harness.move_to(outside);
+    assert_eq!(*hovered.borrow(), [("child", true)]);
+    harness.button_up(outside);
+    assert_eq!(*hovered.borrow(), [("child", true), ("child", false)]);
+    assert_eq!(*log.borrow(), [Drag::Moved(outside), Drag::Ended]);
+}
+
+#[test]
+fn a_disabled_press_target_stops_a_press_through_its_hover_only_child() {
+    let (presses, on_press) = press_counter();
+    let (hovered, hover) = hover_log("child");
+    let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
+        scene(
+            panel()
+                .width(px(50.0))
+                .height(px(25.0))
+                .on_press(on_press)
+                .child(
+                    panel()
+                        .width(px(40.0))
+                        .height(px(20.0))
+                        .disabled(true)
+                        .on_press(|| {})
+                        .child(panel().width(px(30.0)).height(px(20.0)).on_hover(hover)),
+                ),
+        )
+    });
+    harness.frame();
+    harness.click(Point { x: 10.0, y: 10.0 });
+    assert_eq!(*hovered.borrow(), [("child", true)]);
+    assert_eq!(presses.get(), 0);
+    harness.click(Point { x: 45.0, y: 10.0 });
+    assert_eq!(presses.get(), 1);
+}
+
+#[test]
+fn a_pressed_style_without_a_handler_still_takes_the_press() {
+    let (presses, on_press) = press_counter();
+    let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
+        scene(
+            panel()
+                .width(px(50.0))
+                .height(px(25.0))
+                .on_press(on_press)
+                .child(
+                    panel()
+                        .width(px(40.0))
+                        .height(px(20.0))
+                        .pressed(|p| p.background(Color::BLACK)),
+                ),
+        )
+    });
+    harness.frame();
+    let inside = Point { x: 10.0, y: 10.0 };
+    let before = harness.pixel(10, 10);
+    harness.button_down(inside);
+    harness.frame();
+    assert_ne!(harness.pixel(10, 10), before);
+    harness.button_up(inside);
+    harness.frame();
+    assert_eq!(harness.pixel(10, 10), before);
+    assert_eq!(presses.get(), 0);
+}

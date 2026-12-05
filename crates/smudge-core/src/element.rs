@@ -1778,9 +1778,8 @@ impl<W: Widget> Element<W> {
     /// The closure records static values into a [`PatchBuilder`]; a reactive
     /// value has no place in a patch, so the patch methods take plain values.
     /// While the pointer is over the node the patch overrides the fields it
-    /// sets, and when the pointer leaves, the base style stands again. A node
-    /// with a variant is a target for hover and presses even without
-    /// handlers, so a styled card reacts to the pointer on its own.
+    /// sets, and when the pointer leaves, the base style stands again. A hover
+    /// patch makes the node a hover target without making it take presses.
     ///
     /// A change of hover re-resolves the style: a patch that touches only
     /// paint properties repaints the node, one that touches layout
@@ -2158,7 +2157,7 @@ impl<W: Widget> Element<W> {
         self
     }
 
-    /// Runs `handler` while a primary press that a node took is held, when
+    /// Runs `handler` while a primary press is held, when
     /// the press began over this node or one of its descendants inside its
     /// rectangle, and once more when the press ends.
     ///
@@ -2182,6 +2181,47 @@ impl<W: Widget> Element<W> {
         handler: impl FnMut(crate::input::Drag) -> crate::input::Handled + 'static,
     ) -> Self {
         self.handlers.on_drag = Some(Box::new(crate::hot::wrap1_mut(handler)));
+        self
+    }
+
+    /// Offers this node the primary drag that began in its rectangle once
+    /// the pointer has moved at least four logical pixels. Return
+    /// [`Handled::Yes`] to claim it and cancel a captured descendant's
+    /// click. This does not take the move from other drag observers.
+    ///
+    /// The offer runs after this node's [`Self::on_drag`] handler, if no
+    /// deeper node took the move. It repeats on eligible moves until a node
+    /// claims the gesture or the press ends. In-app drag sources and primary
+    /// button holds take priority. Setting this does not take presses.
+    pub fn on_drag_claim(mut self, handler: impl FnMut() -> Handled + 'static) -> Self {
+        let watchers = self.handlers.watchers.get_or_insert_with(Default::default);
+        watchers.drag_claim = Some(Box::new(crate::hot::wrap_mut(handler)));
+        self
+    }
+
+    /// Keeps this node's captured primary drag from being claimed by an ancestor.
+    ///
+    /// Other drag observers still receive moves, so a scroll view can
+    /// autoscroll while this node handles the drag. This does not take presses
+    /// by itself. Use it for controls that need their captured pointer moves,
+    /// such as an editor extending a selection.
+    pub fn keep_pointer_drag(mut self) -> Self {
+        let watchers = self.handlers.watchers.get_or_insert_with(Default::default);
+        watchers.keep_pointer_drag = true;
+        self
+    }
+
+    /// Records where a primary press began for the closest enclosing
+    /// [`Self::on_drag_claim`] observer.
+    ///
+    /// At the press, the deepest origin handler under the pointer runs.
+    /// In a gap, the handler on the nearest visible origin runs instead.
+    /// The position is relative to the node's content box and is clamped
+    /// to the visible rectangle for a press in a gap. This does not affect
+    /// press routing or later [`Self::on_drag_over`] deliveries.
+    pub fn on_drag_origin(mut self, handler: impl FnMut(Point) + 'static) -> Self {
+        let drag_over = self.handlers.drag_over.get_or_insert_with(Default::default);
+        drag_over.origin = Some(Box::new(crate::hot::wrap1_mut(handler)));
         self
     }
 
@@ -2461,6 +2501,19 @@ impl<W: Widget> Element<W> {
     /// element's bindings read.
     pub fn on_pointer_up(mut self, handler: impl FnMut(Point) + 'static) -> Self {
         self.handlers.on_pointer_up = Some(Box::new(crate::hot::wrap1_mut(handler)));
+        self
+    }
+
+    /// Runs `handler` when this node's captured primary press is cancelled,
+    /// for example when an ancestor claims its drag or the window loses focus.
+    /// Use it to clear state armed by [`Self::on_pointer_down`] without
+    /// treating the cancellation as a release.
+    ///
+    /// A cancellation calls this handler instead of [`Self::on_pointer_up`].
+    /// An ordinary release still calls `on_pointer_up`.
+    pub fn on_pointer_cancel(mut self, handler: impl FnMut() + 'static) -> Self {
+        let watchers = self.handlers.watchers.get_or_insert_with(Default::default);
+        watchers.pointer_cancel = Some(Box::new(crate::hot::wrap_mut(handler)));
         self
     }
 
@@ -3004,6 +3057,17 @@ impl<W: Widget> Element<W> {
     /// request runs once per mount.
     pub fn autofocus_first(mut self) -> Self {
         self.autofocus_first = true;
+        self
+    }
+
+    /// Makes this node focusable and the fallback focus target for primary
+    /// presses on nonfocusable descendants. The nearest enclosing fallback
+    /// wins. A press on a focusable descendant still focuses that descendant,
+    /// and [`Self::keeps_focus`] on the press target still leaves focus alone.
+    pub fn focus_on_descendant_press(mut self) -> Self {
+        self.focusable = true;
+        let watchers = self.handlers.watchers.get_or_insert_with(Default::default);
+        watchers.focus_on_descendant_press = true;
         self
     }
 

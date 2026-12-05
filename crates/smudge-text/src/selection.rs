@@ -189,6 +189,18 @@ impl<K> Keys<K> {
     }
 }
 
+fn drag_hit<K: Clone>(sink: LayoutSink, key: K) -> impl Fn(Point) -> Option<Hit<K>> {
+    move |at| {
+        let shared = sink.borrow();
+        let layout = shared.as_ref()?.borrow();
+        let layout = layout.as_ref()?;
+        Some(
+            box_hit(key.clone(), layout, at)
+                .unwrap_or_else(|| hit(key.clone(), &layout.layout, at)),
+        )
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     static KEYS_INDEXED: Cell<usize> = const { Cell::new(0) };
@@ -712,6 +724,8 @@ pub(crate) struct Scope<K> {
     /// What the drag found under the pointer last, cleared when the drag
     /// ends, whichever node took its press.
     over: RefCell<Option<Hit<K>>>,
+    /// The endpoint under or nearest the press before any content moves.
+    origin: RefCell<Option<Endpoint<K>>>,
     /// The mounted blocks, by key, then by the id each registered with, since
     /// one key can be mounted more than once.
     blocks: RefCell<HashMap<K, Vec<Block>>>,
@@ -912,6 +926,28 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
             })
         };
         self.update();
+    }
+
+    fn claim_drag(&self) -> Handled {
+        if !self.pressing.get() || self.anchor.borrow().is_none() {
+            let Some(anchor) = self.origin.borrow_mut().take() else {
+                return Handled::No;
+            };
+            if self.order.borrow().position(&anchor.key).is_none() {
+                return Handled::No;
+            }
+            *self.anchor.borrow_mut() = Some(anchor.clone());
+            *self.focus.borrow_mut() = Some(anchor);
+            *self.stepped.borrow_mut() = None;
+            self.pressing.set(true);
+            let hit = self.over.borrow_mut().take();
+            if let Some(hit) = hit {
+                self.drag_over(hit);
+            }
+            self.update();
+        }
+        self.last_press.set(None);
+        Handled::Yes
     }
 
     /// Records what a drag found under the pointer, and moves the
@@ -1183,6 +1219,7 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
     /// Ends the drag, whichever node took its press.
     fn release(&self) {
         self.pressing.set(false);
+        *self.origin.borrow_mut() = None;
         *self.over.borrow_mut() = None;
     }
 
@@ -1206,8 +1243,10 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
         }
         if let Some(text) = self.selected_text() {
             smudge_core::clipboard::with(|clipboard| clipboard.try_set(text));
+            Handled::Yes
+        } else {
+            Handled::No
         }
-        Handled::Yes
     }
 }
 
@@ -1396,10 +1435,19 @@ fn label_hit<K>(key: K, layout: &TextLayout, mut at: Point) -> Hit<K> {
 /// offsets are byte offsets into it: a label's text, or the text of a rich
 /// text paragraph's spans joined with nothing between them.
 ///
-/// The selection starts only from a press the scope takes. A row inside the
-/// scope that takes presses itself, with a press or hover handler or a hover
-/// style, keeps them, and a press on a link takes the keyboard focus from
-/// the scope, so copy needs a press on the scope's text again.
+/// A hover-only row does not take presses. A click on a pressable row,
+/// button or link activates it without changing the selection. A drag
+/// from one of those controls selects instead once it moves four logical
+/// pixels. If the press started between blocks, it anchors at the nearest
+/// visible block. Nested scopes select independently. A drag starting in an
+/// empty inner scope does not select text in the outer scope.
+/// A drag source or an editable field keeps its own drag.
+/// Scroll views inside the scope can still scroll while the drag is held
+/// past their edges.
+///
+/// Copy also works with focus on a descendant. A focused editor with its
+/// own selection copies that text first. A press on a nonfocusable link
+/// or row gives focus to the scope.
 ///
 /// ```
 /// use std::rc::Rc;
@@ -1477,6 +1525,7 @@ fn selection_scope_with<K: Clone + Eq + Hash + 'static, E: IntoElement>(
         anchor: RefCell::new(None),
         focus: RefCell::new(None),
         over: RefCell::new(None),
+        origin: RefCell::new(None),
         blocks: RefCell::new(HashMap::new()),
         next_block: Cell::new(0),
         stepped: RefCell::new(None),
@@ -1490,16 +1539,15 @@ fn selection_scope_with<K: Clone + Eq + Hash + 'static, E: IntoElement>(
     let content = smudge_core::hot::wrap(content);
     let body = Rc::clone(&scope);
     let down = Rc::clone(&scope);
-    let up = Rc::clone(&scope);
+    let claim = Rc::clone(&scope);
     let ended = Rc::clone(&scope);
     let keys = Rc::clone(&scope);
     let clipboard = Rc::clone(&scope);
     panel()
         .column()
         .on_pointer_down(move |at| down.press(at))
-        .on_pointer_up(move |_| up.release())
-        // The scope's rectangle holds every press made inside it, so it hears
-        // the end of a drag whose press a link or a row inside it took.
+        .focus_on_descendant_press()
+        .on_drag_claim(move || claim.claim_drag())
         .on_drag(move |step| {
             if matches!(step, Drag::Ended) {
                 ended.release();
@@ -1642,12 +1690,21 @@ impl SelectableExt for Element<Label> {
         let nav: Rc<dyn Nav> = Rc::new(LabelNav(Rc::clone(&shared)));
         let (range, reveal) = join_scope(&scope, &key, Rc::clone(&nav));
         let layout = Rc::clone(&shared);
+        let origin_layout = Rc::clone(&shared);
+        let origin_scope = Rc::clone(&scope);
+        let origin_key = key.clone();
         self.bind(ShareKey, Value::Static(shared), crate::label::share_layout)
             .bind(SelectedKey, move || range.get(), crate::label::set_selected)
             .reveal(move || {
                 reveal
                     .get()
                     .and_then(|(offset, upstream)| nav.caret(offset, upstream))
+            })
+            .on_drag_origin(move |at| {
+                if let Some(layout) = origin_layout.borrow().as_ref() {
+                    *origin_scope.origin.borrow_mut() =
+                        Some(label_hit(origin_key.clone(), layout, at).at);
+                }
             })
             .on_drag_over(move |at| {
                 if let Some(layout) = layout.borrow().as_ref() {
@@ -1665,7 +1722,9 @@ impl SelectableExt for Element<RichText> {
         let sink: LayoutSink = Rc::new(RefCell::new(None));
         let nav: Rc<dyn Nav> = Rc::new(RichNav(Rc::clone(&sink)));
         let (range, reveal) = join_scope(&scope, &key, Rc::clone(&nav));
-        let layout = Rc::clone(&sink);
+        let origin = drag_hit(Rc::clone(&sink), key.clone());
+        let drag = drag_hit(Rc::clone(&sink), key);
+        let origin_scope = Rc::clone(&scope);
         self.bind(
             ShareKey,
             Value::Static(sink),
@@ -1681,16 +1740,12 @@ impl SelectableExt for Element<RichText> {
                 .get()
                 .and_then(|(offset, upstream)| nav.caret(offset, upstream))
         })
+        .on_drag_origin(move |at| {
+            *origin_scope.origin.borrow_mut() = origin(at).map(|hit| hit.at);
+        })
         .on_drag_over(move |at| {
-            let shared = layout.borrow();
-            let Some(shared) = shared.as_ref() else {
-                return;
-            };
-            if let Some(layout) = shared.borrow().as_ref() {
-                scope.drag_over(
-                    box_hit(key.clone(), layout, at)
-                        .unwrap_or_else(|| hit(key.clone(), &layout.layout, at)),
-                );
+            if let Some(hit) = drag(at) {
+                scope.drag_over(hit);
             }
         })
     }

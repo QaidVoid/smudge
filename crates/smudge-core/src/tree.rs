@@ -999,9 +999,9 @@ impl WidgetTree {
     /// new root.
     ///
     /// A held press ends first, as [`WidgetTree::release_press`] ends it, so
-    /// the pressed node hears `on_pointer_up` while it still exists and the
-    /// release that follows reaches no handler. The removal drops the focus,
-    /// the focus traps and the autofocus requests, as removing any subtree
+    /// the pressed node hears `on_pointer_cancel` or, if unset, `on_pointer_up`
+    /// while it still exists. The release that follows reaches no handler.
+    /// The removal drops focus, focus traps and autofocus requests, as removing any subtree
     /// does, and the hover goes too, so the next layout pass hovers the new
     /// node under the pointer. The accessibility projection is marked for a
     /// rebuild from scratch, because every node it showed is gone. The

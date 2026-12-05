@@ -14,11 +14,13 @@ use smudge_core::geometry::{Point, Size};
 use smudge_core::input::{InputEvent, Key, Modifiers};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::px;
+use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::{
     LabelExt, SelectableExt, Span, SpanStyle, TextSystem, label, rich_text, selection_scope,
+    text_area,
 };
-use smudge_widgets::{ScrollExt, column, scroll, virtual_list_keyed};
+use smudge_widgets::{ScrollExt, button, column, scroll, virtual_list_keyed};
 
 /// The height of every block, in logical pixels.
 const ROW: f32 = 24.0;
@@ -152,7 +154,38 @@ fn a_press_beside_the_blocks_clears_the_selection() {
 }
 
 #[test]
-fn a_drag_held_below_a_scroll_view_scrolls_and_extends_the_selection() {
+fn a_text_area_drag_still_scrolls_the_view_around_it() {
+    TextSystem::bundled_only().install();
+    let offset = RwSignal::new(0.0f32);
+    let bound = offset.clone();
+    let mut harness = Harness::new(400.0, 300.0, 1.0, move || {
+        panel().child(
+            scroll(
+                column()
+                    .child(text_area(RwSignal::new(String::from("Editable text"))).height(px(60.0)))
+                    .child(panel().height(px(500.0)).shrink(0.0)),
+            )
+            .offset(bound)
+            .width(px(400.0))
+            .height(px(120.0)),
+        )
+    });
+    harness.frame();
+    harness.settle();
+    harness.button_down(Point { x: 10.0, y: 15.0 });
+    harness.move_to(Point { x: 100.0, y: 170.0 });
+    for _ in 0..10 {
+        harness.advance(Duration::from_millis(16));
+    }
+    assert!(
+        offset.get() > 0.0,
+        "the scroll view still hears the held drag: {}",
+        harness.layout_dump()
+    );
+}
+
+#[test]
+fn a_drag_from_a_pressable_row_scrolls_and_extends_the_selection_past_the_edge() {
     TextSystem::bundled_only().install();
     let offset = RwSignal::new(0.0f32);
     let bound = offset.clone();
@@ -162,9 +195,11 @@ fn a_drag_held_below_a_scroll_view_scrolls_and_extends_the_selection() {
             || (0..40u32).collect(),
             |key: &u32| text(*key),
             move || {
-                scroll(column().children(
-                    (0..40u32).map(|key| label(text(key)).height(px(ROW)).selectable(key)),
-                ))
+                scroll(column().children((0..40u32).map(|key| {
+                    column()
+                        .on_press(|| {})
+                        .child(label(text(key)).height(px(ROW)).selectable(key))
+                })))
                 .offset(bound.clone())
                 .height(px(5.0 * ROW))
             },
@@ -176,6 +211,7 @@ fn a_drag_held_below_a_scroll_view_scrolls_and_extends_the_selection() {
     harness.settle();
 
     harness.button_down(on_row(0, 1.0));
+    harness.move_to(on_row(1, 200.0));
     harness.move_to(Point { x: 200.0, y: 250.0 });
     for _ in 0..30 {
         harness.advance(Duration::from_millis(16));
@@ -363,27 +399,138 @@ fn a_drag_across_rich_text_selects_and_copies_it() {
 }
 
 #[test]
-fn a_drag_that_began_on_a_link_leaves_nothing_for_the_next_press() {
+fn a_link_drag_selects_and_releasing_back_on_the_link_does_not_activate_it() {
     let clicks = RwSignal::new(0u32);
     let (mut harness, mut clipboard) = paragraphs(clicks.clone());
-
-    // A drag that began on the link, which takes the press, over a block.
-    harness.button_down(on_row(1, 2.0));
-    harness.move_to(on_row(2, 30.0));
-    harness.button_up(on_row(2, 30.0));
-    // A press on the blank space below the blocks, dragged onto a block.
-    harness.button_down(Point { x: 50.0, y: 120.0 });
-    harness.move_to(on_row(2, 60.0));
-    harness.button_up(on_row(2, 60.0));
-    harness.frame();
-    clipboard.set(String::from("before"));
-    harness.click(Point { x: 50.0, y: 120.0 });
-    harness.frame();
-
+    let link = on_row(1, 1.0);
+    harness.button_down(link);
+    harness.move_to(on_row(2, 390.0));
     assert_eq!(
         copy(&mut harness, &mut clipboard).as_deref(),
-        Some("before"),
-        "no selection came of the drag that began on the link"
+        Some(format!("{}\n{}", text(1), text(2)).as_str()),
+    );
+    harness.move_to(link);
+    harness.button_up(link);
+    assert_eq!(clicks.get(), 0);
+
+    harness.click(link);
+    assert_eq!(clicks.get(), 1);
+}
+
+#[test]
+fn a_window_focus_loss_cancels_an_armed_link_without_activating_it() {
+    let clicks = RwSignal::new(0u32);
+    let (mut harness, _) = paragraphs(clicks.clone());
+    let link = on_row(1, 1.0);
+    harness.button_down(link);
+    harness.event(InputEvent::WindowFocus(false));
+    assert_eq!(clicks.get(), 0);
+    harness.event(InputEvent::WindowFocus(true));
+    harness.button_up(link);
+    assert_eq!(clicks.get(), 0);
+    harness.click(link);
+    assert_eq!(clicks.get(), 1);
+}
+
+fn draggable_scope() -> (Harness, MemoryClipboard, RwSignal<Option<u32>>) {
+    TextSystem::bundled_only().install();
+    let drops = RwSignal::new(None::<u32>);
+    let dropped = drops.clone();
+    let mut harness = Harness::new(400.0, 300.0, 1.0, move || {
+        selection_scope(
+            || Rc::from([0u32, 1]),
+            |key| text(*key),
+            move || {
+                let dropped = dropped.clone();
+                column()
+                    .child(
+                        column()
+                            .drag_source(|| 72u32)
+                            .child(label(text(0)).height(px(ROW)).selectable(0u32)),
+                    )
+                    .child(
+                        column()
+                            .drop_target(
+                                |_payload: &u32| true,
+                                move |payload, _| dropped.set(Some(payload)),
+                            )
+                            .child(label(text(1)).height(px(ROW)).selectable(1u32)),
+                    )
+            },
+        )
+    });
+    let mut clipboard = MemoryClipboard::default();
+    clipboard.set(String::from("before"));
+    harness.app().set_clipboard(Box::new(clipboard.clone()));
+    harness.frame();
+    (harness, clipboard, drops)
+}
+
+#[test]
+fn a_draggable_row_drops_its_payload_without_starting_a_selection() {
+    let (mut harness, mut clipboard, drops) = draggable_scope();
+    harness.button_down(on_row(0, 1.0));
+    harness.move_to(on_row(1, 390.0));
+    harness.button_up(on_row(1, 390.0));
+    assert_eq!(drops.get(), Some(72));
+    assert_eq!(
+        copy(&mut harness, &mut clipboard).as_deref(),
+        Some("before")
+    );
+}
+
+#[test]
+fn escape_ends_the_draggable_press_without_letting_selection_take_it_over() {
+    let (mut harness, mut clipboard, drops) = draggable_scope();
+    harness.button_down(on_row(0, 1.0));
+    harness.move_to(on_row(1, 150.0));
+    harness.press_key(Key::Escape);
+    harness.move_to(on_row(1, 390.0));
+    harness.button_up(on_row(1, 390.0));
+    assert_eq!(drops.get(), None);
+    assert_eq!(
+        copy(&mut harness, &mut clipboard).as_deref(),
+        Some("before")
+    );
+}
+
+#[test]
+fn a_click_on_a_button_preserves_the_scope_selection() {
+    TextSystem::bundled_only().install();
+    let clicks = RwSignal::new(0u32);
+    let clicked = clicks.clone();
+    let mut harness = Harness::new(400.0, 300.0, 1.0, move || {
+        panel().column().child(selection_scope(
+            || Rc::from([0u32]),
+            |key| text(*key),
+            move || {
+                let clicked = clicked.clone();
+                column()
+                    .child(label(text(0)).height(px(ROW)).selectable(0u32))
+                    .child(
+                        button("Action")
+                            .height(px(ROW))
+                            .on_press(move || clicked.update(|n| *n += 1)),
+                    )
+            },
+        ))
+    });
+    let mut clipboard = MemoryClipboard::default();
+    harness.app().set_clipboard(Box::new(clipboard.clone()));
+    harness.frame();
+    harness.button_down(on_row(0, 1.0));
+    harness.move_to(on_row(0, 390.0));
+    harness.button_up(on_row(0, 390.0));
+    assert_eq!(
+        copy(&mut harness, &mut clipboard).as_deref(),
+        Some(text(0).as_str())
+    );
+    clipboard.set(String::from("before"));
+    harness.click(on_row(1, 10.0));
+    assert_eq!(clicks.get(), 1);
+    assert_eq!(
+        copy(&mut harness, &mut clipboard).as_deref(),
+        Some(text(0).as_str())
     );
 }
 

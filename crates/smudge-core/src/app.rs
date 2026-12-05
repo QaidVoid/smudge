@@ -384,10 +384,10 @@ impl App {
     /// `build` runs now.
     ///
     /// The tree's own state starts over. A held press ends as
-    /// [`App::release_press`] ends it, so its node hears `on_pointer_up`
-    /// before it goes and the release that follows reaches no handler. The
-    /// hover, the focus traps and the autofocus requests of the old tree are
-    /// dropped, and the remount hovers the new node under the pointer
+    /// [`App::release_press`] ends it. Its node hears `on_pointer_cancel`
+    /// or, if unset, `on_pointer_up` before it goes. The release that follows
+    /// reaches no handler. The old tree loses hover, focus traps and
+    /// autofocus requests. The remount hovers the new node under the pointer
     /// before it returns.
     /// The focus moves to the node that sits at the same child indices from
     /// the root as the focused node did, when that node is focusable, can
@@ -468,9 +468,10 @@ impl App {
     /// # Panics
     ///
     /// Panics when `build` panics, or when code the remount runs for the
-    /// application panics: a cleanup function, the `on_pointer_up` handler of
-    /// a held press, an `on_hover` handler of the old tree when that press
-    /// ends or of the new tree under the pointer, an `on_focus` handler, an
+    /// application panics: a cleanup function, the `on_pointer_cancel` or
+    /// `on_pointer_up` handler of a held press, an `on_hover` handler of the
+    /// old tree when the press ends or of the new tree under the pointer, an
+    /// `on_focus` handler, an
     /// `on_reveal` handler or a widget's bind function.
     ///
     /// # Examples
@@ -969,8 +970,8 @@ impl App {
     /// press, as it does for an interactive move or resize, and when the
     /// window loses the input focus, because the release of such a press may
     /// never reach the app. The pressed node loses its pressed state and
-    /// hears `on_pointer_up`, and the node that took the press through its
-    /// button handlers hears the release, so drags and the holds they keep
+    /// hears `on_pointer_cancel` or, if unset, `on_pointer_up`. The node that
+    /// took the press through its button handlers hears the release, so the holds
     /// end. A window system may still refuse the gesture after the call
     /// that starts it succeeded, and then the release arrives after all: a
     /// primary release that comes with no press held, before the next
@@ -1103,9 +1104,10 @@ impl App {
     /// Handles one input event between frames.
     ///
     /// The pointer events are routed to the tree: a move moves the hovered
-    /// chain, a primary press captures the node under the pointer and focuses
-    /// it when it can take the focus, and a release runs the captured node's
-    /// `on_press` when it happens over it. A press elsewhere clears the focus,
+    /// chain, a primary press captures the nearest pressable node under the
+    /// pointer, and a release runs its `on_press` when it happens over that
+    /// node. The press focuses the node or its closest ancestor that opts in.
+    /// A press that finds no focus target clears the focus,
     /// except while a focus trap is mounted and the press lands outside it,
     /// and any press turns the keyboard navigation mode off. A wheel scroll
     /// goes to the deepest node in the hovered chain that has a wheel handler.

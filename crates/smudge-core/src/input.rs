@@ -293,7 +293,9 @@ pub enum Drag {
     /// The press ended, released or taken away, so the drag is over.
     Ended,
     /// The pointer moved, and an observer inside this node took the move, so
-    /// this one should stop whatever the drag had it doing.
+    /// this one should stop whatever the drag had it doing. This applies to
+    /// one move and does not cancel a captured click. For that, use
+    /// [`Element::on_drag_claim`](crate::element::Element::on_drag_claim).
     Taken,
 }
 
