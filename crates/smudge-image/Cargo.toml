@@ -13,7 +13,7 @@ workspace = true
 [features]
 # PNG is the only default decoder. The CPU renderer already uses it.
 default = ["png"]
-# Decodes PNG images.
+# Decodes PNG images and animations.
 png = ["dep:png"]
 # Decodes JPEG images.
 jpeg = ["dep:jpeg"]
@@ -21,7 +21,7 @@ jpeg = ["dep:jpeg"]
 gif = ["dep:gif"]
 # Renders SVG vector artwork from files or bytes.
 svg = ["dep:resvg", "dep:roxmltree"]
-# Decodes WebP images, showing the first frame of an animation.
+# Decodes WebP images and animations.
 webp = ["dep:image-webp"]
 # Decodes ICO icons. PNG entries go through the PNG decoder.
 ico = ["png"]

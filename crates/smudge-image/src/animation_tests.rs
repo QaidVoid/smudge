@@ -1,8 +1,12 @@
 use std::time::Duration;
 
+#[cfg(feature = "gif")]
 use gif::{DisposalMethod, Encoder, Frame, Repeat};
+#[cfg(feature = "gif")]
 use smudge_core::geometry::{PixelRect, Point};
+#[cfg(feature = "gif")]
 use smudge_core::reactive::RenderEffect;
+#[cfg(feature = "gif")]
 use smudge_core::style::px;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
@@ -11,12 +15,15 @@ use smudge_widgets::image;
 use super::tests::{in_app, wait_for_images, wake_when_done};
 use super::*;
 
+#[cfg(feature = "gif")]
 const PALETTE: [u8; 12] = [255, 0, 0, 0, 0, 255, 0, 255, 0, 0, 0, 0];
 const RED: [u8; 4] = [255, 0, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 const GREEN: [u8; 4] = [0, 255, 0, 255];
+#[cfg(any(feature = "gif", feature = "png"))]
 const CLEAR: [u8; 4] = [0, 0, 0, 0];
 
+#[cfg(feature = "gif")]
 fn gif_bytes(size: (u16, u16), frames: &[Frame<'_>], repeat: Option<Repeat>) -> Vec<u8> {
     let mut bytes = Vec::new();
     {
@@ -31,6 +38,7 @@ fn gif_bytes(size: (u16, u16), frames: &[Frame<'_>], repeat: Option<Repeat>) -> 
     bytes
 }
 
+#[cfg(feature = "gif")]
 fn timed_gif(first: u16, second: u16, repeat: Option<Repeat>) -> Vec<u8> {
     gif_bytes(
         (2, 2),
@@ -54,7 +62,7 @@ fn timed_gif(first: u16, second: u16, repeat: Option<Repeat>) -> Vec<u8> {
     )
 }
 
-fn load_gif(harness: &mut Harness, bytes: &[u8]) -> ImageSource {
+fn load_animation(harness: &mut Harness, bytes: &[u8]) -> ImageSource {
     let ready = wake_when_done(harness);
     let source = in_app(harness, || load_image_bytes(bytes));
     wait_for_images(harness, &ready, std::slice::from_ref(&source));
@@ -65,10 +73,11 @@ fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
 }
 
+#[cfg(feature = "gif")]
 #[test]
 fn mounted_gif_obeys_both_delays_and_damages_only_its_image() {
     let mut harness = Harness::new(40.0, 32.0, 1.0, panel);
-    let source = load_gif(&mut harness, &timed_gif(4, 7, Some(Repeat::Infinite)));
+    let source = load_animation(&mut harness, &timed_gif(4, 7, Some(Repeat::Infinite)));
     harness
         .app()
         .remount(|| panel().child(image(source).width(px(8.0)).height(px(6.0))));
@@ -95,10 +104,11 @@ fn mounted_gif_obeys_both_delays_and_damages_only_its_image() {
     harness.assert_matches_full_repaint();
 }
 
+#[cfg(feature = "gif")]
 #[test]
 fn closure_playback_stops_on_unmount_even_if_the_source_survives() {
     let mut harness = Harness::new(20.0, 20.0, 1.0, panel);
-    let source = load_gif(&mut harness, &timed_gif(1, 9, Some(Repeat::Infinite)));
+    let source = load_animation(&mut harness, &timed_gif(1, 9, Some(Repeat::Infinite)));
     let draw = source.clone();
     harness
         .app()
@@ -117,10 +127,11 @@ fn closure_playback_stops_on_unmount_even_if_the_source_survives() {
     );
 }
 
+#[cfg(feature = "gif")]
 #[test]
 fn ordinary_reads_including_handlers_and_effects_do_not_play_gif() {
     let mut harness = Harness::new(20.0, 20.0, 1.0, panel);
-    let source = load_gif(&mut harness, &timed_gif(1, 1, Some(Repeat::Infinite)));
+    let source = load_animation(&mut harness, &timed_gif(1, 1, Some(Repeat::Infinite)));
     let handler = source.clone();
     let effect = source.clone();
     let presses = Rc::new(std::cell::Cell::new(0));
@@ -143,10 +154,11 @@ fn ordinary_reads_including_handlers_and_effects_do_not_play_gif() {
     assert_eq!(&source.image().expect("GIF loaded").pixels()[..4], &RED);
 }
 
+#[cfg(feature = "gif")]
 #[test]
 fn reduced_motion_shows_first_frame_and_cancels_the_pending_tick() {
     let mut harness = Harness::new(20.0, 20.0, 1.0, panel);
-    let source = load_gif(&mut harness, &timed_gif(1, 2, Some(Repeat::Infinite)));
+    let source = load_animation(&mut harness, &timed_gif(1, 2, Some(Repeat::Infinite)));
     let draw = source.clone();
     harness.app().remount(|| image(draw));
     harness.frame();
@@ -165,10 +177,11 @@ fn reduced_motion_shows_first_frame_and_cancels_the_pending_tick() {
     assert_eq!(harness.pixel(0, 0), Some(RED));
 }
 
+#[cfg(feature = "gif")]
 #[test]
 fn gif_defaults_to_one_play_and_holds_its_final_frame() {
     let mut harness = Harness::new(20.0, 20.0, 1.0, panel);
-    let source = load_gif(&mut harness, &timed_gif(0, 1, None));
+    let source = load_animation(&mut harness, &timed_gif(0, 1, None));
     harness.app().remount(|| image(source));
     harness.frame();
     assert_eq!(harness.pixel(0, 0), Some(RED));
@@ -180,6 +193,7 @@ fn gif_defaults_to_one_play_and_holds_its_final_frame() {
     assert_eq!(harness.pixel(0, 0), Some(BLUE));
 }
 
+#[cfg(feature = "gif")]
 #[test]
 fn gif_composites_transparency_and_restores_background_and_previous_regions() {
     let frame = |left, w, dispose, indices: Vec<u8>| Frame {
@@ -203,7 +217,7 @@ fn gif_composites_transparency_and_restores_background_and_previous_regions() {
         None,
     );
     let mut harness = Harness::new(20.0, 20.0, 1.0, panel);
-    let source = load_gif(&mut harness, &bytes);
+    let source = load_animation(&mut harness, &bytes);
     let draw = source.clone();
     harness.app().remount(|| image(draw));
     harness.frame();
@@ -225,12 +239,13 @@ fn gif_composites_transparency_and_restores_background_and_previous_regions() {
     }
 }
 
+#[cfg(feature = "gif")]
 #[test]
 fn gif_cache_budget_counts_all_composited_frames() {
     let mut harness = Harness::new(20.0, 20.0, 1.0, panel);
     in_app(&mut harness, || set_cache_capacity(16));
     let bytes = timed_gif(2, 3, None);
-    let first = load_gif(&mut harness, &bytes);
+    let first = load_animation(&mut harness, &bytes);
     let id = first.image().expect("decoded").id();
     let second = in_app(&mut harness, || load_image_bytes(bytes.as_slice()));
     assert_eq!(second.image().expect("held frames shared").id(), id);
@@ -239,6 +254,7 @@ fn gif_cache_budget_counts_all_composited_frames() {
     assert_eq!(reloaded.state(), LoadState::Loading);
 }
 
+#[cfg(feature = "gif")]
 #[test]
 fn removing_one_of_two_mounted_consumers_keeps_the_shared_gif_playing() {
     use smudge_core::element::show;
@@ -246,7 +262,7 @@ fn removing_one_of_two_mounted_consumers_keeps_the_shared_gif_playing() {
     let first_visible = RwSignal::new(true);
     let shown = first_visible.clone();
     let mut harness = Harness::new(20.0, 20.0, 1.0, panel);
-    let source = load_gif(&mut harness, &timed_gif(2, 3, Some(Repeat::Infinite)));
+    let source = load_animation(&mut harness, &timed_gif(2, 3, Some(Repeat::Infinite)));
     let first = source.clone();
     let second = source.clone();
     harness.app().remount(|| {
@@ -267,6 +283,7 @@ fn removing_one_of_two_mounted_consumers_keeps_the_shared_gif_playing() {
     assert_eq!(&source.image().expect("decoded GIF").pixels()[..4], &RED);
 }
 
+#[cfg(feature = "gif")]
 #[test]
 fn gif_rejects_the_frame_that_would_exceed_the_total_pixel_budget() {
     let tiny = Frame {
@@ -282,11 +299,12 @@ fn gif_rejects_the_frame_that_would_exceed_the_total_pixel_budget() {
     );
     let mut harness = Harness::new(20.0, 20.0, 1.0, panel);
     assert_eq!(
-        load_gif(&mut harness, &bytes).state(),
+        load_animation(&mut harness, &bytes).state(),
         LoadState::Failed(ImageError::TooLarge)
     );
 }
 
+#[cfg(feature = "gif")]
 #[test]
 fn gif_rejects_too_many_tiny_frames_even_below_the_pixel_budget() {
     let tiny = Frame {
@@ -298,7 +316,353 @@ fn gif_rejects_too_many_tiny_frames_even_below_the_pixel_budget() {
     let bytes = gif_bytes((1, 1), &vec![tiny; 16_385], None);
     let mut harness = Harness::new(20.0, 20.0, 1.0, panel);
     assert_eq!(
-        load_gif(&mut harness, &bytes).state(),
+        load_animation(&mut harness, &bytes).state(),
         LoadState::Failed(ImageError::TooLarge)
     );
+}
+
+#[cfg(feature = "png")]
+struct ApngFrame {
+    rect: (u32, u32, u32, u32),
+    delay: (u16, u16),
+    dispose: png::DisposeOp,
+    blend: png::BlendOp,
+    pixels: Vec<[u8; 4]>,
+}
+
+#[cfg(feature = "png")]
+fn apng_bytes(
+    size: (u32, u32),
+    plays: u32,
+    hidden: Option<&[[u8; 4]]>,
+    frames: &[ApngFrame],
+) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, size.0, size.1);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder
+        .set_animated(frames.len() as u32, plays)
+        .expect("APNG animation control");
+    if hidden.is_some() {
+        encoder.set_sep_def_img(true).expect("APNG default image");
+    }
+    let mut writer = encoder.write_header().expect("APNG header");
+    if let Some(pixels) = hidden {
+        writer
+            .write_image_data(pixels.as_flattened())
+            .expect("APNG default image data");
+    }
+    for frame in frames {
+        let (x, y, w, h) = frame.rect;
+        writer.reset_frame_position().expect("APNG frame position");
+        writer.set_frame_dimension(w, h).expect("APNG frame size");
+        writer
+            .set_frame_position(x, y)
+            .expect("APNG frame position");
+        writer
+            .set_frame_delay(frame.delay.0, frame.delay.1)
+            .expect("APNG frame delay");
+        writer.set_dispose_op(frame.dispose).expect("APNG dispose");
+        writer.set_blend_op(frame.blend).expect("APNG blend");
+        writer
+            .write_image_data(frame.pixels.as_flattened())
+            .expect("APNG frame data");
+    }
+    writer.finish().expect("APNG end");
+    bytes
+}
+
+#[cfg(feature = "png")]
+fn apng_frame(rect: (u32, u32, u32, u32), pixels: Vec<[u8; 4]>) -> ApngFrame {
+    ApngFrame {
+        rect,
+        delay: (1, 100),
+        dispose: png::DisposeOp::None,
+        blend: png::BlendOp::Source,
+        pixels,
+    }
+}
+
+#[cfg(any(feature = "png", feature = "webp"))]
+/// Mounts `source` and checks that each frame shows for exactly its delay.
+fn assert_plays(harness: &mut Harness, source: &ImageSource, frames: &[(&[[u8; 4]], u64)]) {
+    for (index, (pixels, delay)) in frames.iter().enumerate() {
+        let shown = || source.image().expect("decoded frame").pixels().to_vec();
+        assert_eq!(shown(), pixels.as_flattened(), "frame {index}");
+        harness.advance(ms(delay - 1));
+        assert_eq!(shown(), pixels.as_flattened(), "frame {index} ends early");
+        harness.advance(ms(1));
+    }
+}
+
+#[cfg(feature = "png")]
+#[test]
+fn apng_blends_and_disposes_its_frames_and_plays_its_count() {
+    use png::{BlendOp, DisposeOp};
+
+    let half_blue = [0, 0, 255, 128];
+    let bytes = apng_bytes(
+        (3, 1),
+        2,
+        None,
+        &[
+            apng_frame((0, 0, 3, 1), vec![RED; 3]),
+            ApngFrame {
+                delay: (2, 100),
+                dispose: DisposeOp::Previous,
+                blend: BlendOp::Over,
+                ..apng_frame((0, 0, 2, 1), vec![half_blue, CLEAR])
+            },
+            ApngFrame {
+                delay: (3, 0),
+                dispose: DisposeOp::Background,
+                ..apng_frame((1, 0, 1, 1), vec![GREEN])
+            },
+            ApngFrame {
+                delay: (1, 1000),
+                ..apng_frame((2, 0, 1, 1), vec![BLUE])
+            },
+        ],
+    );
+    let mut harness = Harness::new(20.0, 20.0, 1.0, panel);
+    let source = load_animation(&mut harness, &bytes);
+    let draw = source.clone();
+    harness.app().remount(|| image(draw));
+    harness.frame();
+    let play: [(&[[u8; 4]], u64); 4] = [
+        (&[RED, RED, RED], 10),
+        (&[[127, 0, 128, 255], RED, RED], 20),
+        (&[RED, GREEN, RED], 30),
+        (&[RED, CLEAR, BLUE], 10),
+    ];
+    assert_plays(&mut harness, &source, &play);
+    assert_plays(&mut harness, &source, &play[..3]);
+    assert_eq!(
+        source.image().expect("final frame").pixels(),
+        [RED, CLEAR, BLUE].as_flattened()
+    );
+    assert_eq!(harness.app().next_deadline(), None);
+}
+
+#[cfg(feature = "png")]
+#[test]
+fn apng_default_image_outside_the_animation_shows_only_under_reduced_motion() {
+    let bytes = apng_bytes(
+        (1, 1),
+        0,
+        Some(&[GREEN]),
+        &[
+            apng_frame((0, 0, 1, 1), vec![RED]),
+            apng_frame((0, 0, 1, 1), vec![BLUE]),
+        ],
+    );
+    let mut harness = Harness::new(20.0, 20.0, 1.0, panel);
+    let source = load_animation(&mut harness, &bytes);
+    let draw = source.clone();
+    harness.app().remount(|| image(draw));
+    harness.frame();
+    assert_plays(
+        &mut harness,
+        &source,
+        &[(&[RED], 10), (&[BLUE], 10), (&[RED], 10)],
+    );
+    harness.app().set_reduced_motion(true);
+    harness.frame();
+    assert_eq!(harness.pixel(0, 0), Some(GREEN));
+    assert_eq!(harness.app().next_deadline(), None);
+}
+
+#[cfg(feature = "png")]
+#[test]
+fn apng_rejects_frames_beyond_the_total_pixel_budget() {
+    let tiny = || apng_frame((0, 0, 1, 1), vec![RED]);
+    let bytes = apng_bytes(
+        (2048, 2048),
+        0,
+        Some(&vec![CLEAR; 2048 * 2048]),
+        &[tiny(), tiny(), tiny(), tiny()],
+    );
+    let mut harness = Harness::new(20.0, 20.0, 1.0, panel);
+    assert_eq!(
+        load_animation(&mut harness, &bytes).state(),
+        LoadState::Failed(ImageError::TooLarge)
+    );
+}
+
+#[cfg(feature = "png")]
+#[test]
+fn truncated_apng_frame_fails_the_load() {
+    let bytes = apng_bytes(
+        (2, 1),
+        0,
+        None,
+        &[
+            apng_frame((0, 0, 2, 1), vec![RED; 2]),
+            apng_frame((0, 0, 2, 1), vec![BLUE; 2]),
+        ],
+    );
+    let end = bytes
+        .windows(4)
+        .rposition(|chunk| chunk == b"fdAT")
+        .expect("second frame data");
+    assert_eq!(
+        crate::decode::decode(&bytes[..end + 6]).err(),
+        Some(ImageError::Corrupt)
+    );
+}
+
+#[cfg(feature = "webp")]
+struct WebpFrame {
+    offset: (u32, u32),
+    size: (u32, u32),
+    millis: u32,
+    pixels: Vec<[u8; 4]>,
+}
+
+/// Wraps lossless frames from the encoder in the chunks of an animated WebP.
+#[cfg(feature = "webp")]
+fn webp_bytes(size: (u32, u32), loops: u16, frames: &[WebpFrame]) -> Vec<u8> {
+    let u24 = |value: u32| value.to_le_bytes()[..3].to_vec();
+    let chunk = |fourcc: &[u8], payload: &[u8]| {
+        let mut bytes = fourcc.to_vec();
+        bytes.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(payload);
+        if payload.len() % 2 == 1 {
+            bytes.push(0);
+        }
+        bytes
+    };
+    let mut body = b"WEBP".to_vec();
+    let mut header = vec![0x12, 0, 0, 0];
+    header.extend(u24(size.0 - 1));
+    header.extend(u24(size.1 - 1));
+    body.extend(chunk(b"VP8X", &header));
+    let mut anim = vec![0; 4];
+    anim.extend_from_slice(&loops.to_le_bytes());
+    body.extend(chunk(b"ANIM", &anim));
+    for frame in frames {
+        let mut still = Vec::new();
+        image_webp::WebPEncoder::new(&mut still)
+            .encode(
+                frame.pixels.as_flattened(),
+                frame.size.0,
+                frame.size.1,
+                image_webp::ColorType::Rgba8,
+            )
+            .expect("WebP frame");
+        let mut anmf = u24(frame.offset.0 / 2);
+        anmf.extend(u24(frame.offset.1 / 2));
+        anmf.extend(u24(frame.size.0 - 1));
+        anmf.extend(u24(frame.size.1 - 1));
+        anmf.extend(u24(frame.millis));
+        anmf.push(0);
+        anmf.extend_from_slice(&still[12..]);
+        body.extend(chunk(b"ANMF", &anmf));
+    }
+    chunk(b"RIFF", &body)
+}
+
+#[cfg(feature = "webp")]
+fn two_frame_webp(loops: u16) -> Vec<u8> {
+    webp_bytes(
+        (2, 1),
+        loops,
+        &[
+            WebpFrame {
+                offset: (0, 0),
+                size: (2, 1),
+                millis: 20,
+                pixels: vec![RED, BLUE],
+            },
+            WebpFrame {
+                offset: (0, 0),
+                size: (1, 1),
+                millis: 5,
+                pixels: vec![GREEN],
+            },
+        ],
+    )
+}
+
+#[cfg(feature = "webp")]
+#[test]
+fn animated_webp_composites_plays_its_count_and_honors_reduced_motion() {
+    let mut harness = Harness::new(20.0, 20.0, 1.0, panel);
+    let source = load_animation(&mut harness, &two_frame_webp(2));
+    let draw = source.clone();
+    harness.app().remount(|| image(draw));
+    harness.frame();
+    let play: [(&[[u8; 4]], u64); 2] = [(&[RED, BLUE], 20), (&[GREEN, BLUE], 10)];
+    assert_plays(&mut harness, &source, &play);
+    harness.app().set_reduced_motion(true);
+    harness.frame();
+    assert_eq!(
+        source.image().expect("first frame").pixels(),
+        [RED, BLUE].as_flattened()
+    );
+    assert_eq!(harness.app().next_deadline(), None);
+    harness.app().set_reduced_motion(false);
+    harness.frame();
+    assert_plays(&mut harness, &source, &play[..1]);
+    assert_eq!(
+        source.image().expect("final frame").pixels(),
+        [GREEN, BLUE].as_flattened()
+    );
+    assert_eq!(harness.app().next_deadline(), None);
+}
+
+#[cfg(feature = "webp")]
+#[test]
+fn animated_webp_rejects_frames_beyond_the_total_pixel_budget() {
+    let tiny = || WebpFrame {
+        offset: (0, 0),
+        size: (1, 1),
+        millis: 10,
+        pixels: vec![RED],
+    };
+    let bytes = webp_bytes((2048, 2048), 0, &[tiny(), tiny(), tiny(), tiny(), tiny()]);
+    let mut harness = Harness::new(20.0, 20.0, 1.0, panel);
+    assert_eq!(
+        load_animation(&mut harness, &bytes).state(),
+        LoadState::Failed(ImageError::TooLarge)
+    );
+}
+
+#[cfg(feature = "webp")]
+#[test]
+fn truncated_animated_webp_fails_the_load() {
+    let bytes = two_frame_webp(0);
+    assert_eq!(
+        crate::decode::decode(&bytes[..bytes.len() - 4]).err(),
+        Some(ImageError::Corrupt)
+    );
+}
+
+#[cfg(all(feature = "png", feature = "webp"))]
+#[test]
+fn still_png_and_webp_show_their_image_without_playback() {
+    let png = apng_still();
+    let webp = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lossless.webp"),
+    )
+    .expect("read the fixture");
+    for bytes in [png, webp] {
+        let mut harness = Harness::new(20.0, 20.0, 1.0, panel);
+        let source = load_animation(&mut harness, &bytes);
+        harness.app().remount(|| image(source));
+        harness.frame();
+        assert_eq!(harness.pixel(0, 0), Some(RED));
+        assert_eq!(harness.app().next_deadline(), None);
+    }
+}
+
+#[cfg(all(feature = "png", feature = "webp"))]
+fn apng_still() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header().expect("PNG header");
+    writer.write_image_data(&RED).expect("PNG data");
+    writer.finish().expect("PNG end");
+    bytes
 }

@@ -136,10 +136,12 @@ text to vector paths when it must appear inside the artwork.
 
 PNG is the default decoder of the loader. Enable `image-jpeg` for JPEG,
 `image-gif` for GIF, `image-webp` for lossy and lossless WebP,
-`image-ico` for ICO icons, or `image-svg` for sized SVG. GIFs play while a
-mounted widget's image binding reads the source. Reduced motion shows the
-first frame and pauses playback. Animated PNG and animated WebP display only
-their first frame. An ICO file holds several sizes of one icon, and the
+`image-ico` for ICO icons, or `image-svg` for sized SVG. Animated GIF,
+animated PNG and animated WebP play while a mounted widget's image binding
+reads the source, and stop after the number of plays the file asks for.
+Reduced motion shows the still image and pauses playback. For an animated
+PNG that is its default image, which may lie outside the animation, and for
+the other formats it is the first frame. An ICO file holds several sizes of one icon, and the
 loader shows the largest. Each format is recognized by its leading bytes and
 decodes under the same size limits as the others.
 
@@ -178,7 +180,7 @@ In the browser, pass raster or SVG bytes from a bundled asset or data your
 app fetches. The loader does not fetch URLs or read local paths, so
 `load_svg` reports `Unreadable` there. Use `load_svg_bytes` instead. The
 browser processes one queued decode or SVG render per frame on the UI
-thread. Each animated GIF is one queued decode, including all its frames.
+thread. Each animated image is one queued decode, including all its frames.
 
 ### Drawing and sizing
 

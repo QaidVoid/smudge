@@ -419,14 +419,14 @@ fn wasm_queue_uses_one_timer_per_frame_even_when_extra_timer_rounds_run() {
     assert_eq!(harness.app().next_deadline(), None);
 }
 
-#[cfg(any(feature = "png", feature = "svg", feature = "gif"))]
+#[cfg(any(feature = "png", feature = "svg", feature = "gif", feature = "webp"))]
 pub(super) fn in_app<T>(harness: &mut Harness, run: impl FnOnce() -> T) -> T {
     let mut value = None;
     harness.app().configure(|_| value = Some(run()));
     value.expect("configure ran")
 }
 
-#[cfg(any(feature = "png", feature = "svg", feature = "gif"))]
+#[cfg(any(feature = "png", feature = "svg", feature = "gif", feature = "webp"))]
 pub(super) fn wait_for_images(harness: &mut Harness, done: &Receiver<()>, sources: &[ImageSource]) {
     let deadline = std::time::Instant::now() + WAIT;
     while sources

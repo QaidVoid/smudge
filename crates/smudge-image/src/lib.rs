@@ -7,9 +7,11 @@
 //! the application's frame processing.
 //!
 //! The default feature is `png`. Enable `jpeg`, `gif`, `webp` or `ico` to
-//! load those formats. GIF supports animation. Playback advances on the app
-//! clock while a mounted image binding reads the source. Animated PNG and
-//! animated WebP show only the first image. An ICO shows its largest image.
+//! load those formats. GIF, animated PNG and animated WebP play their
+//! animations. Playback advances on the app clock while a mounted image
+//! binding reads the source, and reduced motion shows the still image. For an
+//! animated PNG that is its default image, and otherwise the first frame. An
+//! ICO shows its largest image.
 //! Raster loaders identify a format from its bytes, not a filename
 //! extension. Enable `svg` for sized SVG loads from a file or from bytes. On
 //! wasm, use bytes because local paths are unavailable.
@@ -46,7 +48,7 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(feature = "gif")]
+#[cfg(any(feature = "gif", feature = "png", feature = "webp"))]
 mod animation;
 mod cache;
 mod decode;
@@ -152,7 +154,7 @@ struct Source {
     owner: Owner,
     state: RwSignal<Option<LoadResult>>,
     live: Weak<()>,
-    #[cfg(feature = "gif")]
+    #[cfg(any(feature = "gif", feature = "png", feature = "webp"))]
     position: RwSignal<usize>,
 }
 
@@ -173,7 +175,7 @@ impl ImageSource {
                 source.state.with(|state| match state {
                     None => LoadState::Loading,
                     Some(Ok(decoded)) => {
-                        #[cfg(feature = "gif")]
+                        #[cfg(any(feature = "gif", feature = "png", feature = "webp"))]
                         if let Some(animation) = &decoded.animation {
                             return LoadState::Ready(animation.read(source, _play));
                         }
@@ -188,7 +190,9 @@ impl ImageSource {
     /// after a failure. Reading an animated source in a mounted widget
     /// property binding plays the animation. A read outside one observes
     /// the current frame without starting a timer. Reduced motion shows
-    /// the first frame and pauses playback.
+    /// the still image, which is an animated PNG's default image when it
+    /// is not part of the animation and the first frame otherwise, and
+    /// pauses playback.
     pub fn image(&self) -> Option<Image> {
         match self.read(true) {
             LoadState::Ready(image) => Some(image),
@@ -408,7 +412,7 @@ fn app_cache(root: &Owner) -> Arc<Cache> {
 
 struct Decoded {
     first: Image,
-    #[cfg(feature = "gif")]
+    #[cfg(any(feature = "gif", feature = "png", feature = "webp"))]
     animation: Option<animation::Animation>,
 }
 
@@ -416,7 +420,7 @@ impl From<Image> for Decoded {
     fn from(first: Image) -> Self {
         Self {
             first,
-            #[cfg(feature = "gif")]
+            #[cfg(any(feature = "gif", feature = "png", feature = "webp"))]
             animation: None,
         }
     }
@@ -424,7 +428,7 @@ impl From<Image> for Decoded {
 
 impl Decoded {
     fn bytes(&self) -> usize {
-        #[cfg(feature = "gif")]
+        #[cfg(any(feature = "gif", feature = "png", feature = "webp"))]
         if let Some(animation) = &self.animation {
             return animation.bytes();
         }
@@ -444,7 +448,7 @@ impl Source {
             RwSignal::new(initial)
         });
         Rc::new(Self {
-            #[cfg(feature = "gif")]
+            #[cfg(any(feature = "gif", feature = "png", feature = "webp"))]
             position: owner.with(|| RwSignal::new(0)),
             owner,
             state,
@@ -617,6 +621,6 @@ mod tests;
 #[path = "svg_tests.rs"]
 mod svg_tests;
 
-#[cfg(all(test, feature = "gif"))]
+#[cfg(all(test, any(feature = "gif", feature = "png", feature = "webp")))]
 #[path = "animation_tests.rs"]
 mod animation_tests;

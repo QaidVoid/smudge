@@ -15,11 +15,11 @@
 | `system-fonts` | no | Also finds the fonts installed on the machine, on Linux, FreeBSD, Windows, Android and Apple platforms. The same feature of `smudge-text`, forwarded, so applications can turn it on without adding `smudge-text` themselves. |
 | `serde` | no | Serialization of dock layouts, forwarded to `smudge-widgets`. The app chooses the format and storage. See [Saving a dock layout](/guide/rendering#saving-a-dock-layout). |
 | `markdown` | no | Markdown rendered from a source that grows while it shows, through `smudge::markdown`. See [Markdown](/guide/markdown). |
-| `image` | no | Async image files or encoded bytes through `smudge::image`, with PNG decoding. See [Images](/guide/widgets#images). |
+| `image` | no | Async image files or encoded bytes through `smudge::image`, with PNG decoding and playback of animated PNG. See [Images](/guide/widgets#images). |
 | `image-jpeg` | no | Adds JPEG decoding. Implies `image`. |
 | `image-gif` | no | Adds GIF decoding and playback. Implies `image`. |
 | `image-svg` | no | Adds sized SVG rendering on desktop from a file or from bytes, using the window scale. Implies `image`. |
-| `image-webp` | no | Adds WebP decoding, lossy and lossless. An animated WebP shows its first frame. Implies `image`. |
+| `image-webp` | no | Adds WebP decoding, lossy and lossless, and playback of animated WebP. Implies `image`. |
 | `image-ico` | no | Adds ICO decoding, which shows the largest image of the icon. Implies `image`. |
 | `devtools` | no | Devtools drawn over the running application. A key, Ctrl+Shift+D or Cmd+Shift+D on macOS, shows a panel over the window, in an application of its own, so the application keeps working underneath and its own frames, numbers and pixels stay its own. Implies `window`, and re-exports `smudge-devtools` as `smudge::devtools`. It brings no font of its own. Meant for development builds. |
 | `dev` | no | The development setup: `devtools` and `hot-reload` together, so the devtools panel shows each hot patch as it lands, with its timing, what the remount kept, and the compiler's message when a patch could not be built. Meant for development builds. |
