@@ -19,7 +19,7 @@ use web_time::Instant;
 use crate::animation::{Presence, Spring, Transition};
 use crate::damage::DamageAccumulator;
 use crate::element::FocusTarget;
-use crate::geometry::{Point, Rect, Size};
+use crate::geometry::{Corners, Point, Rect, Size};
 use crate::paint::{ExternalTable, PaintOp};
 use crate::reactive::{Owner, RwSignal};
 use crate::semantics::{
@@ -284,6 +284,10 @@ struct Node {
     /// The node's cached paint output that draws inside its border, clipped
     /// to it, filled by the paint pass from [`Widget::paint_inside`].
     inner_ops: Vec<PaintOp>,
+    /// The radii of the rounded clip the node puts around its children,
+    /// inside its border, or zero when it clips them to a rectangle or does
+    /// not clip them. The paint pass resolves them.
+    clip_radii: Corners,
     /// The bounds the node painted last frame and the clip it painted under.
     painted: Option<PaintedBounds>,
     /// Whether the widget reported motion at its last paint while nothing
@@ -568,9 +572,9 @@ pub(crate) struct WidgetTree {
     /// The list the next frame's animating nodes are taken into, kept so
     /// its capacity is reused.
     animating_taken: Vec<WidgetId>,
-    /// The nodes the paint pass found drawn at a new opacity, kept so its
-    /// capacity is reused.
-    opacity_changed: Vec<WidgetId>,
+    /// The nodes the paint pass found drawn at a new opacity or clipping
+    /// their children to new corners, kept so its capacity is reused.
+    subtree_changed: Vec<WidgetId>,
     /// The stack a walk of a subtree uses, kept so its capacity is reused.
     walk: Vec<WidgetId>,
     /// The nodes whose exit finished at their last paint, which the next
@@ -633,7 +637,7 @@ impl WidgetTree {
             transitions_mounted: false,
             animating: Vec::new(),
             animating_taken: Vec::new(),
-            opacity_changed: Vec::new(),
+            subtree_changed: Vec::new(),
             walk: Vec::new(),
             exited: Vec::new(),
         }
@@ -775,6 +779,7 @@ impl WidgetTree {
             created_at: None,
             ops: Vec::new(),
             inner_ops: Vec::new(),
+            clip_radii: Corners::ZERO,
             painted: None,
             stalled: false,
             transition: None,

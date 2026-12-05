@@ -186,9 +186,12 @@ impl Painter {
         let items = frame.list.items();
         if !parallel
             && let [rect] = frame.damage
-            && !items
-                .iter()
-                .any(|item| matches!(item, DisplayItem::PushGroup(_)))
+            && !items.iter().any(|item| {
+                matches!(
+                    item,
+                    DisplayItem::PushGroup(_) | DisplayItem::PushRoundedClip { .. }
+                )
+            })
         {
             let mut canvas = serial_canvas(
                 pixels,
@@ -230,7 +233,7 @@ impl Painter {
                 &mut self.scratch.layers,
                 items,
                 frame.clear_color,
-                self.plan.steps(),
+                &self.plan,
                 rect,
             );
             format.finish(&mut canvas, rect);
@@ -383,11 +386,11 @@ fn paint_rect(
     layers: &mut Layers,
     items: &[DisplayItem],
     clear: Color,
-    plan: &[Step],
+    plan: &RasterPlan,
     rect: PixelRect,
 ) {
     canvas.clear(rect, clear);
-    for step in plan {
+    for step in plan.steps() {
         match *step {
             Step::Op(planned) => {
                 if let Some(part) = planned.area.intersect(rect) {
@@ -400,6 +403,12 @@ fn paint_rect(
             Step::Open { opacity, extent } => {
                 layers.open(extent.and_then(|extent| extent.intersect(rect)), opacity);
             }
+            Step::Rounded { clip, extent } => {
+                layers.open_rounded(
+                    &plan.rounded()[clip],
+                    extent.and_then(|extent| extent.intersect(rect)),
+                );
+            }
             Step::Close => layers.close(canvas),
         }
     }
@@ -409,7 +418,7 @@ fn paint_rect(
 /// the display list once with `rect` as the clip it repaints.
 fn paint_single(
     canvas: &mut Canvas<'_>,
-    clips: &mut Vec<Option<PixelRect>>,
+    clips: &mut Vec<(Option<PixelRect>, bool)>,
     offsets: &mut Vec<Point>,
     frame: &FrameOutput<'_>,
     rect: PixelRect,

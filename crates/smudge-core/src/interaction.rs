@@ -14,8 +14,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use crate::geometry::Point;
-use crate::geometry::Rect;
+use crate::geometry::{Corners, Point, Rect};
 use crate::input::{ButtonEvent, ClipboardAction, Drag, Handled, Key, KeyEvent, PointerButton};
 use crate::reactive::{RwSignal, prelude::*};
 use crate::style::WritingDirection;
@@ -1117,12 +1116,25 @@ impl WidgetTree {
     /// even when the point is outside the node's own rectangle, because a
     /// child of a node that does not clip its children reaches past them.
     /// Otherwise a disabled node is not hit, but its children still are.
+    /// A node that clips its children to rounded corners passes a point on
+    /// to them only inside those corners.
     pub(super) fn hit(&self, id: WidgetId, position: Point, disabled: bool) -> Option<WidgetId> {
         let node = self.nodes.get(id)?;
         if node.withdrawn() || !node.clip.contains(position) {
             return None;
         }
-        for child in node.children.iter().rev() {
+        let reaches_children = node.clip_radii == Corners::ZERO || {
+            let back = Point {
+                x: -node.paint_shift.x,
+                y: -node.paint_shift.y,
+            };
+            inside_rounded(
+                self.inside_border(id).translated(back),
+                node.clip_radii,
+                position,
+            )
+        };
+        for child in node.children.iter().rev().filter(|_| reaches_children) {
             if let Some(hit) = self.hit(*child, position, disabled) {
                 return Some(hit);
             }
@@ -2323,6 +2335,29 @@ impl WidgetTree {
             self.collect_press_outside(Some(child), outside);
         }
     }
+}
+
+/// Returns whether `point` lies inside `rect` with its corners rounded by
+/// `radii`, each clamped to half the rectangle's shorter side as renderers
+/// clamp them.
+fn inside_rounded(rect: Rect, radii: Corners, point: Point) -> bool {
+    if !rect.contains(point) {
+        return false;
+    }
+    let limit = rect.width().min(rect.height()) / 2.0;
+    let fit = |radius: f32| radius.max(0.0).min(limit);
+    let (left, right) = (point.x - rect.x0, rect.x1 - point.x);
+    let (top, bottom) = (point.y - rect.y0, rect.y1 - point.y);
+    [
+        (fit(radii.top_left), left, top),
+        (fit(radii.top_right), right, top),
+        (fit(radii.bottom_right), right, bottom),
+        (fit(radii.bottom_left), left, bottom),
+    ]
+    .into_iter()
+    .all(|(radius, across, down)| {
+        across >= radius || down >= radius || (radius - across).hypot(radius - down) <= radius
+    })
 }
 
 #[cfg(test)]

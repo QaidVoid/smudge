@@ -167,6 +167,20 @@ const TOLERANCES: &[Tolerance] = &[
         over_eight: 0.0,
     },
     Tolerance {
+        scene: "rounded clips",
+        scale: 1.0,
+        mean: 0.31,
+        max: 83,
+        over_eight: 0.0107,
+    },
+    Tolerance {
+        scene: "rounded clips",
+        scale: 2.0,
+        mean: 0.17,
+        max: 90,
+        over_eight: 0.0058,
+    },
+    Tolerance {
         scene: "text",
         scale: 1.0,
         mean: 3.584,
@@ -1224,28 +1238,63 @@ fn corner_radii() -> Element<Panel> {
         )
 }
 
-/// Clips nested two deep, with content that overflows every clip edge, plus a
-/// rounded clipping node whose clip stays rectangular on both renderers.
+/// Clips nested two deep, with content that overflows every clip edge.
 fn nested_clips() -> Element<Panel> {
+    panel().child(
+        at(10.0, 10.0, 120.0, 90.0)
+            .clip(true)
+            .background(Color::rgb(225, 230, 240))
+            .child(
+                at(60.0, 30.0, 100.0, 80.0)
+                    .clip(true)
+                    .background(Color::rgb(200, 220, 200))
+                    .child(at(70.0, 40.0, 80.0, 80.0).background(Color::rgb(200, 80, 30))),
+            )
+            .child(at(-20.0, 50.0, 40.0, 30.0).background(Color::rgb(120, 40, 160))),
+    )
+}
+
+/// Rounded clipping nodes: a bordered card with a full-bleed child, a
+/// rounded clip nested in it, and a scrolled view with its own corners.
+fn rounded_clips() -> Element<Panel> {
     panel()
         .child(
-            at(10.0, 10.0, 120.0, 90.0)
+            at(8.0, 8.0, 110.0, 80.0)
                 .clip(true)
-                .background(Color::rgb(225, 230, 240))
+                .corner_radius(18.0)
+                .border(3.0)
+                .border_color(Color::rgb(30, 40, 60))
+                .background(Color::rgb(250, 240, 200))
+                .child(at(-10.0, -10.0, 130.0, 100.0).background(Color::rgb(40, 90, 170)))
                 .child(
-                    at(60.0, 30.0, 100.0, 80.0)
+                    at(50.0, 30.0, 70.0, 60.0)
                         .clip(true)
-                        .background(Color::rgb(200, 220, 200))
-                        .child(at(70.0, 40.0, 80.0, 80.0).background(Color::rgb(200, 80, 30))),
-                )
-                .child(at(-20.0, 50.0, 40.0, 30.0).background(Color::rgb(120, 40, 160))),
+                        .corner_radius(12.0)
+                        .child(at(-5.0, -5.0, 80.0, 70.0).background(Color::rgb(200, 80, 30))),
+                ),
         )
         .child(
-            at(150.0, 20.0, 40.0, 40.0)
+            at(130.0, 20.0, 60.0, 110.0)
                 .clip(true)
-                .corner_radius(10.0)
-                .background(Color::rgb(250, 240, 200))
-                .child(at(-10.0, -10.0, 60.0, 60.0).background(Color::rgb(40, 90, 170))),
+                .corner_radii(Corners {
+                    top_left: 20.0,
+                    top_right: 4.0,
+                    bottom_right: 14.0,
+                    bottom_left: 0.0,
+                })
+                .scroll_offset(Point { x: 0.0, y: 23.5 })
+                .child(
+                    panel()
+                        .width(px(60.0))
+                        .height(px(70.0))
+                        .background(Color::rgb(120, 40, 160)),
+                )
+                .child(
+                    panel()
+                        .width(px(60.0))
+                        .height(px(90.0))
+                        .background(Color::rgb(40, 160, 90)),
+                ),
         )
 }
 
@@ -1476,6 +1525,7 @@ fn scenes() -> &'static [Scene] {
         ("border sides", border_sides),
         ("corner radii", corner_radii),
         ("nested clips", nested_clips),
+        ("rounded clips", rounded_clips),
         ("text", text_lines),
         ("box grid", box_grid),
         ("images", images),

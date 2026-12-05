@@ -544,6 +544,9 @@ impl Devtools {
             match item {
                 DisplayItem::Op(op) => list.push_op(op.clone()),
                 DisplayItem::PushClip(rect) => list.push_clip(*rect),
+                DisplayItem::PushRoundedClip { rect, radii } => {
+                    list.push_rounded_clip(*rect, *radii);
+                }
                 DisplayItem::PopClip => list.pop_clip(),
                 DisplayItem::PushOffset(offset) => list.push_offset(*offset),
                 DisplayItem::PopOffset => list.pop_offset(),

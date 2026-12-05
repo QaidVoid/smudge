@@ -7,7 +7,7 @@ use smudge_core::geometry::{Color, PixelRect};
 use smudge_core::paint::{DisplayItem, PaintOp};
 
 use super::{Format, Painter, Scratch, paint_rect, serial_canvas};
-use crate::draw::{Canvas, GlyphMasks, PlannedOp, Step, Surface, warm_glyphs};
+use crate::draw::{Canvas, GlyphMasks, PlannedOp, RasterPlan, Step, Surface, warm_glyphs};
 use crate::glyph_cache::GlyphCache;
 
 /// Height of a tile row, in physical pixels.
@@ -104,7 +104,7 @@ impl Bands {
 struct RasterJob<'a> {
     surface: Surface,
     items: &'a [DisplayItem],
-    plan: &'a [Step],
+    plan: &'a RasterPlan,
     damage: &'a [PixelRect],
     clear: Color,
     glyphs: &'a GlyphCache,
@@ -161,7 +161,7 @@ impl Painter {
         let job = RasterJob {
             surface,
             items,
-            plan,
+            plan: &self.plan,
             damage: frame.damage,
             clear: frame.clear_color,
             glyphs: &self.glyphs,
@@ -230,7 +230,7 @@ fn collect_external_tail(
     for step in plan {
         let op = match *step {
             Step::Op(op) => op,
-            Step::Open { .. } => {
+            Step::Open { .. } | Step::Rounded { .. } => {
                 depth += 1;
                 continue;
             }

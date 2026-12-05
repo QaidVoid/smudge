@@ -1,0 +1,7 @@
+---
+source: crates/smudge-cpu/tests/snapshots.rs
+assertion_line: 126
+expression: "render_list(&list, 48, 32, 1.0)"
+extension: png
+snapshot_kind: binary
+---

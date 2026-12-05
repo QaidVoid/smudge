@@ -1468,6 +1468,12 @@ impl<W: Widget> Element<W> {
 
     /// Clips the children to the node's bounds. This takes part in layout,
     /// because clipping also changes the automatic minimum size of a flex item.
+    ///
+    /// The children are clipped to the area inside the border. When the node
+    /// has rounded corners, the clip follows them: each corner keeps the
+    /// node's radius less the wider of the two border sides that meet there,
+    /// so a child never covers the corners, and a press in a cut-off corner
+    /// does not reach it.
     pub fn clip(self, clip: impl Into<Value<bool>>) -> Self {
         self.layout_value(Prop::Overflow, clip, |layout, clip| {
             layout.overflow = if clip {

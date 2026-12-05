@@ -20,7 +20,7 @@
 use std::cell::RefCell;
 
 use crate::damage::DamageAccumulator;
-use crate::geometry::Rect;
+use crate::geometry::{Corners, Rect};
 use crate::paint::PaintOp;
 use crate::style::shown_opacity;
 use crate::widget::{PaintCx, PaintExternals};
@@ -53,7 +53,8 @@ impl WidgetTree {
     /// is kept for the next frame to paint again.
     ///
     /// A node drawn at a new opacity damages the painted bounds of its whole
-    /// subtree, since the group the subtree is blended in changed.
+    /// subtree, since the group the subtree is blended in changed, and so
+    /// does a clipping node whose corner radii changed.
     ///
     /// Before a widget paints, the pass clears the theme's consultation flag,
     /// and after it paints, the node's `uses_tokens` flag records whether the
@@ -125,7 +126,20 @@ impl WidgetTree {
                 }
                 if opacity != node.opacity {
                     node.opacity = opacity;
-                    self.opacity_changed.push(id);
+                    self.subtree_changed.push(id);
+                }
+                let clip_radii = if style.layout.overflow.clips() {
+                    inner_radii(
+                        style.paint.corner_radius.resolve(&self.theme),
+                        node.paint_rect,
+                        inside,
+                    )
+                } else {
+                    Corners::ZERO
+                };
+                if clip_radii != node.clip_radii {
+                    node.clip_radii = clip_radii;
+                    self.subtree_changed.push(id);
                 }
                 let externals = RefCell::new(&mut self.externals);
                 let register = |content| externals.borrow_mut().insert_for_widget(id, content);
@@ -222,14 +236,14 @@ impl WidgetTree {
         queue.clear();
         self.paint_queue = queue;
 
-        // A node drawn at a new opacity changes the pixels of its whole
-        // subtree, whose operations stay as they are, so every descendant's
-        // painted bounds are damage.
-        let mut changed = std::mem::take(&mut self.opacity_changed);
+        // A node drawn at a new opacity, or clipping its children to new
+        // corners, changes the pixels of its whole subtree, whose operations
+        // stay as they are, so every descendant's painted bounds are damage.
+        let mut changed = std::mem::take(&mut self.subtree_changed);
         for root in changed.drain(..) {
             self.damage_descendants(root, damage);
         }
-        self.opacity_changed = changed;
+        self.subtree_changed = changed;
 
         for bounds in self.pending_damage.drain(..) {
             bounds.damage(damage);
@@ -257,6 +271,26 @@ impl WidgetTree {
             walk.extend_from_slice(&node.children);
         }
         self.walk = walk;
+    }
+}
+
+/// Returns the radii of the clip inside a border: each corner's radius less
+/// the wider of the two border sides that meet there, clamped at zero.
+///
+/// `rect` is the node's rectangle and `inside` the rectangle inside its
+/// border, so their difference is the border on each side.
+fn inner_radii(outer: Corners, rect: Rect, inside: Rect) -> Corners {
+    let (left, top) = (inside.x0 - rect.x0, inside.y0 - rect.y0);
+    let (right, bottom) = (rect.x1 - inside.x1, rect.y1 - inside.y1);
+    let shrink = |radius: f32, across: f32, down: f32| {
+        let radius = radius - across.max(down);
+        if radius > 0.0 { radius } else { 0.0 }
+    };
+    Corners {
+        top_left: shrink(outer.top_left, left, top),
+        top_right: shrink(outer.top_right, right, top),
+        bottom_right: shrink(outer.bottom_right, right, bottom),
+        bottom_left: shrink(outer.bottom_left, left, bottom),
     }
 }
 

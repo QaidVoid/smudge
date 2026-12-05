@@ -9,7 +9,7 @@
 //! offsets, which lands the operations back in the window without the tree
 //! repainting anything that only scrolled.
 
-use crate::geometry::Point;
+use crate::geometry::{Corners, Point};
 use crate::paint::DisplayList;
 use crate::style::Position;
 
@@ -26,7 +26,9 @@ impl WidgetTree {
     /// inside the node's border, in the node's paint coordinates, and a
     /// matching [`PopClip`](crate::paint::DisplayItem::PopClip), so a child
     /// that overflows its parent is cut off by the renderer before it reaches
-    /// the border. A node that clips opens that clip before its inner
+    /// the border. A clipping node with rounded corners pushes a
+    /// [`PushRoundedClip`](crate::paint::DisplayItem::PushRoundedClip)
+    /// instead, whose radii are its corner radii less its border. A node that clips opens that clip before its inner
     /// operations and keeps it open for its children, and any other node
     /// closes it after them. The children a node's scroll offset moves are wrapped in a
     /// [`PushOffset`](crate::paint::DisplayItem::PushOffset) scope of minus
@@ -79,7 +81,12 @@ impl WidgetTree {
 
         list.extend_ops(&node.ops);
         if clips {
-            list.push_clip(self.inside_border(id));
+            let inside = self.inside_border(id);
+            if node.clip_radii == Corners::ZERO {
+                list.push_clip(inside);
+            } else {
+                list.push_rounded_clip(inside, node.clip_radii);
+            }
             list.extend_ops(&node.inner_ops);
         } else if !node.inner_ops.is_empty() {
             list.push_clip(self.inside_border(id));

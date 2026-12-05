@@ -478,8 +478,21 @@ pub enum DisplayItem {
     /// Clips every following item to this rectangle until the matching
     /// [`DisplayItem::PopClip`].
     PushClip(Rect),
+    /// Clips every following item to this rectangle with rounded corners
+    /// until the matching [`DisplayItem::PopClip`].
+    ///
+    /// It nests with clips, offsets and groups exactly as
+    /// [`DisplayItem::PushClip`] does. Each radius is clamped to half the
+    /// shorter side of the rectangle, and a clip whose radii are all zero
+    /// clips like a plain rectangle.
+    PushRoundedClip {
+        /// The rectangle, in the coordinates of the open offset scope.
+        rect: Rect,
+        /// The radius of each corner, in logical pixels.
+        radii: Corners,
+    },
     /// Restores the clip that was active before the matching
-    /// [`DisplayItem::PushClip`].
+    /// [`DisplayItem::PushClip`] or [`DisplayItem::PushRoundedClip`].
     PopClip,
     /// Draws every following item translated by this offset until the
     /// matching [`DisplayItem::PopOffset`].
@@ -557,10 +570,17 @@ impl DisplayList {
         self.items.push(DisplayItem::PushClip(rect));
     }
 
+    /// Starts a clip to `rect` with corners rounded by `radii`, which applies
+    /// to every following item until the matching [`DisplayList::pop_clip`].
+    pub fn push_rounded_clip(&mut self, rect: Rect, radii: Corners) {
+        self.items
+            .push(DisplayItem::PushRoundedClip { rect, radii });
+    }
+
     /// Ends the most recent clip.
     ///
     /// Callers must pair every call with an earlier
-    /// [`DisplayList::push_clip`]. [`DisplayList::finish`] reports an imbalance
+    /// [`DisplayList::push_clip`] or [`DisplayList::push_rounded_clip`]. [`DisplayList::finish`] reports an imbalance
     /// in debug builds.
     pub fn pop_clip(&mut self) {
         self.items.push(DisplayItem::PopClip);
@@ -624,7 +644,7 @@ impl DisplayList {
     ///
     /// # Panics
     ///
-    /// Panics in debug builds when a [`DisplayItem::PushClip`] has no matching
+    /// Panics in debug builds when a clip has no matching
     /// [`DisplayItem::PopClip`], when a `PopClip` appears with no clip open,
     /// or when an offset scope or a group is unbalanced the same way.
     pub fn finish(&mut self) {
@@ -641,7 +661,7 @@ impl DisplayList {
         let mut open_groups = 0usize;
         for item in &self.items {
             match item {
-                DisplayItem::PushClip(_) => open += 1,
+                DisplayItem::PushClip(_) | DisplayItem::PushRoundedClip { .. } => open += 1,
                 DisplayItem::PopClip => {
                     debug_assert!(open > 0, "PopClip with no open clip");
                     open = open.saturating_sub(1);

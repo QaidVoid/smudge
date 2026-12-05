@@ -87,6 +87,51 @@ fn rounded_scene_at_scale_one_and_a_half() {
     assert_binary_snapshot!(".png", render(72, 48, 1.5));
 }
 
+/// A rounded card on a dark backdrop with a full-bleed child inside a rounded
+/// clip of the same shape, so the corners show the card's own anti-aliased
+/// edge over the backdrop rather than the child's square corners.
+fn rounded_clip_scene() -> DisplayList {
+    let mut list = DisplayList::new();
+    list.push_op(PaintOp::FillRect {
+        rect: SCENE,
+        radius: Corners::ZERO,
+        color: Color::rgb(40, 40, 60),
+    });
+    let card = Rect::new(4.0, 4.0, 44.0, 28.0);
+    let radii = Corners {
+        top_left: 10.0,
+        top_right: 4.0,
+        bottom_right: 10.0,
+        bottom_left: 0.0,
+    };
+    list.push_op(PaintOp::FillRect {
+        rect: card,
+        radius: radii,
+        color: Color::rgb(245, 245, 245),
+    });
+    list.push_rounded_clip(card, radii);
+    list.push_op(PaintOp::FillRect {
+        rect: Rect::new(0.0, 0.0, 48.0, 32.0),
+        radius: Corners::ZERO,
+        color: Color::rgb(220, 60, 40),
+    });
+    list.pop_clip();
+    list.finish();
+    list
+}
+
+#[test]
+fn a_rounded_clip_cuts_a_full_bleed_child_at_scale_one() {
+    let list = rounded_clip_scene();
+    assert_binary_snapshot!(".png", render_list(&list, 48, 32, 1.0));
+}
+
+#[test]
+fn a_rounded_clip_cuts_a_full_bleed_child_at_scale_one_and_a_half() {
+    let list = rounded_clip_scene();
+    assert_binary_snapshot!(".png", render_list(&list, 72, 48, 1.5));
+}
+
 /// A gradient image stretched over a small rounded rect, and a translucent
 /// one over another, at twice the scale, so bilinear sampling, premultiplied
 /// blending and rounded-rect coverage are all in the snapshot.

@@ -265,7 +265,7 @@ impl Views {
             for item in frame.list.items() {
                 let DisplayItem::Op(PaintOp::External { rect, id, .. }) = item else {
                     match item {
-                        DisplayItem::PushClip(rect) => {
+                        DisplayItem::PushClip(rect) | DisplayItem::PushRoundedClip { rect, .. } => {
                             self.visibility.push_clip(*rect);
                         }
                         DisplayItem::PopClip => {

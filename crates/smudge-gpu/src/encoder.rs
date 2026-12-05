@@ -120,6 +120,14 @@ impl Encoder {
                     self.scene
                         .push_clip_layer(Fill::NonZero, self.visibility.transform(), &clip);
                 }
+                DisplayItem::PushRoundedClip { rect, radii } => {
+                    self.visibility.push_clip(*rect);
+                    self.scene.push_clip_layer(
+                        Fill::NonZero,
+                        self.visibility.transform(),
+                        &rounded(*rect, *radii),
+                    );
+                }
                 DisplayItem::PopClip => {
                     if self.visibility.pop_clip() {
                         self.scene.pop_layer();
@@ -490,8 +498,16 @@ fn kurbo_stroke(stroke: &PathStroke, path: &Path) -> KurboStroke {
     style
 }
 
-/// Returns `rect` with `radius` as kurbo's rounded rectangle.
+/// Returns `rect` with `radius` as kurbo's rounded rectangle, with a
+/// negative radius drawn square as the CPU renderer draws it.
 fn rounded(rect: Rect, radius: Corners) -> RoundedRect {
+    let square = |r: f32| r.max(0.0);
+    let radius = Corners {
+        top_left: square(radius.top_left),
+        top_right: square(radius.top_right),
+        bottom_right: square(radius.bottom_right),
+        bottom_left: square(radius.bottom_left),
+    };
     RoundedRect::from_rect(kurbo_rect(rect), kurbo_radii(radius))
 }
 

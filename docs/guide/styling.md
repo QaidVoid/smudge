@@ -33,6 +33,8 @@ let card = panel()
 
 Where two sides of different widths meet at a rounded corner, the border's inner edge curves as a quarter ellipse whose radii are the corner radius less each side's width, so the band narrows smoothly along the curve from the wider side to the narrower one.
 
+A node with rounded corners that clips its children, with `clip(true)` or a scroll overflow, clips them to its rounded padding box, so a full-bleed or scrolled child never covers its corners. Each corner of the clip has the corner radius less the wider of the two border sides that meet there, and a press in a cut-off corner does not reach the children.
+
 The border widths take space from the content, so changing them lays the node out again. None of the other properties affect size, so changing them repaints the node without laying anything out again.
 
 ### Dashed borders
