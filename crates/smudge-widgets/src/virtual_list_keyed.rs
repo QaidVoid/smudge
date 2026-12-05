@@ -462,6 +462,50 @@ pub fn virtual_column_keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoE
     keyed(items, key, estimate, row, false, None, None)
 }
 
+/// A [`virtual_column_keyed`] that brings the row whose key `reveal` holds
+/// into view, as [`virtual_list_keyed_revealing`] does, mounting it first
+/// when it is far from the viewport.
+///
+/// # Panics
+///
+/// In a debug build, panics when two items share a key.
+///
+/// ```
+/// use std::rc::Rc;
+///
+/// use smudge_core::reactive::{RwSignal, prelude::*};
+/// use smudge_core::style::px;
+/// use smudge_text::label;
+/// use smudge_widgets::virtual_column_keyed_revealing;
+///
+/// let blocks: RwSignal<Rc<[u32]>> = RwSignal::new((1..=40).collect());
+/// let reveal = RwSignal::new(None);
+/// let document = virtual_column_keyed_revealing(
+///     move || blocks.get(),
+///     |block| *block,
+///     48.0,
+///     |block| label(format!("Paragraph {block}")),
+///     reveal.clone(),
+/// )
+/// .height(px(480.0));
+///
+/// reveal.set(Some(40));
+/// ```
+#[track_caller]
+pub fn virtual_column_keyed_revealing<
+    T: 'static,
+    K: Eq + Hash + Clone + 'static,
+    E: IntoElement,
+>(
+    items: impl Fn() -> Rc<[T]> + 'static,
+    key: impl Fn(&T) -> K + 'static,
+    estimate: f32,
+    row: impl Fn(&T) -> E + 'static,
+    reveal: RwSignal<Option<K>>,
+) -> Element<ScrollView> {
+    keyed(items, key, estimate, row, false, None, Some(reveal))
+}
+
 /// Builds a keyed virtual column, reported as a list with its items when
 /// `list` holds.
 #[track_caller]

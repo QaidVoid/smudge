@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use unicase::UniCase;
 
-use crate::model::{self, Definition, Node};
+use crate::model::{self, Definition, Node, Notes, Place};
 use crate::split::Splitter;
 
 /// The source and the blocks it divides into.
@@ -29,6 +29,13 @@ pub(crate) struct Document {
     /// Document-level parses, excluding the splitter's boundary probes.
     #[cfg(test)]
     parses: usize,
+    /// Whether blocks also parse with math, for a view that shows it.
+    math: bool,
+    /// The labels of the footnotes that have shown, by number from 1. A
+    /// number, once given, stays its label's.
+    numbered: Vec<UniCase<String>>,
+    /// The footnotes that show, as the blocks last gave them.
+    footnotes: Rc<Footnotes>,
     /// Whether the last push ended in a carriage return, whose line feed,
     /// if one comes, is part of the same line ending.
     after_return: bool,
@@ -42,6 +49,13 @@ pub(crate) struct Block {
     pub(crate) start: usize,
     /// What the block renders as.
     pub(crate) nodes: Rc<[Node]>,
+    /// What the block renders as with math, the same nodes as `nodes`
+    /// when math changes nothing in it or the document parses no math.
+    pub(crate) math_nodes: Rc<[Node]>,
+    /// The footnote references and definitions of the block.
+    notes: Notes,
+    /// Whether the last parse changed `notes`.
+    notes_changed: bool,
     /// The definitions the block holds.
     definitions: Vec<Definition>,
     /// The labels the block's last parse looked up, so only a definition
@@ -61,6 +75,9 @@ impl Block {
         Block {
             start,
             nodes: Rc::from([]),
+            math_nodes: Rc::from([]),
+            notes: Notes::default(),
+            notes_changed: false,
             definitions: Vec::new(),
             labels: Vec::new(),
             definitions_start: 0,
@@ -80,6 +97,42 @@ pub(crate) struct Changes {
     pub(crate) changed: Vec<usize>,
     /// The code block extended in place, when this push took the append path.
     pub(crate) code_append: Option<CodeAppend>,
+}
+
+/// The footnotes that show: each label that the document both refers to
+/// and defines, with the number it took.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Footnotes {
+    /// Each footnote that shows, by number.
+    pub(crate) notes: Vec<Footnote>,
+}
+
+/// One footnote that shows.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Footnote {
+    /// The footnote's number, counted from 1 in the order its label was
+    /// first both referred to and defined.
+    pub(crate) number: u32,
+    /// The label as its first definition writes it.
+    pub(crate) label: String,
+    /// The start of the block that holds the first definition, and the
+    /// path of the definition's node in it.
+    pub(crate) definition: (usize, Rc<[u32]>),
+    /// The start of the block that holds the first reference, and where
+    /// the reference sits.
+    pub(crate) reference: (usize, Place),
+}
+
+impl Footnotes {
+    /// The number the footnote `label` shows as, or `None` when it does
+    /// not show and its references show their source.
+    pub(crate) fn number(&self, label: &str) -> Option<u32> {
+        let key = UniCase::new(label);
+        self.notes
+            .iter()
+            .find(|note| UniCase::new(note.label.as_str()) == key)
+            .map(|note| note.number)
+    }
 }
 
 /// The line range affected by an in-place append to the last code block.
@@ -105,6 +158,9 @@ impl Default for Document {
             fence: None,
             #[cfg(test)]
             parses: 0,
+            math: false,
+            numbered: Vec::new(),
+            footnotes: Rc::default(),
             after_return: false,
         }
     }
@@ -119,6 +175,37 @@ impl Document {
     /// The blocks, closed ones first and the open one last.
     pub(crate) fn blocks(&self) -> &[Block] {
         &self.blocks
+    }
+
+    /// Whether blocks also parse with math.
+    pub(crate) fn math(&self) -> bool {
+        self.math
+    }
+
+    /// The footnotes that show.
+    pub(crate) fn footnotes(&self) -> &Rc<Footnotes> {
+        &self.footnotes
+    }
+
+    /// Parses every block with math too from now on, and returns the index
+    /// of each block whose math nodes changed.
+    pub(crate) fn parse_math(&mut self) -> Vec<usize> {
+        if std::mem::replace(&mut self.math, true) {
+            return Vec::new();
+        }
+        let mut changed = Vec::new();
+        for index in 0..self.blocks.len() {
+            if self.block_text(index).contains('$') {
+                let after = self.blocks[index].definitions_end;
+                let parsed = self.parse(index, after, true);
+                let block = &mut self.blocks[index];
+                if *parsed.nodes != *block.nodes {
+                    block.math_nodes = Rc::from(parsed.nodes);
+                    changed.push(index);
+                }
+            }
+        }
+        changed
     }
 
     /// The index of the block that starts at `start`, if one does.
@@ -249,10 +336,73 @@ impl Document {
         self.fence = self.open_fence();
         changed.sort_unstable();
         changed.dedup();
+        if changed
+            .iter()
+            .any(|&index| self.blocks[index].notes_changed)
+        {
+            self.number_footnotes();
+        }
+        for &index in &changed {
+            self.blocks[index].notes_changed = false;
+        }
         Changes {
             opened,
             changed,
             code_append: None,
+        }
+    }
+
+    /// Numbers each label first both referred to and defined, in the order
+    /// of its first reference, after the labels numbered before, and
+    /// gathers the footnotes that show, replacing the shared list only when
+    /// they changed.
+    fn number_footnotes(&mut self) {
+        let mut definitions: HashMap<UniCase<&str>, (&str, usize, &[u32])> = HashMap::new();
+        let mut references: Vec<(UniCase<&str>, usize, Place)> = Vec::new();
+        for block in &self.blocks {
+            for (label, path) in &block.notes.definitions {
+                definitions.entry(UniCase::new(label.as_str())).or_insert((
+                    label.as_str(),
+                    block.start,
+                    path.as_slice(),
+                ));
+            }
+            for (label, place) in &block.notes.references {
+                let key = UniCase::new(label.as_str());
+                if !references.iter().any(|(known, _, _)| *known == key) {
+                    references.push((key, block.start, *place));
+                }
+            }
+        }
+        for (key, _, _) in &references {
+            if definitions.contains_key(key)
+                && !self
+                    .numbered
+                    .iter()
+                    .any(|known| UniCase::new(known.as_str()) == *key)
+            {
+                self.numbered.push(UniCase::new(key.to_string()));
+            }
+        }
+        let notes = self
+            .numbered
+            .iter()
+            .zip(1..)
+            .filter_map(|(label, number)| {
+                let key = UniCase::new(label.as_str());
+                let (label, block, path) = definitions.get(&key)?;
+                let (_, start, place) = references.iter().find(|(known, _, _)| *known == key)?;
+                Some(Footnote {
+                    number,
+                    label: (*label).to_owned(),
+                    definition: (*block, Rc::from(*path)),
+                    reference: (*start, *place),
+                })
+            })
+            .collect();
+        let footnotes = Footnotes { notes };
+        if footnotes != *self.footnotes {
+            self.footnotes = Rc::new(footnotes);
         }
     }
 
@@ -276,19 +426,30 @@ impl Document {
         }
     }
 
+    /// Parses the block at `index` against its retained prefix and the
+    /// definitions from `after` on, with math when `math` is set.
+    fn parse(&self, index: usize, after: usize, math: bool) -> model::Parsed {
+        model::parse_with(
+            self.block_text(index),
+            self.blocks[index].start,
+            &self.prefix[..self.blocks[index].prefix_start],
+            &self.definitions[after..],
+            math,
+        )
+    }
+
     /// Parses a block against its retained prefix and the indicated later definitions.
     fn reparse(&mut self, index: usize, after: usize) -> bool {
         #[cfg(test)]
         {
             self.parses += 1;
         }
-        let start = self.blocks[index].start;
-        let parsed = model::parse_prefixed(
-            self.block_text(index),
-            start,
-            &self.prefix[..self.blocks[index].prefix_start],
-            &self.definitions[after..],
-        );
+        let mut parsed = self.parse(index, after, false);
+        let math = (self.math && self.block_text(index).contains('$')).then(|| {
+            let math = self.parse(index, after, true);
+            parsed.labels.extend(math.labels);
+            math.nodes
+        });
         let block = &mut self.blocks[index];
         for label in &block.labels {
             let key = UniCase::new(label.clone());
@@ -307,10 +468,25 @@ impl Document {
         }
         block.labels = parsed.labels;
         block.definitions = parsed.definitions;
-        if *block.nodes == *parsed.nodes {
+        let same_math = match &math {
+            Some(math) => *block.math_nodes == **math,
+            None => Rc::ptr_eq(&block.math_nodes, &block.nodes),
+        };
+        if *block.nodes == *parsed.nodes && same_math {
             return false;
         }
-        block.nodes = Rc::from(parsed.nodes);
+        if *block.nodes != *parsed.nodes {
+            block.nodes = Rc::from(parsed.nodes);
+            let notes = Notes::of(&block.nodes);
+            if notes != block.notes {
+                block.notes = notes;
+                block.notes_changed = true;
+            }
+        }
+        block.math_nodes = match math {
+            Some(math) if *math != *block.nodes => Rc::from(math),
+            _ => Rc::clone(&block.nodes),
+        };
         true
     }
 

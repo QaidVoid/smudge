@@ -60,8 +60,9 @@ pub struct Span {
 /// An image shown inline in a [`rich_text`] paragraph, in place of a span's
 /// text.
 ///
-/// Its bottom sits on the line's baseline. A selection that covers the span
-/// highlights the image, and a press on it lands on the whole span.
+/// Its bottom sits [`descent`](Self::descent) below the line's baseline. A
+/// selection that covers the span highlights the image, and a press on it
+/// lands on the whole span.
 #[derive(Clone, Debug, PartialEq)]
 pub struct InlineImage {
     /// The pixels, stretched over the image's box.
@@ -71,6 +72,39 @@ pub struct InlineImage {
     /// scales down to that width, keeping its aspect ratio, and the line
     /// breaks around the scaled box.
     pub size: Size,
+    /// How far the box extends below the baseline in logical pixels, such
+    /// as the part of a formula under its text, zero to sit the box on the
+    /// baseline. It scales with the box, and a value below zero or above
+    /// the box's height is clamped to that range.
+    ///
+    /// ```
+    /// use smudge_core::geometry::Size;
+    /// use smudge_core::image::Image;
+    /// use smudge_text::{InlineImage, Span};
+    ///
+    /// let pixels = Image::from_premultiplied_rgba(1, 1, vec![0, 0, 255, 255])
+    ///     .expect("one pixel fills the buffer");
+    /// let formula = Span::image(
+    ///     "$x_1$",
+    ///     InlineImage {
+    ///         descent: 4.0,
+    ///         ..InlineImage::new(pixels, Size { width: 20.0, height: 16.0 })
+    ///     },
+    /// );
+    /// ```
+    pub descent: f32,
+}
+
+impl InlineImage {
+    /// Creates an image box of `size` in logical pixels whose bottom sits on
+    /// the baseline.
+    pub fn new(image: Image, size: Size) -> InlineImage {
+        InlineImage {
+            image,
+            size,
+            descent: 0.0,
+        }
+    }
 }
 
 impl Span {
@@ -95,10 +129,7 @@ impl Span {
     ///     .expect("one pixel fills the buffer");
     /// let badge = Span::image(
     ///     "build passing",
-    ///     InlineImage {
-    ///         image: pixels,
-    ///         size: Size { width: 16.0, height: 16.0 },
-    ///     },
+    ///     InlineImage::new(pixels, Size { width: 16.0, height: 16.0 }),
     /// );
     /// ```
     pub fn image(description: impl Into<String>, image: InlineImage) -> Span {
@@ -367,6 +398,7 @@ fn span_font(span: &Span) -> SpanFont {
         underline: style.link.is_some(),
         size: style.size,
         inline_box: span.image.as_ref().map(|image| image.size),
+        inline_descent: span.image.as_ref().map_or(0.0, |image| image.descent),
     }
 }
 

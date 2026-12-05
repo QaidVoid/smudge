@@ -26,9 +26,10 @@ pub use diff_view::{DiffView, diff_view, diff_view_from_unified};
 pub use highlight::{
     CodeStyle, CodeTheme, InvalidSelector, provide_code_syntaxes, provide_code_theme,
 };
+pub use model::MathStyle;
 pub use source::MarkdownSource;
 pub use unified_diff::DiffParseError;
-pub use view::{MarkdownOptions, markdown, markdown_blocks};
+pub use view::{MarkdownOptions, MathImage, markdown, markdown_blocks};
 
 /// The syntax highlighting crate whose `SyntaxSet` [`provide_code_syntaxes`]
 /// takes, version 5.3. With the `syntax-highlighting` feature.

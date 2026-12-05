@@ -115,6 +115,7 @@ fn a_slanted_bold_run_claims_the_ink_of_its_widened_sheared_outlines() {
         underline: false,
         size: None,
         inline_box: None,
+        inline_descent: 0.0,
     };
     let layout = RichLayout::new(
         text,

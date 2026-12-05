@@ -1000,6 +1000,7 @@ fn badge_paragraph() -> (Harness, smudge_core::clipboard::MemoryClipboard) {
                                             width: 24.0,
                                             height: 16.0,
                                         },
+                                        descent: 0.0,
                                     },
                                 ),
                                 plain(" today."),
@@ -1118,6 +1119,7 @@ fn an_inline_image_wider_than_its_paragraph_scales_down_to_fit() {
                             width: 400.0,
                             height: 100.0,
                         },
+                        descent: 0.0,
                     },
                 ),
                 plain(" below."),
@@ -1142,5 +1144,68 @@ fn an_inline_image_wider_than_its_paragraph_scales_down_to_fit() {
     assert!(
         image.x0 >= left - 0.01 && image.x1 <= right + 0.01,
         "{image:?}"
+    );
+}
+
+/// The bottom of the one image a paragraph of text around an image of
+/// `descent` paints, less the baseline of its text.
+fn image_bottom_below_baseline(descent: f32) -> f32 {
+    use smudge_core::image::Image;
+    use smudge_core::paint::{DisplayItem, PaintOp};
+    use smudge_text::InlineImage;
+
+    let pixels = Image::from_premultiplied_rgba(1, 1, vec![23, 63, 199, 255])
+        .expect("the buffer holds every pixel");
+    let mut harness = shaped_harness(
+        move || {
+            Rc::from([
+                plain("Area "),
+                Span::image(
+                    "$x_1$",
+                    InlineImage {
+                        descent,
+                        ..InlineImage::new(
+                            pixels.clone(),
+                            Size {
+                                width: 20.0,
+                                height: 18.0,
+                            },
+                        )
+                    },
+                ),
+                plain(" here."),
+            ])
+        },
+        |paragraph| paragraph,
+    );
+    harness.frame();
+    let (images, _) = images_and_highlights(&mut harness);
+    let [image] = images[..] else {
+        panic!("one image paints: {images:?}");
+    };
+    let frame = harness.app().frame();
+    let baseline = frame
+        .list
+        .items()
+        .iter()
+        .find_map(|item| match item {
+            DisplayItem::Op(PaintOp::Glyphs(run)) => run.glyphs.first().map(|glyph| glyph.y),
+            _ => None,
+        })
+        .expect("the text paints glyphs");
+    image.y1 - baseline
+}
+
+#[test]
+fn an_inline_image_extends_its_descent_below_the_baseline() {
+    let flush = image_bottom_below_baseline(0.0);
+    assert!(
+        flush.abs() < 0.5,
+        "no descent sits on the baseline: {flush}"
+    );
+    let below = image_bottom_below_baseline(5.0);
+    assert!(
+        (below - 5.0).abs() < 0.5,
+        "the image's bottom sits its descent below the baseline: {below}"
     );
 }

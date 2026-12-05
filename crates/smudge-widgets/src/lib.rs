@@ -68,7 +68,7 @@ pub use menu::{
     submenu,
 };
 pub use modal::{Modal, modal};
-pub use scroll::{ScrollAxis, ScrollExt, ScrollView, scroll};
+pub use scroll::{SCROLLBAR_WIDTH, ScrollAxis, ScrollExt, ScrollView, scroll};
 pub use separator::separator;
 pub use split::{Split, SplitExt, split};
 pub use table::{Column, ROW_HEIGHT, TableView, table};
@@ -80,8 +80,8 @@ pub use toasts::{
 pub use tree_view::{TreeView, tree_view};
 pub use virtual_list::{virtual_list, virtual_list_with_width};
 pub use virtual_list_keyed::{
-    ListScroll, reorderable_list, virtual_column_keyed, virtual_list_keyed,
-    virtual_list_keyed_revealing, virtual_list_keyed_with_scroll,
+    ListScroll, reorderable_list, virtual_column_keyed, virtual_column_keyed_revealing,
+    virtual_list_keyed, virtual_list_keyed_revealing, virtual_list_keyed_with_scroll,
 };
 
 /// Creates a signal the library keeps for itself, such as a widget's own

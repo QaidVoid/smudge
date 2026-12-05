@@ -563,3 +563,107 @@ fn reader_index_does_not_merge_distinct_whitespace_escapes_or_entities() {
         assert_eq!(all_nodes(&document), model::document(document.text()));
     }
 }
+
+/// Lines of footnotes, math and the blocks around them.
+fn notes_and_math() -> impl Strategy<Value = String> {
+    let line = prop::sample::select(vec![
+        "",
+        "Text[^a] and $x$ more.",
+        "Cost $5 and $10.",
+        "[^a]: The note $y$.",
+        "[^b]:",
+        "    indented $$z$$",
+        "> quote[^b] $$w$$",
+        "- item [^a]",
+        "$$",
+        "x^2",
+        "| a | $b|c$ |",
+        "|---|---|",
+        "```",
+        "    code [^a]",
+        "[^a] [^A] [^ b]",
+    ]);
+    (prop::collection::vec(line, 0..24), any::<bool>()).prop_map(|(lines, end)| {
+        let mut text = lines.join("\n");
+        if end {
+            text.push('\n');
+        }
+        text
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    #[test]
+    fn streamed_footnotes_and_math_render_as_the_whole_parse(
+        text in notes_and_math(),
+        cuts in prop::collection::vec(0usize..400, 0..40),
+    ) {
+        let mut cuts = cuts;
+        cuts.sort_unstable();
+        assert_streams_like_the_whole(&text, &cuts);
+        let mut document = Document::default();
+        document.parse_math();
+        let mut from = 0;
+        for &cut in &cuts {
+            let cut = cut.min(text.len());
+            if cut > from {
+                document.push(&text[from..cut]);
+                from = cut;
+            }
+        }
+        document.push(&text[from..]);
+        let math: Vec<Node> = document
+            .blocks()
+            .iter()
+            .flat_map(|block| block.math_nodes.iter().cloned())
+            .collect();
+        prop_assert_eq!(math, crate::model::document_with_math(&text));
+    }
+}
+
+#[test]
+fn a_later_definition_links_a_closed_reference_without_parsing_it_again() {
+    let mut document = Document::default();
+    document.push("One[^a].\n\nTwo.\n\n");
+    let referring = Rc::clone(&document.blocks()[0].nodes);
+    assert_eq!(document.footnotes().number("a"), None);
+    document.push("[^a]: The note.\n");
+    assert_eq!(document.footnotes().number("A"), Some(1));
+    assert!(
+        Rc::ptr_eq(&document.blocks()[0].nodes, &referring),
+        "the referring block keeps its parse"
+    );
+}
+
+#[test]
+fn a_footnote_keeps_its_number_when_an_earlier_reference_is_defined_later() {
+    let mut document = Document::default();
+    document.push("[^late] then [^early].\n\n[^early]: First defined.\n\n");
+    assert_eq!(document.footnotes().number("early"), Some(1));
+    document.push("[^late]: Defined after.\n");
+    assert_eq!(document.footnotes().number("early"), Some(1));
+    assert_eq!(document.footnotes().number("late"), Some(2));
+}
+
+#[test]
+fn a_link_label_that_starts_with_a_caret_resolves_from_a_later_block() {
+    assert_streams_like_the_whole("See [^a\nb] here.\n\n[^a\nb]: /x\n", &[]);
+    assert_streams_like_the_whole("See [^a\nb] here.\n\n[^a\nb]: /x\n", &[10, 19]);
+}
+
+#[test]
+fn a_footnote_with_a_long_label_defined_in_another_block_links() {
+    let label = "n".repeat(2000);
+    let mut document = Document::default();
+    document.push(&format!(
+        "See [^{label}].\n\nBetween.\n\n[^{label}]: The note.\n"
+    ));
+    assert_eq!(
+        document.blocks().len(),
+        3,
+        "the reference and the definition sit apart"
+    );
+    assert_eq!(document.footnotes().number(&label), Some(1));
+}

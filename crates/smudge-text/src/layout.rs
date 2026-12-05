@@ -997,6 +997,9 @@ pub(crate) struct SpanFont {
     /// The size in logical pixels of the box that stands in for the span's
     /// text, or `None` when the span shows its text.
     pub(crate) inline_box: Option<Size>,
+    /// How far the inline box extends below the baseline at its natural
+    /// size, in logical pixels.
+    pub(crate) inline_descent: f32,
 }
 
 /// A block of text whose spans each set their own font style, laid out in
@@ -1087,7 +1090,9 @@ impl RichLayout {
                     builder.push(StyleProperty::FontSize(size), range.clone());
                 }
                 if let Some(size) = font.inline_box {
-                    push_inline_box(&mut builder, index, range.clone(), fitted(size, max_width));
+                    let box_size = fitted(size, max_width);
+                    let descent = font.inline_descent * scale_of(size, box_size);
+                    push_inline_box(&mut builder, index, range.clone(), box_size, descent);
                 }
             }
             let mut layout = builder.build(text);
@@ -1284,25 +1289,41 @@ fn fitted(size: Size, max_width: Option<f32>) -> Size {
     }
 }
 
+/// How many times its natural height `size` was scaled to fit as `fitted`.
+fn scale_of(size: Size, fitted: Size) -> f32 {
+    if size.height > 0.0 {
+        fitted.height / size.height
+    } else {
+        1.0
+    }
+}
+
 /// Makes the span `index`, which covers `range`, stand in as an inline box of
 /// `size` at its start, its text shaped at no size, so it keeps its bytes in
 /// the text and takes no advance of its own.
 ///
-/// The box's bottom sits on the baseline.
+/// The box's bottom sits `descent` below the baseline.
 fn push_inline_box(
     builder: &mut parley::RangedBuilder<'_, u32>,
     index: usize,
     range: Range<usize>,
     size: Size,
+    descent: f32,
 ) {
+    let height = size.height.max(0.0);
+    let descent = if descent.is_finite() {
+        descent.clamp(0.0, height)
+    } else {
+        0.0
+    };
     builder.push(StyleProperty::FontSize(0.0), range.clone());
     builder.push_inline_box(parley::InlineBox {
         id: index as u64,
         kind: parley::InlineBoxKind::InFlow,
         index: range.start,
         width: size.width.max(0.0),
-        height: size.height.max(0.0),
-        baseline: None,
+        height,
+        baseline: Some(height - descent),
         vertical_align: parley::VerticalAlign::BASELINE,
     });
 }

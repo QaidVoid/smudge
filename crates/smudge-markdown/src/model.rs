@@ -20,8 +20,36 @@ use crate::highlight::Highlighter;
 
 /// The parser extensions every parse uses, the splitter's included, so a
 /// block parses the same wherever it is read.
+///
+/// Math is left out, since it is a choice of each view. It changes how the
+/// text inside a paragraph or a table cell reads and never where a block
+/// starts or ends, so the splitter cuts alike with it or without it.
 pub(crate) fn options() -> Options {
-    Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
+    Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES
+}
+
+/// The extensions of a parse with math or without.
+fn options_with(math: bool) -> Options {
+    if math {
+        options() | Options::ENABLE_MATH
+    } else {
+        options()
+    }
+}
+
+/// Whether TeX math is set inline, in the line of the text around it, or on
+/// its own line as a display.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MathStyle {
+    /// Math written between single dollar signs, `$x^2$`, set in the line.
+    Inline,
+    /// Math written between double dollar signs, `$$x^2$$`, set as a
+    /// display: on its own, centered in the text column, when it is all its
+    /// paragraph holds.
+    Display,
 }
 
 /// Shared appendable code text with constant-time access to line boundaries.
@@ -220,6 +248,12 @@ pub(crate) struct Inline {
     /// Which image of its block the run describes, counted from 1, or 0
     /// outside an image, which tells two neighbouring images apart.
     pub(crate) image_number: u32,
+    /// The label of the footnote the run refers to, as written, when the
+    /// run is a footnote reference, whose text is then its source.
+    pub(crate) footnote: Option<String>,
+    /// The style and the TeX of the math the run is, whose text is then
+    /// its source with its delimiters.
+    pub(crate) math: Option<(MathStyle, String)>,
 }
 
 impl Inline {
@@ -234,6 +268,10 @@ impl Inline {
             && self.link_number == other.link_number
             && self.image == other.image
             && self.image_number == other.image_number
+            && self.footnote.is_none()
+            && other.footnote.is_none()
+            && self.math.is_none()
+            && other.math.is_none()
     }
 }
 
@@ -312,6 +350,16 @@ pub(crate) enum Node {
     },
     /// A thematic break.
     Rule,
+    /// A footnote definition, which shows at the end of the document
+    /// rather than where it is written.
+    Footnote {
+        /// Where the definition starts in the source.
+        at: usize,
+        /// The label the definition defines, as written.
+        label: String,
+        /// The blocks the definition holds.
+        children: Vec<Node>,
+    },
     /// A table.
     Table {
         /// Where the table starts in the source.
@@ -382,19 +430,45 @@ pub(crate) fn parse(
         .iter()
         .map(|definition| definition.line.as_str())
         .collect();
-    parse_prefixed(block, base, &prefix, after)
+    parse_with(block, base, &prefix, after, false)
 }
 
-/// Parses with an already assembled prefix of preceding definitions.
+/// Parses with an already assembled prefix of preceding definitions,
+/// without math.
+#[cfg(test)]
 pub(crate) fn parse_prefixed(
     block: &str,
     base: usize,
     before: &str,
     after: &[Definition],
 ) -> Parsed {
-    let alone = parse_from(block, 0, base);
-    if alone.labels.is_empty() || (before.is_empty() && after.is_empty()) {
-        return alone;
+    parse_with(block, base, before, after, false)
+}
+
+/// Parses with an already assembled prefix of preceding definitions, with
+/// math when `math` is set.
+///
+/// The parser makes `[^label]` a footnote reference only when the text it
+/// reads defines the label. A block's references must not depend on where
+/// their definitions are, since a definition can sit in another block or
+/// arrive later, so every label the block may refer to gets a stand-in
+/// definition ahead of it. Each reference then reads as one, and the
+/// document decides whether it shows as a link or as its source. The
+/// stand-ins end before a line that closes them, so indented text that
+/// opens the block cannot continue one.
+pub(crate) fn parse_with(
+    block: &str,
+    base: usize,
+    before: &str,
+    after: &[Definition],
+    math: bool,
+) -> Parsed {
+    let stand_ins = footnote_stand_ins(block);
+    if stand_ins.is_empty() {
+        let alone = parse_from(block, 0, base, math);
+        if alone.labels.is_empty() || (before.is_empty() && after.is_empty()) {
+            return alone;
+        }
     }
     let mut prefix = before.to_owned();
     if !after.is_empty() {
@@ -411,25 +485,72 @@ pub(crate) fn parse_prefixed(
             }
         }
     }
+    prefix.push_str(&stand_ins);
     let mut text = prefix;
     if !text.is_empty() {
         text.push('\n');
     }
     let from = text.len();
     text.push_str(block);
-    parse_from(&text, from, base)
+    parse_from(&text, from, base, math)
+}
+
+/// A stand-in definition of every label `block` may refer to as a footnote,
+/// each followed by a blank line, and a comment that closes the last, or
+/// nothing when the block holds no `[^`.
+///
+/// A label runs from `[^` to the first `]` no backslash escapes, holds no
+/// bracket and no line break, as the parser reads one, whatever its
+/// length. The scan finds more than the parser does, in code spans or
+/// labels past the parser's limit on characters outside ASCII for two,
+/// which costs a stand-in that nothing reads.
+fn footnote_stand_ins(block: &str) -> String {
+    let mut out = String::new();
+    let mut labels: Vec<&str> = Vec::new();
+    let mut rest = block;
+    while let Some(open) = rest.find("[^") {
+        rest = &rest[open + 2..];
+        let mut escaped = false;
+        let mut end = None;
+        for (at, ch) in rest.char_indices() {
+            match ch {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                ']' => {
+                    end = Some(at);
+                    break;
+                }
+                '[' | '\n' => break,
+                _ => {}
+            }
+        }
+        let Some(end) = end else {
+            continue;
+        };
+        let label = &rest[..end];
+        if !label.trim().is_empty() && !labels.contains(&label) {
+            labels.push(label);
+            out.push_str("[^");
+            out.push_str(label);
+            out.push_str("]: x\n\n");
+        }
+    }
+    if !out.is_empty() {
+        out.push_str("<!-- -->\n");
+    }
+    out
 }
 
 /// Parses `text`, of which the block is the part from `from` on, and the
 /// part before it only definitions. The block starts at `base` in the
 /// source, which places its nodes there.
-fn parse_from(text: &str, from: usize, base: usize) -> Parsed {
+fn parse_from(text: &str, from: usize, base: usize, math: bool) -> Parsed {
     let missed = RefCell::new(Vec::new());
     let note_miss = |link: BrokenLink<'_>| -> Option<(CowStr<'_>, CowStr<'_>)> {
         missed.borrow_mut().push(link.reference.to_string());
         None
     };
-    let parser = Parser::new_with_broken_link_callback(text, options(), Some(note_miss));
+    let parser = Parser::new_with_broken_link_callback(text, options_with(math), Some(note_miss));
     let mut own: Vec<(usize, Definition)> = parser
         .reference_definitions()
         .iter()
@@ -447,17 +568,22 @@ fn parse_from(text: &str, from: usize, base: usize) -> Parsed {
         .collect();
     own.sort_by_key(|(start, _)| *start);
     let mut labels = Vec::new();
-    let events = parser.into_offset_iter().inspect(|(event, _)| {
-        if let Event::Start(Tag::Link { link_type, id, .. } | Tag::Image { link_type, id, .. }) =
-            event
-            && matches!(
-                link_type,
-                LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut
-            )
-        {
-            labels.push(id.to_string());
-        }
-    });
+    let events =
+        parser
+            .into_offset_iter()
+            .filter(|(_, range)| range.start >= from)
+            .inspect(|(event, _)| {
+                if let Event::Start(
+                    Tag::Link { link_type, id, .. } | Tag::Image { link_type, id, .. },
+                ) = event
+                    && matches!(
+                        link_type,
+                        LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut
+                    )
+                {
+                    labels.push(id.to_string());
+                }
+            });
     let nodes = nodes_of(events, from, base);
     labels.extend(missed.into_inner());
     Parsed {
@@ -470,7 +596,83 @@ fn parse_from(text: &str, from: usize, base: usize) -> Parsed {
 /// The structure the parse of a whole document gives, which the blocks of
 /// a document must add up to.
 pub(crate) fn document(text: &str) -> Vec<Node> {
-    nodes_of(Parser::new_ext(text, options()).into_offset_iter(), 0, 0)
+    parse(text, 0, &[], &[]).nodes
+}
+
+/// The structure the parse of a whole document with math gives.
+#[allow(
+    dead_code,
+    reason = "the fuzz target, which reads this module by path, calls it"
+)]
+pub(crate) fn document_with_math(text: &str) -> Vec<Node> {
+    parse_with(text, 0, "", &[], true).nodes
+}
+
+/// Where a reference sits: the start of the leaf that holds it, and the
+/// row and the column of the table cell, when a cell holds it.
+pub(crate) type Place = (usize, Option<(u32, u32)>);
+
+/// The footnote references and definitions of a block, in reading order.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Notes {
+    /// The label of each reference and where it sits.
+    pub(crate) references: Vec<(String, Place)>,
+    /// The label of each definition and the path of its node.
+    pub(crate) definitions: Vec<(String, Vec<u32>)>,
+}
+
+impl Notes {
+    /// The footnote references and definitions of `nodes`.
+    pub(crate) fn of(nodes: &[Node]) -> Notes {
+        let mut notes = Notes::default();
+        notes.collect(nodes, &mut Vec::new());
+        notes
+    }
+
+    /// Adds the references and definitions of `nodes`, whose container is
+    /// at `path`.
+    fn collect(&mut self, nodes: &[Node], path: &mut Vec<u32>) {
+        for (index, node) in nodes.iter().enumerate() {
+            path.push(index as u32);
+            match node {
+                Node::Heading { at, text, .. }
+                | Node::Paragraph { at, text, .. }
+                | Node::Text { at, text, .. } => self.refer(text, (*at, None)),
+                Node::List { items, .. } => {
+                    for (item, children) in items.iter().enumerate() {
+                        path.push(item as u32);
+                        self.collect(&children.blocks, path);
+                        path.pop();
+                    }
+                }
+                Node::Quote { children, .. } => self.collect(children, path),
+                Node::Footnote {
+                    label, children, ..
+                } => {
+                    self.definitions.push((label.clone(), path.clone()));
+                    self.collect(children, path);
+                }
+                Node::Table { at, head, rows, .. } => {
+                    for (row, cells) in std::iter::once(head).chain(rows).enumerate() {
+                        for (column, cell) in cells.iter().enumerate() {
+                            self.refer(cell, (*at, Some((row as u32, column as u32))));
+                        }
+                    }
+                }
+                Node::Code { .. } | Node::Html { .. } | Node::Rule => {}
+            }
+            path.pop();
+        }
+    }
+
+    /// Adds the references among `runs`, which sit at `place`.
+    fn refer(&mut self, runs: &[Inline], place: Place) {
+        for run in runs {
+            if let Some(label) = &run.footnote {
+                self.references.push((label.clone(), place));
+            }
+        }
+    }
 }
 
 /// A definition line that parses back to `label`, `dest` and `title`.
@@ -482,9 +684,20 @@ pub(crate) fn document(text: &str) -> Vec<Node> {
 /// bracket, so a space, which matching trims, keeps them apart. An even
 /// run escapes itself and gets no space, which a label of the longest
 /// length could not take.
+///
+/// A label that starts with a caret and holds more would read as a
+/// footnote definition, which a link definition's label avoids only by
+/// breaking a line. A line break before the closing bracket, which
+/// matching trims too, keeps it a link definition.
 fn definition_line(label: &str, dest: &str, title: Option<&str>) -> String {
     let trailing = label.len() - label.trim_end_matches('\\').len();
-    let gap = if trailing % 2 == 1 { " " } else { "" };
+    let gap = if label.len() > 1 && label.starts_with('^') {
+        "\n"
+    } else if trailing % 2 == 1 {
+        " "
+    } else {
+        ""
+    };
     let mut line = format!("[{label}{gap}]: <{}>", escaped(dest));
     if let Some(title) = title {
         line.push_str(" \"");
@@ -771,6 +984,11 @@ impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Reader<'a, I> {
                     rows,
                 }
             }
+            Tag::FootnoteDefinition(label) => Node::Footnote {
+                at: self.anchor(at),
+                label: label.into_string(),
+                children: self.blocks(),
+            },
             // Block quotes, and the containers the options leave off,
             // hold blocks.
             _ => Node::Quote {
@@ -860,12 +1078,32 @@ impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Reader<'a, I> {
                     continue;
                 }
                 Event::Rule => continue,
-                Event::Text(text)
-                | Event::Html(text)
-                | Event::InlineHtml(text)
-                | Event::InlineMath(text)
-                | Event::DisplayMath(text)
-                | Event::FootnoteReference(text) => (text.into_string(), false),
+                Event::FootnoteReference(label) => {
+                    if open.is_empty() {
+                        standalone = false;
+                    }
+                    let mut run = styled_run(&open, format!("[^{label}]"), false, (links, images));
+                    run.footnote = Some(label.into_string());
+                    runs.push(run);
+                    continue;
+                }
+                Event::InlineMath(tex) => {
+                    if open.is_empty() {
+                        standalone = false;
+                    }
+                    runs.push(math_run(&open, MathStyle::Inline, tex, (links, images)));
+                    continue;
+                }
+                Event::DisplayMath(tex) => {
+                    if open.is_empty() {
+                        standalone = false;
+                    }
+                    runs.push(math_run(&open, MathStyle::Display, tex, (links, images)));
+                    continue;
+                }
+                Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => {
+                    (text.into_string(), false)
+                }
                 Event::Code(text) => (text.into_string(), true),
                 Event::SoftBreak => (String::from(" "), false),
                 Event::HardBreak => (String::from("\n"), false),
@@ -930,6 +1168,18 @@ fn styled_run(open: &[Tag<'_>], text: String, code: bool, (links, images): (u32,
             _ => {}
         }
     }
+    run
+}
+
+/// A run of math in `style` whose TeX is `tex`, its text the source with
+/// its delimiters, in the style the `open` inline elements give it.
+fn math_run(open: &[Tag<'_>], style: MathStyle, tex: CowStr<'_>, numbers: (u32, u32)) -> Inline {
+    let fence = match style {
+        MathStyle::Inline => "$",
+        MathStyle::Display => "$$",
+    };
+    let mut run = styled_run(open, format!("{fence}{tex}{fence}"), false, numbers);
+    run.math = Some((style, tex.into_string()));
     run
 }
 

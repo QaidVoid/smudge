@@ -6,7 +6,9 @@
 //! leave must be the ones splitting that text at once gives, and their
 //! nodes must add up to the parse of the whole of it, wherever no parse can
 //! run out of the parser's budget for expanding references, which each
-//! block counts on its own.
+//! block counts on its own. When the first byte is odd, the document also
+//! parses math, whose nodes must add up to the parse of the whole with
+//! math.
 
 #![no_main]
 
@@ -17,6 +19,9 @@ use libfuzzer_sys::fuzz_target;
 #[allow(dead_code)]
 #[path = "../../crates/smudge-markdown/src/document.rs"]
 mod document;
+#[allow(dead_code)]
+#[path = "../../crates/smudge-markdown/src/highlight.rs"]
+mod highlight;
 #[path = "../../crates/smudge-markdown/src/model.rs"]
 mod model;
 #[path = "../../crates/smudge-markdown/src/split.rs"]
@@ -29,6 +34,10 @@ fuzz_target!(|data: &[u8]| {
     let (lengths, text) = rest.split_at(usize::from(count % 32).min(rest.len()));
     let text = String::from_utf8_lossy(text);
     let mut document = document::Document::default();
+    let math = count % 2 == 1;
+    if math {
+        document.parse_math();
+    }
     let mut from = 0;
     for &length in lengths {
         let mut to = (from + usize::from(length) + 1).min(text.len());
@@ -65,4 +74,16 @@ fuzz_target!(|data: &[u8]| {
         .flat_map(|block| block.nodes.iter().cloned())
         .collect();
     assert_eq!(nodes, model::document(&text), "the structure of {text:?}");
+    if math {
+        let nodes: Vec<model::Node> = document
+            .blocks()
+            .iter()
+            .flat_map(|block| block.math_nodes.iter().cloned())
+            .collect();
+        assert_eq!(
+            nodes,
+            model::document_with_math(&text),
+            "the structure of {text:?} with math"
+        );
+    }
 });

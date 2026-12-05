@@ -6,11 +6,11 @@ use std::rc::Rc;
 use pulldown_cmark::Alignment;
 
 use smudge_core::element::{AnyElement, Element, IntoElement, Slot, for_each};
-use smudge_core::geometry::{Point, Size};
+use smudge_core::geometry::{Point, Rect, Size};
 use smudge_core::path::{LineCap, LineJoin, Path, Stroke};
 use smudge_core::reactive::{Memo, Owner, RenderEffect, RwSignal, prelude::*};
 use smudge_core::semantics::{Announcer, Politeness, Role};
-use smudge_core::style::{Align, Display, Justify, Track, pct, px};
+use smudge_core::style::{Align, Display, Edges, Justify, Track, pct, px};
 use smudge_core::theme::{ColorToken, RadiusToken};
 use smudge_core::widget::{Panel, panel};
 use smudge_core::window;
@@ -20,19 +20,48 @@ use smudge_text::{
     current_text_style, label, rich_text, selection_scope_appending,
 };
 use smudge_widgets::{
-    ScrollAxis, ScrollExt, button, canvas, image, row, scroll, virtual_column_keyed,
+    SCROLLBAR_WIDTH, ScrollAxis, ScrollExt, button, canvas, image, row, scroll,
+    virtual_column_keyed_revealing,
 };
 
+use crate::document::Footnotes;
 use crate::highlight::CodeSyntaxes;
-use crate::model::{CodeText, Inline, Node};
+use crate::model::{CodeText, Inline, MathStyle, Node};
 use crate::source::{
-    BlockKey, Leaf, MarkdownSource, children_at, inlines_at, leaf_at, node_at, node_start,
+    BlockKey, Leaf, MarkdownSource, NOTES, children_at, inlines_at, leaf_at, node_at, node_start,
+    run_text,
 };
 
 /// What a click on a link runs, with the link's destination.
 type LinkHandler = Rc<dyn Fn(&str)>;
 /// What a mounted image calls with its parsed destination.
 type ImageResolver = Rc<dyn Fn(&str) -> ImageSource>;
+/// What a view calls with the style and the TeX of the math it shows.
+type MathResolver = Rc<dyn Fn(&(MathStyle, String)) -> Option<MathImage>>;
+/// A piece of math, by its style and its TeX, and what it resolved to.
+type ResolvedMath = ((MathStyle, String), Option<MathImage>);
+
+/// What an app renders a piece of TeX math to, for
+/// [`MarkdownOptions::math`].
+///
+/// ```
+/// use smudge_markdown::MathImage;
+///
+/// let formula = MathImage {
+///     image: smudge_image::load_image("assets/formula.png"),
+///     depth: 4.0,
+/// };
+/// ```
+#[derive(Clone)]
+pub struct MathImage {
+    /// The rendered math. It shows at its natural size in logical pixels,
+    /// or scaled down to the text's width when it is wider.
+    pub image: ImageSource,
+    /// How far the math extends below its baseline, in logical pixels at
+    /// the image's natural size, so inline math lines up with the text
+    /// around it. A display ignores it.
+    pub depth: f32,
+}
 
 /// How a [`markdown`] or [`markdown_blocks`] view behaves, built with its methods.
 ///
@@ -62,6 +91,8 @@ pub struct MarkdownOptions {
     /// The grammars and the theme code blocks highlight with, read when the
     /// view is built.
     syntaxes: CodeSyntaxes,
+    /// How the view renders math, or `None` to leave dollar signs as text.
+    math: Option<MathResolver>,
 }
 
 impl MarkdownOptions {
@@ -166,6 +197,66 @@ impl MarkdownOptions {
         )));
         self
     }
+
+    /// Shows TeX math, which `resolve` renders, and keeps running its
+    /// newest code across hot patches.
+    ///
+    /// Text between single dollar signs, `$x^2$`, is inline math, and
+    /// between double ones, `$$x^2$$`, display math. `resolve` gets the TeX
+    /// without its delimiters and its [`MathStyle`], and returns the image
+    /// the math shows as, or `None` when it cannot render it. Inline math
+    /// shows in its line, [`MathImage::depth`] below the baseline. Display
+    /// math that is all its paragraph holds shows on its own, centered in
+    /// the text column, and display math beside other text shows in the
+    /// line. While the image loads, or when `resolve` returns `None` or the
+    /// image fails, the math shows its source in the inline code style.
+    /// Selection, copy and a screen reader read the source, delimiters
+    /// included, either way. A paragraph resolves each piece of math once
+    /// while it keeps it.
+    ///
+    /// Without this, dollar signs are text, since in prose they are more
+    /// often money than math. It applies to this view alone. Another view
+    /// of the same source shows the dollar signs as text.
+    ///
+    /// ```
+    /// use smudge_markdown::{MarkdownOptions, MarkdownSource, MathImage, MathStyle, markdown};
+    ///
+    /// let source = MarkdownSource::new();
+    /// source.push("The area is $\\pi r^2$.\n");
+    /// let options = MarkdownOptions::default().math(|tex, style| {
+    ///     let file = match style {
+    ///         MathStyle::Inline => format!("math/inline/{tex}.png"),
+    ///         MathStyle::Display => format!("math/display/{tex}.png"),
+    ///     };
+    ///     Some(MathImage {
+    ///         image: smudge_image::load_image(file),
+    ///         depth: 3.0,
+    ///     })
+    /// });
+    /// let view = markdown(&source, options);
+    /// ```
+    pub fn math(
+        mut self,
+        resolve: impl Fn(&str, MathStyle) -> Option<MathImage> + 'static,
+    ) -> MarkdownOptions {
+        self.math = Some(Rc::new(smudge_core::hot::wrap1_ref::<
+            (MathStyle, String),
+            Option<MathImage>,
+            _,
+        >(move |(style, tex)| resolve(tex, *style))));
+        self
+    }
+}
+
+/// What a paragraph holds on its own, which decides how it shows.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Alone {
+    /// One image, at this destination.
+    Image(String),
+    /// One piece of display math, of this TeX.
+    Display(String),
+    /// Anything else, which shows as text.
+    Text,
 }
 
 /// The height a block is assumed to have before it is measured.
@@ -197,7 +288,18 @@ const GAP: f32 = 8.0;
 /// chips, links, lists, read-only task checkboxes, block quotes, code blocks,
 /// thematic breaks and tables with aligned columns render.
 /// HTML shows as its source. By default an image shows as its description.
-/// Use [`MarkdownOptions::images`] to load images.
+/// Use [`MarkdownOptions::images`] to load images, and
+/// [`MarkdownOptions::math`] to show TeX math.
+///
+/// A footnote reference, `[^label]`, shows as a superscript number that
+/// links to its definition, `[^label]: text`, when the document defines its
+/// label, and as its source otherwise. Footnotes are numbered in the order
+/// they first show, which for a whole document is the order they are first
+/// referred to, and the definitions show at the end
+/// of the document, after a rule, each ending in a link back to its first
+/// reference. A definition that nothing refers to does not show. While the
+/// source streams, a definition that arrives later turns the references
+/// before it into links, and a footnote keeps the number it showed with.
 ///
 /// ```
 /// use smudge_markdown::{MarkdownOptions, MarkdownSource, markdown};
@@ -212,22 +314,29 @@ pub fn markdown(source: &MarkdownSource, options: MarkdownOptions) -> Element<Pa
     let texts = source.clone();
     let rows = source.clone();
     let announce = options.announce;
+    let math = options.math.is_some();
+    if math {
+        source.parse_math();
+    }
     let options = Rc::new(MarkdownOptions {
         syntaxes: CodeSyntaxes::current(),
         ..options
     });
     let view = selection_scope_appending(
         move || keys.leaves(),
-        move |leaf: &Leaf| texts.leaf_text(leaf),
+        move |leaf: &Leaf| texts.leaf_text_in(leaf, math),
         move || {
             let keys = rows.clone();
             let blocks = rows.clone();
+            let reveal = RwSignal::new(None);
+            let jumps = Jumps::new(&rows, Some(reveal.clone()));
             let built = Rc::clone(&options);
-            let column = virtual_column_keyed(
+            let column = virtual_column_keyed_revealing(
                 move || keys.keys(),
                 |key| *key,
                 ESTIMATE,
-                move |key| block_view(&blocks, *key, &built),
+                move |key| block_view(&blocks, *key, &built, &jumps),
+                reveal,
             )
             .width(pct(100.0))
             .grow(1.0);
@@ -238,7 +347,7 @@ pub fn markdown(source: &MarkdownSource, options: MarkdownOptions) -> Element<Pa
         },
     );
     if announce {
-        view.announcer(&block_announcer(source))
+        view.announcer(&block_announcer(source, math))
     } else {
         view
     }
@@ -251,8 +360,8 @@ pub fn markdown(source: &MarkdownSource, options: MarkdownOptions) -> Element<Pa
 /// This view mounts every block and grows as the source grows. It has no
 /// scroll view of its own, though code blocks still scroll horizontally.
 /// [`MarkdownOptions::follow_end`] is ignored. Set following on the outer
-/// list instead. Links, images and block announcements behave as in
-/// [`markdown`].
+/// list instead. Links, images, footnotes, math and block announcements
+/// behave as in [`markdown`].
 ///
 /// Text selects and copies across blocks within this view, but not across
 /// separate rows of the outer list.
@@ -292,21 +401,26 @@ pub fn markdown_blocks(source: &MarkdownSource, options: MarkdownOptions) -> Ele
     let texts = source.clone();
     let rows = source.clone();
     let announce = options.announce;
+    let math = options.math.is_some();
+    if math {
+        source.parse_math();
+    }
     let options = Rc::new(MarkdownOptions {
         syntaxes: CodeSyntaxes::current(),
         ..options
     });
     let view = selection_scope_appending(
         move || keys.leaves(),
-        move |leaf: &Leaf| texts.leaf_text(leaf),
+        move |leaf: &Leaf| texts.leaf_text_in(leaf, math),
         move || {
             let keys = rows.clone();
             let blocks = rows.clone();
             let options = Rc::clone(&options);
+            let jumps = Jumps::new(&rows, None);
             for_each(
                 move || keys.keys().to_vec(),
                 |key| *key,
-                move |key| block_view(&blocks, key, &options),
+                move |key| block_view(&blocks, key, &options, &jumps),
             )
             .column()
             .width(pct(100.0))
@@ -315,7 +429,7 @@ pub fn markdown_blocks(source: &MarkdownSource, options: MarkdownOptions) -> Ele
     )
     .shrink(0.0);
     if announce {
-        view.announcer(&block_announcer(source))
+        view.announcer(&block_announcer(source, math))
     } else {
         view
     }
@@ -324,7 +438,7 @@ pub fn markdown_blocks(source: &MarkdownSource, options: MarkdownOptions) -> Ele
 /// An announcer that speaks each block of `source` as it completes, from
 /// the blocks complete when it is made on, and from the first block of
 /// each document after a clear.
-fn block_announcer(source: &MarkdownSource) -> Announcer {
+fn block_announcer(source: &MarkdownSource, math: bool) -> Announcer {
     let announcer = Announcer::new();
     let speaker = announcer.clone();
     let source = source.clone();
@@ -335,22 +449,112 @@ fn block_announcer(source: &MarkdownSource) -> Announcer {
         let (seen, from) = spoken.get();
         let from = if seen == generation { from } else { 0 };
         for index in from..complete {
-            speaker.announce(source.block_text(index), Politeness::Polite);
+            speaker.announce(source.block_text(index, math), Politeness::Polite);
         }
         spoken.set((generation, from.max(complete)));
     });
     announcer
 }
 
+/// Where a click on a footnote link goes: the definition of the footnote of
+/// a number, or its first reference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Jump {
+    /// The definition of the footnote of this number.
+    Definition(u32),
+    /// The first reference to the footnote of this number.
+    Reference(u32),
+}
+
+/// The footnotes one view shows and the jumps between them.
+struct Jumps {
+    /// The source the view shows.
+    source: MarkdownSource,
+    /// The footnotes that show.
+    footnotes: RwSignal<Rc<Footnotes>>,
+    /// The jump asked for last, with how many were asked for by then, so
+    /// a row that mounts later does not take an old jump again.
+    target: RwSignal<Option<(Jump, u64)>>,
+    /// The count of the last jump a widget brought into view.
+    served: Cell<u64>,
+    /// The row the view's virtual column brings into view, when it has
+    /// one, since the jump's widget may not be mounted.
+    rows: Option<RwSignal<Option<BlockKey>>>,
+}
+
+impl Jumps {
+    /// The jumps of a view of `source` whose column brings the row `rows`
+    /// holds into view, if it is virtual.
+    fn new(source: &MarkdownSource, rows: Option<RwSignal<Option<BlockKey>>>) -> Rc<Jumps> {
+        Rc::new(Jumps {
+            source: source.clone(),
+            footnotes: source.footnotes(),
+            target: RwSignal::new(None),
+            served: Cell::new(0),
+            rows,
+        })
+    }
+
+    /// Brings the place `jump` names into view.
+    fn go(&self, jump: Jump) {
+        let row = self.footnotes.with(|footnotes| {
+            footnotes
+                .notes
+                .iter()
+                .find(|note| match jump {
+                    Jump::Definition(number) | Jump::Reference(number) => note.number == number,
+                })
+                .map(|note| match jump {
+                    Jump::Definition(_) => NOTES,
+                    Jump::Reference(_) => note.reference.0,
+                })
+        });
+        let Some(start) = row else {
+            return;
+        };
+        if let Some(rows) = &self.rows {
+            rows.set(Some(BlockKey {
+                generation: self.source.generation(),
+                start,
+            }));
+        }
+        let count = self
+            .target
+            .read(|target| target.map_or(0, |(_, count)| count))
+            + 1;
+        self.target.set(Some((jump, count)));
+    }
+
+    /// The rectangle a widget that `holds` the place of a jump brings into
+    /// view, once for each jump to it, which tracks the jumps.
+    fn reveal(&self, holds: impl Fn(Jump) -> bool) -> Option<Rect> {
+        let (jump, count) = self.target.get()?;
+        if count <= self.served.get() || !holds(jump) {
+            return None;
+        }
+        self.served.set(count);
+        Some(Rect::new(0.0, 0.0, 1.0, 1.0))
+    }
+}
+
 /// The row of the block `key` names.
-fn block_view(source: &MarkdownSource, key: BlockKey, options: &Rc<MarkdownOptions>) -> AnyElement {
-    let Some(nodes) = source.nodes(key) else {
+fn block_view(
+    source: &MarkdownSource,
+    key: BlockKey,
+    options: &Rc<MarkdownOptions>,
+    jumps: &Rc<Jumps>,
+) -> AnyElement {
+    if key.start == NOTES {
+        return notes_view(source, key, options, jumps).into_any();
+    }
+    let Some(nodes) = source.nodes(key, options.math.is_some()) else {
         return panel().into_any();
     };
     let view = View {
         nodes,
         block: key,
         options: Rc::clone(options),
+        jumps: Rc::clone(jumps),
     };
     view.children(Rc::from([]))
         .padding_xy(Size {
@@ -359,6 +563,104 @@ fn block_view(source: &MarkdownSource, key: BlockKey, options: &Rc<MarkdownOptio
         })
         .into_any()
 }
+
+/// The footnotes at the end of the document: a rule, then each footnote
+/// that shows, by number, ending with a link back to its first reference.
+fn notes_view(
+    source: &MarkdownSource,
+    key: BlockKey,
+    options: &Rc<MarkdownOptions>,
+    jumps: &Rc<Jumps>,
+) -> Element<Panel> {
+    let footnotes = jumps.footnotes.clone();
+    let source = source.clone();
+    let options = Rc::clone(options);
+    let jumps = Rc::clone(jumps);
+    let notes = for_each(
+        move || {
+            footnotes.with(|footnotes| {
+                footnotes
+                    .notes
+                    .iter()
+                    .map(|note| {
+                        (
+                            note.number,
+                            note.definition.0,
+                            Rc::clone(&note.definition.1),
+                        )
+                    })
+                    .collect()
+            })
+        },
+        |entry| entry.clone(),
+        move |(number, start, path)| {
+            let block = BlockKey {
+                generation: key.generation,
+                start,
+            };
+            let Some(nodes) = source.nodes(block, options.math.is_some()) else {
+                return panel().into_any();
+            };
+            let view = View {
+                nodes,
+                block,
+                options: Rc::clone(&options),
+                jumps: Rc::clone(&jumps),
+            };
+            let back = Rc::clone(&jumps);
+            let reveal = Rc::clone(&jumps);
+            row()
+                .width(pct(100.0))
+                .gap(Size {
+                    width: 6.0,
+                    height: 0.0,
+                })
+                .child(label(format!("{number}.")).min_width(px(22.0)).shrink(0.0))
+                .child(view.children(path).grow(1.0).shrink(1.0))
+                .child(
+                    rich_text(move || {
+                        let back = Rc::clone(&back);
+                        Rc::from([Span::link(BACK, move || back.go(Jump::Reference(number)))])
+                    })
+                    .shrink(0.0)
+                    .padding_edges(Edges {
+                        right: SCROLLBAR_WIDTH,
+                        ..Edges::all(0.0)
+                    }),
+                )
+                .reveal(move || reveal.reveal(|jump| jump == Jump::Definition(number)))
+                .into_any()
+        },
+    )
+    .column()
+    .gap(Size {
+        width: 0.0,
+        height: GAP / 2.0,
+    })
+    .width(pct(100.0));
+    panel()
+        .column()
+        .width(pct(100.0))
+        .gap(Size {
+            width: 0.0,
+            height: GAP,
+        })
+        .padding_xy(Size {
+            width: 0.0,
+            height: GAP / 2.0,
+        })
+        .child(
+            panel()
+                .width(pct(100.0))
+                .height(px(1.0))
+                .background(ColorToken::BORDER),
+        )
+        .child(notes)
+}
+
+/// The text of the link at the end of a footnote back to its first
+/// reference.
+const BACK: &str = "^";
 
 /// What every widget of one block's row reads from.
 #[derive(Clone)]
@@ -369,6 +671,8 @@ struct View {
     block: BlockKey,
     /// The view's options.
     options: Rc<MarkdownOptions>,
+    /// The footnotes the view shows and the jumps between them.
+    jumps: Rc<Jumps>,
 }
 
 /// What kind of node sits at a place, which decides the widget built for
@@ -385,6 +689,7 @@ fn kind(node: &Node) -> u8 {
         Node::Html { .. } => 16,
         Node::Rule => 17,
         Node::Table { .. } => 18,
+        Node::Footnote { .. } => 19,
     }
 }
 
@@ -451,10 +756,14 @@ impl View {
                     .accessible_level(usize::from(level.clamp(1, 6)))
                     .into_any()
             }
-            Node::Paragraph { .. } | Node::Text { .. } => match &self.options.images {
-                Some(resolve) => self.image_or_leaf(path, Rc::clone(resolve)).into_any(),
-                None => self.leaf(path, 1.0).into_any(),
-            },
+            Node::Paragraph { .. } | Node::Text { .. } => {
+                if self.options.images.is_some() || self.options.math.is_some() {
+                    self.image_or_leaf(path).into_any()
+                } else {
+                    self.leaf(path, 1.0).into_any()
+                }
+            }
+            Node::Footnote { .. } => panel().hidden(true).into_any(),
             Node::Html { .. } => self.leaf(path, 1.0).into_any(),
             // A long line of code scrolls sideways rather than wrapping,
             // and a vertical wheel over it scrolls the document on. The
@@ -768,32 +1077,72 @@ impl View {
             .child(scroll(grid).axis(ScrollAxis::Horizontal))
     }
 
-    /// Keeps a mounted source while its destination stays the same.
-    fn image_or_leaf(&self, path: Rc<[u32]>, resolve: ImageResolver) -> Element<Slot> {
+    /// Shows the paragraph at `path` as a picture while it holds one image
+    /// alone, as a display while it holds one piece of display math alone,
+    /// and as text otherwise. A picture or a display keeps its mounted
+    /// source while its destination or its TeX stays the same.
+    fn image_or_leaf(&self, path: Rc<[u32]>) -> Element<Slot> {
         let nodes = self.nodes.clone();
         let at = Rc::clone(&path);
         let view = self.clone();
+        let images = self.options.images.is_some();
+        let math = self.options.math.is_some();
         for_each(
             move || {
                 vec![nodes.with(|nodes| match node_at(nodes, &at) {
-                    Some(Node::Paragraph { image, .. } | Node::Text { image, .. }) => image.clone(),
-                    _ => None,
+                    Some(Node::Paragraph { image, text, .. } | Node::Text { image, text, .. }) => {
+                        match (image, text.as_slice()) {
+                            (Some(destination), _) if images => Alone::Image(destination.clone()),
+                            (
+                                None,
+                                [
+                                    Inline {
+                                        math: Some((MathStyle::Display, tex)),
+                                        ..
+                                    },
+                                ],
+                            ) if math => Alone::Display(tex.clone()),
+                            _ => Alone::Text,
+                        }
+                    }
+                    _ => Alone::Text,
                 })]
             },
-            Option::clone,
-            move |destination| match destination {
-                Some(destination) => view
-                    .picture(Rc::clone(&path), resolve(&destination))
+            Alone::clone,
+            move |alone| match (alone, &view.options.images, &view.options.math) {
+                (Alone::Image(destination), Some(resolve), _) => view
+                    .picture(Rc::clone(&path), Some(resolve(&destination)), false)
                     .into_any(),
-                None => view.leaf(Rc::clone(&path), 1.0).into_any(),
+                (Alone::Display(tex), _, Some(resolve)) => {
+                    let image = match Owner::widget_binding() {
+                        Some(owner) => owner.with(|| resolve(&(MathStyle::Display, tex))),
+                        None => resolve(&(MathStyle::Display, tex)),
+                    };
+                    view.picture(Rc::clone(&path), image.map(|math| math.image), true)
+                        .into_any()
+                }
+                _ => view.leaf(Rc::clone(&path), 1.0).into_any(),
             },
         )
         .column()
         .width(pct(100.0))
     }
 
-    /// Shows the description until the pixels can replace it.
-    fn picture(&self, path: Rc<[u32]>, source: ImageSource) -> Element<Panel> {
+    /// Shows the text of the paragraph at `path` until the pixels of
+    /// `source` can replace it, centered in the column when `centered` is
+    /// set.
+    fn picture(
+        &self,
+        path: Rc<[u32]>,
+        source: Option<ImageSource>,
+        centered: bool,
+    ) -> Element<Panel> {
+        let Some(source) = source else {
+            return panel()
+                .column()
+                .width(pct(100.0))
+                .child(self.leaf_with(path, 1.0, false));
+        };
         let read = source.clone();
         let width = Memo::new(move || {
             read.image()
@@ -806,6 +1155,11 @@ impl View {
         panel()
             .column()
             .width(pct(100.0))
+            .align_items(if centered {
+                Align::Center
+            } else {
+                Align::Stretch
+            })
             .child(
                 self.leaf_with(path, 1.0, false)
                     .hidden(move || fallback.get().is_some()),
@@ -853,12 +1207,28 @@ impl View {
             code_size: current_text_style().size * scale * INLINE_CODE_SCALE,
             images: self.options.images.clone().filter(|_| inline_images),
             loaded: RefCell::new(Vec::new()),
+            math: self.options.math.clone().filter(|_| inline_images),
+            maths: RefCell::new(Vec::new()),
+            jumps: Rc::clone(&self.jumps),
         };
         let text = rich_text(move || runs.with(|runs| inlines.spans(runs)));
-        match key {
-            Some(key) => text.selectable(key),
-            None => text,
-        }
+        let Some(key) = key else {
+            return text;
+        };
+        let jumps = Rc::clone(&self.jumps);
+        let place = (key.at, key.cell);
+        let start = self.block.start;
+        text.selectable(key).reveal(move || {
+            jumps.reveal(|jump| match jump {
+                Jump::Reference(number) => jumps.footnotes.with(|footnotes| {
+                    footnotes
+                        .notes
+                        .iter()
+                        .any(|note| note.number == number && note.reference == (start, place))
+                }),
+                Jump::Definition(_) => false,
+            })
+        })
     }
 }
 
@@ -879,6 +1249,14 @@ struct Inlines {
     /// The source of each image destination in the paragraph, resolved once
     /// while the destination stays.
     loaded: RefCell<Vec<(String, ImageSource)>>,
+    /// How the paragraph renders the math inside it, or `None` to show its
+    /// source.
+    math: Option<MathResolver>,
+    /// What each piece of math in the paragraph resolved to, resolved once
+    /// while the paragraph keeps it.
+    maths: RefCell<Vec<ResolvedMath>>,
+    /// The footnotes the view shows and the jumps between them.
+    jumps: Rc<Jumps>,
 }
 
 /// The text of each line of one code block, as its lines last showed it.
@@ -946,11 +1324,29 @@ impl Inlines {
     ///
     /// The runs of an image that has loaded join into one span that shows
     /// the image in place of its description.
+    ///
+    /// A footnote reference whose footnote shows is a link to it, its number
+    /// in superscript digits, and otherwise its source. Inside a link, a
+    /// footnote that shows takes the press, rather than the link. Math that has
+    /// rendered shows as its image, and otherwise as its source in the
+    /// inline code style.
     fn spans(&self, runs: &[Inline]) -> Rc<[Span]> {
         let mut current: Option<(u32, Rc<dyn Fn()>)> = None;
+        let footnotes = runs
+            .iter()
+            .any(|run| run.footnote.is_some())
+            .then(|| self.jumps.footnotes.get());
         let plain: Vec<Span> = runs
             .iter()
             .map(|run| {
+                if let Some(footnotes) = &footnotes
+                    && let Some(span) = self.footnote(run, footnotes)
+                {
+                    return span;
+                }
+                if let Some(span) = self.math(run) {
+                    return span;
+                }
                 let link = match (&run.link, &self.on_link) {
                     (Some(dest), Some(on_link)) => match &current {
                         Some((number, open)) if *number == run.link_number => Some(Rc::clone(open)),
@@ -1013,7 +1409,77 @@ impl Inlines {
                     .any(|run| run.image.as_deref() == Some(destination.as_str()))
             });
         }
+        if self.math.is_some() {
+            self.maths
+                .borrow_mut()
+                .retain(|(query, _)| runs.iter().any(|run| run.math.as_ref() == Some(query)));
+        }
         Rc::from(spans)
+    }
+
+    /// The link of the footnote reference `run`, or `None` when the run is
+    /// not one or its footnote does not show, and it shows as its text.
+    fn footnote(&self, run: &Inline, footnotes: &Footnotes) -> Option<Span> {
+        let number = footnotes.number(run.footnote.as_deref()?)?;
+        let jumps = Rc::clone(&self.jumps);
+        Some(Span::link(run_text(run, footnotes), move || {
+            jumps.go(Jump::Definition(number))
+        }))
+    }
+
+    /// The span of the math `run`: its image once it has rendered, and its
+    /// source in the inline code style until then, or `None` when the run
+    /// is not math.
+    fn math(&self, run: &Inline) -> Option<Span> {
+        let query = run.math.as_ref()?;
+        let source = Span::new(
+            run.text.clone(),
+            SpanStyle {
+                monospace: true,
+                size: self.code_chips.then_some(self.code_size),
+                background: self.code_chips.then_some(ColorToken::SURFACE_HOVER.into()),
+                ..SpanStyle::default()
+            },
+        );
+        let Some(resolve) = &self.math else {
+            return Some(source);
+        };
+        let known = self
+            .maths
+            .borrow()
+            .iter()
+            .find(|(known, _)| known == query)
+            .map(|(_, math)| math.clone());
+        let math = match known {
+            Some(math) => math,
+            None => {
+                let math = match Owner::widget_binding() {
+                    Some(owner) => owner.with(|| resolve(query)),
+                    None => resolve(query),
+                };
+                self.maths.borrow_mut().push((query.clone(), math.clone()));
+                math
+            }
+        };
+        let Some(math) = math else {
+            return Some(source);
+        };
+        let Some(image) = math.image.image() else {
+            return Some(source);
+        };
+        let scale = window::scale();
+        Some(Span {
+            text: run.text.clone(),
+            style: SpanStyle::default(),
+            image: Some(InlineImage {
+                size: Size {
+                    width: image.width() as f32 / scale,
+                    height: image.height() as f32 / scale,
+                },
+                image,
+                descent: math.depth,
+            }),
+        })
     }
 
     /// The image at `destination` sized in logical pixels, once it has
@@ -1043,13 +1509,13 @@ impl Inlines {
         };
         let image = source.image()?;
         let scale = window::scale();
-        Some(InlineImage {
-            size: Size {
+        Some(InlineImage::new(
+            image.clone(),
+            Size {
                 width: image.width() as f32 / scale,
                 height: image.height() as f32 / scale,
             },
-            image,
-        })
+        ))
     }
 }
 

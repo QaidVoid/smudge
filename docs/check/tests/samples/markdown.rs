@@ -183,3 +183,36 @@ fn unified_diffs() {
         .wrap(true)
         .height(px(240.0));
 }
+
+#[test]
+fn footnotes() {
+    use smudge::markdown::{MarkdownOptions, MarkdownSource, markdown};
+
+    let source = MarkdownSource::new();
+    source.push(
+        "The build passed[^ci] after the fix[^fix].\n\n\
+         [^fix]: The cache key now includes the target.\n\
+         [^ci]: Every platform ran.\n",
+    );
+    let view = markdown(&source, MarkdownOptions::default());
+}
+
+#[test]
+fn math() {
+    use smudge::image::load_image;
+    use smudge::markdown::{MarkdownOptions, MarkdownSource, MathImage, MathStyle, markdown};
+
+    let source = MarkdownSource::new();
+    source.push("A circle of radius $r$ has area\n\n$$\n\\pi r^2\n$$\n");
+    let options = MarkdownOptions::default().math(|tex, style| {
+        let folder = match style {
+            MathStyle::Inline => "inline",
+            MathStyle::Display => "display",
+        };
+        Some(MathImage {
+            image: load_image(format!("math/{folder}/{}.png", tex.trim())),
+            depth: 4.0,
+        })
+    });
+    let view = markdown(&source, options);
+}

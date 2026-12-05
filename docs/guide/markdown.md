@@ -117,7 +117,7 @@ use it for short documents whose rows the outer list virtualizes.
 
 ## What renders
 
-Headings, paragraphs, emphasis, strong text, strikethrough (`~~text~~`), inline code, links, bullet and numbered lists, read-only task checkboxes (`- [ ]` and `- [x]`), block quotes, fenced and indented code, thematic breaks and tables render. Task checkboxes show their checked state but cannot be toggled. Table columns align left, center or right according to the delimiter row (`:---`, `:---:` or `---:`). Each table column is as wide as its widest cell, up to 40 times the font size, past which its cells wrap. A table narrower than the view keeps that width and does not stretch, and a wider one scrolls sideways. Inline code chips use the existing `SURFACE_HOVER` theme token in both light and dark themes. HTML shows as its source. Images show their descriptions unless you supply an image resolver. Every line ending, a carriage return or a carriage return and line feed included, reads as a line feed.
+Headings, paragraphs, emphasis, strong text, strikethrough (`~~text~~`), inline code, links, bullet and numbered lists, read-only task checkboxes (`- [ ]` and `- [x]`), block quotes, fenced and indented code, thematic breaks, tables and footnotes render. Task checkboxes show their checked state but cannot be toggled. Table columns align left, center or right according to the delimiter row (`:---`, `:---:` or `---:`). Each table column is as wide as its widest cell, up to 40 times the font size, past which its cells wrap. A table narrower than the view keeps that width and does not stretch, and a wider one scrolls sideways. Inline code chips use the existing `SURFACE_HOVER` theme token in both light and dark themes. HTML shows as its source. Images show their descriptions unless you supply an image resolver, and dollar signs are text unless you turn math on. Every line ending, a carriage return or a carriage return and line feed included, reads as a line feed.
 
 ```rust
 use smudge::markdown::{MarkdownOptions, MarkdownSource, markdown};
@@ -341,3 +341,74 @@ description is the accessible text and the text shown while the image loads
 or if the load fails. Selecting across an inline image highlights it, and
 copying gives its description. On the web, use a resolver that supplies
 encoded bytes instead of file paths.
+
+## Footnotes
+
+A footnote reference, `[^label]`, shows as a superscript number when the
+document defines its label with a line such as `[^label]: The note.`. A
+reference whose label nothing defines shows its source. Footnotes are
+numbered in the order they first show, which for a whole document is the
+order they are first referred to. The definitions show at
+the end of the document, after a rule, in that order, each with its number
+and ending with a `^` link back to its first reference. A press on a
+reference brings its definition into view, and a press on `^` brings the
+reference back. A definition that nothing refers to does not show.
+Selecting and copying the whole document gives the footnotes last, as they
+show.
+
+```rust
+use smudge::markdown::{MarkdownOptions, MarkdownSource, markdown};
+
+let source = MarkdownSource::new();
+source.push(
+    "The build passed[^ci] after the fix[^fix].\n\n\
+     [^fix]: The cache key now includes the target.\n\
+     [^ci]: Every platform ran.\n",
+);
+let view = markdown(&source, MarkdownOptions::default());
+```
+
+Footnotes work while a reply streams. A definition can arrive after the
+references to it, and turns them into links when it does. A footnote keeps
+the number it first showed with, so a definition that arrives later for a
+reference written earlier takes the next number rather than renumbering
+the footnotes already shown.
+
+## Math
+
+Math is off by default, since a dollar sign in prose is usually money.
+`MarkdownOptions::math` turns it on for one view, with a resolver that
+renders TeX to an image. Smudge has no TeX renderer of its own, so the app
+supplies one. The resolver gets the TeX without its delimiters and a
+`MathStyle`: `Inline` for `$...$` and `Display` for `$$...$$`. It returns a
+`MathImage`, the image and how far the math extends below its baseline in
+logical pixels, or `None` when it cannot render the TeX.
+
+```rust
+use smudge::image::load_image;
+use smudge::markdown::{MarkdownOptions, MarkdownSource, MathImage, MathStyle, markdown};
+
+let source = MarkdownSource::new();
+source.push("A circle of radius $r$ has area\n\n$$\n\\pi r^2\n$$\n");
+let options = MarkdownOptions::default().math(|tex, style| {
+    let folder = match style {
+        MathStyle::Inline => "inline",
+        MathStyle::Display => "display",
+    };
+    Some(MathImage {
+        image: load_image(format!("math/{folder}/{}.png", tex.trim())),
+        depth: 4.0,
+    })
+});
+let view = markdown(&source, options);
+```
+
+Inline math shows in its line, its depth below the baseline, so it lines
+up with the text around it. Display math that is all its paragraph holds
+shows on its own, centered in the text column. While an image loads, or
+when the resolver returns `None` or the image fails, the math shows its
+source in the inline code style. Selection, copy and a screen reader read
+the source with its delimiters either way. Each paragraph resolves a piece
+of math once while it keeps it. Math applies to the view whose options
+turn it on, so another view of the same source shows the dollar signs as
+text.

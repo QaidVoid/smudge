@@ -46,6 +46,12 @@ const THUMB_INSET: f32 = 2.0;
 /// sides, in logical pixels.
 const BAR: f32 = THUMB_WIDTH + 2.0 * THUMB_INSET;
 
+/// The width in logical pixels of the strip an overlay scrollbar takes
+/// along the edge of a scroll view, over its content. Content that must
+/// take presses at that edge, such as a link at the end of a row, keeps
+/// this far clear of it.
+pub const SCROLLBAR_WIDTH: f32 = BAR;
+
 /// The shortest the thumb is ever drawn, in logical pixels, so a long content
 /// keeps a thumb that can still be seen.
 const MIN_THUMB_LENGTH: f32 = 24.0;
