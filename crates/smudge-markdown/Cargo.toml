@@ -10,10 +10,10 @@ version.workspace = true
 [dependencies]
 pulldown-cmark = { version = "0.13.6", default-features = false }
 similar = { version = "2.7.0", default-features = false, features = ["text"] }
-smudge-core = { version = "0.4.0", path = "../smudge-core" }
-smudge-image = { version = "0.4.0", path = "../smudge-image", default-features = false }
-smudge-text = { version = "0.4.0", path = "../smudge-text", default-features = false }
-smudge-widgets = { version = "0.4.0", path = "../smudge-widgets", default-features = false }
+smudge-core = { version = "0.5.0", path = "../smudge-core" }
+smudge-image = { version = "0.5.0", path = "../smudge-image", default-features = false }
+smudge-text = { version = "0.5.0", path = "../smudge-text", default-features = false }
+smudge-widgets = { version = "0.5.0", path = "../smudge-widgets", default-features = false }
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "dump-load", "regex-fancy"], optional = true }
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"], optional = true }
 unicase = { version = "2.10.0", default-features = false }
