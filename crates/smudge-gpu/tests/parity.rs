@@ -15,6 +15,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use parley::{FontFamily, FontWeight, GenericFamily};
 use smudge_core::app::{App, AppConfig, RepaintMode};
@@ -278,6 +279,48 @@ const TOLERANCES: &[Tolerance] = &[
         max: 152,
         over_eight: 0.017,
     },
+    Tolerance {
+        scene: "colr emoji",
+        scale: 1.0,
+        mean: 1.8799,
+        max: 206,
+        over_eight: 0.05475,
+    },
+    Tolerance {
+        scene: "colr emoji",
+        scale: 2.0,
+        mean: 1.3867,
+        max: 224,
+        over_eight: 0.03247,
+    },
+    Tolerance {
+        scene: "colr sweep",
+        scale: 1.0,
+        mean: 18.1019,
+        max: 255,
+        over_eight: 0.15195,
+    },
+    Tolerance {
+        scene: "colr sweep",
+        scale: 2.0,
+        mean: 18.3804,
+        max: 255,
+        over_eight: 0.14915,
+    },
+    Tolerance {
+        scene: "cbdt emoji",
+        scale: 1.0,
+        mean: 1.7370,
+        max: 231,
+        over_eight: 0.0396,
+    },
+    Tolerance {
+        scene: "cbdt emoji",
+        scale: 2.0,
+        mean: 0.9376,
+        max: 224,
+        over_eight: 0.0239,
+    },
 ];
 
 /// The mean, maximum and over-8 difference of one channel over one image.
@@ -303,6 +346,9 @@ fn both_renderers_draw_the_feature_subset_within_the_calibrated_tolerances() {
     TextSystem::bundled_only().install();
     TextSystem::with(|system| system.register_font(smudge_test::VARIABLE_FONT))
         .expect("the test font is a font");
+    for font in [smudge_test::COLR_FONT, smudge_test::CBDT_FONT] {
+        TextSystem::with(|system| system.register_font(font)).expect("the test font is a font");
+    }
 
     let mut gpu_renderers: HashMap<(u32, u32), GpuRenderer> = HashMap::new();
     let mut violations = Vec::new();
@@ -555,6 +601,111 @@ fn an_evicted_image_uploads_again_and_renders_identically() {
         again,
         "the re-upload matches a cold upload"
     );
+}
+
+/// Counts the pixels with one channel at least 80 above another, and the
+/// pixels that are not white.
+fn colored_and_inked(pixels: &[u8]) -> (usize, usize) {
+    let pixels = pixels.as_chunks::<4>().0;
+    let colored = pixels
+        .iter()
+        .filter(|&&[r, g, b, _]| r.max(g).max(b) - r.min(g).min(b) >= 80)
+        .count();
+    let inked = pixels.iter().filter(|&&pixel| pixel != [255; 4]).count();
+    (colored, inked)
+}
+
+#[test]
+fn corrupt_color_tables_draw_outlines_on_both_renderers() {
+    use smudge_core::app::FrameOutput;
+    use smudge_core::geometry::{PixelRect, Rect};
+    use smudge_core::paint::PositionedGlyph;
+    use smudge_core::paint::{DisplayList, ExternalTable, FontBlob, GlyphRun, PaintOp};
+
+    let Some((device, queue, adapter)) = headless_device() else {
+        return;
+    };
+    eprintln!("parity adapter: {adapter}");
+    let colr = smudge_test::table(smudge_test::COLR_FONT, b"COLR").expect("the font has COLR");
+    let layers = u32::from_be_bytes(colr[18..22].try_into().expect("four bytes")) as usize;
+    // Each case: the font, the glyphs drawn and whether they leave ink. The
+    // star (glyph 3) has an outline, the emoji have none, and the heart
+    // (glyph 2) is left out of the broken layers because its COLRv0 record
+    // still draws there on the CPU.
+    let cases = [
+        (
+            smudge_test::flip_table_bytes(smudge_test::COLR_FONT, b"CPAL", 8, usize::MAX),
+            vec![1, 2, 3],
+            true,
+        ),
+        (
+            smudge_test::flip_table_bytes(smudge_test::COLR_FONT, b"COLR", layers + 4, 1),
+            vec![1],
+            false,
+        ),
+        (
+            smudge_test::break_cbdt_images(smudge_test::CBDT_FONT),
+            vec![1, 2],
+            false,
+        ),
+    ];
+    let (width, height) = (400, 150);
+    let mut gpu = GpuRenderer::new(device, queue, width, height).expect("the test extent is valid");
+    for (index, (font, ids, outlines)) in cases.into_iter().enumerate() {
+        let font = font.expect("the font has the table");
+        let mut list = DisplayList::new();
+        list.push_op(PaintOp::Glyphs(Arc::new(GlyphRun {
+            font: FontBlob {
+                id: u64::MAX - index as u64,
+                data: Arc::new(font),
+                index: 0,
+            },
+            size: 60.0,
+            color: Color::BLACK,
+            glyphs: ids
+                .into_iter()
+                .zip(0..)
+                .map(|(id, slot)| PositionedGlyph {
+                    id,
+                    x: 10.0 + slot as f32 * 80.0,
+                    y: 90.0,
+                })
+                .collect(),
+            embolden: 0.0,
+            skew: 0.0,
+            coords: Vec::new(),
+            ink_bounds: Rect::new(0.0, 0.0, width as f32, height as f32),
+        })));
+        list.finish();
+        let frame = FrameOutput {
+            list: &list,
+            externals: &ExternalTable::default(),
+            damage: &[PixelRect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            }],
+            full: true,
+            clear_color: Color::WHITE,
+            scale: 1.0,
+        };
+        gpu.render(&frame);
+        let mut cpu = CpuRenderer::new(width, height);
+        cpu.render(&frame);
+        for (name, pixels) in [
+            ("GPU", gpu.read_pixels().expect("GPU readback succeeded")),
+            ("CPU", cpu.pixels().to_vec()),
+        ] {
+            let (colored, inked) = colored_and_inked(&pixels);
+            assert_eq!(colored, 0, "case {index} on the {name} draws no color");
+            assert_eq!(
+                inked > 500,
+                outlines,
+                "case {index} on the {name} draws the outlines the font has"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1349,6 +1500,62 @@ fn variable_text() -> Element<Panel> {
         .child(line(900.0))
 }
 
+/// Emoji of the test font `family` at two sizes, and when the font has it
+/// the star whose first layer takes the text color, in red.
+fn emoji(family: &'static str, star: bool) -> Element<Panel> {
+    let line = |text: &'static str, size: f32| {
+        label(text)
+            .text_size(size)
+            .family(FontFamily::named(family))
+            .text_color(Color::rgb(200, 30, 40))
+    };
+    let mut column = panel()
+        .column()
+        .padding(px(10.0))
+        .gap(Size {
+            width: 0.0,
+            height: 6.0,
+        })
+        .child(line("\u{1F600}\u{2764}\u{1F600}", 18.0))
+        .child(line("\u{1F600}\u{2764}", 40.0));
+    if star {
+        column = column.child(line("\u{2B50}\u{2B50}", 28.0));
+    }
+    column
+}
+
+/// COLRv1 emoji and a COLRv0 star from the COLR test font.
+fn colr_emoji() -> Element<Panel> {
+    emoji(smudge_test::COLR_FAMILY, true)
+}
+
+/// The COLRv1 sweep gradient square of the COLR test font, at two sizes.
+///
+/// vello draws sweep gradients mirrored top to bottom, so this scene's
+/// tolerances admit that mirror and only catch a missing or misplaced
+/// square.
+fn colr_sweep() -> Element<Panel> {
+    let line = |size: f32| {
+        label("\u{E000}")
+            .text_size(size)
+            .family(FontFamily::named(smudge_test::COLR_FAMILY))
+    };
+    panel()
+        .row()
+        .padding(px(10.0))
+        .gap(Size {
+            width: 10.0,
+            height: 0.0,
+        })
+        .child(line(24.0))
+        .child(line(64.0))
+}
+
+/// Bitmap emoji from the CBDT test font.
+fn cbdt_emoji() -> Element<Panel> {
+    emoji(smudge_test::CBDT_FAMILY, false)
+}
+
 /// The box grid of the benchmark's first scene at the test viewport: rounded,
 /// bordered boxes wrapping over the width, each an opaque color from a fixed
 /// seed.
@@ -1532,6 +1739,9 @@ fn scenes() -> &'static [Scene] {
         ("tinted images", tinted_images),
         ("groups", groups),
         ("variable text", variable_text),
+        ("colr emoji", colr_emoji),
+        ("colr sweep", colr_sweep),
+        ("cbdt emoji", cbdt_emoji),
         ("paths", paths),
     ]
 }

@@ -4,8 +4,9 @@
 //! The conversion turns parley's positioned glyphs into the library's own
 //! [`GlyphRun`], which carries the font as plain bytes so that paint
 //! operations never depend on parley. Each run's ink bounds are measured with
-//! skrifa and cover every glyph's outline plus one logical pixel on every
-//! side for anti-aliasing, which is the area renderers may rely on for damage.
+//! skrifa and cover every glyph's outline and color forms plus one logical
+//! pixel on every side for anti-aliasing, which is the area renderers may
+//! rely on for damage.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -15,7 +16,10 @@ use parley::FontData;
 use parley::PositionedLayoutItem;
 use skrifa::GlyphId;
 use skrifa::MetadataProvider;
+use skrifa::bitmap::{BitmapStrikes, Origin};
+use skrifa::color::{ColorGlyphCollection, ColorGlyphFormat};
 use skrifa::instance::{LocationRef, NormalizedCoord, Size};
+use skrifa::raw::TableProvider;
 use smudge_core::geometry::{Color, Point, Rect};
 use smudge_core::paint::{EMBOLDEN_MITER_LIMIT, FontBlob, GlyphRun, PositionedGlyph};
 
@@ -329,7 +333,9 @@ fn location(coords: &[i16]) -> Vec<NormalizedCoord> {
 ///
 /// Every glyph's ink is measured with skrifa against that font, size and
 /// instance, then grown by the farthest a mitered corner of the embolden
-/// reaches and sheared by the slant.
+/// reaches and sheared by the slant. A color glyph also claims the extent of
+/// each color form it has, sheared but not emboldened, since a renderer may
+/// draw any of them.
 fn paint_run(
     font: &FontData,
     size: f32,
@@ -348,18 +354,17 @@ fn paint_run(
     let reach = embolden * EMBOLDEN_MITER_LIMIT;
     // skrifa reads the font once per run, not once per glyph.
     let location = location(&coords);
-    let metrics = skrifa::FontRef::from_index(font.data.as_ref(), font.index)
-        .ok()
-        .map(|font| font.glyph_metrics(Size::new(size), LocationRef::new(&location)));
+    let face = skrifa::FontRef::from_index(font.data.as_ref(), font.index).ok();
+    let metrics = face
+        .as_ref()
+        .map(|face| face.glyph_metrics(Size::new(size), LocationRef::new(&location)));
+    let colors = face.as_ref().map(|face| ColorExtents::new(face, size));
     let mut painted = Vec::new();
     let mut ink = Rect::default();
     for (id, x, y) in glyphs {
-        if let Some(bounds) = metrics
-            .as_ref()
-            .and_then(|metrics| metrics.bounds(GlyphId::new(id)))
-        {
-            let (x_min, y_min) = (bounds.x_min - reach, bounds.y_min - reach);
-            let (x_max, y_max) = (bounds.x_max + reach, bounds.y_max + reach);
+        let mut claim = |x_min: f32, y_min: f32, x_max: f32, y_max: f32, reach: f32| {
+            let (x_min, y_min) = (x_min - reach, y_min - reach);
+            let (x_max, y_max) = (x_max + reach, y_max + reach);
             // The slant moves a point right by its height above the baseline
             // times the slope.
             let (low, high) = (y_min * slope, y_max * slope);
@@ -370,6 +375,25 @@ fn paint_run(
                 x + x_max + low.max(high),
                 y - y_min,
             ));
+        };
+        let glyph = GlyphId::new(id);
+        if let Some(bounds) = metrics.as_ref().and_then(|metrics| metrics.bounds(glyph)) {
+            claim(
+                bounds.x_min,
+                bounds.y_min,
+                bounds.x_max,
+                bounds.y_max,
+                reach,
+            );
+        }
+        if let Some(colors) = &colors {
+            colors.each(
+                glyph,
+                LocationRef::new(&location),
+                |x_min, y_min, x_max, y_max| {
+                    claim(x_min, y_min, x_max, y_max, 0.0);
+                },
+            );
         }
         painted.push(PositionedGlyph { id, x, y });
     }
@@ -382,6 +406,91 @@ fn paint_run(
         skew,
         coords,
         ink_bounds: expand(ink, 1.0),
+    }
+}
+
+/// The extents of a face's color glyphs at one size, in font coordinates
+/// scaled to logical pixels with y growing up.
+struct ColorExtents<'a> {
+    /// The face's COLR glyphs.
+    colors: ColorGlyphCollection<'a>,
+    /// The face's bitmap strikes.
+    strikes: BitmapStrikes<'a>,
+    /// The face's bounding box from `head`, which covers a COLR glyph
+    /// without a clip box.
+    face_box: Option<(f32, f32, f32, f32)>,
+    /// Logical pixels per font unit.
+    units: f32,
+    /// The font size in logical pixels.
+    size: f32,
+}
+
+impl<'a> ColorExtents<'a> {
+    /// Reads the color tables of `face` for text at `size` logical pixels.
+    fn new(face: &skrifa::FontRef<'a>, size: f32) -> ColorExtents<'a> {
+        let head = face.head().ok();
+        let units = head
+            .as_ref()
+            .map(|head| head.units_per_em())
+            .filter(|&upem| upem > 0)
+            .map_or(0.0, |upem| size / f32::from(upem));
+        ColorExtents {
+            colors: face.color_glyphs(),
+            strikes: face.bitmap_strikes(),
+            face_box: head.map(|head| {
+                (
+                    f32::from(head.x_min()) * units,
+                    f32::from(head.y_min()) * units,
+                    f32::from(head.x_max()) * units,
+                    f32::from(head.y_max()) * units,
+                )
+            }),
+            units,
+            size,
+        }
+    }
+
+    /// Calls `claim` with each extent a color form of `glyph` can cover:
+    /// a COLRv1 clip box, the face's box for a COLR glyph without one, and
+    /// the scaled pixels of every strike's bitmap, grown by half a bitmap
+    /// pixel for the resampling that enlarges it.
+    fn each(
+        &self,
+        glyph: GlyphId,
+        location: LocationRef<'_>,
+        mut claim: impl FnMut(f32, f32, f32, f32),
+    ) {
+        let v1 = self.colors.get_with_format(glyph, ColorGlyphFormat::ColrV1);
+        let clip = v1
+            .as_ref()
+            .and_then(|color| color.bounding_box(location, Size::new(self.size)));
+        if let Some(clip) = clip {
+            claim(clip.x_min, clip.y_min, clip.x_max, clip.y_max);
+        }
+        let v0 = self.colors.get_with_format(glyph, ColorGlyphFormat::ColrV0);
+        if ((v1.is_some() && clip.is_none()) || v0.is_some())
+            && let Some((x_min, y_min, x_max, y_max)) = self.face_box
+        {
+            claim(x_min, y_min, x_max, y_max);
+        }
+        for strike in self.strikes.iter() {
+            let Some(bitmap) = strike.get(glyph) else {
+                continue;
+            };
+            if !bitmap.ppem_y.is_finite() || bitmap.ppem_y <= 0.0 {
+                continue;
+            }
+            let scale = self.size / bitmap.ppem_y;
+            let left = bitmap.bearing_x * self.units + scale * bitmap.inner_bearing_x;
+            let mut top = bitmap.bearing_y * self.units + scale * bitmap.inner_bearing_y;
+            if bitmap.placement_origin == Origin::BottomLeft {
+                top += scale * bitmap.height as f32;
+            }
+            let bottom = top - scale * bitmap.height as f32;
+            let right = left + scale * bitmap.width as f32;
+            let reach = scale * 0.5;
+            claim(left - reach, bottom - reach, right + reach, top + reach);
+        }
     }
 }
 

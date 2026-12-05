@@ -306,3 +306,71 @@ fn the_fitted_side_never_exceeds_the_image_or_the_limit() {
     assert_eq!(fitted_side(9000, 400, 1.0e30, 1.0, 2048), 2048);
     assert_eq!(fitted_side(9000, 400, f64::NAN, f64::NAN, 2048), 2048);
 }
+
+/// A display list that draws every glyph id below 16 of `font` at three
+/// sizes, black.
+fn glyphs_of(font: Vec<u8>, id: u64) -> DisplayList {
+    let font = smudge_core::paint::FontBlob {
+        id,
+        data: std::sync::Arc::new(font),
+        index: 0,
+    };
+    let mut list = DisplayList::new();
+    for size in [12.0, 40.0, 130.0] {
+        list.push_op(PaintOp::Glyphs(std::sync::Arc::new(
+            smudge_core::paint::GlyphRun {
+                font: font.clone(),
+                size,
+                color: Color::BLACK,
+                glyphs: (0..16)
+                    .map(|id| smudge_core::paint::PositionedGlyph {
+                        id,
+                        x: id as f32 * 4.0,
+                        y: 40.0,
+                    })
+                    .collect(),
+                embolden: 1.0,
+                skew: 10.0,
+                coords: Vec::new(),
+                ink_bounds: Rect::new(0.0, 0.0, 64.0, 64.0),
+            },
+        )));
+    }
+    list.finish();
+    list
+}
+
+#[test]
+fn encoding_fonts_with_corrupt_color_tables_never_panics() {
+    let colr = smudge_test::table(smudge_test::COLR_FONT, b"COLR").expect("the font has COLR");
+    let layers = u32::from_be_bytes(colr[18..22].try_into().expect("four bytes")) as usize;
+    let mut fonts = vec![
+        smudge_test::flip_table_bytes(smudge_test::COLR_FONT, b"COLR", layers + 4, 1),
+        smudge_test::flip_table_bytes(smudge_test::COLR_FONT, b"CPAL", 8, usize::MAX),
+        smudge_test::set_table_length(smudge_test::COLR_FONT, b"head", 8),
+        smudge_test::set_table_length(smudge_test::CBDT_FONT, b"head", 8),
+        smudge_test::break_cbdt_images(smudge_test::CBDT_FONT),
+    ];
+    for (font, tag) in [
+        (smudge_test::COLR_FONT, b"COLR"),
+        (smudge_test::COLR_FONT, b"CPAL"),
+        (smudge_test::CBDT_FONT, b"CBDT"),
+        (smudge_test::CBDT_FONT, b"CBLC"),
+    ] {
+        let deep = if tag == b"COLR" {
+            layers..layers + 64
+        } else {
+            0..0
+        };
+        for start in (0..24).chain(deep) {
+            for step in [3, 7, 29, 101] {
+                fonts.push(smudge_test::flip_table_bytes(font, tag, start, step));
+            }
+        }
+    }
+    let mut encoder = Encoder::new(4096);
+    for (id, font) in fonts.into_iter().enumerate() {
+        let font = font.expect("the font has the table");
+        encode(&mut encoder, &glyphs_of(font, 1000 + id as u64));
+    }
+}

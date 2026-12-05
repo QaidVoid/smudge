@@ -17,6 +17,7 @@
 
 #![forbid(unsafe_code)]
 
+mod color_glyph;
 mod draw;
 mod glyph_cache;
 mod renderer;

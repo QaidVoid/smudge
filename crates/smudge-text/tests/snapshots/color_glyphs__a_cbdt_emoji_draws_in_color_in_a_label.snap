@@ -1,0 +1,6 @@
+---
+source: crates/smudge-text/tests/color_glyphs.rs
+expression: harness.png()
+extension: png
+snapshot_kind: binary
+---

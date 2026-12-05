@@ -6,7 +6,7 @@ use smudge_core::geometry::{Color, Point};
 use smudge_core::paint::FontBlob;
 use smudge_text::{FontFamily, FontWeight, TextLayout, TextStyle, TextSystem};
 
-use crate::glyph_cache::{GlyphCache, MAX_INSTANCES, MaskKey};
+use crate::glyph_cache::{GlyphCache, MAX_INSTANCES, MaskKey, Pixels};
 
 /// Installs a bundled-only system, so the masks come from the bundled fonts
 /// and nothing depends on the fonts installed on the machine.
@@ -35,6 +35,7 @@ fn keys(text: &str, index: usize, count: usize) -> (FontBlob, Vec<MaskKey>) {
             embolden: 0,
             skew: 0,
             subpixel: 0,
+            foreground: None,
             instance: 0,
         })
         .collect();
@@ -57,16 +58,17 @@ fn repeated_draw_hits_the_cache() {
     let (font, keys) = keys("M", 0, 1);
     let mut cache = GlyphCache::new();
 
-    assert!(cache.entry(keys[0], &font, &[]).is_some());
+    assert!(cache.entry(keys[0], &font, &[], Color::BLACK).is_some());
     assert_eq!(cache.misses(), 1, "the first draw rasterizes the mask");
     assert_eq!(cache.hits(), 0);
 
-    assert!(cache.entry(keys[0], &font, &[]).is_some());
+    assert!(cache.entry(keys[0], &font, &[], Color::BLACK).is_some());
     assert_eq!(cache.misses(), 1, "the second draw reuses the mask");
     assert_eq!(cache.hits(), 1);
 
     assert!(
-        cache.entry(keys[0], &font, &[]).is_some() && cache.entry(keys[0], &font, &[]).is_some(),
+        cache.entry(keys[0], &font, &[], Color::BLACK).is_some()
+            && cache.entry(keys[0], &font, &[], Color::BLACK).is_some(),
         "the mask stays cached"
     );
     assert_eq!(cache.hits(), 3);
@@ -93,6 +95,7 @@ fn a_glyph_without_outline_is_cached_as_empty() {
             embolden: 0,
             skew: 0,
             subpixel: 0,
+            foreground: None,
             instance: 0,
         })
         .collect();
@@ -101,7 +104,7 @@ fn a_glyph_without_outline_is_cached_as_empty() {
     let mut empty = false;
     for key in &keys {
         let mask = cache
-            .entry(*key, &font, &[])
+            .entry(*key, &font, &[], Color::BLACK)
             .expect("every glyph gets a mask");
         empty |= mask.width() == 0;
     }
@@ -113,7 +116,7 @@ fn a_glyph_without_outline_is_cached_as_empty() {
     );
 
     for key in &keys {
-        assert!(cache.entry(*key, &font, &[]).is_some());
+        assert!(cache.entry(*key, &font, &[], Color::BLACK).is_some());
     }
     assert_eq!(
         cache.misses(),
@@ -131,14 +134,14 @@ fn filling_the_budget_drops_the_older_generation() {
     let (font, probe) = keys("M", 0, 1);
     let mut probe_cache = GlyphCache::new();
     probe_cache
-        .entry(probe[0], &font, &[])
+        .entry(probe[0], &font, &[], Color::BLACK)
         .expect("the probe rasterizes");
     let mask_bytes = probe_cache.bytes();
     let mut cache = GlyphCache::with_budget(mask_bytes * 10);
 
     let (font, keys) = keys("M", 0, 40);
     for key in &keys {
-        assert!(cache.entry(*key, &font, &[]).is_some());
+        assert!(cache.entry(*key, &font, &[], Color::BLACK).is_some());
     }
 
     // Forty masks of about ten masks' worth of budget rotated the
@@ -147,13 +150,13 @@ fn filling_the_budget_drops_the_older_generation() {
     assert_eq!(cache.misses(), 40, "every distinct key rasterized once");
     let misses = cache.misses();
     assert!(
-        cache.entry(keys[0], &font, &[]).is_some(),
+        cache.entry(keys[0], &font, &[], Color::BLACK).is_some(),
         "a dropped mask rasterizes again"
     );
     assert_eq!(cache.misses(), misses + 1, "the first mask was evicted");
 
     assert!(
-        cache.entry(keys[39], &font, &[]).is_some(),
+        cache.entry(keys[39], &font, &[], Color::BLACK).is_some(),
         "the last mask rasterized"
     );
     assert_eq!(
@@ -174,33 +177,37 @@ fn a_hit_in_the_previous_generation_moves_back_to_the_current_one() {
     let (font, probe) = keys("M", 0, 1);
     let mut probe_cache = GlyphCache::new();
     probe_cache
-        .entry(probe[0], &font, &[])
+        .entry(probe[0], &font, &[], Color::BLACK)
         .expect("the probe rasterizes");
     let mask_bytes = probe_cache.bytes();
     let mut cache = GlyphCache::with_budget(mask_bytes * 6);
 
     let (font, keys) = keys("M", 0, 12);
     for key in &keys[..6] {
-        cache.entry(*key, &font, &[]).expect("each mask rasterizes");
+        cache
+            .entry(*key, &font, &[], Color::BLACK)
+            .expect("each mask rasterizes");
     }
     // The cache is full, so this rotation moves the first six masks into the
     // previous generation.
     cache
-        .entry(keys[6], &font, &[])
+        .entry(keys[6], &font, &[], Color::BLACK)
         .expect("the mask rasterizes");
 
     // Reading the first mask brings it back to the current generation, so the
     // rotation that follows drops the second generation's masks, not this one.
     cache
-        .entry(keys[0], &font, &[])
+        .entry(keys[0], &font, &[], Color::BLACK)
         .expect("the mask is still cached");
     for key in &keys[7..] {
-        cache.entry(*key, &font, &[]).expect("each mask rasterizes");
+        cache
+            .entry(*key, &font, &[], Color::BLACK)
+            .expect("each mask rasterizes");
     }
 
     let misses = cache.misses();
     cache
-        .entry(keys[0], &font, &[])
+        .entry(keys[0], &font, &[], Color::BLACK)
         .expect("the mask is still cached");
     assert_eq!(cache.misses(), misses, "the mask survived the rotation");
 }
@@ -238,6 +245,7 @@ fn variable_key(font: &FontBlob, glyph: u32, instance: u32) -> MaskKey {
         embolden: 0,
         skew: 0,
         subpixel: 0,
+        foreground: None,
     }
 }
 
@@ -246,7 +254,12 @@ fn fresh_mask(font: &FontBlob, glyph: u32, coords: &[i16]) -> Vec<u8> {
     let mut cache = GlyphCache::new();
     let instance = cache.instance(coords);
     cache
-        .entry(variable_key(font, glyph, instance), font, coords)
+        .entry(
+            variable_key(font, glyph, instance),
+            font,
+            coords,
+            Color::BLACK,
+        )
         .expect("the glyph has a mask")
         .data()
         .to_vec()
@@ -262,12 +275,22 @@ fn each_instance_of_a_variable_font_gets_its_own_mask() {
     let second = cache.instance(&heavy);
 
     let light_mask = cache
-        .entry(variable_key(&font, glyph, first), &font, &light)
+        .entry(
+            variable_key(&font, glyph, first),
+            &font,
+            &light,
+            Color::BLACK,
+        )
         .expect("the glyph has a mask")
         .data()
         .to_vec();
     let heavy_mask = cache
-        .entry(variable_key(&font, glyph, second), &font, &heavy)
+        .entry(
+            variable_key(&font, glyph, second),
+            &font,
+            &heavy,
+            Color::BLACK,
+        )
         .expect("the glyph has a mask")
         .data()
         .to_vec();
@@ -288,28 +311,133 @@ fn starting_over_past_the_instance_limit_never_serves_a_stale_mask() {
     let mut cache = GlyphCache::new();
 
     let number = cache.instance(&light);
-    cache.entry(variable_key(&font, glyph, number), &font, &light);
+    cache.entry(
+        variable_key(&font, glyph, number),
+        &font,
+        &light,
+        Color::BLACK,
+    );
     let default = variable_key(&font, glyph, cache.instance(&[]));
-    cache.entry(default, &font, &[]);
+    cache.entry(default, &font, &[], Color::BLACK);
     for step in 1..=MAX_INSTANCES as i16 {
         let coords = [step * 16];
         let number = cache.instance(&coords);
-        cache.entry(variable_key(&font, glyph, number), &font, &coords);
+        cache.entry(
+            variable_key(&font, glyph, number),
+            &font,
+            &coords,
+            Color::BLACK,
+        );
     }
 
     let number = cache.instance(&heavy);
     let mask = cache
-        .entry(variable_key(&font, glyph, number), &font, &heavy)
+        .entry(
+            variable_key(&font, glyph, number),
+            &font,
+            &heavy,
+            Color::BLACK,
+        )
         .expect("the glyph has a mask")
         .data()
         .to_vec();
     assert_eq!(mask, fresh_mask(&font, glyph, &heavy));
 
     let misses = cache.misses();
-    cache.entry(default, &font, &[]);
+    cache.entry(default, &font, &[], Color::BLACK);
     assert_eq!(
         cache.misses(),
         misses,
         "the default instance's masks outlive a start-over"
+    );
+}
+
+/// The COLR test font as a blob under its own id.
+fn colr_font() -> FontBlob {
+    FontBlob {
+        id: u64::MAX - 1,
+        data: Arc::new(smudge_test::COLR_FONT.to_vec()),
+        index: 0,
+    }
+}
+
+/// The key of `glyph` of the COLR test font at 32 physical pixels.
+fn colr_key(glyph: u32) -> MaskKey {
+    MaskKey {
+        font_id: u64::MAX - 1,
+        font_index: 0,
+        glyph_id: glyph,
+        instance: 0,
+        size: 32 * 64,
+        embolden: 0,
+        skew: 0,
+        subpixel: 0,
+        foreground: None,
+    }
+}
+
+#[test]
+fn a_color_entry_counts_four_bytes_a_pixel() {
+    let font = colr_font();
+    let mut cache = GlyphCache::new();
+    let entry = cache
+        .entry(colr_key(1), &font, &[], Color::BLACK)
+        .expect("the emoji rasterizes");
+    assert_eq!(entry.pixels(), Pixels::Color);
+    let expected = entry.width() as usize * entry.height() as usize * 4;
+    assert!(expected > 0);
+    assert_eq!(cache.bytes(), expected);
+}
+
+#[test]
+fn a_glyph_that_uses_the_text_color_is_cached_once_per_color() {
+    let font = colr_font();
+    let mut cache = GlyphCache::new();
+    let red = Color::rgb(200, 0, 0);
+    let blue = Color::rgb(0, 0, 200);
+    let size = |cache: &mut GlyphCache, color| {
+        let entry = cache
+            .entry(colr_key(3), &font, &[], color)
+            .expect("the star rasterizes");
+        assert_eq!(entry.pixels(), Pixels::Color);
+        entry.width() as usize * entry.height() as usize * 4
+    };
+    let red_bytes = size(&mut cache, red);
+    assert_eq!(cache.bytes(), red_bytes);
+    let blue_bytes = size(&mut cache, blue);
+    assert_eq!(cache.bytes(), red_bytes + blue_bytes);
+    let misses = cache.misses();
+    size(&mut cache, red);
+    assert_eq!(cache.misses(), misses, "the red star is cached");
+    assert_eq!(cache.bytes(), red_bytes + blue_bytes);
+}
+
+#[test]
+fn emboldened_color_glyphs_share_one_image() {
+    let font = colr_font();
+    let mut cache = GlyphCache::new();
+    let plain = cache
+        .entry(colr_key(1), &font, &[], Color::BLACK)
+        .expect("the emoji rasterizes")
+        .data()
+        .to_vec();
+    let bytes = cache.bytes();
+    let bold = MaskKey {
+        embolden: 40,
+        ..colr_key(1)
+    };
+    let entry = cache
+        .entry(bold, &font, &[], Color::BLACK)
+        .expect("the emboldened emoji resolves");
+    assert_eq!(entry.pixels(), Pixels::Color);
+    assert!(
+        entry.data() == plain,
+        "embolden leaves a color glyph as it is"
+    );
+    assert_eq!(cache.bytes(), bytes, "the image is stored once");
+    assert!(
+        cache
+            .resident_entry(bold, Color::BLACK)
+            .is_some_and(|entry| entry.data() == plain)
     );
 }

@@ -1,11 +1,13 @@
-//! A bounded cache of rasterized glyph alpha masks.
+//! A bounded cache of rasterized glyph alpha masks and color images.
 //!
 //! Outlining a glyph and filling its path is the expensive part of drawing
-//! text, so each glyph is rasterized once into an 8-bit alpha mask and blitted
-//! from the cache afterwards. A mask depends on the glyph, its variable
-//! instance, its quantized size, embolden and slant, and its subpixel x phase
-//! only, never on the area being drawn, so a damaged repaint blits the same
-//! bytes a full repaint would.
+//! text, so each glyph is rasterized once into an 8-bit alpha mask, or for a
+//! color glyph into a premultiplied RGBA image, and blitted from the cache
+//! afterwards. An entry depends on the glyph, its variable instance, its
+//! quantized size, embolden and slant, its subpixel x phase, and for a color
+//! glyph whose paint uses the text color, that color, never on the area
+//! being drawn, so a damaged repaint blits the same bytes a full repaint
+//! would. Embolden does not apply to color glyphs.
 //!
 //! Rasterization is unhinted, at the exact quantized size, with grayscale
 //! anti-aliasing only. y is snapped to whole physical pixels and x keeps a
@@ -19,8 +21,11 @@ use skrifa::MetadataProvider;
 use skrifa::instance::{LocationRef, NormalizedCoord, Size};
 use skrifa::outline::pen::PathElement;
 use skrifa::outline::{DrawSettings, OutlinePen};
+use smudge_core::geometry::Color;
 use smudge_core::paint::{EMBOLDEN_MITER_LIMIT, FontBlob};
 use tiny_skia::{FillRule, LineJoin, Mask, PathBuilder, Stroke, Transform};
+
+use crate::color_glyph::{self, Placement};
 
 /// The largest font size a glyph is rasterized at, in physical pixels.
 ///
@@ -73,16 +78,36 @@ pub(crate) struct MaskKey {
     pub(crate) skew: i32,
     /// The quarter-pixel phase of the x origin, from 0 to 3.
     pub(crate) subpixel: u32,
+    /// The text color as RGBA bytes, for the image of a color glyph whose
+    /// paint uses it, or `None` for every other entry.
+    pub(crate) foreground: Option<u32>,
 }
 
-/// One rasterized glyph: its alpha mask and where the mask sits relative to
-/// the glyph's baseline origin, in physical pixels.
+/// What the bytes of a [`GlyphMask`] hold.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Pixels {
+    /// One coverage byte per pixel, drawn in the run's color.
+    Coverage,
+    /// Four premultiplied RGBA bytes per pixel, drawn as they are.
+    Color,
+    /// No bytes: the glyph is a color glyph whose image depends on the text
+    /// color, and is cached under the key with that color.
+    Foreground,
+    /// No bytes: the glyph is a color glyph, which embolden does not change,
+    /// and is cached under the key without embolden.
+    Unemboldened,
+}
+
+/// One rasterized glyph: its alpha mask or color image and where it sits
+/// relative to the glyph's baseline origin, in physical pixels.
 ///
 /// The bearings can be negative, which happens when the ink reaches left of
 /// the origin or above the baseline.
 pub(crate) struct GlyphMask {
-    /// Coverage from 0 to 255, row-major with no padding.
+    /// The pixels, row-major with no padding, as [`GlyphMask::pixels`] says.
     data: Vec<u8>,
+    /// What `data` holds.
+    pixels: Pixels,
     /// The mask width in pixels.
     width: u32,
     /// The mask height in pixels.
@@ -115,9 +140,14 @@ impl GlyphMask {
         self.top
     }
 
-    /// Returns the coverage bytes, row-major with no padding.
+    /// Returns the bytes, row-major with no padding.
     pub(crate) fn data(&self) -> &[u8] {
         &self.data
+    }
+
+    /// Returns what the bytes hold.
+    pub(crate) fn pixels(&self) -> Pixels {
+        self.pixels
     }
 
     /// The memory the mask occupies, in bytes.
@@ -129,6 +159,7 @@ impl GlyphMask {
     fn empty() -> GlyphMask {
         GlyphMask {
             data: Vec::new(),
+            pixels: Pixels::Coverage,
             width: 0,
             height: 0,
             left: 0,
@@ -217,42 +248,83 @@ impl GlyphCache {
         number
     }
 
-    /// Returns the mask for `key`, rasterizing it from `font` at the
-    /// variable instance `coords` name on a miss. `coords` are the ones
-    /// [`GlyphCache::instance`] numbered as the key's instance.
+    /// Returns the mask or color image for `key`, rasterizing it from
+    /// `font` at the variable instance `coords` name on a miss. `coords` are
+    /// the ones [`GlyphCache::instance`] numbered as the key's instance, and
+    /// `foreground` is the run's color, which a color glyph whose paint uses
+    /// it is drawn with and keyed by.
     ///
     /// Returns `None` when the glyph has no mask because its font cannot be
     /// read or its size is out of range. A glyph with an empty outline yields
-    /// an empty mask, so repeated draws of a space hit the cache too.
+    /// an empty mask, so repeated draws of a space hit the cache too. The
+    /// returned entry never holds a marker.
     pub(crate) fn entry(
         &mut self,
         key: MaskKey,
         font: &FontBlob,
         coords: &[i16],
+        foreground: Color,
     ) -> Option<&GlyphMask> {
-        if !self.current.contains_key(&key) {
-            if let Some(mask) = self.previous.remove(&key) {
-                self.bytes += mask.size_in_bytes();
-                self.current.insert(key, mask);
-                self.hits += 1;
-            } else {
-                self.misses += 1;
-                let mask = rasterize(key, font, coords)?;
-                if self.bytes + mask.size_in_bytes() > self.budget {
-                    #[cfg(not(target_family = "wasm"))]
-                    {
-                        self.epoch = self.epoch.wrapping_add(1);
-                    }
-                    self.previous = std::mem::take(&mut self.current);
-                    self.bytes = 0;
-                }
-                self.bytes += mask.size_in_bytes();
-                self.current.insert(key, mask);
-            }
-        } else {
-            self.hits += 1;
-        }
+        let key = self.resolve(key, font, coords, foreground)?;
         self.current.get(&key)
+    }
+
+    /// Makes sure the entry `key` leads to is in the current generation, and
+    /// returns its key, following the markers of a color glyph.
+    fn resolve(
+        &mut self,
+        key: MaskKey,
+        font: &FontBlob,
+        coords: &[i16],
+        foreground: Color,
+    ) -> Option<MaskKey> {
+        match self.fetch(key, font, coords, foreground)? {
+            Pixels::Unemboldened if key.embolden != 0 => {
+                self.resolve(without_embolden(key), font, coords, foreground)
+            }
+            Pixels::Foreground if key.foreground.is_none() => {
+                let key = with_foreground(key, foreground);
+                self.fetch(key, font, coords, foreground)?;
+                Some(key)
+            }
+            _ => Some(key),
+        }
+    }
+
+    /// Makes sure `key` is in the current generation, and returns what its
+    /// entry holds.
+    fn fetch(
+        &mut self,
+        key: MaskKey,
+        font: &FontBlob,
+        coords: &[i16],
+        foreground: Color,
+    ) -> Option<Pixels> {
+        if let Some(mask) = self.current.get(&key) {
+            self.hits += 1;
+            return Some(mask.pixels);
+        }
+        if let Some(mask) = self.previous.remove(&key) {
+            self.hits += 1;
+            let pixels = mask.pixels;
+            self.bytes += mask.size_in_bytes();
+            self.current.insert(key, mask);
+            return Some(pixels);
+        }
+        self.misses += 1;
+        let mask = rasterize(key, font, coords, foreground)?;
+        let pixels = mask.pixels;
+        if self.bytes + mask.size_in_bytes() > self.budget {
+            #[cfg(not(target_family = "wasm"))]
+            {
+                self.epoch = self.epoch.wrapping_add(1);
+            }
+            self.previous = std::mem::take(&mut self.current);
+            self.bytes = 0;
+        }
+        self.bytes += mask.size_in_bytes();
+        self.current.insert(key, mask);
+        Some(pixels)
     }
 
     /// Changes whenever warming may invalidate a previously visited mask or instance.
@@ -271,10 +343,21 @@ impl GlyphCache {
         }
     }
 
-    /// Looks up a mask that the warm pass visited without invalidation.
+    /// Looks up an entry that the warm pass visited without invalidation,
+    /// following a color glyph that uses the text color to its image for
+    /// `foreground`.
     #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn resident_entry(&self, key: MaskKey) -> Option<&GlyphMask> {
-        self.current.get(&key)
+    pub(crate) fn resident_entry(&self, key: MaskKey, foreground: Color) -> Option<&GlyphMask> {
+        let mask = self.current.get(&key)?;
+        match mask.pixels {
+            Pixels::Unemboldened if key.embolden != 0 => {
+                self.resident_entry(without_embolden(key), foreground)
+            }
+            Pixels::Foreground if key.foreground.is_none() => {
+                self.current.get(&with_foreground(key, foreground))
+            }
+            _ => Some(mask),
+        }
     }
 
     /// Returns the bytes of mask the current generation holds.
@@ -296,7 +379,30 @@ impl GlyphCache {
     }
 }
 
-/// Rasterizes one glyph into an alpha mask.
+/// Returns `key` for the image of a color glyph, which ignores embolden.
+fn without_embolden(key: MaskKey) -> MaskKey {
+    MaskKey { embolden: 0, ..key }
+}
+
+/// Returns `key` for the image of a color glyph drawn with `foreground`.
+fn with_foreground(key: MaskKey, foreground: Color) -> MaskKey {
+    MaskKey {
+        foreground: Some(u32::from_be_bytes([
+            foreground.r,
+            foreground.g,
+            foreground.b,
+            foreground.a,
+        ])),
+        ..key
+    }
+}
+
+/// Rasterizes one glyph into a color image, or into an alpha mask when it
+/// has no color form that draws.
+///
+/// A color glyph under a key with embolden yields a [`Pixels::Unemboldened`]
+/// marker, and one under a key without a foreground whose paint uses the
+/// text color yields a [`Pixels::Foreground`] marker, instead of an image.
 ///
 /// The outline is drawn unhinted at the variable instance `coords` name and
 /// the key's quantized size, flipped for a coordinate system whose y grows
@@ -305,19 +411,53 @@ impl GlyphCache {
 /// result's bounds with one pixel of slack on every side, so every
 /// anti-aliased edge pixel it can shade is inside the mask, and the bearings
 /// report where that rectangle sits relative to the glyph's baseline origin.
-fn rasterize(key: MaskKey, font: &FontBlob, coords: &[i16]) -> Option<GlyphMask> {
+fn rasterize(
+    key: MaskKey,
+    font: &FontBlob,
+    coords: &[i16],
+    foreground: Color,
+) -> Option<GlyphMask> {
     if key.size <= 0 || key.size as f32 / 64.0 > MAX_GLYPH_SIZE {
         return None;
     }
     let data = font.data.as_ref().as_ref();
     let font = skrifa::FontRef::from_index(data, key.font_index).ok()?;
-    let outline = font.outline_glyphs().get(GlyphId::new(key.glyph_id))?;
-
-    let mut collector = OutlineCollector::default();
     let location: Vec<NormalizedCoord> = coords
         .iter()
         .map(|&coord| NormalizedCoord::from_bits(coord))
         .collect();
+    let placement = Placement {
+        size: key.size as f32 / 64.0,
+        slope: (key.skew as f32 / 64.0).to_radians().tan(),
+        shift: key.subpixel as f32 / 4.0,
+        max_dimension: MAX_MASK_DIMENSION,
+    };
+    let glyph = GlyphId::new(key.glyph_id);
+    if let Some(image) = color_glyph::rasterize(&font, glyph, &location, placement, foreground) {
+        if key.embolden != 0 {
+            return Some(GlyphMask {
+                pixels: Pixels::Unemboldened,
+                ..GlyphMask::empty()
+            });
+        }
+        if image.foreground && key.foreground.is_none() {
+            return Some(GlyphMask {
+                pixels: Pixels::Foreground,
+                ..GlyphMask::empty()
+            });
+        }
+        return Some(GlyphMask {
+            data: image.data,
+            pixels: Pixels::Color,
+            width: image.width,
+            height: image.height,
+            left: image.left,
+            top: image.top,
+        });
+    }
+    let outline = font.outline_glyphs().get(glyph)?;
+
+    let mut collector = OutlineCollector::default();
     let settings = DrawSettings::unhinted(
         Size::new(key.size as f32 / 64.0),
         LocationRef::new(&location),
@@ -332,9 +472,9 @@ fn rasterize(key: MaskKey, font: &FontBlob, coords: &[i16]) -> Option<GlyphMask>
     let (x_min, y_min, x_max, y_max) = (x_min - reach, y_min - reach, x_max + reach, y_max + reach);
     // With y growing down, leaning the top right moves a point left by its y
     // times the slope.
-    let slope = (key.skew as f32 / 64.0).to_radians().tan();
+    let slope = placement.slope;
     let (top, bottom) = (-y_min * slope, -y_max * slope);
-    let shift = key.subpixel as f32 / 4.0;
+    let shift = placement.shift;
     let x0 = (x_min + top.min(bottom) + shift).floor() - 1.0;
     let y0 = y_min.floor() - 1.0;
     let width = ((x_max + top.max(bottom) + shift).ceil() + 1.0 - x0) as u32;
@@ -381,6 +521,7 @@ fn rasterize(key: MaskKey, font: &FontBlob, coords: &[i16]) -> Option<GlyphMask>
     }
     Some(GlyphMask {
         data: mask.data().to_vec(),
+        pixels: Pixels::Coverage,
         width,
         height,
         left: x0 as i32,

@@ -4,18 +4,24 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use skrifa::instance::{LocationRef, NormalizedCoord, Size};
+use skrifa::outline::{DrawSettings, OutlinePen};
+use skrifa::{GlyphId, MetadataProvider};
 use smudge_core::app::FrameOutput;
 use smudge_core::geometry::{Color, Corners, Point, Rect};
-use smudge_core::paint::{DisplayItem, EMBOLDEN_MITER_LIMIT, ExternalTable, FontBlob, PaintOp};
+use smudge_core::paint::{
+    DisplayItem, EMBOLDEN_MITER_LIMIT, ExternalTable, FontBlob, GlyphRun, PaintOp, PositionedGlyph,
+};
 use smudge_core::path::{
     FillRule, LineCap, LineJoin, Path, PathPaint, Segment, Stroke as PathStroke,
 };
 use smudge_core::style::Edges;
 
+use crate::color_check::ColorChecks;
 use crate::view::Views;
 use vello::kurbo::{
     Affine, BezPath, Cap, CubicBez, Diagonal2, Join, ParamCurve, Point as KurboPoint,
-    Rect as KurboRect, RoundedRect, RoundedRectRadii, Stroke as KurboStroke, Vec2,
+    Rect as KurboRect, RoundedRect, RoundedRectRadii, Shape as _, Stroke as KurboStroke, Vec2,
 };
 use vello::peniko::{
     BlendMode, Blob, Color as PenikoColor, Compose, Fill, FontData, ImageAlphaType, ImageBrush,
@@ -34,6 +40,8 @@ pub(crate) struct Encoder {
     /// The font data handed to vello, keyed by the paint operation's font id
     /// and face index, or `None` for a face that does not parse.
     fonts: HashMap<(u64, u32), Option<FontData>>,
+    /// Which glyphs vello may draw from fonts with color tables.
+    colors: ColorChecks,
     /// The images handed to vello.
     images: ImageCache,
     /// Scratch for the outline of a border ring or a path, reused across
@@ -52,6 +60,7 @@ impl Encoder {
         Encoder {
             scene: Scene::new(),
             fonts: HashMap::new(),
+            colors: ColorChecks::default(),
             images: ImageCache {
                 brushes: HashMap::new(),
                 generation: 0,
@@ -249,6 +258,7 @@ fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
     let Encoder {
         scene,
         fonts,
+        colors,
         ring,
         images,
         views,
@@ -321,6 +331,13 @@ fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
             let embolden = f64::from(embolden);
             let slant =
                 (skew != 0.0).then(|| Affine::skew(f64::from(skew).to_radians().tan(), 0.0));
+            if !colors.usable(&run.font) {
+                for glyph in &run.glyphs {
+                    outline_glyph(scene, ring, transform, run, glyph, embolden, slant);
+                }
+                return;
+            }
+            let plain = colors.plain(&run.font);
             scene
                 .draw_glyphs(font)
                 .transform(transform)
@@ -336,12 +353,22 @@ fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
                 .brush(peniko_color(run.color))
                 .draw(
                     Fill::NonZero,
-                    run.glyphs.iter().map(|glyph| Glyph {
-                        id: glyph.id,
-                        x: glyph.x,
-                        y: glyph.y,
-                    }),
+                    run.glyphs
+                        .iter()
+                        .filter(|glyph| plain || colors.drawable(&run.font, &run.coords, glyph.id))
+                        .map(|glyph| Glyph {
+                            id: glyph.id,
+                            x: glyph.x,
+                            y: glyph.y,
+                        }),
                 );
+            if !plain {
+                for glyph in &run.glyphs {
+                    if !colors.drawable(&run.font, &run.coords, glyph.id) {
+                        outline_glyph(scene, ring, transform, run, glyph, embolden, slant);
+                    }
+                }
+            }
         }
         PaintOp::Image {
             rect,
@@ -1007,6 +1034,105 @@ fn push_outline(path: &mut BezPath, bends: &[Bend; 4], reverse: bool) {
         }
     }
     path.close_path();
+}
+
+/// Fills the outline of `glyph` from `run` in the run's color, widened by
+/// `embolden` and sheared by `slant` like vello's own outlines, for a glyph
+/// whose color data vello must not read.
+///
+/// The outline is drawn into `path` from skrifa, unhinted at the run's size
+/// and instance. With an embolden, the fill and a stroke twice as wide are
+/// drawn opaque inside a layer at the run color's alpha, so their overlap
+/// does not blend twice.
+fn outline_glyph(
+    scene: &mut Scene,
+    path: &mut BezPath,
+    transform: Affine,
+    run: &GlyphRun,
+    glyph: &PositionedGlyph,
+    embolden: f64,
+    slant: Option<Affine>,
+) {
+    let Ok(face) = skrifa::FontRef::from_index((*run.font.data).as_ref(), run.font.index) else {
+        return;
+    };
+    let Some(outline) = face.outline_glyphs().get(GlyphId::new(glyph.id)) else {
+        return;
+    };
+    let location: Vec<NormalizedCoord> = run
+        .coords
+        .iter()
+        .map(|&coord| NormalizedCoord::from_bits(coord))
+        .collect();
+    path.truncate(0);
+    let settings = DrawSettings::unhinted(Size::new(run.size), LocationRef::new(&location));
+    if outline.draw(settings, &mut BezPen(path)).is_err() || path.elements().is_empty() {
+        return;
+    }
+    let placed = transform
+        * Affine::translate((f64::from(glyph.x), f64::from(glyph.y)))
+        * Affine::FLIP_Y
+        * slant.unwrap_or(Affine::IDENTITY);
+    if embolden <= 0.0 {
+        scene.fill(Fill::NonZero, placed, peniko_color(run.color), None, &*path);
+        return;
+    }
+    let opaque = Color {
+        a: 255,
+        ..run.color
+    };
+    let reach = embolden * f64::from(EMBOLDEN_MITER_LIMIT);
+    let bounds = path.bounding_box().inflate(reach, reach);
+    scene.push_layer(
+        Fill::NonZero,
+        BlendMode::default(),
+        f32::from(run.color.a) / 255.0,
+        placed,
+        &bounds,
+    );
+    scene.fill(Fill::NonZero, placed, peniko_color(opaque), None, &*path);
+    scene.stroke(
+        &KurboStroke::new(embolden * 2.0)
+            .with_join(Join::Miter)
+            .with_miter_limit(f64::from(EMBOLDEN_MITER_LIMIT)),
+        placed,
+        peniko_color(opaque),
+        None,
+        &*path,
+    );
+    scene.pop_layer();
+}
+
+/// Collects a skrifa outline into a kurbo path.
+struct BezPen<'a>(&'a mut BezPath);
+
+impl OutlinePen for BezPen<'_> {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.0.move_to((f64::from(x), f64::from(y)));
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.0.line_to((f64::from(x), f64::from(y)));
+    }
+
+    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        self.0.quad_to(
+            (f64::from(cx0), f64::from(cy0)),
+            (f64::from(x), f64::from(y)),
+        );
+    }
+
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        self.0.curve_to(
+            (f64::from(cx0), f64::from(cy0)),
+            (f64::from(cx1), f64::from(cy1)),
+            (f64::from(x), f64::from(y)),
+        );
+    }
+
+    fn close(&mut self) {
+        self.0.close_path();
+    }
 }
 
 /// Returns the vello font data for `blob`, creating it once per font file and

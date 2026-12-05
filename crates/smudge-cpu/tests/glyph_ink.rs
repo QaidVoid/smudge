@@ -13,7 +13,8 @@ use smudge_core::geometry::{Color, PixelRect, Point, Rect, Size};
 use smudge_core::paint::{DisplayItem, DisplayList, ExternalTable, GlyphRun, PaintOp};
 use smudge_cpu::CpuRenderer;
 use smudge_text::{
-    FontFamily, FontWeight, Span, SpanStyle, TextLayout, TextStyle, TextSystem, rich_text,
+    FontFamily, FontWeight, Span, SpanStyle, TextLayout, TextStyle, TextSystem, provide_text_style,
+    rich_text,
 };
 
 /// Every printable ASCII character, so the runs hold ascenders, descenders and
@@ -230,4 +231,92 @@ fn a_glyph_far_outside_the_surface_draws_nothing() {
         render(&[], 32, 32, 1.0),
         "a glyph a long way off the surface leaves it blank"
     );
+}
+
+/// Installs the bundled fonts and both color test fonts.
+fn install_color_fonts() {
+    let mut system = TextSystem::bundled_only();
+    for font in [smudge_test::COLR_FONT, smudge_test::CBDT_FONT] {
+        system.register_font(font).expect("the test font registers");
+    }
+    system.install();
+}
+
+/// Emoji of both color test fonts, and a star whose first layer is drawn in
+/// the text color.
+const EMOJI: &str = "\u{1F600}\u{2764}\u{2B50}\u{E000}\u{1F600}";
+
+#[test]
+fn color_glyphs_draw_nothing_outside_their_claimed_ink_bounds() {
+    install_color_fonts();
+    for family in [smudge_test::COLR_FAMILY, smudge_test::CBDT_FAMILY] {
+        let style = TextStyle {
+            family: FontFamily::named(family),
+            size: 22.0,
+            ..TextStyle::default()
+        };
+        let layout = TextLayout::new(EMOJI, &style, None);
+        assert_ink_is_claimed(|origin| layout.glyph_runs_at(origin, Color::BLACK));
+    }
+}
+
+#[test]
+fn slanted_color_glyphs_draw_nothing_outside_their_claimed_ink_bounds() {
+    for family in [smudge_test::COLR_FAMILY, smudge_test::CBDT_FAMILY] {
+        install_color_fonts();
+        let mut app = App::new(
+            AppConfig {
+                viewport: Size {
+                    width: 900.0,
+                    height: 40.0,
+                },
+                scale: 1.0,
+                clear_color: Color::WHITE,
+                repaint: RepaintMode::Full,
+            },
+            move || {
+                provide_text_style(TextStyle {
+                    family: FontFamily::named(family),
+                    size: 22.0,
+                    ..TextStyle::default()
+                });
+                rich_text(move || {
+                    Rc::from([Span::new(
+                        EMOJI,
+                        SpanStyle {
+                            italic: true,
+                            ..SpanStyle::default()
+                        },
+                    )])
+                })
+            },
+        );
+        let runs: Vec<GlyphRun> = app
+            .frame()
+            .list
+            .items()
+            .iter()
+            .filter_map(|item| match item {
+                DisplayItem::Op(PaintOp::Glyphs(run)) => Some(GlyphRun::clone(run)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            runs.iter().any(|run| run.skew != 0.0),
+            "{family} draws slanted"
+        );
+        assert_ink_is_claimed(|origin| {
+            runs.iter()
+                .map(|run| {
+                    let mut run = run.clone();
+                    for glyph in &mut run.glyphs {
+                        glyph.x += origin.x;
+                        glyph.y += origin.y;
+                    }
+                    run.ink_bounds = run.ink_bounds.translated(origin);
+                    run
+                })
+                .collect()
+        });
+    }
 }

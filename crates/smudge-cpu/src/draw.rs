@@ -14,7 +14,7 @@ use smudge_core::paint::{DisplayItem, ExternalTable, GlyphRun, PaintOp};
 use smudge_core::path::{FillRule, LineCap, LineJoin, Path, PathPaint, Segment, Stroke};
 use smudge_core::style::Edges;
 
-use crate::glyph_cache::{GlyphCache, MAX_GLYPH_SIZE, MaskKey};
+use crate::glyph_cache::{GlyphCache, MAX_GLYPH_SIZE, MaskKey, Pixels};
 
 /// The largest glyph position, in physical pixels from the surface origin,
 /// that is placed at all.
@@ -1127,11 +1127,12 @@ impl Canvas<'_> {
     /// run's ink bounds inside the clip, with the run drawn moved by the
     /// logical `offset`.
     ///
-    /// Each glyph is drawn from its cached alpha mask at its own physical
-    /// position. A glyph's mask depends on the glyph, its variable instance,
-    /// its quantized size, embolden and slant, and its subpixel x phase only,
-    /// so the same text blits the same bytes whichever part of the surface is
-    /// drawn. Glyphs whose ink bounds claim no pixels draw nothing, which keeps
+    /// Each glyph is drawn from its cached alpha mask in the run's color, or
+    /// a color glyph from its cached premultiplied image as it is, at its own
+    /// physical position. A glyph's entry depends on the glyph, its variable
+    /// instance, its quantized size, embolden and slant, its subpixel x phase
+    /// and, for a color glyph that uses it, the run's color only, so the same
+    /// text blits the same bytes whichever part of the surface is drawn. Glyphs whose ink bounds claim no pixels draw nothing, which keeps
     /// a run inside the damage its bounds produced even when a font's metrics
     /// disagree with its outlines.
     ///
@@ -1164,9 +1165,9 @@ impl Canvas<'_> {
         };
         for (key, origin_x, y) in placement.positions(instance) {
             let entry = match glyphs {
-                GlyphMasks::Live(cache) => cache.entry(key, &run.font, &run.coords),
+                GlyphMasks::Live(cache) => cache.entry(key, &run.font, &run.coords, run.color),
                 #[cfg(not(target_family = "wasm"))]
-                GlyphMasks::Resident(cache) => cache.resident_entry(key),
+                GlyphMasks::Resident(cache) => cache.resident_entry(key, run.color),
             };
             let Some(entry) = entry else { continue };
             let (mask_width, mask_height) = (entry.width(), entry.height());
@@ -1190,19 +1191,31 @@ impl Canvas<'_> {
             }
 
             let mut mask_offset = ((iy0 - y0) as usize) * mask_width as usize + (ix0 - x0) as usize;
-            let row_bytes = (ix1 - ix0) as usize * 4;
+            let columns = (ix1 - ix0) as usize;
+            let row_bytes = columns * 4;
+            let color = entry.pixels() == Pixels::Color;
             for y in iy0..iy1 {
                 let start = ((y as usize - *top as usize) * *width as usize
                     + (ix0 as usize - *left as usize))
                     * 4;
                 let row = &mut pixels[start..start + row_bytes];
-                let coverage = &entry.data()[mask_offset..mask_offset + (ix1 - ix0) as usize];
-                for (target, &coverage) in row.as_chunks_mut::<4>().0.iter_mut().zip(coverage) {
-                    if coverage == 0 {
-                        continue;
+                let targets = row.as_chunks_mut::<4>().0.iter_mut();
+                if color {
+                    let source = &entry.data()[mask_offset * 4..(mask_offset + columns) * 4];
+                    for (target, &sample) in targets.zip(source.as_chunks::<4>().0) {
+                        if sample[3] != 0 {
+                            blend_image(target, sample, 255);
+                        }
                     }
-                    let alpha = (u32::from(coverage) * u32::from(run.color.a) + 127) / 255;
-                    blend(target, run.color, alpha);
+                } else {
+                    let coverage = &entry.data()[mask_offset..mask_offset + columns];
+                    for (target, &coverage) in targets.zip(coverage) {
+                        if coverage == 0 {
+                            continue;
+                        }
+                        let alpha = (u32::from(coverage) * u32::from(run.color.a) + 127) / 255;
+                        blend(target, run.color, alpha);
+                    }
                 }
                 mask_offset += mask_width as usize;
             }
@@ -1385,6 +1398,7 @@ impl<'a> GlyphPlacement<'a> {
                 embolden: self.embolden,
                 skew: self.skew,
                 subpixel: ((x - origin_x) * 4.0) as u32 % 4,
+                foreground: None,
             };
             Some((key, origin_x as i64, y as i64))
         })
@@ -1403,9 +1417,11 @@ pub(crate) fn warm_glyphs(
         return true;
     };
     let instance = cache.instance(&run.coords);
-    placement
-        .positions(instance)
-        .all(|(key, _, _)| cache.entry(key, &run.font, &run.coords).is_some())
+    placement.positions(instance).all(|(key, _, _)| {
+        cache
+            .entry(key, &run.font, &run.coords, run.color)
+            .is_some()
+    })
 }
 
 /// A rectangle in physical pixels whose corners are quarter ellipses.

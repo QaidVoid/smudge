@@ -74,9 +74,9 @@ pub struct PositionedGlyph {
 /// Glyph positions are in the run's paint coordinates, which leave out the
 /// scroll offsets of enclosing views (see [`crate::widget::Widget::paint`]),
 /// with each glyph's `x` and `y` at its baseline origin. A renderer
-/// rasterizes each glyph separately and blits it in its run's color, so
-/// nothing else about the text, such as clusters or line breaking, travels
-/// with the run.
+/// rasterizes each glyph separately and blits it in its run's color, or in
+/// the colors of its font's color tables for a color glyph, so nothing else
+/// about the text, such as clusters or line breaking, travels with the run.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GlyphRun {
     /// The font the glyph identifiers refer to.
@@ -84,6 +84,10 @@ pub struct GlyphRun {
     /// The font size in logical pixels.
     pub size: f32,
     /// The straight-alpha sRGB color the glyphs paint with.
+    ///
+    /// A color glyph, such as an emoji, keeps its font's own colors and
+    /// uses this one only where the font paints in the text color, alpha
+    /// included. Its other parts are not faded by this color's alpha.
     pub color: Color,
     /// The glyphs of the run, in paint order.
     pub glyphs: Vec<PositionedGlyph>,
@@ -95,13 +99,14 @@ pub struct GlyphRun {
     /// renderer widens each outline by this much on every side, with mitered
     /// corners reaching no more than [`EMBOLDEN_MITER_LIMIT`] times this
     /// distance past it, within the limits [`GlyphRun::synthesis`] sets.
+    /// Color glyphs are not widened.
     pub embolden: f32,
     /// The slant of each glyph, in degrees, or zero to draw it upright.
     ///
     /// Text carries it when it asks for an italic or oblique style that no
     /// face of its family has. A positive angle leans the top of each glyph
     /// toward the right, shearing it about its baseline origin, within the
-    /// limits [`GlyphRun::synthesis`] sets.
+    /// limits [`GlyphRun::synthesis`] sets. Color glyphs are slanted too.
     pub skew: f32,
     /// The instance of a variable font the run draws at: one normalized
     /// coordinate per variation axis of the face, in the face's axis order,

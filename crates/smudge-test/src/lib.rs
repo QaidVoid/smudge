@@ -34,6 +34,143 @@ pub const VARIABLE_FONT: &[u8] = include_bytes!("../assets/fonts/SmudgeVariableT
 /// The family name of [`VARIABLE_FONT`].
 pub const VARIABLE_FAMILY: &str = "Smudge Variable Test";
 
+/// A COLR color font for tests: U+1F600 and U+2764 of Noto Color Emoji's
+/// COLRv1 build as COLRv1 glyphs, and U+2B50 as a COLRv0 glyph whose first
+/// layer uses the text color. U+2764 also has a COLRv0 record with the
+/// star's layers, which draws only when its COLRv1 paint fails, and the
+/// star's outline is the shape of its first layer, which draws only when
+/// its color data fails. U+E000 is a square filled with a COLRv1 sweep
+/// gradient around its center, from red at 0 degrees, pointing right, to
+/// blue at 270 degrees, counter-clockwise with y up, and blue past that.
+///
+/// Its family is [`COLR_FAMILY`]. It is licensed under the SIL Open Font
+/// License, in `assets/fonts/OFL-Emoji.txt` beside it, and built by
+/// `assets/fonts/build_color_test_fonts.py`.
+pub const COLR_FONT: &[u8] = include_bytes!("../assets/fonts/SmudgeColrTest.ttf");
+
+/// The family name of [`COLR_FONT`].
+pub const COLR_FAMILY: &str = "Smudge COLR Test";
+
+/// A bitmap color font for tests: U+1F600 and U+2764 of Noto Color Emoji
+/// as CBDT bitmaps in one 109 pixel strike, with no outlines.
+///
+/// Its family is [`CBDT_FAMILY`]. It is licensed under the SIL Open Font
+/// License, in `assets/fonts/OFL-Emoji.txt` beside it, and built by
+/// `assets/fonts/build_color_test_fonts.py`.
+pub const CBDT_FONT: &[u8] = include_bytes!("../assets/fonts/SmudgeCbdtTest.ttf");
+
+/// The family name of [`CBDT_FONT`].
+pub const CBDT_FAMILY: &str = "Smudge CBDT Test";
+
+/// Returns the bytes of the table `tag` of `font`, or `None` when the font
+/// has no such table or its directory does not fit the bytes.
+pub fn table<'a>(font: &'a [u8], tag: &[u8; 4]) -> Option<&'a [u8]> {
+    font.get(table_range(font, tag)?)
+}
+
+/// Returns a copy of `font` with the bytes of its table `tag` inverted,
+/// every `step`-th byte from the table's `start`-th, or `None` when the
+/// font has no such table or `step` is zero.
+///
+/// The table directory is left alone, so the font still parses and only
+/// reads of the table see the damage, which is how a test builds a font with
+/// corrupt optional tables.
+pub fn flip_table_bytes(font: &[u8], tag: &[u8; 4], start: usize, step: usize) -> Option<Vec<u8>> {
+    if step == 0 {
+        return None;
+    }
+    let range = table_range(font, tag)?;
+    let mut flipped = font.to_vec();
+    for byte in flipped.get_mut(range)?.iter_mut().skip(start).step_by(step) {
+        *byte = !*byte;
+    }
+    Some(flipped)
+}
+
+/// Returns a copy of the bitmap font `font` whose every PNG image in its
+/// `CBDT` table declares `width` by `height` pixels in its header, with the
+/// header's checksum kept valid, so a decoder reads the claimed size before
+/// it finds the image data does not match.
+///
+/// Returns `None` when the font has no `CBDT` table.
+pub fn resize_cbdt_images(font: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+    let range = table_range(font, b"CBDT")?;
+    let mut changed = font.to_vec();
+    let table = changed.get_mut(range)?;
+    let headers: Vec<usize> = table
+        .windows(4)
+        .enumerate()
+        .filter(|(_, bytes)| *bytes == b"IHDR")
+        .map(|(at, _)| at)
+        .collect();
+    for at in headers {
+        let header = table.get_mut(at..at + 21)?;
+        header[4..8].copy_from_slice(&width.to_be_bytes());
+        header[8..12].copy_from_slice(&height.to_be_bytes());
+        let crc = crc32(&header[..17]);
+        header[17..21].copy_from_slice(&crc.to_be_bytes());
+    }
+    Some(changed)
+}
+
+/// The CRC-32 a PNG chunk carries over its type and data.
+fn crc32(bytes: &[u8]) -> u32 {
+    !bytes.iter().fold(!0u32, |crc, &byte| {
+        (0..8).fold(crc ^ u32::from(byte), |crc, _| {
+            (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg())
+        })
+    })
+}
+
+/// Returns a copy of `font` whose table directory claims `length` bytes for
+/// the table `tag`, leaving the table's bytes alone. A length shorter than
+/// the table's fixed fields makes the table fail to parse while the face
+/// itself still does.
+///
+/// Returns `None` when the font has no such table.
+pub fn set_table_length(font: &[u8], tag: &[u8; 4], length: u32) -> Option<Vec<u8>> {
+    let record = table_record(font, tag)?;
+    let mut changed = font.to_vec();
+    changed
+        .get_mut(record + 12..record + 16)?
+        .copy_from_slice(&length.to_be_bytes());
+    Some(changed)
+}
+
+/// Returns a copy of the bitmap font `font` with one byte of every PNG
+/// image in its `CBDT` table inverted, inside the image data, so each image
+/// fails its checksum when decoded while the bitmap metrics stay readable.
+///
+/// Returns `None` when the font has no `CBDT` table.
+pub fn break_cbdt_images(font: &[u8]) -> Option<Vec<u8>> {
+    let images: Vec<usize> = table(font, b"CBDT")?
+        .windows(4)
+        .enumerate()
+        .filter(|(_, bytes)| *bytes == b"IDAT")
+        .map(|(at, _)| at + 8)
+        .collect();
+    images.into_iter().try_fold(font.to_vec(), |font, at| {
+        flip_table_bytes(&font, b"CBDT", at, usize::MAX)
+    })
+}
+
+/// Finds where the table `tag` of `font` lies, from the table directory.
+fn table_range(font: &[u8], tag: &[u8; 4]) -> Option<std::ops::Range<usize>> {
+    let read_u32 = |at: usize| Some(u32::from_be_bytes(font.get(at..at + 4)?.try_into().ok()?));
+    let record = table_record(font, tag)?;
+    let offset = read_u32(record + 8)? as usize;
+    let length = read_u32(record + 12)? as usize;
+    Some(offset..offset.checked_add(length)?)
+}
+
+/// Returns the offset of the table directory record of `tag` in `font`.
+fn table_record(font: &[u8], tag: &[u8; 4]) -> Option<usize> {
+    let count = u16::from_be_bytes(font.get(4..6)?.try_into().ok()?);
+    (0..usize::from(count))
+        .map(|index| 12 + index * 16)
+        .find(|&record| font.get(record..record + 4) == Some(tag.as_slice()))
+}
+
 /// The color the harness clears the surface with before it replays a frame.
 const CLEAR_COLOR: Color = Color::WHITE;
 

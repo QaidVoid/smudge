@@ -175,6 +175,8 @@ The default build embeds Noto Sans in regular, bold, italic and bold italic, and
 
 Text that asks for an italic that no face of its family has is drawn slanted, and text that asks for a weight more than 200 above the closest face's is drawn widened, unless that face has a weight axis. Noto Sans Mono has a regular face only, so bold or italic monospace text is drawn this way, while a semibold over a regular face draws at the regular weight.
 
+Emoji and other color glyphs draw in color on both renderers, from a font's COLR layers or its color bitmaps. The bundled fonts have no emoji, so they come from a font that has them: the machine's emoji font through `system-fonts`, such as Noto Color Emoji on Linux, or one the app registers. Each glyph draws the first form that works, in the order COLRv1, COLRv0, a CBDT or sbix bitmap, then its outline, so a font with damaged color tables still draws its outlines. Parts the font paints in the text color follow the text's color, and the rest keeps the font's own colors. A slant for a missing italic applies to color glyphs, and widening for a missing bold does not.
+
 Turning on `system-fonts` makes the installed fonts available but does not change the default style, which names the bundled sans so text never depends on the host. Name a generic family to use the host's faces, for example its interface font for a subtree:
 
 ```rust
