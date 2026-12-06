@@ -31,10 +31,11 @@ mod parallel;
 /// The raster plan, group layers and path scratch are reused across frames.
 /// On native targets, damage of at least 500,000 physical pixels can use
 /// up to four threads, including the caller. External images always draw on
-/// the caller. When they are inside opacity groups or under later drawing
-/// in the damage, the entire repaint stays serial. Complex overlapping damage
-/// can also stay serial when it cannot be partitioned or replayed without
-/// changing the result. WebAssembly always renders on the caller.
+/// the caller. When they are inside opacity groups or clips that need pixel
+/// coverage, or under later drawing in the damage, the entire repaint stays
+/// serial. Complex overlapping damage can also stay serial when it cannot
+/// be partitioned or replayed without changing the result. WebAssembly
+/// always renders on the caller.
 ///
 /// # Examples
 ///
@@ -189,7 +190,9 @@ impl Painter {
             && !items.iter().any(|item| {
                 matches!(
                     item,
-                    DisplayItem::PushGroup(_) | DisplayItem::PushRoundedClip { .. }
+                    DisplayItem::PushGroup(_)
+                        | DisplayItem::PopGroup
+                        | DisplayItem::PushRoundedClip { .. }
                 )
             })
         {
@@ -202,6 +205,7 @@ impl Painter {
             );
             paint_single(
                 &mut canvas,
+                &mut self.scratch.layers,
                 &mut self.plan.clips,
                 &mut self.plan.offsets,
                 frame,
@@ -380,7 +384,8 @@ fn inside_surface(rect: PixelRect, width: u32, height: u32) -> bool {
 
 /// Clears `rect` and repaints every planned operation that reaches into it,
 /// drawing each group into a layer of `layers` over the part of the group
-/// inside `rect` and blending it at the group's opacity.
+/// inside `rect` and blending it at the group's opacity, and each clip with
+/// partly covered pixels through its clip shape's coverage.
 fn paint_rect(
     canvas: &mut Canvas<'_>,
     layers: &mut Layers,
@@ -403,9 +408,9 @@ fn paint_rect(
             Step::Open { opacity, extent } => {
                 layers.open(extent.and_then(|extent| extent.intersect(rect)), opacity);
             }
-            Step::Rounded { clip, extent } => {
-                layers.open_rounded(
-                    &plan.rounded()[clip],
+            Step::Coverage { clip, extent } => {
+                layers.open_coverage(
+                    &plan.coverage()[clip],
                     extent.and_then(|extent| extent.intersect(rect)),
                 );
             }
@@ -416,8 +421,14 @@ fn paint_rect(
 
 /// Clears `rect` and repaints every operation that reaches into it, walking
 /// the display list once with `rect` as the clip it repaints.
+///
+/// A clip whose pixels need coverage opens a layer of `layers` for the
+/// operations inside it, and a walk of a list that leaves such a clip open
+/// hands over no close for it, so the layers still open at the end are
+/// closed here.
 fn paint_single(
     canvas: &mut Canvas<'_>,
+    layers: &mut Layers,
     clips: &mut Vec<(Option<PixelRect>, bool)>,
     offsets: &mut Vec<Point>,
     frame: &FrameOutput<'_>,
@@ -428,14 +439,21 @@ fn paint_single(
     let width = canvas.width;
     let scale = frame.scale;
     let items = frame.list.items();
+    let mut depth = 0usize;
     walk(
-        |item| {
-            if let Walked::Op {
+        |item| match item {
+            Walked::Op {
                 op, area, offset, ..
-            } = item
-            {
-                canvas.draw(op, area, offset);
+            } => layers.draw(canvas, op, area, offset),
+            Walked::Coverage(clip) => {
+                depth += 1;
+                layers.open_coverage(&clip, Some(rect));
             }
+            Walked::Close => {
+                depth -= 1;
+                layers.close(canvas);
+            }
+            Walked::Open(_) => {}
         },
         clips,
         offsets,
@@ -447,6 +465,9 @@ fn paint_single(
         },
         rect,
     );
+    for _ in 0..depth {
+        layers.close(canvas);
+    }
 }
 
 impl Renderer for CpuRenderer {

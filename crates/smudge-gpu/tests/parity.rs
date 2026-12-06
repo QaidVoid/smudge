@@ -539,6 +539,122 @@ fn invalid_or_zero_blur_shadows_match_rounded_fills() {
     }
 }
 
+/// A scene of square clips whose edges fall inside pixels at scales 1.25
+/// and 1.5, drawn through both renderers.
+///
+/// Both rasterizers compute the same pixel areas against the same straight
+/// edges, so their bytes may differ only where coverage rounds to a byte,
+/// once per clip layer, twice for the nested clip. The partly covered row
+/// must be a blend on both, which fails while the CPU rounds clip edges
+/// outward.
+#[test]
+fn a_fractional_clip_edge_blends_the_same_way_on_both_renderers() {
+    use smudge_core::app::FrameOutput;
+    use smudge_core::geometry::{PixelRect, Rect};
+    use smudge_core::paint::{DisplayList, ExternalTable, PaintOp};
+
+    let Some((device, queue, adapter)) = headless_device() else {
+        return;
+    };
+    eprintln!("parity adapter: {adapter}");
+
+    let fill = |rect: Rect, color: Color| PaintOp::FillRect {
+        rect,
+        radius: Corners::ZERO,
+        color,
+    };
+    let mut list = DisplayList::new();
+    list.push_clip(Rect::new(0.0, 0.0, 200.0, 4.6));
+    list.push_op(fill(
+        Rect::new(0.0, 0.0, 200.0, 20.0),
+        Color::rgb(220, 60, 40),
+    ));
+    list.push_op(fill(
+        Rect::new(50.0, 0.0, 200.0, 20.0),
+        Color::rgb(40, 80, 200),
+    ));
+    list.push_clip(Rect::new(8.0, 0.0, 120.0, 2.2));
+    list.push_op(fill(
+        Rect::new(0.0, 0.0, 200.0, 20.0),
+        Color::rgb(30, 160, 90),
+    ));
+    list.pop_clip();
+    list.pop_clip();
+    list.push_offset(Point { x: 0.4, y: 1.2 });
+    list.push_clip(Rect::new(0.0, 7.0, 60.0, 10.2));
+    list.push_op(fill(
+        Rect::new(-10.0, -10.0, 200.0, 40.0),
+        Color::rgb(240, 180, 40),
+    ));
+    list.pop_clip();
+    list.pop_offset();
+    list.finish();
+
+    for scale in [1.25, 1.5] {
+        let width = (VIEWPORT.width * scale) as u32;
+        let height = (VIEWPORT.height * scale) as u32;
+        let damage = [PixelRect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        }];
+        let frame = FrameOutput {
+            list: &list,
+            externals: &ExternalTable::default(),
+            damage: &damage,
+            full: true,
+            clear_color: Color::WHITE,
+            scale,
+        };
+        let mut cpu = CpuRenderer::new(width, height);
+        cpu.render(&frame);
+        let mut gpu = GpuRenderer::new(device.clone(), queue.clone(), width, height)
+            .expect("the test extent is valid");
+        gpu.render(&frame);
+        let cpu_pixels = cpu.pixels().to_vec();
+        let gpu_pixels = gpu.read_pixels().expect("GPU readback succeeded");
+
+        let at = |pixels: &[u8], x: u32, y: u32| {
+            let start = (y * width + x) as usize * 4;
+            [
+                pixels[start],
+                pixels[start + 1],
+                pixels[start + 2],
+                pixels[start + 3],
+            ]
+        };
+        let row = (4.6 * scale) as u32;
+        for (name, edge) in [
+            ("CPU", at(&cpu_pixels, 100, row)),
+            ("GPU", at(&gpu_pixels, 100, row)),
+        ] {
+            assert_ne!(
+                edge,
+                [40, 80, 200, 255],
+                "{name} draws the partly covered row whole"
+            );
+            assert_ne!(edge, [255; 4], "{name} empties the partly covered row");
+        }
+
+        let metrics = compare(&cpu_pixels, &gpu_pixels);
+        print_metrics("fractional clips", scale, &metrics);
+        for (channel, metrics) in ["r", "g", "b", "a"].iter().zip(metrics) {
+            let max = if scale == 1.5 { 3 } else { 2 };
+            assert!(
+                metrics.max <= max,
+                "scale {scale}, channel {channel}: max {}",
+                metrics.max
+            );
+            assert!(
+                metrics.mean <= 0.05,
+                "scale {scale}, channel {channel}: mean {:.4}",
+                metrics.mean
+            );
+        }
+    }
+}
+
 #[test]
 fn an_evicted_image_uploads_again_and_renders_identically() {
     let Some((device, queue, adapter)) = headless_device() else {

@@ -216,9 +216,10 @@ impl Painter {
 }
 
 /// Finds external images that may be drawn after all worker operations.
-/// A group changes how the external blends, and later overlapping drawing
-/// cannot move below it. With overlapping damage, replaying an external per
-/// rectangle could blend it twice over the same pixels.
+/// A group or a coverage clip changes how the external blends, and later
+/// overlapping drawing cannot move below it. With overlapping damage,
+/// replaying an external per rectangle could blend it twice over the same
+/// pixels.
 fn collect_external_tail(
     tail: &mut Vec<PlannedOp>,
     plan: &[Step],
@@ -230,7 +231,7 @@ fn collect_external_tail(
     for step in plan {
         let op = match *step {
             Step::Op(op) => op,
-            Step::Open { .. } | Step::Rounded { .. } => {
+            Step::Open { .. } | Step::Coverage { .. } => {
                 depth += 1;
                 continue;
             }

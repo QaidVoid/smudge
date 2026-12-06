@@ -102,7 +102,7 @@ fn a_clipped_external_tail_replays_in_order_above_the_bands() {
     let mut list = DisplayList::new();
     let mut externals = ExternalTable::default();
     list.push_offset(Point { x: 17.0, y: 15.0 });
-    list.push_clip(Rect::new(45.25, 132.5, 235.5, 451.0));
+    list.push_clip(Rect::new(45.0, 132.0, 236.0, 451.0));
     list.push_op(external(
         &mut externals,
         Rect::new(15.0, 95.0, 275.0, 469.0),
@@ -122,6 +122,44 @@ fn a_clipped_external_tail_replays_in_order_above_the_bands() {
     assert_eq!(pixel(&result, 120, 220), [35, 35, 140, 232]);
     assert_eq!(pixel(&result, 61, 220), [0; 4]);
     assert_eq!(pixel(&result, 420, 220), BLACK);
+}
+
+#[test]
+fn a_fractionally_clipped_external_stays_serial_and_blends_its_edges() {
+    let mut list = DisplayList::new();
+    let mut externals = ExternalTable::default();
+    list.push_offset(Point { x: 17.0, y: 15.0 });
+    list.push_clip(Rect::new(45.25, 132.5, 235.5, 451.0));
+    list.push_op(external(
+        &mut externals,
+        Rect::new(15.0, 95.0, 275.0, 469.0),
+        [140, 20, 0, 160],
+    ));
+    list.pop_clip();
+    list.pop_offset();
+    list.finish();
+
+    let result = compare(&frame(&list, &externals, &[DAMAGE], 1.0), 4, 1);
+    let interior = pixel(&result, 100, 160);
+    assert_ne!(interior, [0; 4]);
+    assert_eq!(pixel(&result, 61, 220), [0; 4]);
+    let head = pixel(&result, 100, 147);
+    let lead = pixel(&result, 62, 220);
+    for (name, edge, full) in [
+        ("head row", head, interior),
+        ("lead column", lead, pixel(&result, 100, 220)),
+    ] {
+        assert!(edge < full, "{name} {edge:?} draws at least {full:?}");
+        assert!(
+            edge[..3].iter().any(|channel| *channel > 0) || edge[3] > 0,
+            "{name} {edge:?} is empty"
+        );
+    }
+    let corner = pixel(&result, 62, 147);
+    assert!(
+        corner < interior,
+        "corner {corner:?} draws at least {interior:?}"
+    );
 }
 
 #[test]

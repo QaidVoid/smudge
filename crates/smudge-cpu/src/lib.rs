@@ -11,6 +11,8 @@
 //! Redrawing a rectangle on its own produces the same pixels as a full
 //! repaint, because each pixel's coverage is computed from its absolute
 //! position and the shape covering it, not from the area being drawn.
+//! Clip edges that fall inside a physical pixel draw that pixel partly
+//! covered by the same rule.
 //!
 //! [`XrgbRenderer`] draws the same pixels straight into a window buffer of
 //! `0x00RRGGBB` words instead, so a window needs no second copy of the frame.

@@ -1,5 +1,6 @@
 //! A frame must not allocate to draw groups, once their layers exist, nor to
-//! draw a list without any.
+//! draw a list without any, nor to draw a clip whose edge falls inside a
+//! pixel once its boundary buffer exists.
 //!
 //! This file is its own test binary so that its counting allocator sees no
 //! other test's allocations while it measures.
@@ -46,9 +47,18 @@ fn square(x: f32, y: f32, color: Color) -> PaintOp {
     }
 }
 
-/// Renders `list` twice through two damage rectangles, and returns how many
-/// allocations the second frame made.
-fn second_frame_allocations(list: &DisplayList) -> usize {
+/// A full-bleed rectangle of `color` over the frame's surface.
+fn bleed(color: Color) -> PaintOp {
+    PaintOp::FillRect {
+        rect: Rect::new(0.0, 0.0, 40.0, 51.2),
+        radius: Corners::ZERO,
+        color,
+    }
+}
+
+/// Renders `list` twice through two damage rectangles at `scale`, and
+/// returns how many allocations the second frame made.
+fn second_frame_allocations(list: &DisplayList, scale: f32) -> usize {
     let mut renderer = CpuRenderer::new(64, 64);
     let damage = [
         PixelRect {
@@ -70,7 +80,7 @@ fn second_frame_allocations(list: &DisplayList) -> usize {
         damage: &damage,
         full: false,
         clear_color: Color::WHITE,
-        scale: 1.0,
+        scale,
     };
     renderer.render(&frame);
     let before = ALLOCATIONS.load(Ordering::Relaxed);
@@ -84,7 +94,11 @@ fn frames_with_and_without_groups_allocate_nothing_once_warm() {
     plain.push_op(square(4.0, 4.0, Color::rgb(200, 40, 40)));
     plain.push_op(square(14.0, 24.0, Color::rgb(40, 40, 200)));
     plain.finish();
-    assert_eq!(second_frame_allocations(&plain), 0, "a list without groups");
+    assert_eq!(
+        second_frame_allocations(&plain, 1.0),
+        0,
+        "a list without groups"
+    );
 
     let mut grouped = DisplayList::new();
     grouped.push_op(square(4.0, 4.0, Color::rgb(200, 40, 40)));
@@ -96,8 +110,19 @@ fn frames_with_and_without_groups_allocate_nothing_once_warm() {
     grouped.pop_group();
     grouped.finish();
     assert_eq!(
-        second_frame_allocations(&grouped),
+        second_frame_allocations(&grouped, 1.0),
         0,
         "a list with nested groups"
+    );
+
+    let mut fractional = DisplayList::new();
+    fractional.push_clip(Rect::new(0.0, 0.0, 40.0, 2.0));
+    fractional.push_op(bleed(Color::rgb(200, 40, 40)));
+    fractional.pop_clip();
+    fractional.finish();
+    assert_eq!(
+        second_frame_allocations(&fractional, 1.25),
+        0,
+        "a clip whose edge falls inside a pixel"
     );
 }

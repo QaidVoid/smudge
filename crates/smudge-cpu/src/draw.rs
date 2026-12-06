@@ -61,11 +61,12 @@ pub(crate) enum Walked<'a> {
     },
     /// The start of a group drawn at this opacity.
     Open(f32),
-    /// The start of a rounded clip, whose rectangle already clips every
-    /// area handed over until the matching [`Walked::Close`].
-    Rounded(RoundedClip),
+    /// The start of a clip whose partly covered pixels need coverage, whose
+    /// rectangle already clips every area handed over until the matching
+    /// [`Walked::Close`].
+    Coverage(CoverageClip),
     /// The end of the group the last unclosed [`Walked::Open`] started, or
-    /// of the rounded clip the last unclosed [`Walked::Rounded`] started.
+    /// of the coverage clip the last unclosed [`Walked::Coverage`] started.
     Close,
 }
 
@@ -86,8 +87,9 @@ pub(crate) enum Walked<'a> {
 /// order, so a caller pays one bounds conversion per operation however many
 /// rectangles it repaints.
 ///
-/// A rounded clip clips areas to its rectangle like any clip, and its start
-/// and its end are handed over too, so the caller can cut its corners.
+/// A clip whose pixels need coverage, a rounded one or one whose edge falls
+/// inside a pixel, clips areas to its rectangle like any clip, and its start
+/// and its end are handed over too, so the caller can apply the coverage.
 pub(crate) fn walk<'a>(
     mut on_item: impl FnMut(Walked<'a>),
     clips: &mut Vec<(Option<PixelRect>, bool)>,
@@ -124,29 +126,24 @@ pub(crate) fn walk<'a>(
                 }
             }
             DisplayItem::PushClip(rect) => {
-                let inner = clip_area(current, *rect, offset, surface).map(|(inner, _)| inner);
-                clips.push((inner, false));
-                current = inner;
+                current = push_clip(
+                    &mut on_item,
+                    current,
+                    *rect,
+                    Corners::ZERO,
+                    offset,
+                    surface,
+                    clips,
+                );
             }
             DisplayItem::PushRoundedClip { rect, radii } => {
-                let mut rounded = false;
-                let inner = clip_area(current, *rect, offset, surface).map(|(inner, whole)| {
-                    if let Some(clip) =
-                        RoundedClip::new(maybe_translated(*rect, offset), *radii, surface, whole)
-                    {
-                        rounded = true;
-                        on_item(Walked::Rounded(clip));
-                    }
-                    inner
-                });
-                clips.push((inner, rounded));
-                current = inner;
+                current = push_clip(&mut on_item, current, *rect, *radii, offset, surface, clips);
             }
             DisplayItem::PopClip => {
                 // The root clip stays, so a list with more pops than pushes
                 // keeps `root` as the clip.
                 if clips.len() > 1 {
-                    if clips.pop().is_some_and(|(_, rounded)| rounded) {
+                    if clips.pop().is_some_and(|(_, covered)| covered) {
                         on_item(Walked::Close);
                     }
                     current = clips.last().and_then(|(clip, _)| *clip);
@@ -193,11 +190,38 @@ fn clip_area(
     Some((whole.intersect(outer)?, whole))
 }
 
-/// The most bands a rounded clip has: the boundaries of its four corner
-/// boxes split its rows into at most five.
-const MAX_BANDS: usize = 5;
+/// Pushes a clip of `rect` onto `clips`, handing over the coverage clip it
+/// becomes when any pixel it reaches is partly covered, and returns the
+/// pixels operations inside it can change.
+fn push_clip<'a>(
+    mut on_item: impl FnMut(Walked<'a>),
+    outer: Option<PixelRect>,
+    rect: Rect,
+    radii: Corners,
+    offset: Point,
+    surface: Surface,
+    clips: &mut Vec<(Option<PixelRect>, bool)>,
+) -> Option<PixelRect> {
+    let mut covered = false;
+    let inner = clip_area(outer, rect, offset, surface).map(|(inner, whole)| {
+        if let Some(clip) =
+            CoverageClip::new(maybe_translated(rect, offset), radii, surface, whole, inner)
+        {
+            covered = true;
+            on_item(Walked::Coverage(clip));
+        }
+        inner
+    });
+    clips.push((inner, covered));
+    inner
+}
 
-/// Rows of a rounded clip that share their corner columns.
+/// The most bands a coverage clip has: the boundaries of its four corner
+/// boxes and of its first and last partly covered rows split its rows into
+/// at most seven.
+const MAX_BANDS: usize = 7;
+
+/// Rows of a coverage clip that share the columns covered at their sides.
 #[derive(Copy, Clone, Default)]
 struct Band {
     /// The first row.
@@ -225,15 +249,17 @@ impl Band {
     }
 }
 
-/// A rounded clip as the raster walk cuts it.
+/// A clip as the raster walk cuts it.
 ///
-/// The clip's rectangle clips like any other clip, with whole-pixel edges.
-/// Only the pixels of the corner boxes, which a corner's curve passes
-/// through, need the rounded shape's coverage, so the clip keeps its rows as
-/// bands, each with the columns its corners cover.
+/// The clip's rectangle clips like any other clip, with whole-pixel edges
+/// and the damage that follows from them. The pixels a corner's curve passes
+/// through, and the pixels a straight edge passes only partly through, need
+/// the clip shape's coverage, so the clip keeps its rows as bands, each with
+/// the columns needing coverage at its sides, and a row that the clip's top
+/// or bottom edge passes through keeps no interior columns at all.
 #[derive(Copy, Clone)]
-pub(crate) struct RoundedClip {
-    /// The rounded rectangle in physical pixels.
+pub(crate) struct CoverageClip {
+    /// The clip rectangle in physical pixels.
     shape: Shape,
     /// The bands, top to bottom, which cover every row of the clip's pixels.
     bands: [Band; MAX_BANDS],
@@ -245,12 +271,21 @@ pub(crate) struct RoundedClip {
     right: u32,
 }
 
-impl RoundedClip {
+impl CoverageClip {
     /// Cuts the clip to the logical `rect` with corners `radii`, whose pixels
-    /// on the surface are `whole`, into bands.
+    /// on the surface are `whole` and whose pixels an operation can change
+    /// are `visible`, into bands.
     ///
-    /// Returns `None` when no corner is rounded, so the clip is a rectangle.
-    fn new(rect: Rect, radii: Corners, surface: Surface, whole: PixelRect) -> Option<RoundedClip> {
+    /// Returns `None` when every pixel of `visible` lies wholly inside or
+    /// wholly outside the clip, which holds when its edges fall on pixel
+    /// boundaries inside `visible` and no corner is rounded.
+    fn new(
+        rect: Rect,
+        radii: Corners,
+        surface: Surface,
+        whole: PixelRect,
+        visible: PixelRect,
+    ) -> Option<CoverageClip> {
         let shape = Shape::new(rect, radii, surface.scale)?;
         let (left, top) = (whole.x, whole.y);
         let (right, bottom) = (whole.x + whole.width, whole.y + whole.height);
@@ -279,10 +314,24 @@ impl RoundedClip {
             (shape.x0 + radius.bottom_left).ceil(),
             (shape.y1 - vertical.bottom_left).floor(),
         );
+        let head = (shape.y0 > 0.0 && shape.y0.fract() != 0.0 && top == visible.y).then_some(top);
+        let tail = (shape.y1 < surface.height as f32
+            && shape.y1.fract() != 0.0
+            && bottom == visible.y + visible.height)
+            .then_some(bottom - 1);
+        let lead = (shape.x0 > 0.0 && shape.x0.fract() != 0.0 && left == visible.x).then_some(left);
+        let lag = (shape.x1 < surface.width as f32
+            && shape.x1.fract() != 0.0
+            && right == visible.x + visible.width)
+            .then_some(right - 1);
         if top_left.is_none()
             && top_right.is_none()
             && bottom_right.is_none()
             && bottom_left.is_none()
+            && head.is_none()
+            && tail.is_none()
+            && lead.is_none()
+            && lag.is_none()
         {
             return None;
         }
@@ -293,9 +342,11 @@ impl RoundedClip {
             top_right.map_or(top, |corner| corner.1),
             bottom_right.map_or(bottom, |corner| corner.1),
             bottom_left.map_or(bottom, |corner| corner.1),
+            head.map_or(bottom, |row| row + 1),
+            tail.unwrap_or(bottom),
         ];
         edges.sort_unstable();
-        let mut clip = RoundedClip {
+        let mut clip = CoverageClip {
             shape,
             bands: [Band::default(); MAX_BANDS],
             count: 0,
@@ -333,7 +384,16 @@ impl RoundedClip {
             {
                 band.right = band.right.min(x);
             }
-            if band.left > band.right {
+            if let Some(lead) = lead {
+                band.left = band.left.max(lead + 1);
+            }
+            if let Some(lag) = lag {
+                band.right = band.right.min(lag);
+            }
+            if head.is_some_and(|row| band.top == row && band.bottom == row + 1)
+                || tail.is_some_and(|row| band.top == row && band.bottom == row + 1)
+                || band.left > band.right
+            {
                 band.left = right;
                 band.right = right;
             }
@@ -376,21 +436,22 @@ pub(crate) enum Step {
         /// when they change none.
         extent: Option<PixelRect>,
     },
-    /// The start of a rounded clip.
-    Rounded {
-        /// The index of the clip in [`RasterPlan::rounded`].
+    /// The start of a clip whose partly covered pixels need coverage.
+    Coverage {
+        /// The index of the clip in [`RasterPlan::coverage`].
         clip: usize,
         /// The physical pixels the clip's operations can change, or `None`
         /// when they change none.
         extent: Option<PixelRect>,
     },
     /// The end of the group the last unclosed [`Step::Open`] started, or of
-    /// the rounded clip the last unclosed [`Step::Rounded`] started.
+    /// the coverage clip the last unclosed [`Step::Coverage`] started.
     Close,
 }
 
 /// A display list's drawable operations with the pixels each can change,
-/// and its groups with the pixels theirs can, collected in one walk.
+/// and its groups and coverage clips with the pixels theirs can, collected
+/// in one walk.
 ///
 /// Replaying the list once per damage rectangle costs a walk of every item
 /// and a bounds conversion of every operation per rectangle, and every clip
@@ -403,8 +464,8 @@ pub(crate) enum Step {
 pub(crate) struct RasterPlan {
     /// The steps, in paint order, with every group closed.
     steps: Vec<Step>,
-    /// The rounded clips the steps open, kept apart so a step stays small.
-    rounded: Vec<RoundedClip>,
+    /// The coverage clips the steps open, kept apart so a step stays small.
+    coverage: Vec<CoverageClip>,
     /// The index in `steps` of each group still open while the plan builds.
     open: Vec<usize>,
     /// The clip stack scratch of the walk, reused between builds and walks.
@@ -418,7 +479,7 @@ impl RasterPlan {
     pub(crate) fn new() -> RasterPlan {
         RasterPlan {
             steps: Vec::new(),
-            rounded: Vec::new(),
+            coverage: Vec::new(),
             open: Vec::new(),
             clips: Vec::new(),
             offsets: Vec::new(),
@@ -429,7 +490,7 @@ impl RasterPlan {
     /// physical pixels at `scale`.
     ///
     /// A group's extent is the union of the areas of the operations inside
-    /// it, nested groups included, and so is a rounded clip's. A group the
+    /// it, nested groups included, and so is a coverage clip's. A group the
     /// list leaves open is closed at
     /// the end, and a close with no group open is dropped, so the steps
     /// always balance. The caller treats the index of a planned operation
@@ -437,10 +498,10 @@ impl RasterPlan {
     /// entries become [`Step::Op`].
     pub(crate) fn build(&mut self, items: &[DisplayItem], scale: f32, width: u32, height: u32) {
         self.steps.clear();
-        self.rounded.clear();
+        self.coverage.clear();
         self.open.clear();
         let steps = &mut self.steps;
-        let rounded = &mut self.rounded;
+        let coverage = &mut self.coverage;
         let open = &mut self.open;
         walk(
             |item| match item {
@@ -466,13 +527,13 @@ impl RasterPlan {
                         extent: None,
                     });
                 }
-                Walked::Rounded(clip) => {
+                Walked::Coverage(clip) => {
                     open.push(steps.len());
-                    steps.push(Step::Rounded {
-                        clip: rounded.len(),
+                    steps.push(Step::Coverage {
+                        clip: coverage.len(),
                         extent: None,
                     });
-                    rounded.push(clip);
+                    coverage.push(clip);
                 }
                 Walked::Close => close(steps, open),
             },
@@ -501,22 +562,22 @@ impl RasterPlan {
         &self.steps
     }
 
-    /// Returns the rounded clips that [`Step::Rounded`] steps index.
-    pub(crate) fn rounded(&self) -> &[RoundedClip] {
-        &self.rounded
+    /// Returns the coverage clips that [`Step::Coverage`] steps index.
+    pub(crate) fn coverage(&self) -> &[CoverageClip] {
+        &self.coverage
     }
 }
 
-/// Adds `area` to the extent of the group or rounded clip whose start is
+/// Adds `area` to the extent of the group or coverage clip whose start is
 /// `steps[group]`.
 fn widen(steps: &mut [Step], group: usize, area: PixelRect) {
-    if let Step::Open { extent, .. } | Step::Rounded { extent, .. } = &mut steps[group] {
+    if let Step::Open { extent, .. } | Step::Coverage { extent, .. } = &mut steps[group] {
         *extent = Some(extent.map_or(area, |extent| extent.union(area)));
     }
 }
 
 /// Closes the innermost group of `open`, if one is open, and adds its
-/// extent to the group around it, which draws its pixels.
+/// extent to the group or coverage clip around it, which draws its pixels.
 fn close(steps: &mut Vec<Step>, open: &mut Vec<usize>) {
     let Some(group) = open.pop() else {
         return;
@@ -527,7 +588,7 @@ fn close(steps: &mut Vec<Step>, open: &mut Vec<usize>) {
         Step::Open {
             extent: Some(area), ..
         }
-        | Step::Rounded {
+        | Step::Coverage {
             extent: Some(area), ..
         },
     ) = (open.last(), steps[group])
@@ -536,19 +597,19 @@ fn close(steps: &mut Vec<Step>, open: &mut Vec<usize>) {
     }
 }
 
-/// The layers the open groups and rounded clips draw into while a rectangle
+/// The layers the open groups and coverage clips draw into while a rectangle
 /// is repainted, with their buffers kept between frames.
 pub(crate) struct Layers {
     /// The open layers, innermost last.
     open: Vec<Layer>,
-    /// Buffers of closed layers, kept for the next group or rounded clip.
+    /// Buffers of closed layers, kept for the next group or coverage clip.
     spare: Vec<Vec<u8>>,
 }
 
-/// One open group's pixels, or the corner pixels of one open rounded clip.
+/// One open group's pixels, or the side pixels of one open coverage clip.
 struct Layer {
     /// Premultiplied RGBA8 pixels, row-major with no padding: those of
-    /// `region` for a group, and those of each piece in turn for a rounded
+    /// `region` for a group, and those of each piece in turn for a coverage
     /// clip.
     pixels: Vec<u8>,
     /// The part of the surface the layer covers, or `None` when it changes
@@ -558,23 +619,23 @@ struct Layer {
     kind: LayerKind,
 }
 
-/// The most corner pieces a rounded clip's layer holds: a left and a right
-/// one per band.
+/// The most pieces a coverage clip's layer holds: a left and a right one
+/// per band.
 const MAX_PIECES: usize = 2 * MAX_BANDS;
 
 /// How a closed layer reaches the pixels under it.
 // Layers live in a stack that is reused between frames, and boxing the large
-// variant would allocate every time a rounded clip opens.
+// variant would allocate every time a coverage clip opens.
 #[allow(clippy::large_enum_variant)]
 enum LayerKind {
     /// A group, blended at this opacity, out of 255.
     Group(u32),
-    /// A rounded clip. Only the pixels of its corner boxes are held, as
-    /// `pieces`, and the rest of what it clips draws straight into the layer
-    /// under it.
-    Rounded {
+    /// A coverage clip. Only the pixels of its bands' side spans are held,
+    /// as `pieces`, and the rest of what it clips draws straight into the
+    /// layer under it.
+    Coverage {
         /// The clip.
-        clip: RoundedClip,
+        clip: CoverageClip,
         /// The parts of the corner boxes inside the layer's region, each
         /// with the byte offset of its pixels.
         pieces: [(PixelRect, usize); MAX_PIECES],
@@ -613,9 +674,9 @@ impl Layers {
 
     /// Opens `clip` for the operations inside it that change `region`.
     ///
-    /// The parts of its corner boxes inside `region` get transparent
+    /// The parts of its bands' side spans inside `region` get transparent
     /// pixels, and nothing else does.
-    pub(crate) fn open_rounded(&mut self, clip: &RoundedClip, region: Option<PixelRect>) {
+    pub(crate) fn open_coverage(&mut self, clip: &CoverageClip, region: Option<PixelRect>) {
         let mut pieces = [(PixelRect::default(), 0); MAX_PIECES];
         let mut count = 0;
         let mut length = 0;
@@ -646,7 +707,7 @@ impl Layers {
         self.open.push(Layer {
             pixels,
             region,
-            kind: LayerKind::Rounded {
+            kind: LayerKind::Coverage {
                 clip: *clip,
                 pieces,
                 count,
@@ -657,9 +718,9 @@ impl Layers {
     /// Closes the innermost layer and blends it into the layers under it,
     /// or into `base` when it was the outermost.
     ///
-    /// A group blends at its opacity. A rounded clip blends its corner
-    /// pixels through the coverage of its rounded rectangle, computed from
-    /// each pixel's position on the surface like the fill of a rounded
+    /// A group blends at its opacity. A coverage clip blends its band
+    /// pixels through the coverage of its clip shape, computed from each
+    /// pixel's position on the surface like the fill of a rounded
     /// rectangle.
     pub(crate) fn close(&mut self, base: &mut Canvas<'_>) {
         let Some(layer) = self.open.pop() else {
@@ -673,7 +734,7 @@ impl Layers {
                         composite(&layer.pixels, region, target, part, |_, _| opacity);
                     });
                 }
-                LayerKind::Rounded {
+                LayerKind::Coverage {
                     clip,
                     pieces,
                     count,
@@ -711,10 +772,10 @@ impl Layers {
 /// in, each with the part of `area` it holds, or `base` when no layer is
 /// open.
 ///
-/// A group's layer holds all of its region. A rounded clip's layer holds
-/// the parts of its corner boxes, and the rest of `area` goes on to the
-/// layers under it, which is why a rounded clip costs nothing outside its
-/// corners.
+/// A group's layer holds all of its region. A coverage clip's layer holds
+/// the parts of its bands' side spans, and the rest of `area` goes on to
+/// the layers under it, which is why a coverage clip costs nothing where
+/// its coverage is whole.
 fn route(
     open: &mut [Layer],
     base: &mut Canvas<'_>,
@@ -733,7 +794,7 @@ fn route(
             let region = layer.region.unwrap_or(area);
             draw(&mut base.over(&mut layer.pixels, region), area);
         }
-        LayerKind::Rounded {
+        LayerKind::Coverage {
             clip,
             pieces,
             count,
