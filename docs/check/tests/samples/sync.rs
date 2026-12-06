@@ -22,6 +22,11 @@ const PAGES: &[(&str, &str, &str)] = &[
         include_str!("accessibility.rs"),
     ),
     (
+        "docs/guide/concepts.md",
+        include_str!("../../../guide/concepts.md"),
+        include_str!("concepts.rs"),
+    ),
+    (
         "docs/guide/data-views.md",
         include_str!("../../../guide/data-views.md"),
         include_str!("data_views.rs"),
@@ -70,6 +75,31 @@ const PAGES: &[(&str, &str, &str)] = &[
         "docs/guide/quick-start.md",
         include_str!("../../../guide/quick-start.md"),
         include_str!("quick_start.rs"),
+    ),
+    (
+        "docs/guide/recipes/custom-drawing.md",
+        include_str!("../../../guide/recipes/custom-drawing.md"),
+        include_str!("recipe_custom_drawing.rs"),
+    ),
+    (
+        "docs/guide/recipes/dialogs-and-menus.md",
+        include_str!("../../../guide/recipes/dialogs-and-menus.md"),
+        include_str!("recipe_dialogs_and_menus.rs"),
+    ),
+    (
+        "docs/guide/recipes/settings-form.md",
+        include_str!("../../../guide/recipes/settings-form.md"),
+        include_str!("recipe_settings_form.rs"),
+    ),
+    (
+        "docs/guide/recipes/tables-and-trees.md",
+        include_str!("../../../guide/recipes/tables-and-trees.md"),
+        include_str!("recipe_tables_and_trees.rs"),
+    ),
+    (
+        "docs/guide/recipes/work-off-the-ui-thread.md",
+        include_str!("../../../guide/recipes/work-off-the-ui-thread.md"),
+        include_str!("recipe_worker.rs"),
     ),
     (
         "docs/guide/rendering.md",

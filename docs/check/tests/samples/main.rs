@@ -6,6 +6,8 @@
 #[rustfmt::skip]
 mod accessibility;
 #[rustfmt::skip]
+mod concepts;
+#[rustfmt::skip]
 mod data_views;
 #[rustfmt::skip]
 mod devtools;
@@ -25,6 +27,16 @@ mod layout;
 mod markdown;
 #[rustfmt::skip]
 mod quick_start;
+#[rustfmt::skip]
+mod recipe_custom_drawing;
+#[rustfmt::skip]
+mod recipe_dialogs_and_menus;
+#[rustfmt::skip]
+mod recipe_settings_form;
+#[rustfmt::skip]
+mod recipe_tables_and_trees;
+#[rustfmt::skip]
+mod recipe_worker;
 #[rustfmt::skip]
 mod rendering;
 #[rustfmt::skip]

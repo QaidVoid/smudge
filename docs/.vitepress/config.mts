@@ -45,7 +45,9 @@ export default defineConfig({
           text: 'Start',
           items: [
             { text: 'Introduction', link: '/guide/introduction' },
+            { text: 'If you know immediate mode', link: '/guide/concepts' },
             { text: 'Quick start', link: '/guide/quick-start' },
+            { text: 'Upgrading Smudge', link: '/guide/upgrading' },
           ],
         },
         {
@@ -61,6 +63,16 @@ export default defineConfig({
             { text: 'Docking', link: '/guide/docking' },
             { text: 'Markdown', link: '/guide/markdown' },
             { text: 'Dynamic content', link: '/guide/dynamic-content' },
+          ],
+        },
+        {
+          text: 'Recipes',
+          items: [
+            { text: 'A settings form', link: '/guide/recipes/settings-form' },
+            { text: 'Custom drawing', link: '/guide/recipes/custom-drawing' },
+            { text: 'Dialogs and menus', link: '/guide/recipes/dialogs-and-menus' },
+            { text: 'Tables and trees', link: '/guide/recipes/tables-and-trees' },
+            { text: 'Work off the UI thread', link: '/guide/recipes/work-off-the-ui-thread' },
           ],
         },
         {
