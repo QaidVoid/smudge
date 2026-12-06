@@ -1,0 +1,7 @@
+---
+source: crates/smudge/tests/gallery.rs
+assertion_line: 305
+expression: "section_png(&state, Theme::dark(), 595.0, view::layout_section)"
+extension: png
+snapshot_kind: binary
+---

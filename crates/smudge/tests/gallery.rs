@@ -1,0 +1,643 @@
+//! Pixel snapshots of every gallery section in both themes, and proofs
+//! that a theme switch, a direction switch and the bound signal mutations
+//! repaint exactly what a full repaint and a fresh mount paint.
+//!
+//! The sections come from the example's shared view through `#[path]`, so
+//! a snapshot guards the same view the example runs. The section mounts
+//! press Tab once, so the focused specimen the example would reach holds
+//! the real keyboard focus in its snapshot.
+
+#[path = "../examples/gallery/view.rs"]
+mod view;
+
+use std::time::Duration;
+
+use insta::assert_binary_snapshot;
+use smudge::core::element::TOOLTIP_DELAY;
+use smudge::core::input::Key;
+use smudge::prelude::*;
+use smudge::widgets::{Toast, ToastKind};
+use smudge_test::Harness;
+use view::Gallery;
+
+/// The width every standard section renders at.
+const SECTION_WIDTH: f32 = 560.0;
+
+/// Shows `content` under `theme` on a fresh harness, presses Tab once so
+/// a section's first control holds the real keyboard focus, and settles
+/// with two more frames, which lazy rows need to mount.
+fn mount(
+    state: &Gallery,
+    theme: Theme,
+    width: f32,
+    height: f32,
+    content: impl Fn(&Gallery) -> Element<Panel>,
+) -> Harness {
+    TextSystem::bundled_only().install();
+    let mut harness = Harness::new(width, height, 1.0, move || {
+        panel()
+            .width(pct(100.0))
+            .height(pct(100.0))
+            .background(ColorToken::SURFACE)
+            .child(content(state))
+    });
+    harness.app().set_theme(theme);
+    harness.frame();
+    harness.press_key(Key::Tab);
+    harness.frame();
+    harness.frame();
+    harness
+}
+
+/// Renders one section of `state` under `theme` and returns its PNG.
+fn section_png(
+    state: &Gallery,
+    theme: Theme,
+    height: f32,
+    content: impl Fn(&Gallery) -> Element<Panel>,
+) -> Vec<u8> {
+    mount(state, theme, SECTION_WIDTH, height, content).png()
+}
+
+/// Mounts one specimen alone on a surface whose clear color matches the
+/// theme, so the center of its ink is the thing a proof presses.
+fn specimen_harness(
+    state: &Gallery,
+    theme: Theme,
+    width: f32,
+    height: f32,
+    content: impl Fn(&Gallery) -> Element<Panel>,
+) -> Harness {
+    TextSystem::bundled_only().install();
+    let clear = if theme == Theme::dark() {
+        Color::rgb(30, 30, 30)
+    } else {
+        Color::rgb(255, 255, 255)
+    };
+    let mut harness = Harness::with_clear_color(width, height, 1.0, clear, move || {
+        panel()
+            .width(pct(100.0))
+            .height(pct(100.0))
+            .background(ColorToken::SURFACE)
+            .child(column().padding(px(16.0)).child(content(state)))
+    });
+    harness.app().set_theme(theme);
+    harness.frame();
+    harness
+}
+
+/// The premultiplied surface color a theme paints behind everything.
+fn surface_color(theme: Theme) -> [u8; 4] {
+    if theme == Theme::dark() {
+        [30, 30, 30, 255]
+    } else {
+        [255, 255, 255, 255]
+    }
+}
+
+/// Asserts that ink covers pixels outside `anchor`, which an open popup
+/// or a shown tooltip leaves over the themed surface.
+fn assert_overlay_outside(harness: &Harness, anchor: Rect, theme: Theme) {
+    let surface = surface_color(theme);
+    let mut outside = 0;
+    for y in 0..800_u32 {
+        for x in 0..800_u32 {
+            let Some(pixel) = harness.pixel(x, y) else {
+                continue;
+            };
+            if pixel == surface {
+                continue;
+            }
+            let inside = (x as f32) >= anchor.x0
+                && (x as f32) < anchor.x1
+                && (y as f32) >= anchor.y0
+                && (y as f32) < anchor.y1;
+            if !inside {
+                outside += 1;
+            }
+        }
+    }
+    assert!(
+        outside > 20,
+        "an overlay paints outside the anchor, found {outside} pixels"
+    );
+}
+
+/// Presses the center of the harness's ink, which opens the specimen's
+/// popup through a real press, and returns the pressed anchor's bounds.
+fn press_center(harness: &mut Harness) -> Rect {
+    let bounds = harness.ink_bounds().expect("the specimen paints ink");
+    harness.click(Point {
+        x: (bounds.x0 + bounds.x1) / 2.0,
+        y: (bounds.y0 + bounds.y1) / 2.0,
+    });
+    harness.frame();
+    bounds
+}
+
+/// Shows the toasts the overlays section displays in its snapshot.
+fn seed_toasts(state: &Gallery) {
+    state
+        .toasts
+        .show_toast(Toast::new("Changes saved").kind(ToastKind::Success));
+    state
+        .toasts
+        .show_toast(Toast::new("Renamed to report.md").action("Undo", || {}));
+}
+
+#[test]
+fn the_text_section_in_the_light_theme() {
+    let state = Gallery::new();
+    assert_binary_snapshot!(
+        ".png",
+        section_png(&state, Theme::light(), 580.0, view::text_section)
+    );
+}
+
+#[test]
+fn the_text_section_in_the_dark_theme() {
+    let state = Gallery::new();
+    assert_binary_snapshot!(
+        ".png",
+        section_png(&state, Theme::dark(), 580.0, view::text_section)
+    );
+}
+
+#[test]
+fn the_buttons_section_in_the_light_theme() {
+    let state = Gallery::new();
+    assert_binary_snapshot!(
+        ".png",
+        section_png(&state, Theme::light(), 180.0, view::buttons_section)
+    );
+}
+
+#[test]
+fn the_buttons_section_in_the_dark_theme() {
+    let state = Gallery::new();
+    assert_binary_snapshot!(
+        ".png",
+        section_png(&state, Theme::dark(), 180.0, view::buttons_section)
+    );
+}
+
+#[test]
+fn the_toggles_section_in_the_light_theme() {
+    let state = Gallery::new();
+    assert_binary_snapshot!(
+        ".png",
+        section_png(&state, Theme::light(), 440.0, view::toggles_section)
+    );
+}
+
+#[test]
+fn the_toggles_section_in_the_dark_theme() {
+    let state = Gallery::new();
+    assert_binary_snapshot!(
+        ".png",
+        section_png(&state, Theme::dark(), 440.0, view::toggles_section)
+    );
+}
+
+#[test]
+fn the_values_section_in_the_light_theme() {
+    let state = Gallery::new();
+    let mut harness = mount(
+        &state,
+        Theme::light(),
+        SECTION_WIDTH,
+        390.0,
+        view::values_section,
+    );
+    ride_the_clock(&mut harness);
+    assert_binary_snapshot!(".png", harness.png());
+}
+
+#[test]
+fn the_values_section_in_the_dark_theme() {
+    let state = Gallery::new();
+    let mut harness = mount(
+        &state,
+        Theme::dark(),
+        SECTION_WIDTH,
+        390.0,
+        view::values_section,
+    );
+    ride_the_clock(&mut harness);
+    assert_binary_snapshot!(".png", harness.png());
+}
+
+/// Moves the frozen virtual clock a fixed step, so the indeterminate
+/// progress and the spinner paint mid-sweep at a deterministic spot.
+fn ride_the_clock(harness: &mut Harness) {
+    harness.advance(Duration::from_millis(400));
+    harness.frame();
+}
+
+#[test]
+fn the_choosers_section_in_the_light_theme() {
+    let state = Gallery::new();
+    assert_binary_snapshot!(
+        ".png",
+        section_png(&state, Theme::light(), 190.0, view::choosers_section)
+    );
+}
+
+#[test]
+fn the_choosers_section_in_the_dark_theme() {
+    let state = Gallery::new();
+    assert_binary_snapshot!(
+        ".png",
+        section_png(&state, Theme::dark(), 190.0, view::choosers_section)
+    );
+}
+
+#[test]
+fn the_overlays_section_in_the_light_theme() {
+    let state = Gallery::new();
+    seed_toasts(&state);
+    assert_binary_snapshot!(
+        ".png",
+        section_png(&state, Theme::light(), 465.0, view::overlays_section)
+    );
+}
+
+#[test]
+fn the_overlays_section_in_the_dark_theme() {
+    let state = Gallery::new();
+    seed_toasts(&state);
+    assert_binary_snapshot!(
+        ".png",
+        section_png(&state, Theme::dark(), 465.0, view::overlays_section)
+    );
+}
+
+#[test]
+fn the_lists_section_in_the_light_theme() {
+    let state = Gallery::new();
+    assert_binary_snapshot!(
+        ".png",
+        section_png(&state, Theme::light(), 815.0, view::lists_section)
+    );
+}
+
+#[test]
+fn the_lists_section_in_the_dark_theme() {
+    let state = Gallery::new();
+    assert_binary_snapshot!(
+        ".png",
+        section_png(&state, Theme::dark(), 815.0, view::lists_section)
+    );
+}
+
+#[test]
+fn the_layout_section_in_the_light_theme() {
+    let state = Gallery::new();
+    assert_binary_snapshot!(
+        ".png",
+        section_png(&state, Theme::light(), 595.0, view::layout_section)
+    );
+}
+
+#[test]
+fn the_layout_section_in_the_dark_theme() {
+    let state = Gallery::new();
+    assert_binary_snapshot!(
+        ".png",
+        section_png(&state, Theme::dark(), 595.0, view::layout_section)
+    );
+}
+
+#[test]
+fn the_images_section_in_the_light_theme() {
+    let state = Gallery::new();
+    assert_binary_snapshot!(
+        ".png",
+        section_png(&state, Theme::light(), 185.0, view::images_section)
+    );
+}
+
+#[test]
+fn the_images_section_in_the_dark_theme() {
+    let state = Gallery::new();
+    assert_binary_snapshot!(
+        ".png",
+        section_png(&state, Theme::dark(), 185.0, view::images_section)
+    );
+}
+
+#[test]
+fn the_text_section_in_the_right_to_left_light_theme() {
+    let state = Gallery::new();
+    let mut harness = mount(
+        &state,
+        Theme::light(),
+        SECTION_WIDTH,
+        580.0,
+        view::text_section,
+    );
+    harness
+        .app()
+        .set_writing_direction(WritingDirection::RightToLeft);
+    harness.frame();
+    assert_binary_snapshot!(".png", harness.png());
+}
+
+#[test]
+fn the_text_section_in_the_right_to_left_dark_theme() {
+    let state = Gallery::new();
+    let mut harness = mount(
+        &state,
+        Theme::dark(),
+        SECTION_WIDTH,
+        580.0,
+        view::text_section,
+    );
+    harness
+        .app()
+        .set_writing_direction(WritingDirection::RightToLeft);
+    harness.frame();
+    assert_binary_snapshot!(".png", harness.png());
+}
+
+#[test]
+fn an_open_menu_in_the_light_theme() {
+    let state = Gallery::new();
+    let mut harness = specimen_harness(&state, Theme::light(), 320.0, 205.0, view::menu_specimen);
+    let anchor = press_center(&mut harness);
+    assert_overlay_outside(&harness, anchor, Theme::light());
+    assert_binary_snapshot!(".png", harness.png());
+}
+
+#[test]
+fn an_open_menu_in_the_dark_theme() {
+    let state = Gallery::new();
+    let mut harness = specimen_harness(&state, Theme::dark(), 320.0, 205.0, view::menu_specimen);
+    let anchor = press_center(&mut harness);
+    assert_overlay_outside(&harness, anchor, Theme::dark());
+    assert_binary_snapshot!(".png", harness.png());
+}
+
+#[test]
+fn an_open_dropdown_in_the_light_theme() {
+    let state = Gallery::new();
+    let mut harness = specimen_harness(
+        &state,
+        Theme::light(),
+        320.0,
+        165.0,
+        view::dropdown_specimen,
+    );
+    let anchor = press_center(&mut harness);
+    assert_overlay_outside(&harness, anchor, Theme::light());
+    assert_binary_snapshot!(".png", harness.png());
+}
+
+#[test]
+fn an_open_dropdown_in_the_dark_theme() {
+    let state = Gallery::new();
+    let mut harness =
+        specimen_harness(&state, Theme::dark(), 320.0, 165.0, view::dropdown_specimen);
+    let anchor = press_center(&mut harness);
+    assert_overlay_outside(&harness, anchor, Theme::dark());
+    assert_binary_snapshot!(".png", harness.png());
+}
+
+#[test]
+fn an_open_color_picker_in_the_light_theme() {
+    let state = Gallery::new();
+    let mut harness = specimen_harness(&state, Theme::light(), 340.0, 420.0, view::color_specimen);
+    let anchor = press_center(&mut harness);
+    assert_overlay_outside(&harness, anchor, Theme::light());
+    assert_binary_snapshot!(".png", harness.png());
+}
+
+#[test]
+fn an_open_color_picker_in_the_dark_theme() {
+    let state = Gallery::new();
+    let mut harness = specimen_harness(&state, Theme::dark(), 340.0, 420.0, view::color_specimen);
+    let anchor = press_center(&mut harness);
+    assert_overlay_outside(&harness, anchor, Theme::dark());
+    assert_binary_snapshot!(".png", harness.png());
+}
+
+#[test]
+fn a_shown_tooltip_in_the_light_theme() {
+    let state = Gallery::new();
+    let mut harness =
+        specimen_harness(&state, Theme::light(), 420.0, 105.0, view::tooltip_specimen);
+    let anchor = show_tooltip(&mut harness);
+    assert_overlay_outside(&harness, anchor, Theme::light());
+    assert_binary_snapshot!(".png", harness.png());
+}
+
+#[test]
+fn a_shown_tooltip_in_the_dark_theme() {
+    let state = Gallery::new();
+    let mut harness = specimen_harness(&state, Theme::dark(), 420.0, 105.0, view::tooltip_specimen);
+    let anchor = show_tooltip(&mut harness);
+    assert_overlay_outside(&harness, anchor, Theme::dark());
+    assert_binary_snapshot!(".png", harness.png());
+}
+
+/// Rests the pointer on the specimen long enough for its tooltip to open,
+/// and returns the hovered anchor's bounds.
+fn show_tooltip(harness: &mut Harness) -> Rect {
+    let bounds = harness.ink_bounds().expect("the specimen paints ink");
+    harness.move_to(Point {
+        x: (bounds.x0 + bounds.x1) / 2.0,
+        y: (bounds.y0 + bounds.y1) / 2.0,
+    });
+    harness.frame();
+    harness.advance(TOOLTIP_DELAY + Duration::from_millis(120));
+    harness.frame();
+    bounds
+}
+
+#[test]
+fn an_open_dialog_in_the_light_theme() {
+    let state = Gallery::new();
+    let mut harness = specimen_harness(&state, Theme::light(), 480.0, 280.0, view::dialog_specimen);
+    let anchor = press_center(&mut harness);
+    assert_overlay_outside(&harness, anchor, Theme::light());
+    assert_binary_snapshot!(".png", harness.png());
+}
+
+#[test]
+fn an_open_dialog_in_the_dark_theme() {
+    let state = Gallery::new();
+    let mut harness = specimen_harness(&state, Theme::dark(), 480.0, 280.0, view::dialog_specimen);
+    let anchor = press_center(&mut harness);
+    assert_overlay_outside(&harness, anchor, Theme::dark());
+    assert_binary_snapshot!(".png", harness.png());
+}
+
+/// The page the damage proofs run over, wide enough for every section.
+const PAGE_WIDTH: f32 = 900.0;
+const PAGE_HEIGHT: f32 = 4200.0;
+
+/// Mounts the whole gallery page under one theme and lets its lazy rows
+/// and views settle.
+fn page_mount(state: &Gallery, theme: Theme) -> Harness {
+    TextSystem::bundled_only().install();
+    let mut harness = Harness::new(PAGE_WIDTH, PAGE_HEIGHT, 1.0, || view::gallery_page(state));
+    harness.app().set_theme(theme);
+    harness.frame();
+    harness.frame();
+    harness
+}
+
+#[test]
+fn switching_the_theme_repaints_exactly_what_a_fresh_mount_paints() {
+    let state = Gallery::new();
+    TextSystem::bundled_only().install();
+    let dark = state.dark.clone();
+    let mut harness = Harness::new(PAGE_WIDTH, PAGE_HEIGHT, 1.0, || view::gallery_page(&state));
+    harness.app().bind_theme(move || {
+        if dark.get() {
+            Theme::dark()
+        } else {
+            Theme::light()
+        }
+    });
+    harness.frame();
+
+    state.dark.set(true);
+    let report = harness.frame();
+    assert!(!report.full, "a theme switch repaints through damage");
+    assert!(
+        !report.damage.is_empty(),
+        "a theme switch damages something"
+    );
+    harness.assert_matches_full_repaint();
+    harness.assert_matches(&page_mount(&state, Theme::dark()));
+
+    state.dark.set(false);
+    let back = harness.frame();
+    assert!(!back.full, "a theme switch back repaints through damage");
+    assert!(
+        !back.damage.is_empty(),
+        "a theme switch back damages something"
+    );
+    harness.assert_matches_full_repaint();
+    harness.assert_matches(&page_mount(&state, Theme::light()));
+}
+
+#[test]
+fn switching_the_direction_repaints_exactly_what_a_fresh_mount_paints() {
+    let state = Gallery::new();
+    TextSystem::bundled_only().install();
+    let mut harness = Harness::new(PAGE_WIDTH, PAGE_HEIGHT, 1.0, || view::gallery_page(&state));
+    harness.app().set_theme(Theme::light());
+    harness.frame();
+    harness.frame();
+
+    state.rtl.set(true);
+    let report = harness.frame();
+    assert!(!report.full, "a direction switch repaints through damage");
+    assert!(
+        !report.damage.is_empty(),
+        "a direction switch damages something"
+    );
+    harness.assert_matches_full_repaint();
+
+    harness.assert_matches(&page_mount(&state, Theme::light()));
+}
+
+#[test]
+fn bound_mutations_repaint_exactly_what_a_full_repaint_paints() {
+    let state = Gallery::new();
+    let mut harness = mount(
+        &state,
+        Theme::light(),
+        SECTION_WIDTH,
+        440.0,
+        view::toggles_section,
+    );
+    let rest = harness.png();
+
+    state.daily.set(false);
+    harness.frame();
+    harness.assert_matches_full_repaint();
+    let unchecked = harness.png();
+    assert_ne!(unchecked, rest, "an unchecked box changes pixels");
+
+    state.plan.set(view::Plan::Free);
+    harness.frame();
+    harness.assert_matches_full_repaint();
+    let picked = harness.png();
+    assert_ne!(picked, unchecked, "a picked radio changes pixels");
+
+    state.locked.set(false);
+    harness.frame();
+    harness.assert_matches_full_repaint();
+    let unlocked = harness.png();
+    assert_ne!(unlocked, picked, "a lock flip changes pixels");
+
+    state.daily.set(true);
+    state.plan.set(view::Plan::Team);
+    state.locked.set(true);
+    harness.frame();
+    harness.assert_matches_full_repaint();
+    assert_eq!(harness.png(), rest, "the round trip returns to rest");
+}
+
+#[test]
+fn folding_a_section_relays_out_and_matches_a_full_repaint() {
+    let state = Gallery::new();
+    let mut harness = mount(
+        &state,
+        Theme::light(),
+        SECTION_WIDTH,
+        815.0,
+        view::lists_section,
+    );
+    let unfolded = harness.png();
+
+    state.details_open.set(false);
+    let report = harness.frame();
+    assert!(report.layout_ran, "a fold relays out");
+    assert!(!report.damage.is_empty(), "a fold damages something");
+    harness.assert_matches_full_repaint();
+    assert_ne!(harness.png(), unfolded, "a fold changes pixels");
+}
+
+#[test]
+fn the_values_section_paints_the_same_pixels_on_two_mounts() {
+    let first = Gallery::new();
+    let one = mount(
+        &first,
+        Theme::light(),
+        SECTION_WIDTH,
+        390.0,
+        view::values_section,
+    );
+    let second = Gallery::new();
+    let two = mount(
+        &second,
+        Theme::light(),
+        SECTION_WIDTH,
+        390.0,
+        view::values_section,
+    );
+    assert_eq!(one.png(), two.png(), "two mounts paint the same pixels");
+}
+
+#[test]
+fn the_spinner_rides_the_harness_clock() {
+    let state = Gallery::new();
+    let mut harness = mount(
+        &state,
+        Theme::light(),
+        SECTION_WIDTH,
+        390.0,
+        view::values_section,
+    );
+    let before = harness.png();
+    harness.advance(Duration::from_millis(500));
+    assert_ne!(
+        harness.png(),
+        before,
+        "half a second of clock moves the spinner"
+    );
+}

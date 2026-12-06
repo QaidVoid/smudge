@@ -1,0 +1,7 @@
+---
+source: crates/smudge/tests/gallery.rs
+assertion_line: 213
+expression: harness.png()
+extension: png
+snapshot_kind: binary
+---
