@@ -1,6 +1,6 @@
 ---
 source: crates/smudge/tests/gallery.rs
-assertion_line: 169
+assertion_line: 170
 expression: "section_png(&state, Theme::light(), 180.0, view::buttons_section)"
 extension: png
 snapshot_kind: binary

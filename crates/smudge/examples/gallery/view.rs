@@ -122,7 +122,7 @@ pub(crate) struct Gallery {
     pub(crate) locked: RwSignal<bool>,
     /// Whether every flag-driven invalid specimen is marked rejected.
     pub(crate) rejected: RwSignal<bool>,
-    /// The name the inputs share.
+    /// The name in the editable name field.
     pub(crate) name: RwSignal<String>,
     /// The address the invalid input shows, seeded half typed.
     pub(crate) email: RwSignal<String>,
@@ -400,8 +400,8 @@ fn stack_of(groups: impl IntoIterator<Item = impl IntoElement>) -> Element<Panel
 
 /// The labels, rich text and field specimens.
 pub(crate) fn text_section(g: &Gallery) -> Element<Panel> {
-    let invalid_input = g.email.clone();
-    let disabled_input = g.name.clone();
+    let invalid_input = RwSignal::new(String::from("ada@"));
+    let disabled_input = RwSignal::new(String::from("Ada Lovelace"));
     card(
         "Text",
         stack_of([
@@ -456,6 +456,16 @@ pub(crate) fn text_section(g: &Gallery) -> Element<Panel> {
     )
 }
 
+/// The gallery's outlined button, with room for a keyboard focus ring.
+fn gallery_button(text: &str) -> Element<Panel> {
+    button(text)
+        .padding_xy(Size::new(16.0, 8.0))
+        .min_height(px(36.0))
+        .justify_content(Justify::Center)
+        .align_items(Align::Center)
+        .border_color(ColorToken::BORDER)
+}
+
 /// The button and link specimens.
 pub(crate) fn buttons_section(g: &Gallery) -> Element<Panel> {
     card(
@@ -464,13 +474,15 @@ pub(crate) fn buttons_section(g: &Gallery) -> Element<Panel> {
             group(
                 "Buttons",
                 spread([
-                    button("Save"),
-                    button("Publish").primary(),
-                    button("Disabled")
+                    gallery_button("Save"),
+                    gallery_button("Publish")
+                        .primary()
+                        .border_color(ColorToken::ACCENT),
+                    gallery_button("Disabled")
                         .disabled(when(g.locked.clone()))
                         .disabled_style(|patch| patch.opacity(0.5))
                         .accessible_label("Disabled button"),
-                    button("Rejected")
+                    gallery_button("Rejected")
                         .invalid(when(g.rejected.clone()))
                         .invalid_style(|patch| patch.border_color(ColorToken::ERROR))
                         .accessible_label("Invalid button"),
@@ -500,13 +512,13 @@ pub(crate) fn toggles_section(g: &Gallery) -> Element<Panel> {
                 spread([
                     checkbox("Daily digest", g.daily.clone()),
                     checkbox("Weekly digest", g.digest.clone()),
-                    checkbox("Locked off", g.bluetooth.clone())
+                    checkbox("Locked off", RwSignal::new(false))
                         .disabled(when(g.locked.clone()))
                         .accessible_label("Disabled unchecked box"),
-                    checkbox("Locked on", g.wifi.clone())
+                    checkbox("Locked on", RwSignal::new(true))
                         .disabled(when(g.locked.clone()))
                         .accessible_label("Disabled checked box"),
-                    checkbox("Rejected", g.autosave.clone())
+                    checkbox("Rejected", RwSignal::new(true))
                         .invalid(when(g.rejected.clone()))
                         .invalid_style(|patch| patch.border_color(ColorToken::ERROR))
                         .accessible_label("Invalid checkbox"),
@@ -517,10 +529,10 @@ pub(crate) fn toggles_section(g: &Gallery) -> Element<Panel> {
                 spread([
                     switch("Bluetooth", g.bluetooth.clone()),
                     switch("Wi-Fi", g.wifi.clone()),
-                    switch("Locked hotspot", g.daily.clone())
+                    switch("Locked hotspot", RwSignal::new(true))
                         .disabled(when(g.locked.clone()))
                         .accessible_label("Disabled switch"),
-                    switch("Rejected firewall", g.digest.clone())
+                    switch("Rejected firewall", RwSignal::new(false))
                         .invalid(when(g.rejected.clone()))
                         .invalid_style(|patch| patch.border_color(ColorToken::ERROR))
                         .accessible_label("Invalid switch"),
@@ -757,11 +769,11 @@ pub(crate) fn overlays_section(g: &Gallery) -> Element<Panel> {
             group(
                 "Toasts",
                 spread([
-                    button("Report a save").on_press({
+                    gallery_button("Report a save").on_press({
                         let toasts = g.toasts.clone();
                         move || toasts.show_kind(ToastKind::Success, "Changes saved")
                     }),
-                    button("Report a failure").on_press({
+                    gallery_button("Report a failure").on_press({
                         let toasts = g.toasts.clone();
                         move || toasts.show_kind(ToastKind::Error, "The save failed")
                     }),
@@ -774,7 +786,7 @@ pub(crate) fn overlays_section(g: &Gallery) -> Element<Panel> {
 
 /// The tooltip specimen, whose tooltip opens after the pointer rests on it.
 pub(crate) fn tooltip_specimen(_g: &Gallery) -> Element<Panel> {
-    button("Rest here")
+    gallery_button("Rest here")
         .tooltip_text("The gallery rests a tooltip on this button")
         .accessible_description("The gallery rests a tooltip on this button")
 }
@@ -820,7 +832,7 @@ pub(crate) fn dialog_specimen(g: &Gallery) -> Element<Panel> {
                 width: 0.0,
                 height: 8.0,
             })
-            .child(button("Delete the draft").on_press(move || open.set(true)))
+            .child(gallery_button("Delete the draft").on_press(move || open.set(true)))
             .child(modal(content_open, move || {
                 let cancel = cancel.clone();
                 let delete = delete.clone();
@@ -842,10 +854,11 @@ pub(crate) fn dialog_specimen(g: &Gallery) -> Element<Panel> {
                                 width: 8.0,
                                 height: 0.0,
                             })
-                            .child(button("Cancel").on_press(move || cancel.set(false)))
+                            .child(gallery_button("Cancel").on_press(move || cancel.set(false)))
                             .child(
-                                button("Delete")
+                                gallery_button("Delete")
                                     .primary()
+                                    .border_color(ColorToken::ACCENT)
                                     .on_press(move || delete.set(false)),
                             ),
                     )

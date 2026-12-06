@@ -1,6 +1,6 @@
 ---
 source: crates/smudge/tests/gallery.rs
-assertion_line: 488
+assertion_line: 473
 expression: harness.png()
 extension: png
 snapshot_kind: binary

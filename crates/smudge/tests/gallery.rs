@@ -15,6 +15,7 @@ use std::time::Duration;
 use insta::assert_binary_snapshot;
 use smudge::core::element::TOOLTIP_DELAY;
 use smudge::core::input::Key;
+use smudge::core::semantics::{Checked, Role};
 use smudge::prelude::*;
 use smudge::widgets::{Toast, ToastKind};
 use smudge_test::Harness;
@@ -542,6 +543,56 @@ fn switching_the_direction_repaints_exactly_what_a_fresh_mount_paints() {
     harness.assert_matches_full_repaint();
 
     harness.assert_matches(&page_mount(&state, Theme::light()));
+}
+
+#[test]
+fn clicking_a_gallery_toggle_leaves_the_other_toggles_unchanged() {
+    let state = Gallery::new();
+    let mut harness = mount(
+        &state,
+        Theme::light(),
+        SECTION_WIDTH,
+        440.0,
+        view::toggles_section,
+    );
+    let toggles: Vec<_> = harness
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .filter(|node| matches!(node.role, Role::CheckBox | Role::Switch))
+        .collect();
+    for name in ["Wi-Fi", "Bluetooth", "Daily digest", "Weekly digest"] {
+        let target = toggles
+            .iter()
+            .find(|node| node.label.as_deref() == Some(name))
+            .expect("the toggle is present");
+        harness.click(Point {
+            x: (target.bounds.x0 + target.bounds.x1) / 2.0,
+            y: (target.bounds.y0 + target.bounds.y1) / 2.0,
+        });
+        harness.frame();
+        for toggle in &toggles {
+            let node = harness
+                .app()
+                .semantics_node(toggle.id)
+                .expect("the toggle remains mounted");
+            let expected = if toggle.id == target.id {
+                Some(Checked::from(toggle.checked == Some(Checked::False)))
+            } else {
+                toggle.checked
+            };
+            assert_eq!(
+                node.checked, expected,
+                "after clicking {name}: {:?}",
+                node.label
+            );
+        }
+        harness.click(Point {
+            x: (target.bounds.x0 + target.bounds.x1) / 2.0,
+            y: (target.bounds.y0 + target.bounds.y1) / 2.0,
+        });
+        harness.frame();
+    }
 }
 
 #[test]
