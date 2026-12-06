@@ -442,27 +442,22 @@ pub(super) fn wait_for_images(harness: &mut Harness, done: &Receiver<()>, source
 #[cfg(feature = "png")]
 #[test]
 fn a_cached_raster_preview_never_satisfies_a_full_resolution_request() {
-    let mut bytes = Vec::new();
-    let mut encoder = png::Encoder::new(&mut bytes, 4097, 4097);
-    encoder.set_color(png::ColorType::Grayscale);
-    encoder.set_compression(png::Compression::Fast);
-    let mut writer = encoder.write_header().expect("write a PNG header");
-    writer
-        .write_image_data(&vec![128; 4097 * 4097])
-        .expect("write the grayscale raster");
-    writer.finish().expect("finish writing PNG");
-
+    let bytes = png_bytes(1, 1, Some(&[128, 0, 0, 255]));
     let mut harness = Harness::new(4.0, 4.0, 1.0, panel);
     let done = wake_when_done(&mut harness);
-    let preview = in_app(&mut harness, || load_image_bytes_preview(bytes.as_slice()));
+    let load_preview = || load_image_bytes_preview(bytes.as_slice());
+    let preview = in_app(&mut harness, load_preview);
     wait_for_images(&mut harness, &done, std::slice::from_ref(&preview));
-    let image = preview.image().expect("the preview fits the pixel budget");
-    assert_eq!(image.natural_size(), (4097, 4097));
-    assert_eq!((image.width(), image.height()), (4096, 4096));
+    let image = preview.image().expect("the preview decoded");
+    let hit = in_app(&mut harness, load_preview);
+    assert_eq!(hit.image().expect("the preview is cached").id(), image.id());
 
     let full = in_app(&mut harness, || load_image_bytes(bytes.as_slice()));
+    assert_eq!(full.state(), LoadState::Loading);
     wait_for_images(&mut harness, &done, std::slice::from_ref(&full));
-    assert_eq!(full.state(), LoadState::Failed(ImageError::TooLarge));
+    let full = full.image().expect("the full image decoded separately");
+    assert_eq!(full.pixels(), image.pixels());
+    assert_ne!(full.id(), image.id());
 }
 
 #[cfg(feature = "svg")]
