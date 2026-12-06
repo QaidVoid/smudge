@@ -2,16 +2,17 @@
 //! running app reads back whenever it changes.
 //!
 //! One line sets one token of the theme: a color as `#rrggbb` or
-//! `#rrggbbaa`, or a corner radius as a plain number of logical pixels. The
-//! token names are the keys of [`Theme::colors`] and [`Theme::radii`]. Blank
-//! lines and everything after a `#` that starts a line are ignored. A line
-//! that names no token of the theme, or whose value does not parse, is
-//! skipped and reported.
+//! `#rrggbbaa`, or a corner radius or spacing as a plain number of logical
+//! pixels. The token names are the keys of [`Theme::colors`], [`Theme::radii`]
+//! and [`Theme::space`]. Use distinct names across the three maps. Blank
+//! lines and lines starting with `#` are ignored. A line that names no token
+//! of the theme, or whose value does not parse, is skipped and reported.
 //!
 //! ```text
 //! # A warmer accent.
 //! accent = #e07a3a
-//! radius_md = 10
+//! medium = 10
+//! space_medium = 12
 //! ```
 
 use std::cell::RefCell;
@@ -41,7 +42,7 @@ thread_local! {
 ///
 /// The app binds the same signal with
 /// [`App::bind_theme`](smudge_core::app::App::bind_theme), so an edit
-/// recolors it within a quarter of a second. The file is polled on the app's
+/// updates it within a quarter of a second. The file is polled on the app's
 /// own thread, from a timer of the owner that calls this, so call it from
 /// the app's build or its configuration. Each read starts from the theme the
 /// signal held when watching began, so a line deleted from the file puts its
@@ -104,9 +105,13 @@ pub fn apply_theme_file(text: &str, theme: &mut Theme) -> Vec<String> {
                     "line {number}: `{value}` is not a color like #rrggbb or #rrggbbaa"
                 )),
             }
-        } else if let Some(radius) = theme.radii.get_mut(token) {
+        } else if let Some(length) = theme
+            .radii
+            .get_mut(token)
+            .or_else(|| theme.space.get_mut(token))
+        {
             match value.parse::<f32>() {
-                Ok(parsed) if parsed.is_finite() => *radius = parsed,
+                Ok(parsed) if parsed.is_finite() => *length = parsed,
                 _ => skipped.push(format!("line {number}: `{value}` is not a number")),
             }
         } else {
@@ -116,8 +121,8 @@ pub fn apply_theme_file(text: &str, theme: &mut Theme) -> Vec<String> {
     skipped
 }
 
-/// Writes `theme` in the theme file format: its colors and then its radii,
-/// each sorted by token.
+/// Writes `theme` in the theme file format: its colors, radii and spacing,
+/// with each group sorted by token.
 pub fn theme_file(theme: &Theme) -> String {
     let mut text = String::from("# Colors, as #rrggbb or #rrggbbaa.\n");
     let mut colors: Vec<_> = theme.colors.iter().collect();
@@ -133,11 +138,16 @@ pub fn theme_file(theme: &Theme) -> String {
         }
         text.push('\n');
     }
-    text.push_str("# Corner radii, in logical pixels.\n");
-    let mut radii: Vec<_> = theme.radii.iter().collect();
-    radii.sort_by_key(|(token, _)| **token);
-    for (token, radius) in radii {
-        let _ = writeln!(text, "{token} = {radius}");
+    for (heading, values) in [
+        ("# Corner radii, in logical pixels.\n", &theme.radii),
+        ("# Spacing, in logical pixels.\n", &theme.space),
+    ] {
+        text.push_str(heading);
+        let mut values: Vec<_> = values.iter().collect();
+        values.sort_by_key(|(token, _)| **token);
+        for (token, value) in values {
+            let _ = writeln!(text, "{token} = {value}");
+        }
     }
     text
 }

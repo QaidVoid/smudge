@@ -1,6 +1,6 @@
 use smudge_core::geometry::Color;
 use smudge_core::style::{Align, Edges, Length, Style};
-use smudge_core::theme::{ColorToken, CornerRadii};
+use smudge_core::theme::{ColorToken, CornerRadii, SpaceToken, Spacing};
 
 use super::style_lines;
 
@@ -12,10 +12,14 @@ fn only_the_properties_that_differ_from_the_default_are_listed() {
     style.layout.width = Length::Px(120.0);
     style.layout.height = Length::Percent(50.0);
     style.layout.padding = Edges {
-        top: Length::Px(4.0),
-        right: Length::Px(8.0),
-        bottom: Length::Px(4.0),
-        left: Length::Px(8.0),
+        top: Length::Px(4.0).into(),
+        right: Length::Px(8.0).into(),
+        bottom: Length::Px(4.0).into(),
+        left: Length::Px(8.0).into(),
+    };
+    style.layout.gap = Spacing {
+        width: Length::Px(6.0).into(),
+        height: Length::Px(2.0).into(),
     };
     style.layout.border_width = Edges::all(1.0);
     style.layout.align_self = Some(Align::Center);
@@ -29,12 +33,39 @@ fn only_the_properties_that_differ_from_the_default_are_listed() {
             ("width", String::from("120px")),
             ("height", String::from("50%")),
             ("padding", String::from("4px 8px")),
+            ("gap", String::from("2px 6px")),
             ("align self", String::from("Center")),
             ("border", String::from("1px")),
             ("background", String::from("#10203080")),
             ("text color", String::from("theme accent")),
             ("underline", String::from("on")),
             ("radius", String::from("6px")),
+        ]
+    );
+}
+
+#[test]
+fn spacing_lines_show_the_token_name_alongside_literal_values() {
+    let mut style = Style::default();
+    let small = SpaceToken::SMALL;
+    let medium = SpaceToken::MEDIUM;
+    style.layout.padding = Edges::all(small.into());
+    style.layout.margin = Edges {
+        top: medium.into(),
+        right: Length::Percent(5.0).into(),
+        bottom: medium.into(),
+        left: Length::Percent(5.0).into(),
+    };
+    style.layout.gap = Spacing {
+        width: small.into(),
+        height: Length::Px(4.0).into(),
+    };
+    assert_eq!(
+        style_lines(&style),
+        [
+            ("padding", format!("theme {}", small.0)),
+            ("margin", format!("theme {} 5%", medium.0)),
+            ("gap", format!("4px theme {}", small.0)),
         ]
     );
 }

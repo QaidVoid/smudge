@@ -10,8 +10,8 @@
 
 use std::rc::Rc;
 
-use crate::geometry::{Point, Size};
-use crate::theme::{ColorValue, CornerRadii};
+use crate::geometry::Point;
+use crate::theme::{ColorValue, CornerRadii, LengthValue, Spacing, Theme};
 
 /// A length along one axis.
 ///
@@ -298,11 +298,11 @@ pub struct LayoutProps {
     /// Upper bound for [`LayoutProps::height`].
     pub max_height: Length,
     /// Space between the node's edge and its children.
-    pub padding: Edges<Length>,
+    pub padding: Edges<LengthValue>,
     /// Space around the node, outside its border.
-    pub margin: Edges<Length>,
+    pub margin: Edges<LengthValue>,
     /// Space between adjacent children.
-    pub gap: Size,
+    pub gap: Spacing,
     /// Cross axis alignment for this node's children. `None` leaves the layout
     /// engine's default, which stretches children across the cross axis.
     /// In a [`Display::Block`] node it lines the children up across the
@@ -363,9 +363,9 @@ impl Default for LayoutProps {
             min_height: Length::Auto,
             max_width: Length::Auto,
             max_height: Length::Auto,
-            padding: Edges::all(Length::px(0.0)),
-            margin: Edges::all(Length::px(0.0)),
-            gap: Size::default(),
+            padding: Edges::all(Length::px(0.0).into()),
+            margin: Edges::all(Length::px(0.0).into()),
+            gap: Spacing::all(Length::px(0.0)),
             align_items: None,
             align_self: None,
             justify_content: None,
@@ -382,6 +382,31 @@ impl Default for LayoutProps {
 }
 
 impl LayoutProps {
+    fn spacing_values(&self) -> [LengthValue; 10] {
+        [
+            self.padding.top,
+            self.padding.right,
+            self.padding.bottom,
+            self.padding.left,
+            self.margin.top,
+            self.margin.right,
+            self.margin.bottom,
+            self.margin.left,
+            self.gap.width,
+            self.gap.height,
+        ]
+    }
+
+    /// Whether any spacing token resolves to a different length in layout.
+    pub(crate) fn spacing_changed(&self, old: &Theme, new: &Theme) -> bool {
+        self.spacing_values().into_iter().any(|value| match value {
+            LengthValue::Literal(_) => false,
+            LengthValue::Token(token) => {
+                bounded_or(old.space(token), 0.0) != bounded_or(new.space(token), 0.0)
+            }
+        })
+    }
+
     /// Converts these properties to the layout engine's style.
     ///
     /// Percentages are divided by 100, so [`Length::pct`] with `50.0` becomes
@@ -389,7 +414,7 @@ impl LayoutProps {
     /// automatic value, which is padding and gap, becomes zero. Every length
     /// and number is held within [`LAYOUT_LIMIT`], and one that is not a
     /// number becomes the property's default, as [`Length`] describes.
-    pub(crate) fn to_taffy(&self, direction: WritingDirection) -> taffy::Style {
+    pub(crate) fn to_taffy(&self, direction: WritingDirection, theme: &Theme) -> taffy::Style {
         let overflow = match self.overflow {
             Overflow::Visible => taffy::Overflow::Visible,
             Overflow::Clip => taffy::Overflow::Clip,
@@ -435,11 +460,13 @@ impl LayoutProps {
             width: to_length_percentage_auto(self.max_width),
             height: to_length_percentage_auto(self.max_height),
         };
-        style.padding = to_taffy_edges(self.padding, to_length_percentage);
-        style.margin = to_taffy_edges(self.margin, to_margin);
+        style.padding = to_taffy_edges(self.padding, |value| {
+            to_length_percentage(value.resolve(theme))
+        });
+        style.margin = to_taffy_edges(self.margin, |value| to_margin(value.resolve(theme)));
         style.gap = taffy::Size {
-            width: taffy::LengthPercentage::length(bounded_or(self.gap.width, 0.0)),
-            height: taffy::LengthPercentage::length(bounded_or(self.gap.height, 0.0)),
+            width: to_length_percentage(self.gap.width.resolve(theme)),
+            height: to_length_percentage(self.gap.height.resolve(theme)),
         };
         style.align_items = match self.align_items {
             None => taffy::AlignItems::NORMAL,

@@ -1609,7 +1609,7 @@ impl WidgetTree {
         direction: WritingDirection,
         parent: Option<WidgetId>,
     ) -> taffy::Style {
-        let mut style = layout.to_taffy(direction);
+        let mut style = layout.to_taffy(direction, &self.theme);
         if parent
             .and_then(|parent| self.nodes.get(parent))
             .is_some_and(|parent| parent.resolved.layout.display == Display::Block)
@@ -1733,7 +1733,8 @@ impl WidgetTree {
     }
 
     /// Replaces the theme and marks every node whose last paint resolved a
-    /// value from the theme for repainting.
+    /// value from the theme for repainting. A node whose active spacing
+    /// resolves differently is marked for layout.
     ///
     /// Nodes whose paint consults no token paint the same pixels under any
     /// theme, so they are left alone. An equal theme marks nothing. Which
@@ -1742,7 +1743,18 @@ impl WidgetTree {
         if theme == self.theme {
             return;
         }
-        self.theme = theme;
+        let old = std::mem::replace(&mut self.theme, theme);
+        if old.space != self.theme.space {
+            let changed: Vec<_> = self
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.resolved.layout.spacing_changed(&old, &self.theme))
+                .map(|(id, _)| id)
+                .collect();
+            for id in changed {
+                self.sync_layout_style(id);
+            }
+        }
         let marked: Vec<WidgetId> = self
             .nodes
             .iter()

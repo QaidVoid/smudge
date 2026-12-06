@@ -52,7 +52,7 @@ let form = column()
 
 ## Lengths
 
-Sizes and spacing take a `Length`:
+Sizes take a `Length`. Spacing also accepts fixed lengths and can use [theme tokens](/guide/styling#spacing-tokens):
 
 | Builder | Meaning |
 |---|---|
@@ -77,7 +77,7 @@ A panel lays its children out along its direction, which is a row unless you cal
 | Method | What it controls |
 |---|---|
 | `direction(Direction::Row)`, `.row()`, `.column()` | The main axis. |
-| `gap(8.0)` or `gap(Size::new(width, height))` | Space between adjacent children, in logical pixels. A single value sets both axes. |
+| `gap(8.0)` or `gap(SpaceToken::MEDIUM)` | Space between adjacent children. A single value sets both axes. Use `Size::new(width, height)` for different fixed pixel values or `Spacing::xy` for tokens on either axis. |
 | `align_items(Align::...)` | Cross-axis placement: `Start`, `Center`, `End` or `Stretch`. |
 | `align_self(Align::...)` | A child's own cross-axis placement, over its parent's `align_items`. |
 | `justify_content(Justify::...)` | Main-axis placement: `Start`, `Center`, `End` or `SpaceBetween`. |

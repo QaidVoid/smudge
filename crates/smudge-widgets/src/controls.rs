@@ -15,7 +15,7 @@ use smudge_core::path::{LineCap, LineJoin, Path, PathPaint, Stroke};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Checked, Role, Semantics, ValueRange};
 use smudge_core::style::{Align, Edges, Justify, Length, WritingDirection, pct, px};
-use smudge_core::theme::{ColorToken, ColorValue, RadiusToken};
+use smudge_core::theme::{ColorToken, ColorValue, RadiusToken, SpaceToken, Spacing};
 use smudge_core::timer::{self, TimerHandle};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{MeasureInput, PaintCx, Panel, Widget, panel};
@@ -1191,10 +1191,9 @@ impl IntoElement for NumberField {
         let (track_focus, wheel_focus) = (focused.clone(), focused);
         // The wheel's distance not yet turned into a step.
         let turned = Rc::new(Cell::new(0.0_f32));
-        let mut surface = row().grow(1.0).padding_xy(Size {
-            width: 8.0,
-            height: 4.0,
-        });
+        let mut surface = row()
+            .grow(1.0)
+            .padding_xy(Spacing::xy(SpaceToken::MEDIUM, SpaceToken::SMALL));
         if let Some(drag) = drag {
             let (press_drag, move_drag, up_drag, ended_drag) = (
                 Rc::clone(&drag),

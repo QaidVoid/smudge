@@ -1,6 +1,6 @@
 # Styling and themes
 
-<p class="lead">Style is set with builder methods on the element. Colors and radii can be fixed values, theme tokens, or closures over signals, and interaction states are written as small patches.</p>
+<p class="lead">Style is set with builder methods on the element. Colors, radii, and spacing can be fixed values, theme tokens, or closures over signals, and interaction states are written as small patches.</p>
 
 ## Paint properties
 
@@ -84,7 +84,7 @@ Layers paint in array order. The first layer is lowest, so the wide shadow above
 
 ## Theme tokens
 
-A token names a role instead of a color. It resolves against the current theme when the node paints, so switching the theme repaints every node that uses a token and nothing else.
+A token names a role instead of a fixed value. Colors and radii resolve against the current theme at paint time. Spacing tokens resolve at layout time. A spacing change invalidates layout where the active style uses a token whose value changed. Parents and siblings can still move to accommodate the new sizes.
 
 ```rust
 let surface = panel()
@@ -109,6 +109,24 @@ let surface = panel()
 The four kind colors mark a success, something to know, a warning and a failure, and each `*_SURFACE` is the background for content of that kind, a tint of its color mixed over the surface color that text in the `TEXT` color reads on. A toast of a kind uses them for its border and background.
 
 The built-in widgets use tokens throughout, so they follow the theme with no extra code. `Theme::light()` and `Theme::dark()` are the two built-in themes. A theme of your own sets each color with `Color::rgb`, `Color::rgba`, `Color::hsl` or `Color::hsla`, so a palette written as hue, saturation and lightness goes in as it is.
+
+### Spacing tokens
+
+`SpaceToken::SMALL`, `MEDIUM`, and `LARGE` are 4, 8, and 12 logical pixels in both built-in themes. Use them for `padding`, `margin`, or `gap` to give the app a consistent spacing scale. Fixed values still work. Use `Spacing::xy` when the horizontal and vertical values differ:
+
+```rust
+let form = column()
+    .padding(SpaceToken::LARGE)
+    .gap(SpaceToken::MEDIUM)
+    .margin(SpaceToken::SMALL)
+    .child(button("Save").padding_xy(Spacing::xy(SpaceToken::LARGE, px(6.0))));
+
+let mut compact = Theme::light();
+compact.space.insert(SpaceToken::LARGE.0, 8.0);
+compact.space.insert(SpaceToken::MEDIUM.0, 4.0);
+```
+
+Pass `compact` to `App::set_theme` or return it from a theme binding. The form's padding and gap get smaller, as does the button's horizontal padding. Its fixed vertical padding stays at 6 logical pixels. A custom spacing token uses zero until the app installs a theme that defines it.
 
 ### Switching the theme
 
@@ -219,7 +237,7 @@ A moving node repaints alone, with no layout. The window keeps drawing frames wh
 let tags = row()
     .gap(6.0)
     .style_children(|style| {
-        style.layout.padding = Edges::all(px(4.0));
+        style.layout.padding = Edges::all(SpaceToken::SMALL.into());
         style.paint.background = Some(ColorToken::SURFACE_HOVER.into());
     })
     .children(["rust", "gui", "cpu"].map(label));

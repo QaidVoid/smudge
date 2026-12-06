@@ -41,7 +41,7 @@ use std::rc::Rc;
 
 use crate::geometry::Size;
 use crate::style::{Align, Direction, Edges, Justify, Length, Overflow, Position, Style};
-use crate::theme::{ColorValue, CornerRadii, RadiusValue};
+use crate::theme::{ColorValue, CornerRadii, LengthValue, RadiusValue, Spacing};
 
 use crate::tree::interaction::Interaction;
 
@@ -129,26 +129,30 @@ impl PatchBuilder {
         self.push(move |style| style.layout.max_height = height)
     }
 
-    /// Sets the same padding on all four sides. This takes part in layout.
-    pub fn padding(self, padding: Length) -> Self {
+    /// Sets the same padding on all four sides from a length or a theme token.
+    pub fn padding(self, padding: impl Into<LengthValue>) -> Self {
+        let padding = padding.into();
         self.push(move |style| style.layout.padding = Edges::all(padding))
     }
 
     /// Sets the horizontal padding from `width` and the vertical padding from
-    /// `height`. This takes part in layout.
-    pub fn padding_xy(self, padding: Size) -> Self {
+    /// `height`. Each axis can have a length or a theme token.
+    pub fn padding_xy(self, padding: impl Into<Spacing>) -> Self {
+        let padding = padding.into();
         self.push(move |style| {
-            style.layout.padding = Edges::xy(Length::px(padding.width), Length::px(padding.height));
+            style.layout.padding = Edges::xy(padding.width, padding.height);
         })
     }
 
-    /// Sets the same margin on all four sides. This takes part in layout.
-    pub fn margin(self, margin: Length) -> Self {
+    /// Sets the same margin on all four sides from a length or a theme token.
+    pub fn margin(self, margin: impl Into<LengthValue>) -> Self {
+        let margin = margin.into();
         self.push(move |style| style.layout.margin = Edges::all(margin))
     }
 
-    /// Sets the space between adjacent children. This takes part in layout.
-    pub fn gap(self, gap: Size) -> Self {
+    /// Sets the space between adjacent children using lengths or theme tokens.
+    pub fn gap(self, gap: impl Into<Spacing>) -> Self {
+        let gap = gap.into();
         self.push(move |style| style.layout.gap = gap)
     }
 

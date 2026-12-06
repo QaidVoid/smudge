@@ -8,7 +8,7 @@ use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{Memo, RenderEffect, RwSignal, prelude::*};
 use smudge_core::semantics::Role;
 use smudge_core::style::{Align, Direction, Edges, Justify, WritingDirection, pct, px};
-use smudge_core::theme::{ColorToken, ColorValue};
+use smudge_core::theme::{ColorToken, ColorValue, SpaceToken, Spacing};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use smudge_text::label;
@@ -257,10 +257,7 @@ fn tab(
     .height(pct(100.0))
     .shrink(0.0)
     .align_items(Align::Center)
-    .padding_xy(Size {
-        width: 12.0,
-        height: 6.0,
-    })
+    .padding_xy(Spacing::xy(SpaceToken::LARGE, px(6.0)))
     .gap(Size {
         width: 6.0,
         height: 0.0,
@@ -321,10 +318,7 @@ fn tab(
             let name_key = name_key.clone();
             panel()
                 .row()
-                .padding_xy(Size {
-                    width: 12.0,
-                    height: 6.0,
-                })
+                .padding_xy(Spacing::xy(SpaceToken::LARGE, px(6.0)))
                 .background(ColorToken::SURFACE)
                 .border_edges(Edges {
                     top: 0.0,

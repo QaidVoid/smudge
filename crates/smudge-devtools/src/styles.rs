@@ -1,9 +1,8 @@
 //! A node's style written as the inspector lists it: one line for each
 //! property that differs from the default, in a short form.
 
-use smudge_core::geometry::Size;
 use smudge_core::style::{Edges, Length, Style};
-use smudge_core::theme::{ColorValue, CornerRadii, RadiusValue};
+use smudge_core::theme::{ColorValue, CornerRadii, LengthValue, RadiusValue, Spacing};
 
 /// Returns a line for each property of `style` that differs from the
 /// default style's: its name and its value.
@@ -52,12 +51,12 @@ pub(crate) fn style_lines(style: &Style) -> Vec<(&'static str, String)> {
     add(
         "padding",
         layout.padding != was.padding,
-        edges(layout.padding, length),
+        edges(layout.padding, length_value),
     );
     add(
         "margin",
         layout.margin != was.margin,
-        edges(layout.margin, length),
+        edges(layout.margin, length_value),
     );
     add("gap", layout.gap != was.gap, gap(layout.gap));
     add(
@@ -144,6 +143,14 @@ fn length(length: Length) -> String {
     }
 }
 
+/// Writes a literal length or the name of its theme token.
+fn length_value(value: LengthValue) -> String {
+    match value {
+        LengthValue::Literal(value) => length(value),
+        LengthValue::Token(token) => format!("theme {}", token.0),
+    }
+}
+
 /// Writes logical pixels as `12px`.
 fn pixels(value: f32) -> String {
     format!("{value}px")
@@ -178,11 +185,11 @@ fn edges<T: PartialEq + Copy>(edges: Edges<T>, write: fn(T) -> String) -> String
 
 /// Writes a gap as one value when both ways agree, and as the gap between
 /// rows and then between columns otherwise.
-fn gap(gap: Size) -> String {
+fn gap(gap: Spacing) -> String {
     if gap.width == gap.height {
-        pixels(gap.width)
+        length_value(gap.width)
     } else {
-        format!("{} {}", pixels(gap.height), pixels(gap.width))
+        format!("{} {}", length_value(gap.height), length_value(gap.width))
     }
 }
 

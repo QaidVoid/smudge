@@ -23,7 +23,7 @@ use smudge_core::path::Path;
 use smudge_core::reactive::{Memo, RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SortDirection};
 use smudge_core::style::{Align, Direction, Edges, Justify, Length, WritingDirection, px};
-use smudge_core::theme::{ColorToken, ColorValue};
+use smudge_core::theme::{ColorToken, ColorValue, SpaceToken, Spacing};
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use smudge_core::window::Cursor;
 use smudge_text::{LabelExt, label};
@@ -388,10 +388,7 @@ where
                         // Every cell insets its content, so an end-aligned
                         // column never butts its text against the one that
                         // follows it.
-                        .padding_xy(Size {
-                            width: 8.0,
-                            height: 0.0,
-                        })
+                        .padding_xy(Spacing::xy(SpaceToken::MEDIUM, px(0.0)))
                         .justify_content(justify(column.alignment))
                         .align_items(Align::Center)
                         .child(content)
@@ -658,10 +655,7 @@ fn header_cell(
         .width(move || px(cell_widths.with(|all| all[index])))
         .height(px(ROW_HEIGHT))
         .shrink(0.0)
-        .padding_xy(Size {
-            width: 8.0,
-            height: 0.0,
-        })
+        .padding_xy(Spacing::xy(SpaceToken::MEDIUM, px(0.0)))
         .justify_content(justify(column.alignment))
         .align_items(Align::Center)
         .on_press(move || {

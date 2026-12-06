@@ -69,6 +69,19 @@ fn tokens() {
         .child(label("Theme-aware").text_color(ColorToken::TEXT));
 }
 
+#[test]
+fn spacing_tokens() {
+    let form = column()
+        .padding(SpaceToken::LARGE)
+        .gap(SpaceToken::MEDIUM)
+        .margin(SpaceToken::SMALL)
+        .child(button("Save").padding_xy(Spacing::xy(SpaceToken::LARGE, px(6.0))));
+
+    let mut compact = Theme::light();
+    compact.space.insert(SpaceToken::LARGE.0, 8.0);
+    compact.space.insert(SpaceToken::MEDIUM.0, 4.0);
+}
+
 fn theme_switch() -> Result<(), PlatformError> {
     let options = WindowOptions::default();
     let dark = RwSignal::new(true);
@@ -148,7 +161,7 @@ fn tags() {
     let tags = row()
         .gap(6.0)
         .style_children(|style| {
-            style.layout.padding = Edges::all(px(4.0));
+            style.layout.padding = Edges::all(SpaceToken::SMALL.into());
             style.paint.background = Some(ColorToken::SURFACE_HOVER.into());
         })
         .children(["rust", "gui", "cpu"].map(label));

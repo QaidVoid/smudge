@@ -99,7 +99,12 @@ fn theme(tools: &Tools) -> Element<Panel> {
                  sets a token, such as accent = #e07a3a.",
             )
         },
-        |(path, _)| format!("Watching {}. Saving it recolors the app.", path.display()),
+        |(path, _)| {
+            format!(
+                "Watching {}. Saving it updates the app's theme.",
+                path.display()
+            )
+        },
     );
     let written = tools.theme_written.clone();
     let shown = tools.theme_written.clone();
@@ -110,7 +115,7 @@ fn theme(tools: &Tools) -> Element<Panel> {
     );
     section(
         "Theme file",
-        "Tune the theme's colors and radii from a text file while the app runs.",
+        "Tune the theme's colors, radii and spacing from a text file while the app runs.",
     )
     .child(note(watching))
     .child(

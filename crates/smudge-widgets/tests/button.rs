@@ -10,7 +10,8 @@ use std::rc::Rc;
 
 use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::input::Key;
-use smudge_core::theme::{ColorToken, Theme};
+use smudge_core::style::Align;
+use smudge_core::theme::{ColorToken, SpaceToken, Theme};
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::TextSystem;
@@ -88,6 +89,27 @@ fn space_while_focused_calls_the_handler() {
     harness.press_key(Key::Space);
 
     assert_eq!(presses.get(), 1, "Space fires the handler once");
+}
+
+#[test]
+fn the_button_follows_theme_padding_on_its_horizontal_axis() {
+    TextSystem::bundled_only().install();
+    let mut harness = Harness::new(200.0, 100.0, 1.0, || {
+        panel().align_items(Align::Start).child(button("OK"))
+    });
+    harness.frame();
+    let before = node_rects(&mut harness)[1];
+
+    let mut theme = Theme::light();
+    theme.space.insert(SpaceToken::LARGE.0, 20.0);
+    harness.app().set_theme(theme);
+    let report = harness.frame();
+    let after = node_rects(&mut harness)[1];
+
+    assert!(report.layout_ran);
+    assert_eq!(after.width(), before.width() + 16.0);
+    assert_eq!(after.height(), before.height());
+    harness.assert_matches_full_repaint();
 }
 
 #[test]

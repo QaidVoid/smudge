@@ -592,9 +592,9 @@ impl App {
     /// `paint`.
     ///
     /// The tree starts on [`Theme::light`]. Nodes whose paint resolves no
-    /// value from the theme paint the same pixels under any theme and are not
-    /// repainted, so a switch damages only what the switch can change. An
-    /// equal theme marks nothing.
+    /// value from the theme are not marked for repainting by the switch.
+    /// A node whose active spacing tokens resolve to different lengths is
+    /// marked for layout. An equal theme marks nothing.
     ///
     /// ```
     /// use smudge_core::app::{App, AppConfig, RepaintMode};

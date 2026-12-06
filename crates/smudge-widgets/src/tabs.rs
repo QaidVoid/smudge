@@ -1,11 +1,11 @@
 //! Tabs: a row of tabs over a stack of panels, one of which shows.
 
 use smudge_core::element::{AnyElement, Element, IntoElement};
-use smudge_core::geometry::{Color, Size};
+use smudge_core::geometry::Color;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::Role;
-use smudge_core::style::{Direction, Edges, pct};
-use smudge_core::theme::{ColorToken, ColorValue};
+use smudge_core::style::{Direction, Edges, pct, px};
+use smudge_core::theme::{ColorToken, ColorValue, SpaceToken, Spacing};
 use smudge_core::widget::Panel;
 use smudge_text::label;
 
@@ -47,10 +47,7 @@ impl Tabs {
             self.selected.clone(),
         );
         let tab = row()
-            .padding_xy(Size {
-                width: 12.0,
-                height: 6.0,
-            })
+            .padding_xy(Spacing::xy(SpaceToken::LARGE, px(6.0)))
             .border_edges(Edges {
                 top: 0.0,
                 right: 0.0,

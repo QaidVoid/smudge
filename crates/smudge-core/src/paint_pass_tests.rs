@@ -119,8 +119,8 @@ fn changing_a_box_color_damages_exactly_its_rect() {
     let mut tree = WidgetTree::new();
     let root = tree.insert(None, Box::new(Panel), packing());
     let mut style = boxed(50.0, 20.0);
-    style.layout.margin.left = Length::px(30.0);
-    style.layout.margin.top = Length::px(10.0);
+    style.layout.margin.left = Length::px(30.0).into();
+    style.layout.margin.top = Length::px(10.0).into();
     let card = tree.insert(Some(root), Box::new(Panel), style);
 
     let mut damage = DamageAccumulator::new();
@@ -189,8 +189,8 @@ fn a_child_that_overflows_a_clipping_parent_is_damaged_only_inside_the_clip() {
     let root = tree.insert(None, Box::new(Panel), packing());
     let mut style = fixed(80.0, 40.0);
     style.layout.overflow = Overflow::Clip;
-    style.layout.margin.left = Length::px(20.0);
-    style.layout.margin.top = Length::px(10.0);
+    style.layout.margin.left = Length::px(20.0).into();
+    style.layout.margin.top = Length::px(10.0).into();
     let frame = tree.insert(Some(root), Box::new(Panel), style);
     tree.insert(Some(frame), Box::new(Panel), boxed(200.0, 200.0));
 
@@ -261,8 +261,8 @@ fn hiding_a_node_damages_only_where_it_painted() {
     let mut tree = WidgetTree::new();
     let root = tree.insert(None, Box::new(Panel), packing());
     let mut style = fixed(50.0, 20.0);
-    style.layout.margin.left = Length::px(100.0);
-    style.layout.margin.top = Length::px(50.0);
+    style.layout.margin.left = Length::px(100.0).into();
+    style.layout.margin.top = Length::px(50.0).into();
     let mark = tree.insert(Some(root), Box::new(Mark), style);
 
     let mut damage = DamageAccumulator::new();

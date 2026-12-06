@@ -1,10 +1,9 @@
 //! Tooltips with text.
 
 use smudge_core::element::{Element, Value};
-use smudge_core::geometry::Size;
 use smudge_core::semantics::Role;
 use smudge_core::style::px;
-use smudge_core::theme::{ColorToken, RadiusToken};
+use smudge_core::theme::{ColorToken, RadiusToken, SpaceToken, Spacing};
 use smudge_core::widget::{Panel, Widget, panel};
 
 use crate::label::{LabelExt, label};
@@ -32,10 +31,7 @@ pub(crate) fn tooltip_box(text: impl Into<Value<String>>) -> Element<Panel> {
     panel()
         .row()
         .role(Role::Tooltip)
-        .padding_xy(Size {
-            width: 8.0,
-            height: 4.0,
-        })
+        .padding_xy(Spacing::xy(SpaceToken::MEDIUM, SpaceToken::SMALL))
         .margin(px(4.0))
         .background(ColorToken::SURFACE)
         .border(1.0)

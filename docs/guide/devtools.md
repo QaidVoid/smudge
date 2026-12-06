@@ -83,7 +83,7 @@ The access tab counts the warnings and the nodes, then explains each warning and
 
 ## Tuning the theme from a file
 
-`smudge::devtools::watch_theme` reads a theme file whenever it changes and writes its tokens into a theme signal the app binds, so colors and radii change while the app runs:
+`smudge::devtools::watch_theme` reads a theme file whenever it changes and writes its tokens into a theme signal the app binds, so colors, radii, and spacing change while the app runs:
 
 ```rust
 fn configure(app: &mut App) {
@@ -94,15 +94,16 @@ fn configure(app: &mut App) {
 }
 ```
 
-Pass `configure` to `run_with`, which runs it under the app's owner, where the poll's timer lives. Each line of the file sets one token: a color as `#rrggbb` or `#rrggbbaa`, or a radius as a number of logical pixels. Lines that start with `#` are comments:
+Pass `configure` to `run_with` so the poll's timer belongs to the app. Each line sets one token. Write colors as `#rrggbb` or `#rrggbbaa` and radii or spacing as numbers of logical pixels. Lines that start with `#` are comments:
 
 ```text
 # A warmer accent.
 accent = #e07a3a
-radius_md = 10
+medium = 10
+space_medium = 6
 ```
 
-A line that names no token, or whose value does not parse, is skipped and shown on the live tab. **Write theme** writes the watched theme in this format to `target/smudge-devtools/theme.txt`, as a starting point.
+If you define custom tokens, give each token a unique name across the color, radius, and spacing maps. A line that names no token, or whose value does not parse, is skipped and shown on the live tab. **Write theme** writes the watched theme in this format to `target/smudge-devtools/theme.txt`, as a starting point.
 
 ## What it costs
 

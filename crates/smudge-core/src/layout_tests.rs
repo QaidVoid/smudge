@@ -174,11 +174,11 @@ fn nested_rects_match_the_snapshot() {
     let mut tree = WidgetTree::new();
     let mut root_style = Style::default();
     root_style.layout.direction = Direction::Column;
-    root_style.layout.padding = Edges::all(Length::px(10.0));
+    root_style.layout.padding = Edges::all(Length::px(10.0).into());
     let root = tree.insert(None, Box::new(Empty), root_style);
 
     let mut row_style = Style::default();
-    row_style.layout.padding = Edges::all(Length::px(5.0));
+    row_style.layout.padding = Edges::all(Length::px(5.0).into());
     let row = tree.insert(Some(root), Box::new(Empty), row_style);
     tree.insert(Some(row), Box::new(Fixed(30.0, 10.0)), Style::default());
     tree.insert(Some(row), Box::new(Fixed(20.0, 10.0)), Style::default());
@@ -325,10 +325,11 @@ fn the_gap_applies_between_tracks() {
     let mut grid_style = fixed(220.0, 20.0);
     grid_style.layout.display = Display::Grid;
     grid_style.layout.grid_columns = vec![Track::Px(100.0), Track::Px(100.0)];
-    grid_style.layout.gap = Size {
+    grid_style.layout.gap = (Size {
         width: 20.0,
         height: 8.0,
-    };
+    })
+    .into();
     let root = tree.insert(None, Box::new(Empty), grid_style);
     let first = tree.insert(Some(root), Box::new(Empty), fixed(40.0, 20.0));
     let second = tree.insert(Some(root), Box::new(Empty), fixed(40.0, 20.0));
@@ -485,11 +486,12 @@ fn a_two_column_form_lines_its_fields_up() {
     let mut form_style = fixed(200.0, 60.0);
     form_style.layout.display = Display::Grid;
     form_style.layout.grid_columns = vec![Track::Px(70.0), Track::Px(110.0)];
-    form_style.layout.gap = Size {
+    form_style.layout.gap = (Size {
         width: 0.0,
         height: 8.0,
-    };
-    form_style.layout.padding = Edges::all(Length::px(10.0));
+    })
+    .into();
+    form_style.layout.padding = Edges::all(Length::px(10.0).into());
     let root = tree.insert(None, Box::new(Empty), form_style);
     let name_label = tree.insert(Some(root), Box::new(Fixed(60.0, 16.0)), Style::default());
     let name_field = tree.insert(Some(root), Box::new(Fixed(100.0, 16.0)), Style::default());
@@ -547,7 +549,7 @@ proptest! {
         let mut grid_style = fixed(400.0, 200.0);
         grid_style.layout.display = Display::Grid;
         grid_style.layout.grid_columns = columns;
-        grid_style.layout.padding = Edges::all(Length::px(10.0));
+        grid_style.layout.padding = Edges::all(Length::px(10.0).into());
         let root = tree.insert(None, Box::new(Empty), grid_style);
         let ids: Vec<_> = (0..children)
             .map(|_| tree.insert(Some(root), Box::new(Empty), Style::default()))
@@ -585,7 +587,7 @@ fn a_child_is_clipped_by_every_clipping_ancestor() {
 
     let mut inner_style = fixed(100.0, 100.0);
     inner_style.layout.overflow = Overflow::Clip;
-    inner_style.layout.margin.left = Length::px(60.0);
+    inner_style.layout.margin.left = Length::px(60.0).into();
     let inner = tree.insert(Some(outer), Box::new(Empty), inner_style);
 
     let leaf = tree.insert(Some(inner), Box::new(Empty), fixed(400.0, 400.0));
@@ -641,7 +643,7 @@ fn scrolled_tree() -> (WidgetTree, WidgetId, WidgetId, WidgetId, WidgetId) {
     let root = tree.insert(None, Box::new(Empty), root_style);
     tree.insert(Some(root), Box::new(Empty), fixed(10.0, 10.0));
     let mut scrolled_style = fixed(80.0, 40.0);
-    scrolled_style.layout.margin.left = Length::px(30.0);
+    scrolled_style.layout.margin.left = Length::px(30.0).into();
     scrolled_style.layout.overflow = Overflow::Clip;
     let scrolled = tree.insert(Some(root), Box::new(Empty), scrolled_style);
     let flowing = tree.insert(Some(scrolled), Box::new(Empty), fixed(80.0, 100.0));
@@ -785,7 +787,7 @@ fn a_leaf_is_measured_inside_its_own_size_and_padding() {
     let root = tree.insert(None, Box::new(Empty), root_style);
     let mut leaf_style = Style::default();
     leaf_style.layout.width = Length::px(100.0);
-    leaf_style.layout.padding = Edges::all(Length::px(10.0));
+    leaf_style.layout.padding = Edges::all(Length::px(10.0).into());
     let leaf = tree.insert(
         Some(root),
         Box::new(WidthRecorder(Rc::clone(&offered))),
@@ -904,7 +906,7 @@ fn painted_scrolled_tree() -> (WidgetTree, WidgetId, WidgetId, WidgetId, WidgetI
     let root = tree.insert(None, Box::new(Empty), root_style);
     tree.insert(Some(root), Box::new(Empty), fixed(10.0, 10.0));
     let mut scrolled_style = fixed(80.0, 40.0);
-    scrolled_style.layout.margin.left = Length::px(30.0);
+    scrolled_style.layout.margin.left = Length::px(30.0).into();
     scrolled_style.layout.overflow = Overflow::Clip;
     let scrolled = tree.insert(Some(root), Box::new(Empty), scrolled_style);
     let flowing = tree.insert(
@@ -968,7 +970,7 @@ fn the_paint_pass_gives_widgets_paint_coordinates() {
     let root = tree.insert(None, Box::new(Empty), root_style);
     tree.insert(Some(root), Box::new(Empty), fixed(10.0, 10.0));
     let mut scrolled_style = fixed(80.0, 40.0);
-    scrolled_style.layout.margin.left = Length::px(30.0);
+    scrolled_style.layout.margin.left = Length::px(30.0).into();
     scrolled_style.layout.overflow = Overflow::Clip;
     let scrolled = tree.insert(Some(root), Box::new(Empty), scrolled_style);
     let flowing = tree.insert(
@@ -1426,15 +1428,16 @@ fn any_style() -> impl Strategy<Value = Style> {
                 layout.max_width = max_width;
                 layout.max_height = max_height;
                 layout.basis = basis;
-                layout.padding = Edges::all(padding);
-                layout.margin = Edges::all(margin);
+                layout.padding = Edges::all(padding.into());
+                layout.margin = Edges::all(margin.into());
                 layout.inset = Edges::all(inset);
                 layout.grow = grow;
                 layout.shrink = shrink;
-                layout.gap = Size {
+                layout.gap = (Size {
                     width: column_gap,
                     height: row_gap,
-                };
+                })
+                .into();
                 layout.border_width = Edges::all(border);
                 layout.wrap = wrap;
                 if column {
@@ -1486,7 +1489,7 @@ fn a_margin_that_is_not_a_number_lays_out_as_no_margin() {
     let mut tree = WidgetTree::new();
     let root = tree.insert(None, Box::new(Empty), Style::default());
     let mut style = fixed(10.0, 10.0);
-    style.layout.margin = Edges::all(Length::px(f32::NAN));
+    style.layout.margin = Edges::all(Length::px(f32::NAN).into());
     let child = tree.insert(Some(root), Box::new(Empty), style);
     tree.layout(Size {
         width: 800.0,
@@ -1573,10 +1576,11 @@ fn rtl_wraps_rows_from_the_right_with_the_same_gaps() {
     let mut style = fixed(100.0, 24.0);
     style.layout.wrap = true;
     style.layout.justify_content = Some(Justify::Start);
-    style.layout.gap = Size {
+    style.layout.gap = (Size {
         width: 6.0,
         height: 4.0,
-    };
+    })
+    .into();
     let root = tree.insert(None, Box::new(Empty), style);
     let ids = [36.0, 30.0, 42.0]
         .map(|width| tree.insert(Some(root), Box::new(Empty), fixed(width, 10.0)));
@@ -1612,14 +1616,14 @@ fn rtl_column_alignment_mirrors_without_swapping_physical_edges() {
     let mut style = fixed(100.0, 80.0);
     style.layout.direction = Direction::Column;
     style.layout.align_items = Some(Align::Start);
-    style.layout.padding.left = Length::px(8.0);
-    style.layout.padding.right = Length::px(13.0);
+    style.layout.padding.left = Length::px(8.0).into();
+    style.layout.padding.right = Length::px(13.0).into();
     style.layout.border_width.left = 3.0;
     style.layout.border_width.right = 5.0;
     let root = tree.insert(None, Box::new(Empty), style);
     let mut style = fixed(20.0, 10.0);
-    style.layout.margin.left = Length::px(7.0);
-    style.layout.margin.right = Length::px(2.0);
+    style.layout.margin.left = Length::px(7.0).into();
+    style.layout.margin.right = Length::px(2.0).into();
     let flow = tree.insert(Some(root), Box::new(Empty), style);
     let mut style = fixed(14.0, 10.0);
     style.layout.position = Position::Absolute;
@@ -1722,8 +1726,8 @@ proptest! {
         let padding = f32::from(pad);
         let row = |width, height| {
             let mut style = fixed(width, height);
-            style.layout.gap.width = 2.0 * f32::from(gap);
-            style.layout.padding = Edges::xy(Length::px(padding), Length::px(0.0));
+            style.layout.gap.width = Length::px(2.0 * f32::from(gap)).into();
+            style.layout.padding = Edges::xy(Length::px(padding).into(), Length::px(0.0).into());
             style.layout.justify_content = Some(justify);
             style
         };

@@ -9,7 +9,7 @@ use smudge_core::input::{Handled, Key};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::Role;
 use smudge_core::style::{Align, Direction, px};
-use smudge_core::theme::{ColorToken, RadiusToken};
+use smudge_core::theme::{ColorToken, RadiusToken, SpaceToken, Spacing};
 use smudge_core::widget::Panel;
 use smudge_text::label;
 
@@ -139,7 +139,7 @@ fn options(
     choices.into_iter().enumerate().fold(
         column()
             .role(Role::ListBox)
-            .padding(px(4.0))
+            .padding(SpaceToken::SMALL)
             .min_width(px(120.0))
             .margin(px(2.0))
             .background(ColorToken::SURFACE)
@@ -151,10 +151,7 @@ fn options(
         |list, (index, choice)| {
             let (choose, close, state) = (selected.clone(), open.clone(), selected.clone());
             let mut option = row()
-                .padding_xy(Size {
-                    width: 8.0,
-                    height: 4.0,
-                })
+                .padding_xy(Spacing::xy(SpaceToken::MEDIUM, SpaceToken::SMALL))
                 .corner_radius(RadiusToken::SMALL)
                 .hover(|p| p.background(ColorToken::SURFACE_HOVER))
                 .focused(|p| p.background(ColorToken::SURFACE_HOVER))

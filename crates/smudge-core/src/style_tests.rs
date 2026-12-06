@@ -2,6 +2,7 @@ use crate::geometry::Size;
 use crate::style::{
     Align, Direction, Display, Edges, LayoutProps, Length, Track, TrackSize, WritingDirection,
 };
+use crate::theme::Theme;
 
 #[test]
 fn to_taffy_converts_px_percent_and_auto() {
@@ -10,12 +11,12 @@ fn to_taffy_converts_px_percent_and_auto() {
         height: Length::px(30.0),
         min_width: Length::pct(25.0),
         max_height: Length::px(120.0),
-        padding: Edges::xy(Length::px(4.0), Length::pct(10.0)),
-        margin: Edges::all(Length::auto()),
+        padding: Edges::xy(Length::px(4.0).into(), Length::pct(10.0).into()),
+        margin: Edges::all(Length::auto().into()),
         ..LayoutProps::default()
     };
 
-    let style = props.to_taffy(WritingDirection::LeftToRight);
+    let style = props.to_taffy(WritingDirection::LeftToRight, &Theme::light());
 
     assert_eq!(
         style.size.width.expand(),
@@ -57,7 +58,7 @@ fn to_taffy_converts_px_percent_and_auto() {
 
 #[test]
 fn default_layout_props_map_to_a_flex_row() {
-    let style = LayoutProps::default().to_taffy(WritingDirection::LeftToRight);
+    let style = LayoutProps::default().to_taffy(WritingDirection::LeftToRight, &Theme::light());
 
     assert_eq!(style.display, taffy::Display::Flex);
     assert_eq!(style.flex_direction, taffy::FlexDirection::Row);
@@ -73,15 +74,16 @@ fn default_layout_props_map_to_a_flex_row() {
 #[test]
 fn automatic_padding_becomes_zero_and_gap_maps_to_lengths() {
     let props = LayoutProps {
-        padding: Edges::all(Length::auto()),
-        gap: Size {
+        padding: Edges::all(Length::auto().into()),
+        gap: (Size {
             width: 7.0,
             height: 3.0,
-        },
+        })
+        .into(),
         ..LayoutProps::default()
     };
 
-    let style = props.to_taffy(WritingDirection::LeftToRight);
+    let style = props.to_taffy(WritingDirection::LeftToRight, &Theme::light());
 
     assert_eq!(
         style.padding.left.expand(),
@@ -105,11 +107,12 @@ fn a_row_with_padding_and_gap_lays_out_its_children() {
         direction: Direction::Row,
         width: Length::px(100.0),
         height: Length::px(40.0),
-        padding: Edges::all(Length::px(10.0)),
-        gap: Size {
+        padding: Edges::all(Length::px(10.0).into()),
+        gap: (Size {
             width: 5.0,
             height: 0.0,
-        },
+        })
+        .into(),
         align_items: Some(Align::Start),
         ..LayoutProps::default()
     };
@@ -125,14 +128,14 @@ fn a_row_with_padding_and_gap_lays_out_its_children() {
     };
 
     let fixed_id = tree
-        .new_leaf(fixed.to_taffy(WritingDirection::LeftToRight))
+        .new_leaf(fixed.to_taffy(WritingDirection::LeftToRight, &Theme::light()))
         .unwrap();
     let half_id = tree
-        .new_leaf(half.to_taffy(WritingDirection::LeftToRight))
+        .new_leaf(half.to_taffy(WritingDirection::LeftToRight, &Theme::light()))
         .unwrap();
     let root = tree
         .new_with_children(
-            container.to_taffy(WritingDirection::LeftToRight),
+            container.to_taffy(WritingDirection::LeftToRight, &Theme::light()),
             &[fixed_id, half_id],
         )
         .unwrap();
@@ -183,7 +186,9 @@ fn hiding_keeps_the_display_so_showing_restores_it() {
         ..LayoutProps::default()
     };
     assert_eq!(
-        hidden_block.to_taffy(WritingDirection::LeftToRight).display,
+        hidden_block
+            .to_taffy(WritingDirection::LeftToRight, &Theme::light())
+            .display,
         taffy::Display::None
     );
 
@@ -192,7 +197,9 @@ fn hiding_keeps_the_display_so_showing_restores_it() {
         ..hidden_block
     };
     assert_eq!(
-        shown.to_taffy(WritingDirection::LeftToRight).display,
+        shown
+            .to_taffy(WritingDirection::LeftToRight, &Theme::light())
+            .display,
         taffy::Display::Block
     );
 }
@@ -226,7 +233,7 @@ fn to_taffy_converts_a_grid_templates_tracks_and_spans() {
         ..LayoutProps::default()
     };
 
-    let style = props.to_taffy(WritingDirection::LeftToRight);
+    let style = props.to_taffy(WritingDirection::LeftToRight, &Theme::light());
 
     assert_eq!(style.display, taffy::Display::Grid);
     let columns: Vec<_> = style.grid_template_columns.iter().map(single).collect();
@@ -289,7 +296,7 @@ fn a_child_that_spans_one_track_keeps_the_engine_s_default() {
         ..LayoutProps::default()
     };
 
-    let style = props.to_taffy(WritingDirection::LeftToRight);
+    let style = props.to_taffy(WritingDirection::LeftToRight, &Theme::light());
 
     assert_eq!(style.grid_column.start, taffy::GridPlacement::Auto);
     assert_eq!(style.grid_row.start, taffy::GridPlacement::Auto);

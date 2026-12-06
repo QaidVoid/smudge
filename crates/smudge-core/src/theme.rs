@@ -1,8 +1,8 @@
-//! Theme tokens for colors and corner radii.
+//! Theme tokens for colors, corner radii and spacing.
 //!
-//! A style can name a theme token instead of a literal value. The token
-//! resolves to a concrete [`Color`] or radius when the node paints, so
-//! switching the theme changes every node that uses a token and no other.
+//! A style can name a theme token instead of a literal value. Colors and
+//! radii resolve when a node paints. Spacing resolves when a node's layout
+//! style is set and whenever a theme switch changes the spacing it uses.
 //! [`Theme`] holds the values the tokens resolve against; an application
 //! picks the built-in light or dark theme with [`Theme::light`] and
 //! [`Theme::dark`], or fills one of its own.
@@ -20,7 +20,8 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 
-use crate::geometry::{Color, Corners};
+use crate::geometry::{Color, Corners, Size};
+use crate::style::Length;
 
 /// The color a missing token resolves to, so the mistake stays visible on
 /// screen even in a release build.
@@ -312,6 +313,114 @@ impl From<Corners> for CornerRadii {
     }
 }
 
+/// The name of a spacing value in a [`Theme`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SpaceToken(
+    /// The token's name, which themes key their spacing values by.
+    pub &'static str,
+);
+
+impl SpaceToken {
+    /// A small space. The built-in themes use four logical pixels.
+    pub const SMALL: SpaceToken = SpaceToken("space_small");
+    /// A medium space. The built-in themes use eight logical pixels.
+    pub const MEDIUM: SpaceToken = SpaceToken("space_medium");
+    /// A large space. The built-in themes use twelve logical pixels.
+    pub const LARGE: SpaceToken = SpaceToken("space_large");
+}
+
+/// A literal length or a spacing token resolved against the current theme.
+///
+/// Layout uses zero for an undefined token. This allows an element to name a
+/// custom token before the application installs the theme that defines it.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum LengthValue {
+    /// A length that does not depend on the theme.
+    Literal(Length),
+    /// A spacing value looked up in the current theme.
+    Token(SpaceToken),
+}
+
+impl From<Length> for LengthValue {
+    fn from(length: Length) -> LengthValue {
+        LengthValue::Literal(length)
+    }
+}
+
+impl From<SpaceToken> for LengthValue {
+    fn from(token: SpaceToken) -> LengthValue {
+        LengthValue::Token(token)
+    }
+}
+
+impl LengthValue {
+    /// Resolves a literal to itself and a token to a length in logical pixels.
+    /// An undefined token resolves to zero.
+    pub fn resolve(&self, theme: &Theme) -> Length {
+        match *self {
+            LengthValue::Literal(length) => length,
+            LengthValue::Token(token) => Length::px(theme.space(token)),
+        }
+    }
+}
+
+/// Horizontal and vertical spacing, each a literal length or a theme token.
+///
+/// ```
+/// use smudge_core::style::px;
+/// use smudge_core::theme::{SpaceToken, Spacing};
+/// use smudge_core::widget::panel;
+///
+/// let card = panel().padding_xy(Spacing::xy(SpaceToken::MEDIUM, px(6.0)));
+/// ```
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Spacing {
+    /// The horizontal spacing.
+    pub width: LengthValue,
+    /// The vertical spacing.
+    pub height: LengthValue,
+}
+
+impl Spacing {
+    /// Uses the same spacing on both axes.
+    pub fn all(value: impl Into<LengthValue>) -> Spacing {
+        let value = value.into();
+        Spacing::xy(value, value)
+    }
+
+    /// Specifies horizontal and vertical spacing separately.
+    pub fn xy(width: impl Into<LengthValue>, height: impl Into<LengthValue>) -> Spacing {
+        Spacing {
+            width: width.into(),
+            height: height.into(),
+        }
+    }
+}
+
+impl From<Size> for Spacing {
+    fn from(size: Size) -> Spacing {
+        Spacing::xy(Length::px(size.width), Length::px(size.height))
+    }
+}
+
+impl From<f32> for Spacing {
+    fn from(pixels: f32) -> Spacing {
+        Spacing::all(Length::px(pixels))
+    }
+}
+
+impl From<SpaceToken> for Spacing {
+    fn from(token: SpaceToken) -> Spacing {
+        Spacing::all(token)
+    }
+}
+
+impl From<Length> for Spacing {
+    fn from(length: Length) -> Spacing {
+        Spacing::all(length)
+    }
+}
+
 /// The values that theme tokens resolve against.
 ///
 /// The maps are keyed by the token names, so an application can add its own
@@ -322,6 +431,8 @@ pub struct Theme {
     pub colors: HashMap<&'static str, Color>,
     /// The corner radii in logical pixels, keyed by [`RadiusToken`] name.
     pub radii: HashMap<&'static str, f32>,
+    /// The spacing values in logical pixels, keyed by [`SpaceToken`] name.
+    pub space: HashMap<&'static str, f32>,
     /// Whether a token lookup ran since the flag was last cleared. The paint
     /// pass clears it before a widget paints and reads it after, so a node is
     /// repainted on a theme switch exactly when its paint consults the theme.
@@ -335,6 +446,7 @@ impl Clone for Theme {
         Theme {
             colors: self.colors.clone(),
             radii: self.radii.clone(),
+            space: self.space.clone(),
             consulted: Cell::new(false),
         }
     }
@@ -344,7 +456,7 @@ impl PartialEq for Theme {
     fn eq(&self, other: &Theme) -> bool {
         // Consultation says how the theme was used, not what it holds, so a
         // theme switch ignores it.
-        self.colors == other.colors && self.radii == other.radii
+        self.colors == other.colors && self.radii == other.radii && self.space == other.space
     }
 }
 
@@ -353,6 +465,7 @@ impl std::fmt::Debug for Theme {
         f.debug_struct("Theme")
             .field("colors", &self.colors)
             .field("radii", &self.radii)
+            .field("space", &self.space)
             .finish()
     }
 }
@@ -452,7 +565,7 @@ impl Theme {
         )
     }
 
-    /// Builds a theme from `colors` and `radii` in token order.
+    /// Builds a theme with the given colors and radii and the default spacing values.
     fn new<const C: usize, const R: usize>(
         colors: [(ColorToken, Color); C],
         radii: [(RadiusToken, f32); R],
@@ -466,6 +579,11 @@ impl Theme {
                 .into_iter()
                 .map(|(token, radius)| (token.0, radius))
                 .collect(),
+            space: HashMap::from([
+                (SpaceToken::SMALL.0, 4.0),
+                (SpaceToken::MEDIUM.0, 8.0),
+                (SpaceToken::LARGE.0, 12.0),
+            ]),
             consulted: Cell::new(false),
         }
     }
@@ -511,6 +629,16 @@ impl Theme {
                 MISSING_RADIUS
             }
         }
+    }
+
+    /// Returns the spacing in logical pixels that `token` resolves to.
+    ///
+    /// An undefined token resolves to zero, since an application may install
+    /// its custom theme after mounting. A lookup during paint registers the
+    /// node for repaint when the theme changes.
+    pub fn space(&self, token: SpaceToken) -> f32 {
+        self.consulted.set(true);
+        self.space.get(token.0).copied().unwrap_or(0.0)
     }
 
     /// Clears the consultation flag, before a widget paints.

@@ -2,17 +2,11 @@
 //! Space activate.
 
 use smudge_core::element::{Element, Value};
-use smudge_core::geometry::Size;
 use smudge_core::semantics::Role;
-use smudge_core::theme::{ColorToken, RadiusToken};
+use smudge_core::style::px;
+use smudge_core::theme::{ColorToken, RadiusToken, SpaceToken, Spacing};
 use smudge_core::widget::{Panel, panel};
 use smudge_text::label;
-
-/// The padding around the label.
-const PADDING: Size = Size {
-    width: 12.0,
-    height: 6.0,
-};
 
 /// The width of the focus ring.
 ///
@@ -51,7 +45,7 @@ const FOCUS_BORDER: f32 = 2.0;
 pub fn button(label_text: impl Into<Value<String>>) -> Element<Panel> {
     let label_text = label_text.into();
     panel()
-        .padding_xy(PADDING)
+        .padding_xy(Spacing::xy(SpaceToken::LARGE, px(6.0)))
         .corner_radius(RadiusToken::MEDIUM)
         .background(ColorToken::SURFACE)
         .hover(|p| p.background(ColorToken::SURFACE_HOVER))

@@ -19,7 +19,7 @@ use smudge_core::input::{Handled, Key};
 use smudge_core::reactive::{Owner, RwSignal, prelude::*};
 use smudge_core::semantics::{Checked, Role};
 use smudge_core::style::{Align, Direction, px};
-use smudge_core::theme::{ColorToken, RadiusToken};
+use smudge_core::theme::{ColorToken, RadiusToken, SpaceToken};
 use smudge_core::widget::{Panel, panel};
 use smudge_text::label;
 
@@ -190,7 +190,7 @@ fn menu_panel(items: Vec<MenuItem>, level: Level) -> Element<Panel> {
     let (own, bar) = (level.own.clone(), level.bar.clone());
     let mut menu = column()
         .role(Role::Menu)
-        .padding(px(4.0))
+        .padding(SpaceToken::SMALL)
         .min_width(px(160.0))
         .background(ColorToken::SURFACE)
         .border(1.0)

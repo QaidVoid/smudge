@@ -57,7 +57,9 @@ use crate::style::{
     Align, Direction, Display, Edges, Justify, LayoutProps, Length, Overflow, PaintProps, Position,
     Shadow, Style, Track, WritingDirection,
 };
-use crate::theme::{ColorToken, ColorValue, CornerRadii, RadiusToken, RadiusValue};
+use crate::theme::{
+    ColorToken, ColorValue, CornerRadii, LengthValue, RadiusToken, RadiusValue, SpaceToken, Spacing,
+};
 use crate::tree::interaction::Handlers;
 use crate::tree::overlay::Opening;
 pub use crate::tree::overlay::{Layer, Placement};
@@ -162,6 +164,8 @@ static_values!(
     ColorValue,
     RadiusValue,
     CornerRadii,
+    LengthValue,
+    Spacing,
     Length,
     Size,
     Edges<Length>,
@@ -252,6 +256,42 @@ impl From<Color> for Value<ColorValue> {
 impl From<ColorToken> for Value<ColorValue> {
     fn from(token: ColorToken) -> Value<ColorValue> {
         Value::Static(token.into())
+    }
+}
+
+impl From<Length> for Value<LengthValue> {
+    fn from(length: Length) -> Value<LengthValue> {
+        Value::Static(length.into())
+    }
+}
+
+impl From<SpaceToken> for Value<LengthValue> {
+    fn from(token: SpaceToken) -> Value<LengthValue> {
+        Value::Static(token.into())
+    }
+}
+
+impl From<Size> for Value<Spacing> {
+    fn from(size: Size) -> Value<Spacing> {
+        Value::Static(size.into())
+    }
+}
+
+impl From<f32> for Value<Spacing> {
+    fn from(length: f32) -> Value<Spacing> {
+        Value::Static(length.into())
+    }
+}
+
+impl From<SpaceToken> for Value<Spacing> {
+    fn from(token: SpaceToken) -> Value<Spacing> {
+        Value::Static(token.into())
+    }
+}
+
+impl From<Length> for Value<Spacing> {
+    fn from(length: Length) -> Value<Spacing> {
+        Value::Static(length.into())
     }
 }
 
@@ -1211,18 +1251,18 @@ impl<W: Widget> Element<W> {
         })
     }
 
-    /// Sets the same padding on all four sides. This takes part in layout.
-    pub fn padding(self, padding: impl Into<Value<Length>>) -> Self {
+    /// Sets the same padding on all four sides from a length or a theme token.
+    pub fn padding(self, padding: impl Into<Value<LengthValue>>) -> Self {
         self.layout_value(Prop::Padding, padding, |layout, padding| {
             layout.padding = Edges::all(padding);
         })
     }
 
     /// Sets the horizontal padding from `width` and the vertical padding from
-    /// `height`. This takes part in layout.
-    pub fn padding_xy(self, padding: impl Into<Value<Size>>) -> Self {
+    /// `height`. Each axis can have a length or a theme token.
+    pub fn padding_xy(self, padding: impl Into<Value<Spacing>>) -> Self {
         self.layout_value(Prop::Padding, padding, |layout, padding| {
-            layout.padding = Edges::xy(Length::px(padding.width), Length::px(padding.height));
+            layout.padding = Edges::xy(padding.width, padding.height);
         })
     }
 
@@ -1243,23 +1283,23 @@ impl<W: Widget> Element<W> {
     pub fn padding_edges(self, padding: impl Into<Value<Edges<f32>>>) -> Self {
         self.layout_value(Prop::Padding, padding, |layout, padding| {
             layout.padding = Edges {
-                top: Length::px(padding.top),
-                right: Length::px(padding.right),
-                bottom: Length::px(padding.bottom),
-                left: Length::px(padding.left),
+                top: Length::px(padding.top).into(),
+                right: Length::px(padding.right).into(),
+                bottom: Length::px(padding.bottom).into(),
+                left: Length::px(padding.left).into(),
             };
         })
     }
 
-    /// Sets the same margin on all four sides. This takes part in layout.
-    pub fn margin(self, margin: impl Into<Value<Length>>) -> Self {
+    /// Sets the same margin on all four sides from a length or a theme token.
+    pub fn margin(self, margin: impl Into<Value<LengthValue>>) -> Self {
         self.layout_value(Prop::Margin, margin, |layout, margin| {
             layout.margin = Edges::all(margin);
         })
     }
 
-    /// Sets the space between adjacent children. This takes part in layout.
-    pub fn gap(self, gap: impl Into<Value<Size>>) -> Self {
+    /// Sets the space between adjacent children using lengths or theme tokens.
+    pub fn gap(self, gap: impl Into<Value<Spacing>>) -> Self {
         self.layout_value(Prop::Gap, gap, |layout, gap| layout.gap = gap)
     }
 
