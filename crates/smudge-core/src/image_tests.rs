@@ -74,6 +74,28 @@ fn straight_alpha_pixels_are_premultiplied_with_rounding() {
 }
 
 #[test]
+fn changing_the_natural_size_changes_image_equality_but_not_pixel_identity() {
+    let original = Image::from_premultiplied_rgba(2, 3, vec![0; 24]).expect("six pixels fit");
+    for (width, height) in [(6, 3), (2, 9)] {
+        let resized = original.clone().with_natural_size(width, height);
+        assert_ne!(resized, original);
+        assert_eq!(resized.id(), original.id());
+        assert_eq!((resized.width(), resized.height()), (2, 3));
+        assert_eq!(resized.with_natural_size(2, 3), original);
+    }
+}
+
+#[test]
+fn zero_natural_dimensions_are_clamped_independently() {
+    let original = Image::from_premultiplied_rgba(2, 3, vec![0; 24]).expect("six pixels fit");
+    assert_eq!(
+        original.clone().with_natural_size(0, 9).natural_size(),
+        (1, 9)
+    );
+    assert_eq!(original.with_natural_size(9, 0).natural_size(), (9, 1));
+}
+
+#[test]
 fn errors_describe_themselves() {
     let error: Box<dyn std::error::Error> = Box::new(ImageError::ZeroSize {
         width: 0,

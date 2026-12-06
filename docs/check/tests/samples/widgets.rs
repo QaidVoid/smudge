@@ -76,6 +76,16 @@ fn picture_from_encoded_bytes() {
 }
 
 #[test]
+fn preview_from_encoded_bytes() {
+    use smudge::image::load_image_bytes_preview;
+    use smudge::prelude::*;
+
+    fn preview_from_bytes(bytes: Vec<u8>) -> impl IntoElement {
+        image(load_image_bytes_preview(bytes))
+    }
+}
+
+#[test]
 fn svg_from_bytes() {
     use smudge::image::load_svg_bytes;
 

@@ -1,7 +1,7 @@
 use smudge_core::image::Image;
 
 use crate::ImageError;
-use crate::decode::{PNG, buffer, decode_png, image, rgba_len};
+use crate::decode::{Budgets, PNG, Raster, buffer, decode_png, still_target};
 
 const DIRECTORY: usize = 6;
 const ENTRY: usize = 16;
@@ -10,7 +10,7 @@ const INFO_HEADER: usize = 40;
 /// Decodes the largest image of an icon. Among equal sizes the entry with the
 /// most bits per pixel wins. PNG entries go through the PNG decoder and
 /// uncompressed bitmap entries through [`decode_bitmap`].
-pub(super) fn decode(bytes: &[u8]) -> Result<Image, ImageError> {
+pub(super) fn decode(bytes: &[u8], budgets: Budgets) -> Result<Image, ImageError> {
     let count = usize::from(u16_at(bytes, 4)?);
     let mut best: Option<(u64, u16, &[u8])> = None;
     for index in 0..count {
@@ -27,9 +27,14 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Image, ImageError> {
     }
     let (_, _, data) = best.ok_or(ImageError::Corrupt)?;
     if data.starts_with(PNG) {
-        decode_png(data)
+        decode_png(data, budgets)
     } else {
-        decode_bitmap(data)
+        let (width, height) = dimensions(data)?;
+        let source = Raster::new(width, height)?;
+        let target = still_target(source, budgets)?;
+        source.full(budgets)?;
+        let rgba = decode_bitmap(data, source.len())?;
+        source.straight_owned(target, rgba)
     }
 }
 
@@ -47,8 +52,9 @@ fn dimensions(data: &[u8]) -> Result<(u32, u32), ImageError> {
 
 /// Decodes a bottom-up, uncompressed bitmap whose height counts both the
 /// color rows and the 1-bit transparency mask that follows them. A 32-bit
-/// bitmap with any nonzero alpha uses its alpha and ignores the mask.
-fn decode_bitmap(data: &[u8]) -> Result<Image, ImageError> {
+/// bitmap with any nonzero alpha uses its alpha and ignores the mask. The
+/// bitmap's RGBA byte length arrives already checked as `len`.
+fn decode_bitmap(data: &[u8], len: usize) -> Result<Vec<u8>, ImageError> {
     let header = u32_at(data, 0)? as usize;
     let width = u32_at(data, 4)?.cast_signed();
     let doubled = u32_at(data, 8)?.cast_signed();
@@ -62,7 +68,6 @@ fn decode_bitmap(data: &[u8]) -> Result<Image, ImageError> {
         return Err(ImageError::UnsupportedFormat);
     }
     let (width, height) = (width.unsigned_abs(), doubled.unsigned_abs() / 2);
-    let len = rgba_len(width, height)?;
     let (w, h) = (width as usize, height as usize);
     let palette_len = if bits <= 8 {
         let max = 1 << bits;
@@ -124,7 +129,7 @@ fn decode_bitmap(data: &[u8]) -> Result<Image, ImageError> {
             }
         }
     }
-    image(width, height, rgba)
+    Ok(rgba)
 }
 
 fn slice(bytes: &[u8], start: usize, len: usize) -> Result<&[u8], ImageError> {

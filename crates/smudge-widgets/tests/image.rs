@@ -253,6 +253,36 @@ fn the_image_measures_against_the_window_scale() {
 }
 
 #[test]
+fn scaled_pixels_measure_and_relayout_at_their_natural_size() {
+    let pixels = gradient(0);
+    let source = RwSignal::new(Some(pixels.clone().with_natural_size(16, 12)));
+    let read = source.clone();
+    let mut harness = Harness::new(40.0, 40.0, 2.0, move || {
+        panel()
+            .align_items(Align::Start)
+            .child(image(move || read.get()))
+    });
+    harness.frame();
+    let dump = harness.layout_dump();
+    assert!(dump.contains("ImageView [0, 0, 8, 6]"), "{dump}");
+
+    source.set(Some(pixels.with_natural_size(24, 20)));
+    assert!(harness.frame().layout_ran);
+    let dump = harness.layout_dump();
+    assert!(dump.contains("ImageView [0, 0, 12, 10]"), "{dump}");
+    harness.assert_matches_full_repaint();
+
+    let replacement = Image::from_premultiplied_rgba(2, 2, vec![255; 16])
+        .expect("four pixels fill the buffer")
+        .with_natural_size(24, 20);
+    source.set(Some(replacement));
+    let frame = harness.frame();
+    assert!(!frame.layout_ran);
+    assert!(!frame.damage.is_empty());
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
 fn one_fixed_axis_keeps_the_aspect_ratio_of_the_content_box() {
     // The fixed width includes the padding and the border, so the content
     // box is 100 less 2 * (10 + 2) = 76 wide, and the image's 2:1 ratio

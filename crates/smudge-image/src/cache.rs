@@ -8,13 +8,13 @@ use std::time::SystemTime;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::FileFormat;
-use crate::{Decoded, LoadResult, Waiter};
+use crate::{Decoded, LoadResolution, LoadResult, Waiter};
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum Key {
-    Bytes(u64, usize),
+    Bytes(u64, usize, LoadResolution),
     #[cfg(feature = "svg")]
-    SvgBytes(u64, usize, u32),
+    SvgBytes(u64, usize, u32, LoadResolution),
     #[cfg(not(target_arch = "wasm32"))]
     File(PathBuf, Revision, FileFormat),
 }
@@ -68,8 +68,8 @@ pub(super) enum Request {
 }
 
 impl Cache {
-    pub(super) fn bytes_key(&self, bytes: &[u8]) -> Key {
-        Key::Bytes(self.hash(bytes), bytes.len())
+    pub(super) fn bytes_key(&self, bytes: &[u8], mode: LoadResolution) -> Key {
+        Key::Bytes(self.hash(bytes), bytes.len(), mode)
     }
 
     /// Hashes the content of `bytes`, which keys a load of encoded bytes

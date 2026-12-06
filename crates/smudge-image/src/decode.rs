@@ -9,77 +9,425 @@ const GIF: &[u8] = b"GIF";
 const RIFF: &[u8] = b"RIFF";
 const WEBP: &[u8] = b"WEBP";
 const ICO: &[u8] = b"\0\0\x01\0";
-#[cfg(any(
-    feature = "png",
-    feature = "jpeg",
-    feature = "gif",
-    feature = "svg",
-    feature = "webp"
-))]
+
 pub(super) const MAX_SIDE: u32 = 16_384;
-#[cfg(any(
-    feature = "png",
-    feature = "jpeg",
-    feature = "gif",
-    feature = "svg",
-    feature = "webp"
-))]
+
+/// The retained pixel budget one load keeps: a still image, or all retained
+/// frames of an animation together.
 pub(super) const MAX_RGBA_BYTES: usize = 64 * 1024 * 1024;
 
+/// Decodes bytes at the source pixel grid, refusing an image the retained
+/// pixel budget cannot hold.
 pub(super) fn decode(bytes: &[u8]) -> Result<Decoded, ImageError> {
+    decode_within(
+        bytes,
+        Budgets {
+            resolution: Resolution::Full,
+            ..Budgets::default()
+        },
+    )
+}
+
+/// Decodes bytes, scaling an image over the retained pixel budget down to
+/// the largest size that fits and reporting the source size as the image's
+/// natural size.
+pub(super) fn decode_preview(bytes: &[u8]) -> Result<Decoded, ImageError> {
+    decode_with_budgets(bytes, Budgets::default())
+}
+
+/// Decodes bytes within `budgets`, scaling an image over the retained pixel
+/// budget down to the largest size that fits.
+pub(super) fn decode_with_budgets(bytes: &[u8], budgets: Budgets) -> Result<Decoded, ImageError> {
+    decode_within(bytes, budgets)
+}
+
+fn decode_within(bytes: &[u8], budgets: Budgets) -> Result<Decoded, ImageError> {
     if bytes.len() > MAX_INPUT_BYTES {
         return Err(ImageError::TooLarge);
     }
     if bytes.starts_with(PNG) {
         #[cfg(feature = "png")]
-        return crate::animation::decode_png(bytes);
+        return crate::animation::decode_png(bytes, budgets);
     }
     if bytes.starts_with(JPEG) {
         #[cfg(feature = "jpeg")]
-        return decode_jpeg(bytes).map(Decoded::from);
+        return decode_jpeg(bytes, budgets).map(Decoded::from);
     }
     if bytes.starts_with(GIF) {
         #[cfg(feature = "gif")]
-        return crate::animation::decode_gif(bytes);
+        return crate::animation::decode_gif(bytes, budgets);
     }
     if bytes.starts_with(RIFF) && bytes.get(8..12) == Some(WEBP) {
         #[cfg(feature = "webp")]
-        return decode_webp(bytes);
+        return decode_webp(bytes, budgets);
     }
     if bytes.starts_with(ICO) {
         #[cfg(feature = "ico")]
-        return crate::ico::decode(bytes).map(Decoded::from);
+        return crate::ico::decode(bytes, budgets).map(Decoded::from);
     }
+    #[cfg(not(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "gif",
+        feature = "webp",
+        feature = "ico"
+    )))]
+    let _ = budgets;
     Err(ImageError::UnsupportedFormat)
 }
 
-#[cfg(any(
-    feature = "png",
-    feature = "jpeg",
-    feature = "gif",
-    feature = "svg",
-    feature = "webp"
-))]
-pub(super) fn rgba_len(width: u32, height: u32) -> Result<usize, ImageError> {
-    if width == 0 || height == 0 {
-        return Err(ImageError::Corrupt);
+/// The memory budgets a decode runs within. The retained budget bounds what
+/// the load keeps, while the decode budgets bound transient allocation. The
+/// decode budgets are not an aggregate peak-memory guarantee: codec scratch
+/// and animation composition can hold more than one buffer at a time.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Budgets {
+    /// Whether the decode keeps the source pixel grid or scales an image
+    /// over the retained budget down to the largest size that fits.
+    pub(super) resolution: Resolution,
+    /// The RGBA bytes a load keeps, for one still or across an animation's
+    /// retained frames.
+    pub(super) retained: usize,
+    /// The source RGBA-equivalent bytes a full-frame decode may allocate
+    /// before the result is scaled down.
+    pub(super) full: usize,
+    /// The source RGBA-equivalent bytes an animation may composite in total.
+    pub(super) animation: usize,
+}
+
+impl Default for Budgets {
+    fn default() -> Self {
+        Self {
+            resolution: Resolution::Preview,
+            retained: MAX_RGBA_BYTES,
+            full: 256 * 1024 * 1024,
+            animation: 1024 * 1024 * 1024,
+        }
     }
-    if width > MAX_SIDE || height > MAX_SIDE {
-        return Err(ImageError::TooLarge);
+}
+
+/// Whether a decode keeps the source pixel grid or scales it to fit the
+/// retained pixel budget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Resolution {
+    /// Keep the source dimensions and refuse an image the retained budget
+    /// cannot hold.
+    Full,
+    /// Scale the image to the largest size that fits the retained budget.
+    Preview,
+}
+
+/// A raster of pixels a decode validates, allocates against, and scales to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Raster {
+    width: u32,
+    height: u32,
+}
+
+impl Raster {
+    /// Checks a raster against the loader's side limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ImageError::Corrupt`] for a zero side and
+    /// [`ImageError::TooLarge`] for a side over [`MAX_SIDE`].
+    pub(super) fn new(width: u32, height: u32) -> Result<Raster, ImageError> {
+        if width == 0 || height == 0 {
+            return Err(ImageError::Corrupt);
+        }
+        if width > MAX_SIDE || height > MAX_SIDE {
+            return Err(ImageError::TooLarge);
+        }
+        Ok(Raster { width, height })
     }
-    let len = width as usize * height as usize * 4;
-    if len > MAX_RGBA_BYTES {
-        return Err(ImageError::TooLarge);
+
+    /// The raster's width in pixels.
+    pub(super) fn width(&self) -> u32 {
+        self.width
     }
-    Ok(len)
+
+    /// The raster's height in pixels.
+    pub(super) fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// The raster's RGBA8 byte length.
+    pub(super) fn len(&self) -> usize {
+        self.width as usize * self.height as usize * 4
+    }
+
+    /// Checks the raster against the full-frame decode budget, returning its
+    /// byte length.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ImageError::TooLarge`] when the raster exceeds the budget's
+    /// full-frame limit.
+    pub(super) fn full(&self, budgets: Budgets) -> Result<usize, ImageError> {
+        if self.len() > budgets.full {
+            return Err(ImageError::TooLarge);
+        }
+        Ok(self.len())
+    }
+
+    /// The largest raster of the same aspect whose pixels fit `allowed`
+    /// bytes, never enlarged and at least one pixel on each side.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ImageError::TooLarge`] when `allowed` holds fewer than one
+    /// pixel.
+    pub(super) fn fit(&self, allowed: usize) -> Result<Raster, ImageError> {
+        if allowed < 4 {
+            return Err(ImageError::TooLarge);
+        }
+        let pixels = allowed as u64 / 4;
+        let source = u64::from(self.width) * u64::from(self.height);
+        if source <= pixels {
+            return Ok(*self);
+        }
+        let scale = (pixels as f64 / source as f64).sqrt();
+        let mut width = ((f64::from(self.width) * scale) as u64).max(1);
+        let mut height = ((f64::from(self.height) * scale) as u64).max(1);
+        while width * height > pixels {
+            if width > 1 && (width >= height || height == 1) {
+                width -= 1;
+            } else if height > 1 {
+                height -= 1;
+            } else {
+                break;
+            }
+        }
+        Raster::new(
+            u32::try_from(width).map_err(|_| ImageError::TooLarge)?,
+            u32::try_from(height).map_err(|_| ImageError::TooLarge)?,
+        )
+    }
+
+    /// Builds an image on `target`'s pixel grid from straight-alpha RGBA8
+    /// pixels on this raster's grid, reporting this raster's size as the
+    /// image's natural size. A matching target copies the source pixels,
+    /// while a smaller target reads rows directly from the borrowed canvas.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ImageError::Corrupt`] when the buffer does not hold the
+    /// raster's pixels or the target grid is larger than the source.
+    pub(super) fn straight(&self, target: Raster, canvas: &[u8]) -> Result<Image, ImageError> {
+        if target == *self {
+            if canvas.len() != self.len() {
+                return Err(ImageError::Corrupt);
+            }
+            let mut pixels = Vec::new();
+            pixels
+                .try_reserve_exact(canvas.len())
+                .map_err(|_| ImageError::TooLarge)?;
+            pixels.extend_from_slice(canvas);
+            self.straight_owned(target, pixels)
+        } else {
+            self.scale(target, canvas)
+        }
+    }
+
+    /// Builds an image on `target`'s pixel grid from owned straight-alpha
+    /// RGBA8 pixels on this raster's grid, consuming them without a copy
+    /// when `target` is this raster's size.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ImageError::Corrupt`] when the buffer does not hold the
+    /// raster's pixels or the target grid is larger than the source.
+    pub(super) fn straight_owned(
+        &self,
+        target: Raster,
+        pixels: Vec<u8>,
+    ) -> Result<Image, ImageError> {
+        if target == *self {
+            Image::from_straight_rgba(self.width, self.height, pixels)
+                .map_err(|_| ImageError::Corrupt)
+        } else {
+            self.scale(target, &pixels)
+        }
+    }
+
+    fn scale(&self, target: Raster, canvas: &[u8]) -> Result<Image, ImageError> {
+        if canvas.len() != self.len() {
+            return Err(ImageError::Corrupt);
+        }
+        let mut scaler = Scaler::new(*self, target)?;
+        for row in canvas.chunks_exact(self.width as usize * 4) {
+            scaler.push(row);
+        }
+        Image::from_premultiplied_rgba(target.width, target.height, scaler.finish()?)
+            .map_err(|_| ImageError::Corrupt)
+            .map(|image| image.with_natural_size(self.width, self.height))
+    }
+}
+
+/// Chooses the raster a still image keeps: the source grid at full
+/// resolution, and under a preview the largest raster of the same aspect
+/// that fits the retained budget.
+///
+/// # Errors
+///
+/// Returns [`ImageError::TooLarge`] when a full-resolution image exceeds the
+/// retained budget or no raster fits it.
+pub(super) fn still_target(source: Raster, budgets: Budgets) -> Result<Raster, ImageError> {
+    match budgets.resolution {
+        Resolution::Full => {
+            if source.len() > budgets.retained {
+                return Err(ImageError::TooLarge);
+            }
+            Ok(source)
+        }
+        Resolution::Preview => source.fit(budgets.retained),
+    }
+}
+
+/// Scales straight-alpha source rows into a premultiplied target raster,
+/// averaging each target pixel over the exact source area it covers in
+/// sRGB, so a partly covered source pixel contributes exactly its covered
+/// fraction and a transparent neighbor cannot darken an edge.
+struct Scaler {
+    source: Raster,
+    target: Raster,
+    /// Per target column, the first and last source column it covers.
+    spans: Vec<(u32, u32)>,
+    /// The premultiplied target rows, completed in order.
+    out: Vec<u8>,
+    /// The weighted channel sums of the target row still receiving rows.
+    acc: Vec<u64>,
+    /// The weighted channel sums of the most recently fed source row.
+    line: Vec<u32>,
+    /// The next target row to complete.
+    row: u32,
+    /// The number of source rows already fed.
+    fed: u32,
+}
+
+impl Scaler {
+    fn new(source: Raster, target: Raster) -> Result<Scaler, ImageError> {
+        if target.width > source.width || target.height > source.height {
+            return Err(ImageError::Corrupt);
+        }
+        let width = target.width as usize;
+        let mut spans = Vec::new();
+        spans
+            .try_reserve_exact(width)
+            .map_err(|_| ImageError::TooLarge)?;
+        for x in 0..u64::from(target.width) {
+            let left = x * u64::from(source.width);
+            let right = left + u64::from(source.width);
+            let unit = u64::from(target.width);
+            spans.push((
+                (left / unit) as u32,
+                ((right - 1) / unit).min(u64::from(source.width) - 1) as u32,
+            ));
+        }
+        Ok(Scaler {
+            source,
+            target,
+            spans,
+            out: buffer(target.len())?,
+            acc: vec![0; width * 4],
+            line: vec![0; width * 4],
+            row: 0,
+            fed: 0,
+        })
+    }
+
+    /// Feeds one straight-alpha row of the source raster's width.
+    fn push(&mut self, row: &[u8]) {
+        let unit = u64::from(self.target.width);
+        let width = u64::from(self.source.width);
+        for (x, (first, last)) in self.spans.iter().enumerate() {
+            let left = x as u64 * width;
+            let right = left + width;
+            let mut sum = [0u32; 4];
+            for sx in *first..=*last {
+                let at = u64::from(sx) * unit;
+                let weight = right.min(at + unit).saturating_sub(left.max(at)) as u32;
+                let pixel = &row[sx as usize * 4..sx as usize * 4 + 4];
+                let alpha = u32::from(pixel[3]);
+                let premultiplied = [
+                    (u32::from(pixel[0]) * alpha + 127) / 255,
+                    (u32::from(pixel[1]) * alpha + 127) / 255,
+                    (u32::from(pixel[2]) * alpha + 127) / 255,
+                    alpha,
+                ];
+                for (total, value) in sum.iter_mut().zip(premultiplied) {
+                    *total += weight * value;
+                }
+            }
+            self.line[x * 4..x * 4 + 4].copy_from_slice(&sum);
+        }
+        self.cover();
+    }
+
+    /// Adds the fed row to the target row that covers it, completing that
+    /// target row when its coverage ends here and starting the next one
+    /// with the straddling part of the row.
+    fn cover(&mut self) {
+        let unit = u64::from(self.target.height);
+        let height = u64::from(self.source.height);
+        let sy = u64::from(self.fed);
+        self.fed += 1;
+        let mut top = u64::from(self.row) * height;
+        let mut bottom = top + height;
+        let weight = bottom
+            .min((sy + 1) * unit)
+            .saturating_sub(top.max(sy * unit));
+        if weight > 0 {
+            self.add(weight);
+        }
+        if sy == (bottom - 1) / unit {
+            self.write();
+            self.row += 1;
+            top = u64::from(self.row) * height;
+            bottom = top + height;
+            let straddle = bottom
+                .min((sy + 1) * unit)
+                .saturating_sub(top.max(sy * unit));
+            if straddle > 0 {
+                self.add(straddle);
+            }
+        }
+    }
+
+    fn add(&mut self, weight: u64) {
+        for (acc, line) in self.acc.iter_mut().zip(&self.line) {
+            *acc += weight * u64::from(*line);
+        }
+    }
+
+    fn write(&mut self) {
+        let area = u64::from(self.source.width) * u64::from(self.source.height);
+        let round = area / 2;
+        let offset = self.row as usize * self.target.width as usize * 4;
+        for (target, acc) in self.out[offset..offset + self.line.len()]
+            .iter_mut()
+            .zip(&self.acc)
+        {
+            *target = ((acc + round) / area) as u8;
+        }
+        self.acc.fill(0);
+    }
+
+    fn finish(self) -> Result<Vec<u8>, ImageError> {
+        if self.row != self.target.height {
+            return Err(ImageError::Corrupt);
+        }
+        Ok(self.out)
+    }
 }
 
 #[cfg(any(
     feature = "png",
     feature = "jpeg",
     feature = "gif",
-    feature = "svg",
-    feature = "webp"
+    feature = "webp",
+    feature = "ico",
+    feature = "svg"
 ))]
 pub(super) fn buffer(len: usize) -> Result<Vec<u8>, ImageError> {
     let mut bytes = Vec::new();
@@ -119,36 +467,83 @@ pub(super) fn expand(
     Ok(samples)
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "gif", feature = "webp"))]
-pub(super) fn image(width: u32, height: u32, pixels: Vec<u8>) -> Result<Image, ImageError> {
-    Image::from_straight_rgba(width, height, pixels).map_err(|_| ImageError::Corrupt)
-}
-
+/// Decodes a still PNG for the icon decoder, which hands the loader single
+/// embedded images.
 #[cfg(feature = "ico")]
-pub(super) fn decode_png(bytes: &[u8]) -> Result<Image, ImageError> {
-    let mut reader = png_reader(bytes)?;
-    let (width, height, rgba) = png_frame(&mut reader)?;
-    reader.finish().map_err(png_error)?;
-    image(width, height, rgba)
+pub(super) fn decode_png(bytes: &[u8], budgets: Budgets) -> Result<Image, ImageError> {
+    let mut reader = png_reader(bytes, budgets)?;
+    png_still(&mut reader, budgets)
 }
 
 /// A PNG reader over `bytes` that normalizes samples to 8 bits, after
-/// checking the header's size against the loader's limits.
+/// checking the header's size against the loader's side limits, refusing a
+/// full-resolution image the retained budget cannot hold, and bounding the
+/// decoder's allocations by the decode budget.
 #[cfg(feature = "png")]
-pub(super) fn png_reader(bytes: &[u8]) -> Result<png::Reader<std::io::Cursor<&[u8]>>, ImageError> {
+pub(super) fn png_reader(
+    bytes: &[u8],
+    budgets: Budgets,
+) -> Result<png::Reader<std::io::Cursor<&[u8]>>, ImageError> {
     use png::{Decoder, Limits, Transformations};
     let mut decoder = Decoder::new_with_limits(
         std::io::Cursor::new(bytes),
         Limits {
-            bytes: MAX_RGBA_BYTES,
+            bytes: budgets.full,
         },
     );
     decoder.set_transformations(Transformations::normalize_to_color8());
     decoder.set_ignore_text_chunk(true);
     decoder.set_ignore_iccp_chunk(true);
     let header = decoder.read_header_info().map_err(png_error)?;
-    rgba_len(header.width, header.height)?;
+    let source = Raster::new(header.width, header.height)?;
+    if budgets.resolution == Resolution::Full && source.len() > budgets.retained {
+        return Err(ImageError::TooLarge);
+    }
     decoder.read_info().map_err(png_error)
+}
+
+/// Decodes a still PNG from a prepared reader into the raster its
+/// resolution keeps, streaming a non-interlaced image row by row so the
+/// peak stays at the target raster plus a few rows, and checking the rest
+/// of the file afterwards.
+#[cfg(feature = "png")]
+pub(super) fn png_still(
+    reader: &mut png::Reader<std::io::Cursor<&[u8]>>,
+    budgets: Budgets,
+) -> Result<Image, ImageError> {
+    use png::{BitDepth, ColorType};
+    let (width, height) = reader.info().size();
+    let source = Raster::new(width, height)?;
+    let target = still_target(source, budgets)?;
+    let (color, depth) = reader.output_color_type();
+    if depth != BitDepth::Eight || color == ColorType::Indexed {
+        return Err(ImageError::Corrupt);
+    }
+    if reader.info().interlaced {
+        source.full(budgets)?;
+        let (frame_width, frame_height, rgba) = png_frame(reader, budgets)?;
+        if (frame_width, frame_height) != (width, height) {
+            return Err(ImageError::Corrupt);
+        }
+        reader.finish().map_err(png_error)?;
+        return source.straight_owned(target, rgba);
+    }
+    let channels = color.samples();
+    let row_len = width as usize * 4;
+    let mut row = Vec::new();
+    row.try_reserve_exact(row_len)
+        .map_err(|_| ImageError::TooLarge)?;
+    let mut scaler = Scaler::new(source, target)?;
+    while let Some(line) = reader.next_row().map_err(png_error)? {
+        row.clear();
+        row.extend_from_slice(line.data());
+        row = expand(row, channels, row_len)?;
+        scaler.push(&row);
+    }
+    reader.finish().map_err(png_error)?;
+    Image::from_premultiplied_rgba(target.width(), target.height(), scaler.finish()?)
+        .map_err(|_| ImageError::Corrupt)
+        .map(|image| image.with_natural_size(width, height))
 }
 
 /// Decodes the reader's next image or animation frame into straight RGBA,
@@ -156,11 +551,12 @@ pub(super) fn png_reader(bytes: &[u8]) -> Result<png::Reader<std::io::Cursor<&[u
 #[cfg(feature = "png")]
 pub(super) fn png_frame(
     reader: &mut png::Reader<std::io::Cursor<&[u8]>>,
+    budgets: Budgets,
 ) -> Result<(u32, u32, Vec<u8>), ImageError> {
     use png::{BitDepth, ColorType};
     let len = reader
         .output_buffer_size()
-        .filter(|&len| len <= MAX_RGBA_BYTES)
+        .filter(|&len| len <= budgets.full)
         .ok_or(ImageError::TooLarge)?;
     let mut samples = buffer(len)?;
     let frame = reader.next_frame(&mut samples).map_err(png_error)?;
@@ -168,11 +564,8 @@ pub(super) fn png_frame(
         return Err(ImageError::Corrupt);
     }
     samples.truncate(frame.buffer_size());
-    let rgba = expand(
-        samples,
-        frame.color_type.samples(),
-        rgba_len(frame.width, frame.height)?,
-    )?;
+    let len = Raster::new(frame.width, frame.height)?.len();
+    let rgba = expand(samples, frame.color_type.samples(), len)?;
     Ok((frame.width, frame.height, rgba))
 }
 
@@ -185,7 +578,7 @@ pub(super) fn png_error(err: png::DecodingError) -> ImageError {
 }
 
 #[cfg(feature = "jpeg")]
-fn decode_jpeg(bytes: &[u8]) -> Result<Image, ImageError> {
+fn decode_jpeg(bytes: &[u8], budgets: Budgets) -> Result<Image, ImageError> {
     use jpeg::JpegDecoder;
     use jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
     let options = DecoderOptions::default()
@@ -198,7 +591,9 @@ fn decode_jpeg(bytes: &[u8]) -> Result<Image, ImageError> {
     decoder.decode_headers().map_err(jpeg_error)?;
     let info = decoder.info().ok_or(ImageError::Corrupt)?;
     let (width, height) = (u32::from(info.width), u32::from(info.height));
-    let len = rgba_len(width, height)?;
+    let source = Raster::new(width, height)?;
+    let target = still_target(source, budgets)?;
+    let len = source.full(budgets)?;
     let size = decoder
         .output_buffer_size()
         .filter(|&size| size <= len)
@@ -206,7 +601,7 @@ fn decode_jpeg(bytes: &[u8]) -> Result<Image, ImageError> {
     let mut samples = buffer(size)?;
     decoder.decode_into(&mut samples).map_err(jpeg_error)?;
     let channels = size / (len / 4);
-    image(width, height, expand(samples, channels, len)?)
+    source.straight_owned(target, expand(samples, channels, len)?)
 }
 
 #[cfg(feature = "jpeg")]
@@ -218,24 +613,28 @@ fn jpeg_error(err: jpeg::errors::DecodeErrors) -> ImageError {
 }
 
 #[cfg(feature = "webp")]
-fn decode_webp(bytes: &[u8]) -> Result<Decoded, ImageError> {
+fn decode_webp(bytes: &[u8], budgets: Budgets) -> Result<Decoded, ImageError> {
     use image_webp::WebPDecoder;
     let mut decoder = WebPDecoder::new(std::io::Cursor::new(bytes)).map_err(webp_error)?;
-    decoder.set_memory_limit(MAX_RGBA_BYTES);
+    decoder.set_memory_limit(budgets.full);
     let (width, height) = decoder.dimensions();
-    let len = rgba_len(width, height)?;
+    let source = Raster::new(width, height)?;
+    check_webp_frames(bytes, width, height)?;
+    if decoder.is_animated() {
+        return crate::animation::decode_webp(decoder, source, budgets);
+    }
+    let target = still_target(source, budgets)?;
+    let len = source.full(budgets)?;
     let size = decoder
         .output_buffer_size()
         .filter(|&size| size <= len)
         .ok_or(ImageError::Corrupt)?;
-    check_webp_frames(bytes, width, height)?;
-    if decoder.is_animated() {
-        return crate::animation::decode_webp(decoder, width, height);
-    }
     let mut samples = buffer(size)?;
     decoder.read_image(&mut samples).map_err(webp_error)?;
     let channels = if decoder.has_alpha() { 4 } else { 3 };
-    image(width, height, expand(samples, channels, len)?).map(Decoded::from)
+    source
+        .straight_owned(target, expand(samples, channels, len)?)
+        .map(Decoded::from)
 }
 
 /// Rejects an extended WebP whose lossy frame declares a size other than its
@@ -304,3 +703,7 @@ pub(super) fn webp_error(err: image_webp::DecodingError) -> ImageError {
         _ => ImageError::Corrupt,
     }
 }
+
+#[cfg(all(test, feature = "png"))]
+#[path = "decode_tests.rs"]
+mod tests;

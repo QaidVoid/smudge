@@ -274,14 +274,20 @@ fn the_web_queue_renders_one_svg_per_frame_and_caches_its_pixels() {
         let cache = app_cache(&root);
         let sources = [8, 16].map(|pixels| {
             let source = Source::new(&root, None);
-            let key = Key::SvgBytes(cache.hash(SVG), SVG.len(), pixels);
+            let key = Key::SvgBytes(cache.hash(SVG), SVG.len(), pixels, LoadResolution::Full);
             assert!(matches!(
                 cache.request(&key, source.waiter()),
                 Request::Decode
             ));
             web::submit(
                 &root,
-                Job::SvgBytes(Arc::clone(&cache), key, SVG.to_vec(), pixels),
+                Job::SvgBytes(
+                    Arc::clone(&cache),
+                    key,
+                    SVG.to_vec(),
+                    pixels,
+                    LoadResolution::Full,
+                ),
             );
             ImageSource(Some(source))
         });
@@ -327,4 +333,58 @@ fn svg_text_is_skipped_without_affecting_vector_artwork() {
             .iter()
             .all(|pixel| *pixel == [128, 0, 0, 128])
     );
+}
+
+#[test]
+fn a_preview_svg_renders_at_the_largest_fitted_raster() {
+    let image = crate::svg::render_preview(SVG, 16_384).expect("fitted preview");
+    assert_eq!(image.natural_size(), (16_384, 8_192));
+    assert_eq!((image.width(), image.height()), (5_792, 2_896));
+    assert_eq!(&image.pixels()[..4], &[128, 0, 0, 128]);
+    assert_eq!(image.pixels().len(), 5_792 * 2_896 * 4);
+}
+
+#[test]
+fn the_full_svg_loader_refuses_what_the_retained_budget_cannot_hold() {
+    assert_eq!(
+        load_and_wait(|| load_svg_bytes(SVG, 16_384.0)),
+        LoadState::Failed(ImageError::TooLarge)
+    );
+    assert_eq!(crate::svg::render(SVG, 16_384), Err(ImageError::TooLarge));
+}
+
+#[test]
+fn a_preview_load_reports_the_requested_natural_size() {
+    let mut harness = Harness::new(20.0, 20.0, 1.0, panel);
+    let done = wake_when_done(&mut harness);
+    let source = in_app(&mut harness, || load_svg_bytes_preview(SVG, 16_384.0));
+    wait_for_images(&mut harness, &done, std::slice::from_ref(&source));
+    let image = source.image().expect("the preview rendered");
+    assert_eq!(image.natural_size(), (16_384, 8_192));
+    assert_eq!((image.width(), image.height()), (5_792, 2_896));
+    assert_eq!(&image.pixels()[..4], &[128, 0, 0, 128]);
+}
+
+#[test]
+fn a_preview_raster_has_its_own_cache_entry() {
+    let mut harness = Harness::new(20.0, 20.0, 1.0, panel);
+    let done = wake_when_done(&mut harness);
+    let preview = in_app(&mut harness, || load_svg_bytes_preview(SVG, 8.0));
+    wait_for_images(&mut harness, &done, std::slice::from_ref(&preview));
+    let preview = preview.image().expect("the preview rendered");
+    assert_eq!(preview.natural_size(), (8, 4));
+    let full = in_app(&mut harness, || load_svg_bytes(SVG, 8.0));
+    assert_eq!(
+        full.state(),
+        LoadState::Loading,
+        "another resolution renders again"
+    );
+    wait_for_images(&mut harness, &done, std::slice::from_ref(&full));
+    let full = full.image().expect("the full render");
+    assert_eq!(full.natural_size(), (8, 4));
+    assert_eq!((full.width(), full.height()), (8, 4));
+    assert_eq!(full.pixels(), preview.pixels());
+    assert_ne!(full.id(), preview.id());
+    let again = in_app(&mut harness, || load_svg_bytes_preview(SVG, 8.0));
+    assert_eq!(again.image(), Some(preview));
 }

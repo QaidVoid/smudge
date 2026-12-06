@@ -440,6 +440,51 @@ pub(super) fn wait_for_images(harness: &mut Harness, done: &Receiver<()>, source
 }
 
 #[cfg(feature = "png")]
+#[test]
+fn a_cached_raster_preview_never_satisfies_a_full_resolution_request() {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, 4097, 4097);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_compression(png::Compression::Fast);
+    let mut writer = encoder.write_header().expect("write a PNG header");
+    writer
+        .write_image_data(&vec![128; 4097 * 4097])
+        .expect("write the grayscale raster");
+    writer.finish().expect("finish writing PNG");
+
+    let mut harness = Harness::new(4.0, 4.0, 1.0, panel);
+    let done = wake_when_done(&mut harness);
+    let preview = in_app(&mut harness, || load_image_bytes_preview(bytes.as_slice()));
+    wait_for_images(&mut harness, &done, std::slice::from_ref(&preview));
+    let image = preview.image().expect("the preview fits the pixel budget");
+    assert_eq!(image.natural_size(), (4097, 4097));
+    assert_eq!((image.width(), image.height()), (4096, 4096));
+
+    let full = in_app(&mut harness, || load_image_bytes(bytes.as_slice()));
+    wait_for_images(&mut harness, &done, std::slice::from_ref(&full));
+    assert_eq!(full.state(), LoadState::Failed(ImageError::TooLarge));
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn a_cached_svg_preview_never_satisfies_a_full_resolution_request() {
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1" fill="red"/></svg>"#;
+    let mut harness = Harness::new(4.0, 4.0, 1.0, panel);
+    let done = wake_when_done(&mut harness);
+    let preview = in_app(&mut harness, || {
+        load_svg_bytes_preview(svg.as_slice(), 4097.0)
+    });
+    wait_for_images(&mut harness, &done, std::slice::from_ref(&preview));
+    let image = preview.image().expect("the preview fits the pixel budget");
+    assert_eq!(image.natural_size(), (4097, 4097));
+    assert_eq!((image.width(), image.height()), (4096, 4096));
+
+    let full = in_app(&mut harness, || load_svg_bytes(svg.as_slice(), 4097.0));
+    wait_for_images(&mut harness, &done, std::slice::from_ref(&full));
+    assert_eq!(full.state(), LoadState::Failed(ImageError::TooLarge));
+}
+
+#[cfg(feature = "png")]
 fn load_bytes_in(harness: &mut Harness, done: &Receiver<()>, bytes: &[u8]) -> ImageSource {
     let source = in_app(harness, || load_image_bytes(bytes));
     wait_for_images(harness, done, std::slice::from_ref(&source));
@@ -551,12 +596,15 @@ fn pending_byte_loads_finish_for_other_owners_after_the_first_is_cleaned_up() {
         let cache = app_cache(&root);
         let owner = root.child();
         let source = owner.with(|| Source::new(&root, None));
-        let key = cache.bytes_key(&bytes);
+        let key = cache.bytes_key(&bytes, crate::LoadResolution::Full);
         assert!(matches!(
             cache.request(&key, source.waiter()),
             Request::Decode
         ));
-        web::submit(&root, Job::Bytes(cache, key, bytes.clone()));
+        web::submit(
+            &root,
+            Job::Bytes(cache, key, bytes.clone(), crate::LoadResolution::Full),
+        );
         let second = load_image_bytes(bytes.as_slice());
         let third = load_image_bytes(bytes.as_slice());
         owner.cleanup();

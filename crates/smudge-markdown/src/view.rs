@@ -1146,7 +1146,7 @@ impl View {
         let read = source.clone();
         let width = Memo::new(move || {
             read.image()
-                .map(|image| image.width() as f32 / window::scale())
+                .map(|image| image.natural_size().0 as f32 / window::scale())
         });
         let fallback = width.clone();
         let ready = width.clone();
@@ -1468,13 +1468,14 @@ impl Inlines {
             return Some(source);
         };
         let scale = window::scale();
+        let (width, height) = image.natural_size();
         Some(Span {
             text: run.text.clone(),
             style: SpanStyle::default(),
             image: Some(InlineImage {
                 size: Size {
-                    width: image.width() as f32 / scale,
-                    height: image.height() as f32 / scale,
+                    width: width as f32 / scale,
+                    height: height as f32 / scale,
                 },
                 image,
                 descent: math.depth,
@@ -1509,11 +1510,12 @@ impl Inlines {
         };
         let image = source.image()?;
         let scale = window::scale();
+        let (width, height) = image.natural_size();
         Some(InlineImage::new(
-            image.clone(),
+            image,
             Size {
-                width: image.width() as f32 / scale,
-                height: image.height() as f32 / scale,
+                width: width as f32 / scale,
+                height: height as f32 / scale,
             },
         ))
     }

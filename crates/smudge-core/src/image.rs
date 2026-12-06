@@ -22,9 +22,8 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 ///
 /// The pixels are row-major with no padding, four bytes per pixel in red,
 /// green, blue, alpha order, with the color channels already multiplied by
-/// the alpha. Two images compare equal when they came from the same
-/// [`Image::from_premultiplied_rgba`] call, so a display list that re-emits
-/// the same image damages nothing new.
+/// the alpha. Two images compare equal when they share the same pixel data
+/// and have the same [`natural size`](Image::natural_size).
 ///
 /// # Examples
 ///
@@ -47,6 +46,7 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone)]
 pub struct Image {
     data: Arc<ImageData>,
+    natural_size: (u32, u32),
 }
 
 struct ImageData {
@@ -152,17 +152,32 @@ impl Image {
                 height,
                 pixels: pixels.into_boxed_slice(),
             }),
+            natural_size: (width, height),
         }
     }
 
-    /// The image's width in pixels.
+    /// The width of the stored pixels.
     pub fn width(&self) -> u32 {
         self.data.width
     }
 
-    /// The image's height in pixels.
+    /// The height of the stored pixels.
     pub fn height(&self) -> u32 {
         self.data.height
+    }
+
+    /// The width and height in physical pixels that the image represents for
+    /// layout. These default to the stored pixel dimensions.
+    pub fn natural_size(&self) -> (u32, u32) {
+        self.natural_size
+    }
+
+    /// Sets the natural size without changing the stored pixels or their
+    /// [`id`](Image::id). Each dimension is clamped to at least one pixel.
+    #[must_use]
+    pub fn with_natural_size(mut self, width: u32, height: u32) -> Self {
+        self.natural_size = (width.max(1), height.max(1));
+        self
     }
 
     /// The premultiplied RGBA8 pixels, row-major with no padding.
@@ -181,7 +196,7 @@ impl Image {
 
 impl PartialEq for Image {
     fn eq(&self, other: &Self) -> bool {
-        self.data.id == other.data.id
+        self.data.id == other.data.id && self.natural_size == other.natural_size
     }
 }
 
@@ -197,6 +212,7 @@ impl std::fmt::Debug for Image {
             .field("id", &self.data.id)
             .field("width", &self.data.width)
             .field("height", &self.data.height)
+            .field("natural_size", &self.natural_size)
             .finish()
     }
 }

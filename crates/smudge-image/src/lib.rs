@@ -77,9 +77,9 @@ use smudge_core::reactive::{Owner, RwSignal, prelude::*};
 use cache::{Cache, Key, Request};
 
 #[cfg(fuzzing)]
-/// Decodes bytes using the same limits as the loader, without catching panics.
+/// Decodes bytes using preview limits, without catching panics.
 pub fn fuzz_decode(bytes: &[u8]) -> Result<Image, ImageError> {
-    decode::decode(bytes).map(|decoded| decoded.first)
+    decode::decode_preview(bytes).map(|decoded| decoded.first)
 }
 
 const MAX_INPUT_BYTES: usize = 64 * 1024 * 1024;
@@ -115,7 +115,8 @@ pub enum ImageError {
     UnsupportedFormat,
     /// The data is invalid or incomplete, or a decoder panicked.
     Corrupt,
-    /// The encoded input or decoded image exceeds a size limit.
+    /// The input, source dimensions, decode work or retained pixels exceed
+    /// a loader limit. Full-resolution loads do not resize to fit.
     TooLarge,
     /// The requested SVG size or application scale is not positive and finite.
     InvalidSize,
@@ -224,6 +225,20 @@ impl From<ImageSource> for Value<Option<Image>> {
 /// it, but replacing it with a named pipe during that interval can block
 /// the worker that opens it. It does not block the UI thread.
 pub fn load_image(path: impl AsRef<Path>) -> ImageSource {
+    load_raster(path, LoadResolution::Full)
+}
+
+/// Starts loading a local raster image, reducing its pixel dimensions only
+/// if needed to fit the 64 MiB retained pixel budget.
+///
+/// The preview keeps the original dimensions in [`Image::natural_size`].
+/// Use [`load_image`] when you need the original pixel grid. File handling
+/// and platform support are the same as for that loader.
+pub fn load_image_preview(path: impl AsRef<Path>) -> ImageSource {
+    load_raster(path, LoadResolution::Preview)
+}
+
+fn load_raster(path: impl AsRef<Path>, mode: LoadResolution) -> ImageSource {
     let Some(root) = Owner::app_root() else {
         return ImageSource(None);
     };
@@ -232,12 +247,12 @@ pub fn load_image(path: impl AsRef<Path>) -> ImageSource {
     let job = Job::File(
         app_cache(&root),
         path.as_ref().to_path_buf(),
-        FileFormat::Raster,
+        FileFormat::Raster(mode),
         source.waiter(),
     );
     #[cfg(target_arch = "wasm32")]
     let job = {
-        drop(path);
+        let _ = (path, mode);
         Job::UnsupportedPath(source.waiter())
     };
     submit(&root, job);
@@ -274,7 +289,7 @@ pub fn load_image(path: impl AsRef<Path>) -> ImageSource {
 #[cfg(feature = "svg")]
 pub fn load_svg(path: impl AsRef<Path>, size: f32) -> ImageSource {
     #[cfg(not(target_arch = "wasm32"))]
-    return svg::load(path.as_ref(), size);
+    return svg::load(path.as_ref(), size, LoadResolution::Full);
     #[cfg(target_arch = "wasm32")]
     {
         let _ = size;
@@ -311,7 +326,31 @@ pub fn load_svg(path: impl AsRef<Path>, size: f32) -> ImageSource {
 /// ```
 #[cfg(feature = "svg")]
 pub fn load_svg_bytes(bytes: impl AsRef<[u8]> + Into<Vec<u8>>, size: f32) -> ImageSource {
-    svg::load_bytes(bytes, size)
+    svg::load_bytes(bytes, size, LoadResolution::Full)
+}
+
+/// Renders a local SVG, reducing the raster if it exceeds the pixel budget.
+///
+/// The requested physical dimensions remain the image's natural size.
+/// Path, size and document limits are otherwise the same as [`load_svg`].
+#[cfg(feature = "svg")]
+pub fn load_svg_preview(path: impl AsRef<Path>, size: f32) -> ImageSource {
+    #[cfg(not(target_arch = "wasm32"))]
+    return svg::load(path.as_ref(), size, LoadResolution::Preview);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = size;
+        load_image_preview(path)
+    }
+}
+
+/// Renders SVG bytes, reducing the raster if it exceeds the pixel budget.
+///
+/// The requested physical dimensions remain the image's natural size.
+/// Size and document limits are otherwise the same as [`load_svg_bytes`].
+#[cfg(feature = "svg")]
+pub fn load_svg_bytes_preview(bytes: impl AsRef<[u8]> + Into<Vec<u8>>, size: f32) -> ImageSource {
+    svg::load_bytes(bytes, size, LoadResolution::Preview)
 }
 
 /// Starts loading owned encoded bytes in the current application.
@@ -328,6 +367,20 @@ pub fn load_svg_bytes(bytes: impl AsRef<[u8]> + Into<Vec<u8>>, size: f32) -> Ima
 /// Both loaders accept at most 64 MiB of encoded input, and at most 64 MiB of
 /// RGBA pixels with neither dimension exceeding 16,384 pixels.
 pub fn load_image_bytes(bytes: impl AsRef<[u8]> + Into<Vec<u8>>) -> ImageSource {
+    load_raster_bytes(bytes, LoadResolution::Full)
+}
+
+/// Starts loading encoded raster bytes, reducing pixel dimensions if needed
+/// to fit 64 MiB of retained pixels across the still or animation.
+///
+/// The result reports the original dimensions via [`Image::natural_size`].
+/// Use [`load_image_bytes`] when you need the original pixel grid. Source
+/// dimension, encoded input and transient decode limits still apply.
+pub fn load_image_bytes_preview(bytes: impl AsRef<[u8]> + Into<Vec<u8>>) -> ImageSource {
+    load_raster_bytes(bytes, LoadResolution::Preview)
+}
+
+fn load_raster_bytes(bytes: impl AsRef<[u8]> + Into<Vec<u8>>, mode: LoadResolution) -> ImageSource {
     let Some(root) = Owner::app_root() else {
         return ImageSource(None);
     };
@@ -336,7 +389,7 @@ pub fn load_image_bytes(bytes: impl AsRef<[u8]> + Into<Vec<u8>>) -> ImageSource 
         return ImageSource(Some(Source::new(&root, Some(Err(ImageError::TooLarge)))));
     }
     let cache = app_cache(&root);
-    let key = cache.bytes_key(encoded);
+    let key = cache.bytes_key(encoded, mode);
     if let Some(image) = cache.get(&key) {
         return ImageSource(Some(Source::new(&root, Some(Ok(image)))));
     }
@@ -348,7 +401,7 @@ pub fn load_image_bytes(bytes: impl AsRef<[u8]> + Into<Vec<u8>>) -> ImageSource 
         key,
         move || bytes,
         source.waiter(),
-        Job::Bytes,
+        |cache, key, bytes| Job::Bytes(cache, key, bytes, mode),
     ) {
         source.state.set(Some(Ok(image)));
     }
@@ -503,37 +556,61 @@ impl Waiter {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum LoadResolution {
+    Full,
+    Preview,
+}
+
+impl LoadResolution {
+    fn raster(self, bytes: &[u8]) -> Result<Decoded, ImageError> {
+        match self {
+            Self::Full => decode::decode(bytes),
+            Self::Preview => decode::decode_preview(bytes),
+        }
+    }
+
+    #[cfg(feature = "svg")]
+    fn svg(self, bytes: &[u8], pixels: u32) -> Result<Decoded, ImageError> {
+        match self {
+            Self::Full => svg::render(bytes, pixels),
+            Self::Preview => svg::render_preview(bytes, pixels),
+        }
+        .map(Decoded::from)
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum FileFormat {
-    Raster,
+    Raster(LoadResolution),
     #[cfg(feature = "svg")]
-    Svg(u32),
+    Svg(u32, LoadResolution),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl FileFormat {
     fn max_input(self) -> usize {
         match self {
-            Self::Raster => MAX_INPUT_BYTES,
+            Self::Raster(_) => MAX_INPUT_BYTES,
             #[cfg(feature = "svg")]
-            Self::Svg(_) => svg::MAX_INPUT_BYTES,
+            Self::Svg(..) => svg::MAX_INPUT_BYTES,
         }
     }
 
     fn decode(self, bytes: &[u8]) -> Result<Decoded, ImageError> {
         match self {
-            Self::Raster => decode::decode(bytes),
+            Self::Raster(mode) => mode.raster(bytes),
             #[cfg(feature = "svg")]
-            Self::Svg(pixels) => svg::render(bytes, pixels).map(Decoded::from),
+            Self::Svg(pixels, mode) => mode.svg(bytes, pixels),
         }
     }
 }
 
 enum Job {
-    Bytes(Arc<Cache>, Key, Vec<u8>),
+    Bytes(Arc<Cache>, Key, Vec<u8>, LoadResolution),
     #[cfg(feature = "svg")]
-    SvgBytes(Arc<Cache>, Key, Vec<u8>, u32),
+    SvgBytes(Arc<Cache>, Key, Vec<u8>, u32, LoadResolution),
     #[cfg(not(target_arch = "wasm32"))]
     File(Arc<Cache>, PathBuf, FileFormat, Waiter),
     #[cfg(target_arch = "wasm32")]
@@ -548,14 +625,12 @@ enum Job {
 impl Job {
     fn run(self) {
         match self {
-            Self::Bytes(cache, key, bytes) => {
-                decode_bytes(cache, key, &bytes, decode::decode);
+            Self::Bytes(cache, key, bytes, mode) => {
+                decode_bytes(cache, key, &bytes, |bytes| mode.raster(bytes));
             }
             #[cfg(feature = "svg")]
-            Self::SvgBytes(cache, key, bytes, pixels) => {
-                decode_bytes(cache, key, &bytes, |bytes| {
-                    svg::render(bytes, pixels).map(Decoded::from)
-                });
+            Self::SvgBytes(cache, key, bytes, pixels, mode) => {
+                decode_bytes(cache, key, &bytes, |bytes| mode.svg(bytes, pixels));
             }
             #[cfg(not(target_arch = "wasm32"))]
             Self::File(cache, path, format, waiter) => {
@@ -576,7 +651,7 @@ impl Job {
     fn unavailable(self) {
         let error = Err(ImageError::WorkerUnavailable);
         match self {
-            Self::Bytes(cache, key, _) => cache.finish(key, error, false),
+            Self::Bytes(cache, key, ..) => cache.finish(key, error, false),
             #[cfg(feature = "svg")]
             Self::SvgBytes(cache, key, ..) => cache.finish(key, error, false),
             Self::File(_, _, _, waiter) => waiter.deliver(error),

@@ -9,7 +9,7 @@ use smudge_core::reactive::{Owner, prelude::*};
 use smudge_core::timer::{self, TimerHandle};
 use smudge_core::window;
 
-use crate::decode::{MAX_RGBA_BYTES, buffer, image, rgba_len};
+use crate::decode::{Budgets, Raster, Resolution, buffer};
 use crate::{Decoded, ImageError, Source};
 
 const MAX_FRAMES: usize = 16_384;
@@ -18,7 +18,7 @@ const MAX_FRAMES: usize = 16_384;
 /// are raised to it.
 const MIN_DELAY: Duration = Duration::from_millis(10);
 
-/// Composited full frames of an animation, decoded from any animated format.
+/// Retained snapshots of an animation's composited canvas.
 pub(super) struct Animation {
     frames: Vec<Frame>,
     /// The image shown under reduced motion. It is the first frame unless the
@@ -48,7 +48,9 @@ impl Animation {
         if frames.len() == 1 && still.is_none() {
             return Ok(Decoded::from(first));
         }
-        let bytes = (frames.len() + usize::from(still.is_some())) * len;
+        let bytes = (frames.len() + usize::from(still.is_some()))
+            .checked_mul(len)
+            .ok_or(ImageError::TooLarge)?;
         let still = still.unwrap_or(first);
         Ok(Decoded {
             first: still.clone(),
@@ -97,19 +99,37 @@ impl Animation {
     }
 }
 
-/// The number of full frames of `len` bytes an animation may hold.
-fn max_frames(len: usize) -> usize {
-    (MAX_RGBA_BYTES / len).min(MAX_FRAMES)
+fn frame_limit(len: usize, budgets: Budgets) -> usize {
+    (budgets.animation / len).min(MAX_FRAMES)
 }
 
-/// Appends a frame, failing once the animation holds `max` frames.
-fn push(frames: &mut Vec<Frame>, max: usize, frame: Frame) -> Result<(), ImageError> {
-    if frames.len() >= max {
+fn animation_target(source: Raster, count: usize, budgets: Budgets) -> Result<Raster, ImageError> {
+    if count == 0 {
+        return Err(ImageError::Corrupt);
+    }
+    if count > frame_limit(source.len(), budgets) {
         return Err(ImageError::TooLarge);
     }
-    frames.try_reserve(1).map_err(|_| ImageError::TooLarge)?;
-    frames.push(frame);
-    Ok(())
+    match budgets.resolution {
+        Resolution::Full => {
+            let bytes = count
+                .checked_mul(source.len())
+                .ok_or(ImageError::TooLarge)?;
+            if bytes > budgets.retained {
+                return Err(ImageError::TooLarge);
+            }
+            Ok(source)
+        }
+        Resolution::Preview => source.fit(budgets.retained / count),
+    }
+}
+
+fn frame_buffer(count: usize) -> Result<Vec<Frame>, ImageError> {
+    let mut frames = Vec::new();
+    frames
+        .try_reserve_exact(count)
+        .map_err(|_| ImageError::TooLarge)?;
+    Ok(frames)
 }
 
 #[derive(Default)]
@@ -161,33 +181,51 @@ fn schedule(owner: &Owner, source: &Rc<Source>, position: usize, next: Option<(u
     });
 }
 
+/// Counts GIF descriptors without decoding pixels, then composites and retains snapshots.
 #[cfg(feature = "gif")]
-pub(super) fn decode_gif(bytes: &[u8]) -> Result<Decoded, ImageError> {
+pub(super) fn decode_gif(bytes: &[u8], budgets: Budgets) -> Result<Decoded, ImageError> {
     use gif::{ColorOutput, DecodeOptions, DisposalMethod, MemoryLimit, Repeat};
     let mut options = DecodeOptions::new();
     options.set_color_output(ColorOutput::RGBA);
     options.check_frame_consistency(true);
     options.set_memory_limit(MemoryLimit::Bytes(
-        NonZeroU64::new(MAX_RGBA_BYTES as u64).ok_or(ImageError::TooLarge)?,
+        NonZeroU64::new(budgets.full as u64).ok_or(ImageError::TooLarge)?,
     ));
-    let mut decoder = options.read_info(bytes).map_err(gif_error)?;
-    let (width, height) = (u32::from(decoder.width()), u32::from(decoder.height()));
-    let len = rgba_len(width, height)?;
-    let max_frames = max_frames(len);
-    let mut frames = Vec::new();
-    let mut canvas = buffer(len)?;
-    let mut patch = Vec::new();
-    while let Some(frame) = decoder.next_frame_info().map_err(gif_error)? {
-        if frames.len() >= max_frames {
+    let mut metadata_options = options.clone();
+    metadata_options.skip_frame_decoding(true);
+    let mut metadata = metadata_options.read_info(bytes).map_err(gif_error)?;
+    let (width, height) = (u32::from(metadata.width()), u32::from(metadata.height()));
+    let source = Raster::new(width, height)?;
+    let len = source.full(budgets)?;
+    let max = frame_limit(len, budgets);
+    let mut count = 0;
+    while metadata.next_frame_info().map_err(gif_error)?.is_some() {
+        if count >= max {
             return Err(ImageError::TooLarge);
         }
+        count += 1;
+    }
+    drop(metadata);
+    let target = animation_target(source, count, budgets)?;
+
+    let mut decoder = options.read_info(bytes).map_err(gif_error)?;
+    let mut frames = frame_buffer(count)?;
+    let mut canvas = buffer(len)?;
+    let mut patch = Vec::new();
+    let mut saved = Vec::new();
+    let canvas_row = width as usize * 4;
+    for _ in 0..count {
+        let frame = decoder
+            .next_frame_info()
+            .map_err(gif_error)?
+            .ok_or(ImageError::Corrupt)?;
         let (w, h, left, top) = (
             u32::from(frame.width),
             u32::from(frame.height),
             u32::from(frame.left),
             u32::from(frame.top),
         );
-        let size = rgba_len(w, h)?;
+        let size = Raster::new(w, h)?.len();
         if left + w > width || top + h > height {
             return Err(ImageError::Corrupt);
         }
@@ -200,14 +238,22 @@ pub(super) fn decode_gif(bytes: &[u8]) -> Result<Decoded, ImageError> {
         }
         patch.resize(size, 0);
         decoder.read_into_buffer(&mut patch).map_err(gif_error)?;
-        let mut pixels = buffer(len)?;
-        pixels.copy_from_slice(&canvas);
         let row_len = w as usize * 4;
-        let canvas_row = width as usize * 4;
         let start = top as usize * canvas_row + left as usize * 4;
-        for (row, samples) in patch.chunks_exact(row_len).enumerate() {
-            let start = start + row * canvas_row;
-            for (dest, pixel) in pixels[start..start + row_len]
+        let rows = || {
+            (0..h as usize).map(|row| start + row * canvas_row..start + row * canvas_row + row_len)
+        };
+        if disposal == DisposalMethod::Previous {
+            saved.clear();
+            saved
+                .try_reserve_exact(size)
+                .map_err(|_| ImageError::TooLarge)?;
+            for range in rows() {
+                saved.extend_from_slice(&canvas[range]);
+            }
+        }
+        for (range, samples) in rows().zip(patch.chunks_exact(row_len)) {
+            for (dest, pixel) in canvas[range]
                 .as_chunks_mut::<4>()
                 .0
                 .iter_mut()
@@ -217,28 +263,31 @@ pub(super) fn decode_gif(bytes: &[u8]) -> Result<Decoded, ImageError> {
                     dest.copy_from_slice(pixel);
                 }
             }
-            match disposal {
-                DisposalMethod::Previous => (),
-                DisposalMethod::Background => canvas[start..start + row_len].fill(0),
-                _ => {
-                    canvas[start..start + row_len].copy_from_slice(&pixels[start..start + row_len])
+        }
+        let image = source.straight(target, &canvas)?;
+        match disposal {
+            DisposalMethod::Background => {
+                for range in rows() {
+                    canvas[range].fill(0);
                 }
             }
+            DisposalMethod::Previous => {
+                for (range, samples) in rows().zip(saved.chunks_exact(row_len)) {
+                    canvas[range].copy_from_slice(samples);
+                }
+            }
+            _ => (),
         }
-        push(
-            &mut frames,
-            max_frames,
-            Frame {
-                image: image(width, height, pixels)?,
-                delay,
-            },
-        )?;
+        frames.push(Frame { image, delay });
+    }
+    if decoder.next_frame_info().map_err(gif_error)?.is_some() {
+        return Err(ImageError::Corrupt);
     }
     let plays = match decoder.repeat() {
         Repeat::Infinite => None,
         Repeat::Finite(repetitions) => Some(u32::from(repetitions) + 1),
     };
-    Animation::decoded(frames, None, plays, len)
+    Animation::decoded(frames, None, plays, target.len())
 }
 
 #[cfg(feature = "gif")]
@@ -251,37 +300,42 @@ fn gif_error(err: gif::DecodingError) -> ImageError {
 
 /// Decodes a PNG, playing its frames when it is an animated PNG.
 #[cfg(feature = "png")]
-pub(super) fn decode_png(bytes: &[u8]) -> Result<Decoded, ImageError> {
+pub(super) fn decode_png(bytes: &[u8], budgets: Budgets) -> Result<Decoded, ImageError> {
     use png::{BlendOp, DisposeOp};
 
-    use crate::decode::{png_error, png_frame, png_reader};
+    use crate::decode::{png_error, png_frame, png_reader, png_still};
 
-    let mut reader = png_reader(bytes)?;
+    let mut reader = png_reader(bytes, budgets)?;
     let (width, height) = reader.info().size();
     let Some(control) = reader.info().animation_control().copied() else {
-        let (_, _, rgba) = png_frame(&mut reader)?;
-        reader.finish().map_err(png_error)?;
-        return image(width, height, rgba).map(Decoded::from);
+        return png_still(&mut reader, budgets).map(Decoded::from);
     };
-    let len = rgba_len(width, height)?;
-    let max_frames = max_frames(len);
+    let source = Raster::new(width, height)?;
+    let len = source.full(budgets)?;
     let hidden = reader.info().frame_control().is_none();
-    let held = (control.num_frames as usize).saturating_add(usize::from(hidden));
-    if held > max_frames {
-        return Err(ImageError::TooLarge);
+    let count = control.num_frames as usize;
+    if count == 0 {
+        return Err(ImageError::Corrupt);
     }
+    let held = count
+        .checked_add(usize::from(hidden))
+        .ok_or(ImageError::TooLarge)?;
+    let target = animation_target(source, held, budgets)?;
     let still = if hidden {
-        let (_, _, rgba) = png_frame(&mut reader)?;
-        Some(image(width, height, rgba)?)
+        let (w, h, rgba) = png_frame(&mut reader, budgets)?;
+        if (w, h) != (width, height) {
+            return Err(ImageError::Corrupt);
+        }
+        Some(source.straight_owned(target, rgba)?)
     } else {
         None
     };
     let canvas_row = width as usize * 4;
     let mut canvas = buffer(len)?;
     let mut saved = Vec::new();
-    let mut frames = Vec::new();
-    for _ in 0..control.num_frames {
-        let (w, h, patch) = png_frame(&mut reader)?;
+    let mut frames = frame_buffer(count)?;
+    for _ in 0..count {
+        let (w, h, patch) = png_frame(&mut reader, budgets)?;
         let control = reader
             .info()
             .frame_control()
@@ -328,8 +382,7 @@ pub(super) fn decode_png(bytes: &[u8]) -> Result<Decoded, ImageError> {
                 }
             }
         }
-        let mut pixels = buffer(len)?;
-        pixels.copy_from_slice(&canvas);
+        let image = source.straight(target, &canvas)?;
         match dispose {
             DisposeOp::None => (),
             DisposeOp::Background => {
@@ -343,19 +396,14 @@ pub(super) fn decode_png(bytes: &[u8]) -> Result<Decoded, ImageError> {
                 }
             }
         }
-        let delay = apng_delay(control.delay_num, control.delay_den);
-        push(
-            &mut frames,
-            max_frames,
-            Frame {
-                image: image(width, height, pixels)?,
-                delay,
-            },
-        )?;
+        frames.push(Frame {
+            image,
+            delay: apng_delay(control.delay_num, control.delay_den),
+        });
     }
     reader.finish().map_err(png_error)?;
     let plays = (control.num_plays != 0).then_some(control.num_plays);
-    Animation::decoded(frames, still, plays, len)
+    Animation::decoded(frames, still, plays, target.len())
 }
 
 /// The delay of an animated PNG frame, given as a fraction of a second whose
@@ -395,39 +443,33 @@ fn over(source: [u8; 4], dest: [u8; 4]) -> [u8; 4] {
 #[cfg(feature = "webp")]
 pub(super) fn decode_webp(
     mut decoder: image_webp::WebPDecoder<std::io::Cursor<&[u8]>>,
-    width: u32,
-    height: u32,
+    source: Raster,
+    budgets: Budgets,
 ) -> Result<Decoded, ImageError> {
     use image_webp::LoopCount;
 
     use crate::decode::{expand, webp_error};
 
-    let len = rgba_len(width, height)?;
-    let max_frames = max_frames(len);
-    if decoder.num_frames() as usize > max_frames {
-        return Err(ImageError::TooLarge);
-    }
+    let len = source.full(budgets)?;
+    let count = decoder.num_frames() as usize;
+    let target = animation_target(source, count, budgets)?;
+    let channels = if decoder.has_alpha() { 4 } else { 3 };
     let size = decoder
         .output_buffer_size()
-        .filter(|&size| size <= len)
+        .filter(|&size| size == len / 4 * channels)
         .ok_or(ImageError::Corrupt)?;
-    let channels = if decoder.has_alpha() { 4 } else { 3 };
-    let mut frames = Vec::new();
-    for _ in 0..decoder.num_frames() {
+    let mut frames = frame_buffer(count)?;
+    for _ in 0..count {
         let mut samples = buffer(size)?;
         let millis = decoder.read_frame(&mut samples).map_err(webp_error)?;
-        push(
-            &mut frames,
-            max_frames,
-            Frame {
-                image: image(width, height, expand(samples, channels, len)?)?,
-                delay: Duration::from_millis(u64::from(millis)).max(MIN_DELAY),
-            },
-        )?;
+        frames.push(Frame {
+            image: source.straight_owned(target, expand(samples, channels, len)?)?,
+            delay: Duration::from_millis(u64::from(millis)).max(MIN_DELAY),
+        });
     }
     let plays = match decoder.loop_count() {
         LoopCount::Forever => None,
         LoopCount::Times(times) => Some(u32::from(times.get())),
     };
-    Animation::decoded(frames, None, plays, len)
+    Animation::decoded(frames, None, plays, target.len())
 }

@@ -104,6 +104,21 @@ fn picture_from_bytes(bytes: Vec<u8>) -> impl IntoElement {
 }
 ```
 
+### Large images and previews
+
+Use `load_image` or `load_image_bytes` when you need the original pixel grid. These loaders return `TooLarge` rather than reducing the resolution. Use `load_image_preview` or `load_image_bytes_preview` for display when the original pixels are not needed. A preview reduces the raster only if necessary to fit the retained pixel budget. It still lays out as if it had the original dimensions.
+
+```rust
+use smudge::image::load_image_bytes_preview;
+use smudge::prelude::*;
+
+fn preview_from_bytes(bytes: Vec<u8>) -> impl IntoElement {
+    image(load_image_bytes_preview(bytes))
+}
+```
+
+Once the load is ready, `Image::natural_size()` reports the dimensions used for layout, in physical pixels. `Image::width()` and `Image::height()` report the stored dimensions, which are the ones to use when indexing pixels. An app with a pixel inspector or a zoomable viewer can show a preview first and then load the original separately.
+
 ### SVG on desktop and the web
 
 SVG bytes go through `load_svg_bytes` on both desktop and wasm, with

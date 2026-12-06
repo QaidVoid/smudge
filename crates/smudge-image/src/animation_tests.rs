@@ -12,6 +12,8 @@ use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_widgets::image;
 
+use crate::decode::{Budgets, decode_with_budgets};
+
 use super::tests::{in_app, wait_for_images, wake_when_done};
 use super::*;
 
@@ -67,6 +69,49 @@ fn load_animation(harness: &mut Harness, bytes: &[u8]) -> ImageSource {
     let source = in_app(harness, || load_image_bytes(bytes));
     wait_for_images(harness, &ready, std::slice::from_ref(&source));
     source
+}
+
+fn mount_scaled_animation(
+    harness: &mut Harness,
+    bytes: &[u8],
+    retained: usize,
+    natural: (u32, u32),
+    stored: (u32, u32),
+) -> ImageSource {
+    let decoded = decode_with_budgets(
+        bytes,
+        Budgets {
+            retained,
+            ..Budgets::default()
+        },
+    )
+    .expect("scaled animation");
+    assert_eq!(decoded.bytes(), retained);
+    let source = in_app(harness, || {
+        let root = Owner::app_root().expect("app root");
+        ImageSource(Some(Source::new(&root, Some(Ok(Arc::new(decoded))))))
+    });
+    let draw = source.clone();
+    harness.app().remount(|| image(draw));
+    harness.frame();
+    let first = source.image().expect("first playback frame");
+    assert_eq!(first.natural_size(), natural);
+    assert_eq!((first.width(), first.height()), stored);
+    source
+}
+
+fn assert_work_limit(bytes: &[u8], animation: usize) {
+    assert_eq!(
+        decode_with_budgets(
+            bytes,
+            Budgets {
+                animation,
+                ..Budgets::default()
+            },
+        )
+        .err(),
+        Some(ImageError::TooLarge)
+    );
 }
 
 fn ms(n: u64) -> Duration {
@@ -194,8 +239,7 @@ fn gif_defaults_to_one_play_and_holds_its_final_frame() {
 }
 
 #[cfg(feature = "gif")]
-#[test]
-fn gif_composites_transparency_and_restores_background_and_previous_regions() {
+fn disposing_gif() -> Vec<u8> {
     let frame = |left, w, dispose, indices: Vec<u8>| Frame {
         left,
         width: w,
@@ -206,7 +250,7 @@ fn gif_composites_transparency_and_restores_background_and_previous_regions() {
         buffer: indices.into(),
         ..Frame::default()
     };
-    let bytes = gif_bytes(
+    gif_bytes(
         (3, 1),
         &[
             frame(0, 3, DisposalMethod::Keep, vec![0, 0, 0]),
@@ -215,9 +259,14 @@ fn gif_composites_transparency_and_restores_background_and_previous_regions() {
             frame(2, 1, DisposalMethod::Keep, vec![1]),
         ],
         None,
-    );
+    )
+}
+
+#[cfg(feature = "gif")]
+#[test]
+fn gif_composites_transparency_and_restores_background_and_previous_regions() {
     let mut harness = Harness::new(20.0, 20.0, 1.0, panel);
-    let source = load_animation(&mut harness, &bytes);
+    let source = load_animation(&mut harness, &disposing_gif());
     let draw = source.clone();
     harness.app().remount(|| image(draw));
     harness.frame();
@@ -285,22 +334,54 @@ fn removing_one_of_two_mounted_consumers_keeps_the_shared_gif_playing() {
 
 #[cfg(feature = "gif")]
 #[test]
-fn gif_rejects_the_frame_that_would_exceed_the_total_pixel_budget() {
-    let tiny = Frame {
-        width: 1,
-        height: 1,
-        buffer: vec![0].into(),
-        ..Frame::default()
-    };
-    let bytes = gif_bytes(
-        (2048, 2048),
-        &[tiny.clone(), tiny.clone(), tiny.clone(), tiny.clone(), tiny],
-        None,
-    );
+fn gif_scales_snapshots_after_compositing_and_keeps_their_timing() {
     let mut harness = Harness::new(20.0, 20.0, 1.0, panel);
+    let source = mount_scaled_animation(&mut harness, &disposing_gif(), 32, (3, 1), (2, 1));
+    assert_plays(
+        &mut harness,
+        &source,
+        &[
+            (&[RED, RED], 10),
+            (&[[85, 0, 170, 255], RED], 10),
+            (&[[170, 85, 0, 255]; 2], 10),
+            (&[[170, 0, 0, 170], [0, 0, 170, 170]], 10),
+        ],
+    );
+    assert_eq!(harness.app().next_deadline(), None);
+}
+
+#[cfg(feature = "gif")]
+#[test]
+fn gif_rejects_work_over_the_total_source_canvas_budget() {
+    assert_work_limit(&disposing_gif(), 3 * 4 * 4 - 1);
+}
+
+#[cfg(feature = "gif")]
+#[test]
+fn gif_can_reject_excess_composition_work_without_decoding_pixels() {
+    let mut bytes = Vec::new();
+    let mut encoder = Encoder::new(&mut bytes, 2, 1, &PALETTE).expect("GIF header");
+    encoder
+        .write_lzw_pre_encoded_frame(&Frame {
+            width: 2,
+            height: 1,
+            buffer: vec![2, 0x68].into(),
+            ..Frame::default()
+        })
+        .expect("frame descriptor with undecodable LZW data");
+    encoder
+        .write_frame(&Frame {
+            width: 1,
+            height: 1,
+            buffer: vec![0].into(),
+            ..Frame::default()
+        })
+        .expect("second frame");
+    encoder.into_inner().expect("GIF trailer");
+    assert_work_limit(&bytes, 8);
     assert_eq!(
-        load_animation(&mut harness, &bytes).state(),
-        LoadState::Failed(ImageError::TooLarge)
+        crate::decode::decode(&bytes).err(),
+        Some(ImageError::Corrupt)
     );
 }
 
@@ -383,8 +464,7 @@ fn apng_frame(rect: (u32, u32, u32, u32), pixels: Vec<[u8; 4]>) -> ApngFrame {
     }
 }
 
-#[cfg(any(feature = "png", feature = "webp"))]
-/// Mounts `source` and checks that each frame shows for exactly its delay.
+/// Checks that each frame shows for exactly its delay.
 fn assert_plays(harness: &mut Harness, source: &ImageSource, frames: &[(&[[u8; 4]], u64)]) {
     for (index, (pixels, delay)) in frames.iter().enumerate() {
         let shown = || source.image().expect("decoded frame").pixels().to_vec();
@@ -473,20 +553,49 @@ fn apng_default_image_outside_the_animation_shows_only_under_reduced_motion() {
 }
 
 #[cfg(feature = "png")]
-#[test]
-fn apng_rejects_frames_beyond_the_total_pixel_budget() {
-    let tiny = || apng_frame((0, 0, 1, 1), vec![RED]);
-    let bytes = apng_bytes(
-        (2048, 2048),
+fn apng_with_hidden_image() -> Vec<u8> {
+    apng_bytes(
+        (3, 1),
         0,
-        Some(&vec![CLEAR; 2048 * 2048]),
-        &[tiny(), tiny(), tiny(), tiny()],
-    );
+        Some(&[GREEN; 3]),
+        &[
+            apng_frame((0, 0, 1, 1), vec![RED]),
+            ApngFrame {
+                delay: (3, 100),
+                blend: png::BlendOp::Over,
+                ..apng_frame((0, 0, 1, 1), vec![[0, 0, 255, 128]])
+            },
+        ],
+    )
+}
+
+#[cfg(feature = "png")]
+#[test]
+fn apng_scales_the_separate_default_and_composited_frames_under_one_budget() {
     let mut harness = Harness::new(20.0, 20.0, 1.0, panel);
-    assert_eq!(
-        load_animation(&mut harness, &bytes).state(),
-        LoadState::Failed(ImageError::TooLarge)
+    let source =
+        mount_scaled_animation(&mut harness, &apng_with_hidden_image(), 24, (3, 1), (2, 1));
+    assert_plays(
+        &mut harness,
+        &source,
+        &[
+            (&[[170, 0, 0, 170], CLEAR], 10),
+            (&[[85, 0, 85, 170], CLEAR], 30),
+        ],
     );
+    harness.app().set_reduced_motion(true);
+    harness.frame();
+    let still = source.image().expect("scaled default image");
+    assert_eq!(still.natural_size(), (3, 1));
+    assert_eq!((still.width(), still.height()), (2, 1));
+    assert_eq!(still.pixels(), [GREEN; 2].as_flattened());
+    assert_eq!(harness.app().next_deadline(), None);
+}
+
+#[cfg(feature = "png")]
+#[test]
+fn apng_default_image_counts_toward_the_source_canvas_budget() {
+    assert_work_limit(&apng_with_hidden_image(), 3 * 4 * 3 - 1);
 }
 
 #[cfg(feature = "png")]
@@ -613,19 +722,21 @@ fn animated_webp_composites_plays_its_count_and_honors_reduced_motion() {
 
 #[cfg(feature = "webp")]
 #[test]
-fn animated_webp_rejects_frames_beyond_the_total_pixel_budget() {
-    let tiny = || WebpFrame {
-        offset: (0, 0),
-        size: (1, 1),
-        millis: 10,
-        pixels: vec![RED],
-    };
-    let bytes = webp_bytes((2048, 2048), 0, &[tiny(), tiny(), tiny(), tiny(), tiny()]);
+fn animated_webp_scales_whole_composited_frames_and_keeps_their_timing() {
     let mut harness = Harness::new(20.0, 20.0, 1.0, panel);
-    assert_eq!(
-        load_animation(&mut harness, &bytes).state(),
-        LoadState::Failed(ImageError::TooLarge)
+    let source = mount_scaled_animation(&mut harness, &two_frame_webp(1), 8, (2, 1), (1, 1));
+    assert_plays(
+        &mut harness,
+        &source,
+        &[(&[[128, 0, 128, 255]], 20), (&[[0, 128, 128, 255]], 10)],
     );
+    assert_eq!(harness.app().next_deadline(), None);
+}
+
+#[cfg(feature = "webp")]
+#[test]
+fn animated_webp_rejects_work_over_the_total_source_canvas_budget() {
+    assert_work_limit(&two_frame_webp(2), 2 * 4 * 2 - 1);
 }
 
 #[cfg(feature = "webp")]
