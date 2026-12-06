@@ -10,38 +10,63 @@ const RIFF: &[u8] = b"RIFF";
 const WEBP: &[u8] = b"WEBP";
 const ICO: &[u8] = b"\0\0\x01\0";
 
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "gif",
+    feature = "webp",
+    feature = "svg"
+))]
 pub(super) const MAX_SIDE: u32 = 16_384;
 
 /// The retained pixel budget one load keeps: a still image, or all retained
 /// frames of an animation together.
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "gif",
+    feature = "webp",
+    feature = "svg"
+))]
 pub(super) const MAX_RGBA_BYTES: usize = 64 * 1024 * 1024;
 
 /// Decodes bytes at the source pixel grid, refusing an image the retained
 /// pixel budget cannot hold.
 pub(super) fn decode(bytes: &[u8]) -> Result<Decoded, ImageError> {
-    decode_within(
-        bytes,
-        Budgets {
-            resolution: Resolution::Full,
-            ..Budgets::default()
-        },
-    )
+    decode_at(bytes, Resolution::Full)
 }
 
 /// Decodes bytes, scaling an image over the retained pixel budget down to
 /// the largest size that fits and reporting the source size as the image's
 /// natural size.
 pub(super) fn decode_preview(bytes: &[u8]) -> Result<Decoded, ImageError> {
-    decode_with_budgets(bytes, Budgets::default())
+    decode_at(bytes, Resolution::Preview)
 }
 
-/// Decodes bytes within `budgets`, scaling an image over the retained pixel
-/// budget down to the largest size that fits.
-pub(super) fn decode_with_budgets(bytes: &[u8], budgets: Budgets) -> Result<Decoded, ImageError> {
-    decode_within(bytes, budgets)
+fn decode_at(bytes: &[u8], resolution: Resolution) -> Result<Decoded, ImageError> {
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "gif", feature = "webp"))]
+    {
+        decode_with_budgets(
+            bytes,
+            Budgets {
+                resolution,
+                ..Budgets::default()
+            },
+        )
+    }
+    #[cfg(not(any(feature = "png", feature = "jpeg", feature = "gif", feature = "webp")))]
+    {
+        let _ = resolution;
+        decode_with_budgets(bytes)
+    }
 }
 
-fn decode_within(bytes: &[u8], budgets: Budgets) -> Result<Decoded, ImageError> {
+/// Decodes bytes within the raster budgets of the selected resolution.
+pub(super) fn decode_with_budgets(
+    bytes: &[u8],
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "gif", feature = "webp"))]
+    budgets: Budgets,
+) -> Result<Decoded, ImageError> {
     if bytes.len() > MAX_INPUT_BYTES {
         return Err(ImageError::TooLarge);
     }
@@ -65,14 +90,6 @@ fn decode_within(bytes: &[u8], budgets: Budgets) -> Result<Decoded, ImageError> 
         #[cfg(feature = "ico")]
         return crate::ico::decode(bytes, budgets).map(Decoded::from);
     }
-    #[cfg(not(any(
-        feature = "png",
-        feature = "jpeg",
-        feature = "gif",
-        feature = "webp",
-        feature = "ico"
-    )))]
-    let _ = budgets;
     Err(ImageError::UnsupportedFormat)
 }
 
@@ -81,6 +98,7 @@ fn decode_within(bytes: &[u8], budgets: Budgets) -> Result<Decoded, ImageError> 
 /// decode budgets are not an aggregate peak-memory guarantee: codec scratch
 /// and animation composition can hold more than one buffer at a time.
 #[derive(Clone, Copy, Debug)]
+#[cfg(any(feature = "png", feature = "jpeg", feature = "gif", feature = "webp"))]
 pub(super) struct Budgets {
     /// Whether the decode keeps the source pixel grid or scales an image
     /// over the retained budget down to the largest size that fits.
@@ -92,15 +110,18 @@ pub(super) struct Budgets {
     /// before the result is scaled down.
     pub(super) full: usize,
     /// The source RGBA-equivalent bytes an animation may composite in total.
+    #[cfg(any(feature = "png", feature = "gif", feature = "webp"))]
     pub(super) animation: usize,
 }
 
+#[cfg(any(feature = "png", feature = "jpeg", feature = "gif", feature = "webp"))]
 impl Default for Budgets {
     fn default() -> Self {
         Self {
             resolution: Resolution::Preview,
             retained: MAX_RGBA_BYTES,
             full: 256 * 1024 * 1024,
+            #[cfg(any(feature = "png", feature = "gif", feature = "webp"))]
             animation: 1024 * 1024 * 1024,
         }
     }
@@ -119,11 +140,25 @@ pub(super) enum Resolution {
 
 /// A raster of pixels a decode validates, allocates against, and scales to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "gif",
+    feature = "webp",
+    feature = "svg"
+))]
 pub(super) struct Raster {
     width: u32,
     height: u32,
 }
 
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "gif",
+    feature = "webp",
+    feature = "svg"
+))]
 impl Raster {
     /// Checks a raster against the loader's side limits.
     ///
@@ -142,11 +177,13 @@ impl Raster {
     }
 
     /// The raster's width in pixels.
+    #[cfg(any(feature = "png", feature = "svg"))]
     pub(super) fn width(&self) -> u32 {
         self.width
     }
 
     /// The raster's height in pixels.
+    #[cfg(any(feature = "png", feature = "svg"))]
     pub(super) fn height(&self) -> u32 {
         self.height
     }
@@ -163,6 +200,7 @@ impl Raster {
     ///
     /// Returns [`ImageError::TooLarge`] when the raster exceeds the budget's
     /// full-frame limit.
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "gif", feature = "webp"))]
     pub(super) fn full(&self, budgets: Budgets) -> Result<usize, ImageError> {
         if self.len() > budgets.full {
             return Err(ImageError::TooLarge);
@@ -213,6 +251,7 @@ impl Raster {
     ///
     /// Returns [`ImageError::Corrupt`] when the buffer does not hold the
     /// raster's pixels or the target grid is larger than the source.
+    #[cfg(any(feature = "png", feature = "gif"))]
     pub(super) fn straight(&self, target: Raster, canvas: &[u8]) -> Result<Image, ImageError> {
         if target == *self {
             if canvas.len() != self.len() {
@@ -237,6 +276,7 @@ impl Raster {
     ///
     /// Returns [`ImageError::Corrupt`] when the buffer does not hold the
     /// raster's pixels or the target grid is larger than the source.
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "gif", feature = "webp"))]
     pub(super) fn straight_owned(
         &self,
         target: Raster,
@@ -250,6 +290,7 @@ impl Raster {
         }
     }
 
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "gif", feature = "webp"))]
     fn scale(&self, target: Raster, canvas: &[u8]) -> Result<Image, ImageError> {
         if canvas.len() != self.len() {
             return Err(ImageError::Corrupt);
@@ -272,6 +313,7 @@ impl Raster {
 ///
 /// Returns [`ImageError::TooLarge`] when a full-resolution image exceeds the
 /// retained budget or no raster fits it.
+#[cfg(any(feature = "png", feature = "jpeg", feature = "webp"))]
 pub(super) fn still_target(source: Raster, budgets: Budgets) -> Result<Raster, ImageError> {
     match budgets.resolution {
         Resolution::Full => {
@@ -288,6 +330,7 @@ pub(super) fn still_target(source: Raster, budgets: Budgets) -> Result<Raster, I
 /// averaging each target pixel over the exact source area it covers in
 /// sRGB, so a partly covered source pixel contributes exactly its covered
 /// fraction and a transparent neighbor cannot darken an edge.
+#[cfg(any(feature = "png", feature = "jpeg", feature = "gif", feature = "webp"))]
 struct Scaler {
     source: Raster,
     target: Raster,
@@ -305,6 +348,7 @@ struct Scaler {
     fed: u32,
 }
 
+#[cfg(any(feature = "png", feature = "jpeg", feature = "gif", feature = "webp"))]
 impl Scaler {
     fn new(source: Raster, target: Raster) -> Result<Scaler, ImageError> {
         if target.width > source.width || target.height > source.height {
