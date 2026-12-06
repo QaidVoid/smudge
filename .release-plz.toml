@@ -36,6 +36,7 @@ changelog_include = [
   "smudge-image",
   "smudge-markdown",
   "smudge-platform",
+  "smudge-test",
   "smudge-text",
   "smudge-widgets",
 ]
