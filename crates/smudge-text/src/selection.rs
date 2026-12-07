@@ -1447,7 +1447,10 @@ fn label_hit<K>(key: K, layout: &TextLayout, mut at: Point) -> Hit<K> {
 ///
 /// Copy also works with focus on a descendant. A focused editor with its
 /// own selection copies that text first. A press on a nonfocusable link
-/// or row gives focus to the scope.
+/// or row gives focus to the scope.///
+/// The pointer shows the text cursor over the scope, since a drag anywhere
+/// in it selects. A descendant that sets a cursor of its own, such as a
+/// link or a button, shows its own instead.
 ///
 /// ```
 /// use std::rc::Rc;
@@ -1545,6 +1548,7 @@ fn selection_scope_with<K: Clone + Eq + Hash + 'static, E: IntoElement>(
     let clipboard = Rc::clone(&scope);
     panel()
         .column()
+        .cursor(smudge_core::window::Cursor::Text)
         .on_pointer_down(move |at| down.press(at))
         .focus_on_descendant_press()
         .on_drag_claim(move || claim.claim_drag())

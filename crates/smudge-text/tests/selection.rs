@@ -10,6 +10,7 @@ use smudge_core::input::{Key, Modifiers};
 use smudge_core::reactive::RwSignal;
 use smudge_core::style::px;
 use smudge_core::widget::{Panel, panel};
+use smudge_core::window::Cursor;
 use smudge_test::Harness;
 use smudge_text::{SelectableExt, TextSystem, label, selection_scope, text_area, text_input};
 
@@ -230,5 +231,42 @@ fn a_gap_next_to_a_nested_scope_anchors_only_to_the_outer_scopes_blocks() {
     assert_eq!(
         copy(&mut harness, &mut clipboard).as_deref(),
         Some("Nested")
+    );
+}
+
+#[test]
+fn the_pointer_shows_the_text_cursor_over_a_scope_but_not_its_buttons() {
+    let (mut harness, _) = scene(|| {
+        selection_scope(
+            || Rc::from([0u32]),
+            text,
+            || {
+                panel()
+                    .column()
+                    .child(label("First").height(px(ROW)).selectable(0u32))
+                    .child(
+                        panel()
+                            .width(px(80.0))
+                            .height(px(ROW))
+                            .cursor(Cursor::Pointer)
+                            .on_press(|| {}),
+                    )
+            },
+        )
+    });
+
+    harness.move_to(FIRST);
+    harness.frame();
+    assert_eq!(harness.app().cursor(), Cursor::Text, "over the text");
+
+    harness.move_to(Point {
+        x: 10.0,
+        y: ROW + 10.0,
+    });
+    harness.frame();
+    assert_eq!(
+        harness.app().cursor(),
+        Cursor::Pointer,
+        "a button keeps its own cursor"
     );
 }
