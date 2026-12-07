@@ -9,7 +9,7 @@ use smudge_core::style::px;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 
-use crate::{TextInputExt, TextSystem, text_input};
+use crate::{TextAlign, TextInputExt, TextSystem, text_input};
 
 #[test]
 fn plain_enter_is_intercepted_and_shift_enter_keeps_normal_handling() {
@@ -337,4 +337,106 @@ fn remount_uses_only_the_newest_callback() {
     assert_eq!(old_calls.get(), 1);
     assert_eq!(new_calls.get(), 2);
     assert_eq!(value.get(), "");
+}
+
+/// Returns the input's semantics node, the only one showing text here.
+fn input_node(harness: &mut Harness) -> smudge_core::semantics::SemanticsNode {
+    harness
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.role == smudge_core::semantics::Role::TextInput)
+        .expect("the input shows")
+}
+
+#[test]
+fn a_single_line_input_centers_its_line_in_a_taller_box() {
+    TextSystem::bundled_only().install();
+    let value = RwSignal::new(String::from("hi"));
+    let mut harness = Harness::new(240.0, 120.0, 1.0, || {
+        text_input(value.clone()).width(px(240.0)).height(px(100.0))
+    });
+    harness.settle();
+    let node = input_node(&mut harness);
+    let run = &node.text_runs[0];
+    let expected_top = (node.bounds.height() - run.bounds.height()) / 2.0;
+    assert!(
+        (run.bounds.y0 - expected_top).abs() < 1.0,
+        "the line sits at {} in a box {} tall, expected {}",
+        run.bounds.y0,
+        node.bounds.height(),
+        expected_top
+    );
+    assert!(
+        run.bounds.x0.abs() < 3.0,
+        "an unaligned line starts at its box's start, got {}",
+        run.bounds.x0
+    );
+}
+
+#[test]
+fn text_align_centers_a_line_in_a_field_with_width_to_spare() {
+    TextSystem::bundled_only().install();
+    let value = RwSignal::new(String::from("hi"));
+    let mut harness = Harness::new(240.0, 120.0, 1.0, || {
+        text_input(value.clone())
+            .width(px(240.0))
+            .height(px(32.0))
+            .text_align(TextAlign::Center)
+    });
+    harness.settle();
+    let node = input_node(&mut harness);
+    let run = &node.text_runs[0];
+    let expected_left = (node.bounds.width() - run.bounds.width()) / 2.0;
+    assert!(
+        (run.bounds.x0 - expected_left).abs() < 3.0,
+        "the line starts at {} in a box {} wide, expected {}",
+        run.bounds.x0,
+        node.bounds.width(),
+        expected_left
+    );
+}
+
+#[test]
+fn a_click_over_centered_text_places_the_caret_where_it_lands() {
+    TextSystem::bundled_only().install();
+    let value = RwSignal::new(String::from("abcd"));
+    let mut harness = Harness::new(240.0, 120.0, 1.0, || {
+        text_input(value.clone())
+            .width(px(240.0))
+            .height(px(32.0))
+            .text_align(TextAlign::Center)
+    });
+    harness.settle();
+    let node = input_node(&mut harness);
+    let run = node.text_runs[0].clone();
+    let top = node.bounds.y0 + run.bounds.y0;
+
+    // The right half of the line's first character, which is nearest to
+    // the boundary after it.
+    let first = node.bounds.x0 + run.bounds.x0 + run.character_positions[0];
+    let near_right = run.character_widths[0] - 1.0;
+    harness.click(smudge_core::geometry::Point {
+        x: first + near_right,
+        y: top + run.bounds.height() / 2.0,
+    });
+    harness.settle();
+    let focus = input_node(&mut harness)
+        .text_selection
+        .expect("the click focuses the field")
+        .focus;
+    assert_eq!(focus.byte, 1, "the click lands in the first character");
+
+    // The field's left edge is far from the centered line, so it takes the
+    // caret to the start.
+    harness.click(smudge_core::geometry::Point {
+        x: node.bounds.x0 + 2.0,
+        y: top + run.bounds.height() / 2.0,
+    });
+    harness.settle();
+    let focus = input_node(&mut harness)
+        .text_selection
+        .expect("the click keeps the field focused")
+        .focus;
+    assert_eq!(focus.byte, 0, "a click before the line reaches its start");
 }

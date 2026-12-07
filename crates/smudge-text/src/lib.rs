@@ -102,7 +102,7 @@ pub use selection::{SelectableExt, SelectionKeys, selection_scope, selection_sco
 pub use style::{TextStyle, current_text_style, provide_text_style};
 pub use system::{FontError, TextSystem};
 pub use text_area::{TextArea, TextAreaExt, text_area, text_area_document};
-pub use text_input::{PressHold, TextInput, TextInputExt, text_input};
+pub use text_input::{PressHold, TextAlign, TextInput, TextInputExt, text_input};
 pub use tooltip::TooltipExt;
 
 /// Creates a signal the library keeps for itself, such as a widget's own

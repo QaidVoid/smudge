@@ -30,6 +30,7 @@ use web_time::Instant;
 use crate::input::Editor;
 use crate::layout::{TextLayout, break_rtl};
 use crate::style::TextStyle;
+use crate::text_input::TextAlign;
 
 /// How long the caret stays visible or hidden in one blink.
 pub(crate) const BLINK_PERIOD: Duration = Duration::from_millis(530);
@@ -100,6 +101,18 @@ pub(crate) struct InputChrome {
     /// How far the text is scrolled up, in logical pixels, which stays at
     /// zero in a one-line input.
     pub(crate) scroll_y: Cell<f32>,
+    /// The alignment the field draws its line with along its box, which
+    /// [`InputChrome::place`] turns into the offsets in [`Self::align_x`]
+    /// and [`Self::align_y`].
+    pub(crate) align: Cell<TextAlign>,
+    /// How far alignment pushes the text right, in logical pixels, as the
+    /// last [`InputChrome::place`] computed it.
+    pub(crate) align_x: Cell<f32>,
+    /// How far centering pushes the text down, in logical pixels, as the
+    /// last [`InputChrome::place`] computed it. A one-line input centers
+    /// its line in the box's height; a scrolling area keeps its lines at
+    /// the top, so this stays zero there.
+    pub(crate) align_y: Cell<f32>,
     /// Whether the text scrolls up and down, which only a multi-line area
     /// does: a one-line input keeps its first line at the top even while a
     /// preedit holds a line break.
@@ -200,6 +213,9 @@ impl InputChrome {
             painted: Cell::new(None),
             scroll_x: Cell::new(0.0),
             scroll_y: Cell::new(0.0),
+            align: Cell::new(TextAlign::Start),
+            align_x: Cell::new(0.0),
+            align_y: Cell::new(0.0),
             scrolls_vertically: multi_line,
             line_height: Cell::new(0.0),
             dragging: Cell::new(false),
@@ -332,6 +348,9 @@ impl InputChrome {
         }
         let scroll_y = scroll_y.clamp(0.0, max_scroll_y);
         self.scroll_y.set(scroll_y);
+        let align = self.align_offset(content);
+        self.align_x.set(align.x);
+        self.align_y.set(align.y);
 
         let paint = caret.filter(|(_, _, show)| *show).map(|(caret, _, _)| {
             let local_x = caret.x0 - scroll_x;
@@ -342,10 +361,10 @@ impl InputChrome {
             };
             CaretPaint {
                 rect: Rect::new(
-                    content.x0 + x,
-                    content.y0 + caret.y0 - scroll_y,
-                    content.x0 + x + CARET_WIDTH,
-                    content.y0 + caret.y1 - scroll_y,
+                    content.x0 + x + align.x,
+                    content.y0 + caret.y0 - scroll_y + align.y,
+                    content.x0 + x + CARET_WIDTH + align.x,
+                    content.y0 + caret.y1 - scroll_y + align.y,
                 ),
                 color,
             }
@@ -374,12 +393,42 @@ impl InputChrome {
         (horizontal, y)
     }
 
+    /// Returns the paint offset that alignment adds inside `content`.
+    ///
+    /// A one-line input centers its line in the box's height, and its
+    /// horizontal alignment places the line along the width it has to
+    /// spare. A scrolling area keeps its lines at the top, so only the
+    /// horizontal alignment applies there. A layout that overflows its box
+    /// on an axis contributes no offset on that axis, so the scroll stays
+    /// the only offset while the text overflows. The offset ignores the
+    /// writing direction: a right-to-left line spans non-positive
+    /// coordinates, so the same signed offsets line its start up with the
+    /// box's start.
+    fn align_offset(&self, content: Rect) -> Point {
+        let layout = self.editor.scroll_size();
+        let factor = match self.align.get() {
+            TextAlign::Start => 0.0,
+            TextAlign::Center => 0.5,
+            TextAlign::End => 1.0,
+        };
+        let slack_x = (content.width() - layout.width).max(0.0);
+        let slack_y = if self.scrolls_vertically {
+            0.0
+        } else {
+            (content.height() - layout.height).max(0.0)
+        };
+        Point {
+            x: slack_x * factor,
+            y: slack_y / 2.0,
+        }
+    }
+
     /// Projects the editor's input method anchor into paint coordinates.
     pub(crate) fn ime_area(&self) -> Option<Rect> {
         let (content, _, _) = self.painted.get()?;
         let area = self.editor.ime_area();
-        let x = content.x0 - self.scroll_x.get();
-        let y = content.y0 - self.scroll_y.get();
+        let x = content.x0 - self.scroll_x.get() + self.align_x.get();
+        let y = content.y0 - self.scroll_y.get() + self.align_y.get();
         let visible_x = |edge: f32| {
             let edge = x + edge;
             if self.editor.direction() == WritingDirection::RightToLeft {
@@ -582,8 +631,8 @@ pub(crate) fn layout_position(chrome: &InputChrome, position: Point) -> (f32, f3
         .map(|(_, _, inset)| inset)
         .unwrap_or_default();
     (
-        position.x - origin.x + chrome.scroll_x.get(),
-        position.y - origin.y + chrome.scroll_y.get(),
+        position.x - origin.x + chrome.scroll_x.get() - chrome.align_x.get(),
+        position.y - origin.y + chrome.scroll_y.get() - chrome.align_y.get(),
     )
 }
 

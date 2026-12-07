@@ -123,8 +123,8 @@ impl Widget for TextInput {
         let label = (!self.placeholder.borrow().text().is_empty())
             .then(|| self.placeholder.borrow().text().into());
         let scroll = Point {
-            x: -self.chrome.scroll_x.get(),
-            y: -self.chrome.scroll_y.get(),
+            x: -self.chrome.scroll_x.get() + self.chrome.align_x.get(),
+            y: -self.chrome.scroll_y.get() + self.chrome.align_y.get(),
         };
         let (text_runs, selection) = self.chrome.editor.accessible_text(scroll);
         Some(Semantics {
@@ -208,8 +208,8 @@ impl Widget for TextInput {
             .line_height
             .set(self.style.size * self.style.line_height);
         let text_origin = Point {
-            x: cx.content.x0 - scroll_x,
-            y: cx.content.y0 - scroll_y,
+            x: cx.content.x0 - scroll_x + self.chrome.align_x.get(),
+            y: cx.content.y0 - scroll_y + self.chrome.align_y.get(),
         };
 
         let selection_color = Color {
@@ -356,6 +356,30 @@ pub fn text_input(value: RwSignal<String>) -> Element<TextInput> {
         .child(caret_node(&caret_chrome))
 }
 
+/// Where a field draws its line along its box when the line has room to
+/// spare.
+///
+/// [`TextInputExt::text_align`] sets it. Text wider than the box scrolls
+/// as usual, and alignment has no say while it does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextAlign {
+    /// The line sits at the edge it starts at, which is the left edge in a
+    /// left-to-right field.
+    #[default]
+    Start,
+    /// The line sits in the middle of the room it has to spare.
+    Center,
+    /// The line sits at the edge it ends at, which is the right edge in a
+    /// left-to-right field.
+    End,
+}
+
+impl From<TextAlign> for Value<TextAlign> {
+    fn from(align: TextAlign) -> Value<TextAlign> {
+        Value::Static(align)
+    }
+}
+
 /// Builder methods on a [`text_input`] element.
 ///
 /// Import the trait to use them:
@@ -455,6 +479,25 @@ pub trait TextInputExt: Sized {
     /// let field = text_input(RwSignal::new(String::new())).press_hold(hold);
     /// ```
     fn press_hold(self, hold: PressHold) -> Self;
+
+    /// Sets where the line sits in a field wider than it.
+    ///
+    /// A one-line input always centers its line in the field's height,
+    /// whatever this is, and `align` places it along the width: at the
+    /// edge it starts at by default, or in the middle or at the edge it
+    /// ends at when the field has width to spare. Text wider than the
+    /// field scrolls as usual, and alignment has no say while it does. A
+    /// multi-line area keeps its lines at the top, and the alignment
+    /// applies along the width.
+    ///
+    /// ```
+    /// use smudge_core::reactive::RwSignal;
+    /// use smudge_text::{TextAlign, TextInputExt, text_input};
+    ///
+    /// let field = text_input(RwSignal::new(String::new()))
+    ///     .text_align(TextAlign::Center);
+    /// ```
+    fn text_align(self, align: impl Into<Value<TextAlign>>) -> Self;
 }
 
 /// The key of the field's first key handler.
@@ -495,6 +538,10 @@ impl TextInputExt for Element<TextInput> {
     fn press_hold(self, hold: PressHold) -> Self {
         self.bind(HoldKey, Value::Static(hold), set_hold)
     }
+
+    fn text_align(self, align: impl Into<Value<TextAlign>>) -> Self {
+        self.bind(TextAlignKey, align, set_text_align)
+    }
 }
 
 /// The key of the input's mask binding.
@@ -502,6 +549,9 @@ struct PasswordKey;
 
 /// The key of the input's press hold binding.
 struct HoldKey;
+
+/// The key of the input's line alignment binding.
+struct TextAlignKey;
 
 /// Hands the input's presses to `hold`.
 fn set_hold(input: &mut TextInput, hold: PressHold) -> Dirty {
@@ -660,6 +710,15 @@ fn set_placeholder(input: &mut TextInput, text: String) -> Dirty {
     }
     placeholder.set_text(text);
     Dirty::Paint
+}
+
+/// Writes the input's line alignment.
+fn set_text_align(input: &mut TextInput, align: TextAlign) -> Dirty {
+    if input.chrome.align.get() == align {
+        return Dirty::Clean;
+    }
+    input.chrome.align.set(align);
+    Dirty::Layout
 }
 
 /// Edits the keyboard makes while the input holds the focus.
