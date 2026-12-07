@@ -4,6 +4,10 @@ This page explains what to change in your app when a release breaks compatibilit
 
 ## Next release
 
+### `SplitExt` has collapse methods
+
+`SplitExt` gained `collapse_first` and `collapse_second`. Calls through the trait are unchanged. A type of your own that implements `SplitExt` must implement both methods.
+
 ### Spacing builders accept theme tokens
 
 Fixed arguments such as `padding(px(8.0))` and `gap(Size::new(8.0, 4.0))` are unchanged. For a closure passed to `padding` or `margin`, convert its result to `LengthValue`, for example `padding(move || px(inset.get()).into())`. For `gap` and `padding_xy`, return a `Spacing`, for example `gap(move || Size::new(8.0, row_gap.get()).into())`.

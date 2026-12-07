@@ -6,6 +6,11 @@
 //! sizes hold in layout, so they also hold when the window shrinks, and a
 //! drag or a key never asks for less. An app binds the ratio to a signal of
 //! its own to keep the layout.
+//!
+//! Either pane can collapse: it and the divider leave the layout while its
+//! content stays mounted, and the other pane fills the split. Opening it
+//! again restores the ratio and the content's state, such as a scroll
+//! position, because nothing was built anew.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -60,6 +65,10 @@ struct SplitState {
     min_first: RwSignal<f32>,
     /// The second pane's minimum length on the axis, in logical pixels.
     min_second: RwSignal<f32>,
+    /// Whether the first pane is collapsed out of the layout.
+    collapsed_first: RwSignal<bool>,
+    /// Whether the second pane is collapsed out of the layout.
+    collapsed_second: RwSignal<bool>,
     /// The split's length on its axis, inside its border and padding, once
     /// it has painted.
     length: Cell<Option<f32>>,
@@ -207,6 +216,8 @@ pub fn split(
         initial: Cell::new(DEFAULT_RATIO),
         min_first: crate::signal(0.0),
         min_second: crate::signal(0.0),
+        collapsed_first: crate::signal(false),
+        collapsed_second: crate::signal(false),
         length: Cell::new(None),
         inset: Cell::new(0.0),
         grab: Cell::new(None),
@@ -216,22 +227,42 @@ pub fn split(
     let first_pane = {
         let ratio = state.ratio.clone();
         let min = state.min_first.clone();
+        let alone = state.collapsed_second.clone();
+        let collapsed = state.collapsed_first.clone();
         let pane = pane()
-            .basis(move || pct(ratio.get().get() * 100.0))
+            .basis(move || {
+                if alone.get() {
+                    pct(100.0)
+                } else {
+                    pct(ratio.get().get() * 100.0)
+                }
+            })
+            .hidden(move || collapsed.get())
             .child(first);
         along(direction, pane, move || px(min.get()))
     };
     let second_pane = {
         let min = state.min_second.clone();
-        let pane = pane().basis(px(0.0)).grow(1.0).child(second);
+        let collapsed = state.collapsed_second.clone();
+        let pane = pane()
+            .basis(px(0.0))
+            .grow(1.0)
+            .hidden(move || collapsed.get())
+            .child(second);
         along(direction, pane, move || px(min.get()))
     };
 
     let down = Rc::clone(&state);
     let up = Rc::clone(&state);
     let keys = Rc::clone(&state);
+    let divider_hidden = {
+        let first = state.collapsed_first.clone();
+        let second = state.collapsed_second.clone();
+        move || first.get() || second.get()
+    };
     let divider = panel()
         .shrink(0.0)
+        .hidden(divider_hidden)
         .background(ColorToken::BORDER)
         .focused(|patch| patch.background(ColorToken::ACCENT))
         .cursor(match direction {
@@ -400,6 +431,31 @@ pub trait SplitExt: Sized {
     /// Keeps the second pane at least `length` logical pixels long on the
     /// split's axis.
     fn min_second(self, length: f32) -> Self;
+
+    /// Collapses the first pane while `collapsed` reads `true`.
+    ///
+    /// The pane and the divider leave the layout and the second pane fills
+    /// the split. The first pane's content stays mounted, so it keeps its
+    /// state, and showing the pane again puts the divider back at the ratio.
+    /// Collapsing both panes shows neither.
+    ///
+    /// ```
+    /// use smudge_core::reactive::{RwSignal, prelude::*};
+    /// use smudge_core::style::Direction;
+    /// use smudge_core::widget::panel;
+    /// use smudge_widgets::{SplitExt, split};
+    ///
+    /// let sidebar_open = RwSignal::new(true);
+    /// let shown = sidebar_open.clone();
+    /// let view = split(Direction::Row, panel(), panel())
+    ///     .collapse_first(move || !shown.get());
+    /// ```
+    fn collapse_first(self, collapsed: impl Into<Value<bool>>) -> Self;
+
+    /// Collapses the second pane while `collapsed` reads `true`, as
+    /// [`SplitExt::collapse_first`] collapses the first, so the first pane
+    /// fills the split.
+    fn collapse_second(self, collapsed: impl Into<Value<bool>>) -> Self;
 }
 
 /// The key of a split's ratio binding.
@@ -410,6 +466,12 @@ struct MinFirstKey;
 
 /// The key of a split's second minimum binding.
 struct MinSecondKey;
+
+/// The key of a split's first collapse binding.
+struct CollapseFirstKey;
+
+/// The key of a split's second collapse binding.
+struct CollapseSecondKey;
 
 impl SplitExt for Element<Split> {
     fn ratio(self, ratio: RwSignal<f32>) -> Self {
@@ -422,6 +484,14 @@ impl SplitExt for Element<Split> {
 
     fn min_second(self, length: f32) -> Self {
         self.bind(MinSecondKey, Value::Static(length), set_min_second)
+    }
+
+    fn collapse_first(self, collapsed: impl Into<Value<bool>>) -> Self {
+        self.bind(CollapseFirstKey, collapsed.into(), set_collapsed_first)
+    }
+
+    fn collapse_second(self, collapsed: impl Into<Value<bool>>) -> Self {
+        self.bind(CollapseSecondKey, collapsed.into(), set_collapsed_second)
     }
 }
 
@@ -442,5 +512,19 @@ fn set_min_first(split: &mut Split, length: f32) -> Dirty {
 /// Sets the second pane's minimum length.
 fn set_min_second(split: &mut Split, length: f32) -> Dirty {
     split.state.min_second.set(length.max(0.0));
+    Dirty::Clean
+}
+
+/// Collapses or shows the first pane.
+fn set_collapsed_first(split: &mut Split, collapsed: bool) -> Dirty {
+    split.state.grab.set(None);
+    split.state.collapsed_first.set(collapsed);
+    Dirty::Clean
+}
+
+/// Collapses or shows the second pane.
+fn set_collapsed_second(split: &mut Split, collapsed: bool) -> Dirty {
+    split.state.grab.set(None);
+    split.state.collapsed_second.set(collapsed);
     Dirty::Clean
 }

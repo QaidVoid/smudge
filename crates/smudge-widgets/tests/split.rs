@@ -7,7 +7,7 @@ use smudge_core::semantics::Role;
 use smudge_core::style::{Direction, WritingDirection, px};
 use smudge_core::widget::panel;
 use smudge_test::Harness;
-use smudge_widgets::{SplitExt, column, scroll, split};
+use smudge_widgets::{ScrollExt, SplitExt, column, scroll, split};
 
 /// The window the splits sit in.
 const WINDOW: Size = Size {
@@ -488,4 +488,106 @@ fn rtl_right_key_moves_the_divider_right_and_shrinks_the_first_pane() {
     harness.press_key(Key::ArrowLeft);
     harness.settle();
     assert_eq!(divider_middle(&harness), before);
+}
+
+/// Builds a row split of two named panes whose collapse follows `first`
+/// and `second`, filling the window, and settles it.
+fn collapsing_split(first: RwSignal<bool>, second: RwSignal<bool>) -> Harness {
+    let mut harness = Harness::new(WINDOW.width, WINDOW.height, 1.0, move || {
+        let first = first.clone();
+        let second = second.clone();
+        split(Direction::Row, panel(), panel())
+            .ratio(RwSignal::new(0.25))
+            .min_second(120.0)
+            .collapse_first(move || first.get())
+            .collapse_second(move || second.get())
+    });
+    harness.frame();
+    harness.settle();
+    harness
+}
+
+#[test]
+fn a_collapsed_second_pane_gives_the_first_the_whole_split() {
+    let second = RwSignal::new(false);
+    let mut harness = collapsing_split(RwSignal::new(false), second.clone());
+    assert_eq!(parts(&harness)[0][2], 100.0, "a quarter at first");
+
+    second.set(true);
+    harness.frame();
+    assert_eq!(
+        parts(&harness),
+        vec![[0.0, 0.0, 400.0, 200.0]],
+        "the first pane alone fills the split, past the divider's place"
+    );
+    assert_eq!(
+        harness
+            .app()
+            .semantics_nodes()
+            .iter()
+            .filter(|node| node.role == Role::Splitter)
+            .count(),
+        0,
+        "the divider left with the pane"
+    );
+
+    second.set(false);
+    harness.frame();
+    assert_eq!(
+        parts(&harness)[0][2],
+        100.0,
+        "showing the pane again puts the divider back at the ratio"
+    );
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn a_collapsed_first_pane_gives_the_second_the_whole_split() {
+    let first = RwSignal::new(true);
+    let mut harness = collapsing_split(first.clone(), RwSignal::new(false));
+    assert_eq!(
+        parts(&harness),
+        vec![[0.0, 0.0, 400.0, 200.0]],
+        "the second pane alone fills the split"
+    );
+
+    first.set(false);
+    harness.frame();
+    assert_eq!(parts(&harness)[0][2], 100.0);
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn a_collapsed_pane_keeps_its_content_and_scroll_position() {
+    let collapsed = RwSignal::new(false);
+    let offset = RwSignal::new(0.0_f32);
+    let mut harness = Harness::new(WINDOW.width, WINDOW.height, 1.0, {
+        let collapsed = collapsed.clone();
+        let offset = offset.clone();
+        move || {
+            let collapsed = collapsed.clone();
+            split(
+                Direction::Row,
+                panel(),
+                scroll(column().child(panel().height(px(1000.0)))).offset(offset.clone()),
+            )
+            .collapse_second(move || collapsed.get())
+        }
+    });
+    harness.frame();
+    harness.settle();
+    offset.set(300.0);
+    harness.frame();
+    assert_eq!(offset.get(), 300.0);
+
+    collapsed.set(true);
+    harness.frame();
+    collapsed.set(false);
+    harness.frame();
+    harness.settle();
+    assert_eq!(
+        offset.get(),
+        300.0,
+        "the scroll view was not built again, so it kept its place"
+    );
 }
