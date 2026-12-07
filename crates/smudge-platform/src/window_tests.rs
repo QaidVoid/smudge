@@ -22,8 +22,8 @@ use smudge_core::window::WindowState as Geometry;
 ))]
 use super::{FIRST_FRAME_HOLD, HoldDecision, hold_decision};
 use super::{
-    WaitDecision, WindowOptions, next_frame_at, observe_size, restore_position, run_view, run_with,
-    straight_rgba, wait_decision,
+    WaitDecision, WindowOptions, frame_flow, next_frame_at, observe_size, restore_position,
+    run_view, run_with, straight_rgba, wait_decision,
 };
 use crate::PlatformError;
 
@@ -70,6 +70,26 @@ fn a_due_timer_asks_for_its_frame_at_once() {
         wait_decision(Some(now), now),
         WaitDecision::Now,
         "a deadline exactly now is due"
+    );
+}
+
+#[test]
+fn an_animating_window_waiting_on_its_redraw_sleeps_until_woken() {
+    let now = Instant::now();
+    let next = now + Duration::from_millis(7);
+    assert_eq!(
+        frame_flow(wait_decision(Some(now), now)),
+        winit::event_loop::ControlFlow::Wait,
+        "a due frame waits for the redraw it asked for, not a passed deadline"
+    );
+    assert_eq!(
+        frame_flow(wait_decision(None, now)),
+        winit::event_loop::ControlFlow::Wait
+    );
+    assert_eq!(
+        frame_flow(wait_decision(Some(next), now)),
+        winit::event_loop::ControlFlow::WaitUntil(next),
+        "a paced frame sleeps until it is due"
     );
 }
 

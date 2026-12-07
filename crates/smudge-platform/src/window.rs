@@ -1684,14 +1684,12 @@ where
             }
         }
         if state.app.has_tick() || state.on_event.is_some() || state.is_animating() {
-            if let Some(at) = state.next_frame {
-                if at <= Instant::now() {
-                    state.next_frame = None;
-                    state.window.request_redraw();
-                } else {
-                    event_loop.set_control_flow(ControlFlow::WaitUntil(at));
-                }
+            let decision = wait_decision(state.next_frame, Instant::now());
+            if decision == WaitDecision::Now {
+                state.next_frame = None;
+                state.window.request_redraw();
             }
+            event_loop.set_control_flow(frame_flow(decision));
             return;
         }
         if wait_decision(state.next_deadline(), Instant::now()) == WaitDecision::Now {
@@ -3066,6 +3064,20 @@ fn wait_decision(deadline: Option<Instant>, now: Instant) -> WaitDecision {
         Some(deadline) if deadline <= now => WaitDecision::Now,
         Some(deadline) => WaitDecision::Until(deadline),
         None => WaitDecision::Wait,
+    }
+}
+
+/// The control flow a window that draws its own frames sleeps in until the
+/// next one, given when that frame is due.
+///
+/// A frame that is due, or none at all, waits for events: the redraw the
+/// window asked for wakes the loop when the display takes the frame. A
+/// deadline left over from an earlier frame would already have passed, and
+/// the loop would wake at once again and again until then.
+fn frame_flow(decision: WaitDecision) -> ControlFlow {
+    match decision {
+        WaitDecision::Until(at) => ControlFlow::WaitUntil(at),
+        WaitDecision::Now | WaitDecision::Wait => ControlFlow::Wait,
     }
 }
 
