@@ -28,7 +28,7 @@ use crate::semantics::{
 use crate::style::{Display, LayoutProps, PaintProps, Style, WritingDirection};
 use crate::theme::Theme;
 use crate::variants::{Variants, resolve};
-use crate::widget::{MeasureInput, Widget};
+use crate::widget::{AvailableSpace, MeasureInput, Widget};
 
 #[path = "display_list_pass.rs"]
 mod display_list_pass;
@@ -153,6 +153,11 @@ impl PaintedBounds {
 /// the distinct inputs a leaf inside several nested flex containers is
 /// offered in one pass.
 const MEASURES_KEPT: usize = 16;
+
+/// How far a widget's last measured width may sit from the width it was
+/// laid out at before [`Node::settle_measure`] asks it again. The engine
+/// rounds both edges of a box, which can narrow it by up to a pixel.
+const SETTLE_SLACK: f32 = 1.0;
 
 /// One widget and everything the frame needs to know about it.
 struct Node {
@@ -314,12 +319,59 @@ impl Node {
         if let Some((_, size)) = self.measures.iter().find(|(kept, _)| *kept == input) {
             return *size;
         }
+        self.measure_fresh(input)
+    }
+
+    /// Asks the widget for `input` and keeps its answer, replacing the
+    /// oldest when [`MEASURES_KEPT`] are kept.
+    fn measure_fresh(&mut self, input: MeasureInput) -> Option<Size> {
         let size = self.widget.measure(input);
+        self.measures.retain(|(kept, _)| *kept != input);
         if self.measures.len() == MEASURES_KEPT {
             self.measures.remove(0);
         }
         self.measures.push((input, size));
         size
+    }
+
+    /// Measures the widget again at the width its content box was laid
+    /// out at, when its last measure no longer fits that width.
+    ///
+    /// A widget such as a label paints the lines of its last measure. The
+    /// layout engine's caches, and [`Node::measures`], can settle a pass
+    /// without asking the widget for its final width, so a probe at
+    /// another width would otherwise decide what it paints. The last
+    /// answer is stale when it is wider than the content box, or when it
+    /// was offered less width than the box has. Either must miss by more
+    /// than [`SETTLE_SLACK`], since a label laid out at its rounded natural
+    /// width must not wrap.
+    ///
+    /// Returns whether the widget was asked again, so it repaints.
+    fn settle_measure(&mut self) -> bool {
+        let Some(&(last, size)) = self.measures.last() else {
+            return false;
+        };
+        let width = self.content.width();
+        if width <= 0.0 {
+            return false;
+        }
+        let offered = last.known_width.or(match last.available_width {
+            AvailableSpace::Definite(offered) => Some(offered),
+            AvailableSpace::MinContent | AvailableSpace::MaxContent => None,
+        });
+        let too_wide = size.is_some_and(|size| size.width > width + SETTLE_SLACK);
+        let too_narrow = offered.is_some_and(|offered| offered < width - SETTLE_SLACK);
+        if !too_wide && !too_narrow {
+            return false;
+        }
+        self.measure_fresh(MeasureInput {
+            known_width: None,
+            known_height: None,
+            available_width: AvailableSpace::Definite(width),
+            available_height: last.available_height,
+            scale: last.scale,
+        });
+        true
     }
 
     /// Whether the node and its subtree are out of the interface: hidden,

@@ -606,6 +606,14 @@ impl WidgetTree {
         let clip = Rect::new(0.0, 0.0, viewport.width, viewport.height);
         let rects_changed =
             self.update_subtree(root, Point::default(), clip, false, Point::default());
+        let settled: Vec<WidgetId> = self
+            .nodes
+            .iter_mut()
+            .filter_map(|(id, node)| node.settle_measure().then_some(id))
+            .collect();
+        for id in settled {
+            self.mark(id, Dirty::Paint);
+        }
         let rects_changed = self.place_overlays(true) || rects_changed;
 
         self.layout_dirty = false;

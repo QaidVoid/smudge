@@ -1943,3 +1943,60 @@ fn a_grid_child_aligned_by_align_self_keeps_its_horizontal_place() {
     let rect = tree.rect(child).unwrap();
     assert_eq!((rect.x0, rect.x1), (0.0, 50.0));
 }
+
+/// A widget that wraps 600 pixels of text at the width it is offered, ten
+/// pixels a line, and records the width it was last offered, as a
+/// label keeps the lines it paints from its last measure.
+struct Wrapper(Rc<Cell<Option<f32>>>);
+
+impl Widget for Wrapper {
+    fn measure(&mut self, input: MeasureInput) -> Option<Size> {
+        let offered = input.known_width.unwrap_or(match input.available_width {
+            AvailableSpace::Definite(width) => width,
+            AvailableSpace::MinContent => 60.0,
+            AvailableSpace::MaxContent => 600.0,
+        });
+        self.0.set(Some(offered));
+        let width = offered.clamp(60.0, 600.0);
+        Some(Size {
+            width,
+            height: (600.0 / width).ceil() * 10.0,
+        })
+    }
+
+    fn paint(&self, _cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {}
+}
+
+#[test]
+fn a_wrapping_leaf_is_left_broken_at_the_width_it_is_laid_out_at() {
+    let mut tree = WidgetTree::new();
+    let mut column = Style::default();
+    column.layout.direction = Direction::Column;
+    let root = tree.insert(None, Box::new(Empty), column.clone());
+    let row = tree.insert(Some(root), Box::new(Empty), Style::default());
+    let mut text_column = column.clone();
+    text_column.layout.grow = 1.0;
+    text_column.layout.basis = Length::px(0.0);
+    text_column.layout.min_width = Length::px(0.0);
+    let text = tree.insert(Some(row), Box::new(Empty), text_column);
+    let broken = Rc::new(Cell::new(None));
+    let leaf = tree.insert(
+        Some(text),
+        Box::new(Wrapper(Rc::clone(&broken))),
+        Style::default(),
+    );
+    tree.insert(Some(row), Box::new(Empty), fixed(150.0, 30.0));
+
+    for width in [700.0, 500.0, 900.0, 500.0] {
+        tree.layout(Size {
+            width,
+            height: 800.0,
+        });
+        let laid_out = tree.rect(leaf).expect("the leaf is laid out").width();
+        assert_eq!(
+            broken.get(),
+            Some(laid_out),
+            "at a {width} wide window the leaf was last measured at the width it is laid out at"
+        );
+    }
+}
