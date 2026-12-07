@@ -257,6 +257,18 @@ let log = scroll(output_lines).follow_end(follow).height(px(300.0));
 
 While the signal is true, the view shows the end of the content and stays there as lines arrive, which is what an output log wants. Scrolling up writes false, so the reader can look back in peace. Scrolling back to the end or setting the signal to true pins it again. A focus move that scrolls the view up to show the focused node writes false too.
 
+A minimap or a set of markers beside the scrollbar needs to know where each part of the content lands. `on_layout` runs with a node's rectangle after a layout pass that moved or resized it:
+
+```rust
+let tops = RwSignal::new(Vec::<f32>::new());
+
+let section = column()
+    .child(label("Chapter two"))
+    .on_layout(move |rect| tops.update(|tops| tops.push(rect.y0)));
+```
+
+The rectangle leaves out the scroll offsets of the views around the node, so scrolling runs nothing, and the distance between two nodes inside a view is their distance in its content. A signal the handler writes lands in the next frame.
+
 ### Scrolling sideways
 
 `ScrollExt::axis` makes a view scroll sideways, for timelines, wide tables or code that does not wrap, or both ways, for a canvas or a grid:

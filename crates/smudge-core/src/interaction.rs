@@ -311,7 +311,8 @@ pub(crate) enum ArrowNav {
     Linear,
 }
 
-/// Input observers and fallback handlers that leave ordinary handlers in place.
+/// Input and layout observers and fallback handlers that leave ordinary
+/// handlers in place.
 #[derive(Default)]
 pub(crate) struct Watchers {
     /// Decides whether a drag replaces the captured click.
@@ -332,6 +333,9 @@ pub(crate) struct Watchers {
     pub(crate) hover: Vec<Box<dyn FnMut(bool)>>,
     /// Run when a press of any button begins on the node or a descendant.
     pub(crate) press: Vec<Box<dyn FnMut()>>,
+    /// Runs with the node's rectangle in paint coordinates after a layout
+    /// pass that changed it.
+    pub(crate) on_layout: Option<Box<dyn FnMut(Rect)>>,
 }
 
 /// The drag a held primary press makes, from the press until its release,

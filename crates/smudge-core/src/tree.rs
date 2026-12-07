@@ -444,6 +444,9 @@ pub(crate) struct WidgetTree {
     /// The painted bounds the next frame must repaint: the nodes removed
     /// since the last frame, and the subtrees a child reorder restacked.
     pending_damage: Vec<PaintedBounds>,
+    /// The nodes with an `on_layout` handler whose rectangle the layout
+    /// passes of this frame changed, in the order they changed.
+    laid_out: Vec<WidgetId>,
     /// The viewport the last layout pass ran for, or `None` before the first.
     viewport: Option<Size>,
     /// The scale the next layout pass measures at. A widget that sizes itself
@@ -597,6 +600,7 @@ impl WidgetTree {
             externals: ExternalTable::default(),
             layout_dirty: false,
             pending_damage: Vec::new(),
+            laid_out: Vec::new(),
             viewport: None,
             scale: 1.0,
             layout_runs: 0,

@@ -181,7 +181,33 @@ impl WidgetTree {
         // The frame applied the request above, with the geometry its passes
         // left, so it does not ask for another frame.
         self.clear_reveal_request();
+        self.run_layout_handlers();
         ran || settled
+    }
+
+    /// Runs the `on_layout` handler of every node the passes of this frame
+    /// moved or resized, once each, with the rectangle the last pass left,
+    /// inside the node's owner.
+    fn run_layout_handlers(&mut self) {
+        let mut laid_out = std::mem::take(&mut self.laid_out);
+        let mut seen = std::collections::HashSet::new();
+        laid_out.retain(|id| seen.insert(*id));
+        for id in laid_out {
+            let Some(owner) = self.owner(id).cloned() else {
+                continue;
+            };
+            owner.with(|| {
+                if let Some(node) = self.nodes.get_mut(id)
+                    && let Some(on_layout) = node
+                        .handlers
+                        .watchers
+                        .as_mut()
+                        .and_then(|watchers| watchers.on_layout.as_mut())
+                {
+                    on_layout(node.paint_rect);
+                }
+            });
+        }
     }
 
     /// Lays the tree out now, for input that arrives before the next frame,
@@ -673,6 +699,16 @@ impl WidgetTree {
             node.painted = Some(moved);
             self.pending_damage.push(painted);
             self.pending_damage.push(moved);
+        }
+        let node = self.nodes.get_mut(id).expect("the id is a live node");
+        if node.paint_rect != paint_rect
+            && node
+                .handlers
+                .watchers
+                .as_ref()
+                .is_some_and(|watchers| watchers.on_layout.is_some())
+        {
+            self.laid_out.push(id);
         }
         let node = self.nodes.get_mut(id).expect("the id is a live node");
         node.rect = rect;

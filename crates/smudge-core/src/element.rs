@@ -3954,6 +3954,65 @@ impl<W: Widget> Element<W> {
         self
     }
 
+    /// Runs `handler` with the node's rectangle after a layout pass that
+    /// moved or resized it, as a minimap or a scroll marker that places
+    /// itself by its content does.
+    ///
+    /// The rectangle is in paint coordinates, which leave out the scroll
+    /// offsets of the views around the node, so scrolling runs nothing, and
+    /// two nodes inside the same scroll view measure their distance in its
+    /// content. The handler runs once per frame at most, after the frame's
+    /// layout passes, inside the node's owner. A signal it writes lands in
+    /// the next frame, so whatever reads it lags the layout by a frame. A
+    /// hidden node lays out empty, so hiding a node runs the handler with
+    /// an empty rectangle, and a node that first lays out empty hears
+    /// nothing until it gets a rectangle.
+    ///
+    /// ```
+    /// use smudge_core::app::{App, AppConfig, RepaintMode};
+    /// use smudge_core::geometry::{Color, Rect, Size};
+    /// use smudge_core::reactive::{RwSignal, prelude::*};
+    /// use smudge_core::style::px;
+    /// use smudge_core::widget::panel;
+    ///
+    /// let laid_out = RwSignal::new(Rect::default());
+    /// let view = {
+    ///     let laid_out = laid_out.clone();
+    ///     move || {
+    ///         let laid_out = laid_out.clone();
+    ///         panel()
+    ///             .column()
+    ///             .child(panel().height(px(30.0)).shrink(0.0))
+    ///             .child(
+    ///                 panel()
+    ///                     .height(px(20.0))
+    ///                     .shrink(0.0)
+    ///                     .on_layout(move |rect| laid_out.set(rect)),
+    ///             )
+    ///     }
+    /// };
+    /// let mut app = App::new(
+    ///     AppConfig {
+    ///         viewport: Size {
+    ///             width: 100.0,
+    ///             height: 100.0,
+    ///         },
+    ///         scale: 1.0,
+    ///         clear_color: Color::WHITE,
+    ///         repaint: RepaintMode::Damage,
+    ///     },
+    ///     view,
+    /// );
+    /// app.frame();
+    ///
+    /// assert_eq!(laid_out.get(), Rect::new(0.0, 30.0, 100.0, 50.0));
+    /// ```
+    pub fn on_layout(mut self, handler: impl FnMut(Rect) + 'static) -> Self {
+        let watchers = self.handlers.watchers.get_or_insert_with(Default::default);
+        watchers.on_layout = Some(Box::new(crate::hot::wrap1_mut(handler)));
+        self
+    }
+
     /// Binds one property of the element's own widget.
     ///
     /// The first argument names the property: pass a value of a marker type, usually a

@@ -140,6 +140,15 @@ fn follow() {
 }
 
 #[test]
+fn layout_handler() {
+    let tops = RwSignal::new(Vec::<f32>::new());
+    
+    let section = column()
+        .child(label("Chapter two"))
+        .on_layout(move |rect| tops.update(|tops| tops.push(rect.y0)));
+}
+
+#[test]
 fn sideways() {
     use smudge::widgets::{ScrollAxis, ScrollExt};
     
