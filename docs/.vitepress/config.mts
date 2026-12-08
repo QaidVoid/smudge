@@ -47,7 +47,6 @@ export default defineConfig({
             { text: 'Introduction', link: '/guide/introduction' },
             { text: 'If you know immediate mode', link: '/guide/concepts' },
             { text: 'Quick start', link: '/guide/quick-start' },
-            { text: 'Upgrading Smudge', link: '/guide/upgrading' },
           ],
         },
         {
