@@ -598,12 +598,22 @@ fn close(steps: &mut Vec<Step>, open: &mut Vec<usize>) {
 }
 
 /// The layers the open groups and coverage clips draw into while a rectangle
-/// is repainted, with their buffers kept between frames.
+/// is repainted.
+///
+/// Buffers of closed layers are kept for the next frame, but only as many
+/// and as large as the last frame used, so a frame that opens no layer
+/// frees them. A window-sized fade would otherwise hold its pixels for the
+/// rest of the process: 13 MiB of an idle 1920x1080 window after the
+/// startup splash faded out.
 pub(crate) struct Layers {
     /// The open layers, innermost last.
     open: Vec<Layer>,
     /// Buffers of closed layers, kept for the next group or coverage clip.
     spare: Vec<Vec<u8>>,
+    /// The most layers open at once since the last [`Layers::settle`].
+    deepest: usize,
+    /// The largest layer, in bytes, since the last [`Layers::settle`].
+    largest: usize,
 }
 
 /// One open group's pixels, or the side pixels of one open coverage clip.
@@ -650,16 +660,37 @@ impl Layers {
         Layers {
             open: Vec::new(),
             spare: Vec::new(),
+            deepest: 0,
+            largest: 0,
         }
+    }
+
+    /// Ends a frame: keeps as many spare buffers as layers were open at
+    /// once since the last call, each no larger than the largest of them.
+    pub(crate) fn settle(&mut self) {
+        self.spare.truncate(self.deepest);
+        for pixels in &mut self.spare {
+            pixels.clear();
+            pixels.shrink_to(self.largest);
+        }
+        self.deepest = 0;
+        self.largest = 0;
+    }
+
+    /// Takes a spare buffer, or a new one, holding `length` transparent
+    /// bytes for the layer about to open.
+    fn take(&mut self, length: usize) -> Vec<u8> {
+        let mut pixels = self.spare.pop().unwrap_or_default();
+        pixels.clear();
+        pixels.resize(length, 0);
+        self.deepest = self.deepest.max(self.open.len() + 1);
+        self.largest = self.largest.max(length);
+        pixels
     }
 
     /// Opens a transparent layer over `region` that blends at `opacity`.
     pub(crate) fn open(&mut self, region: Option<PixelRect>, opacity: f32) {
-        let mut pixels = self.spare.pop().unwrap_or_default();
-        pixels.clear();
-        if let Some(region) = region {
-            pixels.resize(region.area() as usize * 4, 0);
-        }
+        let pixels = self.take(region.map_or(0, |region| region.area() as usize * 4));
         let opacity = if opacity.is_nan() {
             255
         } else {
@@ -701,9 +732,7 @@ impl Layers {
                 }
             }
         }
-        let mut pixels = self.spare.pop().unwrap_or_default();
-        pixels.clear();
-        pixels.resize(length, 0);
+        let pixels = self.take(length);
         self.open.push(Layer {
             pixels,
             region,

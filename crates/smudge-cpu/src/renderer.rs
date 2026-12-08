@@ -160,6 +160,26 @@ impl Painter {
         format: Format,
         limit: Option<usize>,
     ) -> usize {
+        let threads = self.paint_damage(pixels, width, height, frame, format, limit);
+        self.scratch.layers.settle();
+        #[cfg(not(target_family = "wasm"))]
+        for worker in &mut self.workers {
+            worker.layers.settle();
+        }
+        threads
+    }
+
+    /// Repaints the damage for [`Painter::paint`], leaving the layer
+    /// buffers it used in the scratch.
+    fn paint_damage(
+        &mut self,
+        pixels: &mut [u8],
+        width: u32,
+        height: u32,
+        frame: &FrameOutput<'_>,
+        format: Format,
+        limit: Option<usize>,
+    ) -> usize {
         for rect in frame.damage {
             assert!(
                 inside_surface(*rect, width, height),

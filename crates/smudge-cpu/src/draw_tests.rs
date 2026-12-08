@@ -242,3 +242,50 @@ fn shadow_replays_offsets_clips_groups_and_damage_on_both_surfaces() {
         assert_eq!(word, expected, "pixel {index}");
     }
 }
+
+#[test]
+fn a_frame_without_layers_frees_the_buffers_of_earlier_ones() {
+    use super::Layers;
+
+    let spare = |layers: &Layers| layers.spare.iter().map(Vec::capacity).sum::<usize>();
+    let mut layers = Layers::new();
+    let mut pixels = vec![0; FULL.area() as usize * 4];
+    let mut glyphs = crate::glyph_cache::GlyphCache::new();
+    let mut paths = Vec::new();
+    let mut base = super::Canvas {
+        pixels: &mut pixels,
+        width: WIDTH,
+        left: 0,
+        top: 0,
+        surface: (WIDTH, HEIGHT),
+        scale: 1.0,
+        glyphs: super::GlyphMasks::Live(&mut glyphs),
+        externals: None,
+        paths: &mut paths,
+    };
+
+    layers.open(Some(FULL), 0.5);
+    layers.close(&mut base);
+    layers.settle();
+    assert!(
+        spare(&layers) >= FULL.area() as usize * 4,
+        "a fade keeps its buffer"
+    );
+
+    let small = PixelRect {
+        x: 0,
+        y: 0,
+        width: 4,
+        height: 4,
+    };
+    layers.open(Some(small), 0.5);
+    layers.close(&mut base);
+    layers.settle();
+    assert!(
+        spare(&layers) < FULL.area() as usize * 4,
+        "a smaller frame shrinks it"
+    );
+
+    layers.settle();
+    assert_eq!(spare(&layers), 0, "a frame without layers frees it");
+}
