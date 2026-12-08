@@ -1074,33 +1074,39 @@ impl WidgetTree {
     }
 
     /// Recreates the layout node of every ancestor, starting at `parent`,
-    /// whose hoisted child list still names one of `removed_taffy`.
+    /// whose hoisted child list still names one of `removed_taffy` or a
+    /// layout node this walk replaced.
     ///
     /// The layout engine records an absolutely positioned node in the hoisted
     /// child list of its containing block, and clears that list only when the
     /// block's own layout runs again. A block that lost its last child, or one
     /// that is hidden, runs no layout of its own, so it keeps the stale id and
     /// the next layout pass reads it and panics. A containing block is always
-    /// an ancestor, so only the removed node's ancestors need checking.
+    /// an ancestor, so only the removed node's ancestors need checking. A
+    /// recreated ancestor's old id goes stale too, so the blocks above it are
+    /// checked for that id as well.
     fn drop_stale_hoisted_children(
         &mut self,
         parent: Option<WidgetId>,
         removed_taffy: &[taffy::NodeId],
     ) {
+        let mut gone = removed_taffy.to_vec();
         let mut ancestor = parent;
         while let Some(id) = ancestor {
             let Some(node) = self.nodes.get(id) else {
                 break;
             };
             ancestor = node.parent;
+            let old = node.taffy;
             let stale = self
                 .taffy
-                .hoisted_children(node.taffy)
+                .hoisted_children(old)
                 .expect("every widget node has a live layout node")
                 .iter()
-                .any(|hoisted| removed_taffy.contains(hoisted));
+                .any(|hoisted| gone.contains(hoisted));
             if stale {
                 self.recreate_layout_node(id);
+                gone.push(old);
             }
         }
     }

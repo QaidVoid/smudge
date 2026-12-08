@@ -701,3 +701,31 @@ fn a_tree_node_keeps_its_size() {
     let size = std::mem::size_of::<super::Node>();
     assert!(size <= 1856 + devtools, "a node takes {size} bytes");
 }
+
+#[test]
+fn removing_a_nested_absolute_child_in_a_hidden_block_keeps_layout_sound() {
+    let mut tree = WidgetTree::new();
+    let root = tree.insert(None, Box::new(Empty), Style::default());
+    let block = tree.insert(Some(root), Box::new(Empty), Style::default());
+    let mut absolute = Style::default();
+    absolute.layout.position = Position::Absolute;
+    absolute.layout.width = Length::px(10.0);
+    absolute.layout.height = Length::px(10.0);
+    let outer = tree.insert(Some(block), Box::new(Empty), absolute.clone());
+    let inner = tree.insert(Some(outer), Box::new(Empty), absolute);
+    let viewport = Size {
+        width: 100.0,
+        height: 80.0,
+    };
+    assert!(tree.layout(viewport));
+
+    tree.apply_layout(block, |layout| layout.hidden = true);
+    tree.layout(viewport);
+    tree.remove(inner);
+    tree.layout(viewport);
+    tree.debug_assert_consistent();
+
+    tree.apply_layout(block, |layout| layout.hidden = false);
+    assert!(tree.layout(viewport));
+    assert_eq!(tree.rect(outer).map(|rect| rect.width()), Some(10.0));
+}
