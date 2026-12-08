@@ -46,6 +46,32 @@ mod scrolling {
     }
 
     #[test]
+    fn rows_that_replace_the_marker_row_at_the_top_move_nothing_in_view() {
+        let marker = 1_000;
+        let items = RwSignal::new(Rc::<[u64]>::from(
+            std::iter::once(marker).chain(10..40).collect::<Vec<_>>(),
+        ));
+        let scroll = ListScroll::new();
+        let list = {
+            let items = items.clone();
+            let scroll = scroll.clone();
+            move || fixed_list(items.clone(), None, &scroll)
+        };
+        let mut harness = Harness::new(640.0, 480.0, 1.0, list);
+        harness.frame();
+        harness.settle();
+        let before = row_bounds(&mut harness, 10);
+
+        items.set(Rc::from(
+            std::iter::once(marker + 1).chain(0..40).collect::<Vec<_>>(),
+        ));
+        harness.frame();
+        harness.settle();
+
+        assert_eq!(row_bounds(&mut harness, 10), before);
+    }
+
+    #[test]
     fn wheel_scrolling_updates_the_handle_and_tracked_readers() {
         let items = RwSignal::new(Rc::from((0..100).collect::<Vec<u64>>()));
         let scroll = ListScroll::new();

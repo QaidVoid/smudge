@@ -275,8 +275,10 @@ pub fn virtual_list_keyed_with_scroll<
 /// anchor, which is the key of the first visible row plus the offset into
 /// it. A row that grows above the anchor therefore pushes the view down
 /// instead of moving the content on screen, and the anchored row itself grows
-/// downward. An anchor key that an edit removed leaves the offset where it
-/// was, clamped to the new end.
+/// downward. When an edit removes the anchored row, the first later row the
+/// edit kept takes the anchor at the place on screen it had, so a marker row
+/// at the top that a page of earlier items replaces moves nothing. With no
+/// such row, the offset stays where it was, clamped to the new end.
 ///
 /// The list tells an edit from a no-op by comparing the `Rc` the closure
 /// returns: keep the items in a signal of `Rc<[T]>` and hand back a clone of
@@ -690,6 +692,12 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
                         } else {
                             let keys: Vec<K> = items.iter().map(|item| key(item)).collect();
                             let live: HashSet<&K> = keys.iter().collect();
+                            if let Some((anchor_key, within)) = &list.anchor
+                                && !live.contains(anchor_key)
+                            {
+                                list.anchor =
+                                    surviving_anchor(&list.index, anchor_key, *within, &live);
+                            }
                             list.measured.retain(|item_key, _| live.contains(item_key));
                             let measured = &list.measured;
                             list.index = HeightIndex::from_heights(keys, |missing| {
@@ -1001,6 +1009,28 @@ fn flow_reach<T, K: Eq + Hash + Clone>(
         reach -= 1;
     }
     reach.saturating_sub(OVERSCAN)
+}
+
+/// The anchor that holds the view when an edit removes the anchored row
+/// `key`, `within` pixels into it: the first later row in `index` that
+/// `live` keeps, at the same place on screen, or `None` when the edit kept
+/// no later row.
+fn surviving_anchor<K: Eq + Hash + Clone>(
+    index: &HeightIndex<K>,
+    key: &K,
+    within: f32,
+    live: &HashSet<&K>,
+) -> Option<(K, f32)> {
+    let at = index.position(key)?;
+    let top = index.offset_of(at);
+    (at + 1..index.len())
+        .find(|&next| live.contains(index.key(next)))
+        .map(|next| {
+            (
+                index.key(next).clone(),
+                within - (index.offset_of(next) - top),
+            )
+        })
 }
 
 /// Returns the row the list anchors on at `offset`: the row that holds the
