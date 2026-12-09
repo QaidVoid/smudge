@@ -33,7 +33,7 @@ jpeg = { version = "0.5.15", package = "zune-jpeg", default-features = false, op
 png = { version = "0.18.1", default-features = false, optional = true }
 resvg = { version = "0.50.0", default-features = false, optional = true }
 roxmltree = { version = "0.21.2", default-features = false, optional = true }
-smudge-core = { version = "0.5.0", path = "../smudge-core", default-features = false }
+smudge-core = { version = "0.6.0", path = "../smudge-core", default-features = false }
 
 [dev-dependencies]
 smudge-test = { path = "../smudge-test", default-features = false }

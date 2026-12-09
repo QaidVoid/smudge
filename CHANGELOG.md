@@ -1,4 +1,27 @@
 
+## [0.6.0](https://github.com/QaidVoid/smudge/compare/v0.5.0...v0.6.0) - 2026-12-09
+
+### ⛰️  Features
+
+- *(core)* Let a node hear where layout puts it - ([475f416](https://github.com/QaidVoid/smudge/commit/475f416657a7bd52614fe96d0c13928395d80ccc))
+- *(examples)* Add a widget gallery - ([f1fcda8](https://github.com/QaidVoid/smudge/commit/f1fcda8a48cda85c8111127963135677117fd7a3))
+- *(text)* Align a line within its field - ([77310ce](https://github.com/QaidVoid/smudge/commit/77310ce39a62d5ea23db43fb89cf73c0541f1c80))
+- *(text)* Show the text cursor over selection scopes - ([17b8096](https://github.com/QaidVoid/smudge/commit/17b80960afbe29038fe4779356f131bdc9142e4c))
+- *(theme)* [**breaking**] Add spacing tokens - ([891d4a9](https://github.com/QaidVoid/smudge/commit/891d4a99f76eafd3ea6700fe5e6a522f23da4298))
+- *(widgets)* [**breaking**] Let split panes collapse - ([fb17d54](https://github.com/QaidVoid/smudge/commit/fb17d543e14d6190e7afdc2938b2766f082669fa))
+
+### 🐛 Bug Fixes
+
+- *(core)* Drop hoisted links to a recreated layout node - ([4d00633](https://github.com/QaidVoid/smudge/commit/4d00633f56f4445780fbc62e683e4480c6f0f572))
+- *(core)* Measure a widget again at its laid out width - ([16524fa](https://github.com/QaidVoid/smudge/commit/16524fad4cfa42cf939dc575d5471be0e4796d3f))
+- *(examples)* Isolate gallery controls and style buttons - ([b2f5c2d](https://github.com/QaidVoid/smudge/commit/b2f5c2de41d234b5a7f39c41e80ef7f1e9261b3d))
+- *(platform)* Stop spinning while an animating window waits - ([0e7e014](https://github.com/QaidVoid/smudge/commit/0e7e0147f24aa2778f9ee1f803d5493c2b3e0928))
+- *(widgets)* Hand a removed anchor to the next kept row - ([74cd826](https://github.com/QaidVoid/smudge/commit/74cd826ad1149bec936838f79eca2b4d0a955c83))
+
+### ⚡ Performance
+
+- *(cpu)* Free layer buffers a frame no longer uses - ([48f0545](https://github.com/QaidVoid/smudge/commit/48f0545c540396da52bd8c7f2bd9e958be9bcbb8))
+
 ## [0.5.0](https://github.com/QaidVoid/smudge/compare/v0.4.0...v0.5.0) - 2026-12-06
 
 ### ⛰️  Features
