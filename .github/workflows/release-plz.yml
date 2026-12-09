@@ -61,8 +61,28 @@ jobs:
       - name: Install Rust toolchain
         run: rustup toolchain install stable --profile minimal && rustup default stable
       - name: Run release-plz
+        id: release-plz
         uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
         with:
           command: release-pr
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # The web smoke tests keep a lockfile of their own, which records the
+      # versions of the workspace crates, and release-plz only updates the
+      # root one. It force-pushes the branch on every update, so this runs
+      # every time.
+      - name: Update the web tests' lockfile on the release PR
+        env:
+          PR: ${{ steps.release-plz.outputs.pr }}
+        run: |
+          branch=$(jq -r '.head_branch // empty' <<<"$PR")
+          [ -n "$branch" ] || exit 0
+          git fetch origin "$branch"
+          git switch -C "$branch" FETCH_HEAD
+          cargo update --workspace --manifest-path tests/web/Cargo.toml
+          git diff --quiet -- tests/web/Cargo.lock && exit 0
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add tests/web/Cargo.lock
+          git commit -m "chore(release): update the web tests' lockfile"
+          git push origin "$branch"
