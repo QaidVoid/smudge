@@ -10,7 +10,7 @@ use smudge_core::geometry::{Point, Rect, Size};
 use smudge_core::path::{LineCap, LineJoin, Path, Stroke};
 use smudge_core::reactive::{Memo, Owner, RenderEffect, RwSignal, prelude::*};
 use smudge_core::semantics::{Announcer, Politeness, Role};
-use smudge_core::style::{Align, Display, Edges, Justify, Track, pct, px};
+use smudge_core::style::{Align, Display, Edges, Justify, Track, TrackSize, pct, px};
 use smudge_core::theme::{ColorToken, RadiusToken};
 use smudge_core::widget::{Panel, panel};
 use smudge_core::window;
@@ -788,10 +788,10 @@ impl View {
                     block
                         .column()
                         .child(self.code_header(path))
-                        .child(row().width(pct(100.0)).child(lines))
+                        .child(sideways(lines))
                         .into_any()
                 } else {
-                    block.child(lines).into_any()
+                    block.child(sideways(lines)).into_any()
                 }
             }
             Node::Rule => panel()
@@ -1072,9 +1072,7 @@ impl View {
         })
         .border(1.0)
         .border_color(ColorToken::BORDER);
-        panel()
-            .width(pct(100.0))
-            .child(scroll(grid).axis(ScrollAxis::Horizontal))
+        sideways(scroll(grid).axis(ScrollAxis::Horizontal))
     }
 
     /// Shows the paragraph at `path` as a picture while it holds one image
@@ -1519,6 +1517,19 @@ impl Inlines {
             },
         ))
     }
+}
+
+/// A full-width box around a sideways scroller, which stays as wide as its
+/// content up to the box's width. The box's one grid column starts at zero
+/// width, so a long line or a wide table never widens a parent that keeps
+/// at least its content's narrowest width, and it still asks for the
+/// scroller's full width from a parent that fits its content.
+fn sideways(scroller: impl IntoElement) -> Element<Panel> {
+    panel()
+        .width(pct(100.0))
+        .display(Display::Grid)
+        .grid_columns(vec![Track::MinMax(TrackSize::Px(0.0), TrackSize::Fr(1.0))])
+        .child(panel().child(scroller))
 }
 
 /// A read-only task indicator, matching the checkbox colors without its actions.
