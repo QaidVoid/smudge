@@ -152,6 +152,8 @@ fn drop_zone(paths: RwSignal<Vec<PathBuf>>) -> impl IntoElement {
     let hovering = RwSignal::new(false);
     let (accent, enter) = (hovering.clone(), hovering.clone());
     let (shown, land) = (hovering.clone(), paths.clone());
+    let hover_names = RwSignal::new(String::new());
+    let names = hover_names.clone();
     panel()
         .width(pct(100.0))
         .height(px(ZONE_HEIGHT))
@@ -170,11 +172,34 @@ fn drop_zone(paths: RwSignal<Vec<PathBuf>>) -> impl IntoElement {
         .justify_content(Justify::Center)
         .role(Role::Group)
         .accessible_label("Drop files here")
-        .on_file_hover(move |files| enter.set(files.is_some()))
+        .on_file_hover(move |files| {
+            enter.set(files.is_some());
+            let files = files.unwrap_or_default();
+            let mut preview = files
+                .iter()
+                .take(3)
+                .map(|path| {
+                    path.file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy()
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            if files.len() > 3 {
+                preview.push_str(&format!(" (+{} more)", files.len() - 3));
+            }
+            names.set(preview);
+        })
         .on_file_drop(move |files, _at| add_paths(&land, files))
         .child(label(move || {
             if shown.get() {
-                String::from("Release to add the files")
+                hover_names.with(|names| {
+                    if names.is_empty() {
+                        String::from("Release to add the files")
+                    } else {
+                        format!("Release to add: {names}")
+                    }
+                })
             } else {
                 String::from("Drop files from the file manager here")
             }

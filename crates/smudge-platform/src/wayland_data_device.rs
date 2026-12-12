@@ -10,7 +10,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::hash::{BuildHasher, RandomState};
-use std::io::{ErrorKind, PipeReader, Read};
+use std::io::ErrorKind;
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
@@ -20,8 +20,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::io::Errno;
 use smudge_core::clipboard::Clipboard;
 use smudge_core::geometry::Point;
 use smudge_core::input::InputEvent;
@@ -42,13 +40,16 @@ use crate::clipboard::{
     flush_within, read_to_end_with, serve,
 };
 
+mod drag_reader;
+use drag_reader::{Completion, ReadId, Reader, Transfers};
+
 /// The type a file manager offers its file list under.
 const URI_LIST_MIME: &str = "text/uri-list";
 
 /// Private text subtype used to recognize an actual core selection echo.
 const COPY_TAG_PREFIX: &str = "text/x-smudge-selection-";
 
-/// How long a drop waits for the drag source to send its file list.
+/// How long a released drag may wait for its file list.
 const READ_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// How long the reading thread waits before it checks whether its client lives.
@@ -86,8 +87,10 @@ impl WaylandDataDevice {
         let (globals, queue) = registry_queue_init::<State>(&connection).ok()?;
         let handle = queue.handle();
         let manager = globals.bind(&handle, 1..=MANAGER_VERSION, ()).ok()?;
+        let (transfers, drag_reader) = Transfers::pair().ok()?;
         let mut state = State {
             manager: Some(manager),
+            transfers: Some(transfers),
             ..State::default()
         };
         let registry = globals.registry();
@@ -102,7 +105,7 @@ impl WaylandDataDevice {
             let stop = Arc::clone(&stop);
             std::thread::Builder::new()
                 .name("smudge-data-device".into())
-                .spawn(move || read_socket(connection, wake, stop))
+                .spawn(move || read_socket(connection, wake, stop, drag_reader))
         };
         let Ok(reader) = reader else {
             state.release_all();
@@ -125,14 +128,15 @@ impl WaylandDataDevice {
     }
 
     /// Dispatches pending protocol events and consumes the window's drag events.
-    pub(crate) fn poll(&self) -> Vec<InputEvent> {
+    pub(crate) fn poll(&self, wants_hover: impl FnMut() -> bool) -> Vec<InputEvent> {
         let mut client = self.0.borrow_mut();
         client.dispatch();
         let Client {
             state, connection, ..
         } = &mut *client;
         state.settle_copies();
-        state.dispatch_drags(connection);
+        state.dispatch_drags(wants_hover);
+        state.finish_transfers();
         let _ = connection.flush();
         std::mem::take(&mut state.events)
     }
@@ -228,6 +232,9 @@ impl Client {
 impl Drop for Client {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        if let Some(transfers) = &self.state.transfers {
+            transfers.wake();
+        }
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
@@ -257,61 +264,68 @@ impl Clipboard for CoreClipboard {
     }
 }
 
-/// Follows the socket the windowing library owns and wakes the loop for
-/// every read, so the drags dispatch while they fly.
-///
-/// The windowing library reads the socket whenever it turns readable, but
-/// it skips the iteration that would dispatch this client's queue when its
-/// own queue heard nothing, so this thread reads and wakes in its place.
-/// The read itself is libwayland's: it demuxes the bytes to every queue of
-/// the display, and the loop's own dispatch moves the client's to its
-/// handlers.
+/// Follows winit's display and the drag pipes in one bounded reader loop.
 fn read_socket(
     connection: Connection,
     wake: impl Fn() + Send + Sync + 'static,
     stop: Arc<AtomicBool>,
+    mut reader: Reader,
 ) {
     while !stop.load(Ordering::Relaxed) {
-        let Some(guard) = connection.prepare_read() else {
-            // Events already sit in the client's queue, and whichever
-            // thread read them may have been the windowing library's,
-            // which dispatches its own queue alone: wake the loop, whose
-            // about-to-wait polls this client, before waiting again.
-            wake();
-            std::thread::sleep(READ_POLL);
-            continue;
+        let watch_write = match connection.flush() {
+            Ok(()) => false,
+            Err(WaylandError::Io(error)) if error.kind() == ErrorKind::WouldBlock => true,
+            Err(WaylandError::Io(error)) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) => {
+                smudge_core::diagnostics::warn(&format!(
+                    "the Wayland data-device reader stopped: {error}"
+                ));
+                break;
+            }
         };
-        let fd = guard.connection_fd();
-        let mut fds = [PollFd::new(&fd, PollFlags::IN)];
-        let timeout = Timespec::try_from(READ_POLL).expect("READ_POLL fits a Timespec");
-        match poll(&mut fds, Some(&timeout)) {
-            Ok(0) => continue,
-            Err(Errno::INTR) => continue,
-            Err(error) => {
-                smudge_core::diagnostics::warn(&format!(
-                    "the Wayland data-device reader stopped: {error}"
-                ));
-                break;
-            }
-            Ok(_) => {}
+        let guard = connection.prepare_read();
+        if guard.is_none() {
+            // Winit may have read the display without delivering any events
+            // of its own. Give our queue a turn while the pipes still poll.
+            wake();
         }
-        match guard.read() {
-            // A read that another thread won still brought the bytes to the
-            // client's queue, so the loop hears the drag either way.
-            Ok(_) => wake(),
-            Err(WaylandError::Io(error))
-                if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
-            {
-                wake()
-            }
+        let ready = match reader.poll(
+            guard.as_ref().map(|guard| guard.connection_fd()),
+            watch_write,
+        ) {
+            Ok(ready) => ready,
             Err(error) => {
                 smudge_core::diagnostics::warn(&format!(
                     "the Wayland data-device reader stopped: {error}"
                 ));
                 break;
+            }
+        };
+        if ready.transfers {
+            wake();
+        }
+        if ready.display
+            && let Some(guard) = guard
+        {
+            match guard.read() {
+                Ok(_) => wake(),
+                Err(WaylandError::Io(error))
+                    if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
+                {
+                    wake()
+                }
+                Err(error) => {
+                    smudge_core::diagnostics::warn(&format!(
+                        "the Wayland data-device reader stopped: {error}"
+                    ));
+                    break;
+                }
             }
         }
     }
+    reader.fail_all();
+    drop(reader);
+    wake();
 }
 
 /// The state the window's data and input devices reach.
@@ -325,6 +339,10 @@ struct State {
     keyboard_seat: Option<u32>,
     /// Drag events wait here until the window is ready to take its input.
     drags: Vec<(u32, wl_data_device::Event)>,
+    /// The reader-thread link for URI transfer requests and completions.
+    transfers: Option<Transfers>,
+    /// A dropped offer stays alive until its asynchronous transfer finishes.
+    drops: BTreeMap<ReadId, Dropping>,
     /// The seat displaying the app's one current file hover.
     hover_seat: Option<u32>,
     /// Seats that still have a file drag, least recent pointer activity first.
@@ -355,8 +373,22 @@ impl State {
     /// Releases this seat without touching another seat's drag or selection.
     fn remove_seat(&mut self, name: u32) {
         if let Some(seat) = self.seats.remove(&name) {
+            if let Some(offer) = &seat.drag.offer {
+                offer.cancel_read(self.transfers.as_ref());
+            }
             seat.release();
         }
+        self.drops.retain(|&id, dropping| {
+            if dropping.seat == name {
+                if let Some(transfers) = &self.transfers {
+                    transfers.cancel(id);
+                }
+                dropping.offer.destroy();
+                false
+            } else {
+                true
+            }
+        });
         if self.keyboard_seat == Some(name) {
             self.keyboard_seat = None;
         }
@@ -477,8 +509,22 @@ impl State {
         }
     }
 
-    /// Handles drag transfers and reconciles the app's one hover across seats.
-    fn dispatch_drags(&mut self, connection: &Connection) {
+    /// Handles queued drags. Starting a receive just hands off a pipe.
+    fn dispatch_drags(&mut self, wants_hover: impl FnMut() -> bool) {
+        self.dispatch_drag_events(wants_hover, request_files);
+    }
+
+    /// Keeps protocol receive separate from state so headless fixtures can
+    /// supply private pipes without a compositor.
+    fn dispatch_drag_events(
+        &mut self,
+        mut wants_hover: impl FnMut() -> bool,
+        mut request: impl FnMut(
+            &mut Transfers,
+            &wl_data_offer::WlDataOffer,
+            Option<Instant>,
+        ) -> Option<ReadId>,
+    ) {
         for (name, event) in std::mem::take(&mut self.drags) {
             let Some(seat) = self.seats.get_mut(&name) else {
                 if let wl_data_device::Event::Enter {
@@ -490,8 +536,83 @@ impl State {
                 continue;
             };
             let mut events = Vec::new();
-            seat.drag.event(event, connection, &mut events);
+            let dropping = seat.drag.event(
+                event,
+                &mut wants_hover,
+                self.transfers.as_mut(),
+                &mut request,
+                &mut events,
+            );
+            if let Some((id, offer)) = dropping {
+                self.drops.insert(
+                    id,
+                    Dropping {
+                        seat: name,
+                        offer,
+                        position: seat.drag.position,
+                    },
+                );
+            }
             self.publish_drag_events(name, events);
+        }
+    }
+
+    /// Delivers any completed reads after queued leave/drop/motion events.
+    fn finish_transfers(&mut self) {
+        let Some(transfers) = &self.transfers else {
+            return;
+        };
+        let (completed, connected) = transfers.take_ready();
+        for completion in completed {
+            self.complete_transfer(completion);
+        }
+        if !connected {
+            self.transfers = None;
+            // The reader may have stopped just as we handed it a new pipe.
+            // Resolve any remaining drop and let incomplete hovers stay empty.
+            for id in self.drops.keys().copied().collect::<Vec<_>>() {
+                self.complete_transfer(Completion { id, paths: None });
+            }
+            for seat in self.seats.values_mut() {
+                if let Some(offer) = &mut seat.drag.offer
+                    && matches!(offer.paths, DragPaths::Reading(_))
+                {
+                    offer.paths = DragPaths::Failed;
+                }
+            }
+        }
+    }
+
+    /// Applies data only to the matching live offer or pending drop.
+    fn complete_transfer(&mut self, completion: Completion) {
+        let Completion { id, paths } = completion;
+        if let Some(drop) = self.drops.remove(&id) {
+            let event = finish_drop(drop.offer, paths.unwrap_or_default(), drop.position);
+            if !matches!(event, InputEvent::FileHoverCancelled)
+                || self
+                    .seats
+                    .get(&drop.seat)
+                    .and_then(|seat| seat.drag.hover())
+                    .is_none()
+            {
+                self.publish_drag_events(drop.seat, vec![event]);
+            }
+            return;
+        }
+        for (&name, seat) in &mut self.seats {
+            if let Some(drag) = &mut seat.drag.offer
+                && matches!(drag.paths, DragPaths::Reading(active) if active == id)
+            {
+                let complete = paths.as_ref().is_some_and(|paths| !paths.is_empty());
+                drag.paths = paths.map_or(DragPaths::Failed, DragPaths::Ready);
+                if complete
+                    && self.hover_seat == Some(name)
+                    && let Some(hover) = seat.drag.hover()
+                {
+                    self.events.push(hover);
+                }
+                return;
+            }
         }
     }
 
@@ -509,7 +630,14 @@ impl State {
                     continue;
                 }
                 InputEvent::FileDropped { .. } => {
-                    self.hover_order.retain(|&seat| seat != name);
+                    if self
+                        .seats
+                        .get(&name)
+                        .and_then(|seat| seat.drag.hover())
+                        .is_none()
+                    {
+                        self.hover_order.retain(|&seat| seat != name);
+                    }
                     // Core clears the hover whenever it dispatches a drop.
                     self.hover_seat = None;
                 }
@@ -535,14 +663,9 @@ impl State {
             return;
         }
         while let Some(&name) = self.hover_order.last() {
-            if let Some(seat) = self.seats.get(&name)
-                && seat.drag.offer.as_ref().is_some_and(|drag| drag.files)
-            {
+            if let Some(hover) = self.seats.get(&name).and_then(|seat| seat.drag.hover()) {
                 self.hover_seat = Some(name);
-                self.events.push(InputEvent::FileHovered {
-                    paths: Vec::new(),
-                    position: seat.drag.position,
-                });
+                self.events.push(hover);
                 return;
             }
             self.hover_order.pop();
@@ -1045,15 +1168,49 @@ impl Dispatch<wl_data_offer::WlDataOffer, OfferTypes> for State {
     }
 }
 
+/// The state of the one optional prefetch for a file drag.
+#[derive(Default)]
+enum DragPaths {
+    /// The app did not request paths during hover yet.
+    #[default]
+    Unknown,
+    /// This specific transfer may complete for hover or for a drop.
+    Reading(ReadId),
+    /// File paths already available for all later reports.
+    Ready(Vec<PathBuf>),
+    /// The transfer failed before drop, which may try again.
+    Failed,
+}
+
 /// What one drag over the window carries.
 struct DragOffer {
     /// The offer the files come over.
     offer: wl_data_offer::WlDataOffer,
-    /// The serial of the enter that started the drag, which an accept
-    /// names.
+    /// The enter serial used to accept the offer.
     serial: u32,
     /// Whether the drag carries a file list.
     files: bool,
+    /// Its file list, if the app requested one.
+    paths: DragPaths,
+}
+
+impl DragOffer {
+    /// Retires a pending hover read when its offer is no longer in use.
+    fn cancel_read(&self, transfers: Option<&Transfers>) {
+        if let (DragPaths::Reading(id), Some(transfers)) = (&self.paths, transfers) {
+            transfers.cancel(*id);
+        }
+    }
+}
+
+/// A drop awaiting its file list after its seat's live drag was detached.
+struct Dropping {
+    /// The seat the drop came from.
+    seat: u32,
+    /// The offer is held through the final receive and finish request.
+    offer: wl_data_offer::WlDataOffer,
+    /// The last position reported before the drop.
+    position: Point,
 }
 
 /// The drag and pointer position on one seat.
@@ -1066,13 +1223,77 @@ struct DragState {
 }
 
 impl DragState {
-    /// Turns a drag event into the window's file hover or drop input.
+    /// Reports the current hover and the paths already available (if any).
+    fn hover(&self) -> Option<InputEvent> {
+        let offer = self.offer.as_ref().filter(|offer| offer.files)?;
+        let paths = match &offer.paths {
+            DragPaths::Ready(paths) => paths.clone(),
+            _ => Vec::new(),
+        };
+        Some(InputEvent::FileHovered {
+            paths,
+            position: self.position,
+        })
+    }
+
+    /// Starts a file hover. Path prefetch is opt-in by the mounted handlers.
+    fn enter(
+        &mut self,
+        mut drag: DragOffer,
+        wants_hover: impl FnOnce() -> bool,
+        mut transfers: Option<&mut Transfers>,
+        request: &mut impl FnMut(
+            &mut Transfers,
+            &wl_data_offer::WlDataOffer,
+            Option<Instant>,
+        ) -> Option<ReadId>,
+        events: &mut Vec<InputEvent>,
+    ) {
+        self.leave(transfers.as_deref(), events);
+        if drag.files {
+            drag.offer.accept(drag.serial, Some(URI_LIST_MIME.into()));
+            if drag.offer.version() >= 3 {
+                drag.offer.set_actions(
+                    wl_data_device_manager::DndAction::Copy,
+                    wl_data_device_manager::DndAction::Copy,
+                );
+            }
+            if wants_hover()
+                && let Some(id) = transfers
+                    .as_mut()
+                    .and_then(|link| request(link, &drag.offer, None))
+            {
+                drag.paths = DragPaths::Reading(id);
+            }
+        }
+        self.offer = Some(drag);
+        events.extend(self.hover());
+    }
+
+    /// Ends a hover and stops its read before destroying the offer.
+    fn leave(&mut self, transfers: Option<&Transfers>, events: &mut Vec<InputEvent>) {
+        if let Some(drag) = self.offer.take() {
+            drag.cancel_read(transfers);
+            drag.offer.destroy();
+            if drag.files {
+                events.push(InputEvent::FileHoverCancelled);
+            }
+        }
+    }
+
+    /// Updates a drag without waiting for an incomplete transfer.
     fn event(
         &mut self,
         event: wl_data_device::Event,
-        conn: &Connection,
+        wants_hover: &mut impl FnMut() -> bool,
+        transfers: Option<&mut Transfers>,
+        request: &mut impl FnMut(
+            &mut Transfers,
+            &wl_data_offer::WlDataOffer,
+            Option<Instant>,
+        ) -> Option<ReadId>,
         events: &mut Vec<InputEvent>,
-    ) {
+    ) -> Option<(ReadId, wl_data_offer::WlDataOffer)> {
         match event {
             wl_data_device::Event::Enter {
                 serial, x, y, id, ..
@@ -1081,45 +1302,24 @@ impl DragState {
                     x: x as f32,
                     y: y as f32,
                 };
-                // A compositor that starts a new drag without a leave ends
-                // the old one, and its offer must be destroyed with it.
-                if let Some(old) = self.offer.take() {
-                    // The app's hover of the drag that ended hears a
-                    // cancellation, as if a leave had come first.
-                    if old.files {
-                        events.push(InputEvent::FileHoverCancelled);
-                    }
-                    old.offer.destroy();
-                }
-                // The compositor announces the mime types of an offer
-                // before it names it here, so whether the drag carries
-                // the file list is already known. An offer of none means
-                // the drag carries no files, and the app hears nothing
-                // until it ends.
-                let files = id
-                    .as_ref()
-                    .and_then(|offer| offer.data::<OfferTypes>())
-                    .is_some_and(|types| types.files.load(Ordering::Relaxed));
-                self.offer = id.map(|offer| DragOffer {
-                    offer,
-                    serial,
-                    files,
-                });
-                if let Some(drag) = self.offer.as_ref().filter(|drag| drag.files) {
-                    drag.offer.accept(drag.serial, Some(URI_LIST_MIME.into()));
-                    if drag.offer.version() >= 3 {
-                        drag.offer.set_actions(
-                            wl_data_device_manager::DndAction::Copy,
-                            wl_data_device_manager::DndAction::Copy,
-                        );
-                    }
-                    // The paths are the drag source's to send, and it
-                    // sends them at the drop, so the hover carries none
-                    // yet.
-                    events.push(InputEvent::FileHovered {
-                        paths: Vec::new(),
-                        position: self.position,
-                    });
+                if let Some(offer) = id {
+                    let files = offer
+                        .data::<OfferTypes>()
+                        .is_some_and(|types| types.files.load(Ordering::Relaxed));
+                    self.enter(
+                        DragOffer {
+                            offer,
+                            serial,
+                            files,
+                            paths: DragPaths::Unknown,
+                        },
+                        wants_hover,
+                        transfers,
+                        request,
+                        events,
+                    );
+                } else {
+                    self.leave(transfers.as_deref(), events);
                 }
             }
             wl_data_device::Event::Motion { x, y, .. } => {
@@ -1127,102 +1327,70 @@ impl DragState {
                     x: x as f32,
                     y: y as f32,
                 };
-                if self.offer.as_ref().is_some_and(|drag| drag.files) {
-                    events.push(InputEvent::FileHovered {
-                        paths: Vec::new(),
-                        position: self.position,
-                    });
-                }
+                events.extend(self.hover());
             }
-            wl_data_device::Event::Leave => {
-                if let Some(offer) = self.offer.take() {
-                    offer.offer.destroy();
-                    if offer.files {
-                        events.push(InputEvent::FileHoverCancelled);
-                    }
-                }
-            }
+            wl_data_device::Event::Leave => self.leave(transfers.as_deref(), events),
             wl_data_device::Event::Drop => {
-                if let Some(offer) = self.offer.take() {
-                    let files = offer.files;
-                    if files {
-                        let paths = receive_files(offer.offer.clone(), conn);
-                        // Finish belongs after a received transfer, and a
-                        // list with no local file is a transfer that never
-                        // arrived, so the reported hover hears a
-                        // cancellation instead of a drop.
-                        if paths.is_empty() {
-                            events.push(InputEvent::FileHoverCancelled);
-                        } else {
-                            if offer.offer.version() >= 3 {
-                                offer.offer.finish();
+                let drag = self.offer.take()?;
+                if !drag.files {
+                    drag.offer.destroy();
+                } else {
+                    let deadline = Instant::now() + READ_TIMEOUT;
+                    match drag.paths {
+                        DragPaths::Ready(paths) => {
+                            events.push(finish_drop(drag.offer, paths, self.position))
+                        }
+                        DragPaths::Reading(id) => {
+                            if let Some(link) = transfers {
+                                link.finish_by(id, deadline);
                             }
-                            events.push(InputEvent::FileDropped {
-                                paths,
-                                position: self.position,
-                            });
+                            return Some((id, drag.offer));
+                        }
+                        DragPaths::Unknown | DragPaths::Failed => {
+                            if let Some(id) = transfers
+                                .and_then(|link| request(link, &drag.offer, Some(deadline)))
+                            {
+                                return Some((id, drag.offer));
+                            }
+                            events.push(finish_drop(drag.offer, Vec::new(), self.position));
                         }
                     }
-                    offer.offer.destroy();
                 }
             }
             _ => {}
         }
+        None
     }
 }
 
-/// Asks the drag source for its file list and reads it.
-///
-/// The request travels over `conn`, and the source then answers or stalls
-/// for at most [`READ_TIMEOUT`]. A list that never arrives or parses to
-/// nothing means no drop is reported.
-fn receive_files(offer: wl_data_offer::WlDataOffer, conn: &Connection) -> Vec<PathBuf> {
-    let Ok((reader, writer)) = std::io::pipe() else {
-        return Vec::new();
-    };
+/// Issues a Wayland receive and gives the reader thread the other pipe end.
+fn request_files(
+    transfers: &mut Transfers,
+    offer: &wl_data_offer::WlDataOffer,
+    deadline: Option<Instant>,
+) -> Option<ReadId> {
+    let (reader, writer) = std::io::pipe().ok()?;
+    let id = transfers.read(reader, deadline)?;
     offer.receive(URI_LIST_MIME.into(), writer.as_fd());
-    drop(writer);
-    if conn.flush().is_err() {
-        return Vec::new();
-    }
-    let Some(bytes) = read_to_end(reader, READ_TIMEOUT) else {
-        return Vec::new();
-    };
-    paths_from_uri_list(&bytes)
+    Some(id)
 }
 
-/// Reads `reader` until the writer closes it.
-///
-/// Returns `None` when the writer neither finishes nor closes the pipe
-/// within `timeout`.
-fn read_to_end(mut reader: PipeReader, timeout: Duration) -> Option<Vec<u8>> {
-    let deadline = Instant::now() + timeout;
-    let mut out = Vec::new();
-    let mut chunk = [0; READ_CHUNK];
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        let Ok(left) = Timespec::try_from(left) else {
-            return None;
-        };
-        let mut fds = [PollFd::new(&reader, PollFlags::IN)];
-        match poll(&mut fds, Some(&left)) {
-            Ok(0) => return None,
-            Err(Errno::INTR) => continue,
-            Err(_) => return None,
-            Ok(_) => {}
+/// Concludes the offer only after reading the drop and never reports empties.
+fn finish_drop(
+    offer: wl_data_offer::WlDataOffer,
+    paths: Vec<PathBuf>,
+    position: Point,
+) -> InputEvent {
+    let event = if paths.is_empty() {
+        InputEvent::FileHoverCancelled
+    } else {
+        if offer.version() >= 3 {
+            offer.finish();
         }
-        match reader.read(&mut chunk) {
-            Ok(0) => return Some(out),
-            Ok(read) => {
-                if out.len() + read > READ_LIMIT {
-                    return None;
-                }
-                out.extend_from_slice(&chunk[..read]);
-            }
-            Err(error) if error.kind() == ErrorKind::WouldBlock => continue,
-            Err(_) => return None,
-        }
-    }
+        InputEvent::FileDropped { paths, position }
+    };
+    offer.destroy();
+    event
 }
 
 /// Parses the paths of a `text/uri-list`, the type a file manager offers.

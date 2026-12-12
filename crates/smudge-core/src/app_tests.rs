@@ -573,3 +573,16 @@ fn a_nearest_reveal_survives_the_remount_preview_until_the_first_frame() {
         "remount must keep the nearest reveal for the presented geometry"
     );
 }
+
+#[test]
+fn file_hover_query_tracks_mounted_handlers_not_drop_only_targets() {
+    let mut app = App::new(config(1.0), || panel().on_file_drop(|_, _| {}));
+    app.frame();
+    assert!(!app.wants_file_hover());
+    app.remount(|| panel().child(panel().on_file_hover(|_| {})));
+    app.frame();
+    assert!(app.wants_file_hover());
+    app.remount(panel);
+    app.frame();
+    assert!(!app.wants_file_hover());
+}

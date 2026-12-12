@@ -2051,6 +2051,16 @@ impl WidgetTree {
         self.update_dnd(self.pointer);
     }
 
+    /// Whether any mounted element requested file hover reports.
+    pub(crate) fn wants_file_hover(&self) -> bool {
+        self.nodes.values().any(|node| {
+            node.handlers
+                .file
+                .as_ref()
+                .is_some_and(|file| file.hover.is_some())
+        })
+    }
+
     /// Routes a hover of `paths` over the window at `position` to the drop
     /// zones under it.
     ///

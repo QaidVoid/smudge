@@ -896,6 +896,14 @@ impl App {
         self.has_transitions() || self.window.borrow().read_reduced_motion.get()
     }
 
+    /// Whether a mounted element has a file-hover handler.
+    ///
+    /// A platform can use this before requesting a dropped file list during
+    /// hover, since some sources materialize temporary files on first read.
+    pub fn wants_file_hover(&self) -> bool {
+        self.tree.wants_file_hover()
+    }
+
     /// Whether anything still moves, so the next frame has motion to
     /// paint: a spring that has not arrived, or a widget whose
     /// [`animating`](crate::widget::Widget::animating) reports true.

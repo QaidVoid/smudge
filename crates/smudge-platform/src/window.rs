@@ -2100,7 +2100,7 @@ where
                 ))
             ))]
             if let Some(data_device) = state.data_device.as_ref() {
-                for input in data_device.poll() {
+                for input in data_device.poll(|| state.app.wants_file_hover()) {
                     state.dispatch(input);
                     if state.needs_frame() {
                         state.window.request_redraw();

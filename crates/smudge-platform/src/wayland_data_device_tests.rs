@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use smudge_core::geometry::Point;
 use smudge_core::input::InputEvent;
@@ -23,7 +23,7 @@ use wayland_client::{ConnectError, Connection, Dispatch, Proxy, QueueHandle, WEn
 
 use super::{
     CopyText, DragOffer, DragState, OfferTypes, PasteRequest, PendingCopy, PendingSource,
-    READ_LIMIT, Seat, State, paths_from_uri_list, read_to_end,
+    READ_LIMIT, Seat, State, paths_from_uri_list,
 };
 
 fn simulate_drag(files: bool) -> Option<impl FnMut(wl_data_device::Event) -> Vec<InputEvent>> {
@@ -51,13 +51,14 @@ fn simulate_drag(files: bool) -> Option<impl FnMut(wl_data_device::Event) -> Vec
             offer: wl_data_offer::WlDataOffer::inert(backend),
             serial: 1,
             files,
+            paths: super::DragPaths::Unknown,
         }),
         ..DragState::default()
     };
     state.seats.insert(7, seat);
     Some(move |event| {
         State::event(&mut state, &device, event, &7, &conn, &queue.handle());
-        state.dispatch_drags(&conn);
+        state.dispatch_drags(|| false);
         std::mem::take(&mut state.events)
     })
 }
@@ -219,33 +220,38 @@ fn an_authority_that_only_starts_like_localhost_yields_nothing() {
     }
 }
 
+/// Runs the production poll over a private pipe without a display.
+fn read_test_pipe(pipe: std::io::PipeReader) -> Option<Vec<PathBuf>> {
+    let (mut transfers, mut reader) = super::Transfers::pair().expect("transfer link");
+    transfers
+        .read(pipe, Some(Instant::now() + super::READ_TIMEOUT))
+        .expect("read request");
+    while !reader.poll(None, false).expect("poll pipe").transfers {}
+    transfers
+        .take_ready()
+        .0
+        .pop()
+        .expect("read completed")
+        .paths
+}
+
 #[test]
 fn a_pipe_that_ends_yields_what_it_carried() {
-    let Ok((reader, mut writer)) = std::io::pipe() else {
-        panic!("a pipe");
-    };
+    let (reader, mut writer) = std::io::pipe().expect("a pipe");
     let sender = std::thread::spawn(move || writer.write_all(b"file:///tmp/a.txt\r\n").is_ok());
-
-    let received = read_to_end(reader, Duration::from_secs(1));
-
+    let received = read_test_pipe(reader);
     assert!(sender.join().expect("the sender"));
-    assert_eq!(received, Some(b"file:///tmp/a.txt\r\n".to_vec()));
+    assert_eq!(received, Some(vec![PathBuf::from("/tmp/a.txt")]));
 }
 
 #[test]
 fn a_pipe_over_the_limit_yields_nothing() {
-    let Ok((reader, mut writer)) = std::io::pipe() else {
-        panic!("a pipe");
-    };
+    let (reader, mut writer) = std::io::pipe().expect("a pipe");
     let payload = vec![b'x'; READ_LIMIT + 1];
-    // A source that streams past the limit loses its pipe when the read
-    // gives up, so the sender's outcome says nothing here.
     let sender = std::thread::spawn(move || {
         let _ = writer.write_all(&payload);
     });
-
-    let received = read_to_end(reader, Duration::from_secs(5));
-
+    let received = read_test_pipe(reader);
     sender.join().expect("the sender");
     assert_eq!(received, None);
 }
@@ -734,6 +740,7 @@ fn leaving_a_second_seat_restores_the_first_stationary_hover() {
             offer: wl_data_offer::WlDataOffer::inert(conn.backend().downgrade()),
             serial: name,
             files: true,
+            paths: super::DragPaths::Unknown,
         });
         state.drags.push((
             name,
@@ -744,11 +751,11 @@ fn leaving_a_second_seat_restores_the_first_stationary_hover() {
             },
         ));
     }
-    state.dispatch_drags(&conn);
+    state.dispatch_drags(|| false);
     assert_eq!(state.hover_seat, Some(8));
     state.events.clear();
     state.drags.push((8, wl_data_device::Event::Leave));
-    state.dispatch_drags(&conn);
+    state.dispatch_drags(|| false);
     assert_eq!(state.hover_seat, Some(7));
     assert!(matches!(
         state.events.as_slice(),
@@ -767,6 +774,7 @@ fn a_drop_on_an_inactive_seat_republishes_the_current_hover() {
         offer: wl_data_offer::WlDataOffer::inert(conn.backend().downgrade()),
         serial: 8,
         files: true,
+        paths: super::DragPaths::Unknown,
     });
     seat.drag.position = Point { x: 30.0, y: 20.0 };
     state.hover_seat = Some(8);
@@ -844,4 +852,281 @@ fn a_refocus_enter_cannot_settle_before_its_selection_arrives() {
         assert_eq!(source.is_alive(), matching);
         assert!(state.seats[&7].pending.is_none());
     }
+}
+
+/// Starts a real drag state with an inert offer and a synthetic transfer pipe.
+fn start_hover(
+    state: &mut State,
+    conn: &Connection,
+    wants_paths: bool,
+    writer: &mut Option<std::io::PipeWriter>,
+) {
+    let seat = state.seats.get_mut(&7).expect("seat");
+    let mut events = Vec::new();
+    seat.drag.enter(
+        DragOffer {
+            offer: wl_data_offer::WlDataOffer::inert(conn.backend().downgrade()),
+            serial: 6,
+            files: true,
+            paths: super::DragPaths::Unknown,
+        },
+        || wants_paths,
+        state.transfers.as_mut(),
+        &mut |link, _, deadline| {
+            assert!(writer.is_none(), "the hover may start only once");
+            let (pipe, send) = std::io::pipe().expect("synthetic URI pipe");
+            *writer = Some(send);
+            link.read(pipe, deadline)
+        },
+        &mut events,
+    );
+    state.publish_drag_events(7, events);
+}
+
+fn pump_drag_result(reader: &mut super::Reader) {
+    for _ in 0..8 {
+        if reader
+            .poll(None, false)
+            .expect("poll private pipe")
+            .transfers
+        {
+            return;
+        }
+    }
+    panic!("the file list never completed");
+}
+
+fn write_short_uri(mut writer: std::io::PipeWriter) {
+    writer
+        .write_all(b"file:///example.txt\r\n")
+        .expect("synthetic URI");
+}
+
+#[test]
+fn completed_prefetch_reaches_the_hover_and_is_reused_at_drop() {
+    let Some((conn, mut state)) = inert_seats() else {
+        return;
+    };
+    let (transfers, mut reader) = super::Transfers::pair().expect("transfer link");
+    state.transfers = Some(transfers);
+    let mut writer = None;
+    start_hover(&mut state, &conn, true, &mut writer);
+    assert!(
+        matches!(state.events.as_slice(), [InputEvent::FileHovered { paths, .. }] if paths.is_empty())
+    );
+    state.events.clear();
+    state.drags.push((
+        7,
+        wl_data_device::Event::Motion {
+            time: 0,
+            x: 25.0,
+            y: 5.0,
+        },
+    ));
+    state.dispatch_drags(|| true);
+    state.events.clear();
+    write_short_uri(writer.take().expect("prefetch started"));
+    pump_drag_result(&mut reader);
+    state.finish_transfers();
+    assert!(
+        matches!(state.events.as_slice(), [InputEvent::FileHovered { paths, position }]
+        if paths == &[PathBuf::from("/example.txt")] && *position == Point { x: 25.0, y: 5.0 })
+    );
+    state.events.clear();
+    state.drags.push((7, wl_data_device::Event::Drop));
+    state.dispatch_drag_events(|| true, |_, _, _| panic!("already read during hover"));
+    assert!(
+        matches!(state.events.as_slice(), [InputEvent::FileDropped { paths, position }]
+        if paths == &[PathBuf::from("/example.txt")] && *position == Point { x: 25.0, y: 5.0 })
+    );
+}
+
+#[test]
+fn without_a_listener_the_first_receive_is_deferred_to_drop() {
+    let Some((conn, mut state)) = inert_seats() else {
+        return;
+    };
+    let (transfers, mut reader) = super::Transfers::pair().expect("transfer link");
+    state.transfers = Some(transfers);
+    let mut writer = None;
+    start_hover(&mut state, &conn, false, &mut writer);
+    assert!(writer.is_none());
+    state.events.clear();
+    state.drags.push((7, wl_data_device::Event::Drop));
+    state.dispatch_drag_events(
+        || false,
+        |link, _, deadline| {
+            let (pipe, send) = std::io::pipe().expect("synthetic URI pipe");
+            writer = Some(send);
+            link.read(pipe, deadline)
+        },
+    );
+    assert!(
+        state.events.is_empty(),
+        "drop cannot wait for a stalled writer on the window thread"
+    );
+    write_short_uri(writer.expect("the drop starts the read"));
+    pump_drag_result(&mut reader);
+    state.finish_transfers();
+    assert!(
+        matches!(state.events.as_slice(), [InputEvent::FileDropped { paths, .. }]
+        if paths == &[PathBuf::from("/example.txt")])
+    );
+}
+
+#[test]
+fn drop_waits_off_thread_for_the_same_incomplete_hover_receive() {
+    let Some((conn, mut state)) = inert_seats() else {
+        return;
+    };
+    let (transfers, mut reader) = super::Transfers::pair().expect("transfer link");
+    state.transfers = Some(transfers);
+    let mut writer = None;
+    start_hover(&mut state, &conn, true, &mut writer);
+    state.events.clear();
+    state.drags.push((7, wl_data_device::Event::Drop));
+    state.dispatch_drag_events(
+        || true,
+        |_, _, _| panic!("drop must not reissue an in-flight read"),
+    );
+    assert_eq!(state.drops.len(), 1);
+    assert!(state.events.is_empty());
+    write_short_uri(writer.expect("prefetch writer"));
+    pump_drag_result(&mut reader);
+    state.finish_transfers();
+    assert!(
+        matches!(state.events.as_slice(), [InputEvent::FileDropped { paths, .. }]
+        if paths == &[PathBuf::from("/example.txt")])
+    );
+    assert!(state.drops.is_empty());
+}
+
+#[test]
+fn late_completed_hover_does_not_resume_after_leave() {
+    let Some((conn, mut state)) = inert_seats() else {
+        return;
+    };
+    let (transfers, mut reader) = super::Transfers::pair().expect("transfer link");
+    state.transfers = Some(transfers);
+    let mut writer = None;
+    start_hover(&mut state, &conn, true, &mut writer);
+    state.events.clear();
+    write_short_uri(writer.expect("prefetch writer"));
+    pump_drag_result(&mut reader);
+    state.drags.push((7, wl_data_device::Event::Leave));
+    state.dispatch_drags(|| true);
+    state.finish_transfers();
+    assert!(matches!(
+        state.events.as_slice(),
+        [InputEvent::FileHoverCancelled]
+    ));
+}
+
+#[test]
+fn a_stalled_source_times_out_and_cancels_the_pending_drop() {
+    let Some((conn, mut state)) = inert_seats() else {
+        return;
+    };
+    let (transfers, mut reader) = super::Transfers::pair().expect("transfer link");
+    state.transfers = Some(transfers);
+    let mut writer = None;
+    start_hover(&mut state, &conn, true, &mut writer);
+    state.events.clear();
+    state.drags.push((7, wl_data_device::Event::Drop));
+    state.dispatch_drag_events(
+        || true,
+        |_, _, _| panic!("do not restart the existing read"),
+    );
+    let _stalled = writer.expect("keep writer open without writing");
+    pump_drag_result(&mut reader);
+    state.finish_transfers();
+    assert!(matches!(
+        state.events.as_slice(),
+        [InputEvent::FileHoverCancelled]
+    ));
+    assert!(state.drops.is_empty());
+}
+
+#[test]
+fn a_closed_reader_does_not_leave_a_drop_pending() {
+    let Some((conn, mut state)) = inert_seats() else {
+        return;
+    };
+    let (transfers, reader) = super::Transfers::pair().expect("transfer link");
+    state.transfers = Some(transfers);
+    let mut writer = None;
+    start_hover(&mut state, &conn, true, &mut writer);
+    state.events.clear();
+    state.drags.push((7, wl_data_device::Event::Drop));
+    state.dispatch_drag_events(
+        || true,
+        |_, _, _| panic!("drop must reuse the pending read"),
+    );
+    assert_eq!(state.drops.len(), 1);
+    drop(reader);
+    state.finish_transfers();
+    assert!(matches!(
+        state.events.as_slice(),
+        [InputEvent::FileHoverCancelled]
+    ));
+    assert!(state.drops.is_empty());
+}
+
+#[test]
+fn drag_pipe_and_display_readiness_share_the_same_poll() {
+    use std::os::fd::AsFd as _;
+
+    let (display, mut display_peer) = UnixStream::pair().expect("synthetic display socket");
+    display_peer.write_all(b"event").expect("display readiness");
+    let (mut transfers, mut reader) = super::Transfers::pair().expect("transfer link");
+    let (pipe, writer) = std::io::pipe().expect("synthetic URI pipe");
+    let id = transfers
+        .read(pipe, Some(Instant::now() + super::READ_TIMEOUT))
+        .expect("begin receive");
+    write_short_uri(writer);
+    let initial = reader
+        .poll(Some(display.as_fd()), false)
+        .expect("poll both");
+    assert!(initial.display);
+    pump_drag_result(&mut reader);
+    let (result, alive) = transfers.take_ready();
+    assert!(alive);
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].id, id);
+    assert_eq!(result[0].paths, Some(vec![PathBuf::from("/example.txt")]));
+}
+
+#[test]
+fn hovering_past_the_drop_budget_does_not_expire_the_single_receive() {
+    let Some((conn, mut state)) = inert_seats() else {
+        return;
+    };
+    let (transfers, mut reader) = super::Transfers::pair().expect("transfer link");
+    state.transfers = Some(transfers);
+    let mut writer = None;
+    start_hover(&mut state, &conn, true, &mut writer);
+    state.events.clear();
+    let past_hover_budget = Instant::now() + super::READ_TIMEOUT + Duration::from_millis(25);
+    while Instant::now() < past_hover_budget {
+        assert!(
+            !reader
+                .poll(None, false)
+                .expect("poll a still-hovering pipe")
+                .transfers,
+            "hover elapsed must not expire a receive before release"
+        );
+    }
+    state.drags.push((7, wl_data_device::Event::Drop));
+    state.dispatch_drag_events(
+        || true,
+        |_, _, _| panic!("the live hover read must remain the sole receive"),
+    );
+    assert!(state.events.is_empty());
+    write_short_uri(writer.expect("the original hover writer is still usable"));
+    pump_drag_result(&mut reader);
+    state.finish_transfers();
+    assert!(
+        matches!(state.events.as_slice(), [InputEvent::FileDropped { paths, .. }]
+        if paths == &[PathBuf::from("/example.txt")])
+    );
 }
