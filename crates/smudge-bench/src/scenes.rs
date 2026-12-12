@@ -23,7 +23,10 @@ use smudge_core::style::{Align, Edges, Length, Shadow, px};
 use smudge_core::theme::ColorToken;
 use smudge_core::widget::{Panel, panel};
 use smudge_markdown::{MarkdownOptions, MarkdownSource, markdown, markdown_blocks};
-use smudge_text::{FontFamily, GenericFamily, LabelExt, TextInputExt, label, text_input};
+use smudge_text::{
+    FontFamily, GenericFamily, LabelExt, TextInputExt, TextStyle, TextSystem, label,
+    provide_text_style, text_input,
+};
 use smudge_widgets::{
     ScrollExt, checkbox, collapsible, column, number_field, progress, radio_group, row, scroll,
     slider, switch, virtual_list, virtual_list_keyed,
@@ -1084,12 +1087,25 @@ const AGENT_ADDED: Color = Color::rgb(24, 56, 36);
 /// The background of a removed diff row.
 const AGENT_REMOVED: Color = Color::rgb(64, 28, 30);
 
+/// The bundled COLR face that supplies emoji for the transcript benchmark.
+const AGENT_COLOR_FONT: &[u8] = include_bytes!("../../smudge-test/assets/fonts/SmudgeColrTest.ttf");
+
 /// Mounts the agent transcript scene: a keyed list of [`AGENT_ENTRIES`]
 /// seeded entries that follows its end.
 ///
 /// The entries rotate through a prose reply, a code reply, a tool card and
 /// a diff. Each reply renders its own source with [`markdown_blocks`].
 fn mount_agent(driver: &mut Driver) -> Element<Panel> {
+    TextSystem::bundled_only().install();
+    TextSystem::with(|system| {
+        system
+            .register_font(AGENT_COLOR_FONT)
+            .expect("the benchmark color font parses");
+    });
+    provide_text_style(TextStyle {
+        family: FontFamily::Source("Noto Sans, Smudge COLR Test".into()),
+        ..TextStyle::default()
+    });
     let original: Rc<[(u64, AgentEntry)]> = (0..AGENT_ENTRIES)
         .map(|id| {
             let entry = match id % 4 {
@@ -1190,6 +1206,9 @@ fn step_agent(driver: &Shared, _app: &mut App, frame: u64) {
         chunk.push(' ');
     }
     chunk.truncate(AGENT_APPEND);
+    if frame.is_multiple_of(AGENT_ENTRY_FRAMES) {
+        chunk.replace_range(..5, "😀 ");
+    }
     driver.borrow_mut().note_injection();
     newest.push(&chunk);
 }
@@ -1215,7 +1234,7 @@ fn agent_prose(id: u64) -> String {
     (0..3)
         .map(|_| {
             let length = 20 + rng.next() % 40;
-            format!("{}.\n\n", agent_words(length, &mut rng))
+            format!("{}. 😀\n\n", agent_words(length, &mut rng))
         })
         .collect()
 }
@@ -1224,7 +1243,7 @@ fn agent_prose(id: u64) -> String {
 /// [`AGENT_CODE_LINES`] lines.
 fn agent_code(id: u64) -> String {
     let mut rng = Xorshift::new(frame_seed(S15_SEED, id));
-    let mut text = format!("{}:\n\n```rust\n", agent_words(8, &mut rng));
+    let mut text = format!("{} 😀:\n\n```rust\n", agent_words(8, &mut rng));
     for line in 0..AGENT_CODE_LINES {
         text.push_str(&format!("let value_{line} = {};\n", rng.next() % 100_000));
     }

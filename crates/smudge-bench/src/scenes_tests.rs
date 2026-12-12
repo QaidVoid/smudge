@@ -3,7 +3,7 @@
 use smudge_core::app::{AppConfig, RepaintMode};
 use smudge_core::geometry::{Color, Rect};
 use smudge_core::paint::{DisplayItem, PaintOp};
-use smudge_core::reactive::Read;
+use smudge_core::reactive::{Read, Set};
 use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::theme::{ColorToken, Theme};
 
@@ -252,6 +252,44 @@ fn streaming_code_pushes_twenty_bytes_per_frame_and_resets_each_repeat() {
         });
         app.frame();
     }
+}
+
+#[test]
+fn the_transcript_paints_bundled_color_glyphs_in_initial_and_streamed_replies() {
+    fn has_emoji(app: &mut App) -> bool {
+        app.frame().list.items().iter().any(|item| {
+            matches!(
+                item,
+                DisplayItem::Op(PaintOp::Glyphs(run))
+                    if run.font.data.as_ref().as_ref() == super::AGENT_COLOR_FONT
+                        && run.glyphs.iter().any(|glyph| glyph.id == 1)
+            )
+        })
+    }
+
+    let (scene, driver, mut app) = mount("s15");
+    assert!(
+        (0..5).any(|_| has_emoji(&mut app)),
+        "initial replies paint emoji"
+    );
+    driver
+        .borrow()
+        .agent
+        .as_ref()
+        .expect("the transcript mounted")
+        .entries
+        .set(std::rc::Rc::from([]));
+    for _ in 0..5 {
+        assert!(
+            !has_emoji(&mut app),
+            "clearing the initial replies removes their emoji"
+        );
+    }
+    scene.step(&driver, &mut app, super::AGENT_ENTRY_FRAMES);
+    assert!(
+        (0..5).any(|_| has_emoji(&mut app)),
+        "new replies paint emoji"
+    );
 }
 
 #[test]
