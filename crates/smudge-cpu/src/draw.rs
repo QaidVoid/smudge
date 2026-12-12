@@ -1218,10 +1218,10 @@ impl Canvas<'_> {
     /// logical `offset`.
     ///
     /// Each glyph is drawn from its cached alpha mask in the run's color, or
-    /// a color glyph from its cached premultiplied image as it is, at its own
+    /// a color glyph from its cached premultiplied image at the text alpha and its own
     /// physical position. A glyph's entry depends on the glyph, its variable
     /// instance, its quantized size, embolden and slant, its subpixel x phase
-    /// and, for a color glyph that uses it, the run's color only, so the same
+    /// and, for a color glyph that uses it, the run's RGB only, so the same
     /// text blits the same bytes whichever part of the surface is drawn. Glyphs whose ink bounds claim no pixels draw nothing, which keeps
     /// a run inside the damage its bounds produced even when a font's metrics
     /// disagree with its outlines.
@@ -1294,7 +1294,7 @@ impl Canvas<'_> {
                     let source = &entry.data()[mask_offset * 4..(mask_offset + columns) * 4];
                     for (target, &sample) in targets.zip(source.as_chunks::<4>().0) {
                         if sample[3] != 0 {
-                            blend_image(target, sample, 255);
+                            blend_image(target, sample, u32::from(run.color.a));
                         }
                     }
                 } else {
@@ -1444,7 +1444,8 @@ impl<'a> GlyphPlacement<'a> {
     /// Quantizes a drawable run's size and synthesis to the cache key units.
     fn new(run: &'a GlyphRun, scale: f32, offset: Point) -> Option<Self> {
         let size_px = run.size * scale;
-        if !run.size.is_finite()
+        if run.color.a == 0
+            || !run.size.is_finite()
             || run.size <= 0.0
             || !size_px.is_finite()
             || size_px <= 0.0

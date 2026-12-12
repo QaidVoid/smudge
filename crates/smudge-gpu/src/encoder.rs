@@ -321,7 +321,7 @@ fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
             border(scene, ring, transform, color, rect, radius, widths);
         }
         PaintOp::Glyphs(ref run) => {
-            if !run.size.is_finite() || run.size <= 0.0 {
+            if run.color.a == 0 || !run.size.is_finite() || run.size <= 0.0 {
                 return;
             }
             let Some(font) = font_data(fonts, &run.font) else {

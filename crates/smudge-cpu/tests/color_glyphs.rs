@@ -339,3 +339,96 @@ fn scattered_flips_in_color_tables_never_panic() {
         }
     }
 }
+
+// Make the two layers share a silhouette. A fade applied before compositing
+// lets the red bottom layer bleed through the blue foreground.
+fn overlap_scene(alpha: u8, outer_group: bool) -> DisplayList {
+    let mut list = DisplayList::new();
+    if outer_group {
+        list.push_group(f32::from(alpha) / 255.0);
+    }
+    list.push_op(PaintOp::Glyphs(Arc::new(GlyphRun {
+        font: FontBlob {
+            id: 9254,
+            index: 0,
+            data: Arc::new(smudge_test::COLR_ALPHA_OVERLAP_FONT.to_vec()),
+        },
+        size: 48.0,
+        color: Color::rgba(0, 0, 255, if outer_group { 255 } else { alpha }),
+        glyphs: vec![PositionedGlyph {
+            id: 2,
+            x: 10.0,
+            y: 75.0,
+        }],
+        embolden: 0.0,
+        skew: 0.0,
+        coords: Vec::new(),
+        ink_bounds: Rect::new(0.0, 0.0, 128.0, 128.0),
+    })));
+    if outer_group {
+        list.pop_group();
+    }
+    list.finish();
+    list
+}
+
+#[test]
+fn a_fading_color_glyph_matches_an_opacity_group_without_bleed_through() {
+    let external = ExternalTable::default();
+    let whole = [PixelRect {
+        x: 0,
+        y: 0,
+        width: 160,
+        height: 160,
+    }];
+    let mut cpu = CpuRenderer::new(160, 160);
+    cpu.render(&frame(&overlap_scene(128, true), &external, &whole, true));
+    let expected = cpu.pixels().to_vec();
+    let solid =
+        expected.as_chunks::<4>().0.iter().any(|&[r, g, b, a]| {
+            r.abs_diff(127) <= 1 && g.abs_diff(127) <= 1 && b == 255 && a == 255
+        });
+    assert!(solid, "the group contains a blue interior at half alpha");
+    cpu.render(&frame(&overlap_scene(128, false), &external, &whole, true));
+    assert!(
+        cpu.pixels() == expected,
+        "only the blue top layer is visible in the faded glyph"
+    );
+}
+
+#[test]
+fn animating_the_color_glyph_alpha_matches_a_full_repaint() {
+    let external = ExternalTable::default();
+    let whole = [PixelRect {
+        x: 0,
+        y: 0,
+        width: 160,
+        height: 160,
+    }];
+    let mut cpu = CpuRenderer::new(160, 160);
+    let damage = [PixelRect {
+        x: 0,
+        y: 0,
+        width: 125,
+        height: 125,
+    }];
+    cpu.render(&frame(&overlap_scene(255, false), &external, &whole, true));
+    let opaque = cpu.pixels().to_vec();
+    let list = overlap_scene(0, false);
+    cpu.render(&frame(&list, &external, &damage, false));
+    let faded = cpu.pixels().to_vec();
+    assert!(
+        faded != opaque,
+        "the damaged repaint actually fades the glyph"
+    );
+    assert!(
+        faded
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| *pixel == [255; 4]),
+        "a zero-alpha glyph leaves no residual palette on damaged pixels"
+    );
+    cpu.render(&frame(&list, &external, &whole, true));
+    assert!(cpu.pixels() == faded, "damage matches a full repaint");
+}

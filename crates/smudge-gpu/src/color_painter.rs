@@ -10,10 +10,16 @@ use skrifa::raw::types::BoundingBox;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 use smudge_core::geometry::Color;
 use vello::Scene;
-use vello::kurbo::{Affine, BezPath, Point, Rect, Vec2};
+use vello::kurbo::{Affine, BezPath, Point, Rect, Shape, Vec2};
 use vello::peniko::{BlendMode, Brush as SceneBrush, Compose, Fill, Gradient, Mix};
 
 use crate::encoder::{BezPen, peniko_color};
+
+/// A cached one-em drawing with conservative bounds for an opacity group.
+pub(super) struct ColoredScene {
+    pub(super) scene: Scene,
+    pub(super) ink: Option<Rect>,
+}
 
 /// Tries one COLR form, returning its scene and whether it uses the text color.
 pub(super) fn colr(
@@ -22,7 +28,7 @@ pub(super) fn colr(
     format: ColorGlyphFormat,
     location: LocationRef<'_>,
     color: Color,
-) -> Option<(Scene, bool)> {
+) -> Option<(ColoredScene, bool)> {
     let glyph = face.color_glyphs().get_with_format(id, format)?;
     let palettes = ColorPalettes::new(face);
     let palette = palettes.get(0)?;
@@ -53,13 +59,18 @@ pub(super) fn colr(
         foreground: color,
         foreground_used: false,
         valid: true,
+        ink: None,
         bounds,
         transforms: vec![Affine::scale_non_uniform(1.0 / em, -1.0 / em)],
     };
     glyph.paint(location, &mut painter).ok()?;
-    painter
-        .valid
-        .then_some((painter.scene, painter.foreground_used))
+    painter.valid.then_some((
+        ColoredScene {
+            scene: painter.scene,
+            ink: painter.ink,
+        },
+        painter.foreground_used,
+    ))
 }
 
 struct Painter<'a> {
@@ -71,6 +82,7 @@ struct Painter<'a> {
     foreground_used: bool,
     valid: bool,
     bounds: Rect,
+    ink: Option<Rect>,
     transforms: Vec<Affine>,
 }
 
@@ -78,6 +90,14 @@ impl Painter<'_> {
     /// Returns the transform from the current paint coordinates to one em.
     fn transform(&self) -> Affine {
         self.transforms.last().copied().unwrap_or(Affine::IDENTITY)
+    }
+
+    /// Includes the outline of each fill before clipping, so opacity does
+    /// not add a new clip even to a glyph that paints outside the font bounds.
+    fn include(&mut self, bounds: Rect) {
+        if bounds.is_finite() && bounds.width() > 0.0 && bounds.height() > 0.0 {
+            self.ink = Some(self.ink.map_or(bounds, |ink| ink.union(bounds)));
+        }
     }
 
     /// Resolves one palette color or the special foreground entry.
@@ -231,6 +251,7 @@ impl ColorPainter for Painter<'_> {
         let fill_transform = self.transform() * adjustment;
         self.valid &= usable_brush_transform(&brush, fill_transform);
         if self.valid {
+            self.include(self.bounds);
             self.scene.fill(
                 Fill::NonZero,
                 Affine::IDENTITY,
@@ -250,8 +271,10 @@ impl ColorPainter for Painter<'_> {
         let local = brush_transform.map_or(Affine::IDENTITY, affine) * adjustment;
         self.valid &= usable_brush_transform(&brush, self.transform() * local);
         if self.valid {
+            let transform = self.transform();
+            self.include(transform.transform_rect_bbox(path.bounding_box()));
             self.scene
-                .fill(Fill::NonZero, self.transform(), &brush, Some(local), &path);
+                .fill(Fill::NonZero, transform, &brush, Some(local), &path);
         }
     }
 

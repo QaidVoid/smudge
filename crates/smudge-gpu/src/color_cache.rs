@@ -12,10 +12,10 @@ use skrifa::{FontRef, GlyphId, MetadataProvider};
 use smudge_core::geometry::Color;
 use smudge_core::paint::{FontBlob, GlyphRun, PositionedGlyph};
 use vello::Scene;
-use vello::kurbo::{Affine, Vec2};
-use vello::peniko::{Blob, ImageAlphaType, ImageData, ImageFormat};
+use vello::kurbo::{Affine, Rect, Vec2};
+use vello::peniko::{BlendMode, Blob, Fill, ImageAlphaType, ImageData, ImageFormat};
 
-use crate::color_painter::colr;
+use crate::color_painter::{ColoredScene, colr};
 
 const LIMIT: usize = 16 * 1024 * 1024;
 const ENTRIES: usize = 8192;
@@ -27,7 +27,7 @@ type Key = (Font, u32, u32, u32, Option<Color>);
 
 #[derive(Default)]
 struct Generation {
-    entries: HashMap<Key, Option<Scene>>,
+    entries: HashMap<Key, Option<ColoredScene>>,
     strikes: HashMap<Strike, Option<ImageData>>,
     weight: usize,
 }
@@ -68,7 +68,9 @@ impl ColorCache {
         physical: f32,
         placement: Affine,
     ) -> bool {
-        let (font, coords, glyph, foreground) = (&run.font, &*run.coords, glyph.id, run.color);
+        let (font, coords, glyph) = (&run.font, &*run.coords, glyph.id);
+        let Color { r, g, b, a: alpha } = run.color;
+        let foreground = Color::rgb(r, g, b);
         let font_key = (font.id, font.index);
         if self.instances.len() >= ENTRIES || self.ids == u32::MAX {
             self.instances.clear();
@@ -104,11 +106,11 @@ impl ColorCache {
         );
         for key in [plain, colored] {
             if let Some(scene) = self.current.entries.get(&key) {
-                return append(scene.as_ref(), out, placement);
+                return append(scene.as_ref(), out, placement, alpha);
             }
             if let Some(scene) = self.previous.entries.remove(&key) {
-                let answer = append(scene.as_ref(), out, placement);
-                let weight = scene.as_ref().map_or(0, scene_weight);
+                let answer = append(scene.as_ref(), out, placement, alpha);
+                let weight = scene.as_ref().map_or(0, |paint| scene_weight(&paint.scene));
                 self.previous.weight = self.previous.weight.saturating_sub(weight);
                 self.current.weight += weight;
                 self.current.entries.insert(key, scene);
@@ -143,14 +145,20 @@ impl ColorCache {
             Some((scene, false)) => (plain, Some(scene)),
             None => (plain, None),
         };
-        let answer = append(scene.as_ref(), out, placement);
-        self.current.weight += scene.as_ref().map_or(0, scene_weight);
+        let answer = append(scene.as_ref(), out, placement, alpha);
+        self.current.weight += scene.as_ref().map_or(0, |paint| scene_weight(&paint.scene));
         self.current.entries.insert(key, scene);
         answer
     }
 
     /// Finds the first available strike in size preference order.
-    fn bitmap(&mut self, face: &FontRef<'_>, font: Font, id: GlyphId, size: f32) -> Option<Scene> {
+    fn bitmap(
+        &mut self,
+        face: &FontRef<'_>,
+        font: Font,
+        id: GlyphId,
+        size: f32,
+    ) -> Option<ColoredScene> {
         let upem = f64::from(face.head().ok()?.units_per_em());
         if upem <= 0.0 {
             return None;
@@ -209,7 +217,16 @@ impl ColorCache {
                 &image,
                 Affine::translate(Vec2::new(x, y)) * Affine::scale(scale),
             );
-            return Some(scene);
+            let ink = Rect::new(
+                x,
+                y,
+                x + f64::from(image.width) * scale,
+                y + f64::from(image.height) * scale,
+            );
+            return Some(ColoredScene {
+                scene,
+                ink: Some(ink),
+            });
         }
         None
     }
@@ -241,13 +258,29 @@ fn face(font: &FontBlob) -> Option<FontRef<'_>> {
 }
 
 /// Replays a cached scene without needing to parse the font or allocate a cache key.
-fn append(scene: Option<&Scene>, out: &mut Scene, transform: Affine) -> bool {
-    if let Some(scene) = scene {
-        out.append(scene, Some(transform));
-        true
-    } else {
-        false
+fn append(paint: Option<&ColoredScene>, out: &mut Scene, transform: Affine, alpha: u8) -> bool {
+    let Some(paint) = paint else { return false };
+    if alpha == 255 {
+        out.append(&paint.scene, Some(transform));
+    } else if alpha != 0
+        && let Some(ink) = paint.ink
+    {
+        // Give the clip a pixel of slack so it cannot trim an
+        // antialiased edge, even under the run's shear and scale.
+        let clip = transform.transform_rect_bbox(ink).inflate(1.0, 1.0);
+        if clip.is_finite() {
+            out.push_layer(
+                Fill::NonZero,
+                BlendMode::default(),
+                f32::from(alpha) / 255.0,
+                Affine::IDENTITY,
+                &clip,
+            );
+            out.append(&paint.scene, Some(transform));
+            out.pop_layer();
+        }
     }
+    true
 }
 
 /// Counts stream bytes for the scene-generation budget.

@@ -2000,7 +2000,7 @@ fn single_color_glyph(
     )
 }
 
-/// Checks the exact strike's color on both renderers at twice the scale.
+/// Checks the selected strike's color on both renderers at the given scale.
 fn check_color_strike(id: u32, dominant: usize, scale: f32) {
     let Some((device, queue, _)) = headless_device() else {
         return;
@@ -2192,5 +2192,110 @@ fn an_unreadable_colr_outline_falls_back_on_both_renderers() {
     assert!(
         colored_and_inked(&cpu).1 > 50,
         "the CPU tries the color fallback"
+    );
+}
+
+#[test]
+fn a_color_glyph_fades_as_one_picture_and_repaints_in_damage() {
+    use smudge_core::app::FrameOutput;
+    use smudge_core::geometry::{PixelRect, Rect};
+    use smudge_core::paint::{
+        DisplayList, ExternalTable, FontBlob, GlyphRun, PaintOp, PositionedGlyph,
+    };
+
+    let Some((device, queue, _)) = headless_device() else {
+        return;
+    };
+    let mut gpu = GpuRenderer::new(device, queue, 192, 192).expect("test size is valid");
+    let mut cpu = CpuRenderer::new(192, 192);
+    let font: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(smudge_test::COLR_ALPHA_OVERLAP_FONT);
+    let list = |alpha, outer_group| {
+        let mut list = DisplayList::new();
+        if outer_group {
+            list.push_group(f32::from(alpha) / 255.0);
+        }
+        list.push_op(PaintOp::Glyphs(Arc::new(GlyphRun {
+            font: FontBlob {
+                id: 9_319,
+                index: 0,
+                data: Arc::clone(&font),
+            },
+            size: 48.0,
+            color: Color::rgba(0, 0, 255, if outer_group { 255 } else { alpha }),
+            glyphs: vec![PositionedGlyph {
+                id: 2,
+                x: 10.0,
+                y: 75.0,
+            }],
+            embolden: 0.0,
+            skew: 0.0,
+            coords: vec![],
+            ink_bounds: Rect::new(0.0, 0.0, 96.0, 96.0),
+        })));
+        if outer_group {
+            list.pop_group();
+        }
+        list.finish();
+        list
+    };
+    let external = ExternalTable::default();
+    let damage = [PixelRect {
+        x: 0,
+        y: 0,
+        width: 125,
+        height: 125,
+    }];
+    let whole = [PixelRect {
+        x: 0,
+        y: 0,
+        width: 192,
+        height: 192,
+    }];
+    let mut render = |list: &DisplayList, full| {
+        let frame = FrameOutput {
+            list,
+            externals: &external,
+            damage: if full { &whole } else { &damage },
+            full,
+            clear_color: Color::WHITE,
+            scale: 1.0,
+        };
+        cpu.render(&frame);
+        gpu.render(&frame);
+        (
+            cpu.pixels().to_vec(),
+            gpu.read_pixels().expect("GPU pixels are readable"),
+        )
+    };
+    let (expected_cpu, expected_gpu) = render(&list(128, true), true);
+    let (opaque_cpu, opaque_gpu) = render(&list(255, false), true);
+    let (faded_cpu, faded_gpu) = render(&list(128, false), false);
+    assert!(faded_cpu != opaque_cpu && faded_gpu != opaque_gpu);
+    assert!(
+        faded_gpu
+            .iter()
+            .zip(&expected_gpu)
+            .all(|(a, b)| a.abs_diff(*b) <= 1),
+        "the GPU draws group opacity"
+    );
+    assert!(faded_cpu == expected_cpu, "the CPU draws group opacity");
+    for pixels in [&faded_cpu, &faded_gpu] {
+        let count = pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|&&[r, g, b, a]| {
+                r.abs_diff(127) <= 1 && g.abs_diff(127) <= 1 && b == 255 && a == 255
+            })
+            .count();
+        assert!(
+            count > 100,
+            "the blue top layer fades without red underneath"
+        );
+    }
+    let (full_cpu, full_gpu) = render(&list(128, false), true);
+    assert!(
+        faded_cpu == full_cpu && faded_gpu == full_gpu,
+        "damage matches full repaint"
     );
 }

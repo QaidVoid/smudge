@@ -31,6 +31,7 @@ fn a_non_invertible_or_malformed_gradient_rejects_its_paint_form() {
             palette: palette.colors(),
             foreground_used: false,
             valid: true,
+            ink: None,
             bounds: Rect::new(0.0, 0.0, 256.0, 256.0),
             transforms: vec![Affine::IDENTITY],
         };

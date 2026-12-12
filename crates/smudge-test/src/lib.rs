@@ -901,3 +901,7 @@ pub const EMPTY_PAINT_FONT: &[u8] = include_bytes!("../assets/fonts/SmudgeEmptyP
 /// A COLRv1 glyph whose paint names an unreadable outline, with a COLRv0 fallback.
 pub const MISSING_PAINT_OUTLINE_FONT: &[u8] =
     include_bytes!("../assets/fonts/SmudgeMissingPaintOutlineTest.ttf");
+
+/// A COLRv0 glyph with matching red palette and foreground silhouettes.
+pub const COLR_ALPHA_OVERLAP_FONT: &[u8] =
+    include_bytes!("../assets/fonts/SmudgeColrAlphaOverlapTest.ttf");

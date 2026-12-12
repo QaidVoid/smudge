@@ -255,7 +255,7 @@ impl GlyphCache {
     /// `font` at the variable instance `coords` name on a miss. `coords` are
     /// the ones [`GlyphCache::instance`] numbered as the key's instance, and
     /// `foreground` is the run's color, which a color glyph whose paint uses
-    /// it is drawn with and keyed by.
+    /// it is drawn with and keyed by, without its alpha.
     ///
     /// Returns `None` when the glyph has no mask because its font cannot be
     /// read or its size is out of range. A glyph with an empty outline yields
@@ -394,7 +394,7 @@ fn with_foreground(key: MaskKey, foreground: Color) -> MaskKey {
             foreground.r,
             foreground.g,
             foreground.b,
-            foreground.a,
+            255,
         ])),
         ..key
     }
@@ -442,7 +442,7 @@ fn rasterize(
         glyph,
         &location,
         placement,
-        foreground,
+        Color::rgb(foreground.r, foreground.g, foreground.b),
         (key.font_id, key.font_index),
         bad_strikes,
     ) {
