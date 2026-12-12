@@ -705,7 +705,7 @@ fn check_overflowing_tabs(direction: WritingDirection) {
             )
     });
     harness.app().set_writing_direction(direction);
-    harness.settle();
+    harness.frame();
     assert_tab_inside_its_strip(&mut harness, "Left 7");
     assert_tab_inside_its_strip(&mut harness, "Right 7");
     let outside = named(&mut harness, Role::Button, "Outside");
@@ -2381,4 +2381,219 @@ fn rtl_alt_arrow_reorders_a_tab_toward_the_pressed_arrow() {
     assert!(one.bounds.x0 < before);
     assert_eq!(model.get(), layout(&["Two", "One", "Three"], "One"));
     assert_announced(&mut harness, &["One moved to position 2 of 3"]);
+}
+
+fn assert_selected_tab_revealed_on_this_frame(harness: &mut Harness, key: &str) {
+    assert_tab_inside_its_strip(harness, key);
+    let tab = named(harness, Role::Tab, key);
+    assert_eq!(tab.selected, Some(true), "the tab is selected");
+    let x = ((tab.bounds.x0 + tab.bounds.x1) * 0.5) as u32;
+    let bottom = tab.bounds.y1 as u32;
+    let accent = Theme::light().color(ColorToken::ACCENT);
+    assert!(
+        (bottom.saturating_sub(2)..bottom)
+            .any(|y| { harness.pixel(x, y) == Some([accent.r, accent.g, accent.b, accent.a]) }),
+        "the selected tab's accent is visible on this frame"
+    );
+}
+
+fn first_frame_tab_reveal(direction: WritingDirection, open: bool) {
+    TextSystem::bundled_only().install();
+    let labels = [
+        "Tab zero",
+        "Tab one",
+        "Tab two",
+        "Tab three",
+        "Tab four",
+        "Tab five",
+    ];
+    let model = RwSignal::new(layout(&labels, labels[0]));
+    let edits = model.clone();
+    let mut harness = Harness::new(170.0, 120.0, 1.0, move || {
+        dock(edits, |key| DockPanel::new(key, panel))
+            .width(pct(100.0))
+            .height(pct(100.0))
+    });
+    harness.app().set_writing_direction(direction);
+    harness.settle();
+    let target = if open { "New tab" } else { labels[5] };
+    model.update(|layout| {
+        if open {
+            layout.add(target, &[]).expect("the root is a group");
+        } else {
+            layout.activate(target).expect("the tab exists");
+        }
+    });
+    harness.frame();
+    assert_selected_tab_revealed_on_this_frame(&mut harness, target);
+    assert_eq!(
+        harness.app().focused(),
+        None,
+        "revealing the tab does not take focus"
+    );
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn the_first_frame_reveals_an_external_selection_in_ltr() {
+    first_frame_tab_reveal(WritingDirection::LeftToRight, false);
+}
+
+#[test]
+fn the_first_frame_reveals_an_external_selection_in_rtl() {
+    first_frame_tab_reveal(WritingDirection::RightToLeft, false);
+}
+
+#[test]
+fn the_first_frame_reveals_a_newly_opened_tab() {
+    first_frame_tab_reveal(WritingDirection::LeftToRight, true);
+}
+
+#[test]
+fn delete_on_a_tab_respects_veto_and_focuses_the_next_tab_after_close() {
+    let model = RwSignal::new(layout(&["One", "Two"], "One"));
+    let edits = model.clone();
+    let allow = Rc::new(Cell::new(false));
+    let allowed = Rc::clone(&allow);
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&calls);
+    let builds = Builds::default();
+    let mut harness = Harness::new(480.0, 240.0, 1.0, move || {
+        dock(edits, move |key| builds.panel(key))
+            .width(pct(100.0))
+            .height(pct(100.0))
+            .on_close(move |key| {
+                log.borrow_mut().push(key.to_owned());
+                allowed.get()
+            })
+    });
+    harness.settle();
+    press_tab(&mut harness, "One");
+    harness.press_key(Key::Delete);
+    harness.frame();
+    assert_eq!(
+        *calls.borrow(),
+        ["One"],
+        "Delete asks the same close handler"
+    );
+    assert!(model.get().contains("One"), "the veto keeps the tab");
+    assert!(named(&mut harness, Role::Tab, "One").focused);
+
+    allow.set(true);
+    harness.press_key(Key::Delete);
+    harness.settle();
+    assert_eq!(model.get(), layout(&["Two"], "Two"));
+    assert!(named(&mut harness, Role::Tab, "Two").focused);
+    assert_announced(&mut harness, &["One closed"]);
+
+    let content = named(&mut harness, Role::Button, "Content Two");
+    assert!(harness.app().request_focus(content.id));
+    harness.press_key(Key::Delete);
+    harness.frame();
+    assert!(
+        model.get().contains("Two"),
+        "Delete in panel content is not a close shortcut"
+    );
+    assert_eq!(*calls.borrow(), ["One", "One"]);
+}
+
+#[test]
+fn a_tab_reveal_does_not_scroll_the_outer_page() {
+    use smudge_widgets::{ScrollExt, scroll};
+
+    TextSystem::bundled_only().install();
+    let model = RwSignal::new(layout(
+        &["First", "Second", "Third", "Fourth", "Fifth", "Sixth"],
+        "First",
+    ));
+    let page_offset = RwSignal::new(0.0);
+    let edits = model.clone();
+    let page = page_offset.clone();
+    let mut harness = Harness::new(170.0, 120.0, 1.0, move || {
+        scroll(
+            panel()
+                .column()
+                .child(panel().height(px(100.0)).shrink(0.0))
+                .child(
+                    dock(edits, |key| DockPanel::new(key, panel))
+                        .height(px(120.0))
+                        .shrink(0.0),
+                ),
+        )
+        .offset(page)
+    });
+    harness.settle();
+    let initial = named(&mut harness, Role::Tab, "First").bounds;
+    assert!(
+        initial.y0 < 120.0 && initial.y1 > 120.0,
+        "the tab strip straddles the page edge"
+    );
+    model.update(|layout| layout.activate("Sixth").expect("the tab exists"));
+    harness.frame();
+    assert_tab_inside_its_strip(&mut harness, "Sixth");
+    assert_eq!(
+        page_offset.get(),
+        0.0,
+        "revealing the tab cannot move the page around the dock"
+    );
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn hiding_and_showing_a_dock_preserves_its_manually_scrolled_strip() {
+    TextSystem::bundled_only().install();
+    let model = RwSignal::new(layout(&["One", "Two", "Three", "Four", "Five"], "Five"));
+    let hidden = RwSignal::new(false);
+    let hide = hidden.clone();
+    let mut harness = Harness::new(180.0, 160.0, 1.0, move || {
+        dock(model, |key| DockPanel::new(key, panel))
+            .width(pct(100.0))
+            .height(pct(100.0))
+            .hidden(move || hide.get())
+    });
+    harness.settle();
+    let inside = named(&mut harness, Role::Tab, "Five").bounds;
+    harness.move_to(Point { x: 50.0, y: 15.0 });
+    harness.event(InputEvent::Wheel {
+        delta: Point { x: -60.0, y: 0.0 },
+    });
+    harness.settle();
+    let scrolled = named(&mut harness, Role::Tab, "Five").bounds;
+    assert!(scrolled.x1 > inside.x1 + 20.0);
+    hidden.set(true);
+    harness.settle();
+    hidden.set(false);
+    harness.settle();
+    assert_eq!(
+        named(&mut harness, Role::Tab, "Five").bounds,
+        scrolled,
+        "showing the same geometry must preserve the manual offset"
+    );
+}
+
+#[test]
+fn a_tab_selected_while_hidden_is_revealed_when_the_strip_returns() {
+    TextSystem::bundled_only().install();
+    let model = RwSignal::new(layout(&["One", "Two", "Three", "Four", "Five"], "One"));
+    let edits = model.clone();
+    let hidden = RwSignal::new(false);
+    let hide = hidden.clone();
+    let mut harness = Harness::new(180.0, 160.0, 1.0, move || {
+        dock(edits, |key| DockPanel::new(key, panel))
+            .width(pct(100.0))
+            .height(pct(100.0))
+            .hidden(move || hide.get())
+    });
+    harness.settle();
+    hidden.set(true);
+    harness.frame();
+    model.update(|layout| layout.activate("Five").expect("the tab exists"));
+    harness.settle();
+    assert!(
+        !harness.app().needs_frame(),
+        "a pending hidden reveal does not pace frames"
+    );
+    hidden.set(false);
+    harness.frame();
+    assert_selected_tab_revealed_on_this_frame(&mut harness, "Five");
 }

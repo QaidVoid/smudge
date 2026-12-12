@@ -582,6 +582,8 @@ pub(crate) struct WidgetTree {
     /// A rectangle a node asked to show, relative to the node's rectangle,
     /// until the frame's passes have applied it.
     reveal_request: Option<(WidgetId, Rect)>,
+    /// Independent reveal requests limited to their nearest scroll view.
+    nearest_reveals: Vec<(WidgetId, Rect)>,
     /// The mounted focus traps, oldest first.
     ///
     /// The last mounted trap wins, and removing a node ends every trap it
@@ -686,6 +688,7 @@ impl WidgetTree {
             reveal_focus: false,
             reveal_pending: false,
             reveal_request: None,
+            nearest_reveals: Vec::new(),
             focus_traps: Vec::new(),
             following: Vec::new(),
             pinned: Vec::new(),

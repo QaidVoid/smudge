@@ -827,18 +827,24 @@ impl Binding {
     }
 
     /// A binding that asks the tree to show a rectangle of the node.
-    fn reveal(get: Rc<dyn Fn() -> Option<Rect>>) -> Binding {
+    fn reveal(get: Rc<dyn Fn() -> Option<Rect>>, nearest_only: bool) -> Binding {
         Binding {
             key: Some(Key::Style(Prop::Reveal)),
             install: Box::new(move |id, queue| {
                 let queue = queue.clone();
+                let mut requested = false;
                 RenderEffect::new_unwrapped(move || {
-                    let Some(rect) = get() else {
-                        return;
-                    };
-                    queue.push(Box::new(move |tree| {
-                        tree.request_reveal(id, rect);
-                    }));
+                    if nearest_only {
+                        let rect = get();
+                        if rect.is_some() || requested {
+                            queue.push(Box::new(move |tree| {
+                                tree.request_nearest_reveal(id, rect);
+                            }));
+                        }
+                        requested = rect.is_some();
+                    } else if let Some(rect) = get() {
+                        queue.push(Box::new(move |tree| tree.request_reveal(id, rect)));
+                    }
                 })
             }),
         }
@@ -1627,7 +1633,21 @@ impl<W: Widget> Element<W> {
     pub fn reveal(mut self, rect: impl Fn() -> Option<Rect> + 'static) -> Self {
         self.replace_binding(Prop::Reveal);
         self.bindings
-            .push(Binding::reveal(Rc::new(crate::hot::wrap(rect))));
+            .push(Binding::reveal(Rc::new(crate::hot::wrap(rect)), false));
+        self
+    }
+
+    /// Reveals a content-relative rectangle in only the nearest scroll view.
+    ///
+    /// Unlike [`Self::reveal`], this does not scroll enclosing views. Requests
+    /// in different scroll views can be applied in the same frame. A hidden
+    /// target waits until it is shown. Returning `None` withdraws this node's
+    /// unsettled request. A tab strip uses this to reveal its selected tab
+    /// without moving the page.
+    pub fn reveal_in_nearest_view(mut self, rect: impl Fn() -> Option<Rect> + 'static) -> Self {
+        self.replace_binding(Prop::Reveal);
+        self.bindings
+            .push(Binding::reveal(Rc::new(crate::hot::wrap(rect)), true));
         self
     }
 

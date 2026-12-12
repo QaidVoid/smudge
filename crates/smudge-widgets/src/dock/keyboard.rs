@@ -130,6 +130,17 @@ pub(super) fn tab_key(
     if is_close(event) {
         return close_key(state, key, event);
     }
+    if event.key == Key::Delete
+        && event.pressed
+        && !event.repeat
+        && event.modifiers == Modifiers::default()
+    {
+        return if state.close(key, true) {
+            Handled::Yes
+        } else {
+            Handled::No
+        };
+    }
     if event.modifiers
         != (Modifiers {
             alt: true,

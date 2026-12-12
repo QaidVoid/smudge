@@ -5,98 +5,40 @@ use smudge_core::element::{AnyElement, Element, IntoElement, for_each, show};
 use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::input::{Handled, Key};
 use smudge_core::paint::PaintOp;
-use smudge_core::reactive::{Memo, RenderEffect, RwSignal, prelude::*};
+use smudge_core::reactive::{Memo, RwSignal, prelude::*};
 use smudge_core::semantics::Role;
 use smudge_core::style::{Align, Direction, Edges, Justify, WritingDirection, pct, px};
 use smudge_core::theme::{ColorToken, ColorValue, SpaceToken, Spacing};
-use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use smudge_text::label;
 
 use super::widget::{Payload, State, node_at};
 use super::{Branch, DockLayout, DockNode, GroupPath, floating, keyboard};
-use crate::scroll::scroll_reporting_bounds;
+use crate::scroll::scroll_with_layout_width;
 use crate::{ContextMenuExt, ScrollAxis, ScrollExt, signal};
 
 /// The height of a tab strip, in logical pixels.
 pub(super) const STRIP: f32 = 36.0;
 
-struct Geometry {
-    viewport: RwSignal<Option<Rect>>,
-    direction: RwSignal<WritingDirection>,
-    active: Cell<Option<Rect>>,
-    pending: Cell<bool>,
-    measured: RwSignal<()>,
-    offset: RwSignal<f32>,
-}
-
-impl Geometry {
-    fn changed(&self) {
-        self.pending.set(true);
-        self.measured.set(());
-    }
-
-    fn reveal(&self) {
-        let Some(active) = self.active.get() else {
-            return;
-        };
-        let Some(viewport) = self.viewport.read(|bounds| *bounds) else {
-            return;
-        };
-        if !self.pending.replace(false) {
-            return;
-        }
-        let width = viewport.width();
-        let (start, end) = match self.direction.read(|direction| *direction) {
-            WritingDirection::LeftToRight => (active.x0 - viewport.x0, active.x1 - viewport.x0),
-            WritingDirection::RightToLeft => (viewport.x1 - active.x1, viewport.x1 - active.x0),
-        };
-        let current = self.offset.read(|offset| *offset);
-        let target = if start < current || active.width() > width {
-            start
-        } else if end > current + width {
-            end - width
-        } else {
-            current
-        }
-        .max(0.0);
-        if target != current {
-            self.offset.set(target);
-        }
-    }
-}
-
 struct Tab {
-    geometry: Rc<Geometry>,
-    selected: bool,
+    boxes: RwSignal<Option<(Rect, Rect)>>,
     width: Rc<Cell<f32>>,
 }
 
 impl Widget for Tab {
-    fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
-        self.width.set(cx.content.width());
-        if self.selected {
-            if self.geometry.active.replace(Some(cx.rect)) != Some(cx.rect) {
-                self.geometry.changed();
-            } else if self.geometry.pending.get() {
-                self.geometry.measured.set(());
+    fn laid_out(&mut self, rect: Rect, content: Rect) {
+        if !rect.is_empty() {
+            self.width.set(content.width());
+            let boxes = Some((rect, content));
+            if self.boxes.read(|previous| *previous != boxes) {
+                self.boxes.set(boxes);
             }
         }
+    }
+
+    fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
         Panel.paint(cx, out);
     }
-}
-
-struct SelectedKey;
-
-fn select(tab: &mut Tab, selected: bool) -> Dirty {
-    if tab.selected == selected {
-        return Dirty::Clean;
-    }
-    tab.selected = selected;
-    if selected {
-        tab.geometry.pending.set(true);
-    }
-    Dirty::Paint
 }
 
 pub(super) fn strip(
@@ -105,29 +47,13 @@ pub(super) fn strip(
     keys: Memo<Vec<String>>,
     floating: Option<Rc<floating::Window>>,
 ) -> AnyElement {
-    let geometry = Rc::new(Geometry {
-        viewport: signal(None),
-        direction: state.direction.clone(),
-        active: Cell::new(None),
-        pending: Cell::new(true),
-        measured: signal(()),
-        offset: signal(0.0),
-    });
-    let reveal = Rc::clone(&geometry);
-    let mut viewport = None;
-    RenderEffect::new(move || {
-        reveal.measured.get();
-        let next = reveal.viewport.get();
-        if next != viewport {
-            reveal.pending.set(true);
-            viewport = next;
-        }
-        reveal.reveal();
-    });
+    let viewport = signal(None);
+    let tab_viewport = viewport.clone();
     let clear_state = Rc::clone(&state);
-    let tab_geometry = Rc::clone(&geometry);
     let tab_window = floating.clone();
     let tab_direction = state.direction.clone();
+    let tab_keys = keys.clone();
+    let strip_direction = state.direction.clone();
     let tabs = for_each(
         move || keys.get(),
         Clone::clone,
@@ -136,7 +62,8 @@ pub(super) fn strip(
                 key,
                 path.as_deref(),
                 Rc::clone(&state),
-                Rc::clone(&tab_geometry),
+                tab_viewport.clone(),
+                tab_keys.clone(),
                 tab_window.clone(),
             )
         },
@@ -163,13 +90,16 @@ pub(super) fn strip(
     if let Some(floating) = floating {
         strip = strip.child(floating.grip());
     }
-    let direction = geometry.direction.clone();
     strip
         .child(
-            scroll_reporting_bounds(tabs, Some(geometry.viewport.clone()))
-                .writing_direction(move || direction.get())
+            scroll_with_layout_width(tabs)
+                .writing_direction(move || strip_direction.get())
                 .axis(ScrollAxis::Horizontal)
-                .horizontal_offset(geometry.offset.clone())
+                .on_layout(move |rect| {
+                    if !rect.is_empty() && viewport.read(|previous| *previous != Some(rect)) {
+                        viewport.set(Some(rect));
+                    }
+                })
                 .min_width(px(0.0))
                 .grow(1.0)
                 .height(pct(100.0)),
@@ -181,7 +111,8 @@ fn tab(
     key: String,
     path: Option<&[Branch]>,
     state: Rc<State>,
-    geometry: Rc<Geometry>,
+    viewport: RwSignal<Option<Rect>>,
+    keys: Memo<Vec<String>>,
     floating: Option<Rc<floating::Window>>,
 ) -> AnyElement {
     let selected_state = Rc::clone(&state);
@@ -192,7 +123,8 @@ fn tab(
             .as_deref()
             .is_none_or(|path| selected_state.selected(path, &selected_key))
     });
-    let selected_binding = selected.clone();
+    let reveal_selected = selected.clone();
+    let reveal_direction = state.direction.clone();
     let mark = selected.clone();
     let accessible = selected.clone();
     let color = selected.clone();
@@ -248,10 +180,25 @@ fn tab(
         },
     );
     let width = Rc::new(Cell::new(0.0));
+    let boxes = signal(None);
+    let reveal_boxes = boxes.clone();
     Element::new(Tab {
-        geometry,
-        selected: false,
+        boxes,
         width: Rc::clone(&width),
+    })
+    .reveal_in_nearest_view(move || {
+        if !reveal_selected.get() {
+            return None;
+        }
+        let _ = viewport.get();
+        let _ = reveal_direction.get();
+        keys.with(|_| ());
+        let (rect, content) = reveal_boxes.get()?;
+        // Reveal the border box, not just the area inside the tab's padding.
+        Some(rect.translated(Point {
+            x: -content.x0,
+            y: -content.y0,
+        }))
     })
     .row()
     .height(pct(100.0))
@@ -356,7 +303,6 @@ fn tab(
     .on_drag_miss(move |at: Point| miss.float(&miss_key, at))
     .on_drag_end(move |_taken| end.clear_zone())
     .on_drag_over(move |_at| over.clear_zone())
-    .bind(SelectedKey, move || selected_binding.get(), select)
     .child(label(move || text.title(&text_key)).text_color(move || {
         ColorValue::Token(if color.get() {
             ColorToken::TEXT

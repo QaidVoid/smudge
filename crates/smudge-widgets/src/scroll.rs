@@ -142,8 +142,12 @@ struct ScrollChrome {
     following: RwSignal<Option<RwSignal<bool>>>,
     /// The height of the content, once the content has painted.
     content_height: RwSignal<Option<f32>>,
-    /// The width of the content, once the content has painted.
+    /// The width of the content, measured in layout for strips that reveal
+    /// tabs immediately and during paint for normal scroll views.
     content_width: RwSignal<Option<f32>>,
+    /// A dock strip must clamp reveal writeback to the width of this layout,
+    /// not the viewport it painted before a tab opened or the strip resized.
+    layout_visible_width: Option<RwSignal<Option<f32>>>,
     /// The height the content takes in the coming layout, when the view's
     /// owner knows it before the content paints. It stands in for
     /// `content_height`, which lags it by a frame.
@@ -187,8 +191,11 @@ impl ScrollChrome {
             return Some(0.0);
         }
         let content = self.content_width.get()?;
-        let viewport = self.viewport.get()?;
-        Some((content - viewport.visible_width).max(0.0))
+        let visible_width = match &self.layout_visible_width {
+            Some(width) => width.get()?,
+            None => self.viewport.get()?.visible_width,
+        };
+        Some((content - visible_width).max(0.0))
     }
 
     /// Returns the furthest the view can scroll, or `None` before both the
@@ -228,10 +235,17 @@ impl ScrollChrome {
 pub struct ScrollView {
     /// The state shared with the wheel handler and the bindings.
     chrome: Rc<ScrollChrome>,
-    bounds: Option<RwSignal<Option<Rect>>>,
 }
 
 impl Widget for ScrollView {
+    fn laid_out(&mut self, rect: Rect, content: Rect) {
+        if !rect.is_empty()
+            && let Some(width) = &self.chrome.layout_visible_width
+        {
+            report(width, finite(content.width()));
+        }
+    }
+
     fn writing_direction_changed(&mut self, direction: WritingDirection) {
         if self.chrome.direction.read(|current| *current != direction) {
             self.chrome.direction.set(direction);
@@ -258,9 +272,6 @@ impl Widget for ScrollView {
             },
         );
         report(&self.chrome.visible_height, visible);
-        if let Some(bounds) = &self.bounds {
-            report(bounds, cx.content);
-        }
         Panel.paint(cx, out);
     }
 }
@@ -275,9 +286,17 @@ struct ScrollContent {
 }
 
 impl Widget for ScrollContent {
+    fn laid_out(&mut self, rect: Rect, _content: Rect) {
+        if !rect.is_empty() && self.chrome.layout_visible_width.is_some() {
+            report(&self.chrome.content_width, finite(rect.width()));
+        }
+    }
+
     fn paint(&self, cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {
         report(&self.chrome.content_height, finite(cx.rect.height()));
-        report(&self.chrome.content_width, finite(cx.rect.width()));
+        if self.chrome.layout_visible_width.is_none() {
+            report(&self.chrome.content_width, finite(cx.rect.width()));
+        }
     }
 }
 
@@ -364,24 +383,26 @@ fn clamp_offset(desired: f32, max: f32) -> f32 {
 /// lets a view mount at a remembered position.
 #[track_caller]
 pub fn scroll(content: impl IntoElement) -> Element<ScrollView> {
-    scroll_reporting_bounds(content, None)
-}
-
-/// Creates a view like [`scroll`]. If `bounds` is set, it reports the
-/// viewport's content box in paint coordinates on the first paint and
-/// whenever the box changes.
-#[track_caller]
-pub(crate) fn scroll_reporting_bounds(
-    content: impl IntoElement,
-    bounds: Option<RwSignal<Option<Rect>>>,
-) -> Element<ScrollView> {
     build_scroll(
         content,
         crate::signal(None),
         None,
         crate::signal(None),
         false,
-        bounds,
+        false,
+    )
+}
+
+/// A dock strip scroll view whose horizontal limits are current before paint.
+#[track_caller]
+pub(crate) fn scroll_with_layout_width(content: impl IntoElement) -> Element<ScrollView> {
+    build_scroll(
+        content,
+        crate::signal(None),
+        None,
+        crate::signal(None),
+        false,
+        true,
     )
 }
 
@@ -416,7 +437,7 @@ pub(crate) fn scroll_with_visible_height(
         content_extent,
         following,
         list,
-        None,
+        false,
     )
 }
 
@@ -427,7 +448,7 @@ fn build_scroll(
     content_extent: Option<RwSignal<f32>>,
     following: RwSignal<Option<RwSignal<bool>>>,
     list: bool,
-    bounds: Option<RwSignal<Option<Rect>>>,
+    measure_width_in_layout: bool,
 ) -> Element<ScrollView> {
     let content_height = crate::signal(None);
     let content_width = crate::signal(None);
@@ -462,6 +483,7 @@ fn build_scroll(
         following,
         content_height,
         content_width,
+        layout_visible_width: measure_width_in_layout.then(|| crate::signal(None)),
         content_extent,
         viewport,
         visible_height,
@@ -479,7 +501,6 @@ fn build_scroll(
 
     Element::new(ScrollView {
         chrome: Rc::clone(&chrome),
-        bounds,
     })
     // A view that scrolls sideways lays its content out in a row, at the
     // content's own width. One that scrolls both ways keeps the content's

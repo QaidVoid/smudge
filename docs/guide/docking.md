@@ -59,9 +59,9 @@ Moving a panel or switching to another tab does not rebuild its content. The edi
 | Move, float, dock or close a panel | Right-click its tab, or focus the tab and press the Menu key or Shift+F10. Then choose an available action. |
 | Resize a split | Tab to its divider and use the arrows that match its axis. Home and End move to the extremes. |
 | Move or resize a float | Choose **Move floating panel** or **Resize floating panel** from its tab menu. Use the arrow keys. Enter keeps the edit, as does leaving the tab. Escape reverts it. |
-| Close a panel | Ctrl+W if the panel permits closing and no other key handler takes the shortcut. |
+| Close a panel | Delete while its tab is focused, or Ctrl+W if no other key handler takes the shortcut. The panel can refuse either shortcut. |
 
-User moves and closes are announced to screen readers. Layout edits made by app code do not announce a move on their own.
+Selecting or opening a tab brings it into view in its strip on the same frame, without moving an enclosing scroll view. User moves and closes are announced to screen readers. Layout edits made by app code do not announce a move on their own.
 
 ## Save and restore
 

@@ -272,7 +272,9 @@ impl WidgetTree {
     /// press before that frame drops the reveal as usual.
     pub(crate) fn layout_ahead(&mut self, viewport: Size) {
         self.layout_round(viewport);
-        self.clear_reveal_request();
+        // Preserve local scroll requests for the actual displayed frame.
+        // Preview callbacks can still change that frame's geometry.
+        self.reveal_request = None;
         self.layout_dirty = true;
     }
 

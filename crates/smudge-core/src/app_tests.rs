@@ -535,3 +535,41 @@ fn focus_and_explicit_reveals_do_not_repeat_when_scroll_only_writes_back() {
         "the explicit reveal prevails without replaying the earlier focus reveal"
     );
 }
+
+#[test]
+fn a_nearest_reveal_survives_the_remount_preview_until_the_first_frame() {
+    use crate::geometry::Rect;
+    use crate::style::{Overflow, px};
+
+    let mut app = App::new(config(1.0), panel);
+    app.frame();
+    let offset = RwSignal::new(Point::default());
+    let space_height = RwSignal::new(0.0);
+    let written = offset.clone();
+    app.remount(move || {
+        let space = space_height.clone();
+        panel()
+            .column()
+            .overflow(Overflow::Scroll)
+            .on_reveal(move |point| written.set(point))
+            .child(
+                panel()
+                    .height(px(6.0))
+                    .shrink(0.0)
+                    .on_layout(move |_| space_height.set(80.0)),
+            )
+            .child(panel().height(move || px(space.get())).shrink(0.0))
+            .child(
+                panel()
+                    .height(px(8.0))
+                    .shrink(0.0)
+                    .reveal_in_nearest_view(|| Some(Rect::new(0.0, 0.0, 40.0, 8.0))),
+            )
+    });
+    app.frame();
+    assert_eq!(
+        offset.get().y,
+        70.0,
+        "remount must keep the nearest reveal for the presented geometry"
+    );
+}

@@ -1401,14 +1401,21 @@ impl WidgetTree {
             && let Some(focused) = self.focused.filter(|&id| self.can_hold_focus(id))
         {
             let target = self.nodes[focused].rect;
-            self.reveal_rect(focused, target);
+            self.reveal_rect(focused, target, false);
+        }
+        for index in 0..self.nearest_reveals.len() {
+            let (id, rect) = self.nearest_reveals[index];
+            if self.can_hold_focus(id) {
+                let origin = self.nodes[id].content.origin();
+                self.reveal_rect(id, rect.translated(origin), true);
+            }
         }
         if let Some((id, rect)) = self.reveal_request
             && self.can_hold_focus(id)
         {
             let origin = self.nodes[id].content.origin();
             let target = rect.translated(origin);
-            self.reveal_rect(id, target);
+            self.reveal_rect(id, target, false);
         }
     }
 
@@ -1420,21 +1427,38 @@ impl WidgetTree {
         self.reveal_pending = true;
     }
 
-    /// Forgets the reveal request once the frame applied it.
-    pub(super) fn clear_reveal_request(&mut self) {
-        self.reveal_request = None;
+    /// Asks only the nearest containing scroll view to show the rectangle.
+    /// A later request for the same node replaces and reorders it.
+    pub(crate) fn request_nearest_reveal(&mut self, id: WidgetId, rect: Option<Rect>) {
+        self.nearest_reveals.retain(|(other, _)| *other != id);
+        if let Some(rect) = rect {
+            self.nearest_reveals.push((id, rect));
+            self.reveal_pending = true;
+        }
     }
 
-    /// Returns whether a node asked to show a rectangle that no frame has
-    /// shown yet.
+    /// Retires requests applied by this frame. A hidden local target waits
+    /// for the layout that shows it instead of polling while hidden.
+    pub(super) fn clear_reveal_request(&mut self) {
+        self.reveal_request = None;
+        let mut nearest = std::mem::take(&mut self.nearest_reveals);
+        nearest.retain(|(id, _)| self.hidden_in_tree(*id));
+        self.nearest_reveals = nearest;
+    }
+
+    /// Whether an unapplied reveal has a target this frame could show.
     pub(super) fn has_reveal_request(&self) -> bool {
         self.reveal_request.is_some()
+            || self
+                .nearest_reveals
+                .iter()
+                .any(|(id, _)| self.can_hold_focus(*id))
     }
 
     /// Scrolls the ancestors of `from` that asked for it so `target`, in
     /// window coordinates, is in view, as [`WidgetTree::resolve_reveal`]
     /// describes.
-    fn reveal_rect(&mut self, from: WidgetId, target: Rect) {
+    fn reveal_rect(&mut self, from: WidgetId, target: Rect, nearest_only: bool) {
         let mut target = target;
         let mut child = from;
         // An overlay is not inside the views around its host, so they never
@@ -1447,6 +1471,9 @@ impl WidgetTree {
             child = id;
             if !flows || node.handlers.on_reveal.is_none() {
                 continue;
+            }
+            if nearest_only {
+                next = None;
             }
             let view = node.content;
             let current = node.scroll_offset;
