@@ -131,7 +131,7 @@ let swatch = Element::new(Swatch { color: Color::rgb(80, 150, 255) })
     .size(Size::new(48.0, 48.0));
 ```
 
-Paint coordinates leave out the scroll offsets of the views around the widget, so a scroll moves what it painted without painting it again. Between marks, a widget draws nothing.
+Paint coordinates leave out the scroll offsets of the views around the widget, so a scroll moves what it painted without painting it again. Between marks, a widget draws nothing. If a custom widget needs to prepare state from its final size, use [`Widget::laid_out`](/guide/widgets#writing-your-own) instead of doing it in paint. The hook runs before paint when the rectangle or content box changes.
 
 ## Memory without ids
 

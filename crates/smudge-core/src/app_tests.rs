@@ -217,3 +217,321 @@ fn hiding_a_node_runs_its_layout_handler_with_an_empty_rectangle() {
     app.frame();
     assert_eq!(calls.borrow().last(), Some(&Rect::default()));
 }
+
+#[test]
+fn a_layout_handler_updates_paint_on_the_same_frame() {
+    use crate::geometry::Rect;
+    use crate::paint::DisplayItem;
+    use crate::style::px;
+
+    let above = RwSignal::new(0.0);
+    let top = RwSignal::new(0.0);
+    let mut app = App::new(config(1.0), {
+        let above = above.clone();
+        let top = top.clone();
+        move || {
+            let layout_top = top.clone();
+            let paint_top = top.clone();
+            let above = above.clone();
+            panel()
+                .column()
+                .child(panel().height(move || px(above.get())).shrink(0.0))
+                .child(
+                    panel()
+                        .height(px(6.0))
+                        .shrink(0.0)
+                        .on_layout(move |rect| layout_top.set(rect.y0))
+                        .background(move || {
+                            if paint_top.get() > 5.0 {
+                                Color::rgb(13, 21, 34)
+                            } else {
+                                Color::rgb(55, 89, 144)
+                            }
+                            .into()
+                        }),
+                )
+        }
+    });
+    app.frame();
+    above.set(9.0);
+    let output = app.frame();
+    assert!(
+        output.list.items().iter().any(|item| matches!(item,
+            DisplayItem::Op(PaintOp::FillRect { rect, color, .. })
+                if *rect == Rect::new(0.0, 9.0, 48.0, 15.0) && *color == Color::rgb(13, 21, 34)
+        )),
+        "the first frame uses both the new geometry and its on-layout paint style"
+    );
+}
+
+#[test]
+fn a_layout_write_cycle_obeys_the_frame_round_cap() {
+    use crate::style::px;
+
+    let height = RwSignal::new(8.0);
+    let mut app = App::new(config(1.0), move || {
+        let height_in_layout = height.clone();
+        let height_in_handler = height.clone();
+        panel().column().child(
+            panel()
+                .height(move || px(height_in_layout.get()))
+                .shrink(0.0)
+                .on_layout(move |rect| {
+                    height_in_handler.set(if rect.height() > 10.0 { 8.0 } else { 16.0 });
+                }),
+        )
+    });
+    let wakes = Rc::new(Cell::new(0));
+    app.set_wake_callback({
+        let wakes = Rc::clone(&wakes);
+        move || wakes.set(wakes.get() + 1)
+    });
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        app.frame();
+    }));
+    if cfg!(debug_assertions) {
+        let panic = stopped.expect_err("a layout-write cycle reaches the debug round cap");
+        assert!(
+            panic
+                .downcast_ref::<String>()
+                .is_some_and(|message| message.contains("did not settle"))
+        );
+    } else {
+        stopped.expect("the release frame returns at its round cap");
+        assert_eq!(app.stats().flush_rounds, 16);
+        assert_eq!(wakes.get(), 1, "capped work wakes one later frame");
+    }
+}
+
+#[test]
+fn widget_hooks_follow_tree_order_and_report_content_only_changes() {
+    use crate::geometry::Rect;
+    use crate::style::px;
+
+    type GeometryCalls = Rc<RefCell<Vec<(&'static str, Rect, Rect)>>>;
+    struct LayoutProbe(&'static str, GeometryCalls);
+    impl Widget for LayoutProbe {
+        fn laid_out(&mut self, rect: Rect, content: Rect) {
+            self.1.borrow_mut().push((self.0, rect, content));
+        }
+
+        fn paint(&self, _cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {}
+    }
+
+    let padding = RwSignal::new(0.0);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let mut app = App::new(config(1.0), {
+        let events = Rc::clone(&events);
+        let padding = padding.clone();
+        move || {
+            let after_widget = Rc::clone(&events);
+            let padding = padding.clone();
+            Element::new(LayoutProbe("parent", Rc::clone(&events)))
+                .width(px(48.0))
+                .height(px(24.0))
+                .padding(move || px(padding.get()).into())
+                .on_layout(move |rect| {
+                    after_widget.borrow_mut().push(("app", rect, rect));
+                })
+                .child(
+                    Element::new(LayoutProbe("child", Rc::clone(&events)))
+                        .width(px(8.0))
+                        .height(px(8.0)),
+                )
+        }
+    });
+    app.frame();
+    assert_eq!(
+        events
+            .borrow()
+            .iter()
+            .map(|event| event.0)
+            .collect::<Vec<_>>(),
+        ["parent", "app", "child"],
+        "the app handler does not replace the widget hook"
+    );
+
+    events.borrow_mut().clear();
+    padding.set(3.0);
+    app.frame();
+    assert_eq!(
+        &*events.borrow(),
+        &[
+            (
+                "parent",
+                Rect::new(0.0, 0.0, 48.0, 24.0),
+                Rect::new(3.0, 3.0, 45.0, 21.0)
+            ),
+            (
+                "child",
+                Rect::new(3.0, 3.0, 11.0, 11.0),
+                Rect::new(3.0, 3.0, 11.0, 11.0)
+            ),
+        ],
+        "content-only changes notify the widget, not the existing rect handler"
+    );
+}
+
+#[test]
+fn layout_updates_publish_semantics_even_if_the_widget_is_animating() {
+    use crate::semantics::{Role, Semantics};
+    use crate::style::px;
+    use crate::tree::Dirty;
+
+    struct ReportedHeight(f32);
+    struct HeightKey;
+    impl Widget for ReportedHeight {
+        fn paint(&self, _cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {}
+
+        fn animating(&self, _cx: &PaintCx<'_>) -> bool {
+            true
+        }
+
+        fn semantics(&self) -> Option<Semantics> {
+            let mut semantics = Semantics::new(Role::Label);
+            semantics.value = Some(self.0.to_string());
+            Some(semantics)
+        }
+    }
+
+    let sibling_height = RwSignal::new(6.0);
+    let report = RwSignal::new(0.0);
+    let mut app = App::new(config(1.0), {
+        let size = sibling_height.clone();
+        move || {
+            let read = report.clone();
+            let write = report.clone();
+            let size = size.clone();
+            panel()
+                .column()
+                .child(
+                    Element::new(ReportedHeight(0.0))
+                        .height(px(8.0))
+                        .shrink(0.0)
+                        .bind(
+                            HeightKey,
+                            move || read.get(),
+                            |widget, height| {
+                                widget.0 = height;
+                                Dirty::Paint
+                            },
+                        ),
+                )
+                .child(
+                    panel()
+                        .height(move || px(size.get()))
+                        .shrink(0.0)
+                        .on_layout(move |rect| write.set(rect.height())),
+                )
+        }
+    });
+    app.frame();
+    let initial = app
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.role == Role::Label)
+        .expect("the moving widget is projected");
+    assert_eq!(initial.value.as_deref(), Some("6"));
+    let _ = app.take_a11y_changes();
+
+    sibling_height.set(12.0);
+    app.frame();
+    let changed = app.take_a11y_changes();
+    assert!(
+        changed.changed.contains(&initial.id),
+        "same-frame layout updates publish incremental semantics"
+    );
+    let current = app
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.id == initial.id)
+        .unwrap();
+    assert_eq!(current.value.as_deref(), Some("12"));
+}
+
+#[test]
+fn a_reveal_uses_the_geometry_after_layout_writes_settle() {
+    use crate::geometry::Rect;
+    use crate::style::{Overflow, px};
+
+    let trigger_height = RwSignal::new(4.0);
+    let space_height = RwSignal::new(12.0);
+    let request = RwSignal::new(None::<Rect>);
+    let offset = RwSignal::new(Point::default());
+    let mut app = App::new(config(1.0), {
+        let trigger_height = trigger_height.clone();
+        let request = request.clone();
+        let offset = offset.clone();
+        move || {
+            let trigger = trigger_height.clone();
+            let measured = space_height.clone();
+            let space = space_height.clone();
+            let target = request.clone();
+            let revealed = offset.clone();
+            panel()
+                .column()
+                .overflow(Overflow::Scroll)
+                .on_reveal(move |point| revealed.set(point))
+                .child(
+                    panel()
+                        .height(move || px(trigger.get()))
+                        .shrink(0.0)
+                        .on_layout(move |rect| {
+                            measured.set(if rect.height() > 5.0 { 64.0 } else { 12.0 });
+                        }),
+                )
+                .child(panel().height(move || px(space.get())).shrink(0.0))
+                .child(
+                    panel()
+                        .height(px(8.0))
+                        .shrink(0.0)
+                        .focusable()
+                        .reveal(move || target.get()),
+                )
+        }
+    });
+    app.frame();
+    trigger_height.set(6.0);
+    request.set(Some(Rect::new(0.0, 0.0, 40.0, 8.0)));
+    app.frame();
+    assert_eq!(
+        offset.get().y,
+        54.0,
+        "the first frame reveals the target after its preceding row grows"
+    );
+}
+
+#[test]
+fn focus_and_explicit_reveals_do_not_repeat_when_scroll_only_writes_back() {
+    use crate::geometry::Rect;
+    use crate::style::{Overflow, px};
+
+    let offset = RwSignal::new(Point::default());
+    let mut app = App::new(config(1.0), {
+        let offset = offset.clone();
+        move || {
+            let read = offset.clone();
+            let write = offset.clone();
+            panel()
+                .column()
+                .overflow(Overflow::Scroll)
+                .scroll_offset(move || read.get())
+                .on_reveal(move |point| write.set(point))
+                .child(panel().height(px(12.0)).shrink(0.0).focusable().autofocus())
+                .child(panel().height(px(260.0)).shrink(0.0))
+                .child(
+                    panel()
+                        .height(px(8.0))
+                        .shrink(0.0)
+                        .focusable()
+                        .reveal(|| Some(Rect::new(0.0, 0.0, 40.0, 8.0))),
+                )
+        }
+    });
+    app.frame();
+    assert_eq!(
+        offset.get().y,
+        256.0,
+        "the explicit reveal prevails without replaying the earlier focus reveal"
+    );
+}

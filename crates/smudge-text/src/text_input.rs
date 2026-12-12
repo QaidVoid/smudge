@@ -101,6 +101,10 @@ impl TextInput {
 }
 
 impl Widget for TextInput {
+    fn laid_out(&mut self, rect: Rect, content: Rect) {
+        self.chrome.layout(rect, content);
+    }
+
     fn writing_direction_changed(&mut self, direction: WritingDirection) {
         if self.chrome.set_direction(direction) {
             self.placeholder.get_mut().invalidate_style();
@@ -184,11 +188,8 @@ impl Widget for TextInput {
     /// text or the placeholder, in that order.
     ///
     /// The caret is a child node of the input, so the display list keeps it
-    /// after these ops. Painting also records the content box, which the
-    /// pointer handlers and the next edit read, and places the caret against
-    /// it. An edit has placed the caret already, so this only moves it when
-    /// the box itself changed, and the caret node reads the placed geometry
-    /// when it repaints.
+    /// after these ops. Layout and edits have already placed the caret and
+    /// resolved the scrolling offset for this paint.
     ///
     /// # Panics
     ///
@@ -197,16 +198,8 @@ impl Widget for TextInput {
     /// which the paint pass cannot do.
     fn paint_inside(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
         let color = self.text_color(cx);
-        let inset = Point {
-            x: cx.content.x0 - cx.rect.x0,
-            y: cx.content.y0 - cx.rect.y0,
-        };
-        self.chrome.painted.set(Some((cx.content, color, inset)));
-        self.chrome.editor.set_view_width(cx.content.width(), false);
-        let (scroll_x, scroll_y) = self.chrome.place(cx.content, color);
-        self.chrome
-            .line_height
-            .set(self.style.size * self.style.line_height);
+        let scroll_x = self.chrome.scroll_x.get();
+        let scroll_y = self.chrome.scroll_y.get();
         let text_origin = Point {
             x: cx.content.x0 - scroll_x + self.chrome.align_x.get(),
             y: cx.content.y0 - scroll_y + self.chrome.align_y.get(),
@@ -682,7 +675,7 @@ fn apply_ambient_style(input: &mut TextInput, ambient: TextStyle) -> Dirty {
         return Dirty::Clean;
     }
     input.style = ambient;
-    input.chrome.editor.set_style(&input.style);
+    input.chrome.set_style(&input.style);
     input.placeholder.borrow_mut().invalidate_style();
     *input.runs.borrow_mut() = None;
     Dirty::Layout
@@ -718,6 +711,7 @@ fn set_text_align(input: &mut TextInput, align: TextAlign) -> Dirty {
         return Dirty::Clean;
     }
     input.chrome.align.set(align);
+    input.chrome.place_before_paint();
     Dirty::Layout
 }
 
@@ -840,7 +834,7 @@ fn apply_font_generation(input: &mut TextInput, generation: u64) -> Dirty {
         return Dirty::Clean;
     }
     input.font_generation = generation;
-    input.chrome.editor.set_style(&input.style);
+    input.chrome.set_style(&input.style);
     input.placeholder.borrow_mut().invalidate_style();
     *input.runs.borrow_mut() = None;
     Dirty::Layout

@@ -149,6 +149,34 @@ fn layout_handler() {
 }
 
 #[test]
+fn widget_layout_hook() {
+    use smudge::core::geometry::Rect;
+    use smudge::core::paint::PaintOp;
+    use smudge::core::widget::{PaintCx, Widget};
+
+    #[derive(Default)]
+    struct InsetMarker {
+        content: Rect,
+    }
+
+    impl Widget for InsetMarker {
+        fn laid_out(&mut self, _rect: Rect, content: Rect) {
+            self.content = content;
+        }
+
+        fn paint(&self, _cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
+            out.push(PaintOp::FillRect {
+                rect: self.content,
+                radius: Corners::ZERO,
+                color: Color::rgb(48, 99, 190),
+            });
+        }
+    }
+
+    let marker = Element::new(InsetMarker::default()).padding(px(6.0));
+}
+
+#[test]
 fn sideways() {
     use smudge::widgets::{ScrollAxis, ScrollExt};
     

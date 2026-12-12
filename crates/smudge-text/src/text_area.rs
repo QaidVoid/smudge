@@ -130,6 +130,10 @@ impl TextArea {
 }
 
 impl Widget for TextArea {
+    fn laid_out(&mut self, rect: Rect, content: Rect) {
+        self.chrome.layout(rect, content);
+    }
+
     fn writing_direction_changed(&mut self, direction: WritingDirection) {
         if self.chrome.set_direction(direction) {
             self.placeholder.get_mut().invalidate_style();
@@ -193,19 +197,8 @@ impl Widget for TextArea {
     /// which the paint pass cannot do.
     fn paint_inside(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
         let color = self.text_color(cx);
-        let inset = Point {
-            x: cx.content.x0 - cx.rect.x0,
-            y: cx.content.y0 - cx.rect.y0,
-        };
-        self.chrome.painted.set(Some((cx.content, color, inset)));
-        // The body measured the text at this width already; a layout that
-        // gave the body another width than the content box still paints
-        // the text wrapped to the box it shows in.
-        self.chrome.editor.set_view_width(cx.content.width(), true);
-        let (scroll_x, scroll_y) = self.chrome.place(cx.content, color);
-        self.chrome
-            .line_height
-            .set(self.style.size * self.style.line_height);
+        let scroll_x = self.chrome.scroll_x.get();
+        let scroll_y = self.chrome.scroll_y.get();
         let text_origin = Point {
             x: cx.content.x0 - scroll_x,
             y: cx.content.y0 - scroll_y,
@@ -473,6 +466,12 @@ impl Widget for Body {
             editor.set_wrap_width(Some(width.max(0.0)));
         }
         let height = editor.layout_size().height;
+        // This is a trial width. A pass that keeps the area's box will not
+        // call laid_out, so it must still leave the visible editor wrapped
+        // to the actual width it used before this measure.
+        if let Some((content, _)) = self.chrome.laid_out.get() {
+            editor.set_view_width(content.width(), true);
+        }
         self.measured.set(height);
         Some(Size {
             width: offered.unwrap_or(0.0).max(0.0),
@@ -684,7 +683,7 @@ fn apply_ambient_style(area: &mut TextArea, ambient: TextStyle) -> Dirty {
         return Dirty::Clean;
     }
     area.style = ambient;
-    area.chrome.editor.set_style(&area.style);
+    area.chrome.set_style(&area.style);
     area.placeholder.borrow_mut().invalidate_style();
     *area.runs.borrow_mut() = None;
     area.relayout_if_resized();
@@ -749,15 +748,15 @@ fn set_placeholder(area: &mut TextArea, text: String) -> Dirty {
 }
 
 /// The number of lines one page of the area holds, from the content box and
-/// the line height the last paint measured.
+/// the current line height.
 ///
 /// A page is at least one line, so a page key moves even inside a squashed
 /// area or before the first paint.
 fn visible_lines(chrome: &InputChrome) -> isize {
     let content = chrome
-        .painted
+        .laid_out
         .get()
-        .map(|(content, _, _)| content.height())
+        .map(|(content, _)| content.height())
         .unwrap_or(0.0);
     let line = chrome.line_height.get().max(1.0);
     ((content / line) as isize).max(1)
@@ -930,7 +929,7 @@ fn apply_font_generation(area: &mut TextArea, generation: u64) -> Dirty {
         return Dirty::Clean;
     }
     area.font_generation = generation;
-    area.chrome.editor.set_style(&area.style);
+    area.chrome.set_style(&area.style);
     area.placeholder.borrow_mut().invalidate_style();
     *area.runs.borrow_mut() = None;
     area.relayout_if_resized();

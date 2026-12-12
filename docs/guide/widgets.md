@@ -267,7 +267,36 @@ let section = column()
     .on_layout(move |rect| tops.update(|tops| tops.push(rect.y0)));
 ```
 
-The rectangle leaves out the scroll offsets of the views around the node, so scrolling runs nothing, and the distance between two nodes inside a view is their distance in its content. A signal the handler writes lands in the next frame.
+The rectangle leaves out the scroll offsets of the views around the node, so scrolling runs nothing, and the distance between two nodes inside a view is their distance in its content. A signal the handler writes lands in the same frame. If it moves another node, layout and the handlers run again. Smudge caps these rounds to stop a layout feedback loop.
+
+A custom widget can implement `Widget::laid_out` for work that depends on the actual content box, such as updating an editor's wrap width before it paints. This hook also runs when padding changes but the outer rectangle does not. An element's `on_layout` handler does not replace the widget hook:
+
+```rust
+use smudge::core::geometry::Rect;
+use smudge::core::paint::PaintOp;
+use smudge::core::widget::{PaintCx, Widget};
+
+#[derive(Default)]
+struct InsetMarker {
+    content: Rect,
+}
+
+impl Widget for InsetMarker {
+    fn laid_out(&mut self, _rect: Rect, content: Rect) {
+        self.content = content;
+    }
+
+    fn paint(&self, _cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
+        out.push(PaintOp::FillRect {
+            rect: self.content,
+            radius: Corners::ZERO,
+            color: Color::rgb(48, 99, 190),
+        });
+    }
+}
+
+let marker = Element::new(InsetMarker::default()).padding(px(6.0));
+```
 
 ### Scrolling sideways
 

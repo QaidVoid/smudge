@@ -436,3 +436,134 @@ fn a_node_cut_off_by_a_clip_damages_the_pixels_the_clip_edge_passes_through() {
         "a node the clip cuts off still damages the pixel row the clip edge passes through"
     );
 }
+
+struct ParentColorMark;
+
+impl Widget for ParentColorMark {
+    fn uses_parent_text_color(&self) -> bool {
+        true
+    }
+
+    fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
+        out.push(PaintOp::FillRect {
+            rect: cx.rect,
+            radius: Corners::ZERO,
+            color: cx
+                .parent_text_color
+                .map_or(Color::BLACK, |color| color.resolve(cx.theme)),
+        });
+    }
+}
+
+fn marker_colors(tree: &WidgetTree) -> Vec<Color> {
+    let mut list = DisplayList::new();
+    tree.build_display_list(&mut list);
+    list.items()
+        .iter()
+        .filter_map(|item| match item {
+            DisplayItem::Op(PaintOp::FillRect { color, .. }) => Some(*color),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_retained_color_dependent_widget_repaints_when_its_parent_changes() {
+    use crate::style::Position;
+
+    let red = Color::rgb(200, 30, 40);
+    let blue = Color::rgb(30, 80, 200);
+    let mut tree = WidgetTree::new();
+    let root = tree.insert(None, Box::new(Panel), packing());
+    let container = |color: Color| {
+        let mut style = fixed(70.0, 30.0);
+        style.layout.position = Position::Absolute;
+        style.paint.text_color = Some(color.into());
+        style
+    };
+    let first = tree.insert(Some(root), Box::new(Panel), container(red));
+    let second = tree.insert(Some(root), Box::new(Panel), container(blue));
+    let child = tree.insert(Some(first), Box::new(ParentColorMark), fixed(20.0, 20.0));
+    let mut damage = DamageAccumulator::new();
+    tree.layout(VIEWPORT);
+    paint_frame(&mut tree, &mut damage);
+    let rect = tree.rect(child);
+    assert_eq!(marker_colors(&tree), [red]);
+
+    tree.move_subtree(child, second, 0);
+    tree.finish_kept_moves();
+    tree.layout(VIEWPORT);
+    paint_frame(&mut tree, &mut damage);
+    assert_eq!(tree.rect(child), rect, "geometry stays exactly the same");
+    assert_eq!(
+        marker_colors(&tree),
+        [blue],
+        "the retained node paints with its new parent's color"
+    );
+}
+
+#[test]
+fn an_overlay_root_does_not_read_its_hosts_text_color() {
+    use crate::geometry::Point;
+    use crate::reactive::RwSignal;
+    use crate::tree::overlay::{Layer, Opening, Placement};
+
+    let red = Color::rgb(200, 30, 40);
+    let mut tree = WidgetTree::new();
+    let mut host_style = packing();
+    host_style.paint.text_color = Some(red.into());
+    let host = tree.insert(None, Box::new(Panel), host_style);
+    let open = tree.owner(host).unwrap().with(|| RwSignal::new(true));
+    tree.insert_overlay(
+        host,
+        None,
+        Box::new(ParentColorMark),
+        fixed(20.0, 20.0),
+        Opening {
+            placement: Placement::Window(Point::default()),
+            open,
+            passes_pointer: false,
+            layer: Layer::Popup,
+        },
+    );
+    let mut damage = DamageAccumulator::new();
+    tree.layout(VIEWPORT);
+    paint_frame(&mut tree, &mut damage);
+    assert_eq!(
+        marker_colors(&tree),
+        [Color::BLACK],
+        "an overlay starts a separate paint tree"
+    );
+}
+
+#[test]
+fn clipped_nodes_do_not_resolve_parent_colors_before_they_paint() {
+    use crate::animation::Spring;
+    use crate::theme::{ColorToken, Theme};
+
+    let custom = ColorToken("baseline-hidden-parent-text");
+    let red = Color::rgb(180, 30, 55);
+    let mut tree = WidgetTree::new();
+    let root = tree.insert(None, Box::new(Panel), packing());
+    let mut hidden = fixed(45.0, 35.0);
+    hidden.layout.hidden = true;
+    hidden.paint.text_color = Some(custom.into());
+    let parent = tree.insert(Some(root), Box::new(Panel), hidden);
+    tree.set_transition(parent, Spring::SMOOTH);
+    tree.insert(Some(parent), Box::new(ParentColorMark), fixed(20.0, 20.0));
+    let mut damage = DamageAccumulator::new();
+    tree.layout(VIEWPORT);
+    paint_frame(&mut tree, &mut damage);
+    assert!(
+        marker_colors(&tree).is_empty(),
+        "the hidden subtree never paints"
+    );
+
+    let mut theme = Theme::light();
+    theme.colors.insert(custom.0, red);
+    tree.set_theme(theme);
+    tree.apply_layout(parent, |layout| layout.hidden = false);
+    tree.layout(VIEWPORT);
+    paint_frame(&mut tree, &mut damage);
+    assert_eq!(marker_colors(&tree), [red]);
+}

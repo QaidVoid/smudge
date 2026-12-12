@@ -21,6 +21,7 @@ use smudge_core::paint::GlyphRun;
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{Edges, Length, WritingDirection, px};
+use smudge_core::theme::{ColorToken, ColorValue};
 use smudge_core::timer::{self, TimerHandle};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Widget};
@@ -48,15 +49,6 @@ pub(crate) const CARET_WIDTH: f32 = 1.0;
 /// How opaque the selection is drawn, out of 255.
 pub(crate) const SELECTION_ALPHA: u8 = 96;
 
-/// What the caret node paints, placed by the editing widget.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct CaretPaint {
-    /// The caret's rectangle in paint coordinates.
-    pub(crate) rect: Rect,
-    /// The color the caret draws with.
-    pub(crate) color: Color,
-}
-
 /// A key handler that runs before the field edits, outside composition.
 pub(crate) type KeyFirst = Box<dyn FnMut(&KeyEvent) -> Handled>;
 
@@ -70,14 +62,10 @@ pub(crate) struct InputChrome {
     /// Bumped whenever the editor's state changed, so the widget repaints
     /// and reports a new caret even when the text did not change.
     pub(crate) edits: RwSignal<u64>,
-    /// What the caret node paints, placed by an edit before the frame
-    /// paints and again by the widget's paint against the box it just
-    /// painted.
-    ///
-    /// The caret node reads this when it paints, so repainting it after the
-    /// widget places the caret draws the new place rather than a frame
-    /// later.
-    pub(crate) caret: RwSignal<Option<CaretPaint>>,
+    /// The caret rectangle in paint coordinates, placed by layout or an edit.
+    pub(crate) caret: RwSignal<Option<Rect>>,
+    /// The ambient text color the caret uses if the field has no explicit one.
+    caret_color: RwSignal<ColorValue>,
     /// The blink phase: `true` while the caret shows.
     pub(crate) caret_on: RwSignal<bool>,
     /// Whether the widget holds the keyboard focus.
@@ -86,15 +74,10 @@ pub(crate) struct InputChrome {
     /// widget holds the focus and the window holds the input focus, as
     /// [`InputChrome::track_active`] last saw it.
     pub(crate) active: Cell<bool>,
-    /// The widget's content box in paint coordinates, the color its caret
-    /// drew with and the box's origin relative to the widget's rectangle, as
-    /// the last paint left them, or `None` before the first paint.
-    ///
-    /// The pointer handlers read the origin to turn positions relative to
-    /// the widget into the editor's coordinates, and an edit places the
-    /// caret against the box before the frame paints, so the caret moves in
-    /// the same frame as the text.
-    pub(crate) painted: Cell<Option<(Rect, Color, Point)>>,
+    /// The content box in paint coordinates and its inset from the widget,
+    /// as the last layout left them. Presses use the inset to reach editor
+    /// coordinates and editors use the box to place their caret.
+    pub(crate) laid_out: Cell<Option<(Rect, Point)>>,
     /// The physical horizontal scroll offset. Negative values bring left
     /// overflow into view in a right-to-left field.
     pub(crate) scroll_x: Cell<f32>,
@@ -117,8 +100,7 @@ pub(crate) struct InputChrome {
     /// does: a one-line input keeps its first line at the top even while a
     /// preedit holds a line break.
     pub(crate) scrolls_vertically: bool,
-    /// The height of one line of the text, as the last paint measured it.
-    /// Zero before the first paint.
+    /// The height of a line in the field's current text style.
     pub(crate) line_height: Cell<f32>,
     /// Whether the pointer is held down on the widget, which turns moves
     /// into selection extensions.
@@ -207,17 +189,21 @@ impl InputChrome {
             editor,
             edits: RwSignal::new(0),
             caret: RwSignal::new(None),
+            caret_color: RwSignal::new(ColorToken::TEXT.into()),
             caret_on: RwSignal::new(true),
             focused: RwSignal::new(false),
             active: Cell::new(false),
-            painted: Cell::new(None),
+            laid_out: Cell::new(None),
             scroll_x: Cell::new(0.0),
             scroll_y: Cell::new(0.0),
             align: Cell::new(TextAlign::Start),
             align_x: Cell::new(0.0),
             align_y: Cell::new(0.0),
             scrolls_vertically: multi_line,
-            line_height: Cell::new(0.0),
+            line_height: Cell::new({
+                let style = TextStyle::default();
+                style.size * style.line_height
+            }),
             dragging: Cell::new(false),
             last_click: Cell::new(None),
             blink: RefCell::new(None),
@@ -300,23 +286,52 @@ impl InputChrome {
         }
         self.scroll_x.set(0.0);
         self.follow_caret.set(true);
-        if let Some((content, color, _)) = self.painted.get() {
+        if let Some((content, _)) = self.laid_out.get() {
             self.editor
                 .set_view_width(content.width(), self.scrolls_vertically);
-            self.place(content, color);
+            self.place(content);
         }
         true
     }
 
-    /// Scrolls the text so the caret stays inside `content`, reports what
-    /// the caret node paints, and returns the scroll that was applied.
+    /// Updates editor metrics and the ambient paint color before the next paint.
+    pub(crate) fn set_style(&self, style: &TextStyle) {
+        self.line_height.set(style.size * style.line_height);
+        if self.caret_color.read(|color| *color) != style.color {
+            self.caret_color.set(style.color);
+        }
+        self.editor.set_style(style);
+        self.place_before_paint();
+    }
+
+    /// Applies the actual content width, then positions text and caret.
+    pub(crate) fn layout(&self, rect: Rect, content: Rect) {
+        // Hiding a field gives it an empty box. Keep its last useful
+        // geometry so bringing it back does not change the editor's scroll.
+        if rect.is_empty() {
+            return;
+        }
+        self.laid_out.set(Some((
+            content,
+            Point {
+                x: content.x0 - rect.x0,
+                y: content.y0 - rect.y0,
+            },
+        )));
+        self.editor
+            .set_view_width(content.width(), self.scrolls_vertically);
+        self.place(content);
+    }
+
+    /// Scrolls the text so the caret stays inside `content`, reports where
+    /// the caret node paints.
     ///
     /// Each axis is nudged only as far as the caret needs, and never past
     /// the ends of the text. Text that fits leaves the range empty, so the
     /// scroll stays at zero. After a wheel, the scroll is only kept within
     /// the text until the caret changes again. The report is written only
     /// when it changes, so an idle field asks for no frames.
-    pub(crate) fn place(&self, content: Rect, color: Color) -> (f32, f32) {
+    fn place(&self, content: Rect) {
         let rtl = self.editor.direction() == WritingDirection::RightToLeft;
         let caret = self.editor.field_caret(CARET_WIDTH);
         let follow = caret.filter(|_| self.follow_caret.get());
@@ -359,20 +374,16 @@ impl InputChrome {
             } else {
                 local_x
             };
-            CaretPaint {
-                rect: Rect::new(
-                    content.x0 + x + align.x,
-                    content.y0 + caret.y0 - scroll_y + align.y,
-                    content.x0 + x + CARET_WIDTH + align.x,
-                    content.y0 + caret.y1 - scroll_y + align.y,
-                ),
-                color,
-            }
+            Rect::new(
+                content.x0 + x + align.x,
+                content.y0 + caret.y0 - scroll_y + align.y,
+                content.x0 + x + CARET_WIDTH + align.x,
+                content.y0 + caret.y1 - scroll_y + align.y,
+            )
         });
         if self.caret.read(|current| *current) != paint {
             self.caret.set(paint);
         }
-        (scroll_x, scroll_y)
     }
 
     /// Returns the physical horizontal scroll range and the maximum vertical
@@ -425,7 +436,7 @@ impl InputChrome {
 
     /// Projects the editor's input method anchor into paint coordinates.
     pub(crate) fn ime_area(&self) -> Option<Rect> {
-        let (content, _, _) = self.painted.get()?;
+        let (content, _) = self.laid_out.get()?;
         let area = self.editor.ime_area();
         let x = content.x0 - self.scroll_x.get() + self.align_x.get();
         let y = content.y0 - self.scroll_y.get() + self.align_y.get();
@@ -445,14 +456,11 @@ impl InputChrome {
         ))
     }
 
-    /// Places the caret against the last painted content box, for an edit
-    /// that lands before the frame paints.
-    ///
-    /// Before the first paint there is nothing to place against, and the
-    /// first paint places the caret itself.
+    /// Places the caret against the last laid-out content box after an edit.
+    /// The first layout places it if the editor has no geometry yet.
     pub(crate) fn place_before_paint(&self) {
-        if let Some((content, color, _)) = self.painted.get() {
-            self.place(content, color);
+        if let Some((content, _)) = self.laid_out.get() {
+            self.place(content);
         }
     }
 }
@@ -466,11 +474,8 @@ fn blink_timer(on: RwSignal<bool>) -> TimerHandle {
 
 /// A widget that paints the caret of a focused editing widget.
 ///
-/// The editing widget places the caret and reports whether it is shown. The
-/// caret reads the placed geometry when it paints, so paint order alone
-/// decides whether it sees the geometry of the box this frame painted. A
-/// blink writes one signal, repaints one small node, and damages its
-/// rectangle alone.
+/// An edit or a layout round places the caret before either node paints.
+/// A blink still repaints only this node and damages its rectangle alone.
 pub(crate) struct Caret {
     /// The state the editing widget placed the caret in.
     chrome: Rc<InputChrome>,
@@ -480,25 +485,28 @@ pub(crate) struct Caret {
 }
 
 impl Widget for Caret {
-    fn paint(&self, _cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
-        if !self.shown {
-            return;
-        }
-        if let Some(paint) = self.chrome.caret.read(|paint| *paint) {
+    fn uses_parent_text_color(&self) -> bool {
+        true
+    }
+
+    fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
+        if self.shown
+            && let Some(rect) = self.chrome.caret.read(|rect| *rect)
+        {
+            let color = cx
+                .parent_text_color
+                .unwrap_or_else(|| self.chrome.caret_color.read(|color| *color));
             out.push(PaintOp::FillRect {
-                rect: paint.rect,
+                rect,
                 radius: Corners::ZERO,
-                color: paint.color,
+                color: color.resolve(cx.theme),
             });
         }
     }
 }
 
-/// Repaints the caret node after the widget placed it somewhere new.
-///
-/// The node reads the placed geometry itself, so the signal is only what
-/// tells it that an edit moved the caret while the node stayed clean.
-fn apply_caret_paint(_caret: &mut Caret, _paint: Option<CaretPaint>) -> Dirty {
+/// A change in the caret rectangle or its ambient color repaints the caret.
+fn apply_caret_paint(_caret: &mut Caret, _paint: (Option<Rect>, ColorValue)) -> Dirty {
     Dirty::Paint
 }
 
@@ -520,13 +528,9 @@ struct CaretShownKey;
 /// Builds the caret node of one editing widget.
 ///
 /// The node measures nothing and lies along the widget's bottom edge from its
-/// left side to its right, so a resize that changes the width or moves the
-/// bottom edge changes its rectangle and marks it for painting with the
-/// widget. Reading the placed state when it paints puts the caret at the new
-/// place on that frame when the widget paints first. A line has no inside, so
-/// the node stays out of the hit test the widget's interior belongs to. The
-/// caret node paints from the placed state, so moving the caret never runs
-/// the layout engine.
+/// left side to its right. A line has no inside, so the node stays out of
+/// the hit test. It reads geometry placed by layout or edits, so moving the
+/// caret by itself never runs the layout engine.
 pub(crate) fn caret_node(chrome: &Rc<InputChrome>) -> Element<Caret> {
     let paint_chrome = Rc::clone(chrome);
     let shown_chrome = Rc::clone(chrome);
@@ -543,7 +547,7 @@ pub(crate) fn caret_node(chrome: &Rc<InputChrome>) -> Element<Caret> {
     })
     .bind(
         CaretPaintKey,
-        move || paint_chrome.caret.get(),
+        move || (paint_chrome.caret.get(), paint_chrome.caret_color.get()),
         apply_caret_paint,
     )
     .bind(
@@ -626,9 +630,9 @@ pub(crate) fn handle_release(chrome: &InputChrome, _position: Point) {
 /// own coordinates.
 pub(crate) fn layout_position(chrome: &InputChrome, position: Point) -> (f32, f32) {
     let origin = chrome
-        .painted
+        .laid_out
         .get()
-        .map(|(_, _, inset)| inset)
+        .map(|(_, inset)| inset)
         .unwrap_or_default();
     (
         position.x - origin.x + chrome.scroll_x.get() - chrome.align_x.get(),
@@ -644,7 +648,7 @@ pub(crate) fn layout_position(chrome: &InputChrome, position: Point) -> (f32, f3
 /// that cannot move the text, because it fits or already sits at its limit
 /// in the wheel's direction, is not handled, so it reaches the ancestors.
 pub(crate) fn handle_wheel(chrome: &InputChrome, delta: Point) -> Handled {
-    let Some((content, _, _)) = chrome.painted.get() else {
+    let Some((content, _)) = chrome.laid_out.get() else {
         return Handled::No;
     };
     let (horizontal, max_y) = chrome.scroll_limits(content);

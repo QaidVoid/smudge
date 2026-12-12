@@ -2146,3 +2146,226 @@ fn a_click_that_waited_for_its_hold_keeps_its_press_time() {
         "the second click sits outside the double-click time of the hold's press"
     );
 }
+
+/// Finds the solid caret pixels, without rendering another frame. The empty
+/// field has no text or selection that could use this color.
+fn first_frame_caret_bounds(harness: &Harness, color: Color) -> Option<Rect> {
+    let mut bounds: Option<Rect> = None;
+    for y in 0..100 {
+        for x in 0..160 {
+            if harness.pixel(x, y) == Some([color.r, color.g, color.b, color.a]) {
+                let pixel = Rect::new(x as f32, y as f32, x as f32 + 1.0, y as f32 + 1.0);
+                bounds = Some(bounds.map_or(pixel, |bounds| bounds.union(pixel)));
+            }
+        }
+    }
+    bounds
+}
+
+#[test]
+fn a_visible_blink_uses_the_layout_of_the_same_frame() {
+    use smudge_core::style::{Edges, Length, WritingDirection};
+
+    let marker = Color::rgb(242, 32, 139);
+    for direction in [WritingDirection::LeftToRight, WritingDirection::RightToLeft] {
+        let height = RwSignal::new(30.0);
+        let mut harness = Harness::new(160.0, 100.0, 1.0, {
+            let height = height.clone();
+            move || {
+                let height = height.clone();
+                panel().child(
+                    text_input(RwSignal::new(String::new()))
+                        .writing_direction(direction)
+                        .text_color(marker)
+                        .absolute()
+                        .inset(Edges {
+                            left: px(15.0),
+                            right: px(15.0),
+                            bottom: px(5.0),
+                            ..Edges::all(Length::auto())
+                        })
+                        .height(move || px(height.get())),
+                )
+            }
+        });
+        harness.frame();
+        harness.click(Point { x: 80.0, y: 77.0 });
+        harness.settle();
+        let before = first_frame_caret_bounds(&harness, marker).expect("initial visible caret");
+        harness.advance(BLINK);
+        assert!(
+            first_frame_caret_bounds(&harness, marker).is_none(),
+            "blink hid the caret"
+        );
+        height.set(72.0);
+        harness.advance(BLINK);
+        let after = first_frame_caret_bounds(&harness, marker).expect("the blink shows the caret");
+        assert!(
+            after.y0 < before.y0 - 12.0,
+            "{direction:?}: the first visible frame moves the caret with the field: {before:?} -> {after:?}"
+        );
+    }
+}
+
+#[test]
+fn focus_and_padding_changes_use_the_new_caret_geometry_on_the_first_frame() {
+    use smudge_core::style::WritingDirection;
+    let marker = Color::rgb(242, 32, 139);
+    for direction in [WritingDirection::LeftToRight, WritingDirection::RightToLeft] {
+        let mount = |padding: RwSignal<f32>| {
+            let mut h = Harness::new(160.0, 100.0, 1.0, move || {
+                let padding = padding.clone();
+                panel().child(
+                    text_input(RwSignal::new(String::new()))
+                        .writing_direction(direction)
+                        .padding(move || px(padding.get()).into())
+                        .width(px(140.0))
+                        .height(px(70.0))
+                        .text_color(marker),
+                )
+            });
+            h.frame();
+            h
+        };
+        let padding = RwSignal::new(3.0);
+        let mut changed = mount(padding.clone());
+        let mut reference = mount(RwSignal::new(20.0));
+        let click = Point { x: 60.0, y: 30.0 };
+        reference.click(click);
+        reference.settle();
+        padding.set(20.0);
+        changed.click(click);
+        changed.frame();
+        let correct =
+            first_frame_caret_bounds(&reference, marker).expect("reference caret is visible");
+        assert_eq!(
+            first_frame_caret_bounds(&changed, marker),
+            Some(correct),
+            "{direction:?}: focus and content-only layout change show the new caret together"
+        );
+    }
+}
+
+#[test]
+fn the_caret_uses_the_same_animated_text_color_on_the_same_frame() {
+    use smudge_core::animation::Spring;
+    use smudge_core::app::{App, AppConfig, RepaintMode};
+    use smudge_core::geometry::Size;
+    use smudge_core::timer::VirtualClock;
+
+    let before = Color::rgb(180, 30, 40);
+    let after = Color::rgb(30, 60, 220);
+    let shade = RwSignal::new(before);
+    let read = shade.clone();
+    let clock = VirtualClock::new(web_time::Instant::now());
+    let mut app = App::with_clock(
+        AppConfig {
+            viewport: Size::new(160.0, 44.0),
+            scale: 1.0,
+            clear_color: Color::WHITE,
+            repaint: RepaintMode::Damage,
+        },
+        clock.clone().into(),
+        move || {
+            text_input(RwSignal::new(String::from("Color")))
+                .autofocus()
+                .text_color(move || read.get().into())
+                .transition(Spring::SMOOTH)
+        },
+    );
+    app.frame();
+    app.frame();
+    shade.set(after);
+    app.frame();
+    clock.advance(Duration::from_millis(50));
+    let output = app.frame();
+    let text = output
+        .list
+        .items()
+        .iter()
+        .find_map(|item| match item {
+            DisplayItem::Op(PaintOp::Glyphs(run)) => Some(run.color),
+            _ => None,
+        })
+        .expect("the app painted text");
+    let caret = output
+        .list
+        .items()
+        .iter()
+        .find_map(|item| match item {
+            DisplayItem::Op(PaintOp::FillRect { rect, color, .. }) if rect.width() <= 1.0 => {
+                Some(*color)
+            }
+            _ => None,
+        })
+        .expect("a visible caret paints");
+    assert_ne!(text, before, "the spring has begun");
+    assert_ne!(text, after, "the spring is still moving");
+    assert_eq!(
+        caret, text,
+        "the same frame resolves one animated color for text and caret"
+    );
+}
+
+#[test]
+fn hiding_and_showing_a_long_input_preserves_its_scroll_position() {
+    let hidden = RwSignal::new(false);
+    let read = hidden.clone();
+    let mut harness = Harness::new(VIEWPORT.0, VIEWPORT.1, 1.0, move || {
+        panel().child(
+            text_input(RwSignal::new("0123456789".repeat(8)))
+                .hidden(move || read.get())
+                .width(px(VIEWPORT.0))
+                .height(px(VIEWPORT.1)),
+        )
+    });
+    harness.frame();
+    focus(&mut harness);
+    harness.press_key(Key::Home);
+    harness.settle();
+    harness.press_key(Key::ArrowRight);
+    harness.press_key(Key::ArrowRight);
+    harness.settle();
+    let (fills, _) = painted(&mut harness);
+    let caret = fills.last().expect("the focused field paints a caret");
+    assert!(
+        caret.x0 > 5.0 && caret.x1 < 50.0,
+        "the caret is inside the first page: {caret:?}"
+    );
+    harness.event(InputEvent::WindowFocus(false));
+    harness.settle();
+    let first_glyph_x = |harness: &mut Harness| {
+        harness
+            .app()
+            .frame()
+            .list
+            .items()
+            .iter()
+            .find_map(|item| match item {
+                DisplayItem::Op(PaintOp::Glyphs(run)) => run.glyphs.first().map(|glyph| glyph.x),
+                _ => None,
+            })
+            .expect("the field painted glyphs")
+    };
+    let first = first_glyph_x(&mut harness);
+    assert!(
+        (0.0..5.0).contains(&first),
+        "the first glyph is not scrolled away: {first}"
+    );
+    let before = harness.png();
+
+    hidden.set(true);
+    harness.frame();
+    assert!(harness.png() != before, "the field was hidden");
+    hidden.set(false);
+    harness.frame();
+    assert_eq!(
+        first_glyph_x(&mut harness),
+        first,
+        "a hidden box cannot pull the caret's scroll into zero width"
+    );
+    assert!(
+        harness.png() == before,
+        "a hidden box cannot pull the caret's scroll into zero width"
+    );
+}

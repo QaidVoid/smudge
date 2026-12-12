@@ -416,6 +416,21 @@ impl Transition {
         moving_background || moving_border || moving_text || !radius_settled || !opacity_settled
     }
 
+    /// Samples the text color without advancing the parent's retained motion.
+    pub(crate) fn sample_text_color(
+        &self,
+        text_color: Option<ColorValue>,
+        theme: &Theme,
+        now: Instant,
+        jump: bool,
+    ) -> Option<ColorValue> {
+        let mut text = self.text;
+        let target = text_color.map(|color| color.resolve(theme));
+        text.update(target, self.spring, now, jump)
+            .0
+            .map(ColorValue::Literal)
+    }
+
     /// The style the node paints with, as the last update left it.
     pub(crate) fn animated(&self) -> &Style {
         &self.animated
@@ -493,7 +508,7 @@ impl Presence {
 /// One color prop under a spring, in linear sRGB with premultiplied alpha,
 /// so a fade never passes through a darker or a lighter color than its two
 /// ends.
-#[derive(Debug, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 struct ColorTrack {
     /// Whether the node has painted, so a color that appears later fades in
     /// rather than the first paint fading up from nothing.

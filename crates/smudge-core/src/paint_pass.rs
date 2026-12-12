@@ -23,11 +23,43 @@ use crate::damage::DamageAccumulator;
 use crate::geometry::{Corners, Rect};
 use crate::paint::PaintOp;
 use crate::style::shown_opacity;
+use crate::theme::ColorValue;
 use crate::widget::{PaintCx, PaintExternals};
 
 use super::{Dirty, PaintedBounds, WidgetId, WidgetTree};
 
 impl WidgetTree {
+    /// Samples a node's explicit text color independently of paint order.
+    fn sampled_text_color(&self, id: WidgetId) -> Option<ColorValue> {
+        let node = self.nodes.get(id)?;
+        let color = node.resolved.paint.text_color;
+        match &node.transition {
+            Some(transition) => {
+                transition.sample_text_color(color, &self.theme, self.now, self.reduced_motion)
+            }
+            None => color,
+        }
+    }
+
+    /// An opted-in child must repaint alongside a changing color spring.
+    fn mark_animated_text_color_children(&mut self) {
+        if !self.transitions_mounted {
+            return;
+        }
+        for i in 0..self.paint_queue.len() {
+            let id = self.paint_queue[i];
+            if let Some(node) = self.nodes.get(id)
+                && !node.clip.is_empty()
+                && let Some(transition) = node.transition.as_ref()
+                && (node.resolved.paint.text_color.is_some()
+                    || transition.animated().paint.text_color.is_some())
+                && transition.animated().paint.text_color != self.sampled_text_color(id)
+            {
+                self.mark_text_color_children(id);
+            }
+        }
+    }
+
     /// Paints every queued node and adds the pixels each one may have changed
     /// to `damage`.
     ///
@@ -71,6 +103,7 @@ impl WidgetTree {
     ///
     /// Returns the number of nodes painted.
     pub(crate) fn paint(&mut self, damage: &mut DamageAccumulator) -> u32 {
+        self.mark_animated_text_color_children();
         let mut painted = 0u32;
         // The queue is taken out while it is walked, because finding a
         // node's rectangle inside its border reads the tree, and it is put
@@ -81,6 +114,16 @@ impl WidgetTree {
                 continue;
             }
             let inside = self.inside_border(id);
+            let parent_text_color = self
+                .nodes
+                .get(id)
+                .filter(|node| {
+                    !node.clip.is_empty()
+                        && node.widget.uses_parent_text_color()
+                        && !self.is_overlay_root(id)
+                })
+                .and_then(|node| node.parent)
+                .and_then(|parent| self.sampled_text_color(parent));
             let Some(node) = self.nodes.get_mut(id) else {
                 continue;
             };
@@ -147,6 +190,7 @@ impl WidgetTree {
                     rect: node.paint_rect,
                     content: node.paint_content,
                     style,
+                    parent_text_color,
                     theme: &self.theme,
                     now: self
                         .now

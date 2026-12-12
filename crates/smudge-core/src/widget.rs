@@ -94,6 +94,18 @@ pub trait Widget: Any + type_name::TypeName {
         None
     }
 
+    /// Receives this node's new rectangle and content box before paint.
+    ///
+    /// Both are in the paint coordinates of [`Widget::paint`], so a pure
+    /// scroll does not call this method. A padding or border change that
+    /// moves only the content box does call it. A layout round delivers the
+    /// changes in tree order, in each widget's owner. Signals written here
+    /// settle in the same frame, up to the frame's update-round limit.
+    ///
+    /// The default does nothing. This hook is independent of any
+    /// [`Element::on_layout`](crate::element::Element::on_layout) handler.
+    fn laid_out(&mut self, _rect: Rect, _content: Rect) {}
+
     /// Notifies the widget of its effective writing direction at mount and
     /// when that direction changes. The direction includes subtree overrides.
     /// Before the first layout, a builder override may replace the initial
@@ -101,6 +113,15 @@ pub trait Widget: Any + type_name::TypeName {
     /// again, so it can discard cached direction-dependent measurements or
     /// paint data here. The default does nothing.
     fn writing_direction_changed(&mut self, _direction: WritingDirection) {}
+
+    /// Whether this widget's paint reads its immediate parent's text color.
+    ///
+    /// Opting in populates [`PaintCx::parent_text_color`] and repaints the
+    /// node when that value changes, including during a color transition.
+    /// The default is false.
+    fn uses_parent_text_color(&self) -> bool {
+        false
+    }
 
     /// Appends this widget's paint operations, in paint coordinates.
     ///
@@ -266,6 +287,11 @@ pub struct PaintCx<'a> {
     pub content: Rect,
     /// The node's resolved style.
     pub style: &'a Style,
+    /// The direct paint parent's optional text color, sampled for this frame.
+    /// Filled only when [`Widget::uses_parent_text_color`] opts in. An overlay
+    /// root has no paint parent, even though events may bubble to its host.
+    /// When the parent has no explicit color, the child can use its own.
+    pub parent_text_color: Option<crate::theme::ColorValue>,
     /// The theme that style values which name a token resolve against.
     pub theme: &'a Theme,
     /// The seconds on the app's clock this frame painted at, counted from
@@ -322,6 +348,7 @@ impl<'a> PaintCx<'a> {
             rect,
             content,
             style,
+            parent_text_color: None,
             theme,
             now,
             reduced_motion,

@@ -3961,9 +3961,9 @@ impl<W: Widget> Element<W> {
     /// The rectangle is in paint coordinates, which leave out the scroll
     /// offsets of the views around the node, so scrolling runs nothing, and
     /// two nodes inside the same scroll view measure their distance in its
-    /// content. The handler runs once per frame at most, after the frame's
-    /// layout passes, inside the node's owner. A signal it writes lands in
-    /// the next frame, so whatever reads it lags the layout by a frame. A
+    /// content. The handler runs inside the node's owner after its geometry
+    /// changes in a layout round. A signal it writes settles in the same frame
+    /// and may cause another layout round, under the frame's round limit. A
     /// hidden node lays out empty, so hiding a node runs the handler with
     /// an empty rectangle, and a node that first lays out empty hears
     /// nothing until it gets a rectangle.

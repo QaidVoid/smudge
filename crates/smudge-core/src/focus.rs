@@ -1374,6 +1374,7 @@ impl WidgetTree {
     /// [`WidgetTree::resolve_reveal`].
     fn scroll_focus_into_view(&mut self) {
         self.reveal_focus = true;
+        self.reveal_pending = true;
     }
 
     /// Scrolls the ancestors of the focused node that asked for it so the
@@ -1393,9 +1394,8 @@ impl WidgetTree {
     /// owner with the new offset, and only if that offset changed.
     ///
     /// A focused node that cannot hold the focus, because it or an ancestor
-    /// is hidden or it is disabled, scrolls nothing. The request stays until
-    /// the layout pass clears it, so a settle pass in the same frame can
-    /// apply it again to the geometry it settled.
+    /// is hidden or it is disabled, scrolls nothing. A later pass in this
+    /// frame can reapply the reveals if layout changed the geometry.
     pub(super) fn resolve_reveal(&mut self) {
         if self.reveal_focus
             && let Some(focused) = self.focused.filter(|&id| self.can_hold_focus(id))
@@ -1417,6 +1417,7 @@ impl WidgetTree {
     /// does for the focused node. A later request replaces it.
     pub(crate) fn request_reveal(&mut self, id: WidgetId, rect: Rect) {
         self.reveal_request = Some((id, rect));
+        self.reveal_pending = true;
     }
 
     /// Forgets the reveal request once the frame applied it.

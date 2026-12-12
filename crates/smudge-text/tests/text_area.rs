@@ -1361,3 +1361,14 @@ fn an_area_reports_its_lines_and_where_its_caret_is() {
         .expect("the area reports its selection");
     assert_eq!((moved.anchor.byte, moved.focus.byte), (7, 6));
 }
+
+#[test]
+fn a_visible_blink_draws_the_rewrapped_area_caret_on_the_first_frame() {
+    let (expected, _) = wrapped_area(220.0);
+    let (mut harness, width) = wrapped_area(90.0);
+    harness.advance(BLINK);
+    width.set(220.0);
+    harness.advance(BLINK);
+    harness.assert_matches(&expected);
+    harness.assert_matches_full_repaint();
+}

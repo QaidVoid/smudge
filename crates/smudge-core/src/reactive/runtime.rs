@@ -1201,6 +1201,11 @@ pub(crate) fn running_owner() -> Option<Rc<OwnerData>> {
     })
 }
 
+/// Whether a new flush could run effects left by layout or an update.
+pub(crate) fn has_pending_effects() -> bool {
+    with_runtime(|runtime| !runtime.flushing && !runtime.queue.is_empty())
+}
+
 /// Runs the flush loop and returns whether any effect ran.
 ///
 /// Effects queued by writes made while the loop drains run in the same call.

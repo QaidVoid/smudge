@@ -942,9 +942,9 @@ impl App {
     /// to do. Every binding of this app reports its wake here, and an app on
     /// another part of the thread neither sees this app's wakes nor hides
     /// them. A write made while [`App::frame`] runs its timers, its tick and
-    /// its updates runs no callback, because the frame runs the effects it
-    /// wakes before it lays out; a write made later in the frame, while a
-    /// widget paints, does. See
+    /// its updates or layout runs no callback, because the frame settles the
+    /// effects it wakes before paint. A write made while a widget paints does
+    /// run the callback. See
     /// [`set_wake_callback`](crate::reactive::set_wake_callback) for the
     /// exact rules.
     pub fn set_wake_callback(&self, callback: impl Fn() + 'static) {
@@ -1321,16 +1321,17 @@ impl App {
     /// Panics in debug builds when the update queue does not settle within a
     /// fixed number of rounds, which means applying updates keeps waking a
     /// binding: a mounted child or a widget's bind function writes a signal
-    /// that leads back to the same update. Release builds carry on with the
-    /// state they reached.
+    /// that leads back to the same update. A layout hook can also write back
+    /// to the layout that called it. Release builds carry on with the state
+    /// they reached and request a later frame for any pending work.
     ///
     /// Also panics in debug builds when one binding runs too many times in one
     /// flush, which means it writes a signal that wakes it again, directly or
     /// through another binding. A release build never returns from that frame.
     pub fn frame(&mut self) -> FrameOutput<'_> {
         // The frame runs every effect its channels, its timers, its tick and
-        // its updates wake before it lays out, so reporting those wakes would
-        // only ask the platform for a second frame with nothing to do.
+        // its updates or layout wake before paint, so reporting those wakes
+        // would only ask the platform for a second frame with nothing to do.
         let quiet = QuietWakes::enter(&self._root);
         crate::channel::drain_all(&self.channels);
         timer::fire_due(&self.timers);
@@ -1341,51 +1342,65 @@ impl App {
             tick(now);
         }
 
-        let flush_start = Instant::now();
         let mut rounds = 0u32;
         let mut settled = false;
+        let mut prepared = false;
+        self.stats.layout_ran = false;
+        self.stats.flush = Duration::ZERO;
+        self.stats.layout = Duration::ZERO;
         loop {
             rounds += 1;
+            let flush_start = Instant::now();
             let flushed = reactive::flush();
             let applied = self.queue.apply(&mut self.tree);
-            if !flushed && !applied {
-                settled = true;
-                break;
+            self.stats.flush += flush_start.elapsed();
+
+            // Let mounting and update effects settle before measuring any
+            // intermediate tree. In release a capped frame still lays out
+            // the tree it reached and leaves later updates queued.
+            if (!flushed && !applied) || rounds >= MAX_FLUSH_ROUNDS {
+                if !prepared {
+                    self.tree.finish_exits();
+                    prepared = true;
+                }
+                self.tree.finish_kept_moves();
+                let layout_start = Instant::now();
+                self.stats.layout_ran |= self.tree.layout_round(self.config.viewport);
+                self.stats.layout += layout_start.elapsed();
+                if !flushed
+                    && !applied
+                    && !self.tree.layout_is_dirty()
+                    && !self.queue.has_pending()
+                    && !reactive::runtime::has_pending_effects()
+                {
+                    settled = true;
+                    break;
+                }
             }
-            #[cfg(feature = "devtools")]
             if rounds >= MAX_FLUSH_ROUNDS {
-                crate::reactive::runtime::trace_round_cycle(&self._root);
-            }
-            debug_assert!(
-                rounds < MAX_FLUSH_ROUNDS,
-                "the update queue did not settle in {MAX_FLUSH_ROUNDS} rounds, \
-                 so applying updates keeps waking a binding in a cycle, for \
-                 example through a mounted child or a widget's bind function"
-            );
-            if rounds >= MAX_FLUSH_ROUNDS {
+                #[cfg(feature = "devtools")]
+                reactive::runtime::trace_round_cycle(&self._root);
+                debug_assert!(
+                    rounds < MAX_FLUSH_ROUNDS,
+                    "the update queue did not settle in {MAX_FLUSH_ROUNDS} rounds, \
+                     so applying updates or layout keeps waking a binding in a cycle"
+                );
                 break;
             }
         }
-        self.stats.flush = flush_start.elapsed();
         self.stats.flush_rounds = rounds;
+        self.stats.measure_queries = self.tree.take_measure_queries();
+        if settled {
+            self.tree.finish_reveals();
+        }
         drop(quiet);
         if !settled {
-            // The capped loop left work queued that no frame has run yet.
             self._root.wake();
         }
 
-        // Queued after the flush, so a node a binding repainted in it keeps
-        // the accessibility update its repaint asked for. Exits that ended
-        // at the last paint are removed first.
-        self.tree.finish_exits();
-        self.tree.finish_kept_moves();
+        // Animation-only dirtiness doesn't queue semantics updates. Apply it
+        // only after bindings and layout handlers have marked their changes.
         self.tree.queue_animations();
-
-        let layout_start = Instant::now();
-        self.stats.layout_ran = self.tree.layout(self.config.viewport);
-        self.stats.measure_queries = self.tree.take_measure_queries();
-        self.stats.layout = layout_start.elapsed();
-
         self.damage.clear();
         let paint_start = Instant::now();
         self.stats.nodes_painted = self.tree.paint(&mut self.damage);

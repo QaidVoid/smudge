@@ -88,19 +88,7 @@ impl WidgetTree {
     ///
     /// Panics when a node has no live layout node, which is an internal
     /// invariant: every node in the tree owns exactly one layout node.
-    pub(crate) fn layout(&mut self, viewport: Size) -> bool {
-        self.layout_keeping_reveal(viewport, false)
-    }
-
-    /// Runs [`WidgetTree::layout`], and keeps the focus reveal request,
-    /// including one made during the pass, when `keep_reveal` is set.
-    ///
-    /// A focus that moves during the pass, as an autofocus or a focus trap
-    /// moves it, also keeps its reveal request for one more frame: the
-    /// `on_focus` handler it ran may have written signals that move the
-    /// focused node, and they land only in the next frame's flush.
-    fn layout_keeping_reveal(&mut self, viewport: Size, keep_reveal: bool) -> bool {
-        let focus_before = self.focused;
+    pub(crate) fn layout_round(&mut self, viewport: Size) -> bool {
         let ran = match self.layout_pass(viewport) {
             Some(rects_changed) => {
                 let rects_changed = std::mem::take(&mut self.retained.moved) || rects_changed;
@@ -155,7 +143,13 @@ impl WidgetTree {
         // inside it, and before the frame paints, so no frame shows the
         // focus out of view.
         self.resolve_focus_target();
-        self.resolve_reveal();
+        // A reveal's offset binding may write back without changing layout.
+        // Replaying both focus and explicit reveals on that round would
+        // alternate between their targets and keep waking the binding.
+        if ran || self.reveal_pending {
+            self.reveal_pending = false;
+            self.resolve_reveal();
+        }
         // The focus autofocus set, the hover the refresh above set, and the
         // offsets a follow pin or a reveal wrote, whose moved content can
         // pick up a hover, can carry variant patches that change the layout,
@@ -175,38 +169,93 @@ impl WidgetTree {
             self.resolve_follow();
             self.resolve_reveal();
         }
-        if !keep_reveal && self.focused == focus_before {
-            self.reveal_focus = false;
-        }
-        // The frame applied the request above, with the geometry its passes
-        // left, so it does not ask for another frame.
-        self.clear_reveal_request();
         self.run_layout_handlers();
         ran || settled
     }
 
-    /// Runs the `on_layout` handler of every node the passes of this frame
-    /// moved or resized, once each, with the rectangle the last pass left,
-    /// inside the node's owner.
+    /// Drops the reveals only once the frame has settled their geometry.
+    pub(crate) fn finish_reveals(&mut self) {
+        self.reveal_pending = false;
+        self.reveal_focus = false;
+        self.clear_reveal_request();
+    }
+
+    /// Runs an isolated whole layout for low-level tests, retaining a new
+    /// focus reveal as the standalone pass did before frame settling.
+    #[cfg(test)]
+    pub(crate) fn layout(&mut self, viewport: Size) -> bool {
+        let focus_before = self.focused;
+        let ran = self.layout_round(viewport);
+        if self.focused == focus_before {
+            self.reveal_focus = false;
+        }
+        self.clear_reveal_request();
+        ran
+    }
+
+    /// Delivers this layout round's geometry changes in current tree order.
+    /// Intermediate changes that lead back to the old geometry do not notify.
     fn run_layout_handlers(&mut self) {
-        let mut laid_out = std::mem::take(&mut self.laid_out);
-        let mut seen = std::collections::HashSet::new();
-        laid_out.retain(|id| seen.insert(*id));
-        for id in laid_out {
-            let Some(owner) = self.owner(id).cloned() else {
-                continue;
-            };
+        if self.laid_out.is_empty() {
+            return;
+        }
+        let mut changes = std::mem::take(&mut self.laid_out);
+        let mut previous = std::mem::take(&mut self.layout_previous);
+        for (id, rect, content) in changes.drain(..) {
+            previous.entry(id).or_insert((rect, content));
+        }
+        if let Some(root) = self.root {
+            self.notify_layout_subtree(root, &mut previous);
+        }
+        for index in 0..self.overlays.len() {
+            let root = self.overlays[index].root;
+            self.notify_layout_subtree(root, &mut previous);
+        }
+        previous.clear();
+        self.layout_previous = previous;
+        self.laid_out = changes;
+    }
+
+    /// Walks even hidden descendants, which receive a change to an empty box.
+    fn notify_layout_subtree(
+        &mut self,
+        id: WidgetId,
+        previous: &mut std::collections::HashMap<WidgetId, (Rect, Rect)>,
+    ) {
+        if previous.is_empty() {
+            return;
+        }
+        if let Some((old_rect, old_content)) = previous.remove(&id)
+            && let Some(owner) = self.owner(id).cloned()
+            && let Some(node) = self.nodes.get_mut(id)
+        {
+            let rect = node.paint_rect;
+            let content = node.paint_content;
             owner.with(|| {
-                if let Some(node) = self.nodes.get_mut(id)
+                if rect != old_rect || content != old_content {
+                    node.widget.laid_out(rect, content);
+                }
+                if rect != old_rect
                     && let Some(on_layout) = node
                         .handlers
                         .watchers
                         .as_mut()
                         .and_then(|watchers| watchers.on_layout.as_mut())
                 {
-                    on_layout(node.paint_rect);
+                    on_layout(rect);
                 }
             });
+        }
+        let mut index = 0;
+        while !previous.is_empty()
+            && let Some(child) = self
+                .nodes
+                .get(id)
+                .and_then(|node| node.children.get(index))
+                .copied()
+        {
+            self.notify_layout_subtree(child, previous);
+            index += 1;
         }
     }
 
@@ -222,7 +271,8 @@ impl WidgetTree {
     /// was restored before this pass or taken by an autofocus during it. A
     /// press before that frame drops the reveal as usual.
     pub(crate) fn layout_ahead(&mut self, viewport: Size) {
-        self.layout_keeping_reveal(viewport, true);
+        self.layout_round(viewport);
+        self.clear_reveal_request();
         self.layout_dirty = true;
     }
 
@@ -709,16 +759,10 @@ impl WidgetTree {
             self.pending_damage.push(moved);
         }
         let node = self.nodes.get_mut(id).expect("the id is a live node");
-        if node.paint_rect != paint_rect
-            && node
-                .handlers
-                .watchers
-                .as_ref()
-                .is_some_and(|watchers| watchers.on_layout.is_some())
-        {
-            self.laid_out.push(id);
+        if node.paint_rect != paint_rect || node.paint_content != paint_content {
+            self.laid_out
+                .push((id, node.paint_rect, node.paint_content));
         }
-        let node = self.nodes.get_mut(id).expect("the id is a live node");
         node.rect = rect;
         node.content = content;
         node.clip = clip;

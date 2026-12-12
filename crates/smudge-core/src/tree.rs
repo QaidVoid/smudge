@@ -243,12 +243,12 @@ struct Node {
     scroll_offset: Point,
     /// The signal that pins the node's scroll offset to the end of its
     /// flowing content while it reads `true`, set by the element's builders.
-    /// While it does, [`WidgetTree::layout`] pins the offset after each pass;
+    /// While it does, [`WidgetTree::layout_round`] pins the offset after each pass;
     /// see the resolution in the layout pass module.
     follow: Option<RwSignal<bool>>,
     /// The flowing child the node keeps in place, by index, and how far
     /// below the top of its content box, set by the element's builders.
-    /// [`WidgetTree::layout`] applies it after each pass.
+    /// [`WidgetTree::layout_round`] applies it after each pass.
     pin: Option<(usize, f32)>,
     /// The node's interaction state: hovered, pressed, disabled and focus.
     interaction: Interaction,
@@ -496,9 +496,12 @@ pub(crate) struct WidgetTree {
     /// The painted bounds the next frame must repaint: the nodes removed
     /// since the last frame, and the subtrees a child reorder restacked.
     pending_damage: Vec<PaintedBounds>,
-    /// The nodes with an `on_layout` handler whose rectangle the layout
-    /// passes of this frame changed, in the order they changed.
-    laid_out: Vec<WidgetId>,
+    /// Nodes whose rectangle or content box a layout changed, with the
+    /// geometry before each change. The first entry for a node is the round's
+    /// baseline, even when later passes also moved it.
+    laid_out: Vec<(WidgetId, Rect, Rect)>,
+    /// Reused map of geometry before the current layout round.
+    layout_previous: HashMap<WidgetId, (Rect, Rect)>,
     /// The viewport the last layout pass ran for, or `None` before the first.
     viewport: Option<Size>,
     /// The scale the next layout pass measures at. A widget that sizes itself
@@ -574,6 +577,8 @@ pub(crate) struct WidgetTree {
     /// Whether a focus move asked the next frame to scroll the focused node
     /// into view. The layout of that frame resolves it and clears it.
     reveal_focus: bool,
+    /// A reveal has not yet been applied in this round of the frame.
+    reveal_pending: bool,
     /// A rectangle a node asked to show, relative to the node's rectangle,
     /// until the frame's passes have applied it.
     reveal_request: Option<(WidgetId, Rect)>,
@@ -653,6 +658,7 @@ impl WidgetTree {
             layout_dirty: false,
             pending_damage: Vec::new(),
             laid_out: Vec::new(),
+            layout_previous: HashMap::new(),
             viewport: None,
             scale: 1.0,
             layout_runs: 0,
@@ -678,6 +684,7 @@ impl WidgetTree {
             pending_focus_target: None,
             autofocused: Vec::new(),
             reveal_focus: false,
+            reveal_pending: false,
             reveal_request: None,
             focus_traps: Vec::new(),
             following: Vec::new(),
@@ -1203,6 +1210,9 @@ impl WidgetTree {
         self.mark(new_parent, Dirty::Layout);
         if !same_parent {
             self.refresh_writing_direction(id);
+            if self.nodes[id].widget.uses_parent_text_color() {
+                self.mark(id, Dirty::Paint);
+            }
         }
         self.push_a11y(new_parent);
         self.push_a11y_visible_subtree(id);
@@ -1775,7 +1785,12 @@ impl WidgetTree {
         let became_hidden = resolved.layout.hidden && !node.resolved.layout.hidden;
         let became_visible = !resolved.layout.hidden && node.resolved.layout.hidden;
         let layout_changed = resolved.layout != node.resolved.layout;
+        let text_color_changed = node.transition.is_none()
+            && resolved.paint.text_color != node.resolved.paint.text_color;
         self.nodes[id].resolved = resolved;
+        if text_color_changed {
+            self.mark_text_color_children(id);
+        }
         if layout_changed {
             self.sync_layout_style(id);
         } else {
@@ -1791,6 +1806,22 @@ impl WidgetTree {
         }
         if became_visible {
             self.push_a11y_visible_subtree(id);
+        }
+    }
+
+    /// Repaints only children that opt into the parent's text color.
+    pub(crate) fn mark_text_color_children(&mut self, parent: WidgetId) {
+        let mut i = 0;
+        while let Some(child) = self
+            .nodes
+            .get(parent)
+            .and_then(|node| node.children.get(i))
+            .copied()
+        {
+            if self.nodes[child].widget.uses_parent_text_color() {
+                self.mark(child, Dirty::Paint);
+            }
+            i += 1;
         }
     }
 
@@ -2625,6 +2656,11 @@ impl WidgetTree {
         }
     }
 
+    /// Returns whether any node needs a new layout pass.
+    pub(crate) fn layout_is_dirty(&self) -> bool {
+        self.layout_dirty
+    }
+
     /// Returns how many sizes the layout engine asked widgets for since the
     /// last call, and starts the count again.
     pub(crate) fn take_measure_queries(&mut self) -> u32 {
@@ -2638,11 +2674,6 @@ impl WidgetTree {
     /// Returns the node's dirty flag, or `None` when the id is stale.
     pub(crate) fn dirty(&self, id: WidgetId) -> Option<Dirty> {
         self.nodes.get(id).map(|node| node.dirty)
-    }
-
-    /// Returns whether any node needs a new layout pass.
-    pub(crate) fn layout_is_dirty(&self) -> bool {
-        self.layout_dirty
     }
 
     /// Returns the node's absolute rectangle, or `None` when the id is stale.
