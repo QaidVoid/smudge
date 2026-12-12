@@ -3307,6 +3307,7 @@ dependencies = [
  "png",
  "resvg",
  "roxmltree",
+ "rustix 1.1.5",
  "smudge-core",
  "smudge-test",
  "smudge-widgets",

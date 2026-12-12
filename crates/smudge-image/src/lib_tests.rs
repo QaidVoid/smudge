@@ -515,6 +515,14 @@ impl TestImageFile {
         panic!("all test image file names are taken");
     }
 
+    #[cfg(all(unix, feature = "png"))]
+    pub(super) fn rename_to(mut self, path: &Path) {
+        std::fs::rename(&self.0, path).expect("replace the destination test image");
+        // The caller owns the destination. A parallel test can now claim
+        // the old source name, so this guard must never unlink it again.
+        self.0.clear();
+    }
+
     fn write(file: &mut std::fs::File, bytes: &[u8], seconds: u64) {
         use std::io::Write;
         file.write_all(bytes).expect("write test image");
@@ -526,7 +534,9 @@ impl TestImageFile {
 #[cfg(any(feature = "png", feature = "svg"))]
 impl Drop for TestImageFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        if !self.0.as_os_str().is_empty() {
+            let _ = std::fs::remove_file(&self.0);
+        }
     }
 }
 

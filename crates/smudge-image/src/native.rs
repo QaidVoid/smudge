@@ -40,16 +40,16 @@ pub(super) fn load_file(cache: &Cache, path: PathBuf, format: FileFormat, waiter
     if !waiter.is_live() {
         return;
     }
-    let (path, revision) = match locate(path) {
+    let (path, file, metadata) = match locate(path) {
         Ok(file) => file,
         Err(error) => return waiter.deliver(Err(error)),
     };
-    let Some(revision) = revision else {
+    let Some(revision) = revision(&metadata) else {
         return waiter.deliver(catch_decode(|| {
-            format.decode(&read_file(&path, None, format.max_input())?.0)
+            format.decode(&read_file(file, &metadata, None, format.max_input())?.0)
         }));
     };
-    let key = Key::File(path.clone(), revision, format);
+    let key = Key::File(path, revision, format);
     match cache.request(&key, waiter) {
         Request::Hit(image, waiter) => waiter.deliver(Ok(image)),
         Request::Pending => (),
@@ -59,7 +59,8 @@ pub(super) fn load_file(cache: &Cache, path: PathBuf, format: FileFormat, waiter
             }
             let mut reusable = false;
             let result = catch_decode(|| {
-                let (bytes, unchanged) = read_file(&path, Some(revision), format.max_input())?;
+                let (bytes, unchanged) =
+                    read_file(file, &metadata, Some(revision), format.max_input())?;
                 reusable = unchanged;
                 format.decode(&bytes)
             });
@@ -68,7 +69,7 @@ pub(super) fn load_file(cache: &Cache, path: PathBuf, format: FileFormat, waiter
     }
 }
 
-fn locate(path: PathBuf) -> Result<(PathBuf, Option<Revision>), ImageError> {
+fn locate(path: PathBuf) -> Result<(PathBuf, File, Metadata), ImageError> {
     #[cfg(unix)]
     let path = if path.is_relative() && !path.as_os_str().is_empty() {
         std::env::current_dir().map_err(file_error)?.join(path)
@@ -77,13 +78,56 @@ fn locate(path: PathBuf) -> Result<(PathBuf, Option<Revision>), ImageError> {
     };
     #[cfg(not(unix))]
     let path = std::path::absolute(path).map_err(file_error)?;
-    let metadata = std::fs::metadata(&path).map_err(file_error)?;
+    let (file, metadata) = open_checked(&path)?;
+    Ok((path, file, metadata))
+}
+
+/// Checks the actual open handle, not a potentially different object found
+/// by a pathname lookup before opening.
+fn open_checked(path: &Path) -> Result<(File, Metadata), ImageError> {
+    #[cfg(unix)]
+    let file = {
+        use rustix::fs::{Mode, OFlags};
+
+        // Opening a FIFO with the usual read flags could wait for a writer
+        // before we even get the chance to reject it.
+        let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        #[cfg(not(any(
+            target_os = "espidf",
+            target_os = "horizon",
+            target_os = "l4re",
+            target_os = "redox",
+            target_os = "vita",
+        )))]
+        let flags = flags | OFlags::NOCTTY;
+        let fd = rustix::fs::open(path, flags, Mode::empty())
+            .map_err(|err| file_error(io::Error::from_raw_os_error(err.raw_os_error())))?;
+        File::from(fd)
+    };
+    #[cfg(not(unix))]
+    let file = File::open(path).map_err(file_error)?;
+
+    let metadata = file.metadata().map_err(file_error)?;
     if !metadata.is_file() {
         return Err(ImageError::Unreadable);
     }
-    Ok((path, revision(&metadata)))
+    Ok((file, metadata))
 }
 
+#[cfg(unix)]
+fn revision(metadata: &Metadata) -> Option<Revision> {
+    use std::os::unix::fs::MetadataExt;
+
+    Some(Revision {
+        device: metadata.dev(),
+        inode: metadata.ino(),
+        len: metadata.len(),
+        modified: (metadata.mtime(), metadata.mtime_nsec()),
+        changed: (metadata.ctime(), metadata.ctime_nsec()),
+    })
+}
+
+#[cfg(not(unix))]
 fn revision(metadata: &Metadata) -> Option<Revision> {
     Some(Revision {
         modified: metadata.modified().ok()?,
@@ -92,15 +136,11 @@ fn revision(metadata: &Metadata) -> Option<Revision> {
 }
 
 fn read_file(
-    path: &Path,
+    mut file: File,
+    metadata: &Metadata,
     expected: Option<Revision>,
     max_input: usize,
 ) -> Result<(Vec<u8>, bool), ImageError> {
-    let mut file = File::open(path).map_err(file_error)?;
-    let metadata = file.metadata().map_err(file_error)?;
-    if !metadata.is_file() {
-        return Err(ImageError::Unreadable);
-    }
     if metadata.len() > max_input as u64 {
         return Err(ImageError::TooLarge);
     }
@@ -113,7 +153,6 @@ fn read_file(
         return Err(ImageError::TooLarge);
     }
     let unchanged = expected.is_some()
-        && expected == revision(&metadata)
         && expected
             == file
                 .metadata()
@@ -128,3 +167,7 @@ fn file_error(error: io::Error) -> ImageError {
         _ => ImageError::Unreadable,
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "native_tests.rs"]
+mod tests;

@@ -3,7 +3,7 @@ use std::hash::{BuildHasher, RandomState};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", unix)))]
 use std::time::SystemTime;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -19,7 +19,17 @@ pub(super) enum Key {
     File(PathBuf, Revision, FileFormat),
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct Revision {
+    pub(super) device: u64,
+    pub(super) inode: u64,
+    pub(super) len: u64,
+    pub(super) modified: (i64, i64),
+    pub(super) changed: (i64, i64),
+}
+
+#[cfg(not(any(target_arch = "wasm32", unix)))]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct Revision {
     pub(super) modified: SystemTime,

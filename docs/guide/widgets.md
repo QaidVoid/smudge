@@ -178,11 +178,19 @@ let build = || image(load_svg("assets/save.svg", 24.0))
 ### Workers, cache and the web
 
 Desktop workers read files and decode images. A file load starts in
-`Loading` even when cached. A worker checks the file's modification time
-and size before reusing the pixels. The loader does not watch files. An edit
-that preserves both measurements can reuse old pixels. A byte cache hit is
-ready immediately. Every byte load hashes its full input, so keep and clone
-one source for a large asset you show repeatedly.
+`Loading` even when cached. The worker opens the path and checks that the
+handle names a regular file. On Unix it opens without waiting for a FIFO
+writer. It uses the same handle to read the bytes and checks the file again
+after reading. If it detects a change, it does not cache the result.
+
+On Unix the cache compares the device, inode, size, modification time and
+change time, including subsecond timestamps when the filesystem supplies
+them. These checks usually catch a replacement by rename or a rewrite with the old
+size and modification time. On Windows the cache compares only size and
+modification time, so an edit that preserves both may reuse old pixels.
+The loader does not watch files. A byte cache hit is ready immediately.
+Every byte load hashes its full input, so keep and clone one source for a
+large asset you show repeatedly.
 
 The cache is shared inside one application, including across remounts.
 Concurrent requests for the same image share one decode. It retains up to
