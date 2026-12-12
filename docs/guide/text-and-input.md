@@ -332,7 +332,7 @@ While an input method composes, for example typing pinyin for Chinese or romaji 
 
 ### Clipboard
 
-Copy, cut and paste use the system clipboard on the desktop. On Wayland that needs a compositor with the data-control protocol, or Xwayland; without either, the input falls back to an in-memory clipboard inside the application. In a browser, copy, cut and paste use the browser’s plain-text clipboard events while the canvas has focus. Custom widgets can handle the same actions with `Element::on_clipboard`. Outside a clipboard event, a copy such as one from a button press asks the browser to write the text during the press, and reading the clipboard is unavailable.
+Copy, cut and paste use the system clipboard on the desktop. Wayland uses the compositor's data-control protocol when available. Otherwise, a Wayland window uses its core data device, including on GNOME. Copy on that route needs keyboard focus and a recent input event on the current seat. If neither route is available, Smudge tries the regular desktop clipboard (including Xwayland), then falls back to an in-memory clipboard inside the application. In a browser, copy, cut and paste use the browser’s plain-text clipboard events while the canvas has focus. Custom widgets can handle the same actions with `Element::on_clipboard`. Outside a clipboard event, a copy such as one from a button press asks the browser to write the text during the press, and reading the clipboard is unavailable.
 
 A single-line input flattens line breaks into spaces, so multi-line clipboard content, an input method commit or a write to the signal stays one line, and the input writes that line back to the signal. A paste into a text area keeps the breaks.
 

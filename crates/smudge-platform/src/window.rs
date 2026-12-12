@@ -32,6 +32,10 @@ use winit::raw_window_handle::{
 use winit::window::WindowAttributes;
 use winit::window::{CursorGrabMode, CursorIcon, ResizeDirection, Window, WindowId};
 
+use crate::error::PlatformError;
+use crate::events::EventTranslator;
+use crate::present::{CpuFrames, PresentStats, PresentStatsHandle};
+use crate::renderer::RendererChoice;
 #[cfg(all(
     unix,
     not(any(
@@ -42,11 +46,7 @@ use winit::window::{CursorGrabMode, CursorIcon, ResizeDirection, Window, WindowI
         target_os = "macos"
     ))
 ))]
-use crate::dnd::WaylandDnd;
-use crate::error::PlatformError;
-use crate::events::EventTranslator;
-use crate::present::{CpuFrames, PresentStats, PresentStatsHandle};
-use crate::renderer::RendererChoice;
+use crate::wayland_data_device::WaylandDataDevice;
 #[cfg(feature = "gpu")]
 use smudge_gpu::AdapterSummary;
 
@@ -60,9 +60,8 @@ pub(crate) enum PlatformEvent {
     /// A message waits for the app: ask for a frame when the app has work
     /// only a frame can finish.
     Wake,
-    /// File drags queued on the connection the windowing library reads,
-    /// whose own queue heard nothing of them: the wake exists so the loop
-    /// runs its batch, whose about-to-wait polls the drag client.
+    /// Selection or drag events are ready on the window's Wayland queue,
+    /// so run the loop's about-to-wait even if winit's queue heard nothing.
     #[cfg(all(
         unix,
         not(any(
@@ -73,7 +72,7 @@ pub(crate) enum PlatformEvent {
             target_os = "macos"
         ))
     ))]
-    Dnd,
+    WaylandDataDevice,
     /// A patch arrived: apply it, remount the root through the patched view
     /// and redraw, then answer the builder.
     #[cfg(all(feature = "hot-reload", target_os = "linux"))]
@@ -864,8 +863,7 @@ struct WindowState {
     geometry: Geometry,
     /// The translator that turns window events into input events.
     translator: EventTranslator,
-    /// The client that hears the file drags the windowing library cannot,
-    /// when the display is a Wayland compositor.
+    /// The window's core Wayland data device for drags and selection.
     #[cfg(all(
         unix,
         not(any(
@@ -876,7 +874,7 @@ struct WindowState {
             target_os = "macos"
         ))
     ))]
-    dnd: Option<WaylandDnd>,
+    data_device: Option<WaylandDataDevice>,
     /// The renderer and presentation path the frames go through.
     presenter: Presenter,
     /// What the last present did.
@@ -1164,9 +1162,49 @@ where
             build,
         );
         app.set_window_state(geometry);
+        #[cfg(all(
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        ))]
+        let data_device = {
+            let proxy = self.proxy.clone();
+            WaylandDataDevice::open(&window, move || {
+                let _ = proxy.send_event(PlatformEvent::WaylandDataDevice);
+            })
+        };
         #[cfg(not(target_arch = "wasm32"))]
         app.set_clipboard(
-            crate::clipboard::open().unwrap_or_else(|| Box::new(MemoryClipboard::default())),
+            crate::clipboard::open(|| {
+                #[cfg(all(
+                    unix,
+                    not(any(
+                        target_os = "redox",
+                        target_family = "wasm",
+                        target_os = "android",
+                        target_os = "ios",
+                        target_os = "macos"
+                    ))
+                ))]
+                return data_device.as_ref().map(WaylandDataDevice::clipboard);
+                #[cfg(not(all(
+                    unix,
+                    not(any(
+                        target_os = "redox",
+                        target_family = "wasm",
+                        target_os = "android",
+                        target_os = "ios",
+                        target_os = "macos"
+                    ))
+                )))]
+                None
+            })
+            .unwrap_or_else(|| Box::new(MemoryClipboard::default())),
         );
         #[cfg(target_arch = "wasm32")]
         let browser_clipboard = crate::web_clipboard::BrowserClipboard::default();
@@ -1337,22 +1375,6 @@ where
         };
 
         let frame_period = frame_period(&window);
-        #[cfg(all(
-            unix,
-            not(any(
-                target_os = "redox",
-                target_family = "wasm",
-                target_os = "android",
-                target_os = "ios",
-                target_os = "macos"
-            ))
-        ))]
-        let dnd = {
-            let proxy = self.proxy.clone();
-            crate::dnd::open_for_window(&window, move || {
-                let _ = proxy.send_event(PlatformEvent::Dnd);
-            })
-        };
         Ok(WindowState {
             window,
             app,
@@ -1370,7 +1392,7 @@ where
                     target_os = "macos"
                 ))
             ))]
-            dnd,
+            data_device,
             presenter,
             stats: PresentStats::default(),
             stats_handle: self.options.stats.clone(),
@@ -1863,10 +1885,8 @@ where
                     target_os = "macos"
                 ))
             ))]
-            PlatformEvent::Dnd => {
-                // The wake ran the loop for its about-to-wait alone, which
-                // polls the drag client there; the app hears the drags as
-                // input events.
+            PlatformEvent::WaylandDataDevice => {
+                // About-to-wait polls the data device and delivers its drag input.
             }
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
             PlatformEvent::A11y(event) => self.handle_a11y_event(event),
@@ -2079,8 +2099,8 @@ where
                     target_os = "macos"
                 ))
             ))]
-            if let Some(dnd) = state.dnd.as_mut() {
-                for input in dnd.poll() {
+            if let Some(data_device) = state.data_device.as_ref() {
+                for input in data_device.poll() {
                     state.dispatch(input);
                     if state.needs_frame() {
                         state.window.request_redraw();

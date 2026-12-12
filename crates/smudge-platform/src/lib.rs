@@ -63,8 +63,13 @@ mod color_scheme;
 mod cover;
 #[cfg(feature = "_devtools")]
 mod devtools;
-// Adopting the display the windowing library owns is the one way a file
-// drop can reach the window, and it is one unsafe call.
+// The window data-device client needs the display the compositor already
+// routes focused selection and drag events to, through one unsafe call.
+mod error;
+mod events;
+#[cfg(feature = "gpu")]
+mod gpu;
+pub mod handle;
 #[cfg(all(
     unix,
     not(any(
@@ -76,12 +81,7 @@ mod devtools;
     ))
 ))]
 #[allow(unsafe_code)]
-mod dnd;
-mod error;
-mod events;
-#[cfg(feature = "gpu")]
-mod gpu;
-pub mod handle;
+mod wayland_data_device;
 // Loading a patch library and calling the patched view are unsafe by nature,
 // and the receiver is the one module that does either.
 #[cfg(all(feature = "hot-reload", target_os = "linux"))]

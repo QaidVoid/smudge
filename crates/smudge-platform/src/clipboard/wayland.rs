@@ -39,7 +39,7 @@ use wayland_protocols_wlr::data_control::v1::client::{
 /// The text types a copy offers and a paste accepts, best first.
 ///
 /// A copy serves its text as UTF-8 under every one of them.
-const TEXT_MIMES: [&str; 5] = [
+pub(crate) const TEXT_MIMES: [&str; 5] = [
     "text/plain;charset=utf-8",
     "UTF8_STRING",
     "text/plain",
@@ -53,13 +53,13 @@ const TEXT_MIMES: [&str; 5] = [
 ///
 /// Both block the UI thread, so a compositor or an application that never
 /// answers costs at most this long.
-const READ_TIMEOUT: Duration = Duration::from_secs(1);
+pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The size of each read from the pipe a paste receives its text through.
 const READ_CHUNK: usize = 16 * 1024;
 
 /// The most bytes accepted from an incoming paste offer.
-const READ_LIMIT: usize = 64 * 1024 * 1024;
+pub(crate) const READ_LIMIT: usize = 64 * 1024 * 1024;
 
 /// How long a copy keeps waiting for the pasting application to make room
 /// in its pipe before it gives up on that paste.
@@ -244,7 +244,7 @@ fn dispatch(connection: &Connection, mut queue: EventQueue<State>, mut state: St
 /// Some versions of the system library turn a full socket into a fatal
 /// error that keeps reporting itself as a full socket, so a flush that
 /// still cannot write after `timeout` counts as a failed connection.
-fn flush_within(connection: &Connection, timeout: Duration) -> bool {
+pub(crate) fn flush_within(connection: &Connection, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     let mut had_room = false;
     loop {
@@ -278,15 +278,37 @@ fn flush_within(connection: &Connection, timeout: Duration) -> bool {
 ///
 /// Returns `None` when the writer neither finishes nor closes the pipe
 /// within `timeout`, or when reading fails.
-fn read_to_end(mut pipe: PipeReader, timeout: Duration, limit: usize) -> Option<Vec<u8>> {
+fn read_to_end(pipe: PipeReader, timeout: Duration, limit: usize) -> Option<Vec<u8>> {
+    read_to_end_with(pipe, timeout, limit, None::<fn() -> bool>)
+}
+
+/// Allows the window's data-device queue to dispatch source work during a read.
+/// A text offer on one seat can relay the same application's source on another.
+pub(crate) fn read_to_end_with(
+    mut pipe: PipeReader,
+    timeout: Duration,
+    limit: usize,
+    mut dispatch: Option<impl FnMut() -> bool>,
+) -> Option<Vec<u8>> {
     let deadline = Instant::now() + timeout;
     let mut bytes = Vec::new();
     let mut chunk = [0; READ_CHUNK];
     loop {
         let left = deadline.checked_duration_since(Instant::now())?;
+        let left = if let Some(dispatch) = &mut dispatch {
+            if !dispatch() {
+                return None;
+            }
+            deadline
+                .checked_duration_since(Instant::now())?
+                .min(Duration::from_millis(10))
+        } else {
+            left
+        };
         let left = Timespec::try_from(left).ok()?;
         let mut fds = [PollFd::new(&pipe, PollFlags::IN)];
         match poll(&mut fds, Some(&left)) {
+            Ok(0) if dispatch.is_some() => continue,
             Ok(0) => return None,
             Ok(_) => {}
             Err(Errno::INTR) => continue,
@@ -309,7 +331,7 @@ fn read_to_end(mut pipe: PipeReader, timeout: Duration, limit: usize) -> Option<
 /// A reader that is slow stalls only that thread, not the dispatch thread,
 /// and one that stops reading ends it after [`SEND_STALL`]. See
 /// [`write_within`].
-fn serve(text: Arc<str>, fd: OwnedFd) {
+pub(crate) fn serve(text: Arc<str>, fd: OwnedFd) {
     let _ = std::thread::Builder::new()
         .name("smudge-clipboard-send".into())
         .spawn(move || {
@@ -358,7 +380,7 @@ fn write_within(fd: &OwnedFd, mut bytes: &[u8], stall: Duration) -> bool {
 ///
 /// Invalid UTF-8 is replaced with U+FFFD rather than refusing the paste, so
 /// text from an application that mislabels its encoding still arrives.
-fn decode(bytes: Vec<u8>) -> String {
+pub(crate) fn decode(bytes: Vec<u8>) -> String {
     match String::from_utf8(bytes) {
         Ok(text) => text,
         Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
@@ -371,7 +393,7 @@ fn decode(bytes: Vec<u8>) -> String {
 /// It holds the type's rank in [`TEXT_MIMES`] and the type exactly as the
 /// offer spelled it, because the copying application may compare the type
 /// a paste asks for byte by byte against the ones it advertised.
-struct BestMime(Mutex<Option<(usize, String)>>);
+pub(crate) struct BestMime(Mutex<Option<(usize, String)>>);
 
 impl BestMime {
     /// Returns a record of an offer that advertised no type yet.
@@ -380,7 +402,7 @@ impl BestMime {
     }
 
     /// Records that the offer advertised `mime`.
-    fn advertise(&self, mime: &str) {
+    pub(crate) fn advertise(&self, mime: &str) {
         let Some(rank) = TEXT_MIMES
             .iter()
             .position(|text| text.eq_ignore_ascii_case(mime))
@@ -395,8 +417,14 @@ impl BestMime {
 
     /// Returns the best text type advertised, spelled as the offer spelled
     /// it, or `None` when the offer advertised no text type.
-    fn get(&self) -> Option<String> {
+    pub(crate) fn get(&self) -> Option<String> {
         lock(&self.0).as_ref().map(|(_, mime)| mime.clone())
+    }
+}
+
+impl Default for BestMime {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

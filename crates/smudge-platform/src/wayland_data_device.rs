@@ -1,0 +1,1287 @@
+//! The window's Wayland data devices, for clipboard text and file drags.
+//!
+//! These events reach the client that owns the focused surface or the surface
+//! under a drag. Adopt winit's display and keep our own queue on it. One reader
+//! follows the shared socket and wakes the main loop when our queue has work.
+//! Protocol dispatch does not run app callbacks; the window delivers any drag
+//! events after releasing its borrow of this client.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::hash::{BuildHasher, RandomState};
+use std::io::{ErrorKind, PipeReader, Read};
+use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStringExt;
+use std::path::PathBuf;
+use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::io::Errno;
+use smudge_core::clipboard::Clipboard;
+use smudge_core::geometry::Point;
+use smudge_core::input::InputEvent;
+use wayland_client::backend::{Backend, WaylandError};
+use wayland_client::globals::{GlobalListContents, registry_queue_init};
+use wayland_client::protocol::{
+    wl_callback, wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source,
+    wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_touch,
+};
+use wayland_client::{
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, event_created_child,
+};
+use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+use winit::window::Window;
+
+use crate::clipboard::{
+    BestMime, READ_LIMIT as TEXT_LIMIT, READ_TIMEOUT as TEXT_TIMEOUT, TEXT_MIMES, decode,
+    flush_within, read_to_end_with, serve,
+};
+
+/// The type a file manager offers its file list under.
+const URI_LIST_MIME: &str = "text/uri-list";
+
+/// Private text subtype used to recognize an actual core selection echo.
+const COPY_TAG_PREFIX: &str = "text/x-smudge-selection-";
+
+/// How long a drop waits for the drag source to send its file list.
+const READ_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// How long the reading thread waits before it checks whether its client lives.
+const READ_POLL: Duration = Duration::from_millis(200);
+
+/// The size of each read from the pipe a drop receives its list through.
+const READ_CHUNK: usize = 16 * 1024;
+
+/// The most bytes a received list may grow to before it is abandoned.
+const READ_LIMIT: usize = 1024 * 1024;
+
+/// The latest supported data device manager, with negotiated drag actions.
+const MANAGER_VERSION: u32 = 3;
+
+/// The latest seat version we need, with release for the seat and its inputs.
+const SEAT_VERSION: u32 = 5;
+
+/// A Wayland window's data-device client. Nothing is bound on other displays.
+pub(crate) struct WaylandDataDevice(Rc<RefCell<Client>>);
+
+impl WaylandDataDevice {
+    /// Opens the window's device client when the display offers a manager.
+    pub(crate) fn open(
+        window: &Arc<Window>,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Option<Self> {
+        let RawDisplayHandle::Wayland(handle) = window.display_handle().ok()?.as_raw() else {
+            return None;
+        };
+        let display = handle.display.as_ptr();
+        // SAFETY: Client holds the window until after the reader and all protocol
+        // objects are dropped. The foreign backend does not close winit's display.
+        let backend = unsafe { Backend::from_foreign_display(display.cast()) };
+        let connection = Connection::from_backend(backend);
+        let (globals, queue) = registry_queue_init::<State>(&connection).ok()?;
+        let handle = queue.handle();
+        let manager = globals.bind(&handle, 1..=MANAGER_VERSION, ()).ok()?;
+        let mut state = State {
+            manager: Some(manager),
+            ..State::default()
+        };
+        let registry = globals.registry();
+        for global in globals.contents().clone_list() {
+            if global.interface == wl_seat::WlSeat::interface().name {
+                state.add_seat(registry, global.name, global.version, &handle);
+            }
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let reader = {
+            let connection = connection.clone();
+            let stop = Arc::clone(&stop);
+            std::thread::Builder::new()
+                .name("smudge-data-device".into())
+                .spawn(move || read_socket(connection, wake, stop))
+        };
+        let Ok(reader) = reader else {
+            state.release_all();
+            let _ = connection.flush();
+            return None;
+        };
+        Some(Self(Rc::new(RefCell::new(Client {
+            connection,
+            queue,
+            state,
+            stop,
+            reader: Some(reader),
+            _window: Arc::clone(window),
+        }))))
+    }
+
+    /// The optional core clipboard route; the window continues to own the client.
+    pub(crate) fn clipboard(&self) -> Box<dyn Clipboard> {
+        Box::new(CoreClipboard(Rc::downgrade(&self.0)))
+    }
+
+    /// Dispatches pending protocol events and consumes the window's drag events.
+    pub(crate) fn poll(&self) -> Vec<InputEvent> {
+        let mut client = self.0.borrow_mut();
+        client.dispatch();
+        let Client {
+            state, connection, ..
+        } = &mut *client;
+        state.settle_copies();
+        state.dispatch_drags(connection);
+        let _ = connection.flush();
+        std::mem::take(&mut state.events)
+    }
+}
+
+/// Owns the queue and its reader while the window lives.
+struct Client {
+    /// Shares the connection the windowing library owns.
+    connection: Connection,
+    /// Receives our data and input events alongside winit's queue.
+    queue: EventQueue<State>,
+    /// Dispatch state, accessed only on the main thread.
+    state: State,
+    /// Set before joining the shared socket reader.
+    stop: Arc<AtomicBool>,
+    /// Joined before releasing the protocol objects or the display.
+    reader: Option<JoinHandle<()>>,
+    /// Last field: owns the foreign display until the other fields are dropped.
+    _window: Arc<Window>,
+}
+
+impl Client {
+    /// Dispatches the events already read from the display without waiting.
+    fn dispatch(&mut self) -> bool {
+        if self.queue.dispatch_pending(&mut self.state).is_ok() {
+            true
+        } else {
+            self.state.release_all();
+            false
+        }
+    }
+
+    /// Reads the active seat's text, without waiting on our own selection source.
+    fn paste(&mut self) -> Option<String> {
+        if !self.dispatch() {
+            return None;
+        }
+        self.state.settle_copies();
+        let (offer, mime) = match self.state.focused_seat()?.paste_request()? {
+            PasteRequest::Local(text) => return Some(text.to_string()),
+            PasteRequest::Offer { offer, mime } => (offer, mime),
+        };
+        let (reader, writer) = std::io::pipe().ok()?;
+        offer.receive(mime, writer.as_fd());
+        drop(writer);
+        let deadline = Instant::now() + TEXT_TIMEOUT;
+        if !flush_within(&self.connection, TEXT_TIMEOUT) {
+            return None;
+        }
+        let left = deadline.checked_duration_since(Instant::now())?;
+        // The remote offer can relay one of our other seats' sources on a
+        // compositor with a shared selection. Dispatch send/cancel while waiting
+        // for EOF, but defer drag processing to the window to keep this bounded.
+        read_to_end_with(reader, left, TEXT_LIMIT, Some(|| self.dispatch())).map(decode)
+    }
+
+    /// Publishes fresh text on the last keyboard seat using its latest serial.
+    fn copy(&mut self, text: String) -> bool {
+        if !self.dispatch() {
+            return false;
+        }
+        self.state.settle_copies();
+        let queue = self.queue.handle();
+        let Some(copy) = self.state.begin_copy(text.into(), &queue) else {
+            return false;
+        };
+        self.connection
+            .display()
+            .sync(&queue, Arc::clone(&copy.barrier));
+        let deadline = Instant::now() + TEXT_TIMEOUT;
+        let mut synced = false;
+        if flush_within(&self.connection, TEXT_TIMEOUT) {
+            // A flush alone cannot distinguish a rejected copy from an
+            // accepted one. Process the offer/cancel events before the
+            // compositor's barrier; a false result keeps Cut from editing.
+            while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+                if !self.dispatch() {
+                    break;
+                }
+                if copy.barrier.load(Ordering::Relaxed) {
+                    synced = true;
+                    break;
+                }
+                std::thread::sleep(left.min(Duration::from_millis(4)));
+            }
+        }
+        let copied = self.state.finish_copy(copy, synced);
+        let _ = self.connection.flush();
+        copied
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+        self.state.release_all();
+        let _ = self.connection.flush();
+    }
+}
+
+/// The app weakly borrows the window's data devices for text.
+struct CoreClipboard(Weak<RefCell<Client>>);
+
+impl Clipboard for CoreClipboard {
+    fn get(&mut self) -> Option<String> {
+        self.0.upgrade()?.try_borrow_mut().ok()?.paste()
+    }
+
+    fn set(&mut self, text: String) {
+        let _ = self.try_set(text);
+    }
+
+    fn try_set(&mut self, text: String) -> bool {
+        self.0.upgrade().is_some_and(|client| {
+            client
+                .try_borrow_mut()
+                .is_ok_and(|mut client| client.copy(text))
+        })
+    }
+}
+
+/// Follows the socket the windowing library owns and wakes the loop for
+/// every read, so the drags dispatch while they fly.
+///
+/// The windowing library reads the socket whenever it turns readable, but
+/// it skips the iteration that would dispatch this client's queue when its
+/// own queue heard nothing, so this thread reads and wakes in its place.
+/// The read itself is libwayland's: it demuxes the bytes to every queue of
+/// the display, and the loop's own dispatch moves the client's to its
+/// handlers.
+fn read_socket(
+    connection: Connection,
+    wake: impl Fn() + Send + Sync + 'static,
+    stop: Arc<AtomicBool>,
+) {
+    while !stop.load(Ordering::Relaxed) {
+        let Some(guard) = connection.prepare_read() else {
+            // Events already sit in the client's queue, and whichever
+            // thread read them may have been the windowing library's,
+            // which dispatches its own queue alone: wake the loop, whose
+            // about-to-wait polls this client, before waiting again.
+            wake();
+            std::thread::sleep(READ_POLL);
+            continue;
+        };
+        let fd = guard.connection_fd();
+        let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+        let timeout = Timespec::try_from(READ_POLL).expect("READ_POLL fits a Timespec");
+        match poll(&mut fds, Some(&timeout)) {
+            Ok(0) => continue,
+            Err(Errno::INTR) => continue,
+            Err(error) => {
+                smudge_core::diagnostics::warn(&format!(
+                    "the Wayland data-device reader stopped: {error}"
+                ));
+                break;
+            }
+            Ok(_) => {}
+        }
+        match guard.read() {
+            // A read that another thread won still brought the bytes to the
+            // client's queue, so the loop hears the drag either way.
+            Ok(_) => wake(),
+            Err(WaylandError::Io(error))
+                if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
+            {
+                wake()
+            }
+            Err(error) => {
+                smudge_core::diagnostics::warn(&format!(
+                    "the Wayland data-device reader stopped: {error}"
+                ));
+                break;
+            }
+        }
+    }
+}
+
+/// The state the window's data and input devices reach.
+#[derive(Default)]
+struct State {
+    /// The global data device manager, which lives for the session.
+    manager: Option<wl_data_device_manager::WlDataDeviceManager>,
+    /// Per-seat objects indexed by their registry names.
+    seats: BTreeMap<u32, Seat>,
+    /// The most recent seat to deliver keyboard focus or a key.
+    keyboard_seat: Option<u32>,
+    /// Drag events wait here until the window is ready to take its input.
+    drags: Vec<(u32, wl_data_device::Event)>,
+    /// The seat displaying the app's one current file hover.
+    hover_seat: Option<u32>,
+    /// Seats that still have a file drag, least recent pointer activity first.
+    hover_order: Vec<u32>,
+    /// Drag input for the window to dispatch outside the queue borrow.
+    events: Vec<InputEvent>,
+}
+
+impl State {
+    /// Binds each known or newly advertised seat and its data device.
+    fn add_seat(
+        &mut self,
+        registry: &wl_registry::WlRegistry,
+        name: u32,
+        version: u32,
+        queue: &QueueHandle<Self>,
+    ) {
+        let Some(manager) = &self.manager else {
+            return;
+        };
+        self.seats.entry(name).or_insert_with(|| {
+            let seat = registry.bind(name, version.min(SEAT_VERSION), queue, name);
+            let device = manager.get_data_device(&seat, queue, name);
+            Seat::new(seat, device)
+        });
+    }
+
+    /// Releases this seat without touching another seat's drag or selection.
+    fn remove_seat(&mut self, name: u32) {
+        if let Some(seat) = self.seats.remove(&name) {
+            seat.release();
+        }
+        if self.keyboard_seat == Some(name) {
+            self.keyboard_seat = None;
+        }
+        self.forget_hover(name);
+        self.restore_hover();
+    }
+
+    /// Retires all our objects on shutdown or connection failure.
+    fn release_all(&mut self) {
+        // Do not revive a hover from another seat while retiring them all.
+        self.hover_order.clear();
+        for name in self.seats.keys().copied().collect::<Vec<_>>() {
+            self.remove_seat(name);
+        }
+        for (_, event) in self.drags.drain(..) {
+            if let wl_data_device::Event::Enter {
+                id: Some(offer), ..
+            } = event
+            {
+                offer.destroy();
+            }
+        }
+    }
+
+    /// The last keyboard seat, only while our client still has keyboard focus.
+    fn focused_seat(&self) -> Option<&Seat> {
+        self.seats
+            .get(&self.keyboard_seat?)
+            .filter(|seat| seat.focused)
+    }
+
+    /// Records an input serial in event order, including across wraparound.
+    fn serial(&mut self, name: u32, serial: u32, keyboard: bool) {
+        let Some(seat) = self.seats.get_mut(&name).filter(|seat| seat.focused) else {
+            return;
+        };
+        seat.serial = Some(serial);
+        if keyboard {
+            self.keyboard_seat = Some(name);
+        }
+    }
+
+    /// Installs a selection offer and retires whichever offer is superseded.
+    fn selection(
+        &mut self,
+        name: u32,
+        mut offer: Option<wl_data_offer::WlDataOffer>,
+        tag: Option<&str>,
+        retire: impl FnOnce(wl_data_offer::WlDataOffer),
+    ) {
+        if let Some(seat) = self.seats.get_mut(&name) {
+            if offer.is_some()
+                && let Some(pending) = &mut seat.pending
+                && tag == Some(pending.data.tag.as_str())
+            {
+                // Once known, a subsequent Leave does not undo this copy.
+                pending.observed = true;
+            }
+            offer = seat.replace_selection(offer);
+        }
+        if let Some(offer) = offer {
+            retire(offer);
+        }
+    }
+
+    /// Queues an unconfirmed source without dropping the previous owner.
+    fn begin_copy(&mut self, text: Arc<str>, queue: &QueueHandle<Self>) -> Option<PendingCopy> {
+        let name = self.keyboard_seat?;
+        let manager = self.manager.as_ref()?;
+        let seat = self.seats.get_mut(&name).filter(|seat| seat.focused)?;
+        let serial = seat.serial?;
+        if seat.pending.is_some() {
+            return None;
+        }
+        let data = CopyText::new(name, text);
+        let source = manager.create_data_source(queue, data.clone());
+        for mime in TEXT_MIMES {
+            source.offer(mime.into());
+        }
+        source.offer(data.tag.clone());
+        seat.device.set_selection(Some(&source), serial);
+        let barrier = Arc::new(AtomicBool::new(false));
+        seat.pending = Some(PendingSource {
+            source: source.clone(),
+            data,
+            observed: false,
+            barrier: Arc::clone(&barrier),
+        });
+        Some(PendingCopy {
+            name,
+            source,
+            barrier,
+        })
+    }
+
+    /// Promotes only the echoed source, even if focus moved after acceptance.
+    fn finish_copy(&mut self, copy: PendingCopy, synced: bool) -> bool {
+        let Some(seat) = self.seats.get_mut(&copy.name) else {
+            return false;
+        };
+        if seat
+            .pending
+            .as_ref()
+            .is_none_or(|pending| pending.source != copy.source)
+        {
+            return false;
+        }
+        // A known accepted copy is kept even if the barrier arrived too late
+        // to let Cut change the editor. An unconfirmed one stays available to
+        // the compositor, but cannot supply our local paste fast path.
+        seat.settle_copy() && synced
+    }
+
+    /// Revisits outstanding writes when their seat gets an echo or refocuses.
+    fn settle_copies(&mut self) {
+        for seat in self.seats.values_mut() {
+            seat.settle_copy();
+        }
+    }
+
+    /// Handles drag transfers and reconciles the app's one hover across seats.
+    fn dispatch_drags(&mut self, connection: &Connection) {
+        for (name, event) in std::mem::take(&mut self.drags) {
+            let Some(seat) = self.seats.get_mut(&name) else {
+                if let wl_data_device::Event::Enter {
+                    id: Some(offer), ..
+                } = event
+                {
+                    offer.destroy();
+                }
+                continue;
+            };
+            let mut events = Vec::new();
+            seat.drag.event(event, connection, &mut events);
+            self.publish_drag_events(name, events);
+        }
+    }
+
+    /// Reconciles the app's one hover with per-seat drag termination.
+    fn publish_drag_events(&mut self, name: u32, events: Vec<InputEvent>) {
+        for event in events {
+            match event {
+                InputEvent::FileHovered { .. } => {
+                    self.hover_order.retain(|&seat| seat != name);
+                    self.hover_order.push(name);
+                    self.hover_seat = Some(name);
+                }
+                InputEvent::FileHoverCancelled => {
+                    self.forget_hover(name);
+                    continue;
+                }
+                InputEvent::FileDropped { .. } => {
+                    self.hover_order.retain(|&seat| seat != name);
+                    // Core clears the hover whenever it dispatches a drop.
+                    self.hover_seat = None;
+                }
+                _ => {}
+            }
+            self.events.push(event);
+        }
+        self.restore_hover();
+    }
+
+    /// Ends a seat's published hover without clearing one from another seat.
+    fn forget_hover(&mut self, name: u32) {
+        self.hover_order.retain(|&seat| seat != name);
+        if self.hover_seat == Some(name) {
+            self.hover_seat = None;
+            self.events.push(InputEvent::FileHoverCancelled);
+        }
+    }
+
+    /// Republishes a surviving drag when the app's one hover was cleared.
+    fn restore_hover(&mut self) {
+        if self.hover_seat.is_some() {
+            return;
+        }
+        while let Some(&name) = self.hover_order.last() {
+            if let Some(seat) = self.seats.get(&name)
+                && seat.drag.offer.as_ref().is_some_and(|drag| drag.files)
+            {
+                self.hover_seat = Some(name);
+                self.events.push(InputEvent::FileHovered {
+                    paths: Vec::new(),
+                    position: seat.drag.position,
+                });
+                return;
+            }
+            self.hover_order.pop();
+        }
+    }
+}
+
+/// Identifies the request awaiting the compositor's barrier on this queue.
+struct PendingCopy {
+    /// Seat the copy request used.
+    name: u32,
+    /// The exact selection source object.
+    source: wl_data_source::WlDataSource,
+    /// Callback that proves the display processed requests through this copy.
+    barrier: Arc<AtomicBool>,
+}
+
+/// A live source for which we are still waiting on the confirmation.
+struct PendingSource {
+    /// Protocol identity, checked against cancellation and copy completion.
+    source: wl_data_source::WlDataSource,
+    /// Clipboard text and its per-copy routing tag.
+    data: CopyText,
+    /// Whether the compositor advertised this exact tag as the selection.
+    observed: bool,
+    /// Original write barrier, or a fresh one after keyboard Enter. A
+    /// second focus transition replaces the token, not the pending source.
+    barrier: Arc<AtomicBool>,
+}
+
+/// User data carried by the selection source on the main queue.
+#[derive(Clone)]
+struct CopyText {
+    /// Registry name of the seat that owns this source.
+    seat: u32,
+    /// Plain UTF-8 text served under the usual text types and the tag.
+    text: Arc<str>,
+    /// Opaque per-copy subtype, not derived from the text or a person.
+    tag: String,
+}
+
+impl CopyText {
+    /// Assigns an ephemeral tag distinct from other applications' offers.
+    fn new(seat: u32, text: Arc<str>) -> Self {
+        let hash = RandomState::new();
+        let tag = format!(
+            "{COPY_TAG_PREFIX}{:016x}{:016x}",
+            hash.hash_one(0_u8),
+            hash.hash_one(1_u8)
+        );
+        Self { seat, text, tag }
+    }
+}
+
+/// Either our retained text or a transfer requested from a selection offer.
+enum PasteRequest<'a> {
+    /// No pipe needed to get the current source's text.
+    Local(&'a str),
+    /// Read the selected type from this offer.
+    Offer {
+        offer: &'a wl_data_offer::WlDataOffer,
+        mime: String,
+    },
+}
+
+/// The protocol objects and serial state of one seat.
+struct Seat {
+    /// Receives changing input capabilities.
+    seat: wl_seat::WlSeat,
+    /// Receives drags and selections for this seat.
+    device: wl_data_device::WlDataDevice,
+    /// Additional input objects, used only to obtain event serials.
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    pointer: Option<wl_pointer::WlPointer>,
+    touch: Option<wl_touch::WlTouch>,
+    /// Whether a surface of this client has keyboard focus.
+    focused: bool,
+    /// Serial from the latest eligible input event while focused.
+    serial: Option<u32>,
+    /// Latest selection offer for this seat. Never used without focus.
+    selection: Option<wl_data_offer::WlDataOffer>,
+    /// Our live copy source and the text that bypasses a round trip on paste.
+    source: Option<(wl_data_source::WlDataSource, Arc<str>)>,
+    /// A source not yet confirmed as the compositor's current selection.
+    pending: Option<PendingSource>,
+    /// Any drag in progress on this seat.
+    drag: DragState,
+}
+
+impl Seat {
+    /// Initializes a seat with no focus or advertised input capabilities yet.
+    fn new(seat: wl_seat::WlSeat, device: wl_data_device::WlDataDevice) -> Self {
+        Self {
+            seat,
+            device,
+            keyboard: None,
+            pointer: None,
+            touch: None,
+            focused: false,
+            serial: None,
+            selection: None,
+            source: None,
+            pending: None,
+            drag: DragState::default(),
+        }
+    }
+
+    /// Settles only an observed or definitively superseded selection source.
+    fn settle_copy(&mut self) -> bool {
+        let Some(pending) = &self.pending else {
+            return false;
+        };
+        if !pending.observed && (!self.focused || !pending.barrier.load(Ordering::Relaxed)) {
+            // A compositor may accept the request but notify another focused
+            // client rather than us. Keep this one source for Send, without
+            // claiming a successful Cut or using its text for an own paste.
+            return false;
+        }
+        let Some(pending) = self.pending.take() else {
+            return false;
+        };
+        if !pending.observed {
+            // A focused observer has now seen the events through its latest
+            // barrier: the compositor's selection was not this source.
+            pending.source.destroy();
+            return false;
+        }
+        if let Some((previous, _)) = self.source.replace((pending.source, pending.data.text)) {
+            previous.destroy();
+        }
+        true
+    }
+
+    /// Reads the owned text before considering any compositor offer.
+    fn paste_request(&self) -> Option<PasteRequest<'_>> {
+        if let Some((_, text)) = &self.source {
+            return Some(PasteRequest::Local(text));
+        }
+        let offer = self.selection.as_ref()?;
+        let mime = offer.data::<OfferTypes>()?.text.get()?;
+        Some(PasteRequest::Offer { offer, mime })
+    }
+
+    /// Replaces the current offer, returning the old object for destruction.
+    fn replace_selection(
+        &mut self,
+        next: Option<wl_data_offer::WlDataOffer>,
+    ) -> Option<wl_data_offer::WlDataOffer> {
+        std::mem::replace(&mut self.selection, next)
+    }
+
+    /// Drops the keyboard and makes its focus and serial unusable.
+    fn release_keyboard(&mut self) {
+        if let Some(device) = self.keyboard.take().filter(|device| device.version() >= 3) {
+            device.release();
+        }
+        self.lose_focus();
+    }
+
+    /// Clears focus and prevents reuse of a serial across a focus change.
+    fn lose_focus(&mut self) {
+        self.focused = false;
+        self.serial = None;
+    }
+
+    /// Drops the pointer after loss of capability.
+    fn release_pointer(&mut self) {
+        if let Some(device) = self.pointer.take().filter(|device| device.version() >= 3) {
+            device.release();
+        }
+    }
+
+    /// Drops the touch interface after loss of capability.
+    fn release_touch(&mut self) {
+        if let Some(device) = self.touch.take().filter(|device| device.version() >= 3) {
+            device.release();
+        }
+    }
+
+    /// Releases the seat's child resources before the seat itself.
+    fn release(mut self) {
+        if let Some(previous) = self.replace_selection(None) {
+            previous.destroy();
+        }
+        if let Some((source, _)) = self.source.take() {
+            source.destroy();
+        }
+        if let Some(pending) = self.pending.take() {
+            pending.source.destroy();
+        }
+        if let Some(drag) = self.drag.offer.take() {
+            drag.offer.destroy();
+        }
+        self.release_keyboard();
+        self.release_pointer();
+        self.release_touch();
+        if self.device.version() >= 2 {
+            self.device.release();
+        }
+        if self.seat.version() >= 5 {
+            self.seat.release();
+        }
+    }
+}
+
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
+    fn event(
+        state: &mut Self,
+        registry: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        queue: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } if interface == wl_seat::WlSeat::interface().name => {
+                state.add_seat(registry, name, version, queue);
+            }
+            wl_registry::Event::GlobalRemove { name } => state.remove_seat(name),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_data_device_manager::WlDataDeviceManager, ()> for State {
+    fn event(
+        _: &mut Self,
+        _: &wl_data_device_manager::WlDataDeviceManager,
+        _: <wl_data_device_manager::WlDataDeviceManager as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        // The manager has no events.
+    }
+}
+
+impl Dispatch<wl_seat::WlSeat, u32> for State {
+    fn event(
+        state: &mut Self,
+        proxy: &wl_seat::WlSeat,
+        event: wl_seat::Event,
+        name: &u32,
+        _: &Connection,
+        queue: &QueueHandle<Self>,
+    ) {
+        let Some(seat) = state.seats.get_mut(name) else {
+            return;
+        };
+        let wl_seat::Event::Capabilities { capabilities } = event else {
+            return;
+        };
+        // Keep interpreting known bits when newer compositors add capabilities.
+        let caps = wl_seat::Capability::from_bits_truncate(match capabilities {
+            WEnum::Value(value) => value.bits(),
+            WEnum::Unknown(bits) => bits,
+        });
+        if caps.contains(wl_seat::Capability::Keyboard) {
+            seat.keyboard
+                .get_or_insert_with(|| proxy.get_keyboard(queue, *name));
+        } else {
+            seat.release_keyboard();
+        }
+        if caps.contains(wl_seat::Capability::Pointer) {
+            seat.pointer
+                .get_or_insert_with(|| proxy.get_pointer(queue, *name));
+        } else {
+            seat.release_pointer();
+        }
+        if caps.contains(wl_seat::Capability::Touch) {
+            seat.touch
+                .get_or_insert_with(|| proxy.get_touch(queue, *name));
+        } else {
+            seat.release_touch();
+        }
+    }
+}
+
+impl Dispatch<wl_keyboard::WlKeyboard, u32> for State {
+    fn event(
+        state: &mut Self,
+        proxy: &wl_keyboard::WlKeyboard,
+        event: wl_keyboard::Event,
+        name: &u32,
+        connection: &Connection,
+        queue: &QueueHandle<Self>,
+    ) {
+        // Some older seats keep sending events to objects without release.
+        if !state
+            .seats
+            .get(name)
+            .is_some_and(|seat| seat.keyboard.as_ref() == Some(proxy))
+        {
+            return;
+        }
+        match event {
+            wl_keyboard::Event::Keymap { fd, .. } => drop(fd),
+            wl_keyboard::Event::Enter { serial, .. } => {
+                if let Some(seat) = state.seats.get_mut(name) {
+                    seat.focused = true;
+                    if let Some(pending) = &mut seat.pending
+                        && !pending.observed
+                    {
+                        // Weston and wlroots can send Enter before the
+                        // selection. Do not use the old write sync to settle
+                        // that still-in-flight offer. The synchronous copy
+                        // caller retains its separate original sync token.
+                        let barrier = Arc::new(AtomicBool::new(false));
+                        connection.display().sync(queue, Arc::clone(&barrier));
+                        pending.barrier = barrier;
+                    }
+                    state.serial(*name, serial, true);
+                }
+            }
+            wl_keyboard::Event::Key { serial, .. } => state.serial(*name, serial, true),
+            wl_keyboard::Event::Leave { .. } => {
+                if let Some(seat) = state.seats.get_mut(name) {
+                    seat.lose_focus();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_pointer::WlPointer, u32> for State {
+    fn event(
+        state: &mut Self,
+        proxy: &wl_pointer::WlPointer,
+        event: wl_pointer::Event,
+        name: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        // Some older seats keep sending events to objects without release.
+        if !state
+            .seats
+            .get(name)
+            .is_some_and(|seat| seat.pointer.as_ref() == Some(proxy))
+        {
+            return;
+        }
+        if let wl_pointer::Event::Button { serial, .. } = event {
+            state.serial(*name, serial, false);
+        }
+    }
+}
+
+impl Dispatch<wl_touch::WlTouch, u32> for State {
+    fn event(
+        state: &mut Self,
+        proxy: &wl_touch::WlTouch,
+        event: wl_touch::Event,
+        name: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        // Some older seats keep sending events to objects without release.
+        if !state
+            .seats
+            .get(name)
+            .is_some_and(|seat| seat.touch.as_ref() == Some(proxy))
+        {
+            return;
+        }
+        if let wl_touch::Event::Down { serial, .. } = event {
+            state.serial(*name, serial, false);
+        }
+    }
+}
+
+impl Dispatch<wl_data_source::WlDataSource, CopyText> for State {
+    fn event(
+        state: &mut Self,
+        source: &wl_data_source::WlDataSource,
+        event: wl_data_source::Event,
+        data: &CopyText,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_data_source::Event::Send { mime_type, fd }
+                if TEXT_MIMES.contains(&mime_type.as_str()) || mime_type == data.tag =>
+            {
+                serve(Arc::clone(&data.text), fd);
+            }
+            wl_data_source::Event::Cancelled => {
+                if let Some(seat) = state.seats.get_mut(&data.seat) {
+                    if seat
+                        .source
+                        .as_ref()
+                        .is_some_and(|(active, _)| active == source)
+                    {
+                        seat.source = None;
+                    }
+                    if seat
+                        .pending
+                        .as_ref()
+                        .is_some_and(|pending| &pending.source == source)
+                    {
+                        seat.pending = None;
+                    }
+                }
+                source.destroy();
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_callback::WlCallback, Arc<AtomicBool>> for State {
+    fn event(
+        _: &mut Self,
+        _: &wl_callback::WlCallback,
+        _: wl_callback::Event,
+        done: &Arc<AtomicBool>,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        done.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Dispatch<wl_data_device::WlDataDevice, u32> for State {
+    fn event(
+        state: &mut Self,
+        _: &wl_data_device::WlDataDevice,
+        event: wl_data_device::Event,
+        name: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_data_device::Event::Selection { id } => {
+                let tag = id
+                    .as_ref()
+                    .and_then(|offer| offer.data::<OfferTypes>())
+                    .and_then(OfferTypes::tag);
+                state.selection(*name, id, tag.as_deref(), |offer| offer.destroy());
+            }
+            wl_data_device::Event::DataOffer { .. } => {}
+            drag => state.drags.push((*name, drag)),
+        }
+    }
+
+    // The compositor introduces each selection or drag offer before using it.
+    event_created_child!(State, wl_data_device::WlDataDevice, [
+        wl_data_device::EVT_DATA_OFFER_OPCODE => (wl_data_offer::WlDataOffer, OfferTypes::default()),
+    ]);
+}
+
+/// The URI-list bit and text preference advertised on one offer.
+#[derive(Default)]
+struct OfferTypes {
+    /// Whether the offer carries file paths.
+    files: AtomicBool,
+    /// Preferred clipboard text MIME name, exactly as advertised.
+    text: BestMime,
+    /// The opaque core copy tag, if present (never a preferred paste type).
+    tag: Mutex<Option<String>>,
+}
+
+impl OfferTypes {
+    /// Records the MIME as a file list, copy tag or recognized plain text.
+    fn advertise(&self, mime: String) {
+        if mime == URI_LIST_MIME {
+            self.files.store(true, Ordering::Relaxed);
+        } else if mime.starts_with(COPY_TAG_PREFIX) {
+            *self.tag.lock().unwrap_or_else(PoisonError::into_inner) = Some(mime);
+        } else {
+            self.text.advertise(&mime);
+        }
+    }
+
+    /// Returns the independent ownership tag advertised on this offer.
+    fn tag(&self) -> Option<String> {
+        self.tag
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl Dispatch<wl_data_offer::WlDataOffer, OfferTypes> for State {
+    fn event(
+        _: &mut Self,
+        _: &wl_data_offer::WlDataOffer,
+        event: wl_data_offer::Event,
+        types: &OfferTypes,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_data_offer::Event::Offer { mime_type } = event {
+            types.advertise(mime_type);
+        }
+    }
+}
+
+/// What one drag over the window carries.
+struct DragOffer {
+    /// The offer the files come over.
+    offer: wl_data_offer::WlDataOffer,
+    /// The serial of the enter that started the drag, which an accept
+    /// names.
+    serial: u32,
+    /// Whether the drag carries a file list.
+    files: bool,
+}
+
+/// The drag and pointer position on one seat.
+#[derive(Default)]
+struct DragState {
+    /// The drag offer over the window, if any.
+    offer: Option<DragOffer>,
+    /// The pointer position in the window.
+    position: Point,
+}
+
+impl DragState {
+    /// Turns a drag event into the window's file hover or drop input.
+    fn event(
+        &mut self,
+        event: wl_data_device::Event,
+        conn: &Connection,
+        events: &mut Vec<InputEvent>,
+    ) {
+        match event {
+            wl_data_device::Event::Enter {
+                serial, x, y, id, ..
+            } => {
+                self.position = Point {
+                    x: x as f32,
+                    y: y as f32,
+                };
+                // A compositor that starts a new drag without a leave ends
+                // the old one, and its offer must be destroyed with it.
+                if let Some(old) = self.offer.take() {
+                    // The app's hover of the drag that ended hears a
+                    // cancellation, as if a leave had come first.
+                    if old.files {
+                        events.push(InputEvent::FileHoverCancelled);
+                    }
+                    old.offer.destroy();
+                }
+                // The compositor announces the mime types of an offer
+                // before it names it here, so whether the drag carries
+                // the file list is already known. An offer of none means
+                // the drag carries no files, and the app hears nothing
+                // until it ends.
+                let files = id
+                    .as_ref()
+                    .and_then(|offer| offer.data::<OfferTypes>())
+                    .is_some_and(|types| types.files.load(Ordering::Relaxed));
+                self.offer = id.map(|offer| DragOffer {
+                    offer,
+                    serial,
+                    files,
+                });
+                if let Some(drag) = self.offer.as_ref().filter(|drag| drag.files) {
+                    drag.offer.accept(drag.serial, Some(URI_LIST_MIME.into()));
+                    if drag.offer.version() >= 3 {
+                        drag.offer.set_actions(
+                            wl_data_device_manager::DndAction::Copy,
+                            wl_data_device_manager::DndAction::Copy,
+                        );
+                    }
+                    // The paths are the drag source's to send, and it
+                    // sends them at the drop, so the hover carries none
+                    // yet.
+                    events.push(InputEvent::FileHovered {
+                        paths: Vec::new(),
+                        position: self.position,
+                    });
+                }
+            }
+            wl_data_device::Event::Motion { x, y, .. } => {
+                self.position = Point {
+                    x: x as f32,
+                    y: y as f32,
+                };
+                if self.offer.as_ref().is_some_and(|drag| drag.files) {
+                    events.push(InputEvent::FileHovered {
+                        paths: Vec::new(),
+                        position: self.position,
+                    });
+                }
+            }
+            wl_data_device::Event::Leave => {
+                if let Some(offer) = self.offer.take() {
+                    offer.offer.destroy();
+                    if offer.files {
+                        events.push(InputEvent::FileHoverCancelled);
+                    }
+                }
+            }
+            wl_data_device::Event::Drop => {
+                if let Some(offer) = self.offer.take() {
+                    let files = offer.files;
+                    if files {
+                        let paths = receive_files(offer.offer.clone(), conn);
+                        // Finish belongs after a received transfer, and a
+                        // list with no local file is a transfer that never
+                        // arrived, so the reported hover hears a
+                        // cancellation instead of a drop.
+                        if paths.is_empty() {
+                            events.push(InputEvent::FileHoverCancelled);
+                        } else {
+                            if offer.offer.version() >= 3 {
+                                offer.offer.finish();
+                            }
+                            events.push(InputEvent::FileDropped {
+                                paths,
+                                position: self.position,
+                            });
+                        }
+                    }
+                    offer.offer.destroy();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Asks the drag source for its file list and reads it.
+///
+/// The request travels over `conn`, and the source then answers or stalls
+/// for at most [`READ_TIMEOUT`]. A list that never arrives or parses to
+/// nothing means no drop is reported.
+fn receive_files(offer: wl_data_offer::WlDataOffer, conn: &Connection) -> Vec<PathBuf> {
+    let Ok((reader, writer)) = std::io::pipe() else {
+        return Vec::new();
+    };
+    offer.receive(URI_LIST_MIME.into(), writer.as_fd());
+    drop(writer);
+    if conn.flush().is_err() {
+        return Vec::new();
+    }
+    let Some(bytes) = read_to_end(reader, READ_TIMEOUT) else {
+        return Vec::new();
+    };
+    paths_from_uri_list(&bytes)
+}
+
+/// Reads `reader` until the writer closes it.
+///
+/// Returns `None` when the writer neither finishes nor closes the pipe
+/// within `timeout`.
+fn read_to_end(mut reader: PipeReader, timeout: Duration) -> Option<Vec<u8>> {
+    let deadline = Instant::now() + timeout;
+    let mut out = Vec::new();
+    let mut chunk = [0; READ_CHUNK];
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let Ok(left) = Timespec::try_from(left) else {
+            return None;
+        };
+        let mut fds = [PollFd::new(&reader, PollFlags::IN)];
+        match poll(&mut fds, Some(&left)) {
+            Ok(0) => return None,
+            Err(Errno::INTR) => continue,
+            Err(_) => return None,
+            Ok(_) => {}
+        }
+        match reader.read(&mut chunk) {
+            Ok(0) => return Some(out),
+            Ok(read) => {
+                if out.len() + read > READ_LIMIT {
+                    return None;
+                }
+                out.extend_from_slice(&chunk[..read]);
+            }
+            Err(error) if error.kind() == ErrorKind::WouldBlock => continue,
+            Err(_) => return None,
+        }
+    }
+}
+
+/// Parses the paths of a `text/uri-list`, the type a file manager offers.
+///
+/// Every line is one URI. Lines that name no `file` URI, that name a file
+/// on another host, or that start with a comment mark yield nothing, and
+/// the percent escapes of the rest are decoded. A path containing a NUL
+/// byte yields nothing. A line that ends in a carriage return keeps its
+/// paths, which is the form the protocol writes.
+fn paths_from_uri_list(list: &[u8]) -> Vec<PathBuf> {
+    list.split(|&byte| byte == b'\n')
+        .filter_map(|mut uri| {
+            while let Some(line) = uri.strip_suffix(b"\r") {
+                uri = line;
+            }
+            if uri.is_empty() || uri.starts_with(b"#") {
+                return None;
+            }
+            let rest = uri.strip_prefix(b"file://")?;
+            // A URI with no authority names a file of this machine, and so
+            // does one whose authority is exactly `localhost`. An authority
+            // of another machine names a file this app cannot open.
+            let path = match rest.strip_prefix(b"localhost") {
+                Some(path) if path.starts_with(b"/") => path,
+                None if rest.starts_with(b"/") => rest,
+                _ => return None,
+            };
+            let path = percent_decode(path);
+            if path.contains(&0) {
+                return None;
+            }
+            Some(PathBuf::from(OsString::from_vec(path)))
+        })
+        .collect()
+}
+
+/// Decodes the percent escapes of a URI into bytes.
+///
+/// A byte sequence that is not a valid escape stays as it is, so a list
+/// that is not quite a list still yields what it can.
+fn percent_decode(bytes: &[u8]) -> Vec<u8> {
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let high = (bytes[index + 1] as char).to_digit(16);
+            let low = (bytes[index + 2] as char).to_digit(16);
+            if let (Some(high), Some(low)) = (high, low) {
+                decoded.push((high * 16 + low) as u8);
+                index += 3;
+                continue;
+            }
+        }
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+    decoded
+}
+
+#[path = "wayland_data_device_tests.rs"]
+#[cfg(test)]
+mod wayland_tests;

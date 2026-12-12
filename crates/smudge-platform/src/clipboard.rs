@@ -3,9 +3,9 @@
 //! The window installs one on every app it opens, so cut, copy and paste
 //! reach the operating system's clipboard without the app doing anything.
 //! On a Wayland session whose compositor offers a data-control protocol, the
-//! clipboard talks to the compositor directly. Everywhere else, including a
-//! Wayland session without one where Xwayland runs, it goes through arboard.
-//! Where neither can be opened, the window falls back to the app's in-memory
+//! clipboard talks to the compositor directly. Other Wayland windows use
+//! their core data device. If neither is available, try arboard; when that
+//! cannot be opened, the window falls back to the app's in-memory
 //! clipboard, which keeps the keys working inside the app.
 
 #[cfg(all(
@@ -20,11 +20,44 @@
 ))]
 mod wayland;
 
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "redox",
+        target_family = "wasm",
+        target_os = "android",
+        target_os = "ios",
+        target_os = "macos"
+    ))
+))]
+pub(crate) use wayland::{
+    BestMime, READ_LIMIT, READ_TIMEOUT, TEXT_MIMES, decode, flush_within, read_to_end_with, serve,
+};
+
 use smudge_core::clipboard::Clipboard;
 
-/// Opens the system clipboard, or returns `None` when there is none to open,
-/// for example on a headless display.
-pub(crate) fn open() -> Option<Box<dyn Clipboard>> {
+/// Opens the first available system clipboard, or returns none for app memory.
+pub(crate) fn open(
+    core: impl FnOnce() -> Option<Box<dyn Clipboard>>,
+) -> Option<Box<dyn Clipboard>> {
+    first_available(open_data_control, core, || {
+        Some(Box::new(ArboardClipboard {
+            inner: arboard::Clipboard::new().ok()?,
+        }) as Box<dyn Clipboard>)
+    })
+}
+
+/// Selects backends lazily: no fallback starts if a higher priority is available.
+fn first_available<T>(
+    data_control: impl FnOnce() -> Option<T>,
+    core: impl FnOnce() -> Option<T>,
+    arboard: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    data_control().or_else(core).or_else(arboard)
+}
+
+/// Opens the compositor's standalone data-control route, when available.
+fn open_data_control() -> Option<Box<dyn Clipboard>> {
     #[cfg(all(
         unix,
         not(any(
@@ -38,8 +71,7 @@ pub(crate) fn open() -> Option<Box<dyn Clipboard>> {
     if let Some(clipboard) = wayland::WaylandClipboard::new() {
         return Some(Box::new(clipboard));
     }
-    let inner = arboard::Clipboard::new().ok()?;
-    Some(Box::new(ArboardClipboard { inner }))
+    None
 }
 
 /// The operating system's clipboard, reached through arboard.
@@ -63,5 +95,28 @@ impl Clipboard for ArboardClipboard {
 
     fn try_set(&mut self, text: String) -> bool {
         self.inner.set_text(text).is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::first_available;
+
+    #[test]
+    fn clipboard_routes_are_lazy_and_in_preference_order() {
+        assert_eq!(
+            first_available(
+                || Some(1),
+                || panic!("core ran first"),
+                || panic!("arboard ran first")
+            ),
+            Some(1)
+        );
+        assert_eq!(
+            first_available(|| None, || Some(2), || panic!("arboard ran first")),
+            Some(2)
+        );
+        assert_eq!(first_available(|| None, || None, || Some(3)), Some(3));
+        assert_eq!(first_available::<u8>(|| None, || None, || None), None);
     }
 }
