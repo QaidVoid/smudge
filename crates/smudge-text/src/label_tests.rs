@@ -30,8 +30,8 @@ fn offer(width: AvailableSpace) -> MeasureInput {
     }
 }
 
-/// Returns the glyph ids and positions `label` paints, in paint order.
-fn painted_glyphs(label: &Label) -> Vec<(u32, f32, f32)> {
+/// Returns the paint operations in a fixed synthetic content box.
+fn painted_ops(label: &Label) -> Vec<PaintOp> {
     let style = Style::default();
     let theme = Theme::light();
     let rect = Rect::new(0.0, 0.0, 400.0, 200.0);
@@ -39,7 +39,13 @@ fn painted_glyphs(label: &Label) -> Vec<(u32, f32, f32)> {
     let cx = PaintCx::synthetic(rect, rect, &style, &theme, 0.0, false, &externals);
     let mut ops = Vec::new();
     label.paint(&cx, &mut ops);
-    ops.iter()
+    ops
+}
+
+/// Returns the glyph ids and positions `label` paints, in paint order.
+fn painted_glyphs(label: &Label) -> Vec<(u32, f32, f32)> {
+    painted_ops(label)
+        .iter()
         .filter_map(|op| match op {
             PaintOp::Glyphs(run) => Some(run),
             _ => None,
@@ -334,4 +340,147 @@ fn shortening_text_releases_the_old_buffers() {
     let mut fresh = Label::new(shorter);
     assert_eq!(measure_pass(&mut label), measure_pass(&mut fresh));
     assert_eq!(painted_glyphs(&label), painted_glyphs(&fresh));
+}
+
+const WORDS_ONLY: &[u8] = include_bytes!("../tests/assets/SmudgeWordsOnly.ttf");
+const FULL_STOP_ONLY: &[u8] = include_bytes!("../tests/assets/SmudgeFullStopOnly.ttf");
+
+/// Install only the sparse fixtures. No host or bundled font may make this
+/// fallback pass by supplying an ellipsis or a full stop of its own.
+fn install_sparse_marker_fonts(with_dots: bool) {
+    let mut system = TextSystem::bundled_only();
+    system.fonts.collection = fontique::Collection::new(fontique::CollectionOptions {
+        shared: false,
+        system_fonts: false,
+    });
+    system
+        .register_font(WORDS_ONLY)
+        .expect("the sparse main font registers");
+    if with_dots {
+        system
+            .register_font(FULL_STOP_ONLY)
+            .expect("the full-stop fallback registers");
+    }
+    system.install();
+}
+
+fn sparse_marker_label() -> Label {
+    let mut label = Label::new(TEXT.to_owned());
+    super::set_family(&mut label, crate::FontFamily::named("Smudge Words Only"));
+    set_max_lines(&mut label, Some(1));
+    measure_pass(&mut label);
+    label
+}
+
+#[test]
+fn a_truncated_label_searches_the_full_chain_for_three_full_stops() {
+    use skrifa::MetadataProvider;
+    install_sparse_marker_fonts(true);
+    let label = sparse_marker_label();
+    let ops = painted_ops(&label);
+    let Some(PaintOp::Glyphs(marker)) =
+        ops.iter().rev().find(|op| matches!(op, PaintOp::Glyphs(_)))
+    else {
+        panic!("the truncated label paints its text");
+    };
+    assert!(
+        marker.font.data.as_ref().as_ref() == FULL_STOP_ONLY,
+        "the marker comes from the full-stop fallback"
+    );
+    let font = skrifa::FontRef::new(FULL_STOP_ONLY).expect("the fallback face parses");
+    let dot = font
+        .charmap()
+        .map('.')
+        .expect("the fallback maps a full stop")
+        .to_u32();
+    assert_eq!(
+        marker.glyphs.iter().map(|g| g.id).collect::<Vec<_>>(),
+        [dot; 3]
+    );
+    assert!(marker.glyphs.windows(2).all(|pair| pair[0].x < pair[1].x));
+}
+
+#[test]
+fn a_truncated_label_paints_no_marker_when_no_loaded_face_maps_either() {
+    install_sparse_marker_fonts(false);
+    let label = sparse_marker_label();
+    let ops = painted_ops(&label);
+    let mut glyph_count = 0;
+    for op in ops {
+        if let PaintOp::Glyphs(run) = op {
+            assert!(run.font.data.as_ref().as_ref() == WORDS_ONLY);
+            assert!(
+                run.glyphs.iter().all(|g| g.id != 0),
+                "no missing-character marker"
+            );
+            glyph_count += run.glyphs.len();
+        }
+    }
+    assert!(
+        glyph_count > 0 && glyph_count < TEXT.len(),
+        "visible text is still truncated"
+    );
+}
+
+#[test]
+fn a_late_registered_font_can_supply_a_previously_missing_marker() {
+    install_sparse_marker_fonts(false);
+    let _before = sparse_marker_label();
+    TextSystem::with(|system| {
+        system
+            .register_font(FULL_STOP_ONLY)
+            .expect("the fallback now registers")
+    });
+    let label = sparse_marker_label();
+    let ops = painted_ops(&label);
+    let Some(PaintOp::Glyphs(marker)) =
+        ops.iter().rev().find(|op| matches!(op, PaintOp::Glyphs(_)))
+    else {
+        panic!("the measured label has a glyph run");
+    };
+    assert!(
+        marker.font.data.as_ref().as_ref() == FULL_STOP_ONLY,
+        "late registration supplies the marker"
+    );
+}
+
+#[test]
+fn a_non_default_face_can_supply_the_marker_when_its_family_default_lacks_it() {
+    install_sparse_marker_fonts(false);
+    let default = include_bytes!("../tests/assets/SmudgeStyledMarkRegular.ttf");
+    let bold = include_bytes!("../tests/assets/SmudgeStyledMarkBold.ttf");
+    TextSystem::with(|system| {
+        system
+            .register_font(default)
+            .expect("regular face registers");
+        system.register_font(bold).expect("bold face registers");
+        let family = system
+            .fonts
+            .collection
+            .family_by_name("Smudge Styled Mark")
+            .expect("one family holds both faces");
+        assert_eq!(family.fonts().len(), 2);
+        assert_eq!(
+            family
+                .default_font()
+                .expect("family has a default")
+                .weight(),
+            parley::FontWeight::NORMAL
+        );
+    });
+    let mut label = sparse_marker_label();
+    // Ask for regular, so both ordinary matching and the default face lack
+    // the dot. A real marker from the family's bold face is still better.
+    super::set_weight(&mut label, parley::FontWeight::NORMAL);
+    measure_pass(&mut label);
+    let ops = painted_ops(&label);
+    let Some(PaintOp::Glyphs(marker)) =
+        ops.iter().rev().find(|op| matches!(op, PaintOp::Glyphs(_)))
+    else {
+        panic!("the measured label has a glyph run");
+    };
+    assert!(
+        marker.font.data.as_ref().as_ref() == bold,
+        "the non-default face supplies the marker"
+    );
 }

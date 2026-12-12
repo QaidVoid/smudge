@@ -25,8 +25,8 @@
 
 - **Scripts without spaces need a feature.** Thai, Lao, Khmer and Burmese wrap only at spaces unless `complex-scripts` is on. See [Text and input](/guide/text-and-input#scripts-without-spaces).
 - **Fonts of the application's own are registered by hand.** A build whose only font source is `app-fonts` draws no text until the application registers a font, and nothing reports a forgotten registration. Register fonts before the window opens. See [Shipping a small binary](/guide/small-binary#app-fonts).
-- **Truncation does not search the font fallback chain for a full stop.** Truncation uses the horizontal ellipsis of the cut run's font, or three full stops if that font maps only a full stop. If it maps neither, truncation shapes a horizontal ellipsis in the label's style through the font fallback chain. The font selected this way can also supply either a horizontal ellipsis or three full stops. If neither attempt produces a marker, truncation leaves the end of the last line unmarked.
 - **A caret repaint can lag one frame behind a relayout.** A field places its caret while it paints, so a frame that repaints the caret before the field paints draws it at its previous place. A blink or a focus change landing on a relayout can do that, and so can a field resized upward with its bottom edge fixed.
+- **An ellipsis needs a font glyph.** If no loaded face maps either a horizontal ellipsis or a full stop, truncation leaves the end of the last line unmarked.
 
 ## Platforms
 

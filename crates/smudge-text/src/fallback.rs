@@ -60,9 +60,6 @@ impl CharFallback {
         text: &str,
         fonts: &mut parley::FontContext,
     ) -> bool {
-        if text.is_ascii() {
-            return false;
-        }
         layout.break_all_lines(None);
         let mut missing = Vec::new();
         for line in layout.lines() {
@@ -105,9 +102,16 @@ impl CharFallback {
 /// Finds a host family whose default face maps `c`, trying symbol families
 /// first so a symbol draws in a face made for symbols where one exists.
 fn family_mapping(c: char, fonts: &mut parley::FontContext) -> Option<String> {
+    ordered_family_names(fonts)
+        .into_iter()
+        .find(|name| maps(name, c, fonts))
+}
+
+/// Loaded family names in fallback order, with symbol faces first.
+pub(crate) fn ordered_family_names(fonts: &mut parley::FontContext) -> Vec<String> {
     let mut names: Vec<String> = fonts.collection.family_names().map(str::to_owned).collect();
-    names.sort_by_key(|name| (!name.contains("Symbol"), name.clone()));
-    names.into_iter().find(|name| maps(name, c, fonts))
+    names.sort_by(|a, b| (!a.contains("Symbol"), a).cmp(&(!b.contains("Symbol"), b)));
+    names
 }
 
 /// Whether the default face of the family named `name` maps `c`.

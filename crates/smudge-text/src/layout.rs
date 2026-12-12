@@ -10,7 +10,7 @@ use std::{collections::HashMap, ops::Range};
 
 use icu_segmenter::GraphemeClusterSegmenter;
 
-use crate::glyphs::ellipsis_glyph;
+use crate::glyphs::{ellipsis_from_marks, ellipsis_glyph, marker_from_face};
 use crate::style::TextStyle;
 use crate::system::TextSystem;
 use parley::StyleProperty;
@@ -223,10 +223,24 @@ impl TextLayout {
         direction: WritingDirection,
         system: &mut TextSystem,
     ) {
+        self.build_into_with_fallback(text, style, direction, system, !text.is_ascii());
+    }
+
+    /// Normally the platform's ASCII families cover plain text. An ellipsis
+    /// probe must also search for a missing ASCII full stop.
+    fn build_into_with_fallback(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        direction: WritingDirection,
+        system: &mut TextSystem,
+        search_missing: bool,
+    ) {
         self.shape(text, style, direction, system);
-        if system
-            .fallback
-            .find_missing(&mut self.layout, text, &mut system.fonts)
+        if search_missing
+            && system
+                .fallback
+                .find_missing(&mut self.layout, text, &mut system.fonts)
         {
             self.shape(text, style, direction, system);
         }
@@ -759,13 +773,52 @@ fn cut_line(
     ))
 }
 
-/// Resolves the ellipsis of `style`'s primary font by laying the ellipsis
-/// out with the style, or `None` when the font the style resolves it to
-/// maps neither an ellipsis nor a full stop.
+/// Looks for the ellipsis character through the full family chain, then
+/// looks for a full stop through the same chain.
 pub(crate) fn style_ellipsis(style: &TextStyle) -> Option<Ellipsis> {
-    let layout = TextLayout::new("\u{2026}", style, None);
-    let run = layout.glyph_runs().next()?;
-    ellipsis_glyph(run.run())
+    crate::system::font_generation();
+    TextSystem::with(|system| {
+        let mut layout = TextLayout::empty();
+        for (text, mark, dots) in [("\u{2026}", '\u{2026}', 1), ("...", '.', 3)] {
+            layout.build_into_with_fallback(
+                text,
+                style,
+                WritingDirection::LeftToRight,
+                system,
+                true,
+            );
+            layout.rebreak(None);
+            if let Some(marker) = layout
+                .glyph_runs()
+                .find_map(|run| ellipsis_from_marks(run.run(), &[(mark, dots)]))
+            {
+                return Some(marker);
+            }
+            // Normal shaping can miss a face whose family default lacks the
+            // marker, or remember a miss from before an app registered a
+            // face. Probe the remaining loaded faces for this marker only.
+            for name in crate::fallback::ordered_family_names(&mut system.fonts) {
+                let Some(family) = system.fonts.collection.family_by_name(&name) else {
+                    continue;
+                };
+                let preferred =
+                    family.match_index(Default::default(), Default::default(), style.weight, true);
+                let others = (0..family.fonts().len()).filter(|&index| Some(index) != preferred);
+                for index in preferred.into_iter().chain(others) {
+                    if let Some(marker) = marker_from_face(
+                        &family.fonts()[index],
+                        &mut system.fonts.source_cache,
+                        style,
+                        mark,
+                        dots,
+                    ) {
+                        return Some(marker);
+                    }
+                }
+            }
+        }
+        None
+    })
 }
 
 #[cfg(test)]

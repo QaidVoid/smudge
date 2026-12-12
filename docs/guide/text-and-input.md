@@ -23,7 +23,7 @@ let hint = label("Changes save automatically").text_color(ColorToken::TEXT_MUTED
 
 `weight` takes `FontWeight`, which the prelude re-exports. `family` takes `FontFamily`, which comes from `smudge_text`: `use smudge::text::FontFamily;`. No other crate is needed to name them.
 
-A label wraps at the width its parent gives it, and its height follows the number of lines. A label with `max_lines` keeps its first lines and reports their height. When a label is truncated, its last visible line is cut back to fit an ellipsis at the reading end. The ellipsis goes on the left in a right-to-left paragraph, even if its last visible line contains only Latin text. The accessible value keeps the full text, so a screen reader reads what was cut. A width below the ellipsis's own advance leaves it standing alone and past the width.
+A label wraps at the width its parent gives it, and its height follows the number of lines. A label with `max_lines` keeps its first lines and reports their height. When a label is truncated, its last visible line is cut back to fit an ellipsis at the reading end. The ellipsis goes on the left in a right-to-left paragraph, even if its last visible line contains only Latin text. The marker uses the cut run’s font if it has an ellipsis or a full stop. Otherwise the font fallback chain is searched for an ellipsis and then for a full stop; a full-stop marker uses three dots. The accessible value keeps the full text, so a screen reader reads what was cut. A width below the ellipsis's own advance leaves it standing alone and past the width.
 
 ```rust
 use smudge::prelude::*;

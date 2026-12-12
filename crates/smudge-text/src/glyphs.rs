@@ -533,15 +533,22 @@ impl<'a> ColorExtents<'a> {
 /// when the font maps no ellipsis. Returns `None` when the font maps
 /// neither, so truncation looks for the ellipsis elsewhere.
 pub(crate) fn ellipsis_glyph(run: &parley::Run<'_, ()>) -> Option<Ellipsis> {
+    ellipsis_from_marks(run, &[('\u{2026}', 1), ('.', 3)])
+}
+
+/// Measures the first available marker as it draws in one run's font.
+pub(crate) fn ellipsis_from_marks(
+    run: &parley::Run<'_, ()>,
+    choices: &[(char, u32)],
+) -> Option<Ellipsis> {
     let font = run.font();
     let font_size = run.font_size();
     let coords = coords_of(run);
     let face = skrifa::FontRef::from_index(font.data.as_ref(), font.index).ok()?;
     let charmap = face.charmap();
-    let (glyph, dots) = match charmap.map('\u{2026}') {
-        Some(id) => (id.to_u32(), 1),
-        None => (charmap.map('.')?.to_u32(), 3),
-    };
+    let (glyph, dots) = choices
+        .iter()
+        .find_map(|&(mark, dots)| charmap.map(mark).map(|glyph| (glyph.to_u32(), dots)))?;
     let location = location(&coords);
     let metrics = face.glyph_metrics(Size::new(font_size), LocationRef::new(&location));
     let advance = metrics.advance_width(GlyphId::new(glyph)).unwrap_or(0.0);
@@ -551,6 +558,46 @@ pub(crate) fn ellipsis_glyph(run: &parley::Run<'_, ()>) -> Option<Ellipsis> {
         synthesis: run.synthesis(),
         coords,
         glyph,
+        dots,
+        advance,
+    })
+}
+
+/// Measures a marker from a loaded face when ordinary family/weight
+/// matching could not shape it, honoring the requested variable weight.
+pub(crate) fn marker_from_face(
+    info: &fontique::FontInfo,
+    cache: &mut fontique::SourceCache,
+    style: &crate::style::TextStyle,
+    mark: char,
+    dots: u32,
+) -> Option<Ellipsis> {
+    let data = info.load(Some(cache))?;
+    let face = skrifa::FontRef::from_index(data.as_ref(), info.index()).ok()?;
+    let glyph = face.charmap().map(mark)?;
+    let synthesis = info.synthesis(Default::default(), Default::default(), style.weight);
+    let location = face
+        .axes()
+        .location(synthesis.variation_settings().iter().copied());
+    let advance = face
+        .glyph_metrics(Size::new(style.size), &location)
+        .advance_width(glyph)
+        .unwrap_or(0.0);
+    let coords = if location.coords().iter().all(|coord| coord.to_bits() == 0) {
+        Vec::new()
+    } else {
+        location
+            .coords()
+            .iter()
+            .map(|coord| coord.to_bits())
+            .collect()
+    };
+    Some(Ellipsis {
+        font: FontData::new(data, info.index()),
+        size: style.size,
+        synthesis,
+        coords,
+        glyph: glyph.to_u32(),
         dots,
         advance,
     })
