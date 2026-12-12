@@ -189,6 +189,40 @@ fn selection_sample() {
 }
 
 #[test]
+fn virtual_selection_scope() {
+    use std::rc::Rc;
+
+    use smudge::prelude::*;
+    use smudge::text::selection_scope_revealing;
+    use smudge::widgets::virtual_list_keyed_revealing;
+
+    let keys: Rc<[usize]> = (0..200).collect::<Vec<_>>().into();
+    let list_keys = Rc::clone(&keys);
+    let reveal = RwSignal::new(None);
+    let request = reveal.clone();
+    let transcript = selection_scope_revealing(
+        move || Rc::clone(&keys),
+        |key: &usize| format!("Log line {key}"),
+        move |key| {
+            request.set(Some(*key));
+            true
+        },
+        None,
+        move || {
+            let rows = Rc::clone(&list_keys);
+            virtual_list_keyed_revealing(
+                move || Rc::clone(&rows),
+                |key| *key,
+                24.0,
+                |key| label(format!("Log line {key}")).selectable(*key),
+                reveal.clone(),
+            )
+            .height(px(120.0))
+        },
+    );
+}
+
+#[test]
 fn form() {
     let email = RwSignal::new(String::new());
     let preview = email.clone();

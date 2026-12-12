@@ -296,7 +296,13 @@ fn a_selectable_label_hides_invalidated_geometry_until_measurement() {
     TextSystem::bundled_only().install();
     let mut label = Label::new(TEXT.to_owned());
     let shared = std::rc::Rc::new(std::cell::RefCell::default());
-    super::share_layout(&mut label, shared.clone());
+    super::share_layout(
+        &mut label,
+        (
+            shared.clone(),
+            crate::selection::BlockReveal::new(smudge_core::reactive::RwSignal::new(None)),
+        ),
+    );
     measure_pass(&mut label);
     assert!(shared.borrow().as_ref().is_some());
     assert!(!painted_glyphs(&label).is_empty());

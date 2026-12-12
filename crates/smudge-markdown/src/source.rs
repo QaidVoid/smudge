@@ -362,6 +362,27 @@ impl MarkdownSource {
         self.shared.footnotes.clone()
     }
 
+    /// The virtual row containing a selection leaf.
+    pub(crate) fn row_for_leaf(&self, leaf: &Leaf) -> Option<BlockKey> {
+        if leaf.generation != self.generation() {
+            return None;
+        }
+        let index = self.shared.document.borrow().index_holding(leaf.at)?;
+        let ordinary = self
+            .shared
+            .paths
+            .borrow()
+            .get(index)
+            .is_some_and(|leaves| leaves.contains(leaf));
+        self.shared.keys.read(|keys| {
+            if ordinary {
+                keys.get(index).copied()
+            } else {
+                keys.last().copied().filter(|key| key.start == NOTES)
+            }
+        })
+    }
+
     /// The text of the block at `index`, its leaves joined by line feeds,
     /// or an empty string when there is no such block, as a view that shows
     /// math when `math` is set reads it.

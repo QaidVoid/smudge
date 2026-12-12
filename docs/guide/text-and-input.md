@@ -171,6 +171,43 @@ A press on a block starts a selection, and a double click selects a word. Hover 
 
 Ctrl+C, or Cmd+C on macOS, copies the selected text of every block in order, with a newline between blocks. Copy works when the scope or a descendant has focus. A focused text field copies its own selection first, if it has one. A press on a nonfocusable row or link gives focus to the scope. Shift with the arrow keys extends the selection by a character or a line, and with Ctrl or Alt by a word, crossing into the next block at a block's edge. Shift with Home or End extends it to the start or end of the line, and with Ctrl or Cmd to the start or end of the whole scope. The scroll views around the block that holds the end the keyboard moves follow it. Ctrl+A, or Cmd+A, selects every block, and Escape clears the selection. With nothing selected, the arrow keys pass to the view around the scope. The selection is kept by key and offset, so it survives a virtual list unmounting the rows it covers: copy reads their text through the scope, and a row that mounts again shows its part. When the keys change, the selection keeps the blocks that remain, so trimming the oldest lines of a log keeps the rest of it. `text_of` must return the text a block shows: a label's text, or a paragraph's span texts joined with nothing between them.
 
+### Selecting across a virtual list
+
+Markdown views reveal the row and then the exact caret when a keyboard selection moves into text outside the mounted window. A custom virtual list can do the same with `selection_scope_revealing`. The callback scrolls the list to the key so it mounts, and the mounted widget brings the caret itself into view. If the list follows its end, pass its follow signal in place of `None` so keyboard selection pauses following. Ctrl or Cmd with Home or End moves to the scope's start or end. Hold Shift to extend the selection.
+
+```rust
+use std::rc::Rc;
+
+use smudge::prelude::*;
+use smudge::text::selection_scope_revealing;
+use smudge::widgets::virtual_list_keyed_revealing;
+
+let keys: Rc<[usize]> = (0..200).collect::<Vec<_>>().into();
+let list_keys = Rc::clone(&keys);
+let reveal = RwSignal::new(None);
+let request = reveal.clone();
+let transcript = selection_scope_revealing(
+    move || Rc::clone(&keys),
+    |key: &usize| format!("Log line {key}"),
+    move |key| {
+        request.set(Some(*key));
+        true
+    },
+    None,
+    move || {
+        let rows = Rc::clone(&list_keys);
+        virtual_list_keyed_revealing(
+            move || Rc::clone(&rows),
+            |key| *key,
+            24.0,
+            |key| label(format!("Log line {key}")).selectable(*key),
+            reveal.clone(),
+        )
+        .height(px(120.0))
+    },
+);
+```
+
 ## Fonts
 
 The default build embeds Noto Sans in regular, bold, italic and bold italic, and Noto Sans Mono, so text looks the same on every machine and nothing is read from the system. Enable the `system-fonts` feature of `smudge` to add the fonts installed on the machine, for scripts and families the bundled fonts do not cover. It is not available on the web. The generic families resolve to the system's choices first and, with `bundled-fonts` on as it is by default, keep the bundled faces as the fallback, so a machine without usable fonts still lays text out. [Shipping a small binary](./small-binary) covers turning the bundled faces off.

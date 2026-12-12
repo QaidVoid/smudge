@@ -98,7 +98,10 @@ pub use parley::GenericFamily;
 pub use rich_text::{
     InlineImage, RichText, RichTextExt, RichTextWrapExt, Span, SpanStyle, rich_text,
 };
-pub use selection::{SelectableExt, SelectionKeys, selection_scope, selection_scope_appending};
+pub use selection::{
+    SelectableExt, SelectionKeys, selectable_rich_text_with_reveal, selection_scope,
+    selection_scope_appending, selection_scope_appending_revealing, selection_scope_revealing,
+};
 pub use style::{TextStyle, current_text_style, provide_text_style};
 pub use system::{FontError, TextSystem};
 pub use text_area::{TextArea, TextAreaExt, text_area, text_area_document};

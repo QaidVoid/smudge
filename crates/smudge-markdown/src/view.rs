@@ -17,7 +17,8 @@ use smudge_core::window;
 use smudge_image::ImageSource;
 use smudge_text::{
     FontWeight, InlineImage, RichText, RichTextExt, SelectableExt, Span, SpanStyle,
-    current_text_style, label, rich_text, selection_scope_appending,
+    current_text_style, label, rich_text, selectable_rich_text_with_reveal,
+    selection_scope_appending, selection_scope_appending_revealing,
 };
 use smudge_widgets::{
     SCROLLBAR_WIDTH, ScrollAxis, ScrollExt, button, canvas, image, row, scroll,
@@ -322,21 +323,39 @@ pub fn markdown(source: &MarkdownSource, options: MarkdownOptions) -> Element<Pa
         syntaxes: CodeSyntaxes::current(),
         ..options
     });
-    let view = selection_scope_appending(
+    let reveal = RwSignal::new(None);
+    let reveal_row = reveal.clone();
+    let reveal_source = source.clone();
+    let jumps = Jumps::new(source, Some(reveal.clone()));
+    let footnotes = Rc::clone(&jumps);
+    let follow = options.follow.clone();
+    let view = selection_scope_appending_revealing(
         move || keys.leaves(),
         move |leaf: &Leaf| texts.leaf_text_in(leaf, math),
+        move |leaf: &Leaf| {
+            // The keyboard request is deferred; it must not overwrite an
+            // explicit footnote activation queued later in the same frame.
+            if footnotes.row_pending() {
+                return false;
+            }
+            let Some(row) = reveal_source.row_for_leaf(leaf) else {
+                return false;
+            };
+            reveal_row.set(Some(row));
+            true
+        },
+        follow,
         move || {
             let keys = rows.clone();
             let blocks = rows.clone();
-            let reveal = RwSignal::new(None);
-            let jumps = Jumps::new(&rows, Some(reveal.clone()));
+            let jumps = Rc::clone(&jumps);
             let built = Rc::clone(&options);
             let column = virtual_column_keyed_revealing(
                 move || keys.keys(),
                 |key| *key,
                 ESTIMATE,
                 move |key| block_view(&blocks, *key, &built, &jumps),
-                reveal,
+                reveal.clone(),
             )
             .width(pct(100.0))
             .grow(1.0);
@@ -466,6 +485,13 @@ enum Jump {
     Reference(u32),
 }
 
+#[derive(Clone, Copy)]
+struct JumpRequest {
+    jump: Jump,
+    count: u64,
+    row: BlockKey,
+}
+
 /// The footnotes one view shows and the jumps between them.
 struct Jumps {
     /// The source the view shows.
@@ -474,7 +500,7 @@ struct Jumps {
     footnotes: RwSignal<Rc<Footnotes>>,
     /// The jump asked for last, with how many were asked for by then, so
     /// a row that mounts later does not take an old jump again.
-    target: RwSignal<Option<(Jump, u64)>>,
+    target: RwSignal<Option<JumpRequest>>,
     /// The count of the last jump a widget brought into view.
     served: Cell<u64>,
     /// The row the view's virtual column brings into view, when it has
@@ -495,6 +521,22 @@ impl Jumps {
         })
     }
 
+    /// Gives an explicit jump priority only while the list's row request
+    /// is in flight. The list also consumes requests for rows that vanished.
+    fn row_pending(&self) -> bool {
+        let Some(rows) = &self.rows else {
+            return false;
+        };
+        let Some(target) = self.target.read(|target| *target) else {
+            return false;
+        };
+        self.unserved(target) && rows.read(|row| *row == Some(target.row))
+    }
+
+    fn unserved(&self, target: JumpRequest) -> bool {
+        target.row.generation == self.source.generation() && target.count > self.served.get()
+    }
+
     /// Brings the place `jump` names into view.
     fn go(&self, jump: Jump) {
         let row = self.footnotes.with(|footnotes| {
@@ -512,27 +554,28 @@ impl Jumps {
         let Some(start) = row else {
             return;
         };
+        let row = BlockKey {
+            generation: self.source.generation(),
+            start,
+        };
         if let Some(rows) = &self.rows {
-            rows.set(Some(BlockKey {
-                generation: self.source.generation(),
-                start,
-            }));
+            rows.set(Some(row));
         }
         let count = self
             .target
-            .read(|target| target.map_or(0, |(_, count)| count))
+            .read(|target| target.map_or(0, |target| target.count))
             + 1;
-        self.target.set(Some((jump, count)));
+        self.target.set(Some(JumpRequest { jump, count, row }));
     }
 
     /// The rectangle a widget that `holds` the place of a jump brings into
     /// view, once for each jump to it, which tracks the jumps.
     fn reveal(&self, holds: impl Fn(Jump) -> bool) -> Option<Rect> {
-        let (jump, count) = self.target.get()?;
-        if count <= self.served.get() || !holds(jump) {
+        let target = self.target.get()?;
+        if !self.unserved(target) || !holds(target.jump) {
             return None;
         }
-        self.served.set(count);
+        self.served.set(target.count);
         Some(Rect::new(0.0, 0.0, 1.0, 1.0))
     }
 }
@@ -1216,7 +1259,7 @@ impl View {
         let jumps = Rc::clone(&self.jumps);
         let place = (key.at, key.cell);
         let start = self.block.start;
-        text.selectable(key).reveal(move || {
+        selectable_rich_text_with_reveal(text, key, move || {
             jumps.reveal(|jump| match jump {
                 Jump::Reference(number) => jumps.footnotes.with(|footnotes| {
                     footnotes

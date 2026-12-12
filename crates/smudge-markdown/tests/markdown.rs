@@ -1021,3 +1021,327 @@ fn tasks_strikes_aligned_tables_and_code_chips_draw_as_designed() {
     harness.assert_matches_full_repaint();
     insta::assert_binary_snapshot!(".png", harness.png());
 }
+
+fn virtual_selection_document(tall_end: bool) -> MarkdownSource {
+    let source = MarkdownSource::new();
+    let rows = (0..120)
+        .map(|index| format!("Selection row {index:03}.\n\n"))
+        .collect::<String>();
+    source.push(&rows);
+    if tall_end {
+        source.push(&format!(
+            "{}The final marker.",
+            "A very tall last row. ".repeat(130)
+        ));
+    }
+    source.finish();
+    source
+}
+
+fn click_first_selection_row(harness: &mut Harness) {
+    let first = harness
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.value.as_deref() == Some("Selection row 000."))
+        .expect("the first virtual row is mounted");
+    harness.click(Point {
+        x: first.bounds.x0 + 2.0,
+        y: (first.bounds.y0 + first.bounds.y1) * 0.5,
+    });
+    harness.frame();
+}
+
+#[test]
+fn keyboard_selection_reveals_the_end_of_a_tall_unmounted_markdown_row() {
+    let source = virtual_selection_document(true);
+    let (mut harness, _) = view_of(&source);
+    click_first_selection_row(&mut harness);
+    let extended = Modifiers {
+        control: true,
+        shift: true,
+        ..Modifiers::default()
+    };
+    harness.press_key_with(Key::End, extended);
+    harness.settle();
+
+    let last = harness
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| {
+            node.value
+                .as_ref()
+                .is_some_and(|text| text.ends_with("The final marker."))
+        })
+        .expect("keyboard selection mounts the last markdown row");
+    assert!(
+        last.bounds.height() > WINDOW.1,
+        "the last row is taller than the view"
+    );
+    let last_line = last.text_runs.last().expect("the last line is measured");
+    let end_y = last_line.bounds.y1;
+    assert!(
+        (0.0..=WINDOW.1 + 1.0).contains(&end_y),
+        "the last line is in view, not only its row: {end_y}"
+    );
+
+    harness.press_key_with(
+        Key::Home,
+        Modifiers {
+            control: true,
+            ..Modifiers::default()
+        },
+    );
+    harness.settle();
+    let first = harness
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.value.as_deref() == Some("Selection row 000."))
+        .expect("keyboard selection remounts the first markdown row");
+    assert!(
+        (0.0..WINDOW.1).contains(&first.bounds.y0),
+        "the first caret is in view"
+    );
+}
+
+#[test]
+fn markdown_shift_down_reveals_rows_past_the_mounted_window() {
+    let source = virtual_selection_document(false);
+    let (mut harness, _) = view_of(&source);
+    let target = "Selection row 072.";
+    let target_bounds = |h: &mut Harness| {
+        h.app()
+            .semantics_nodes()
+            .into_iter()
+            .find(|node| node.value.as_deref() == Some(target) && node.text_selection.is_some())
+            .map(|node| node.bounds)
+    };
+    assert!(
+        !harness
+            .app()
+            .semantics_nodes()
+            .into_iter()
+            .any(|node| node.value.as_deref() == Some(target)),
+        "the target starts well outside the mounted window"
+    );
+    click_first_selection_row(&mut harness);
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    for _ in 0..220 {
+        harness.press_key_with(Key::ArrowDown, shift);
+        harness.settle();
+        if target_bounds(&mut harness)
+            .is_some_and(|rect| rect.y0 >= 0.0 && rect.y1 <= WINDOW.1 + 1.0)
+        {
+            return;
+        }
+    }
+    panic!("Shift+Down did not reveal the selection as it entered the unmounted row");
+}
+
+#[test]
+fn cancelling_a_selection_before_paint_does_not_jump_to_its_former_end() {
+    let source = virtual_selection_document(false);
+    let (mut harness, _) = view_of(&source);
+    click_first_selection_row(&mut harness);
+    let whole = Modifiers {
+        control: true,
+        shift: true,
+        ..Modifiers::default()
+    };
+    harness.press_key_with(Key::End, whole);
+    harness.press_key(Key::Escape);
+    harness.settle();
+
+    assert!(
+        harness.app().semantics_nodes().iter().any(|node| {
+            node.value.as_deref() == Some("Selection row 000.") && node.bounds.y0 >= 0.0
+        }),
+        "Escape must cancel the queued row jump as well as the selection"
+    );
+    assert!(
+        !harness
+            .app()
+            .semantics_nodes()
+            .iter()
+            .any(|node| { node.value.as_deref() == Some("Selection row 119.") })
+    );
+}
+#[test]
+fn superseded_selection_before_paint_does_not_jump_to_its_former_end() {
+    let source = virtual_selection_document(false);
+    let (mut harness, _) = view_of(&source);
+    click_first_selection_row(&mut harness);
+    let whole = Modifiers {
+        control: true,
+        shift: true,
+        ..Modifiers::default()
+    };
+    harness.press_key_with(Key::End, whole);
+    harness.press_key_with(Key::Home, whole);
+    harness.settle();
+
+    assert!(
+        harness.app().semantics_nodes().iter().any(|node| {
+            node.value.as_deref() == Some("Selection row 000.") && node.bounds.y0 >= 0.0
+        }),
+        "a later jump to an already mounted target replaces the queued row jump"
+    );
+    assert!(
+        !harness
+            .app()
+            .semantics_nodes()
+            .iter()
+            .any(|node| { node.value.as_deref() == Some("Selection row 119.") })
+    );
+}
+
+#[test]
+fn a_mounted_keyboard_selection_releases_the_live_tail_before_streaming() {
+    use smudge_core::reactive::{RwSignal, prelude::*};
+
+    TextSystem::bundled_only().install();
+    let source = virtual_selection_document(false);
+    let shown = source.clone();
+    let following = RwSignal::new(true);
+    let view_following = following.clone();
+    let mut harness = Harness::new(320.0, 140.0, 1.0, move || {
+        markdown(
+            &shown,
+            MarkdownOptions::default().follow_end(view_following),
+        )
+        .width(pct(100.0))
+        .height(px(140.0))
+    });
+    harness.settle();
+    let last = harness
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.value.as_deref() == Some("Selection row 119."))
+        .expect("the tail follows to the last mounted row");
+    harness.click(Point {
+        x: last.bounds.x0 + 35.0,
+        y: (last.bounds.y0 + last.bounds.y1) * 0.5,
+    });
+    harness.frame();
+    harness.press_key_with(
+        Key::ArrowLeft,
+        Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
+    harness.settle();
+    assert!(
+        !following.get(),
+        "keyboard selection pauses following even if the caret was already visible"
+    );
+    let rest = (120..190)
+        .map(|index| format!("Selection row {index:03}.\n\n"))
+        .collect::<String>();
+    source.push(&rest);
+    harness.settle();
+    assert!(
+        harness.app().semantics_nodes().iter().any(|node| {
+            node.value.as_deref() == Some("Selection row 119.") && node.text_selection.is_some()
+        }),
+        "streaming keeps the visible selection instead of moving to the new tail"
+    );
+}
+
+#[test]
+fn a_caret_reveal_waits_for_a_deep_clipped_code_leaf() {
+    let source = virtual_selection_document(false);
+    let quote = (0..110)
+        .map(|index| format!("> Tall quote paragraph {index}.\n>\n"))
+        .collect::<String>();
+    source.push(&quote);
+    source.push("> ```text\n> Deep fenced terminus\n> ```\n");
+    source.finish();
+    let (mut harness, _) = view_of(&source);
+    click_first_selection_row(&mut harness);
+    harness.press_key_with(
+        Key::End,
+        Modifiers {
+            control: true,
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
+    harness.settle();
+    let terminal = harness
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| {
+            node.value
+                .as_ref()
+                .is_some_and(|text| text.contains("Deep fenced terminus"))
+        })
+        .expect("mounts the tall quoted row with its fenced code");
+    let line = terminal
+        .text_runs
+        .last()
+        .expect("the code line was laid out");
+    assert!(
+        (0.0..=WINDOW.1 + 1.0).contains(&line.bounds.y1),
+        "the initially clipped code caret is revealed after the true row height is known: {:?}",
+        line.bounds
+    );
+}
+
+#[test]
+fn keyboard_caret_reaches_an_overscan_row_before_its_first_paint() {
+    let source = MarkdownSource::new();
+    let rows = (0..23)
+        .map(|index| format!("Selection row {index:03}.\n\n"))
+        .collect::<String>();
+    source.push(&rows);
+    source.push(&format!(
+        "{}Overscan terminus.",
+        "A very tall last row. ".repeat(130)
+    ));
+    source.finish();
+    let (mut harness, _) = view_of(&source);
+    click_first_selection_row(&mut harness);
+    let tail = |h: &mut Harness| {
+        h.app()
+            .semantics_nodes()
+            .into_iter()
+            .find(|node| {
+                node.value
+                    .as_ref()
+                    .is_some_and(|text| text.ends_with("Overscan terminus."))
+            })
+            .expect("the tail is already mounted")
+    };
+    let before = tail(&mut harness).bounds;
+    assert!(
+        before.y0 >= WINDOW.1,
+        "the mounted overscan row has not painted: {before:?}"
+    );
+
+    harness.press_key_with(
+        Key::End,
+        Modifiers {
+            control: true,
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
+    harness.settle();
+    let end = tail(&mut harness)
+        .text_runs
+        .last()
+        .expect("last line is laid out")
+        .bounds;
+    assert!(
+        (0.0..=WINDOW.1 + 1.0).contains(&end.y1),
+        "the last line is now in view: {end:?}"
+    );
+}

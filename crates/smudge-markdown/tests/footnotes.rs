@@ -176,3 +176,177 @@ fn copying_a_document_reads_the_numbers_and_the_notes_last() {
         Some("Text¹ here.\nAfter.\nThe note.")
     );
 }
+
+#[test]
+fn keyboard_selection_reveals_an_unmounted_footnote_and_stops_following() {
+    use smudge_core::reactive::{RwSignal, prelude::*};
+
+    const HEIGHT: f32 = 120.0;
+    TextSystem::bundled_only().install();
+    let source = MarkdownSource::new();
+    source.push("Introduction[^far].\n\n");
+    for index in 0..60 {
+        source.push(&format!("Paragraph {index} fills the page.\n\n"));
+    }
+    source.push("[^far]: The final note.\n");
+    source.finish();
+    let follow = RwSignal::new(false);
+    let shown = follow.clone();
+    let mut harness = Harness::new(400.0, HEIGHT, 1.0, move || {
+        markdown(&source, MarkdownOptions::default().follow_end(shown))
+            .width(pct(100.0))
+            .height(px(HEIGHT))
+    });
+    harness.settle();
+    assert!(
+        bounds_of(&mut harness, "The final note.").is_none(),
+        "the notes row starts unmounted"
+    );
+    let first = bounds_of(&mut harness, "Introduction¹.").expect("the introduction is visible");
+    harness.click(Point {
+        x: first.x0 + 3.0,
+        y: (first.y0 + first.y1) * 0.5,
+    });
+    harness.frame();
+
+    follow.set(true);
+    harness.press_key_with(
+        Key::End,
+        Modifiers {
+            control: true,
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
+    harness.settle();
+    assert!(
+        !follow.get(),
+        "selection, not the live tail, now controls scrolling"
+    );
+    let note = bounds_of(&mut harness, "The final note.")
+        .expect("selection reveals the separate notes row");
+    assert!(
+        in_view(note, HEIGHT),
+        "the selected note is in view: {note:?}"
+    );
+}
+
+#[test]
+fn a_footnote_activation_after_a_queued_keyboard_reveal_wins() {
+    const HEIGHT: f32 = 120.0;
+    let source = MarkdownSource::new();
+    let rows = (0..100)
+        .map(|index| {
+            if index == 50 {
+                "Middle reference[^far].\n\n".to_owned()
+            } else {
+                format!("Paragraph {index} fills the page.\n\n")
+            }
+        })
+        .collect::<String>();
+    source.push(&rows);
+    source.push("[^far]: The far note.\n");
+    source.finish();
+    let (mut harness, _) = view_of(&source, 400.0, HEIGHT);
+
+    let modifiers = Modifiers {
+        control: true,
+        ..Modifiers::default()
+    };
+    let first = bounds_of(&mut harness, "Paragraph 0 fills the page.").expect("top is visible");
+    harness.click(Point {
+        x: first.x0 + 10.0,
+        y: (first.y0 + first.y1) * 0.5,
+    });
+    harness.settle();
+    let shifted = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    let mut link = None;
+    for _ in 0..140 {
+        harness.press_key_with(Key::ArrowDown, shifted);
+        harness.settle();
+        if let Some(node) = harness.app().semantics_nodes().into_iter().find(|node| {
+            node.value.as_deref() == Some("Middle reference¹.") && in_view(node.bounds, HEIGHT)
+        }) {
+            link = Some(node.id);
+            break;
+        }
+        assert!(
+            bounds_of(&mut harness, "Paragraph 52 fills the page.")
+                .is_none_or(|rect| !in_view(rect, HEIGHT))
+        );
+    }
+    let link = link.expect("keyboard scrolling reaches the middle link");
+    assert!(bounds_of(&mut harness, "Paragraph 0 fills the page.").is_none());
+    assert!(bounds_of(&mut harness, "The far note.").is_none());
+    harness.press_key_with(Key::Home, modifiers);
+    assert!(harness.app().press_link(link, 0));
+    harness.settle();
+    let note = bounds_of(&mut harness, "The far note.").expect("the explicit jump mounts the note");
+    assert!(
+        in_view(note, HEIGHT),
+        "the explicit jump brings the note into view: {note:?}"
+    );
+}
+
+#[test]
+fn a_footnote_removed_before_paint_cannot_block_later_keyboard_navigation() {
+    const HEIGHT: f32 = 120.0;
+    let source = MarkdownSource::new();
+    source.push("[^far]: The far note.\n\n");
+    let rows = (0..80)
+        .map(|index| format!("Paragraph {index} fills the page.\n\n"))
+        .collect::<String>();
+    source.push(&rows);
+    source.push("Unclosed `code [^far]");
+    let (mut harness, _) = view_of(&source, 400.0, HEIGHT);
+    let first = bounds_of(&mut harness, "Paragraph 0 fills the page.").expect("top is visible");
+    harness.click(Point {
+        x: first.x0 + 10.0,
+        y: (first.y0 + first.y1) * 0.5,
+    });
+    harness.settle();
+    let whole = Modifiers {
+        control: true,
+        ..Modifiers::default()
+    };
+    // Reach the open paragraph rather than Ctrl+End, which would seek to the
+    // definition because NOTES is also a selection row.
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    let mut reference = None;
+    for _ in 0..190 {
+        if let Some(found) = harness.app().semantics_nodes().into_iter().find(|node| {
+            node.value
+                .as_ref()
+                .is_some_and(|text| text.starts_with("Unclosed"))
+                && !node.links.is_empty()
+        }) {
+            reference = Some(found.id);
+            break;
+        }
+        harness.press_key_with(Key::ArrowDown, shift);
+        harness.settle();
+    }
+    assert!(
+        harness
+            .app()
+            .press_link(reference.expect("open paragraph exposes a reference"), 0)
+    );
+    source.push("`");
+    harness.settle();
+    assert!(
+        bounds_of(&mut harness, "The far note.").is_none(),
+        "closed code has no footnote reference"
+    );
+    assert!(bounds_of(&mut harness, "Paragraph 0 fills the page.").is_none());
+    harness.press_key_with(Key::Home, whole);
+    harness.settle();
+    let first = bounds_of(&mut harness, "Paragraph 0 fills the page.")
+        .expect("Ctrl+Home still remounts the first paragraph");
+    assert!(in_view(first, HEIGHT));
+}

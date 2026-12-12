@@ -24,7 +24,7 @@ use parley::FontFamily;
 use parley::FontWeight;
 use smudge_core::element::Element;
 use smudge_core::element::Value;
-use smudge_core::geometry::{Color, Corners, Point, Size};
+use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
 use smudge_core::paint::GlyphRun;
 use smudge_core::paint::PaintOp;
 use smudge_core::semantics::{Role, Semantics, TextSelection};
@@ -68,6 +68,7 @@ pub struct Label {
     layout: LayoutSlot,
     direction: WritingDirection,
     aligned_width: Cell<Option<f32>>,
+    reveal: Option<crate::selection::BlockReveal>,
     /// The width the lines of [`Label::layout`] were last broken at, `None`
     /// for max content, or `None` inside `None` when nothing is laid out.
     broken_width: Option<Option<f32>>,
@@ -200,6 +201,7 @@ impl Label {
             layout: LayoutSlot::Own(RefCell::default()),
             direction: WritingDirection::default(),
             aligned_width: Cell::new(None),
+            reveal: None,
             broken_width: None,
             min_content: None,
             runs: RefCell::new(None),
@@ -219,6 +221,14 @@ impl Label {
 }
 
 impl Widget for Label {
+    fn laid_out(&mut self, _rect: Rect, content: Rect) {
+        if !content.is_empty()
+            && let Some(reveal) = &self.reveal
+        {
+            reveal.measured();
+        }
+    }
+
     fn writing_direction_changed(&mut self, direction: WritingDirection) {
         if self.direction != direction {
             self.direction = direction;
@@ -355,6 +365,9 @@ impl Widget for Label {
         }
         self.layout
             .with(|layout| self.paint_layout(layout, cx, out));
+        if let Some(reveal) = &self.reveal {
+            reveal.painted();
+        }
     }
 }
 
@@ -700,7 +713,11 @@ pub(crate) fn wrap_width(space: AvailableSpace) -> Option<f32> {
 
 /// Moves the label's layout into `shared`, which its selection reads, so a
 /// drag over the label can find the character under the pointer.
-pub(crate) fn share_layout(label: &mut Label, shared: Rc<RefCell<LabelLayout>>) -> Dirty {
+pub(crate) fn share_layout(
+    label: &mut Label,
+    (shared, reveal): (Rc<RefCell<LabelLayout>>, crate::selection::BlockReveal),
+) -> Dirty {
+    label.reveal = Some(reveal);
     if let LayoutSlot::Own(layout) = &mut label.layout {
         *shared.borrow_mut() = std::mem::take(layout.get_mut());
         label.layout = LayoutSlot::Shared {

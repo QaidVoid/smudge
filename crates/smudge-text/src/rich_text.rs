@@ -308,6 +308,7 @@ pub struct RichText {
     direction: WritingDirection,
     overflow_wrap_anywhere: bool,
     aligned_width: Cell<Option<f32>>,
+    reveal: Option<crate::selection::BlockReveal>,
     /// The width the lines were last broken at, `None` for max content, or
     /// `None` inside `None` when nothing is laid out.
     broken_width: Option<Option<f32>>,
@@ -447,6 +448,7 @@ impl RichText {
             direction: WritingDirection::default(),
             overflow_wrap_anywhere: false,
             aligned_width: Cell::new(None),
+            reveal: None,
             broken_width: None,
             min_content: None,
             links,
@@ -510,6 +512,14 @@ impl RichText {
 }
 
 impl Widget for RichText {
+    fn laid_out(&mut self, _rect: Rect, content: Rect) {
+        if !content.is_empty()
+            && let Some(reveal) = &self.reveal
+        {
+            reveal.measured();
+        }
+    }
+
     fn writing_direction_changed(&mut self, direction: WritingDirection) {
         if self.direction != direction {
             self.direction = direction;
@@ -622,6 +632,9 @@ impl Widget for RichText {
         let Some(layout) = layout.as_ref() else {
             return;
         };
+        if let Some(reveal) = &self.reveal {
+            reveal.painted();
+        }
         let base = match &cx.style.paint.text_color {
             Some(color) => color.resolve(cx.theme),
             None => self.style.color.resolve(cx.theme),
@@ -1167,7 +1180,11 @@ pub(crate) type LayoutSink = Rc<RefCell<Option<SharedLayout>>>;
 
 /// Hands the paragraph's layout to `sink`, so a selection scope can find the
 /// character under a drag.
-pub(crate) fn share_layout(rich: &mut RichText, sink: LayoutSink) -> Dirty {
+pub(crate) fn share_layout(
+    rich: &mut RichText,
+    (sink, reveal): (LayoutSink, crate::selection::BlockReveal),
+) -> Dirty {
+    rich.reveal = Some(reveal);
     *sink.borrow_mut() = Some(Rc::clone(&rich.layout));
     Dirty::Clean
 }

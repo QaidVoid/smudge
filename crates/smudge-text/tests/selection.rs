@@ -270,3 +270,150 @@ fn the_pointer_shows_the_text_cursor_over_a_scope_but_not_its_buttons() {
         "a button keeps its own cursor"
     );
 }
+
+#[test]
+fn keyboard_selection_reveals_off_window_rows_in_a_custom_list() {
+    use smudge_core::element::for_each;
+    use smudge_core::geometry::Rect;
+    use smudge_core::reactive::prelude::*;
+    use smudge_core::style::Overflow;
+    use smudge_text::selection_scope_revealing;
+
+    const COUNT: u32 = 36;
+    let first = RwSignal::new(0u32);
+    let offset = RwSignal::new(0.0f32);
+    let mount_log = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let traced = Rc::clone(&mount_log);
+    let following = RwSignal::new(true);
+    let follows = following.clone();
+    let mut harness = Harness::new(260.0, 90.0, 1.0, move || {
+        let mount = first.clone();
+        let scroll = offset.clone();
+        selection_scope_revealing(
+            || (0..COUNT).collect::<Vec<_>>().into(),
+            |key: &u32| format!("Custom row {key:02}"),
+            move |key: &u32| {
+                traced.borrow_mut().push(*key);
+                let at = (*key).min(COUNT - 3);
+                mount.set(at);
+                scroll.set(ROW * at as f32);
+                true
+            },
+            Some(follows),
+            move || {
+                let before = first.clone();
+                let active = first.clone();
+                let after = first.clone();
+                let read = offset.clone();
+                let write = offset.clone();
+                panel()
+                    .column()
+                    .overflow(Overflow::Scroll)
+                    .height(px(90.0))
+                    .scroll_offset(move || Point {
+                        x: 0.0,
+                        y: read.get(),
+                    })
+                    .on_reveal(move |point| write.set(point.y))
+                    .child(
+                        panel()
+                            .height(move || px(ROW * before.get() as f32))
+                            .shrink(0.0),
+                    )
+                    .child(
+                        for_each(
+                            move || {
+                                let start = active.get();
+                                (start..start + 3).collect::<Vec<_>>()
+                            },
+                            |key| *key,
+                            move |key| {
+                                panel()
+                                    .height(px(ROW))
+                                    .shrink(0.0)
+                                    .child(label(format!("Custom row {key:02}")).selectable(key))
+                            },
+                        )
+                        .column()
+                        .shrink(0.0),
+                    )
+                    .child(
+                        panel()
+                            .height(move || px(ROW * (COUNT - 3 - after.get()) as f32))
+                            .shrink(0.0),
+                    )
+            },
+        )
+    });
+    let find = |harness: &mut Harness, text: &str| -> Option<Rect> {
+        harness
+            .app()
+            .semantics_nodes()
+            .into_iter()
+            .find(|node| node.value.as_deref() == Some(text))
+            .map(|node| node.bounds)
+    };
+
+    harness.settle();
+    assert!(find(&mut harness, "Custom row 35").is_none());
+    harness.click(Point { x: 6.0, y: 13.0 });
+    assert!(harness.app().focused().is_some(), "click focuses the scope");
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    assert!(following.get());
+    harness.press_key_with(Key::ArrowRight, shift);
+    harness.settle();
+    assert!(
+        !following.get(),
+        "visible keyboard selection interrupts following"
+    );
+    assert!(
+        mount_log.borrow().is_empty(),
+        "the visible row did not need a jump"
+    );
+    for _ in 0..12 {
+        if find(&mut harness, "Custom row 03").is_some() {
+            break;
+        }
+        harness.press_key_with(Key::ArrowDown, shift);
+        harness.settle();
+    }
+    let crossed = find(&mut harness, "Custom row 03").unwrap_or_else(|| {
+        panic!(
+            "Shift+Down mounts the next row, after requests {:?}",
+            mount_log.borrow()
+        )
+    });
+    assert!((0.0..90.0).contains(&crossed.y0));
+
+    following.set(true);
+    harness.press_key_with(
+        Key::Character("a".into()),
+        Modifiers {
+            control: true,
+            ..Modifiers::default()
+        },
+    );
+    harness.settle();
+    assert!(
+        !following.get(),
+        "Select All pauses the live tail without scrolling"
+    );
+    assert!(find(&mut harness, "Custom row 35").is_none());
+
+    let whole = Modifiers {
+        control: true,
+        shift: true,
+        ..Modifiers::default()
+    };
+    harness.press_key_with(Key::End, whole);
+    harness.settle();
+    let last = find(&mut harness, "Custom row 35").expect("the end mounts the last row");
+    assert!((0.0..90.0).contains(&last.y0));
+    harness.press_key_with(Key::Home, whole);
+    harness.settle();
+    let first = find(&mut harness, "Custom row 00").expect("the start remounts the first row");
+    assert!((0.0..90.0).contains(&first.y0));
+}
