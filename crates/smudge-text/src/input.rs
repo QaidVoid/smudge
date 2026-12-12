@@ -74,7 +74,7 @@ const IME_INFLATE: f32 = 1.8;
 /// ```
 /// use smudge_text::CaretRange;
 ///
-/// let selection = CaretRange { anchor: 8, caret: 3 };
+/// let selection = CaretRange::new(8, 3);
 /// assert_eq!(selection.range(), 3..8);
 /// assert_eq!(CaretRange::at(4).range(), 4..4);
 /// ```
@@ -84,27 +84,40 @@ pub struct CaretRange {
     pub anchor: usize,
     /// The moving end of the selection, in bytes.
     pub caret: usize,
+    /// The visual side of the moving caret at a shared boundary.
+    pub affinity: TextAffinity,
 }
 
 impl CaretRange {
+    /// Creates a directed selection with a downstream moving caret.
+    pub const fn new(anchor: usize, caret: usize) -> Self {
+        Self::with_affinity(anchor, caret, TextAffinity::Downstream)
+    }
+
+    /// Creates a directed selection with the given visual side of the caret.
+    pub const fn with_affinity(anchor: usize, caret: usize, affinity: TextAffinity) -> Self {
+        Self {
+            anchor,
+            caret,
+            affinity,
+        }
+    }
+
     /// Returns a collapsed caret at the byte `offset`.
     ///
     /// ```
     /// use smudge_text::CaretRange;
-    /// assert_eq!(CaretRange::at(3), CaretRange { anchor: 3, caret: 3 });
+    /// assert_eq!(CaretRange::at(3), CaretRange::new(3, 3));
     /// ```
     pub fn at(offset: usize) -> Self {
-        Self {
-            anchor: offset,
-            caret: offset,
-        }
+        Self::new(offset, offset)
     }
 
     /// Returns the selected byte range in text order.
     ///
     /// ```
     /// use smudge_text::CaretRange;
-    /// assert_eq!(CaretRange { anchor: 8, caret: 3 }.range(), 3..8);
+    /// assert_eq!(CaretRange::new(8, 3).range(), 3..8);
     /// ```
     pub fn range(self) -> Range<usize> {
         self.anchor.min(self.caret)..self.anchor.max(self.caret)
@@ -607,8 +620,8 @@ impl Editor {
     /// would tell where the text breaks, and a paste and undo
     /// work as before, though a backspace takes a whole grapheme, accent and
     /// all, as there is nothing to show which part it took. A composing
-    /// preedit shows as bullets too. Switching ends the open undo step, as a
-    /// caret move does. A multi-line editor ignores this.
+    /// preedit shows as bullets too. Switching resets word-drag granularity
+    /// and ends the open undo step. A multi-line editor ignores this.
     pub fn set_masked(&self, masked: bool) {
         if !self.single_line || self.is_masked() == masked {
             return;
@@ -633,9 +646,14 @@ impl Editor {
         self.session(|session| {
             *session.buffer = Rope::from(shown.as_ref());
             session.table.rebuild_rope(session.buffer);
-            session.selection.anchor = anchor;
-            session.selection.focus = focus;
-            session.selection.h_pos = None;
+            session.selection = Selection {
+                anchor,
+                focus,
+                // A word drag's saved endpoints belong to the old text
+                // representation and must not restore old byte offsets.
+                base: Base::Cluster,
+                h_pos: None,
+            };
         });
         self.history.borrow_mut().open = None;
     }
@@ -819,16 +837,20 @@ impl Editor {
     ///
     /// let editor = Editor::new(RwSignal::new(String::new()));
     /// editor.set_text("hello");
-    /// editor.set_caret_range(CaretRange { anchor: 4, caret: 1 });
-    /// assert_eq!(editor.caret_range(), CaretRange { anchor: 4, caret: 1 });
+    /// editor.set_caret_range(CaretRange::new(4, 1));
+    /// assert_eq!(editor.caret_range(), CaretRange::new(4, 1));
     /// ```
     pub fn caret_range(&self) -> CaretRange {
         let paragraphs = self.paragraphs.borrow();
         let selection = self.selection.borrow();
-        CaretRange {
-            anchor: paragraphs.global(selection.anchor),
-            caret: paragraphs.global(selection.focus),
-        }
+        CaretRange::with_affinity(
+            paragraphs.global(selection.anchor),
+            paragraphs.global(selection.focus),
+            match selection.focus.affinity {
+                Affinity::Upstream => TextAffinity::Upstream,
+                Affinity::Downstream => TextAffinity::Downstream,
+            },
+        )
     }
 
     /// Sets the selection's fixed anchor and moving caret, preserving direction.
@@ -838,6 +860,8 @@ impl Editor {
     /// UTF-8 character boundary. Offsets in a masked editor count bytes of its
     /// bullets, not of the underlying text. This ends the open undo group
     /// without changing the text or adding an undo step of its own.
+    /// Affinity selects the caret's visual side at a soft wrap or a change
+    /// in direction; the start and end of the text use their only side.
     ///
     /// ```
     /// use smudge_core::reactive::RwSignal;
@@ -845,21 +869,70 @@ impl Editor {
     ///
     /// let editor = Editor::new(RwSignal::new(String::new()));
     /// editor.set_text("aéz");
-    /// editor.set_caret_range(CaretRange { anchor: usize::MAX, caret: 2 });
-    /// assert_eq!(editor.caret_range(), CaretRange { anchor: 4, caret: 1 });
+    /// editor.set_caret_range(CaretRange::new(usize::MAX, 2));
+    /// assert_eq!(editor.caret_range(), CaretRange::new(4, 1));
     /// ```
     pub fn set_caret_range(&self, range: CaretRange) {
+        self.set_caret_affinities(range, TextAffinity::Downstream);
+    }
+
+    fn set_caret_affinities(&self, range: CaretRange, anchor_affinity: TextAffinity) {
         self.cancel_compose();
         self.caret_move(|session| {
             let anchor = rope_boundary(session.buffer, range.anchor);
             let caret = rope_boundary(session.buffer, range.caret);
+            let focus = session.anchor_at(caret, range.affinity == TextAffinity::Upstream);
             session.selection = Selection {
-                anchor: session.cursor_anchor(anchor),
-                focus: session.cursor_anchor(caret),
+                // At a soft wrap, the same byte can have two rectangles.
+                // A collapsed selection must expose just the caret's side.
+                anchor: if anchor == caret {
+                    focus
+                } else {
+                    session.anchor_at(anchor, anchor_affinity == TextAffinity::Upstream)
+                },
+                focus,
                 base: Base::Cluster,
                 h_pos: None,
             };
         });
+    }
+
+    pub(crate) fn set_accessible_selection(&self, selection: TextSelection) -> bool {
+        if self.is_composing() {
+            return false;
+        }
+        self.set_caret_affinities(
+            CaretRange::with_affinity(
+                selection.anchor.byte,
+                selection.focus.byte,
+                selection.focus.affinity,
+            ),
+            selection.anchor.affinity,
+        );
+        true
+    }
+
+    /// Applies a reader's replacement as one undo step without using the
+    /// clipboard or moving the original selection before recording undo.
+    pub(crate) fn replace_accessible_text(&self, text: &str, whole: bool) -> bool {
+        if self.is_composing() {
+            return false;
+        }
+        let text = self.incoming(text);
+        let text = text.as_ref();
+        self.edit(EditKind::Insert, Grouping::Alone, |session| {
+            let range = if whole {
+                0..session.buffer.byte_len()
+            } else {
+                session.selection_range()
+            };
+            if range.is_empty() && text.is_empty() {
+                return false;
+            }
+            let (byte, upstream) = Session::caret_after_insert(range.start, text);
+            session.replace(range, text, byte, upstream)
+        });
+        true
     }
 
     /// Returns whether an input method is composing text in the editor.

@@ -89,6 +89,8 @@ pub mod handle;
 mod hot;
 mod present;
 // Windows answers the reduced-motion setting only through a system call.
+#[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+mod a11y_actions;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 #[cfg_attr(target_os = "windows", allow(unsafe_code))]
 mod reduced_motion;

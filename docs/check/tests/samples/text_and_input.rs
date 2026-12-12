@@ -307,10 +307,11 @@ fn long_document_area() {
 
 #[test]
 fn area_caret_and_highlights() {
+    use smudge::core::semantics::TextAffinity;
     use smudge::text::CaretRange;
 
     let draft = RwSignal::new(String::from("Ask /he about this"));
-    let selection = RwSignal::new(CaretRange::at(7));
+    let selection = RwSignal::new(CaretRange::with_affinity(7, 7, TextAffinity::Downstream));
     let completing = draft.clone();
     let caret = selection.clone();
 

@@ -66,6 +66,8 @@ pub struct Projection {
     /// The ids of the text runs of each node that has any, in order, kept
     /// while the node lives so a reader's place in the text stays put.
     runs: HashMap<NodeId, Vec<NodeId>>,
+    /// The source offsets and character lengths last sent for live text runs.
+    run_sources: HashMap<NodeId, RunSource>,
     /// The ids of the links of each node that has any, by the link's index,
     /// kept while the node lives.
     links: HashMap<NodeId, Vec<NodeId>>,
@@ -74,6 +76,12 @@ pub struct Projection {
     link_targets: HashMap<NodeId, (WidgetId, usize)>,
     /// The serial of the next node the projection makes up.
     serial: u32,
+}
+
+struct RunSource {
+    owner: WidgetId,
+    start: usize,
+    lengths: Vec<u8>,
 }
 
 /// What the projection last sent for one node.
@@ -102,6 +110,7 @@ impl Projection {
             roots: Vec::new(),
             announced: Vec::new(),
             runs: HashMap::new(),
+            run_sources: HashMap::new(),
             links: HashMap::new(),
             link_targets: HashMap::new(),
             serial: 0,
@@ -153,7 +162,8 @@ impl Projection {
                 let id = NodeId(node.id.as_u64());
                 let focus_stops = app.focus_stops(node.id);
                 let geometry = link_geometry(app, &node, focus_stops);
-                let digest = digest(&node, scale, focus_stops, &geometry);
+                let editable = app.text_editable(node.id);
+                let digest = digest(&node, scale, focus_stops, &geometry, editable);
                 let runs = runs_digest(&node, scale);
                 let same = |sent: &Sent| (sent.digest, sent.runs);
                 let before = self.sent.get(&id).map(same);
@@ -170,16 +180,16 @@ impl Projection {
                     },
                 );
                 if let Some(previous) = previous {
-                    self.forget_dropped(&previous.children, &children);
+                    self.forget_dropped(app, &previous.children, &children);
                 }
                 let send_runs = before.is_none_or(|(_, sent)| sent != runs);
-                self.push_node(&node, scale, focus_stops, &geometry, send_runs, &mut nodes);
+                self.push_node(&node, scale, editable, &geometry, send_runs, &mut nodes);
             }
             if changes.roots_changed || surface != self.surface {
                 let roots = app.semantics_roots();
                 let roots = node_ids(&roots);
                 let previous = std::mem::replace(&mut self.roots, roots.clone());
-                self.forget_dropped(&previous, &roots);
+                self.forget_dropped(app, &previous, &roots);
                 nodes.push((WINDOW_ROOT, self.window_node(roots, surface)));
             }
             TreeUpdate {
@@ -270,6 +280,7 @@ impl Projection {
             .map(|node| NodeId(node.id.as_u64()))
             .collect();
         self.runs.retain(|id, _| live.contains(id));
+        self.run_sources.clear();
         self.links.retain(|id, _| live.contains(id));
         let links = &self.links;
         self.link_targets.retain(|link, (owner, _)| {
@@ -281,13 +292,14 @@ impl Projection {
             let id = NodeId(node.id.as_u64());
             let focus_stops = app.focus_stops(node.id);
             let geometry = link_geometry(app, node, focus_stops);
+            let editable = app.text_editable(node.id);
             let sent = Sent {
-                digest: digest(node, scale, focus_stops, &geometry),
+                digest: digest(node, scale, focus_stops, &geometry, editable),
                 runs: runs_digest(node, scale),
                 children: node_ids(&node.children),
             };
             self.sent.insert(id, sent);
-            self.push_node(node, scale, focus_stops, &geometry, true, &mut nodes);
+            self.push_node(node, scale, editable, &geometry, true, &mut nodes);
         }
         let mut tree = TreeInfo::new(WINDOW_ROOT);
         tree.toolkit_name = Some("smudge".to_owned());
@@ -302,7 +314,7 @@ impl Projection {
     /// Forgets every node of `previous` that `current` no longer holds,
     /// with the nodes below it, since AccessKit drops a node no parent
     /// holds and it has to be sent whole when it returns.
-    fn forget_dropped(&mut self, previous: &[NodeId], current: &[NodeId]) {
+    fn forget_dropped(&mut self, app: &App, previous: &[NodeId], current: &[NodeId]) {
         if previous == current {
             return;
         }
@@ -313,7 +325,14 @@ impl Projection {
             .copied()
             .collect();
         while let Some(id) = stack.pop() {
-            self.runs.remove(&id);
+            // A retained child may move to another projected parent in the
+            // same update. Do not retire IDs the reader can still address.
+            if app.is_projected(WidgetId::from_u64(id.0)) {
+                continue;
+            }
+            for run in self.runs.remove(&id).unwrap_or_default() {
+                self.run_sources.remove(&run);
+            }
             for link in self.links.remove(&id).unwrap_or_default() {
                 self.link_targets.remove(&link);
             }
@@ -330,6 +349,24 @@ impl Projection {
         self.link_targets.get(&id).copied()
     }
 
+    /// Converts a position in a live AccessKit run to its widget and byte
+    /// offset. The end of a run belongs to its upstream side; its interior
+    /// and start are downstream. Unknown ids and invalid indices return
+    /// `None`.
+    pub fn text_offset(&self, position: accesskit::TextPosition) -> Option<(WidgetId, TextOffset)> {
+        let run = self.run_sources.get(&position.node)?;
+        let before = run.lengths.get(..position.character_index)?;
+        let byte = before.iter().try_fold(run.start, |byte, &length| {
+            byte.checked_add(usize::from(length))
+        })?;
+        let affinity = if position.character_index == run.lengths.len() {
+            TextAffinity::Upstream
+        } else {
+            TextAffinity::Downstream
+        };
+        Some((run.owner, TextOffset { byte, affinity }))
+    }
+
     /// Returns the next id of a node the projection makes up.
     fn next_synthetic(&mut self) -> NodeId {
         let id = synthetic_id(self.serial);
@@ -344,7 +381,7 @@ impl Projection {
         &mut self,
         node: &SemanticsNode,
         scale: f32,
-        focus_stops: usize,
+        editable: bool,
         geometry: &[Option<Rect>],
         send_runs: bool,
         nodes: &mut Vec<(NodeId, Node)>,
@@ -356,6 +393,9 @@ impl Projection {
             .filter_map(|run| run_end(run).map(|end| (run, end)))
             .collect();
         let mut ids = self.runs.remove(&id).unwrap_or_default();
+        for run in ids.iter().skip(runs.len()) {
+            self.run_sources.remove(run);
+        }
         ids.truncate(runs.len());
         while ids.len() < runs.len() {
             let run = self.next_synthetic();
@@ -410,7 +450,7 @@ impl Projection {
         }
         children.extend(boxes.map(|link| link_ids[link]));
         children.extend(node_ids(&node.children));
-        let mut out = build_node(node, scale);
+        let mut out = build_node(node, scale, editable);
         if let Some(selection) = node.text_selection
             && !ids.is_empty()
         {
@@ -450,13 +490,21 @@ impl Projection {
             }
             if node.disabled {
                 out.set_disabled();
-            } else if index < focus_stops {
+            } else if index < geometry.len() {
                 out.add_action(accesskit::Action::Focus);
             }
             nodes.push((*link, out));
         }
         if send_runs {
             for (index, ((run, _), run_id)) in runs.iter().zip(&ids).enumerate() {
+                self.run_sources.insert(
+                    *run_id,
+                    RunSource {
+                        owner: node.id,
+                        start: run.start,
+                        lengths: run.character_lengths.clone(),
+                    },
+                );
                 let mut out = build_run(run, scale);
                 if run.continues_line && index > 0 {
                     out.set_previous_on_line(ids[index - 1]);
@@ -511,9 +559,15 @@ fn link_geometry(app: &App, node: &SemanticsNode, focus_stops: usize) -> Vec<Opt
 
 /// Returns a digest of everything [`build_node`] reads from `node` at
 /// `scale`, which tells a node that changed from one that did not.
-fn digest(node: &SemanticsNode, scale: f32, focus_stops: usize, geometry: &[Option<Rect>]) -> u64 {
+fn digest(
+    node: &SemanticsNode,
+    scale: f32,
+    focus_stops: usize,
+    geometry: &[Option<Rect>],
+    editable: bool,
+) -> u64 {
     let mut hasher = DefaultHasher::new();
-    focus_stops.hash(&mut hasher);
+    (focus_stops, editable).hash(&mut hasher);
     for (index, rect) in geometry.iter().enumerate() {
         if let Some(rect) = rect {
             index.hash(&mut hasher);
@@ -589,7 +643,7 @@ fn runs_digest(node: &SemanticsNode, scale: f32) -> u64 {
 /// never reports a box smaller than the one it paints into. The node carries
 /// its children, because AccessKit replaces a node it already knows with the
 /// one an update carries.
-fn build_node(node: &SemanticsNode, scale: f32) -> Node {
+fn build_node(node: &SemanticsNode, scale: f32, editable: bool) -> Node {
     let mut out = Node::new(map_role(node.role));
     if let Some(label) = &node.label {
         out.set_label(label.clone());
@@ -681,6 +735,11 @@ fn build_node(node: &SemanticsNode, scale: f32) -> Node {
     }
     if node.focusable {
         out.add_action(accesskit::Action::Focus);
+    }
+    if editable && !node.disabled {
+        out.add_action(accesskit::Action::SetTextSelection);
+        out.add_action(accesskit::Action::ReplaceSelectedText);
+        out.add_action(accesskit::Action::SetValue);
     }
     if node.focusable && !node.disabled && matches!(node.role, Role::Slider | Role::SpinButton) {
         out.add_action(accesskit::Action::Increment);

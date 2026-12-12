@@ -1706,6 +1706,41 @@ impl App {
         true
     }
 
+    /// Whether the live widget reports accessibility text editing support.
+    pub fn text_editable(&self, id: WidgetId) -> bool {
+        self.tree.text_editable(id)
+    }
+
+    /// Moves an editor's selection, using the offsets its accessibility text
+    /// exposes. Hidden, disabled, or composing editors decline the request.
+    pub fn set_text_selection(
+        &mut self,
+        id: WidgetId,
+        selection: crate::semantics::TextSelection,
+    ) -> bool {
+        self.tree
+            .edit_accessible_text(id, crate::tree::Dirty::Paint, |widget| {
+                widget.set_text_selection(selection)
+            })
+    }
+
+    /// Replaces the selected text in an editor as one undo step. The action
+    /// focuses the field without using the system clipboard.
+    pub fn replace_selected_text(&mut self, id: WidgetId, text: &str) -> bool {
+        self.tree
+            .edit_accessible_text(id, crate::tree::Dirty::Layout, |widget| {
+                widget.replace_selected_text(text)
+            })
+    }
+
+    /// Replaces the whole text of an editor as one undo step.
+    pub fn set_text_value(&mut self, id: WidgetId, text: &str) -> bool {
+        self.tree
+            .edit_accessible_text(id, crate::tree::Dirty::Layout, |widget| {
+                widget.set_text_value(text)
+            })
+    }
+
     /// Runs the link at `index` of the links `id` reports, as a screen
     /// reader's press on the link would.
     ///

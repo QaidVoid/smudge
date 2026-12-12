@@ -29,7 +29,7 @@ use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
 use smudge_core::input::{Handled, ImePurpose, Key, KeyEvent};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
-use smudge_core::semantics::{Role, Semantics};
+use smudge_core::semantics::{Role, Semantics, TextSelection};
 use smudge_core::style::{Length, WritingDirection, px};
 use smudge_core::theme::ColorToken;
 use smudge_core::tree::Dirty;
@@ -138,6 +138,25 @@ impl Widget for TextInput {
             text_selection: Some(selection),
             ..Semantics::new(self.role_now())
         })
+    }
+
+    fn text_editable(&self) -> bool {
+        true
+    }
+
+    fn set_text_selection(&mut self, selection: TextSelection) -> bool {
+        self.chrome
+            .accessible_edit(|editor| editor.set_accessible_selection(selection))
+    }
+
+    fn replace_selected_text(&mut self, text: &str) -> bool {
+        self.chrome
+            .accessible_edit(|editor| editor.replace_accessible_text(text, false))
+    }
+
+    fn set_text_value(&mut self, text: &str) -> bool {
+        self.chrome
+            .accessible_edit(|editor| editor.replace_accessible_text(text, true))
     }
 
     fn role(&self) -> Option<Role> {

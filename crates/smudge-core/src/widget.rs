@@ -14,7 +14,7 @@ use crate::geometry::{Color, Corners, Point, Rect, Size};
 use crate::input::{Handled, ImePurpose, KeyEvent};
 use crate::paint::{External, ExternalId, ExternalTable, PaintOp};
 use crate::path::{Dash, Path, PathPaint, Stroke};
-use crate::semantics::{Role, Semantics};
+use crate::semantics::{Role, Semantics, TextSelection};
 use crate::style::{Style, WritingDirection};
 use crate::theme::Theme;
 
@@ -236,6 +236,27 @@ pub trait Widget: Any + type_name::TypeName {
     /// platforms that cannot pass the purpose on, as [`ImePurpose`] says.
     fn ime_purpose(&self) -> ImePurpose {
         ImePurpose::Normal
+    }
+
+    /// Whether the widget provides accessibility text editing actions.
+    /// Read-only text and ordinary widgets leave this false.
+    fn text_editable(&self) -> bool {
+        false
+    }
+
+    /// Changes an editor's selection at the byte positions it projects.
+    fn set_text_selection(&mut self, _selection: TextSelection) -> bool {
+        false
+    }
+
+    /// Replaces the editor's selection, without using the clipboard.
+    fn replace_selected_text(&mut self, _text: &str) -> bool {
+        false
+    }
+
+    /// Replaces an editor's entire value as one edit.
+    fn set_text_value(&mut self, _text: &str) -> bool {
+        false
     }
 
     /// Returns the accessibility description that places this widget in the

@@ -1377,6 +1377,42 @@ impl WidgetTree {
         true
     }
 
+    pub(crate) fn text_editable(&self, id: WidgetId) -> bool {
+        self.nodes
+            .get(id)
+            .is_some_and(|node| node.widget.text_editable())
+    }
+
+    pub(crate) fn edit_accessible_text(
+        &mut self,
+        id: WidgetId,
+        dirty: super::Dirty,
+        edit: impl FnOnce(&mut dyn crate::widget::Widget) -> bool,
+    ) -> bool {
+        let composing = |id| {
+            self.nodes
+                .get(id)
+                .is_some_and(|node| node.widget.composing())
+        };
+        if !self.text_editable(id)
+            || self.behind_trap(id)
+            || !self.can_hold_focus(id)
+            || composing(id)
+            || self.focused().is_some_and(composing)
+            || !self.request_focus(id)
+        {
+            return false;
+        }
+        let Some(owner) = self.owner(id).cloned() else {
+            return false;
+        };
+        if !owner.with(|| edit(self.nodes[id].widget.as_mut())) {
+            return false;
+        }
+        self.mark(id, dirty);
+        true
+    }
+
     /// Returns `position`, in window coordinates, relative to the top left of
     /// the rectangle of `id`, which is where the node's pointer handlers
     /// measure from. A stale id leaves it as it is.

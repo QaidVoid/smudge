@@ -1808,29 +1808,7 @@ where
                 }
             }
             accesskit_winit::WindowEvent::ActionRequested(request) => {
-                let id = smudge_core::tree::WidgetId::from_u64(request.target_node.0);
-                let link = state.a11y.link_target(request.target_node);
-                match (request.action, link) {
-                    (accesskit::Action::Click, Some((owner, index))) => {
-                        state.app.press_link(owner, index);
-                    }
-                    (accesskit::Action::Click, None) => {
-                        state.app.press(id);
-                    }
-                    (accesskit::Action::Focus, Some((owner, index))) => {
-                        state.app.request_focus_stop(owner, index);
-                    }
-                    (accesskit::Action::Focus, None) => {
-                        state.app.request_focus(id);
-                    }
-                    (accesskit::Action::Increment, _) => {
-                        state.app.step_value(id, true);
-                    }
-                    (accesskit::Action::Decrement, _) => {
-                        state.app.step_value(id, false);
-                    }
-                    _ => {}
-                }
+                crate::a11y_actions::dispatch(&mut state.app, &state.a11y, request);
                 if state.app.needs_frame() {
                     state.window.request_redraw();
                 }

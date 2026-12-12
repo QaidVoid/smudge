@@ -23,8 +23,9 @@ use std::ops::Range;
 use libfuzzer_sys::fuzz_target;
 use smudge_core::reactive::RwSignal;
 use smudge_core::reactive::prelude::*;
-use smudge_text::Editor;
+use smudge_core::semantics::TextAffinity;
 use smudge_text::TextStyle;
+use smudge_text::{CaretRange, Editor};
 
 // The target reads only which characters break a line; the editor applies
 // the flattening itself.
@@ -103,6 +104,8 @@ enum Op {
     Commit(String),
     /// Pastes text from a clipboard, line breaks included.
     Paste(String),
+    /// An external selection at arbitrary offsets and visual affinity.
+    SetCaret(CaretRange),
     /// Undoes the last step.
     Undo,
     /// Redoes the last undone step.
@@ -120,6 +123,26 @@ fn decode(bytes: &[u8]) -> Vec<Op> {
     let mut rest = bytes;
     while let Some((&command, tail)) = rest.split_first() {
         rest = tail;
+        if command == 255 {
+            let Some((&anchor, tail)) = rest.split_first() else {
+                break;
+            };
+            let Some((&caret, tail)) = tail.split_first() else {
+                break;
+            };
+            rest = tail;
+            let affinity = if take_flag(&mut rest) {
+                TextAffinity::Upstream
+            } else {
+                TextAffinity::Downstream
+            };
+            ops.push(Op::SetCaret(CaretRange::with_affinity(
+                usize::from(anchor),
+                usize::from(caret),
+                affinity,
+            )));
+            continue;
+        }
         let op = match command % 37 {
             0 => Op::Insert(take_text(&mut rest)),
             1 => Op::Enter,
@@ -309,6 +332,7 @@ fn apply(editor: &Editor, value: &RwSignal<String>, op: &Op) {
         Op::CancelCompose => editor.compose("", None),
         Op::Commit(text) => editor.commit(text),
         Op::Paste(text) => editor.paste(text),
+        Op::SetCaret(range) => editor.set_caret_range(*range),
         Op::Undo => editor.undo(),
         Op::Redo => editor.redo(),
         Op::Mask(on) => editor.set_masked(*on),
@@ -346,7 +370,7 @@ fuzz_target!(|data: &[u8]| {
         // composition deletes can change the value while composing.
         let keeps_value = match op {
             Op::Compose(..) => was_composing,
-            Op::CancelCompose => true,
+            Op::CancelCompose | Op::SetCaret(_) => true,
             _ => false,
         };
         if keeps_value {

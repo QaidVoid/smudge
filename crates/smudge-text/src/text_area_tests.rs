@@ -380,7 +380,10 @@ fn typing_and_shift_left_publish_directed_selection_and_external_moves_apply() {
     harness.frame();
     harness.type_text("abc");
     harness.frame();
-    assert_eq!(selection.get(), crate::CaretRange::at(3));
+    assert_eq!(
+        selection.get(),
+        crate::CaretRange::with_affinity(3, 3, smudge_core::semantics::TextAffinity::Upstream)
+    );
     harness.press_key_with(
         Key::ArrowLeft,
         Modifiers {
@@ -389,19 +392,16 @@ fn typing_and_shift_left_publish_directed_selection_and_external_moves_apply() {
         },
     );
     harness.frame();
-    assert_eq!(
-        selection.get(),
-        crate::CaretRange {
-            anchor: 3,
-            caret: 2
-        }
-    );
+    assert_eq!(selection.get(), crate::CaretRange::new(3, 2));
     selection.set(crate::CaretRange::at(1));
     harness.frame();
     harness.type_text("X");
     harness.frame();
     assert_eq!(value.get(), "aXbc");
-    assert_eq!(selection.get(), crate::CaretRange::at(2));
+    assert_eq!(
+        selection.get(),
+        crate::CaretRange::with_affinity(2, 2, smudge_core::semantics::TextAffinity::Upstream)
+    );
     assert!(!harness.woken());
 }
 
@@ -409,40 +409,25 @@ fn typing_and_shift_left_publish_directed_selection_and_external_moves_apply() {
 fn multibyte_selection_clamps_both_ends_and_preserves_direction() {
     TextSystem::bundled_only().install();
     let value = RwSignal::new(String::from("aé中\nz"));
-    let selection = RwSignal::new(crate::CaretRange {
-        anchor: usize::MAX,
-        caret: 2,
-    });
+    let selection = RwSignal::new(crate::CaretRange::new(usize::MAX, 2));
     let mut harness = Harness::new(240.0, 120.0, 1.0, || {
         text_area(value.clone())
             .selection(selection.clone())
             .autofocus()
     });
     harness.frame();
-    assert_eq!(
-        selection.get(),
-        crate::CaretRange {
-            anchor: 8,
-            caret: 1
-        }
-    );
+    assert_eq!(selection.get(), crate::CaretRange::new(8, 1));
     harness.type_text("X");
     harness.frame();
     assert_eq!(value.get(), "aX");
-    assert_eq!(selection.get(), crate::CaretRange::at(2));
+    assert_eq!(
+        selection.get(),
+        crate::CaretRange::with_affinity(2, 2, smudge_core::semantics::TextAffinity::Upstream)
+    );
     let editor = crate::Editor::new(RwSignal::new(String::new()));
     editor.set_text("aé中\nz");
-    editor.set_caret_range(crate::CaretRange {
-        anchor: 5,
-        caret: 2,
-    });
-    assert_eq!(
-        editor.caret_range(),
-        crate::CaretRange {
-            anchor: 3,
-            caret: 1
-        }
-    );
+    editor.set_caret_range(crate::CaretRange::new(5, 2));
+    assert_eq!(editor.caret_range(), crate::CaretRange::new(3, 1));
     assert_eq!(editor.selected_text().as_deref(), Some("é"));
     editor.insert("Q");
     assert_eq!(editor.text(), "aQ中\nz");
@@ -557,10 +542,7 @@ fn changed_highlights_invalidate_cached_paragraph_colors() {
     let blue = Color::rgb(0, 0, 200);
     let mut harness = Harness::new(240.0, 120.0, 1.0, || {
         text_area(value.clone())
-            .selection(RwSignal::new(crate::CaretRange {
-                anchor: 0,
-                caret: 1,
-            }))
+            .selection(RwSignal::new(crate::CaretRange::new(0, 1)))
             .autofocus()
             .highlights(move |text| {
                 vec![(
@@ -770,10 +752,7 @@ fn undo_and_redo_publish_restored_directed_selection_without_replaying_requests(
         },
     );
     harness.frame();
-    let directed = crate::CaretRange {
-        anchor: 4,
-        caret: 3,
-    };
+    let directed = crate::CaretRange::new(4, 3);
     assert_eq!(selection.get(), directed);
     harness.type_text("X");
     harness.frame();
@@ -809,7 +788,10 @@ fn undo_and_redo_publish_restored_directed_selection_without_replaying_requests(
     harness.type_text("Q");
     harness.frame();
     assert_eq!(value.get(), "QabcX");
-    assert_eq!(selection.get(), crate::CaretRange::at(1));
+    assert_eq!(
+        selection.get(),
+        crate::CaretRange::with_affinity(1, 1, smudge_core::semantics::TextAffinity::Upstream)
+    );
 }
 
 #[test]
@@ -909,8 +891,16 @@ fn string_and_document_areas_keep_the_same_text_and_caret_through_history() {
     let equal = |text: &str, caret: CaretRange| {
         assert_eq!(string.get(), text);
         assert_eq!(document.get().to_string(), text);
-        assert_eq!(string_range.get(), caret);
-        assert_eq!(document_range.get(), caret);
+        let string_caret = string_range.get();
+        assert_eq!(
+            (string_caret.anchor, string_caret.caret),
+            (caret.anchor, caret.caret)
+        );
+        assert_eq!(
+            document_range.get(),
+            string_caret,
+            "both bindings also publish the same affinity"
+        );
     };
     let sync = |string_area: &mut Harness, document_area: &mut Harness| {
         string_area.frame();
@@ -924,10 +914,7 @@ fn string_and_document_areas_keep_the_same_text_and_caret_through_history() {
     }
     sync(&mut string_area, &mut document_area);
     equal("initial\nxy", CaretRange::at(10));
-    let reversed = CaretRange {
-        anchor: 10,
-        caret: 8,
-    };
+    let reversed = CaretRange::new(10, 8);
     string_range.set(reversed);
     document_range.set(reversed);
     sync(&mut string_area, &mut document_area);

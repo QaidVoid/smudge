@@ -230,6 +230,14 @@ impl InputChrome {
         self.edits.update(|edits| *edits += 1);
     }
 
+    pub(crate) fn accessible_edit(&self, apply: impl FnOnce(&Editor) -> bool) -> bool {
+        if !apply(&self.editor) {
+            return false;
+        }
+        self.touched();
+        true
+    }
+
     /// Returns whether a hold keeps the caret hidden.
     ///
     /// Read where the caret's visibility binds, so it follows the hold's

@@ -420,17 +420,18 @@ Use `text_area` for short fields or when the rest of the app already expects a `
 
 ### Caret, selection and colored ranges
 
-Bind `.selection(signal)` to a `RwSignal<CaretRange>` to read and set the caret and selection. `CaretRange { anchor, caret }` keeps both ends as byte offsets, including the direction of a selection. `CaretRange::at(offset)` makes a collapsed caret, and `range()` returns the ordered range. Edits and caret moves update the signal, and an external write moves the caret or selects text. Both ends are clamped to the text length and down to UTF-8 character boundaries.
+Bind `.selection(signal)` to a `RwSignal<CaretRange>` to read and set the caret and selection. `CaretRange` keeps the anchor and moving caret as byte offsets, plus the caret's affinity. Affinity chooses the side of a shared boundary, such as the end of one wrapped line or the start of the next. `CaretRange::new(anchor, caret)` and `CaretRange::at(offset)` default to downstream affinity; `CaretRange::with_affinity` selects a side explicitly. `range()` returns the ordered byte range. Edits and caret moves update the signal, and an external write moves the caret or selects text. Both ends are clamped to the text length and down to UTF-8 character boundaries. The start and end of the text use their only visual side.
 
 With selection bound, replacing the value retains the bound range, clamped to the new text, rather than moving the caret to the end. If a handler writes both the value and selection before the next flush, the area applies the value first and then the selection, regardless of write order. No batching call is needed.
 
 Complete only a collapsed selection. This button reads the token immediately before the caret, starting after the last whitespace, and replaces it only if it is `/he`. It writes the new value and then places the caret after `/help` in the same handler, preserving everything after the old caret:
 
 ```rust
+use smudge::core::semantics::TextAffinity;
 use smudge::text::CaretRange;
 
 let draft = RwSignal::new(String::from("Ask /he about this"));
-let selection = RwSignal::new(CaretRange::at(7));
+let selection = RwSignal::new(CaretRange::with_affinity(7, 7, TextAffinity::Downstream));
 let completing = draft.clone();
 let caret = selection.clone();
 

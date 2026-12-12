@@ -533,38 +533,23 @@ fn setting_a_masked_caret_range_counts_bullet_bytes() {
     editor.set_text("aé中z");
     editor.set_masked(true);
     assert_eq!(editor.raw_text(), "••••");
-    editor.set_caret_range(crate::CaretRange {
-        anchor: 8,
-        caret: 4,
-    });
-    assert_eq!(
-        editor.caret_range(),
-        crate::CaretRange {
-            anchor: 6,
-            caret: 3
-        }
-    );
+    editor.set_caret_range(crate::CaretRange::new(8, 4));
+    assert_eq!(editor.caret_range(), crate::CaretRange::new(6, 3));
     assert_eq!(editor.selection(), 3..6);
     assert_eq!(editor.selected_text(), None);
     editor.insert("Q");
     assert_eq!(value.get(), "aQ中z");
     assert_eq!(editor.raw_text(), "••••");
-    assert_eq!(editor.caret_range(), crate::CaretRange::at(6));
+    assert_eq!(
+        editor.caret_range(),
+        crate::CaretRange::with_affinity(6, 6, smudge_core::semantics::TextAffinity::Upstream)
+    );
     editor.set_caret_range(crate::CaretRange::at(10));
     assert_eq!(editor.caret_range(), crate::CaretRange::at(9));
     editor.insert("R");
     assert_eq!(value.get(), "aQ中Rz");
-    editor.set_caret_range(crate::CaretRange {
-        anchor: usize::MAX,
-        caret: 1,
-    });
-    assert_eq!(
-        editor.caret_range(),
-        crate::CaretRange {
-            anchor: 15,
-            caret: 0
-        }
-    );
+    editor.set_caret_range(crate::CaretRange::new(usize::MAX, 1));
+    assert_eq!(editor.caret_range(), crate::CaretRange::new(15, 0));
     editor.insert("done");
     assert_eq!(value.get(), "done");
 }
@@ -604,7 +589,7 @@ proptest! {
                     let a = boundary(&expected, a % (expected.len() + 1));
                     let b = boundary(&expected, b % (expected.len() + 1));
                     let range = a.min(b)..a.max(b);
-                    editor.set_caret_range(super::CaretRange { anchor: a, caret: b });
+                    editor.set_caret_range(super::CaretRange::new(a, b));
                     if expected[range.clone()] != insertion {
                         undo.push(expected.clone());
                         redo.clear();
@@ -644,4 +629,37 @@ proptest! {
             prop_assert_eq!(editor.layout_size(), direct.1);
         }
     }
+}
+
+#[test]
+fn caret_range_reports_the_visual_affinity_an_external_move_stored() {
+    use crate::CaretRange;
+    use smudge_core::reactive::RwSignal;
+    use smudge_core::semantics::TextAffinity;
+
+    let editor = Editor::new(RwSignal::new(String::new()));
+    editor.set_text("first second");
+    let upstream = CaretRange::with_affinity(6, 6, TextAffinity::Upstream);
+    editor.set_caret_range(upstream);
+    assert_eq!(editor.caret_range(), upstream);
+}
+
+#[test]
+fn an_active_word_selection_does_not_reuse_mask_bytes_after_unmasking() {
+    use smudge_core::reactive::RwSignal;
+
+    crate::TextSystem::bundled_only().install();
+    let editor = Editor::single_line(RwSignal::new(String::new()));
+    editor.set_text("aéz");
+    editor.set_masked(true);
+    editor.select_word_at_point(0.0, 0.0);
+    assert_eq!(editor.selection(), 0..9, "the mask exposes three bullets");
+    editor.set_masked(false);
+    assert_eq!(editor.selection(), 0..4);
+    editor.extend_to_point(4.0, 0.0);
+    let selection = editor.selection();
+    assert!(
+        editor.raw_text().get(selection.clone()).is_some(),
+        "unmasked range uses old bullet bytes: {selection:?}"
+    );
 }

@@ -19,6 +19,8 @@ Every widget that has a meaning reports a role, and a name or a value:
 
 A link inside a `rich_text` paragraph, and so inside markdown, is a link of its own to a screen reader, named by its text, which the reader can focus and activate. Keyboard focus is reported on the link itself, not on its paragraph. Neighbouring spans that share one handler are one link.
 
+A reader can move the caret and set the selection of a text input or area. Where the desktop adapter sends a whole-value edit, the field applies it as one undo step. Smudge also handles the AccessKit action for replacing just the selection, but its current native desktop adapters do not forward that action. A password field exposes only its mask bullets, not the underlying text. The field declines text-editing requests while an input method is composing.
+
 A selection made in a [selection scope](./text-and-input#selecting-text) reaches a reader block by block: each label or rich text the selection covers reports the part of its text that is selected. Blocks a virtual list has not mounted report nothing. On Linux a block that does not hold focus may not announce selection changes, though a reader can still ask what is selected.
 
 Bounds, keyboard focus and the press action are reported too, and each frame sends only what changed since the last one.
