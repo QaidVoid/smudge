@@ -1092,9 +1092,10 @@ fn an_inline_image_flows_in_the_line_and_selects_as_one_unit() {
     harness.event(InputEvent::Clipboard(ClipboardAction::Copy));
     assert_eq!(clipboard.get().as_deref(), Some("passing badge"));
     let (_, highlights) = images_and_highlights(&mut harness);
-    assert!(
-        highlights.contains(&image),
-        "the selection highlights the image: {highlights:?}"
+    assert_eq!(
+        highlights,
+        [image],
+        "selecting only the image tints it once without a text-height highlight"
     );
     harness.assert_matches_full_repaint();
     assert_binary_snapshot!(".png", harness.png());
@@ -1208,4 +1209,46 @@ fn an_inline_image_extends_its_descent_below_the_baseline() {
         (below - 5.0).abs() < 0.5,
         "the image's bottom sits its descent below the baseline: {below}"
     );
+}
+
+#[test]
+fn inline_images_keep_original_accessible_text_byte_ranges() {
+    use smudge_core::image::Image;
+    use smudge_text::InlineImage;
+
+    let image = Image::from_premultiplied_rgba(1, 1, vec![0, 0, 0, 255]).unwrap();
+    let mut harness = harness(move || {
+        let icon = || {
+            InlineImage::new(
+                image.clone(),
+                Size {
+                    width: 11.0,
+                    height: 12.0,
+                },
+            )
+        };
+        Rc::from([
+            plain("A"),
+            Span::image("", icon()),
+            Span::image("é", icon()),
+            plain("z"),
+        ])
+    });
+    harness.settle();
+    let node = harness
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.role == Role::Label)
+        .unwrap();
+    let source = "Aéz";
+    assert_eq!(node.value.as_deref(), Some(source));
+    let mut at = 0;
+    for run in &node.text_runs {
+        assert_eq!(run.start, at);
+        assert_eq!(source.get(at..at + run.text.len()), Some(run.text.as_str()));
+        at += run.text.len();
+    }
+    assert_eq!(at, source.len());
+    assert_eq!(images_and_highlights(&mut harness).0.len(), 2);
 }

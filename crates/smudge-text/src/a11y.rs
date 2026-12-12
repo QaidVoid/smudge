@@ -69,6 +69,18 @@ pub(crate) fn text_runs<B: Brush>(
     hidden: Option<Hidden>,
     breaks: &[usize],
 ) -> Vec<TextRun> {
+    projected_text_runs(layout, text, origin, hidden, breaks, |offset| offset)
+}
+
+/// Reports runs in source coordinates when shaping substitutes inline objects.
+pub(crate) fn projected_text_runs<B: Brush>(
+    layout: &Layout<B>,
+    text: &str,
+    origin: Point,
+    hidden: Option<Hidden>,
+    breaks: &[usize],
+    source: impl Fn(usize) -> usize,
+) -> Vec<TextRun> {
     let mut runs = Vec::new();
     let mut stretches: Vec<Stretch> = Vec::new();
     let right_to_left = layout.is_rtl();
@@ -122,7 +134,7 @@ pub(crate) fn text_runs<B: Brush>(
         let mut x = line.metrics().offset;
         for run in line.runs() {
             let mut stretch = Stretch {
-                start: run.text_range().start,
+                start: source(run.text_range().start),
                 right_to_left: run.is_rtl(),
                 characters: Vec::new(),
             };
@@ -132,7 +144,7 @@ pub(crate) fn text_runs<B: Brush>(
                 push_characters(
                     &mut stretch.characters,
                     text,
-                    cluster.text_range(),
+                    source(cluster.text_range().start)..source(cluster.text_range().end),
                     at,
                     width,
                 );
@@ -176,7 +188,7 @@ pub(crate) fn text_runs<B: Brush>(
         {
             let x = origin.x + metrics.offset + metrics.advance;
             runs.push(TextRun {
-                start: line.text_range().start,
+                start: source(line.text_range().start),
                 text: String::new(),
                 character_lengths: Vec::new(),
                 word_starts: Vec::new(),

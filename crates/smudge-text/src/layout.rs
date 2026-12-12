@@ -273,7 +273,7 @@ impl TextLayout {
     /// The lines start over, so a truncation cut by [`TextLayout::truncate`]
     /// is dropped.
     pub(crate) fn rebreak(&mut self, max_width: Option<f32>) {
-        self.layout.break_all_lines(max_width);
+        break_natural(&mut self.layout, max_width);
         self.truncation = None;
     }
 
@@ -400,15 +400,6 @@ impl TextLayout {
             });
             return;
         };
-        if self.layout.is_rtl() && !aligned_rtl(&self.layout) {
-            self.layout.align(
-                Alignment::Left,
-                parley::AlignmentOptions {
-                    align_when_overflowing: true,
-                    ..Default::default()
-                },
-            );
-        }
         // The cut line reports the clusters it keeps plus the ellipsis, so
         // the lines before it alone decide the widest kept line.
         self.truncation = Some(Truncation {
@@ -784,11 +775,24 @@ thread_local! {
     pub(crate) static SHAPES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Breaks lines without aligning inferred RTL text against the offered width.
+fn break_natural<B: Brush>(layout: &mut parley::Layout<B>, width: Option<f32>) {
+    layout.set_alignment(
+        Alignment::Left,
+        parley::AlignmentOptions {
+            align_when_overflowing: true,
+            ..Default::default()
+        },
+    );
+    layout.break_all_lines(width);
+}
+
 /// Breaks RTL lines with independent widths for wrapping and placement.
 /// All lines share a right edge. Content wider than the box overflows to
 /// the left, where a field can reveal it with a negative scroll offset.
 pub(crate) fn break_rtl<B: Brush>(layout: &mut parley::Layout<B>, wrap: Option<f32>, width: f32) {
     let advance = wrap.unwrap_or(f32::MAX);
+    layout.set_alignment(Alignment::Start, Default::default());
     let mut lines = layout.break_lines();
     lines.state_mut().set_layout_max_advance(advance);
     lines.state_mut().set_line_max_advance(advance);
@@ -796,7 +800,6 @@ pub(crate) fn break_rtl<B: Brush>(layout: &mut parley::Layout<B>, wrap: Option<f
         lines.set_prior_line_width(width);
     }
     lines.finish();
-    layout.align(Alignment::Start, Default::default());
 }
 
 /// The cluster and physical edge named by the caret's logical affinity.
@@ -1018,6 +1021,42 @@ pub(crate) struct RichLayout {
     /// The width the inline boxes were scaled to fit, or `None` when they
     /// keep their natural size.
     boxed_width: Option<f32>,
+    /// Inline objects compress their source spans to single characters when shaping.
+    offsets: Vec<InlineOffsets>,
+}
+
+/// The source and shaped byte ranges occupied by one inline image.
+struct InlineOffsets {
+    source: Range<usize>,
+    shaped: Range<usize>,
+}
+
+/// Shapes images as objects without changing their public description text.
+fn object_text<'a>(
+    source: &'a str,
+    spans: &[(Range<usize>, SpanFont)],
+) -> (std::borrow::Cow<'a, str>, Vec<InlineOffsets>) {
+    if !spans.iter().any(|(_, font)| font.inline_box.is_some()) {
+        return (source.into(), Vec::new());
+    }
+    let mut shaped = String::new();
+    let mut offsets = Vec::new();
+    let mut at = 0;
+    for (range, font) in spans {
+        if font.inline_box.is_none() {
+            continue;
+        }
+        shaped.push_str(&source[at..range.start]);
+        let start = shaped.len();
+        shaped.push('\u{fffc}');
+        offsets.push(InlineOffsets {
+            source: range.clone(),
+            shaped: start..shaped.len(),
+        });
+        at = range.end;
+    }
+    shaped.push_str(&source[at..]);
+    (shaped.into(), offsets)
 }
 
 #[derive(Default)]
@@ -1045,12 +1084,13 @@ impl RichLayout {
         max_width: Option<f32>,
         options: RichLayoutOptions,
     ) -> RichLayout {
+        let (text, offsets) = object_text(text, spans);
         TextSystem::with(|system| {
             let family = system.fallback.stack(&base.family);
             let mut builder =
                 system
                     .rich_layouts
-                    .ranged_builder(&mut system.fonts, text, 1.0, false);
+                    .ranged_builder(&mut system.fonts, &text, 1.0, false);
             if options.direction == WritingDirection::RightToLeft {
                 builder.set_base_direction(BaseDirection::Rtl);
             }
@@ -1063,7 +1103,18 @@ impl RichLayout {
             builder.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
                 base.line_height,
             )));
+            let mut objects = offsets.iter();
             for (index, (range, font)) in spans.iter().enumerate() {
+                let range = if font.inline_box.is_some() {
+                    objects
+                        .next()
+                        .expect("each image has a shaped range")
+                        .shaped
+                        .clone()
+                } else {
+                    let start = translate_offset(&offsets, range.start, false, true);
+                    start..start + range.len()
+                };
                 let brush = u32::try_from(index).unwrap_or(u32::MAX);
                 builder.push(StyleProperty::Brush(brush), range.clone());
                 if let Some(weight) = font.weight {
@@ -1095,8 +1146,8 @@ impl RichLayout {
                     push_inline_box(&mut builder, index, range.clone(), box_size, descent);
                 }
             }
-            let mut layout = builder.build(text);
-            layout.break_all_lines(max_width);
+            let mut layout = builder.build(&text);
+            break_natural(&mut layout, max_width);
             let boxed = spans
                 .iter()
                 .enumerate()
@@ -1106,13 +1157,26 @@ impl RichLayout {
                 layout,
                 boxed,
                 boxed_width: max_width,
+                offsets,
             }
         })
     }
 
+    /// Returns the byte offset in the source for a boundary in the shaped text.
+    pub(crate) fn source_offset(&self, offset: usize) -> usize {
+        translate_offset(&self.offsets, offset, true, false)
+    }
+
+    /// Returns the shaped offset for a source boundary.
+    ///
+    /// An offset within an image description maps to the leading edge of its box.
+    pub(crate) fn shaped_offset(&self, offset: usize) -> usize {
+        translate_offset(&self.offsets, offset, false, false)
+    }
+
     /// Re-wraps the laid out text at `max_width` without shaping it again.
     pub(crate) fn rebreak(&mut self, max_width: Option<f32>) {
-        self.layout.break_all_lines(max_width);
+        break_natural(&mut self.layout, max_width);
     }
 
     /// Returns the size of the laid out text in logical pixels.
@@ -1277,6 +1341,37 @@ impl RichLayout {
     }
 }
 
+/// Projects a byte offset between the shaped layout and its original text.
+fn translate_offset(
+    offsets: &[InlineOffsets],
+    offset: usize,
+    to_source: bool,
+    after_empty: bool,
+) -> usize {
+    fn ranges(image: &InlineOffsets, to_source: bool) -> (&Range<usize>, &Range<usize>) {
+        if to_source {
+            (&image.shaped, &image.source)
+        } else {
+            (&image.source, &image.shaped)
+        }
+    }
+
+    let at = offsets.partition_point(|image| {
+        let (from, _) = ranges(image, to_source);
+        from.end < offset || (from.end == offset && (after_empty || !from.is_empty()))
+    });
+    if let Some(image) = offsets.get(at) {
+        let (from, to) = ranges(image, to_source);
+        if from.start <= offset {
+            return to.start;
+        }
+    }
+    at.checked_sub(1).map_or(offset, |previous| {
+        let (from, to) = ranges(&offsets[previous], to_source);
+        to.end + (offset - from.end)
+    })
+}
+
 /// Returns `size` scaled down to `max_width`, keeping its aspect ratio, when
 /// it is wider, and `size` itself otherwise.
 fn fitted(size: Size, max_width: Option<f32>) -> Size {
@@ -1298,11 +1393,8 @@ fn scale_of(size: Size, fitted: Size) -> f32 {
     }
 }
 
-/// Makes the span `index`, which covers `range`, stand in as an inline box of
-/// `size` at its start, its text shaped at no size, so it keeps its bytes in
-/// the text and takes no advance of its own.
-///
-/// The box's bottom sits `descent` below the baseline.
+/// Places the box at the shaped object character, with its bottom the
+/// requested descent below the baseline.
 fn push_inline_box(
     builder: &mut parley::RangedBuilder<'_, u32>,
     index: usize,
@@ -1316,7 +1408,6 @@ fn push_inline_box(
     } else {
         0.0
     };
-    builder.push(StyleProperty::FontSize(0.0), range.clone());
     builder.push_inline_box(parley::InlineBox {
         id: index as u64,
         kind: parley::InlineBoxKind::InFlow,

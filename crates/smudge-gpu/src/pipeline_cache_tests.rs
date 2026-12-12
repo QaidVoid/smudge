@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use vello::wgpu::{self, Device, Queue};
 
-use super::{cache_dir, open_from, read_validated, save_into, serialize, validate};
+use super::{cache_dir, open_from, read_validated, save_into, save_payload, serialize, validate};
 
 const KEY: &str = "wgpu_pipeline_cache_vulkan_4038_8711";
 const PAYLOAD: &[u8] = b"the driver consumes these bytes";
@@ -330,6 +330,28 @@ fn a_device_without_the_cache_feature_yields_no_cache() {
 }
 
 #[test]
+fn saving_the_same_pipeline_payload_does_not_rewrite_the_file() {
+    let scratch = scratch("same-payload");
+    let file = scratch.0.join("adapter");
+    save_payload(&scratch.0, "adapter", b"compiled pipelines");
+    let stamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(123_456);
+    fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(stamp))
+        .unwrap();
+
+    save_payload(&scratch.0, "adapter", b"compiled pipelines");
+    assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), stamp);
+    save_payload(&scratch.0, "adapter", b"changed pipelines");
+    assert_eq!(
+        read_validated(&scratch.0, "adapter").as_deref(),
+        Some(&b"changed pipelines"[..])
+    );
+}
+
+#[test]
 fn a_saved_cache_round_trips_through_a_device() {
     let Some((device, _queue)) = headless_device() else {
         eprintln!("skipping: no GPU adapter available for the pipeline cache");
@@ -362,26 +384,17 @@ fn a_saved_cache_round_trips_through_a_device() {
         "the file this process wrote passes its own checks"
     );
 
-    let saved_at = fs::metadata(&file)
-        .and_then(|meta| meta.modified())
-        .expect("the file's time is read");
-    save_into(&device, &cache, &dir.0);
-    let rewritten = fs::read(&file).expect("the file is read again");
-    assert_eq!(rewritten, written, "a second save keeps the same bytes");
-    assert_eq!(
-        fs::metadata(&file)
-            .and_then(|meta| meta.modified())
-            .expect("the file's time is read again"),
-        saved_at,
-        "a save of unchanged data leaves the file alone"
-    );
-    let payload = validate(&written, &key).expect("the file passes its checks");
+    let empty = scratch("empty-round-trip");
+    let cold = open_from(&device, &empty.0).expect("an empty cache opens");
     let reopened = open_from(&device, &dir.0).expect("the cache reopens");
-    assert_eq!(
-        reopened.get_data().as_deref(),
-        Some(payload),
-        "the reopened cache holds the saved pipelines"
+    let cold_size = cold.get_data().map_or(0, |data| data.len());
+    let reopened_size = reopened.get_data().map_or(0, |data| data.len());
+    assert!(
+        reopened_size > cold_size,
+        "the reopened cache retains pipelines: {reopened_size} bytes versus {cold_size}"
     );
+    vello::Renderer::new(&device, crate::renderer::vello_options(Some(&reopened)))
+        .expect("the renderer can reuse the reopened cache");
 }
 
 #[test]

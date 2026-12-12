@@ -194,10 +194,13 @@ fn drag_hit<K: Clone>(sink: LayoutSink, key: K) -> impl Fn(Point) -> Option<Hit<
         let shared = sink.borrow();
         let layout = shared.as_ref()?.borrow();
         let layout = layout.as_ref()?;
-        Some(
-            box_hit(key.clone(), layout, at)
-                .unwrap_or_else(|| hit(key.clone(), &layout.layout, at)),
-        )
+        Some(box_hit(key.clone(), layout, at).unwrap_or_else(|| {
+            let mut found = hit(key.clone(), &layout.layout, at);
+            found.at.offset = layout.source_offset(found.at.offset);
+            found.word =
+                layout.source_offset(found.word.start)..layout.source_offset(found.word.end);
+            found
+        }))
     }
 }
 
@@ -466,7 +469,15 @@ pub(crate) enum Stepped {
     /// The step would leave the block.
     Edge,
     /// The step moved to this selection's focus.
-    Moved(NavPosition),
+    Moved(NavPosition, usize),
+}
+
+impl Stepped {
+    /// Carries a cursor whose index is in the original text.
+    fn moved(position: NavPosition) -> Self {
+        let offset = position.0.focus().index();
+        Self::Moved(position, offset)
+    }
 }
 
 /// What a mounted block answers about its own text, from its layout.
@@ -522,7 +533,7 @@ fn step_in<B: Brush>(
     let cursor = from.focus();
     let backward = step.backward(layout.is_rtl());
     let logical = |at: Option<usize>| match at.filter(|&at| at != cursor.index()) {
-        Some(at) => Stepped::Moved((
+        Some(at) => Stepped::moved((
             ParagraphSelection::new(
                 from.anchor(),
                 Cursor::from_byte_index(layout, at, Affinity::Downstream),
@@ -579,7 +590,7 @@ fn step_in<B: Brush>(
             let y = (metrics.block_min_coord + metrics.block_max_coord) * 0.5;
             let x = rtl_x.unwrap_or_else(|| caret_rect(layout, cursor, 0.0, true).x0);
             let focus = cursor_at_point(layout, x, y);
-            return Stepped::Moved((ParagraphSelection::new(from.anchor(), focus), Some(x)));
+            return Stepped::moved((ParagraphSelection::new(from.anchor(), focus), Some(x)));
         }
         Step::LineStart | Step::LineEnd if aligned_rtl(layout) => ParagraphSelection::new(
             from.anchor(),
@@ -593,7 +604,7 @@ fn step_in<B: Brush>(
     if moved.focus() == from.focus() {
         Stepped::Edge
     } else {
-        Stepped::Moved((moved, None))
+        Stepped::moved((moved, None))
     }
 }
 
@@ -1139,18 +1150,18 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
             .as_ref()
             .map(|nav| nav.step(carried, focus.offset, step))
         {
-            Some(Stepped::Moved(selection)) => Some(Ok(selection)),
+            Some(Stepped::Moved(selection, offset)) => Some(Ok((selection, offset))),
             Some(Stepped::Edge) => None,
             Some(Stepped::NoLayout) | None => text_step().map(Err),
         };
         let (at, upstream) = match inside {
-            Some(Ok(selection)) => {
+            Some(Ok((selection, offset))) => {
                 let cursor = selection.0.focus();
                 *self.stepped.borrow_mut() = Some((focus.key.clone(), selection));
                 (
                     Endpoint {
                         key: focus.key.clone(),
-                        offset: cursor.index(),
+                        offset,
                         affinity: scope_affinity(cursor),
                     },
                     cursor.affinity() == Affinity::Upstream,
@@ -1300,7 +1311,83 @@ pub(crate) fn paint_selected<B: Brush>(
             });
         }
     };
-    if direction == WritingDirection::RightToLeft || rtl_cut.is_some() {
+    selection_rects(
+        layout,
+        range,
+        direction == WritingDirection::RightToLeft || rtl_cut.is_some(),
+        &mut emit,
+    );
+}
+
+/// Paints a rich selection once per line, with image boxes kept out of its text tint.
+pub(crate) fn paint_rich_selected(
+    rich: &RichLayout,
+    source: Range<usize>,
+    direction: WritingDirection,
+    cx: &PaintCx<'_>,
+    out: &mut Vec<PaintOp>,
+) {
+    let layout = &rich.layout;
+    let origin = cx.content.origin();
+    let color = selection_color(cx);
+    let mut line = None;
+    let mut images = Vec::<(f32, f32)>::new();
+    selection_rects(
+        layout,
+        rich.shaped_offset(source.start)..rich.shaped_offset(source.end),
+        direction == WritingDirection::RightToLeft,
+        |rect, index| {
+            if line != Some(index) {
+                line = Some(index);
+                images.clear();
+                if let Some(current) = layout.get(index) {
+                    images.extend(current.items().filter_map(|item| match item {
+                        parley::PositionedLayoutItem::InlineBox(image) => {
+                            Some((image.x, image.x + image.width))
+                        }
+                        _ => None,
+                    }));
+                    images.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+                }
+            }
+            let mut tint = |left: f32, right: f32| {
+                if right - left > 2.0 * f32::EPSILON * left.abs().max(right.abs())
+                    && rect.y0 < rect.y1
+                {
+                    out.push(PaintOp::FillRect {
+                        rect: Rect::new(
+                            origin.x + left,
+                            origin.y + rect.y0,
+                            origin.x + right,
+                            origin.y + rect.y1,
+                        ),
+                        radius: Corners::ZERO,
+                        color,
+                    });
+                }
+            };
+            let at = images.partition_point(|(_, right)| *right <= rect.x0);
+            let mut left = rect.x0;
+            for &(image_left, image_right) in &images[at..] {
+                if image_left >= rect.x1 {
+                    break;
+                }
+                tint(left, image_left);
+                left = left.max(image_right);
+            }
+            tint(left, rect.x1);
+        },
+    );
+}
+
+/// Visits the layout's visual selection rectangles and their line indices.
+fn selection_rects<B: Brush>(
+    layout: &parley::Layout<B>,
+    range: Range<usize>,
+    explicit_rtl: bool,
+    mut emit: impl FnMut(Rect, usize),
+) {
+    if explicit_rtl {
         crate::layout::rtl_range_rects(layout, range, emit);
     } else {
         let selection = ParagraphSelection::new(
@@ -1655,33 +1742,55 @@ struct RichNav(LayoutSink);
 
 impl RichNav {
     /// Runs `f` with the paragraph's layout, when it has one.
-    fn with<R>(&self, f: impl FnOnce(&parley::Layout<u32>) -> R) -> Option<R> {
+    fn with<R>(&self, f: impl FnOnce(&RichLayout) -> R) -> Option<R> {
         let shared = self.0.borrow();
         let layout = shared.as_ref()?.borrow();
-        Some(f(&layout.as_ref()?.layout))
+        Some(f(layout.as_ref()?))
     }
 }
 
 impl Nav for RichNav {
     fn step(&self, from: Option<NavPosition>, offset: usize, step: Step) -> Stepped {
-        self.with(|layout| step_in(layout, from, offset, step))
-            .unwrap_or(Stepped::NoLayout)
+        self.with(|layout| {
+            let mut from = from;
+            let mut shaped = from
+                .filter(|position| layout.source_offset(position.0.focus().index()) == offset)
+                .map_or_else(
+                    || layout.shaped_offset(offset),
+                    |position| position.0.focus().index(),
+                );
+            loop {
+                let Stepped::Moved(position, next) = step_in(&layout.layout, from, shaped, step)
+                else {
+                    return Stepped::Edge;
+                };
+                let source = layout.source_offset(next);
+                if source != offset || next == shaped || !matches!(step, Step::Left | Step::Right) {
+                    return Stepped::Moved(position, source);
+                }
+                from = Some(position);
+                shaped = next;
+            }
+        })
+        .unwrap_or(Stepped::NoLayout)
     }
 
     fn caret(&self, offset: usize, upstream: bool) -> Option<Rect> {
-        self.with(|layout| caret_in(layout, offset, upstream))
+        self.with(|layout| caret_in(&layout.layout, layout.shaped_offset(offset), upstream))
     }
 
     fn rtl(&self) -> Option<bool> {
-        self.with(|layout| layout.is_rtl())
+        self.with(|layout| layout.layout.is_rtl())
     }
 
     fn len(&self) -> Option<usize> {
-        self.with(len_in)
+        self.with(|layout| layout.source_offset(layout.layout.text_len()))
     }
 
     fn snap(&self, offset: usize) -> Option<usize> {
-        self.with(|layout| snap_in(layout, offset))
+        self.with(|layout| {
+            layout.source_offset(snap_in(&layout.layout, layout.shaped_offset(offset)))
+        })
     }
 }
 

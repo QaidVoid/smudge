@@ -729,6 +729,7 @@ fn shadow(scene: &mut Scene, transform: Affine, rect: Rect, radius: f32, blur: f
         peniko_color(color),
         f64::from(radius.top_left),
         std_dev,
+        false,
     );
 }
 

@@ -320,3 +320,38 @@ fn slanted_color_glyphs_draw_nothing_outside_their_claimed_ink_bounds() {
         });
     }
 }
+
+#[test]
+fn an_italic_slant_axis_leans_the_stem_forward() {
+    TextSystem::bundled_only().install();
+    TextSystem::with(|system| system.register_font(smudge_test::SLANT_FONT)).unwrap();
+    let mut app = App::new(
+        AppConfig {
+            viewport: Size {
+                width: 80.0,
+                height: 90.0,
+            },
+            scale: 1.0,
+            clear_color: Color::WHITE,
+            repaint: RepaintMode::Full,
+        },
+        || {
+            provide_text_style(TextStyle {
+                family: FontFamily::named(smudge_test::SLANT_FAMILY),
+                size: 64.0,
+                ..TextStyle::default()
+            });
+            rich_text(Rc::from([Span::new(
+                "l",
+                SpanStyle {
+                    italic: true,
+                    ..SpanStyle::default()
+                },
+            )]))
+        },
+    );
+    let mut cpu = CpuRenderer::new(80, 90);
+    cpu.render(&app.frame());
+    let lean = smudge_test::stem_lean(cpu.pixels(), 80).expect("the stem has ink");
+    assert!(lean >= 2.0, "expected a rightward lean, got {lean} px");
+}

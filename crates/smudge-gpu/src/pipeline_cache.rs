@@ -150,17 +150,19 @@ pub(crate) fn save_into(device: &Device, cache: &PipelineCache, dir: &Path) {
     let Some(data) = cache.get_data() else {
         return;
     };
-    if data.is_empty() {
+    save_payload(dir, &key, &data);
+}
+
+/// Saves the payload only if it is nonempty and differs from the saved bytes.
+fn save_payload(dir: &Path, key: &str, data: &[u8]) {
+    if data.is_empty() || !ensure_dir(dir) {
         return;
     }
-    if !ensure_dir(dir) {
+    if read_validated(dir, key).is_some_and(|saved| saved == data) {
         return;
     }
-    if read_validated(dir, &key).is_some_and(|saved| saved == data) {
-        return;
-    }
-    let target = dir.join(&key);
-    write_atomically(dir, &target, &serialize(&data, &key));
+    let target = dir.join(key);
+    write_atomically(dir, &target, &serialize(data, key));
 }
 
 /// Reads and validates the cache file `key` names in `dir`.

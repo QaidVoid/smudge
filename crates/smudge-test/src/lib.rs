@@ -34,6 +34,41 @@ pub const VARIABLE_FONT: &[u8] = include_bytes!("../assets/fonts/SmudgeVariableT
 /// The family name of [`VARIABLE_FONT`].
 pub const VARIABLE_FAMILY: &str = "Smudge Variable Test";
 
+/// The lowercase stem of a variable font with a slant axis and no italic axis.
+///
+/// Licensed under the SIL Open Font License in `assets/fonts/OFL-Roboto-Flex.txt`.
+pub const SLANT_FONT: &[u8] = include_bytes!("../assets/fonts/SmudgeSlantTest.ttf");
+
+/// The family name of [`SLANT_FONT`].
+pub const SLANT_FAMILY: &str = "Smudge Slant Test";
+
+/// Measures the rightward shift from the bottom quarter of one black stem
+/// to its top quarter, in physical pixels on an opaque white RGBA surface.
+///
+/// Returns `None` if fewer than four rows contain ink.
+pub fn stem_lean(pixels: &[u8], width: usize) -> Option<f32> {
+    let row_bytes = width.checked_mul(4)?;
+    if row_bytes == 0 {
+        return None;
+    }
+    let rows: Vec<f32> = pixels
+        .chunks_exact(row_bytes)
+        .filter_map(|row| {
+            let (sum, count) = row
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .enumerate()
+                .filter(|(_, pixel)| pixel[0] < 128)
+                .fold((0usize, 0usize), |(sum, count), (x, _)| {
+                    (sum + x, count + 1)
+                });
+            (count != 0).then(|| sum as f32 / count as f32)
+        })
+        .collect();
+    (rows.len() >= 4).then(|| rows[rows.len() / 4] - rows[3 * rows.len() / 4])
+}
+
 /// A COLR color font for tests: U+1F600 and U+2764 of Noto Color Emoji's
 /// COLRv1 build as COLRv1 glyphs, and U+2B50 as a COLRv0 glyph whose first
 /// layer uses the text color. U+2764 also has a COLRv0 record with the

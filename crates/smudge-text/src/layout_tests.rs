@@ -971,11 +971,11 @@ fn underlines_trim_the_hanging_whitespace_of_a_right_to_left_line() {
         widest = widest.max(rect.x1);
     }
     assert!(
-        (leftmost - origin.x - hanging).abs() < 0.01,
+        (leftmost - origin.x - line.metrics().offset - hanging).abs() < 0.01,
         "the underline starts after the whitespace hanging on the left: {leftmost}"
     );
     assert!(
-        (widest - origin.x - line.metrics().advance).abs() < 0.01,
+        (widest - origin.x - line.metrics().offset - line.metrics().advance).abs() < 0.01,
         "the right edge keeps the runs' whole advance: {widest}"
     );
     assert!(
@@ -1240,8 +1240,11 @@ fn text_flows_around_an_inline_box() {
         plain.width
     );
     assert!(size.height >= 30.0);
-    let after =
-        parley::Cursor::from_byte_index(&layout.layout, image_end, parley::Affinity::Downstream);
+    let after = parley::Cursor::from_byte_index(
+        &layout.layout,
+        layout.shaped_offset(image_end),
+        parley::Affinity::Downstream,
+    );
     assert!(after.geometry(&layout.layout, 0.0).x0 as f32 >= rect.x1 - 0.5);
     assert_eq!(layout.span_at(rect.x0 + 1.0, rect.y0 + 1.0), Some(1));
 
@@ -1286,5 +1289,45 @@ fn min_content_with_an_inline_box_is_its_visible_text_alone() {
         (layout.size().width - word).abs() < 0.5,
         "min content {} against the word's {word}",
         layout.size().width
+    );
+}
+
+#[test]
+fn an_italic_span_uses_the_negative_slant_axis() {
+    use crate::layout::{RichLayout, RichLayoutOptions, SpanFont};
+    use parley::PositionedLayoutItem;
+
+    setup();
+    TextSystem::with(|system| system.register_font(smudge_test::SLANT_FONT)).unwrap();
+    let style = TextStyle {
+        family: crate::FontFamily::named(smudge_test::SLANT_FAMILY),
+        ..TextStyle::default()
+    };
+    let rich = RichLayout::new(
+        "l",
+        &style,
+        &[(
+            0..1,
+            SpanFont {
+                italic: true,
+                ..Default::default()
+            },
+        )],
+        None,
+        RichLayoutOptions::default(),
+    );
+    let run = rich
+        .layout
+        .lines()
+        .flat_map(|line| line.items())
+        .find_map(|item| match item {
+            PositionedLayoutItem::GlyphRun(run) => Some(run),
+            PositionedLayoutItem::InlineBox(_) => None,
+        })
+        .expect("the span has a glyph run");
+    let coords = crate::glyphs::coords_of(run.run());
+    assert!(
+        matches!(coords.as_slice(), [slant] if *slant < 0),
+        "{coords:?}"
     );
 }

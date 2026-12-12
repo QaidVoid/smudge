@@ -693,3 +693,50 @@ fn synthetic_bold_and_slant_match_the_cpu_renderer() {
         "the renderers disagree on the bold's weight: {cpu} dark pixels on the CPU, {gpu} on the GPU"
     );
 }
+
+#[test]
+fn an_italic_slant_axis_matches_the_cpu() {
+    use smudge_text::{FontFamily, TextStyle, provide_text_style};
+
+    let Some(mut gpu) = headless_renderer(80, 90) else {
+        return;
+    };
+    TextSystem::bundled_only().install();
+    TextSystem::with(|system| system.register_font(smudge_test::SLANT_FONT)).unwrap();
+    let mut app = App::new(
+        AppConfig {
+            viewport: Size {
+                width: 80.0,
+                height: 90.0,
+            },
+            scale: 1.0,
+            clear_color: Color::WHITE,
+            repaint: RepaintMode::Full,
+        },
+        || {
+            provide_text_style(TextStyle {
+                family: FontFamily::named(smudge_test::SLANT_FAMILY),
+                size: 64.0,
+                ..TextStyle::default()
+            });
+            rich_text(Rc::from([Span::new(
+                "l",
+                SpanStyle {
+                    italic: true,
+                    ..SpanStyle::default()
+                },
+            )]))
+        },
+    );
+    let frame = app.frame();
+    let mut cpu = CpuRenderer::new(80, 90);
+    cpu.render(&frame);
+    gpu.render(&frame);
+    let gpu_pixels = gpu.read_pixels().expect("GPU readback succeeded");
+    let cpu_lean = smudge_test::stem_lean(cpu.pixels(), 80).expect("the CPU draws the stem");
+    let gpu_lean = smudge_test::stem_lean(&gpu_pixels, 80).expect("the GPU draws the stem");
+    assert!(
+        (cpu_lean - gpu_lean).abs() <= 1.0,
+        "CPU {cpu_lean} px, GPU {gpu_lean} px"
+    );
+}

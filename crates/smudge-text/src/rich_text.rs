@@ -32,7 +32,7 @@ use smudge_core::tree::Dirty;
 use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Widget};
 use smudge_core::window::Cursor;
 
-use crate::a11y::{scope_range, scope_selection, text_runs};
+use crate::a11y::{projected_text_runs, scope_range, scope_selection};
 use crate::glyphs::rich_glyph_runs;
 use crate::label::wrap_width;
 use crate::layout::{RichLayout, RichLayoutOptions, SpanFont, break_rtl};
@@ -533,7 +533,16 @@ impl Widget for RichText {
             .layout
             .borrow()
             .as_ref()
-            .map(|layout| text_runs(&layout.layout, &self.text, Point::default(), None, &breaks))
+            .map(|layout| {
+                projected_text_runs(
+                    &layout.layout,
+                    &self.text,
+                    Point::default(),
+                    None,
+                    &breaks,
+                    |offset| layout.source_offset(offset),
+                )
+            })
             .unwrap_or_default();
         Some(Semantics {
             value: Some(self.text.clone()),
@@ -715,12 +724,10 @@ impl Widget for RichText {
             out.extend(painted.background_ops.iter().cloned());
         }
         if let Some(range) = &self.selected {
-            crate::selection::paint_selected(
-                &layout.layout,
+            crate::selection::paint_rich_selected(
+                layout,
                 scope_range(*range),
-                None,
                 self.direction,
-                None,
                 cx,
                 out,
             );

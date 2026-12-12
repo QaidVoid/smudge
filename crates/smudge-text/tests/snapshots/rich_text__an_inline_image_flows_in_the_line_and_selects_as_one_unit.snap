@@ -1,6 +1,6 @@
 ---
 source: crates/smudge-text/tests/rich_text.rs
-assertion_line: 1028
+assertion_line: 1101
 expression: harness.png()
 extension: png
 snapshot_kind: binary
