@@ -6,9 +6,9 @@
 //! caller. Each image is rasterized once at the cache key's size, slant and
 //! subpixel phase, so it depends on nothing a frame's damage changes.
 
-use std::io::Cursor;
+use std::{collections::HashSet, io::Cursor};
 
-use skrifa::bitmap::{BitmapData, BitmapStrikes, Origin};
+use skrifa::bitmap::{BitmapData, BitmapFormat, BitmapGlyph, BitmapStrikes, Origin};
 use skrifa::color::{
     Brush, ColorGlyphFormat, ColorPainter, ColorStop, CompositeMode, Extend, Transform as Matrix,
 };
@@ -57,6 +57,9 @@ pub(crate) struct Placement {
     pub(crate) max_dimension: u32,
 }
 
+/// The font, face, glyph and strike that identify one bitmap decode.
+pub(crate) type BitmapKey = ((u64, u32), u32, usize);
+
 /// Rasterizes the first color form of `glyph` that parses and paints, or
 /// returns `None` when the glyph has none and is drawn from its outline.
 ///
@@ -68,12 +71,14 @@ pub(crate) fn rasterize(
     coords: &[NormalizedCoord],
     placement: Placement,
     foreground: Color,
+    face: (u64, u32),
+    rejected: &mut HashSet<BitmapKey>,
 ) -> Option<ColorImage> {
     let location = LocationRef::new(coords);
     [ColorGlyphFormat::ColrV1, ColorGlyphFormat::ColrV0]
         .into_iter()
         .find_map(|format| colr(font, glyph, format, location, placement, foreground))
-        .or_else(|| bitmap(font, glyph, placement))
+        .or_else(|| bitmap(font, glyph, placement, face, rejected))
 }
 
 /// Paints the COLR glyph of `format`, or returns `None` when there is none
@@ -87,12 +92,9 @@ fn colr(
     foreground: Color,
 ) -> Option<ColorImage> {
     let color = font.color_glyphs().get_with_format(glyph, format)?;
-    let cpal = font.cpal().ok()?;
-    let records = cpal.color_records_array()?.ok()?;
-    let start = usize::from(cpal.color_record_indices().first()?.get());
-    let count = usize::from(cpal.num_palette_entries());
-    let palette = records.get(start..)?;
-    let palette = &palette[..count.min(palette.len())];
+    let palettes = skrifa::color::ColorPalettes::new(font);
+    let palette = palettes.get(0)?;
+    let palette = palette.colors();
     let head = font.head().ok()?;
     let upem = f32::from(head.units_per_em());
     if upem <= 0.0 {
@@ -363,14 +365,14 @@ impl Painter<'_> {
         }
     }
 
-    /// Returns the outline of `glyph` in font units, or `None` when it has
-    /// none that draws.
-    fn outline(&self, glyph: GlyphId) -> Option<tiny_skia::Path> {
-        let outline = self.outlines.get(glyph)?;
+    /// Reads the outline in font units. An empty path is valid paint, but
+    /// a missing or unreadable outline rejects this color form.
+    fn outline(&self, glyph: GlyphId) -> Result<Option<tiny_skia::Path>, ()> {
+        let outline = self.outlines.get(glyph).ok_or(())?;
         let mut pen = SkiaPen(PathBuilder::new());
         let settings = DrawSettings::unhinted(Size::unscaled(), self.location);
-        outline.draw(settings, &mut pen).ok()?;
-        pen.0.finish()
+        outline.draw(settings, &mut pen).map_err(|_| ())?;
+        Ok(pen.0.finish())
     }
 
     /// Pushes the current clip narrowed to `path` in glyph space, or a clip
@@ -442,10 +444,9 @@ impl ColorPainter for Painter<'_> {
     }
 
     fn push_clip_glyph(&mut self, glyph: GlyphId) {
-        let path = self.outline(glyph);
-        match path {
-            Some(path) => self.push_mask(Some(&path)),
-            None => self.push_mask(None),
+        match self.outline(glyph) {
+            Ok(path) => self.push_mask(path.as_ref()),
+            Err(()) => self.valid = false,
         }
     }
 
@@ -480,8 +481,13 @@ impl ColorPainter for Painter<'_> {
     }
 
     fn fill_glyph(&mut self, glyph: GlyphId, brush_transform: Option<Matrix>, brush: Brush<'_>) {
-        let Some(path) = self.outline(glyph) else {
-            return;
+        let path = match self.outline(glyph) {
+            Ok(Some(path)) => path,
+            Ok(None) => return,
+            Err(()) => {
+                self.valid = false;
+                return;
+            }
         };
         let transform = self.transform();
         // tiny-skia maps a shader by the path's transform as well, so the
@@ -581,34 +587,82 @@ impl OutlinePen for SkiaPen {
     }
 }
 
-/// Draws the color bitmap skrifa picks for the placement's size, or returns
-/// `None` when the glyph has none, it is monochrome, or it does not decode.
-fn bitmap(font: &FontRef<'_>, glyph: GlyphId, placement: Placement) -> Option<ColorImage> {
-    let bitmap = BitmapStrikes::new(font).glyph_for_size(Size::new(placement.size), glyph)?;
+/// Tries each bitmap strike in physical-size order until one can be drawn.
+fn bitmap(
+    font: &FontRef<'_>,
+    glyph: GlyphId,
+    placement: Placement,
+    face: (u64, u32),
+    rejected: &mut HashSet<BitmapKey>,
+) -> Option<ColorImage> {
+    let available = BitmapStrikes::new(font);
+    let baseline_adjusted = available.format() == Some(BitmapFormat::Sbix)
+        && font
+            .localized_strings(skrifa::string::StringId::POSTSCRIPT_NAME)
+            .any(|name| name.chars().eq("AppleColorEmoji".chars()));
+    let mut strikes: Vec<_> = available
+        .iter()
+        .enumerate()
+        .filter_map(|(i, strike)| strike.get(glyph).map(|bitmap| (i, bitmap)))
+        .filter(|(_, bitmap)| bitmap.ppem_y.is_finite() && bitmap.ppem_y > 0.0)
+        .collect();
+    let target = placement.size;
+    strikes.sort_by(|(_, a), (_, b)| {
+        (a.ppem_y < target).cmp(&(b.ppem_y < target)).then_with(|| {
+            if a.ppem_y < target {
+                b.ppem_y.total_cmp(&a.ppem_y)
+            } else {
+                a.ppem_y.total_cmp(&b.ppem_y)
+            }
+        })
+    });
+    for (strike, bitmap) in strikes {
+        let key = (face, glyph.to_u32(), strike);
+        if rejected.contains(&key) {
+            continue;
+        }
+        let Some(pixels) = decode_bitmap(&bitmap, placement.max_dimension) else {
+            if rejected.len() >= 8192 {
+                rejected.clear();
+            }
+            rejected.insert(key);
+            continue;
+        };
+        if let Some(image) = place_bitmap(font, &bitmap, &pixels, placement, baseline_adjusted) {
+            return Some(image);
+        }
+    }
+    None
+}
+
+/// Decodes a color strike independently of its scaling and placement.
+fn decode_bitmap(bitmap: &BitmapGlyph<'_>, limit: u32) -> Option<Vec<u8>> {
     let (width, height) = (bitmap.width, bitmap.height);
-    if width == 0
-        || height == 0
-        || width > placement.max_dimension
-        || height > placement.max_dimension
-        || !bitmap.ppem_y.is_finite()
-        || bitmap.ppem_y <= 0.0
-    {
+    if width == 0 || height == 0 || width > limit || height > limit {
         return None;
     }
-    let pixels = match bitmap.data {
-        BitmapData::Png(data) => decode_png(data, width, height)?,
-        BitmapData::Bgra(data) => {
-            if data.len() != width as usize * height as usize * 4 {
-                return None;
-            }
+    match bitmap.data {
+        BitmapData::Png(data) => decode_png(data, width, height),
+        BitmapData::Bgra(data) if data.len() == width as usize * height as usize * 4 => Some(
             data.as_chunks::<4>()
                 .0
                 .iter()
                 .flat_map(|&[b, g, r, a]| [r, g, b, a])
-                .collect()
-        }
-        BitmapData::Mask(_) => return None,
-    };
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+/// Places the decoded strike about the glyph's baseline.
+fn place_bitmap(
+    font: &FontRef<'_>,
+    bitmap: &BitmapGlyph<'_>,
+    pixels: &[u8],
+    placement: Placement,
+    baseline_adjusted: bool,
+) -> Option<ColorImage> {
+    let (width, height) = (bitmap.width, bitmap.height);
     let upem = f32::from(font.head().ok()?.units_per_em());
     let units = if upem > 0.0 {
         placement.size / upem
@@ -616,12 +670,17 @@ fn bitmap(font: &FontRef<'_>, glyph: GlyphId, placement: Placement) -> Option<Co
         0.0
     };
     let scale = placement.size / bitmap.ppem_y;
-    let left = bitmap.bearing_x * units + scale * bitmap.inner_bearing_x;
-    let mut top = -bitmap.bearing_y * units - scale * bitmap.inner_bearing_y;
+    let (outer_x, outer_y) = if baseline_adjusted {
+        (0.0, placement.size / 8.0)
+    } else {
+        (bitmap.bearing_x * units, -bitmap.bearing_y * units)
+    };
+    let left = outer_x + scale * bitmap.inner_bearing_x;
+    let mut top = outer_y - scale * bitmap.inner_bearing_y;
     if bitmap.placement_origin == Origin::BottomLeft {
         top -= scale * height as f32;
     }
-    resample(&pixels, width, height, left, top, scale, placement)
+    resample(pixels, width, height, left, top, scale, placement)
 }
 
 /// Decodes a PNG into premultiplied RGBA8 of exactly `width` by `height`.

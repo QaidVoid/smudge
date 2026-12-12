@@ -1,0 +1,322 @@
+//! Bounded scenes and strike decodes for GPU color glyphs.
+
+use std::collections::HashMap;
+use std::io::Cursor;
+use std::sync::Arc;
+
+use skrifa::bitmap::{BitmapData, BitmapFormat, BitmapGlyph, BitmapStrikes, Origin};
+use skrifa::color::ColorGlyphFormat;
+use skrifa::instance::{LocationRef, NormalizedCoord};
+use skrifa::raw::TableProvider;
+use skrifa::{FontRef, GlyphId, MetadataProvider};
+use smudge_core::geometry::Color;
+use smudge_core::paint::{FontBlob, GlyphRun, PositionedGlyph};
+use vello::Scene;
+use vello::kurbo::{Affine, Vec2};
+use vello::peniko::{Blob, ImageAlphaType, ImageData, ImageFormat};
+
+use crate::color_painter::colr;
+
+const LIMIT: usize = 16 * 1024 * 1024;
+const ENTRIES: usize = 8192;
+const STRIKE_LIMIT: u32 = 4096;
+
+type Font = (u64, u32);
+type Strike = (Font, u32, usize);
+type Key = (Font, u32, u32, u32, Option<Color>);
+
+#[derive(Default)]
+struct Generation {
+    entries: HashMap<Key, Option<Scene>>,
+    strikes: HashMap<Strike, Option<ImageData>>,
+    weight: usize,
+}
+
+/// The form and size caches for one encoder.
+#[derive(Default)]
+pub(crate) struct ColorCache {
+    faces: HashMap<Font, bool>,
+    instances: HashMap<Font, HashMap<Box<[i16]>, u32>>,
+    ids: u32,
+    current: Generation,
+    previous: Generation,
+    #[cfg(test)]
+    paints: usize,
+}
+
+impl ColorCache {
+    /// Whether the face can be sent straight to the GPU renderer's outline path.
+    pub(crate) fn plain(&mut self, font: &FontBlob) -> bool {
+        if self.faces.len() >= ENTRIES {
+            self.faces.clear();
+        }
+        *self.faces.entry((font.id, font.index)).or_insert_with(|| {
+            let face = face(font);
+            face.is_none_or(|face| {
+                !(face.colr().is_ok() && face.cpal().is_ok())
+                    && BitmapStrikes::new(&face).is_empty()
+            })
+        })
+    }
+
+    /// Appends a color glyph at a placement, or asks the caller to use the outline.
+    pub(crate) fn draw(
+        &mut self,
+        out: &mut Scene,
+        run: &GlyphRun,
+        glyph: &PositionedGlyph,
+        physical: f32,
+        placement: Affine,
+    ) -> bool {
+        let (font, coords, glyph, foreground) = (&run.font, &*run.coords, glyph.id, run.color);
+        let font_key = (font.id, font.index);
+        if self.instances.len() >= ENTRIES || self.ids == u32::MAX {
+            self.instances.clear();
+            self.current = Generation::default();
+            self.previous = Generation::default();
+            self.ids = 0;
+        }
+        let instance = if coords.is_empty() {
+            0
+        } else {
+            let by_coords = self.instances.entry(font_key).or_default();
+            if let Some(&id) = by_coords.get(coords) {
+                id
+            } else {
+                if by_coords.len() >= 16 {
+                    by_coords.clear();
+                }
+                self.ids += 1;
+                by_coords.insert(coords.into(), self.ids);
+                self.ids
+            }
+        };
+        // Match the CPU glyph cache's physical size bin, so the two
+        // renderers choose the same bitmap strike near a native size.
+        let physical = (physical * 64.0).round() / 64.0;
+        let plain = (font_key, instance, glyph, physical.to_bits(), None);
+        let colored = (
+            font_key,
+            instance,
+            glyph,
+            physical.to_bits(),
+            Some(foreground),
+        );
+        for key in [plain, colored] {
+            if let Some(scene) = self.current.entries.get(&key) {
+                return append(scene.as_ref(), out, placement);
+            }
+            if let Some(scene) = self.previous.entries.remove(&key) {
+                let answer = append(scene.as_ref(), out, placement);
+                let weight = scene.as_ref().map_or(0, scene_weight);
+                self.previous.weight = self.previous.weight.saturating_sub(weight);
+                self.current.weight += weight;
+                self.current.entries.insert(key, scene);
+                return answer;
+            }
+        }
+        if self.current.weight >= LIMIT || self.current.entries.len() >= ENTRIES {
+            self.previous = std::mem::take(&mut self.current);
+        }
+        #[cfg(test)]
+        {
+            self.paints += 1;
+        }
+        let rendered = face(font).and_then(|face| {
+            let id = GlyphId::new(glyph);
+            let normalized: Vec<_> = coords
+                .iter()
+                .copied()
+                .map(NormalizedCoord::from_bits)
+                .collect();
+            let location = LocationRef::new(&normalized);
+            [ColorGlyphFormat::ColrV1, ColorGlyphFormat::ColrV0]
+                .into_iter()
+                .find_map(|format| colr(&face, id, format, location, foreground))
+                .or_else(|| {
+                    self.bitmap(&face, font_key, id, physical)
+                        .map(|scene| (scene, false))
+                })
+        });
+        let (key, scene) = match rendered {
+            Some((scene, true)) => (colored, Some(scene)),
+            Some((scene, false)) => (plain, Some(scene)),
+            None => (plain, None),
+        };
+        let answer = append(scene.as_ref(), out, placement);
+        self.current.weight += scene.as_ref().map_or(0, scene_weight);
+        self.current.entries.insert(key, scene);
+        answer
+    }
+
+    /// Finds the first available strike in size preference order.
+    fn bitmap(&mut self, face: &FontRef<'_>, font: Font, id: GlyphId, size: f32) -> Option<Scene> {
+        let upem = f64::from(face.head().ok()?.units_per_em());
+        if upem <= 0.0 {
+            return None;
+        }
+        let available = BitmapStrikes::new(face);
+        let baseline_adjusted = available.format() == Some(BitmapFormat::Sbix)
+            && face
+                .localized_strings(skrifa::string::StringId::POSTSCRIPT_NAME)
+                .any(|name| name.chars().eq("AppleColorEmoji".chars()));
+        let mut strikes: Vec<_> = available
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| s.get(id).map(|g| (i, g)))
+            .filter(|(_, g)| g.ppem_y.is_finite() && g.ppem_y > 0.0)
+            .collect();
+        strikes.sort_by(|(_, a), (_, b)| {
+            (a.ppem_y < size).cmp(&(b.ppem_y < size)).then_with(|| {
+                if a.ppem_y < size {
+                    b.ppem_y.total_cmp(&a.ppem_y)
+                } else {
+                    a.ppem_y.total_cmp(&b.ppem_y)
+                }
+            })
+        });
+        for (index, glyph) in strikes {
+            let key = (font, id.to_u32(), index);
+            let image = if let Some(known) = self.current.strikes.get(&key) {
+                known.clone()
+            } else {
+                let decoded = self
+                    .previous
+                    .strikes
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or_else(|| decode(&glyph));
+                self.remember_strike(key, decoded.clone());
+                decoded
+            };
+            let Some(image) = image else { continue };
+            let scale = 1.0 / f64::from(glyph.ppem_y);
+            let (outer_x, outer_y) = if baseline_adjusted {
+                (0.0, 1.0 / 8.0)
+            } else {
+                (
+                    f64::from(glyph.bearing_x) / upem,
+                    -f64::from(glyph.bearing_y) / upem,
+                )
+            };
+            let x = outer_x + scale * f64::from(glyph.inner_bearing_x);
+            let mut y = outer_y - scale * f64::from(glyph.inner_bearing_y);
+            if glyph.placement_origin == Origin::BottomLeft {
+                y -= scale * f64::from(glyph.height);
+            }
+            let mut scene = Scene::new();
+            scene.draw_image(
+                &image,
+                Affine::translate(Vec2::new(x, y)) * Affine::scale(scale),
+            );
+            return Some(scene);
+        }
+        None
+    }
+
+    /// Keeps at most two generations of successful and failed strike decodes.
+    fn remember_strike(&mut self, key: Strike, decoded: Option<ImageData>) {
+        if self.current.strikes.len() >= ENTRIES {
+            let weight = |strikes: &HashMap<Strike, Option<ImageData>>| {
+                strikes
+                    .values()
+                    .flatten()
+                    .map(|image| image.data.len())
+                    .sum::<usize>()
+            };
+            let retiring = weight(&self.current.strikes);
+            let evicted = weight(&self.previous.strikes);
+            self.current.weight = self.current.weight.saturating_sub(retiring);
+            self.previous.weight = self.previous.weight.saturating_sub(evicted) + retiring;
+            self.previous.strikes = std::mem::take(&mut self.current.strikes);
+        }
+        self.current.weight += decoded.as_ref().map_or(0, |image| image.data.len());
+        self.current.strikes.insert(key, decoded);
+    }
+}
+
+/// Parses the face without guessing formats on corrupted data.
+fn face(font: &FontBlob) -> Option<FontRef<'_>> {
+    FontRef::from_index(font.data.as_ref().as_ref(), font.index).ok()
+}
+
+/// Replays a cached scene without needing to parse the font or allocate a cache key.
+fn append(scene: Option<&Scene>, out: &mut Scene, transform: Affine) -> bool {
+    if let Some(scene) = scene {
+        out.append(scene, Some(transform));
+        true
+    } else {
+        false
+    }
+}
+
+/// Counts stream bytes for the scene-generation budget.
+fn scene_weight(scene: &Scene) -> usize {
+    let e = scene.encoding();
+    size_of_val(e.path_tags.as_slice())
+        + size_of_val(e.path_data.as_slice())
+        + size_of_val(e.draw_tags.as_slice())
+        + size_of_val(e.draw_data.as_slice())
+        + size_of_val(e.transforms.as_slice())
+        + size_of_val(e.styles.as_slice())
+        + size_of_val(e.resources.color_stops.as_slice())
+        + size_of_val(e.resources.patches.as_slice())
+        + e.resources
+            .patches
+            .iter()
+            .map(|patch| match patch {
+                vello::low_level::vello_encoding::Patch::Image { image, .. } => image.data.len(),
+                _ => 0,
+            })
+            .sum::<usize>()
+}
+
+/// Decodes the strike while retaining its original alpha representation.
+fn decode(glyph: &BitmapGlyph<'_>) -> Option<ImageData> {
+    let (width, height) = (glyph.width, glyph.height);
+    if width == 0 || height == 0 || width > STRIKE_LIMIT || height > STRIKE_LIMIT {
+        return None;
+    }
+    let expected = width as usize * height as usize * 4;
+    let (data, alpha_type) = match glyph.data {
+        BitmapData::Bgra(data) if data.len() == expected => {
+            let rgba = data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|&[b, g, r, a]| [r, g, b, a])
+                .collect::<Box<_>>();
+            (rgba, ImageAlphaType::AlphaPremultiplied)
+        }
+        BitmapData::Png(data) => {
+            let mut decoder = png::Decoder::new(Cursor::new(data));
+            decoder
+                .set_transformations(png::Transformations::ALPHA | png::Transformations::STRIP_16);
+            let mut reader = decoder.read_info().ok()?;
+            if (reader.info().width, reader.info().height) != (width, height)
+                || reader.output_color_type() != (png::ColorType::Rgba, png::BitDepth::Eight)
+            {
+                return None;
+            }
+            let mut rgba = vec![0; reader.output_buffer_size()?];
+            let info = reader.next_frame(&mut rgba).ok()?;
+            if (info.width, info.height) != (width, height) {
+                return None;
+            }
+            rgba.truncate(expected);
+            (rgba.into_boxed_slice(), ImageAlphaType::Alpha)
+        }
+        _ => return None,
+    };
+    Some(ImageData {
+        data: Blob::new(Arc::new(data)),
+        format: ImageFormat::Rgba8,
+        alpha_type,
+        width,
+        height,
+    })
+}
+
+#[cfg(test)]
+#[path = "color_cache_tests.rs"]
+mod tests;

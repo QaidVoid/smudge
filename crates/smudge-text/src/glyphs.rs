@@ -16,7 +16,7 @@ use parley::FontData;
 use parley::PositionedLayoutItem;
 use skrifa::GlyphId;
 use skrifa::MetadataProvider;
-use skrifa::bitmap::{BitmapStrikes, Origin};
+use skrifa::bitmap::{BitmapFormat, BitmapStrikes, Origin};
 use skrifa::color::{ColorGlyphCollection, ColorGlyphFormat};
 use skrifa::instance::{LocationRef, NormalizedCoord, Size};
 use skrifa::raw::TableProvider;
@@ -416,6 +416,8 @@ struct ColorExtents<'a> {
     colors: ColorGlyphCollection<'a>,
     /// The face's bitmap strikes.
     strikes: BitmapStrikes<'a>,
+    /// Whether this sbix face has a fixed platform baseline adjustment.
+    baseline_adjusted: bool,
     /// The face's bounding box from `head`, which covers a COLR glyph
     /// without a clip box.
     face_box: Option<(f32, f32, f32, f32)>,
@@ -434,9 +436,15 @@ impl<'a> ColorExtents<'a> {
             .map(|head| head.units_per_em())
             .filter(|&upem| upem > 0)
             .map_or(0.0, |upem| size / f32::from(upem));
+        let strikes = face.bitmap_strikes();
+        let baseline_adjusted = strikes.format() == Some(BitmapFormat::Sbix)
+            && face
+                .localized_strings(skrifa::string::StringId::POSTSCRIPT_NAME)
+                .any(|name| name.chars().eq("AppleColorEmoji".chars()));
         ColorExtents {
             colors: face.color_glyphs(),
-            strikes: face.bitmap_strikes(),
+            strikes,
+            baseline_adjusted,
             face_box: head.map(|head| {
                 (
                     f32::from(head.x_min()) * units,
@@ -481,8 +489,13 @@ impl<'a> ColorExtents<'a> {
                 continue;
             }
             let scale = self.size / bitmap.ppem_y;
-            let left = bitmap.bearing_x * self.units + scale * bitmap.inner_bearing_x;
-            let mut top = bitmap.bearing_y * self.units + scale * bitmap.inner_bearing_y;
+            let (outer_x, outer_y) = if self.baseline_adjusted {
+                (0.0, -self.size / 8.0)
+            } else {
+                (bitmap.bearing_x * self.units, bitmap.bearing_y * self.units)
+            };
+            let left = outer_x + scale * bitmap.inner_bearing_x;
+            let mut top = outer_y + scale * bitmap.inner_bearing_y;
             if bitmap.placement_origin == Origin::BottomLeft {
                 top += scale * bitmap.height as f32;
             }

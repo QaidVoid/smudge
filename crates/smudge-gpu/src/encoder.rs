@@ -17,7 +17,7 @@ use smudge_core::path::{
 };
 use smudge_core::style::Edges;
 
-use crate::color_check::ColorChecks;
+use crate::color_cache::ColorCache;
 use crate::view::Views;
 use vello::kurbo::{
     Affine, BezPath, Cap, CubicBez, Diagonal2, Join, ParamCurve, Point as KurboPoint,
@@ -41,7 +41,7 @@ pub(crate) struct Encoder {
     /// and face index, or `None` for a face that does not parse.
     fonts: HashMap<(u64, u32), Option<FontData>>,
     /// Which glyphs vello may draw from fonts with color tables.
-    colors: ColorChecks,
+    colors: ColorCache,
     /// The images handed to vello.
     images: ImageCache,
     /// Scratch for the outline of a border ring or a path, reused across
@@ -60,7 +60,7 @@ impl Encoder {
         Encoder {
             scene: Scene::new(),
             fonts: HashMap::new(),
-            colors: ColorChecks::default(),
+            colors: ColorCache::default(),
             images: ImageCache {
                 brushes: HashMap::new(),
                 generation: 0,
@@ -331,42 +331,38 @@ fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
             let embolden = f64::from(embolden);
             let slant =
                 (skew != 0.0).then(|| Affine::skew(f64::from(skew).to_radians().tan(), 0.0));
-            if !colors.usable(&run.font) {
-                for glyph in &run.glyphs {
-                    outline_glyph(scene, ring, transform, run, glyph, embolden, slant);
-                }
-                return;
-            }
-            let plain = colors.plain(&run.font);
-            scene
-                .draw_glyphs(font)
-                .transform(transform)
-                .font_size(run.size)
-                .normalized_coords(&run.coords)
-                .font_embolden(
-                    FontEmbolden::new(Diagonal2::new(embolden, embolden))
-                        .with_miter_limit(f64::from(EMBOLDEN_MITER_LIMIT)),
-                )
-                // The glyph transform applies in the outline's own space,
-                // where y grows up, so a positive shear leans the top right.
-                .glyph_transform(slant)
-                .brush(peniko_color(run.color))
-                .draw(
-                    Fill::NonZero,
-                    run.glyphs
-                        .iter()
-                        .filter(|glyph| plain || colors.drawable(&run.font, &run.coords, glyph.id))
-                        .map(|glyph| Glyph {
+            if colors.plain(&run.font) {
+                scene
+                    .draw_glyphs(font)
+                    .transform(transform)
+                    .font_size(run.size)
+                    .normalized_coords(&run.coords)
+                    .font_embolden(
+                        FontEmbolden::new(Diagonal2::new(embolden, embolden))
+                            .with_miter_limit(f64::from(EMBOLDEN_MITER_LIMIT)),
+                    )
+                    .glyph_transform(slant)
+                    .brush(peniko_color(run.color))
+                    .draw(
+                        Fill::NonZero,
+                        run.glyphs.iter().map(|glyph| Glyph {
                             id: glyph.id,
                             x: glyph.x,
                             y: glyph.y,
                         }),
-                );
-            if !plain {
-                for glyph in &run.glyphs {
-                    if !colors.drawable(&run.font, &run.coords, glyph.id) {
-                        outline_glyph(scene, ring, transform, run, glyph, embolden, slant);
-                    }
+                    );
+                return;
+            }
+            let [xx, yx, ..] = transform.as_coeffs();
+            let physical = run.size * xx.hypot(yx) as f32;
+            let shear = Affine::skew(-f64::from(skew).to_radians().tan(), 0.0);
+            for glyph in &run.glyphs {
+                let placement = transform
+                    * Affine::translate((f64::from(glyph.x), f64::from(glyph.y)))
+                    * shear
+                    * Affine::scale(f64::from(run.size));
+                if !colors.draw(scene, run, glyph, physical, placement) {
+                    outline_glyph(scene, ring, transform, run, glyph, embolden, slant);
                 }
             }
         }
@@ -1105,7 +1101,7 @@ fn outline_glyph(
 }
 
 /// Collects a skrifa outline into a kurbo path.
-struct BezPen<'a>(&'a mut BezPath);
+pub(crate) struct BezPen<'a>(pub(crate) &'a mut BezPath);
 
 impl OutlinePen for BezPen<'_> {
     fn move_to(&mut self, x: f32, y: f32) {

@@ -874,3 +874,30 @@ fn current_test_name() -> String {
         })
         .collect()
 }
+
+/// A bundled color test face with different small and large bitmap strikes.
+///
+/// The 40 px strike is red and the 20 px strike is blue. The heart's large
+/// bitmap is deliberately damaged. The source is the OFL color test face.
+pub const COLOR_STRIKES_FONT: &[u8] = include_bytes!("../assets/fonts/SmudgeColorStrikesTest.ttf");
+
+/// The bundled bitmap test face with a synthetic premultiplied soft fill.
+pub const BGRA_FONT: &[u8] = include_bytes!("../assets/fonts/SmudgeBgraTest.ttf");
+
+/// Same COLR test face, with an unused record before its first palette.
+pub const OFFSET_PALETTE_FONT: &[u8] =
+    include_bytes!("../assets/fonts/SmudgeOffsetPaletteTest.ttf");
+
+/// Bundled sbix fixture tagged with the platform font name to test its fixed offset.
+pub const SBIX_BASELINE_FONT: &[u8] = include_bytes!("../assets/fonts/SmudgeSbixBaselineTest.ttf");
+
+/// A COLR fixture whose declared first palette extends beyond its color records.
+pub const INVALID_PALETTE_FONT: &[u8] =
+    include_bytes!("../assets/fonts/SmudgeInvalidPaletteTest.ttf");
+
+/// A COLR fixture whose heart paints nothing in COLRv1 but has a visible fallback.
+pub const EMPTY_PAINT_FONT: &[u8] = include_bytes!("../assets/fonts/SmudgeEmptyPaintTest.ttf");
+
+/// A COLRv1 glyph whose paint names an unreadable outline, with a COLRv0 fallback.
+pub const MISSING_PAINT_OUTLINE_FONT: &[u8] =
+    include_bytes!("../assets/fonts/SmudgeMissingPaintOutlineTest.ttf");

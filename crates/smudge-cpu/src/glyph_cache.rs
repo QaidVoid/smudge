@@ -14,7 +14,7 @@
 //! quarter-pixel phase, which keeps vertical stems steady without LCD
 //! filtering.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use skrifa::GlyphId;
 use skrifa::MetadataProvider;
@@ -181,6 +181,8 @@ pub(crate) struct GlyphCache {
     /// The number of each variable instance a mask was drawn at, by its
     /// coordinates. The default instance is 0 and is not listed.
     instances: HashMap<Box<[i16]>, u32>,
+    /// Rejected bitmap strikes, independent of the requested size or instance.
+    bad_strikes: HashSet<color_glyph::BitmapKey>,
     /// The bytes of mask the current generation holds.
     bytes: usize,
     budget: usize,
@@ -206,6 +208,7 @@ impl GlyphCache {
             current: HashMap::new(),
             previous: HashMap::new(),
             instances: HashMap::new(),
+            bad_strikes: HashSet::new(),
             bytes: 0,
             budget,
             #[cfg(not(target_family = "wasm"))]
@@ -312,7 +315,7 @@ impl GlyphCache {
             return Some(pixels);
         }
         self.misses += 1;
-        let mask = rasterize(key, font, coords, foreground)?;
+        let mask = rasterize(key, font, coords, foreground, &mut self.bad_strikes)?;
         let pixels = mask.pixels;
         if self.bytes + mask.size_in_bytes() > self.budget {
             #[cfg(not(target_family = "wasm"))]
@@ -416,6 +419,7 @@ fn rasterize(
     font: &FontBlob,
     coords: &[i16],
     foreground: Color,
+    bad_strikes: &mut HashSet<color_glyph::BitmapKey>,
 ) -> Option<GlyphMask> {
     if key.size <= 0 || key.size as f32 / 64.0 > MAX_GLYPH_SIZE {
         return None;
@@ -433,7 +437,15 @@ fn rasterize(
         max_dimension: MAX_MASK_DIMENSION,
     };
     let glyph = GlyphId::new(key.glyph_id);
-    if let Some(image) = color_glyph::rasterize(&font, glyph, &location, placement, foreground) {
+    if let Some(image) = color_glyph::rasterize(
+        &font,
+        glyph,
+        &location,
+        placement,
+        foreground,
+        (key.font_id, key.font_index),
+        bad_strikes,
+    ) {
         if key.embolden != 0 {
             return Some(GlyphMask {
                 pixels: Pixels::Unemboldened,

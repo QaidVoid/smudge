@@ -130,6 +130,8 @@ Both draw the same display list, and a parity test compares their pixels on the 
 
 On native targets, the CPU renderer can divide a repaint of at least 500,000 damaged physical pixels among up to four threads, including the calling thread. Smaller repaints and all web repaints stay on one thread. App-drawn views stay on the calling thread. When another operation draws over a view within the damaged area, or the view is inside an opacity group, the CPU renderer keeps the frame on one thread to preserve its drawing order.
 
+Both renderers try a color glyph's COLRv1 paint, COLRv0 layers, then color bitmap strikes before using its outline. They choose strikes at the physical text size and try the next strike when a decode fails. Both reuse cached results: the CPU blits a rasterized glyph from its mask cache, while the GPU replays a cached vector scene or image at the glyph's position. These caches have bounded generations, so unused glyphs and decoded strikes age out.
+
 ### Choosing one
 
 `RendererChoice` picks the renderer:

@@ -5,7 +5,8 @@
 //! renderer, so both backends can draw one display list interchangeably.
 //! Offset scopes in the display list move the operations and clips they wrap.
 
-mod color_check;
+mod color_cache;
+mod color_painter;
 mod encoder;
 mod pipeline_cache;
 mod renderer;

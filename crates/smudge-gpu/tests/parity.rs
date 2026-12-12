@@ -296,16 +296,16 @@ const TOLERANCES: &[Tolerance] = &[
     Tolerance {
         scene: "colr sweep",
         scale: 1.0,
-        mean: 18.1019,
+        mean: 1.1710,
         max: 255,
-        over_eight: 0.15195,
+        over_eight: 0.01890,
     },
     Tolerance {
         scene: "colr sweep",
         scale: 2.0,
-        mean: 18.3804,
-        max: 255,
-        over_eight: 0.14915,
+        mean: 0.2169,
+        max: 140,
+        over_eight: 0.00529,
     },
     Tolerance {
         scene: "cbdt emoji",
@@ -1647,9 +1647,7 @@ fn colr_emoji() -> Element<Panel> {
 
 /// The COLRv1 sweep gradient square of the COLR test font, at two sizes.
 ///
-/// vello draws sweep gradients mirrored top to bottom, so this scene's
-/// tolerances admit that mirror and only catch a missing or misplaced
-/// square.
+/// The gradient orientation must agree, not just the square's footprint.
 fn colr_sweep() -> Element<Panel> {
     let line = |size: f32| {
         label("\u{E000}")
@@ -1944,4 +1942,255 @@ impl Rng {
         let value = self.next();
         Color::rgb(value as u8, (value >> 8) as u8, (value >> 16) as u8)
     }
+}
+
+/// Draws a single glyph on both renderers without shaping or loading system fonts.
+fn single_color_glyph(
+    gpu: &mut GpuRenderer,
+    font: &[u8],
+    id: u32,
+    identity: u64,
+    scale: f32,
+) -> (Vec<u8>, Vec<u8>) {
+    use smudge_core::app::FrameOutput;
+    use smudge_core::geometry::{PixelRect, Rect};
+    use smudge_core::paint::{
+        DisplayList, ExternalTable, FontBlob, GlyphRun, PaintOp, PositionedGlyph,
+    };
+
+    let mut list = DisplayList::new();
+    list.push_op(PaintOp::Glyphs(Arc::new(GlyphRun {
+        font: FontBlob {
+            id: identity,
+            data: Arc::new(font.to_vec()),
+            index: 0,
+        },
+        size: 20.0,
+        color: Color::BLACK,
+        glyphs: vec![PositionedGlyph {
+            id,
+            x: 8.0,
+            y: 48.0,
+        }],
+        embolden: 0.0,
+        skew: 0.0,
+        coords: Vec::new(),
+        ink_bounds: Rect::new(0.0, 0.0, 96.0, 96.0),
+    })));
+    list.finish();
+    let mut cpu = CpuRenderer::new(192, 192);
+    let frame = FrameOutput {
+        list: &list,
+        externals: &ExternalTable::default(),
+        damage: &[PixelRect {
+            x: 0,
+            y: 0,
+            width: 192,
+            height: 192,
+        }],
+        full: true,
+        clear_color: Color::WHITE,
+        scale,
+    };
+    cpu.render(&frame);
+    gpu.render(&frame);
+    (
+        cpu.pixels().to_vec(),
+        gpu.read_pixels().expect("GPU readback succeeds"),
+    )
+}
+
+/// Checks the exact strike's color on both renderers at twice the scale.
+fn check_color_strike(id: u32, dominant: usize, scale: f32) {
+    let Some((device, queue, _)) = headless_device() else {
+        return;
+    };
+    let mut gpu = GpuRenderer::new(device, queue, 192, 192).expect("the test extent is valid");
+    let (cpu, actual) =
+        single_color_glyph(&mut gpu, smudge_test::COLOR_STRIKES_FONT, id, 9_310, scale);
+    let other = 2 - dominant;
+    let count = |pixels: &[u8]| {
+        pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[dominant].saturating_sub(p[other]) >= 100)
+            .count()
+    };
+    assert!(
+        count(&cpu) > 100,
+        "CPU glyph {id} uses channel {dominant} as the strike's color"
+    );
+    assert!(
+        count(&actual) > 100,
+        "GPU glyph {id} uses channel {dominant} as the strike's color"
+    );
+}
+
+#[test]
+fn color_bitmaps_choose_physical_strikes() {
+    check_color_strike(2, 0, 2.0);
+}
+
+#[test]
+fn color_bitmaps_retry_the_next_strike_after_a_decode_failure() {
+    check_color_strike(1, 2, 2.0);
+}
+
+#[test]
+fn both_renderers_choose_the_same_strike_near_its_native_size() {
+    // The CPU's 1/64-pixel size bin maps 20.004 to the native 20-pixel strike.
+    check_color_strike(2, 2, 1.0002);
+}
+
+#[test]
+fn premultiplied_bitmap_edges_are_not_multiplied_twice() {
+    let Some((device, queue, _)) = headless_device() else {
+        return;
+    };
+    let mut gpu = GpuRenderer::new(device, queue, 192, 192).expect("the test extent is valid");
+    let (cpu, actual) = single_color_glyph(&mut gpu, smudge_test::BGRA_FONT, 2, 9_311, 2.0);
+    let average = |pixels: &[u8]| {
+        let ink: Vec<_> = pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|pixel| pixel[2] < 220)
+            .map(|pixel| f64::from(pixel[1] - pixel[2]))
+            .collect();
+        assert!(ink.len() > 100, "the soft glyph has ink");
+        ink.iter().sum::<f64>() / ink.len() as f64
+    };
+    let expected = average(&cpu);
+    let actual = average(&actual);
+    assert!(
+        (expected - actual).abs() < 9.0,
+        "soft edges: CPU {expected}, GPU {actual}"
+    );
+}
+
+#[test]
+fn the_gpu_tries_colrv0_when_colrv1_paint_fails() {
+    let Some((device, queue, _)) = headless_device() else {
+        return;
+    };
+    let mut gpu = GpuRenderer::new(device, queue, 192, 192).expect("the test extent is valid");
+    let colr = smudge_test::table(smudge_test::COLR_FONT, b"COLR").expect("the font has COLR");
+    let layers = u32::from_be_bytes(colr[18..22].try_into().expect("four bytes")) as usize;
+    let broken = smudge_test::flip_table_bytes(smudge_test::COLR_FONT, b"COLR", layers + 4, 1)
+        .expect("the font has COLR");
+    let (cpu, actual) = single_color_glyph(&mut gpu, &broken, 2, 9_312, 2.0);
+    assert!(
+        colored_and_inked(&cpu).1 > 50,
+        "CPU draws the fallback layers"
+    );
+    assert!(
+        colored_and_inked(&actual).1 > 50,
+        "GPU draws the fallback layers"
+    );
+}
+
+#[test]
+fn a_color_palette_that_starts_after_record_zero_keeps_the_same_colors() {
+    let Some((device, queue, _)) = headless_device() else {
+        return;
+    };
+    let mut gpu = GpuRenderer::new(device, queue, 192, 192).expect("the test extent is valid");
+    let (cpu_plain, gpu_plain) =
+        single_color_glyph(&mut gpu, smudge_test::COLR_FONT, 1, 9_313, 2.0);
+    let (cpu_shifted, gpu_shifted) =
+        single_color_glyph(&mut gpu, smudge_test::OFFSET_PALETTE_FONT, 1, 9_314, 2.0);
+    assert!(
+        colored_and_inked(&cpu_plain).0 > 100,
+        "the fixture has visible palette colors"
+    );
+    assert!(
+        cpu_plain == cpu_shifted,
+        "CPU ignores the unused color record"
+    );
+    assert!(
+        gpu_plain == gpu_shifted,
+        "GPU ignores the unused color record"
+    );
+}
+
+#[test]
+fn the_fixed_sbix_baseline_offset_matches_on_both_renderers() {
+    let Some((device, queue, _)) = headless_device() else {
+        return;
+    };
+    let mut gpu = GpuRenderer::new(device, queue, 192, 192).expect("the test extent is valid");
+    let (cpu, gpu) = single_color_glyph(&mut gpu, smudge_test::SBIX_BASELINE_FONT, 2, 9_315, 2.0);
+    for pixels in [&cpu, &gpu] {
+        let row = pixels
+            .as_chunks::<{ 192 * 4 }>()
+            .0
+            .iter()
+            .position(|line| line.as_chunks::<4>().0.iter().any(|pixel| pixel[1] < 80));
+        assert!(
+            matches!(row, Some(80..=82)),
+            "the image sits 5 physical pixels below the unadjusted position: {row:?}"
+        );
+    }
+}
+
+#[test]
+fn valid_empty_colr_paint_does_not_draw_a_visible_fallback() {
+    let Some((device, queue, _)) = headless_device() else {
+        return;
+    };
+    let mut gpu = GpuRenderer::new(device, queue, 192, 192).expect("the test extent is valid");
+    let (cpu, gpu) = single_color_glyph(&mut gpu, smudge_test::EMPTY_PAINT_FONT, 2, 9_316, 2.0);
+    assert_eq!(
+        colored_and_inked(&cpu).1,
+        0,
+        "the CPU accepts the empty paint"
+    );
+    assert_eq!(
+        colored_and_inked(&gpu).1,
+        0,
+        "the GPU accepts the empty paint"
+    );
+}
+
+#[test]
+fn an_incomplete_palette_is_rejected_on_both_renderers() {
+    let Some((device, queue, _)) = headless_device() else {
+        return;
+    };
+    let mut gpu = GpuRenderer::new(device, queue, 192, 192).expect("the test extent is valid");
+    let (cpu, gpu) = single_color_glyph(&mut gpu, smudge_test::INVALID_PALETTE_FONT, 1, 9_317, 2.0);
+    assert_eq!(
+        colored_and_inked(&cpu).1,
+        0,
+        "the CPU rejects the incomplete palette"
+    );
+    assert_eq!(
+        colored_and_inked(&gpu).1,
+        0,
+        "the GPU rejects the incomplete palette"
+    );
+}
+
+#[test]
+fn an_unreadable_colr_outline_falls_back_on_both_renderers() {
+    let Some((device, queue, _)) = headless_device() else {
+        return;
+    };
+    let mut gpu = GpuRenderer::new(device, queue, 192, 192).expect("the test extent is valid");
+    let (cpu, gpu) = single_color_glyph(
+        &mut gpu,
+        smudge_test::MISSING_PAINT_OUTLINE_FONT,
+        2,
+        9_318,
+        2.0,
+    );
+    assert!(
+        colored_and_inked(&gpu).1 > 50,
+        "the GPU tries the color fallback"
+    );
+    assert!(
+        colored_and_inked(&cpu).1 > 50,
+        "the CPU tries the color fallback"
+    );
 }
