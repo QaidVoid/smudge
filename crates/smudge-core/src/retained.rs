@@ -154,9 +154,11 @@ impl WidgetTree {
     pub(super) fn remember_move(&mut self, id: WidgetId) {
         self.retained.moved = true;
         if self.retained.focus_before.is_none()
-            && self.focused.is_some_and(|focus| self.is_within(focus, id))
+            && self
+                .focused()
+                .is_some_and(|focus| self.is_within(focus, id))
         {
-            self.retained.focus_before = Some(self.lineage(self.focused));
+            self.retained.focus_before = Some(self.lineage(self.focused()));
         }
         if self.retained.hover_before.is_none()
             && self.hovered.is_some_and(|hover| self.is_within(hover, id))
@@ -191,7 +193,7 @@ impl WidgetTree {
     pub(super) fn drop_focus_after_kept_moves(&mut self) {
         if self.retained.applying_updates
             && self
-                .focused
+                .focused()
                 .is_some_and(|focus| self.is_kept(focus) && !self.can_hold_focus(focus))
         {
             self.retained.check_focus = true;
@@ -218,7 +220,7 @@ impl WidgetTree {
         let check_focus =
             std::mem::take(&mut self.retained.check_focus) || self.retained.focus_before.is_some();
         if self.retained.focus_before.is_some() {
-            self.run_focus_within(self.focused, self.focused, &[]);
+            self.run_focus_within(self.focused(), self.focused(), &[]);
         }
         if check_focus {
             self.drop_invalid_focus();

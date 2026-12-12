@@ -2693,3 +2693,172 @@ fn a_named_image_projects_as_an_image() {
     let update = update_after_frame(&mut app, &mut Projection::new("Images"), true);
     let _ = node_with_label(&update, AccessKitRole::Image, "Sunset");
 }
+
+struct KeyboardLinks(bool);
+
+impl Widget for KeyboardLinks {
+    fn paint(&self, _cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {}
+
+    fn semantics(&self) -> Option<Semantics> {
+        let mut runs = vec![run("first", 0.0)];
+        if self.0 {
+            let mut second = run("second", 20.0);
+            second.start = 5;
+            runs.push(second);
+        }
+        Some(Semantics {
+            text_runs: runs,
+            links: vec![0..5, 5..11],
+            ..Semantics::new(Role::Label)
+        })
+    }
+
+    fn focus_stops(&self) -> usize {
+        2
+    }
+}
+
+#[test]
+fn focus_names_live_link_nodes_in_full_and_incremental_updates() {
+    struct SecondRun;
+    let second_run = RwSignal::new(true);
+    let shown = second_run.clone();
+    let mut app = app_with(move || {
+        Element::new(Panel).role(Role::Group).child(
+            Element::new(KeyboardLinks(true)).height(px(40.0)).bind(
+                SecondRun,
+                move || shown.get(),
+                |widget, shown| {
+                    widget.0 = shown;
+                    smudge_core::tree::Dirty::Paint
+                },
+            ),
+        )
+    });
+    let mut projection = Projection::new("Smudge");
+    let initial = update_after_frame(&mut app, &mut projection, true);
+    let first = initial
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == AccessKitRole::Link && node.label() == Some("first"))
+        .expect("first link projects");
+    let second = initial
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == AccessKitRole::Link && node.label() == Some("second"))
+        .expect("second link projects");
+    assert!(first.1.supports_action(Action::Focus));
+    assert!(second.1.supports_action(Action::Focus));
+    let first_id = first.0;
+    let second_id = second.0;
+    let owner = projection
+        .link_target(first_id)
+        .expect("first link target")
+        .0;
+    assert_eq!(projection.link_target(second_id), Some((owner, 1)));
+    assert!(!node_with_role(&initial, AccessKitRole::Label).supports_action(Action::Focus));
+    assert!(app.request_focus_stop(owner, 0));
+    let full = update_after_frame(&mut app, &mut projection, true);
+    assert_eq!(full.focus, first_id);
+    let mut access = Tree::new(full, true);
+    assert!(app.request_focus_stop(owner, 1));
+    let incremental = update_after_frame(&mut app, &mut projection, false);
+    assert_eq!(incremental.focus, second_id);
+    access.update_and_process_changes(incremental, &mut Ignore);
+
+    second_run.set(false);
+    let withdrawn = update_after_frame(&mut app, &mut projection, false);
+    assert_eq!(
+        withdrawn.focus, WINDOW_ROOT,
+        "focus must never name an unprojected link"
+    );
+    assert_eq!(
+        projection.link_target(second_id),
+        None,
+        "withdrawn link is no longer an action target"
+    );
+    access.update_and_process_changes(withdrawn, &mut Ignore);
+}
+
+struct BoxLink(bool);
+
+impl Widget for BoxLink {
+    fn paint(&self, _cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {}
+
+    fn semantics(&self) -> Option<Semantics> {
+        Some(Semantics {
+            value: self.0.then(|| String::from("caption")),
+            text_runs: if self.0 {
+                vec![run("caption", 10.0)]
+            } else {
+                Vec::new()
+            },
+            links: std::iter::once(0..if self.0 { 7 } else { 0 }).collect(),
+            ..Semantics::new(Role::Label)
+        })
+    }
+
+    fn focus_stops(&self) -> usize {
+        1
+    }
+
+    fn stop_rect(&self, index: usize) -> Option<smudge_core::geometry::Rect> {
+        (index == 0).then_some(smudge_core::geometry::Rect::new(2.0, 3.0, 14.0, 16.0))
+    }
+}
+
+#[test]
+fn a_link_with_a_rectangle_but_no_text_can_take_accessibility_focus() {
+    struct Caption;
+    let caption = RwSignal::new(false);
+    let shown = caption.clone();
+    let mut app = app_with(move || {
+        Element::new(Panel).role(Role::Group).child(
+            Element::new(BoxLink(false)).height(px(20.0)).bind(
+                Caption,
+                move || shown.get(),
+                |widget, text| {
+                    widget.0 = text;
+                    smudge_core::tree::Dirty::Paint
+                },
+            ),
+        )
+    });
+    let mut projection = Projection::new("Smudge");
+    let initial = update_after_frame(&mut app, &mut projection, true);
+    let id = id_with_role(&initial, AccessKitRole::Link);
+    let node = node_with_role(&initial, AccessKitRole::Link);
+    assert!(node.supports_action(Action::Focus));
+    assert!(
+        node.bounds()
+            .is_some_and(|bounds| bounds.x0 == 4.0 && bounds.y0 == 6.0)
+    );
+    assert!(
+        node_with_role(&initial, AccessKitRole::Label)
+            .children()
+            .contains(&id)
+    );
+    let (owner, index) = projection
+        .link_target(id)
+        .expect("box link is a live action target");
+    assert!(app.request_focus_stop(owner, index));
+    assert_eq!(
+        update_after_frame(&mut app, &mut projection, false).focus,
+        id
+    );
+    caption.set(true);
+    let with_caption = update_after_frame(&mut app, &mut projection, false);
+    assert_eq!(
+        with_caption.focus, id,
+        "adding text keeps the live link identity"
+    );
+    let rendered = node_with_role(&with_caption, AccessKitRole::Link);
+    assert_eq!(rendered.label(), Some("caption"));
+    assert_eq!(rendered.children().len(), 1);
+    assert!(
+        rendered
+            .bounds()
+            .is_some_and(|bounds| bounds.x0 == 4.0 && bounds.y0 == 6.0),
+        "the whole link box remains targetable after its text appears"
+    );
+}

@@ -10,14 +10,15 @@ use std::time::Duration;
 
 use smudge_core::app::App;
 use smudge_core::channel::{self, UiSender};
-use smudge_core::element::{Element, IntoElement, show};
-use smudge_core::geometry::{Color, Point, Size};
+use smudge_core::element::{Element, FocusTarget, IntoElement, show};
+use smudge_core::geometry::{Color, Point, Rect, Size};
+use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RenderEffect, RwSignal, prelude::*};
 use smudge_core::semantics::Role;
 use smudge_core::style::px;
 use smudge_core::theme::{ColorToken, Theme};
 use smudge_core::timer;
-use smudge_core::widget::{Panel, panel};
+use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use smudge_test::Harness;
 
 /// A counter shared between a test and the closures it hands out.
@@ -1723,4 +1724,70 @@ fn a_remount_reports_whether_the_focus_came_back() {
         (0, 0),
         "no patch, so nothing carries"
     );
+}
+
+struct StopPair;
+
+impl Widget for StopPair {
+    fn focus_stops(&self) -> usize {
+        2
+    }
+
+    fn stop_rect(&self, index: usize) -> Option<Rect> {
+        let left = 12.0 * index as f32;
+        (index < 2).then_some(Rect::new(left, 0.0, left + 10.0, 10.0))
+    }
+
+    fn paint(&self, _cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {}
+}
+
+fn indexed_build(target: &FocusTarget) -> Element<Panel> {
+    panel().focus_target(target).child(
+        Element::new(StopPair)
+            .role(Role::Label)
+            .accessible_label("pair")
+            .width(px(30.0))
+            .height(px(10.0)),
+    )
+}
+
+#[test]
+fn remount_and_remembered_focus_restore_the_same_index_not_just_the_owner() {
+    let target = FocusTarget::default();
+    let original = target.clone();
+    let mut harness = Harness::new(100.0, 60.0, 1.0, move || indexed_build(&original));
+    harness.settle();
+    let owner = harness
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.label.as_deref() == Some("pair"))
+        .unwrap()
+        .id;
+    assert!(harness.app().request_focus_stop(owner, 0));
+    assert!(harness.app().request_focus_stop(owner, 1));
+    harness.app().clear_focus();
+    target.request_focus(None);
+    harness.settle();
+    assert_eq!(harness.app().focused_stop(), Some((owner, 1)));
+    let next = target.clone();
+    harness.app().remount(move || indexed_build(&next));
+    harness.settle();
+    let restored = harness
+        .app()
+        .focused_stop()
+        .expect("the new owner restores a stop");
+    assert_ne!(restored.0, owner);
+    assert_eq!(restored.1, 1);
+
+    #[cfg(feature = "devtools")]
+    {
+        let first = harness.app().focus_stop_rect(restored.0, 0).unwrap();
+        let info = harness.app().focus_info();
+        let focused = info
+            .focused_rect
+            .expect("the inspector reports the focused box");
+        assert_eq!(focused.x0, first.x0 + 12.0);
+        assert_ne!(Some(first), info.focused_rect);
+    }
 }

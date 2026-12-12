@@ -455,6 +455,26 @@ fn children_differ_in_order(before: &[WidgetId], after: &[WidgetId]) -> bool {
 /// projection rebuilds from scratch instead.
 const A11Y_DIRTY_CAP: usize = 4096;
 
+/// An ordinary focusable node or one indexed stop of a widget.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct FocusPoint {
+    pub(crate) id: WidgetId,
+    pub(crate) stop: Option<usize>,
+}
+
+impl FocusPoint {
+    fn node(id: WidgetId) -> Self {
+        Self { id, stop: None }
+    }
+
+    fn indexed(id: WidgetId, stop: usize) -> Self {
+        Self {
+            id,
+            stop: Some(stop),
+        }
+    }
+}
+
 /// A mounted focus trap, and the focus to restore when it ends.
 #[derive(Clone, Copy)]
 struct FocusTrap {
@@ -462,7 +482,7 @@ struct FocusTrap {
     node: WidgetId,
     /// The node that held the focus when the trap last became able to hold
     /// it, by mounting visible or by showing again.
-    restore: Option<WidgetId>,
+    restore: Option<FocusPoint>,
     /// Whether the trap could hold the focus when it was last looked at, so
     /// a change between showing and hiding is seen once.
     active: bool,
@@ -547,7 +567,7 @@ pub(crate) struct WidgetTree {
     /// reaches no handler. The next primary press clears it.
     released_early: bool,
     /// The node that holds the keyboard focus, when one does.
-    focused: Option<WidgetId>,
+    focused: Option<FocusPoint>,
     /// The node the focus fell off of because it became disabled or hidden.
     ///
     /// The next key event still bubbles from that node, so a shortcut above a
@@ -568,7 +588,7 @@ pub(crate) struct WidgetTree {
     /// node inside it, so an overlay that shows again asks again.
     focus_first: Vec<WidgetId>,
     /// The last focused descendant of each mounted focus destination.
-    focus_targets: HashMap<WidgetId, Option<WidgetId>>,
+    focus_targets: HashMap<WidgetId, Option<FocusPoint>>,
     /// The latest programmatic focus request waiting for layout.
     pub(crate) pending_focus_target: Option<(FocusTarget, Option<FocusTarget>)>,
     /// Every live node that asked for the focus when it mounted, so an
@@ -978,19 +998,19 @@ impl WidgetTree {
             .and_then(|trap| {
                 let opener = self
                     .trap_return(trap.node, trap.restore)
-                    .filter(|back| !order.contains(back));
+                    .filter(|back| !order.contains(&back.id));
                 opener.or(trap.restore)
             })
-            .filter(|restore| !order.contains(restore))
+            .filter(|restore| !order.contains(&restore.id))
             .or_else(|| {
-                let focused = self.focused.filter(|focused| order.contains(focused))?;
+                let focused = self.focused().filter(|focused| order.contains(focused))?;
                 self.overlay_return(focused, &order)
             });
         self.overlays
             .retain(|overlay| !order.contains(&overlay.root));
         self.retain_drag_observer_origin(&order);
         self.end_holds_of(&order);
-        if let Some(focused) = self.focused.filter(|focused| order.contains(focused)) {
+        if let Some(focused) = self.focused().filter(|focused| order.contains(focused)) {
             self.focused = None;
             self.run_focus_within(Some(focused), None, &order);
         }
@@ -1055,9 +1075,9 @@ impl WidgetTree {
             self.refresh_hover();
         }
         if self.focused.is_none()
-            && let Some(restore) = restore.filter(|&restore| !self.behind_trap(restore))
+            && let Some(restore) = restore.filter(|restore| !self.behind_trap(restore.id))
         {
-            self.request_focus(restore);
+            self.restore_focus_point(restore);
         }
     }
 

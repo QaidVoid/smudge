@@ -1345,3 +1345,50 @@ fn keyboard_caret_reaches_an_overscan_row_before_its_first_paint() {
         "the last line is now in view: {end:?}"
     );
 }
+
+#[test]
+fn a_keyboard_focused_markdown_link_leaves_scope_selection_and_copy_working() {
+    let source = MarkdownSource::new();
+    source.push("Kept text.\n\n[Link](/target)");
+    let activated = std::rc::Rc::new(std::cell::Cell::new(false));
+    let seen = activated.clone();
+    TextSystem::bundled_only().install();
+    let mut harness = Harness::new(WINDOW.0, WINDOW.1, 1.0, move || {
+        markdown(
+            &source,
+            MarkdownOptions::default().on_link(move |_| seen.set(true)),
+        )
+        .width(pct(100.0))
+        .height(px(WINDOW.1))
+    });
+    let mut clipboard = MemoryClipboard::default();
+    harness.app().set_clipboard(Box::new(clipboard.clone()));
+    harness.settle();
+    let (top, bottom) = paragraphs(&harness)[0];
+    let y = (top + bottom) * 0.5;
+    harness.button_down(Point { x: 1.0, y });
+    harness.move_to(Point { x: 300.0, y });
+    harness.button_up(Point { x: 300.0, y });
+    harness.press_key(Key::Tab);
+    harness.settle();
+    let owner = harness
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.value.as_deref() == Some("Link"))
+        .unwrap()
+        .id;
+    assert_eq!(harness.app().focused_stop(), Some((owner, 0)));
+    harness.press_key_with(
+        Key::ArrowLeft,
+        Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
+    harness.press_key_with(Key::Character("c".into()), command());
+    assert_eq!(clipboard.get().as_deref(), Some("Kept text"));
+    assert_eq!(harness.app().focused_stop(), Some((owner, 0)));
+    harness.press_key(Key::Enter);
+    assert!(activated.get());
+}

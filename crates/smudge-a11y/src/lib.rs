@@ -151,7 +151,9 @@ impl Projection {
                 .filter_map(|id| app.semantics_node(*id))
             {
                 let id = NodeId(node.id.as_u64());
-                let digest = digest(&node, scale);
+                let focus_stops = app.focus_stops(node.id);
+                let geometry = link_geometry(app, &node, focus_stops);
+                let digest = digest(&node, scale, focus_stops, &geometry);
                 let runs = runs_digest(&node, scale);
                 let same = |sent: &Sent| (sent.digest, sent.runs);
                 let before = self.sent.get(&id).map(same);
@@ -171,7 +173,7 @@ impl Projection {
                     self.forget_dropped(&previous.children, &children);
                 }
                 let send_runs = before.is_none_or(|(_, sent)| sent != runs);
-                self.push_node(&node, scale, send_runs, &mut nodes);
+                self.push_node(&node, scale, focus_stops, &geometry, send_runs, &mut nodes);
             }
             if changes.roots_changed || surface != self.surface {
                 let roots = app.semantics_roots();
@@ -228,8 +230,25 @@ impl Projection {
                 .nodes
                 .push((WINDOW_ROOT, self.window_node(children, surface)));
         }
-        update.focus = current_focus(app);
+        update.focus = self.current_focus(app);
         update
+    }
+
+    /// Resolves a focused stop only after its synthetic link was emitted.
+    /// If it has no run, or the owner is not projected, use the window root.
+    fn current_focus(&self, app: &App) -> NodeId {
+        if let Some((owner, stop)) = app.focused_stop() {
+            return self
+                .links
+                .get(&NodeId(owner.as_u64()))
+                .and_then(|links| links.get(stop))
+                .copied()
+                .filter(|id| self.link_targets.contains_key(id))
+                .unwrap_or(WINDOW_ROOT);
+        }
+        app.focused()
+            .filter(|id| app.is_projected(*id))
+            .map_or(WINDOW_ROOT, |id| NodeId(id.as_u64()))
     }
 
     /// Builds an update that carries the window root and every projected
@@ -260,13 +279,15 @@ impl Projection {
         });
         for node in &projected {
             let id = NodeId(node.id.as_u64());
+            let focus_stops = app.focus_stops(node.id);
+            let geometry = link_geometry(app, node, focus_stops);
             let sent = Sent {
-                digest: digest(node, scale),
+                digest: digest(node, scale, focus_stops, &geometry),
                 runs: runs_digest(node, scale),
                 children: node_ids(&node.children),
             };
             self.sent.insert(id, sent);
-            self.push_node(node, scale, true, &mut nodes);
+            self.push_node(node, scale, focus_stops, &geometry, true, &mut nodes);
         }
         let mut tree = TreeInfo::new(WINDOW_ROOT);
         tree.toolkit_name = Some("smudge".to_owned());
@@ -323,6 +344,8 @@ impl Projection {
         &mut self,
         node: &SemanticsNode,
         scale: f32,
+        focus_stops: usize,
+        geometry: &[Option<Rect>],
         send_runs: bool,
         nodes: &mut Vec<(NodeId, Node)>,
     ) {
@@ -347,29 +370,45 @@ impl Projection {
             let link = self.next_synthetic();
             link_ids.push(link);
         }
-        for (index, link) in link_ids.iter().enumerate() {
-            self.link_targets.insert(*link, (node.id, index));
-        }
         // A link holds the runs that overlap its range, which a run meets
         // whole unless the link ends inside a cluster, and takes their place
         // among the node's children.
         let mut members: Vec<Vec<usize>> = vec![Vec::new(); node.links.len()];
+        let owners: Vec<_> = runs
+            .iter()
+            .enumerate()
+            .map(|(index, (run, end))| {
+                let link = run_link(node, run.start, *end);
+                if let Some(link) = link {
+                    members[link].push(index);
+                }
+                link
+            })
+            .collect();
+        let without_runs = geometry.iter().enumerate().filter_map(|(index, rect)| {
+            (rect.is_some() && members[index].is_empty()).then_some(index)
+        });
         let mut children = Vec::with_capacity(ids.len() + node.children.len());
-        for (index, ((run, end), run_id)) in runs.iter().zip(&ids).enumerate() {
-            let link = node
-                .links
-                .iter()
-                .position(|range| run.start < range.end && range.start < *end);
+        let mut boxes = without_runs.peekable();
+        for (index, (((run, _), run_id), link)) in runs.iter().zip(&ids).zip(owners).enumerate() {
+            // Inline boxes with no text still have a place among the runs.
+            while let Some(&link) = boxes.peek() {
+                if node.links[link].start > run.start {
+                    break;
+                }
+                children.push(link_ids[link]);
+                boxes.next();
+            }
             match link {
                 Some(link) => {
-                    if members[link].is_empty() {
+                    if members[link].first() == Some(&index) {
                         children.push(link_ids[link]);
                     }
-                    members[link].push(index);
                 }
                 None => children.push(*run_id),
             }
         }
+        children.extend(boxes.map(|link| link_ids[link]));
         children.extend(node_ids(&node.children));
         let mut out = build_node(node, scale);
         if let Some(selection) = node.text_selection
@@ -380,17 +419,39 @@ impl Projection {
                 focus: text_position(&runs, &ids, selection.focus),
             });
         }
-        if !ids.is_empty() {
+        if !ids.is_empty() || geometry.iter().any(Option::is_some) {
             out.set_children(children);
         }
         nodes.push((id, out));
-        for (link, members) in link_ids.iter().zip(&members) {
-            if members.is_empty() {
+        for (index, (link, members)) in link_ids.iter().zip(&members).enumerate() {
+            let bounds = geometry.get(index).copied().flatten();
+            let mut out = if !members.is_empty() {
+                build_link(&runs, &ids, members, scale)
+            } else if bounds.is_some() {
+                let mut out = Node::new(AccessKitRole::Link);
+                if let Some(label) = node
+                    .value
+                    .as_deref()
+                    .and_then(|text| text.get(node.links[index].clone()))
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                {
+                    out.set_label(label.to_owned());
+                }
+                out.add_action(accesskit::Action::Click);
+                out
+            } else {
+                self.link_targets.remove(link);
                 continue;
+            };
+            self.link_targets.insert(*link, (node.id, index));
+            if let Some(rect) = bounds {
+                out.set_bounds(scaled_bounds(rect, scale));
             }
-            let mut out = build_link(&runs, &ids, members, scale);
             if node.disabled {
                 out.set_disabled();
+            } else if index < focus_stops {
+                out.add_action(accesskit::Action::Focus);
             }
             nodes.push((*link, out));
         }
@@ -431,10 +492,36 @@ impl Projection {
     }
 }
 
+/// A nonempty run belongs to its first overlapping logical link, if any.
+fn run_link(node: &SemanticsNode, start: usize, end: usize) -> Option<usize> {
+    node.links
+        .iter()
+        .position(|range| !range.is_empty() && start < range.end && range.start < end)
+}
+
+/// Indexed link geometry includes inline objects that text runs may omit.
+fn link_geometry(app: &App, node: &SemanticsNode, focus_stops: usize) -> Vec<Option<Rect>> {
+    (0..focus_stops.min(node.links.len()))
+        .map(|index| {
+            app.focus_stop_rect(node.id, index)
+                .filter(|rect| !rect.is_empty())
+        })
+        .collect()
+}
+
 /// Returns a digest of everything [`build_node`] reads from `node` at
 /// `scale`, which tells a node that changed from one that did not.
-fn digest(node: &SemanticsNode, scale: f32) -> u64 {
+fn digest(node: &SemanticsNode, scale: f32, focus_stops: usize, geometry: &[Option<Rect>]) -> u64 {
     let mut hasher = DefaultHasher::new();
+    focus_stops.hash(&mut hasher);
+    for (index, rect) in geometry.iter().enumerate() {
+        if let Some(rect) = rect {
+            index.hash(&mut hasher);
+            for coordinate in [rect.x0, rect.y0, rect.x1, rect.y1] {
+                coordinate.to_bits().hash(&mut hasher);
+            }
+        }
+    }
     node.id.as_u64().hash(&mut hasher);
     node.parent.map(WidgetId::as_u64).hash(&mut hasher);
     for child in &node.children {
@@ -720,18 +807,6 @@ fn build_run(run: &TextRun, scale: f32) -> Node {
 /// Maps widget ids onto the node ids the projection gives them.
 fn node_ids(ids: &[WidgetId]) -> Vec<NodeId> {
     ids.iter().map(|id| NodeId(id.as_u64())).collect()
-}
-
-/// Returns the node id AccessKit should treat as focused.
-///
-/// The focused widget maps through only when it projects; a focus on a node
-/// the projection leaves out falls back to the window root, which is how
-/// AccessKit reads "no focus inside the tree".
-fn current_focus(app: &App) -> NodeId {
-    match app.focused().filter(|id| app.is_projected(*id)) {
-        Some(id) => NodeId(id.as_u64()),
-        None => WINDOW_ROOT,
-    }
 }
 
 /// Maps a projection role onto the AccessKit role with the same meaning.

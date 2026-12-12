@@ -19,7 +19,7 @@ use crate::widget::Widget;
 
 use super::interaction::Interaction;
 use super::overlay::Layer;
-use super::{FocusTrap, WidgetId, WidgetTree};
+use super::{Dirty, FocusPoint, FocusTrap, WidgetId, WidgetTree};
 
 #[cfg(test)]
 #[path = "focus_tests.rs"]
@@ -73,7 +73,7 @@ impl WidgetTree {
         // subtree, whose handlers hear nothing. With no anchor either,
         // because nothing ever held the focus or a press consumed the last
         // one, the key starts at the root.
-        let start = match self.focused {
+        let start = match self.focused() {
             Some(focused) => Some(focused),
             None => self
                 .stale_focus
@@ -89,7 +89,14 @@ impl WidgetTree {
         self.drop_invalid_focus();
         let handled = match self.capture_key(start, event) {
             Handled::Yes => Handled::Yes,
-            Handled::No => self.route_key(start, event),
+            Handled::No => {
+                let handled = self.route_indexed_key(start, event);
+                if handled == Handled::Yes {
+                    handled
+                } else {
+                    self.route_key(start, event)
+                }
+            }
         };
         if !event.pressed {
             return;
@@ -114,6 +121,16 @@ impl WidgetTree {
         }
     }
 
+    fn route_indexed_key(&mut self, start: Option<WidgetId>, event: &KeyEvent) -> Handled {
+        let Some(point) = self.focused.filter(|point| start == Some(point.id)) else {
+            return Handled::No;
+        };
+        let (Some(index), Some(owner)) = (point.stop, self.owner(point.id).cloned()) else {
+            return Handled::No;
+        };
+        owner.with(|| self.nodes[point.id].widget.key_at_stop(index, event))
+    }
+
     /// Delivers the event to the capture handlers on the path from the top
     /// of `start`'s chain down to `start`, top first, and returns whether
     /// one took it.
@@ -126,7 +143,7 @@ impl WidgetTree {
     /// focused widget holds an open input-method composition.
     fn capture_key(&mut self, start: Option<WidgetId>, event: &KeyEvent) -> Handled {
         if self
-            .focused
+            .focused()
             .and_then(|id| self.nodes.get(id))
             .is_some_and(|node| node.widget.composing())
         {
@@ -205,7 +222,7 @@ impl WidgetTree {
         let mut arrows_seen = false;
         let mut deferred = None;
         let mut fallback = None;
-        let live_press = event.pressed && start.is_some() && start == self.focused;
+        let live_press = event.pressed && start.is_some() && start == self.focused();
         let clipboard_action = ClipboardAction::from_key(event);
         while let Some(id) = next {
             next = self.nodes.get(id).and_then(|node| node.parent);
@@ -439,7 +456,7 @@ impl WidgetTree {
     /// key does, so text typed while a dialog is open never reaches an
     /// editor behind it.
     fn route_from_focus(&mut self, mut deliver: impl FnMut(&mut Self, WidgetId) -> bool) {
-        let start = match self.focused {
+        let start = match self.focused() {
             Some(focused) => Some(focused),
             None => self
                 .stale_focus
@@ -484,7 +501,7 @@ impl WidgetTree {
         if next.is_none() && self.focused.is_some() {
             return;
         }
-        self.set_focus(next);
+        self.set_focus_point(next);
         self.scroll_focus_into_view();
     }
 
@@ -499,43 +516,58 @@ impl WidgetTree {
     /// pending request to scroll the focus into view, which a caller that
     /// wants the new focus revealed makes again.
     pub(super) fn set_focus(&mut self, id: Option<WidgetId>) {
-        if self.focused == id {
+        self.set_focus_point(id.map(FocusPoint::node));
+    }
+
+    fn set_focus_point(&mut self, point: Option<FocusPoint>) {
+        if self.focused == point {
             return;
         }
-        let old = self.focused;
+        let before = self.focused;
+        let old = before.map(|focus| focus.id);
+        let new = point.map(|focus| focus.id);
         self.stale_focus = None;
         self.reveal_focus = false;
-        if let Some(old) = self.focused {
+        if old != new
+            && let Some(old) = old
+        {
             self.set_bit(old, Interaction::FOCUSED, false);
             self.set_bit(old, Interaction::KEYBOARD_FOCUS, false);
         }
-        self.focused = id;
-        if let Some(new) = id {
+        self.focused = point;
+        if old != new
+            && let Some(new) = new
+        {
             self.set_bit(new, Interaction::FOCUSED, true);
             if self.keyboard_nav {
                 self.set_bit(new, Interaction::KEYBOARD_FOCUS, true);
             }
         }
         if let Some(old) = old {
+            if before.is_some_and(|focus| focus.stop.is_some()) {
+                self.mark(old, Dirty::Paint);
+            }
             self.push_a11y(old);
         }
-        if let Some(new) = id {
+        if let Some(new) = new {
+            if point.is_some_and(|focus| focus.stop.is_some()) {
+                self.mark(new, Dirty::Paint);
+            }
             self.push_a11y(new);
         }
-        self.record_overlay_entry(old, id);
-        self.run_focus_within(old, id, &[]);
+        self.record_overlay_entry(before, new);
+        self.run_focus_within(old, new, &[]);
     }
 
-    /// Records `old` as the node the focus came from in each overlay that
-    /// `new` lies inside and `old` does not.
-    fn record_overlay_entry(&mut self, old: Option<WidgetId>, new: Option<WidgetId>) {
+    /// Records the focus position an overlay was entered from.
+    fn record_overlay_entry(&mut self, before: Option<FocusPoint>, new: Option<WidgetId>) {
         let Some(new) = new else {
             return;
         };
         for at in 0..self.overlays.len() {
             let top = self.overlays[at].root;
-            if self.is_within(new, top) && old.is_none_or(|old| !self.is_within(old, top)) {
-                self.overlays[at].entered_from = old;
+            if self.is_within(new, top) && before.is_none_or(|old| !self.is_within(old.id, top)) {
+                self.overlays[at].entered_from = before;
             }
         }
     }
@@ -547,7 +579,7 @@ impl WidgetTree {
         &self,
         focused: WidgetId,
         removed: &[WidgetId],
-    ) -> Option<WidgetId> {
+    ) -> Option<FocusPoint> {
         let mut next = Some(focused);
         while let Some(current) = next {
             let back = self
@@ -555,7 +587,7 @@ impl WidgetTree {
                 .iter()
                 .find(|overlay| overlay.root == current)
                 .and_then(|overlay| overlay.entered_from)
-                .filter(|back| self.nodes.contains_key(*back) && !removed.contains(back));
+                .filter(|back| self.nodes.contains_key(back.id) && !removed.contains(&back.id));
             if back.is_some() {
                 return back;
             }
@@ -583,7 +615,7 @@ impl WidgetTree {
         if !self.focus_targets.is_empty() {
             for &id in &after {
                 if let Some(last) = self.focus_targets.get_mut(&id) {
-                    *last = new;
+                    *last = self.focused;
                 }
                 if self.is_overlay_root(id) {
                     break;
@@ -628,9 +660,65 @@ impl WidgetTree {
         if !self.focusable(id) || !self.can_hold_focus(id) {
             return false;
         }
-        self.set_focus(Some(id));
+        self.request_focus_point(FocusPoint::node(id))
+    }
+
+    pub(crate) fn request_focus_stop(&mut self, id: WidgetId, index: usize) -> bool {
+        let point = FocusPoint::indexed(id, index);
+        if !self.valid_focus_point(point) {
+            return false;
+        }
+        self.set_keyboard_nav(true);
+        self.request_focus_point(point)
+    }
+
+    fn request_focus_point(&mut self, point: FocusPoint) -> bool {
+        if !self.valid_focus_point(point) {
+            return false;
+        }
+        self.set_focus_point(Some(point));
         self.scroll_focus_into_view();
         true
+    }
+
+    /// Prefer the recorded stop. If the widget still lives but no longer
+    /// has that stop, restore its ordinary or first indexed stop instead.
+    pub(super) fn restore_focus_point(&mut self, point: FocusPoint) -> bool {
+        self.restore_point(point)
+            .is_some_and(|point| self.request_focus_point(point))
+    }
+
+    fn restore_point(&self, point: FocusPoint) -> Option<FocusPoint> {
+        if !self.can_hold_focus(point.id) {
+            return None;
+        }
+        self.valid_focus_point(point)
+            .then_some(point)
+            .or_else(|| self.first_focus_point(point.id))
+    }
+
+    fn valid_focus_point(&self, point: FocusPoint) -> bool {
+        self.can_hold_focus(point.id)
+            && match point.stop {
+                None => self.focusable(point.id),
+                Some(index) => index < self.focus_stops(point.id),
+            }
+    }
+
+    fn first_focus_point(&self, id: WidgetId) -> Option<FocusPoint> {
+        if self.focusable(id) {
+            Some(FocusPoint::node(id))
+        } else if self.focus_stops(id) > 0 {
+            Some(FocusPoint::indexed(id, 0))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn focus_stops(&self, id: WidgetId) -> usize {
+        self.nodes
+            .get(id)
+            .map_or(0, |node| node.widget.focus_stops())
     }
 
     pub(crate) fn register_focus_target(&mut self, id: WidgetId) {
@@ -648,29 +736,33 @@ impl WidgetTree {
                 .as_ref()
                 .and_then(|target| self.focus_destination(target))
         });
-        if let Some(id) = target {
-            self.request_focus(id);
+        if let Some(point) = target {
+            self.request_focus_point(point);
         }
     }
 
-    fn focus_destination(&self, target: &FocusTarget) -> Option<WidgetId> {
+    fn focus_destination(&self, target: &FocusTarget) -> Option<FocusPoint> {
         let (scope, app) = target.mounted()?;
         if !Rc::ptr_eq(&app, &self.owner(scope)?.data().scope) {
             return None;
         }
-        let eligible = |id| self.focusable(id) && self.can_hold_focus(id) && !self.behind_trap(id);
+        let eligible =
+            |point: FocusPoint| self.valid_focus_point(point) && !self.behind_trap(point.id);
         if let Some(last) = self.focus_targets.get(&scope).copied().flatten()
-            && self.is_within(last, scope)
+            && self.is_within(last.id, scope)
             && eligible(last)
         {
             return Some(last);
         }
-        if eligible(scope) {
-            return Some(scope);
+        if let Some(point) = self
+            .first_focus_point(scope)
+            .filter(|&point| eligible(point))
+        {
+            return Some(point);
         }
         let mut order = Vec::new();
         self.collect_tab_stops(scope, false, &mut order);
-        order.into_iter().find(|&id| eligible(id))
+        order.into_iter().find(|&point| eligible(point))
     }
 
     /// Turns the keyboard navigation mode on or off.
@@ -684,13 +776,22 @@ impl WidgetTree {
         }
         self.keyboard_nav = on;
         if let Some(focused) = self.focused {
-            self.set_bit(focused, Interaction::KEYBOARD_FOCUS, on);
+            self.set_bit(focused.id, Interaction::KEYBOARD_FOCUS, on);
+            if focused.stop.is_some() {
+                self.mark(focused.id, Dirty::Paint);
+            }
         }
     }
 
     /// Returns the node that holds the keyboard focus, when one does.
     pub(crate) fn focused(&self) -> Option<WidgetId> {
-        self.focused
+        self.focused.map(|point| point.id)
+    }
+
+    pub(crate) fn focused_stop(&self) -> Option<(WidgetId, usize)> {
+        let point = self.focused?;
+        let stop = point.stop?;
+        self.valid_focus_point(point).then_some((point.id, stop))
     }
 
     /// Clears the focus when the node that holds it can no longer keep it.
@@ -701,14 +802,19 @@ impl WidgetTree {
     /// `on_focus` with `false` as it goes. The node stays as the anchor the
     /// next key event bubbles from, so a shortcut above it keeps working.
     pub(super) fn drop_invalid_focus(&mut self) {
-        let Some(focused) = self
-            .focused
-            .filter(|focused| !self.can_hold_focus(*focused))
-        else {
+        let Some(point) = self.focused else {
             return;
         };
-        self.set_focus(None);
-        self.stale_focus = Some(focused);
+        if self.can_hold_focus(point.id) {
+            if point.stop.is_none() || self.valid_focus_point(point) {
+                return;
+            }
+            if self.restore_focus_point(point) {
+                return;
+            }
+        }
+        self.set_focus_point(None);
+        self.stale_focus = Some(point.id);
     }
 
     /// Clears the focus, or moves it to the active focus trap while one is
@@ -735,7 +841,7 @@ impl WidgetTree {
     /// become disabled or hidden reports none, as it would hear no key, and
     /// so does one outside an active focus trap, which hears no text.
     pub(crate) fn ime_area(&self) -> Option<Rect> {
-        let focused = self.focused.filter(|&id| self.can_hold_focus(id))?;
+        let focused = self.focused().filter(|&id| self.can_hold_focus(id))?;
         if self
             .active_focus_trap()
             .is_some_and(|trap| !self.is_within(focused, trap))
@@ -757,7 +863,7 @@ impl WidgetTree {
     /// [`WidgetTree::ime_area`] gates it: ordinary text when no widget that
     /// takes keys holds the focus.
     pub(crate) fn ime_purpose(&self) -> crate::input::ImePurpose {
-        let Some(focused) = self.focused.filter(|&id| self.can_hold_focus(id)) else {
+        let Some(focused) = self.focused().filter(|&id| self.can_hold_focus(id)) else {
             return crate::input::ImePurpose::Normal;
         };
         if self
@@ -786,7 +892,7 @@ impl WidgetTree {
     /// with the arrows, so a tree that is one radio group Tab enters at its
     /// chosen node, while the top of a trap and of an overlay keeps walking
     /// its own nodes, so an open menu keeps cycling.
-    fn next_focusable(&self, from: Option<WidgetId>, backwards: bool) -> Option<WidgetId> {
+    fn next_focusable(&self, from: Option<FocusPoint>, backwards: bool) -> Option<FocusPoint> {
         let mut order = Vec::new();
         let trap = self.active_focus_trap();
         if let Some(scope) = trap.or(self.root) {
@@ -806,66 +912,57 @@ impl WidgetTree {
         }
     }
 
-    /// Appends the focusable nodes of the subtree, in paint order.
-    pub(super) fn collect_focusable(&self, id: WidgetId, order: &mut Vec<WidgetId>) {
-        let Some(node) = self.nodes.get(id) else {
+    /// Adds the node-level stop, if explicitly focusable, followed by the
+    /// widget's indexed stops in reading order.
+    fn own_focus_points(&self, id: WidgetId, order: &mut Vec<FocusPoint>) {
+        let node = &self.nodes[id];
+        if node.interaction.has(Interaction::DISABLED) {
+            return;
+        }
+        if node.interaction.has(Interaction::FOCUSABLE) {
+            order.push(FocusPoint::node(id));
+        }
+        order.extend((0..node.widget.focus_stops()).map(|index| FocusPoint::indexed(id, index)));
+    }
+
+    /// Appends all of the subtree's stops in paint order.
+    fn collect_focusable(&self, id: WidgetId, order: &mut Vec<FocusPoint>) {
+        let Some(node) = self.nodes.get(id).filter(|node| !node.withdrawn()) else {
             return;
         };
-        if node.withdrawn() {
-            return;
-        }
-        let focusable = node.interaction.has(Interaction::FOCUSABLE)
-            && !node.interaction.has(Interaction::DISABLED);
-        if focusable {
-            order.push(id);
-        }
+        self.own_focus_points(id, order);
         for &child in &node.children {
             self.collect_focusable(child, order);
         }
     }
 
-    /// Appends the nodes of the subtree that Tab stops at, in paint order.
-    ///
-    /// They are its focusable nodes, except that a container that navigates
-    /// with the arrows, other than the subtree's top when `top` is set, is
-    /// one stop: the node inside it that holds the focus, or else the one
-    /// marked selected, or else its first. Tab so enters a row of tabs at
-    /// the shown one and leaves it with the next press.
-    pub(super) fn collect_tab_stops(&self, id: WidgetId, top: bool, order: &mut Vec<WidgetId>) {
-        let Some(node) = self.nodes.get(id) else {
+    /// Appends the positions Tab visits. A group that navigates with the
+    /// arrows takes one Tab entry, represented by the focused, selected or
+    /// first eligible descendant position, as with ordinary focusables.
+    pub(super) fn collect_tab_stops(&self, id: WidgetId, top: bool, order: &mut Vec<FocusPoint>) {
+        let Some(node) = self.nodes.get(id).filter(|node| !node.withdrawn()) else {
             return;
         };
-        if !top && node.handlers.arrows.is_some() && !node.withdrawn() {
+        self.own_focus_points(id, order);
+        if !top && node.handlers.arrows.is_some() {
             let mut inside = Vec::new();
-            self.collect_focusable(id, &mut inside);
-            inside.retain(|&inner| inner != id);
-            let selected = |inner: &WidgetId| {
-                self.nodes
-                    .get(*inner)
-                    .and_then(|node| node.a11y_extra.as_ref())
+            for &child in &node.children {
+                self.collect_focusable(child, &mut inside);
+            }
+            let selected = |point: &FocusPoint| {
+                self.nodes[point.id]
+                    .a11y_extra
+                    .as_ref()
                     .and_then(|extra| extra.selected)
                     == Some(true)
             };
             let stop = inside
                 .iter()
-                .find(|&&inner| Some(inner) == self.focused)
-                .or_else(|| inside.iter().find(|inner| selected(inner)))
+                .find(|&&point| Some(point) == self.focused)
+                .or_else(|| inside.iter().find(|point| selected(point)))
                 .or_else(|| inside.first());
-            if node.interaction.has(Interaction::FOCUSABLE)
-                && !node.interaction.has(Interaction::DISABLED)
-            {
-                order.push(id);
-            }
             order.extend(stop);
             return;
-        }
-        if node.withdrawn() {
-            return;
-        }
-        if node.interaction.has(Interaction::FOCUSABLE)
-            && !node.interaction.has(Interaction::DISABLED)
-        {
-            order.push(id);
         }
         for &child in &node.children {
             self.collect_tab_stops(child, false, order);
@@ -897,12 +994,12 @@ impl WidgetTree {
     }
 
     /// Returns the position of each node in its parent's children, from the
-    /// root's child down to the focused node, or `None` when nothing holds
-    /// the focus.
-    ///
-    /// The focused root gives an empty path.
-    pub(crate) fn focus_path(&self) -> Option<Vec<usize>> {
-        let mut current = self.focused?;
+    /// root's child down to the focused node, together with its optional
+    /// stop index. The focused root gives an empty path. With no focus,
+    /// returns `None`.
+    pub(crate) fn focus_path(&self) -> Option<(Vec<usize>, Option<usize>)> {
+        let point = self.focused?;
+        let mut current = point.id;
         let mut path = Vec::new();
         while let Some(parent) = self.nodes.get(current)?.parent {
             let children = &self.nodes.get(parent)?.children;
@@ -910,7 +1007,7 @@ impl WidgetTree {
             current = parent;
         }
         path.reverse();
-        Some(path)
+        Some((path, point.stop))
     }
 
     /// Focuses the node that `path`, as [`WidgetTree::focus_path`] gives it,
@@ -922,7 +1019,7 @@ impl WidgetTree {
     /// layout pass does not move the focus away again. A request whose node
     /// is hidden stays queued, to resolve when the node shows. Returns
     /// whether the node took the focus.
-    pub(crate) fn restore_focus(&mut self, path: &[usize]) -> bool {
+    pub(crate) fn restore_focus(&mut self, (path, stop): &(Vec<usize>, Option<usize>)) -> bool {
         let Some(mut id) = self.root else {
             return false;
         };
@@ -935,7 +1032,7 @@ impl WidgetTree {
         if self
             .active_focus_trap()
             .is_some_and(|trap| !self.is_within(id, trap))
-            || !self.request_focus(id)
+            || !self.restore_focus_point(FocusPoint { id, stop: *stop })
         {
             return false;
         }
@@ -1002,7 +1099,7 @@ impl WidgetTree {
         self.pending_focus_first = pending;
         for id in ready {
             if self
-                .focused
+                .focused()
                 .is_some_and(|focused| self.is_within(focused, id))
             {
                 continue;
@@ -1012,8 +1109,8 @@ impl WidgetTree {
             for top in self.overlays_within(id) {
                 self.collect_tab_stops(top, true, &mut order);
             }
-            if let Some(&first) = order.iter().find(|&&node| node != id) {
-                self.request_focus(first);
+            if let Some(&first) = order.iter().find(|point| point.id != id) {
+                self.request_focus_point(first);
             }
         }
     }
@@ -1067,7 +1164,10 @@ impl WidgetTree {
             if trap.is_some_and(|trap| !self.is_within(id, trap)) {
                 continue;
             }
-            if self.request_focus(id) {
+            if self
+                .first_focus_point(id)
+                .is_some_and(|point| self.request_focus_point(point))
+            {
                 return;
             }
         }
@@ -1148,7 +1248,7 @@ impl WidgetTree {
                 continue;
             }
             let focus_inside = self
-                .focused
+                .focused()
                 .is_none_or(|focused| self.is_within(focused, trap.node));
             if active {
                 self.focus_traps[at].active = true;
@@ -1161,12 +1261,12 @@ impl WidgetTree {
             // A trap that turned disabled under a dialog still showing gives
             // nothing back behind the dialog: it stays active, so the focus
             // goes back once the dialog closes.
-            if back.is_some_and(|back| self.behind_trap(back)) {
+            if back.is_some_and(|back| self.behind_trap(back.id)) {
                 continue;
             }
             self.focus_traps[at].active = false;
             if let Some(back) = back {
-                self.request_focus(back);
+                self.restore_focus_point(back);
             }
         }
     }
@@ -1236,7 +1336,7 @@ impl WidgetTree {
         let focused = self.focused;
         let mut order = Vec::new();
         self.collect_focusable(container, &mut order);
-        order.retain(|&id| id != container);
+        order.retain(|point| point.id != container);
         if order.is_empty() {
             return false;
         }
@@ -1285,7 +1385,7 @@ impl WidgetTree {
                 let from = at.map_or(0, |at| at + 1);
                 (0..order.len())
                     .map(|offset| (from + offset) % order.len())
-                    .find(|&index| starts(order[index]))
+                    .find(|&index| starts(order[index].id))
             }
             _ => None,
         };
@@ -1293,11 +1393,11 @@ impl WidgetTree {
             return false;
         };
         let landing = order[target];
-        if let Some(owner) = self.owner(landing).cloned() {
+        if let Some(owner) = self.owner(landing.id).cloned() {
             owner.with(|| {
                 if let Some(on_arrow_focus) = self
                     .nodes
-                    .get_mut(landing)
+                    .get_mut(landing.id)
                     .and_then(|node| node.handlers.on_arrow_focus.as_mut())
                 {
                     on_arrow_focus();
@@ -1305,7 +1405,7 @@ impl WidgetTree {
             });
         }
         self.set_keyboard_nav(true);
-        self.request_focus(landing)
+        self.request_focus_point(landing)
     }
 
     /// Returns where the focus goes when the trap at `node` ends: the node
@@ -1317,16 +1417,19 @@ impl WidgetTree {
     pub(super) fn trap_return(
         &self,
         node: WidgetId,
-        restore: Option<WidgetId>,
-    ) -> Option<WidgetId> {
+        restore: Option<FocusPoint>,
+    ) -> Option<FocusPoint> {
         let mut next = Some(node);
         while let Some(id) = next {
             if self.is_overlay_root(id) {
                 let host = self.nodes.get(id).and_then(|node| node.parent);
-                if let Some(host) =
-                    host.filter(|&host| self.focusable(host) && self.can_hold_focus(host))
-                {
-                    return Some(host);
+                if let Some(host) = host.filter(|&host| self.can_hold_focus(host)) {
+                    if let Some(saved) = restore.filter(|point| point.id == host) {
+                        return Some(saved);
+                    }
+                    if let Some(point) = self.first_focus_point(host) {
+                        return Some(point);
+                    }
                 }
                 break;
             }
@@ -1398,10 +1501,10 @@ impl WidgetTree {
     /// frame can reapply the reveals if layout changed the geometry.
     pub(super) fn resolve_reveal(&mut self) {
         if self.reveal_focus
-            && let Some(focused) = self.focused.filter(|&id| self.can_hold_focus(id))
+            && let Some(focused) = self.focused.filter(|point| self.can_hold_focus(point.id))
+            && let Some(target) = self.focus_rect(focused)
         {
-            let target = self.nodes[focused].rect;
-            self.reveal_rect(focused, target, false);
+            self.reveal_rect(focused.id, target, false);
         }
         for index in 0..self.nearest_reveals.len() {
             let (id, rect) = self.nearest_reveals[index];
@@ -1416,6 +1519,24 @@ impl WidgetTree {
             let origin = self.nodes[id].content.origin();
             let target = rect.translated(origin);
             self.reveal_rect(id, target, false);
+        }
+    }
+
+    pub(crate) fn focus_stop_rect(&self, id: WidgetId, index: usize) -> Option<Rect> {
+        if index >= self.focus_stops(id) {
+            return None;
+        }
+        self.focus_rect(FocusPoint::indexed(id, index))
+    }
+
+    pub(super) fn focus_rect(&self, point: FocusPoint) -> Option<Rect> {
+        let node = self.nodes.get(point.id)?;
+        match point.stop {
+            None => Some(node.rect),
+            Some(index) => node
+                .widget
+                .stop_rect(index)
+                .map(|rect| rect.translated(node.content.origin())),
         }
     }
 

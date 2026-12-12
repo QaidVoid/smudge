@@ -220,6 +220,8 @@ pub struct OwnerEntry {
 pub struct FocusInfo {
     /// The node that holds the focus.
     pub focused: Option<WidgetId>,
+    /// The rectangle of the actual focused stop, if it has a layout.
+    pub focused_rect: Option<Rect>,
     /// Whether keyboard navigation mode is on, which shows focus rings.
     pub keyboard: bool,
     /// The nodes Tab visits, in order, each with its rectangle.

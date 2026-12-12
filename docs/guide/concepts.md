@@ -133,6 +133,53 @@ let swatch = Element::new(Swatch { color: Color::rgb(80, 150, 255) })
 
 Paint coordinates leave out the scroll offsets of the views around the widget, so a scroll moves what it painted without painting it again. Between marks, a widget draws nothing. If a custom widget needs to prepare state from its final size, use [`Widget::laid_out`](/guide/widgets#writing-your-own) instead of doing it in paint. The hook runs before paint when the rectangle or content box changes.
 
+A widget with several keyboard targets can report indexed focus stops. The default is zero; ordinary focusable elements still take one stop. `focus_stops` gives the count in reading order. `stop_rect` names each area in content coordinates for scroll reveal, and `key_at_stop` takes only the keys the stop handles. `PaintCx::focused_stop` tells paint which stop has a visible focus ring.
+
+```rust
+use smudge::core::geometry::{Corners, Rect};
+use smudge::core::input::{Handled, Key, KeyEvent};
+use smudge::core::paint::PaintOp;
+use smudge::core::theme::ColorToken;
+use smudge::core::widget::{PaintCx, Widget};
+
+struct Pair {
+    chosen: usize,
+}
+
+impl Widget for Pair {
+    fn focus_stops(&self) -> usize {
+        2
+    }
+
+    fn stop_rect(&self, index: usize) -> Option<Rect> {
+        (index < 2).then(|| {
+            let left = 24.0 * index as f32;
+            Rect::new(left, 0.0, left + 24.0, 24.0)
+        })
+    }
+
+    fn key_at_stop(&mut self, index: usize, event: &KeyEvent) -> Handled {
+        if event.pressed && !event.repeat && event.key == Key::Enter {
+            self.chosen = index;
+            Handled::Yes
+        } else {
+            Handled::No
+        }
+    }
+
+    fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
+        if let Some(rect) = cx.focused_stop().and_then(|index| self.stop_rect(index)) {
+            out.push(PaintOp::StrokeRect {
+                rect: rect.translated(cx.content.origin()),
+                radius: Corners::ZERO,
+                width: 1.5,
+                color: cx.theme.color(ColorToken::FOCUS_RING),
+            });
+        }
+    }
+}
+```
+
 ## Memory without ids
 
 A widget of an immediate-mode interface has no life between frames, so what it remembers, where a scroll sits or whether a menu is open, is stored outside it under an id the call passes. A widget of Smudge is mounted and alive, and its memory is its own. A scroll view keeps its own offset, a dropdown keeps its own open state, and removing the widget from the tree frees the lot. Nothing is passed in, nothing evicts, and no id collides.

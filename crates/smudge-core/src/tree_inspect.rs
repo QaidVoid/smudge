@@ -151,10 +151,11 @@ impl WidgetTree {
         let rect = |id: WidgetId| self.nodes.get(id).map(|node| node.rect);
         FocusInfo {
             focused: self.focused(),
+            focused_rect: self.focused.and_then(|point| self.focus_rect(point)),
             keyboard: self.keyboard_nav(),
             order: order
                 .into_iter()
-                .filter_map(|id| Some((id, rect(id)?)))
+                .filter_map(|point| Some((point.id, self.focus_rect(point)?)))
                 .collect(),
             trap: trap.and_then(rect),
         }

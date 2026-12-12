@@ -7,22 +7,24 @@
 //! switch also only repaints. A span with a link paints in the theme's link
 //! color unless it sets its own,
 //! draws an underline, shows the pointing cursor, and runs its handler when
-//! it is clicked.
+//! it is clicked or activated with Enter at its keyboard stop.
 //!
 //! Create one with [`rich_text`] and set its block style with the
 //! [`RichTextExt`] builder methods. At mount it reads the ambient text style,
 //! like a [`label`](crate::label) does.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::fmt;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use parley::{FontFamily, FontWeight};
+use parley::layout::Affinity;
+use parley::{Cursor as ParleyCursor, FontFamily, FontWeight};
 use smudge_core::element::{Element, Value};
 use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
 use smudge_core::image::Image;
+use smudge_core::input::{Handled, Key, KeyEvent};
 use smudge_core::paint::{GlyphRun, PaintOp};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, Semantics, TextSelection};
@@ -35,7 +37,7 @@ use smudge_core::window::Cursor;
 use crate::a11y::{projected_text_runs, scope_range, scope_selection};
 use crate::glyphs::rich_glyph_runs;
 use crate::label::wrap_width;
-use crate::layout::{RichLayout, RichLayoutOptions, SpanFont, break_rtl};
+use crate::layout::{RichLayout, RichLayoutOptions, SpanFont, break_rtl, caret_rect};
 use crate::style::{TextStyle, current_text_style};
 use crate::system::font_generation;
 use crate::tooltip::tooltip_box;
@@ -277,7 +279,11 @@ type Hints = Rc<RefCell<Vec<Option<Rc<str>>>>>;
 
 /// One link of a paragraph: the byte range it covers in the joined text and
 /// what a press on it runs.
-type TextLink = (Range<usize>, Rc<dyn Fn()>);
+struct TextLink {
+    bytes: Range<usize>,
+    spans: Range<usize>,
+    action: Rc<dyn Fn()>,
+}
 
 /// A wrapping paragraph of styled spans.
 ///
@@ -308,6 +314,9 @@ pub struct RichText {
     direction: WritingDirection,
     overflow_wrap_anywhere: bool,
     aligned_width: Cell<Option<f32>>,
+    content_width: Cell<Option<f32>>,
+    /// Local rectangles cached together for the current layout and link groups.
+    link_geometry: RefCell<Option<Vec<Vec<Rect>>>>,
     reveal: Option<crate::selection::BlockReveal>,
     /// The width the lines were last broken at, `None` for max content, or
     /// `None` inside `None` when nothing is laid out.
@@ -317,6 +326,8 @@ pub struct RichText {
     min_content: Option<Size>,
     /// The link handler of each span, shared with the pointer handlers.
     links: Links,
+    /// Logical links shared by Tab order, activation and accessibility.
+    text_links: Vec<TextLink>,
     /// The hint of each span, shared with the pointer handlers.
     hints: Hints,
     /// The paint operations of the current layout, with the origin and the
@@ -407,26 +418,125 @@ impl RichText {
     /// Returns each link of the paragraph: the byte range it covers in
     /// the joined text and what a press on it runs, in order. Neighbouring
     /// spans that share a handler are one link.
-    fn text_links(&self) -> Vec<TextLink> {
+    fn collect_text_links(&self) -> Vec<TextLink> {
         let handlers = self.links.borrow();
         let mut links: Vec<TextLink> = Vec::new();
-        for (range, handler) in self.ranges.iter().zip(handlers.iter()) {
+        let mut contiguous = false;
+        for (index, (range, handler)) in self.ranges.iter().zip(handlers.iter()).enumerate() {
+            if range.is_empty() && self.spans[index].image.is_none() {
+                continue;
+            }
             let Some(handler) = handler else {
+                contiguous = false;
                 continue;
             };
-            if range.is_empty() {
-                continue;
+            if contiguous
+                && let Some(last) = links.last_mut()
+                && Rc::ptr_eq(&last.action, handler)
+            {
+                last.bytes.end = range.end;
+                last.spans.end = index + 1;
+            } else {
+                links.push(TextLink {
+                    bytes: range.clone(),
+                    spans: index..index + 1,
+                    action: Rc::clone(handler),
+                });
             }
-            match links.last_mut() {
-                Some((last, previous))
-                    if last.end == range.start && Rc::ptr_eq(previous, handler) =>
-                {
-                    last.end = range.end;
-                }
-                _ => links.push((range.clone(), Rc::clone(handler))),
-            }
+            contiguous = true;
         }
         links
+    }
+
+    /// Line boxes for every link, relative to the laid-out content. Compute
+    /// them in one pass so a reader can request every link without
+    /// repeatedly walking all the shaped spans.
+    fn collect_link_boxes(&self, layout: &RichLayout) -> Vec<Vec<Rect>> {
+        let mut owners = vec![None; self.spans.len()];
+        for (index, link) in self.text_links.iter().enumerate() {
+            owners[link.spans.clone()].fill(Some(index));
+        }
+        let mut groups = vec![Vec::new(); self.text_links.len()];
+        let origin = Point::default();
+        for (rect, span) in layout
+            .span_backgrounds(origin)
+            .into_iter()
+            .chain(layout.inline_boxes(origin))
+        {
+            if let Some(Some(index)) = owners.get(span) {
+                groups[*index].push(rect);
+            }
+        }
+        groups
+            .into_iter()
+            .zip(&self.text_links)
+            .map(|(mut boxes, link)| {
+                boxes.sort_by(|a, b| a.y0.total_cmp(&b.y0).then_with(|| a.x0.total_cmp(&b.x0)));
+                let mut joined: Vec<Rect> = Vec::new();
+                for rect in boxes {
+                    if let Some(last) = joined.last_mut()
+                        && last.y0 == rect.y0
+                        && last.y1 == rect.y1
+                        && rect.x0 <= last.x1 + 0.01
+                    {
+                        *last = last.union(rect);
+                    } else {
+                        joined.push(rect);
+                    }
+                }
+                // A hard break or hanging space can have a logical action without
+                // ink. Use the allocated width, not the ink's intrinsic width.
+                if joined.is_empty() && !link.bytes.is_empty() {
+                    let index = layout.shaped_offset(link.bytes.start);
+                    let cursor =
+                        ParleyCursor::from_byte_index(&layout.layout, index, Affinity::Downstream);
+                    let mut rect = caret_rect(
+                        &layout.layout,
+                        cursor,
+                        8.0,
+                        self.aligned_width.get().is_some(),
+                    );
+                    let width = self
+                        .content_width
+                        .get()
+                        .unwrap_or_else(|| layout.size().width);
+                    rect.x0 = rect.x0.clamp(0.0, (width - 8.0).max(0.0));
+                    rect.x1 = (rect.x0 + 8.0).min(width);
+                    if !rect.is_empty() {
+                        joined.push(rect);
+                    }
+                }
+                joined
+            })
+            .collect()
+    }
+
+    fn link_boxes(&self, layout: &RichLayout, index: usize) -> Ref<'_, [Rect]> {
+        if self.link_geometry.borrow().is_none() {
+            *self.link_geometry.borrow_mut() = Some(self.collect_link_boxes(layout));
+        }
+        Ref::map(self.link_geometry.borrow(), |boxes| {
+            boxes
+                .as_ref()
+                .and_then(|boxes| boxes.get(index))
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+        })
+    }
+
+    fn update_content_width(&self, width: f32) {
+        if self.content_width.replace(Some(width)) != Some(width) {
+            self.link_geometry.borrow_mut().take();
+        }
+        if self.direction == WritingDirection::RightToLeft
+            && self.aligned_width.get() != Some(width)
+            && let Some(layout) = self.layout.borrow_mut().as_mut()
+        {
+            break_rtl(&mut layout.layout, self.broken_width.flatten(), width);
+            self.aligned_width.set(Some(width));
+            self.link_geometry.borrow_mut().take();
+            *self.painted.borrow_mut() = None;
+        }
     }
 
     /// Creates an empty paragraph that shares `layout`, `links` and `hints` with its
@@ -448,10 +558,13 @@ impl RichText {
             direction: WritingDirection::default(),
             overflow_wrap_anywhere: false,
             aligned_width: Cell::new(None),
+            content_width: Cell::new(None),
+            link_geometry: RefCell::new(None),
             reveal: None,
             broken_width: None,
             min_content: None,
             links,
+            text_links: Vec::new(),
             hints,
             painted: RefCell::new(None),
             selected: None,
@@ -465,6 +578,7 @@ impl RichText {
         *self.layout.borrow_mut() = None;
         self.broken_width = None;
         self.aligned_width.set(None);
+        self.link_geometry.get_mut().take();
         self.min_content = None;
         *self.painted.borrow_mut() = None;
     }
@@ -497,6 +611,7 @@ impl RichText {
         }
         self.broken_width = Some(max_width);
         self.aligned_width.set(None);
+        self.link_geometry.get_mut().take();
         *self.painted.borrow_mut() = None;
     }
 
@@ -513,6 +628,7 @@ impl RichText {
 
 impl Widget for RichText {
     fn laid_out(&mut self, _rect: Rect, content: Rect) {
+        self.update_content_width(content.width().max(0.0));
         if !content.is_empty()
             && let Some(reveal) = &self.reveal
         {
@@ -530,9 +646,9 @@ impl Widget for RichText {
     /// Reports the joined text as the accessible value, as a label does.
     fn semantics(&self) -> Option<Semantics> {
         let links: Vec<Range<usize>> = self
-            .text_links()
-            .into_iter()
-            .map(|(range, _)| range)
+            .text_links
+            .iter()
+            .map(|link| link.bytes.clone())
             .collect();
         let mut breaks: Vec<usize> = links
             .iter()
@@ -570,10 +686,40 @@ impl Widget for RichText {
     }
 
     fn link_action(&self, index: usize) -> Option<Rc<dyn Fn()>> {
-        self.text_links()
-            .into_iter()
-            .nth(index)
-            .map(|(_, action)| action)
+        self.text_links
+            .get(index)
+            .map(|link| Rc::clone(&link.action))
+    }
+
+    fn focus_stops(&self) -> usize {
+        self.text_links.len()
+    }
+
+    fn stop_rect(&self, index: usize) -> Option<Rect> {
+        // A rebreak resets RTL alignment even when the widget keeps its
+        // content rectangle and laid_out is not called again.
+        if let Some(width) = self.content_width.get() {
+            self.update_content_width(width);
+        }
+        let layout = self.layout.borrow();
+        let layout = layout.as_ref()?;
+        self.link_boxes(layout, index)
+            .iter()
+            .copied()
+            .reduce(Rect::union)
+    }
+
+    fn key_at_stop(&mut self, index: usize, event: &KeyEvent) -> Handled {
+        if event.pressed
+            && !event.repeat
+            && event.key == Key::Enter
+            && let Some(action) = self.link_action(index)
+        {
+            action();
+            Handled::Yes
+        } else {
+            Handled::No
+        }
     }
 
     fn role(&self) -> Option<Role> {
@@ -619,15 +765,7 @@ impl Widget for RichText {
     /// realignment cannot borrow the layout exclusively. The pointer
     /// handlers finish reading the shared layout before paint starts.
     fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
-        let width = cx.content.width().max(0.0);
-        if self.direction == WritingDirection::RightToLeft
-            && self.aligned_width.get() != Some(width)
-            && let Some(layout) = self.layout.borrow_mut().as_mut()
-        {
-            break_rtl(&mut layout.layout, self.broken_width.flatten(), width);
-            self.aligned_width.set(Some(width));
-            *self.painted.borrow_mut() = None;
-        }
+        self.update_content_width(cx.content.width().max(0.0));
         let layout = self.layout.borrow();
         let Some(layout) = layout.as_ref() else {
             return;
@@ -750,6 +888,17 @@ impl Widget for RichText {
         }
         if let Some(range) = &self.selected {
             self.paint_selected_images(layout, scope_range(*range), cx, out);
+        }
+        if let Some(index) = cx.focused_stop() {
+            let color = cx.theme.color(ColorToken::FOCUS_RING);
+            for &rect in self.link_boxes(layout, index).iter() {
+                out.push(PaintOp::StrokeRect {
+                    rect: rect.translated(origin),
+                    radius: Corners::all(2.0),
+                    width: 1.5,
+                    color,
+                });
+            }
         }
     }
 }
@@ -1084,13 +1233,23 @@ fn set_spans(rich: &mut RichText, spans: Rc<[Span]>) -> Dirty {
             rich.ranges.push(start..rich.text.len());
         }
         rich.spans = spans;
+        rich.text_links = rich.collect_text_links();
         rich.invalidate_layout();
         return Dirty::Layout;
     }
     // Which spans join into one link decides the links a screen reader
     // reaches, so a change there projects the paragraph again.
-    let relinked = link_joins(&rich.spans) != link_joins(&spans);
     rich.spans = spans;
+    let links = rich.collect_text_links();
+    let relinked = rich
+        .text_links
+        .iter()
+        .map(|link| (&link.bytes, &link.spans))
+        .ne(links.iter().map(|link| (&link.bytes, &link.spans)));
+    rich.text_links = links;
+    if relinked {
+        rich.link_geometry.get_mut().take();
+    }
     match change {
         SpanChange::Colors => {
             *rich.painted.borrow_mut() = None;
@@ -1099,20 +1258,6 @@ fn set_spans(rich: &mut RichText, spans: Rc<[Span]>) -> Dirty {
         _ if relinked => Dirty::Paint,
         _ => Dirty::Clean,
     }
-}
-
-/// Returns, for each pair of neighbouring spans with text, whether they
-/// are one link: both links, to the same handler. Spans with no text are
-/// left out, as [`RichText::text_links`] leaves them out.
-fn link_joins(spans: &[Span]) -> Vec<bool> {
-    let texts: Vec<&Span> = spans.iter().filter(|span| !span.text.is_empty()).collect();
-    texts
-        .windows(2)
-        .map(|pair| match (&pair[0].style.link, &pair[1].style.link) {
-            (Some(first), Some(second)) => Rc::ptr_eq(first, second),
-            _ => false,
-        })
-        .collect()
 }
 
 /// Writes `size` into the block style and lays the paragraph out again when

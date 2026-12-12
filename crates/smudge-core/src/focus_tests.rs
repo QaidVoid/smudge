@@ -4,14 +4,14 @@
 //! also look at the focus bits of the nodes and at the focus order walk, which
 //! stay crate-private.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::geometry::{Point, Size};
 use crate::input::{Handled, Key, KeyEvent, Modifiers, PointerButton};
 use crate::paint::PaintOp;
 use crate::style::{Length, Style};
-use crate::tree::interaction::{Handlers, Interaction};
+use crate::tree::interaction::{ArrowNav, Handlers, Interaction};
 use crate::tree::{WidgetId, WidgetTree};
 use crate::widget::{PaintCx, Widget};
 
@@ -901,4 +901,182 @@ fn hiding_a_trap_leaves_a_focus_outside_it_alone() {
     assert!(tree.layout(viewport));
     assert_eq!(tree.focused(), Some(second));
     tree.debug_assert_consistent();
+}
+
+/// An owner of indexed stops without an ordinary node-level stop.
+struct IndexedStops(Rc<Cell<usize>>);
+
+impl Widget for IndexedStops {
+    fn paint(&self, _cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {}
+
+    fn focus_stops(&self) -> usize {
+        self.0.get()
+    }
+}
+
+#[test]
+fn tab_includes_widgets_that_only_own_indexed_stops() {
+    let mut tree = WidgetTree::new();
+    let root = tree.insert(None, Box::new(Empty), fixed(100.0, 100.0));
+    let before = focusable_child(&mut tree, root);
+    let widget = tree.insert(
+        Some(root),
+        Box::new(IndexedStops(Rc::new(Cell::new(3)))),
+        fixed(20.0, 20.0),
+    );
+    let after = focusable_child(&mut tree, root);
+    assert!(tree.layout(Size {
+        width: 100.0,
+        height: 100.0
+    }));
+    press_tab(&mut tree, false);
+    assert_eq!(tree.focused(), Some(before));
+    for stop in 0..3 {
+        press_tab(&mut tree, false);
+        assert_eq!(tree.focused(), Some(widget));
+        assert_eq!(tree.focused_stop(), Some((widget, stop)));
+    }
+    press_tab(&mut tree, false);
+    assert_eq!(tree.focused(), Some(after));
+    assert_eq!(tree.focused_stop(), None);
+    for stop in (0..3).rev() {
+        press_tab(&mut tree, true);
+        assert_eq!(tree.focused_stop(), Some((widget, stop)));
+    }
+    press_tab(&mut tree, true);
+    assert_eq!(tree.focused(), Some(before));
+}
+
+#[test]
+fn a_trap_cycles_through_stops_and_restores_the_exact_stop() {
+    let mut tree = WidgetTree::new();
+    let root = tree.insert(None, Box::new(Empty), fixed(160.0, 100.0));
+    let outside = tree.insert(
+        Some(root),
+        Box::new(IndexedStops(Rc::new(Cell::new(3)))),
+        fixed(30.0, 20.0),
+    );
+    assert!(tree.request_focus_stop(outside, 2));
+    let trap = tree.insert(Some(root), Box::new(Empty), fixed(100.0, 20.0));
+    let inside = tree.insert(
+        Some(trap),
+        Box::new(IndexedStops(Rc::new(Cell::new(3)))),
+        fixed(100.0, 20.0),
+    );
+    tree.push_focus_trap(trap);
+    tree.layout(Size {
+        width: 160.0,
+        height: 100.0,
+    });
+    for stop in [0, 1, 2, 0] {
+        press_tab(&mut tree, false);
+        assert_eq!(tree.focused_stop(), Some((inside, stop)));
+    }
+    tree.remove(trap);
+    assert_eq!(tree.focused_stop(), Some((outside, 2)));
+}
+
+#[test]
+fn a_focus_path_recovers_from_a_removed_stop() {
+    let mut tree = WidgetTree::new();
+    let root = tree.insert(None, Box::new(Empty), fixed(100.0, 100.0));
+    let count = Rc::new(Cell::new(3));
+    let widget = tree.insert(
+        Some(root),
+        Box::new(IndexedStops(Rc::clone(&count))),
+        fixed(20.0, 20.0),
+    );
+    assert!(tree.request_focus_stop(widget, 2));
+    assert!(!tree.request_focus_stop(widget, 3));
+    assert_eq!(tree.focused_stop(), Some((widget, 2)));
+    let path = tree.focus_path().expect("focused stop has a restore path");
+    tree.clear_focus();
+    assert!(tree.restore_focus(&path));
+    assert_eq!(tree.focused_stop(), Some((widget, 2)));
+    tree.clear_focus();
+    count.set(1);
+    assert!(tree.restore_focus(&path));
+    assert_eq!(tree.focused_stop(), Some((widget, 0)));
+    count.set(0);
+    tree.layout(Size {
+        width: 100.0,
+        height: 100.0,
+    });
+    assert_eq!(
+        tree.focused(),
+        None,
+        "a vanished last stop clears its owner"
+    );
+}
+
+#[test]
+fn moving_between_stops_keeps_focus_within_the_owner() {
+    let mut tree = WidgetTree::new();
+    let root = tree.insert(None, Box::new(Empty), fixed(100.0, 100.0));
+    let owner = tree.insert(
+        Some(root),
+        Box::new(IndexedStops(Rc::new(Cell::new(3)))),
+        fixed(20.0, 20.0),
+    );
+    let other = focusable_child(&mut tree, root);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    for (id, owner) in [(root, false), (owner, true)] {
+        let recorded = Rc::clone(&seen);
+        tree.set_handlers(
+            id,
+            Handlers {
+                on_focus_within: Some(Box::new(move |inside| {
+                    recorded.borrow_mut().push((owner, inside))
+                })),
+                ..Handlers::default()
+            },
+        );
+    }
+    assert!(tree.request_focus_stop(owner, 0));
+    assert!(tree.request_focus_stop(owner, 2));
+    assert!(tree.request_focus(other));
+    assert_eq!(*seen.borrow(), [(false, true), (true, true), (true, false)]);
+}
+
+#[test]
+fn a_roving_group_is_one_tab_entry_even_at_a_later_index() {
+    let mut tree = WidgetTree::new();
+    let root = tree.insert(None, Box::new(Empty), fixed(100.0, 100.0));
+    let before = focusable_child(&mut tree, root);
+    let group = tree.insert(Some(root), Box::new(Empty), fixed(20.0, 20.0));
+    tree.set_handlers(
+        group,
+        Handlers {
+            arrows: Some(ArrowNav::Linear),
+            ..Handlers::default()
+        },
+    );
+    let widget = tree.insert(
+        Some(group),
+        Box::new(IndexedStops(Rc::new(Cell::new(3)))),
+        fixed(20.0, 20.0),
+    );
+    let after = focusable_child(&mut tree, root);
+    assert!(tree.request_focus(before));
+    press_tab(&mut tree, false);
+    assert_eq!(tree.focused_stop(), Some((widget, 0)));
+    assert!(tree.request_focus_stop(widget, 2));
+    press_tab(&mut tree, false);
+    assert_eq!(tree.focused(), Some(after));
+}
+
+#[test]
+fn an_explicit_ordinary_focus_request_leaves_the_indexed_stop() {
+    let mut tree = WidgetTree::new();
+    let owner = tree.insert(
+        None,
+        Box::new(IndexedStops(Rc::new(Cell::new(2)))),
+        fixed(100.0, 100.0),
+    );
+    tree.set_focusable(owner, true);
+    assert!(tree.request_focus_stop(owner, 1));
+    assert_eq!(tree.focused_stop(), Some((owner, 1)));
+    assert!(tree.request_focus(owner));
+    assert_eq!(tree.focused(), Some(owner));
+    assert_eq!(tree.focused_stop(), None);
 }

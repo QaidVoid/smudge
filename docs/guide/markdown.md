@@ -33,7 +33,7 @@ reply.push("# Answer\n\nThe build ");
 reply.push("**passed**.\n");
 ```
 
-`follow_end` keeps the view at the end of the document while the signal reads `true`, the way a scroll view's `follow_end` does, so a reply stays in view as it streams. A wheel step up writes `false`, and writing `true` jumps back to the end. `on_link` runs with a link's destination when it is clicked. Without it, links show as text. `clear` empties the source for the next document.
+`follow_end` keeps the view at the end of the document while the signal reads `true`, the way a scroll view's `follow_end` does, so a reply stays in view as it streams. A wheel step up writes `false`, and writing `true` jumps back to the end. `on_link` runs with a link's destination when it is clicked or activated by Enter. Tab and Shift+Tab move through links in mounted paragraphs and footnotes in reading order. A focused link does not take selection or copy keys away from the document. Without an `on_link` handler, ordinary links show as text. `clear` empties the source for the next document.
 
 `announce_blocks` has a screen reader speak each block once it completes, so a reply is read as it arrives, a block at a time and never a token at a time. A block completes when the next one starts, so call `finish` on the source when the reply ends, and its last block is spoken too. Leave `announce_blocks` off for a view that shows whole documents, since a document pushed in one piece would be read out whole.
 

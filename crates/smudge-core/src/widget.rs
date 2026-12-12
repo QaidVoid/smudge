@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use crate::element::Element;
 use crate::geometry::{Color, Corners, Point, Rect, Size};
-use crate::input::ImePurpose;
+use crate::input::{Handled, ImePurpose, KeyEvent};
 use crate::paint::{External, ExternalId, ExternalTable, PaintOp};
 use crate::path::{Dash, Path, PathPaint, Stroke};
 use crate::semantics::{Role, Semantics};
@@ -198,6 +198,25 @@ pub trait Widget: Any + type_name::TypeName {
         None
     }
 
+    /// Returns the number of indexed keyboard stops this widget owns, in
+    /// their reading order. A plain focusable widget has no indexed stops.
+    /// The count must be available before layout for restoring focus.
+    fn focus_stops(&self) -> usize {
+        0
+    }
+
+    /// Returns the rectangle of an indexed stop relative to the content box,
+    /// or `None` if it has no laid-out rectangle. Focus reveal uses this area.
+    fn stop_rect(&self, _index: usize) -> Option<Rect> {
+        None
+    }
+
+    /// Handles a key on the focused indexed stop. Keys this does not take
+    /// continue through the normal widget and ancestor handlers.
+    fn key_at_stop(&mut self, _index: usize, _event: &KeyEvent) -> Handled {
+        Handled::No
+    }
+
     /// Returns whether this widget holds an open input-method composition.
     ///
     /// While the focused widget reports `true`, keys skip the capture phase
@@ -301,6 +320,7 @@ pub struct PaintCx<'a> {
     /// Whether animations stand still, as the app last read the setting,
     /// so a widget that animates stands still and pulses instead.
     pub reduced_motion: bool,
+    pub(crate) focused_stop: Option<usize>,
     /// Where the widget registers content for its external operations.
     pub(crate) externals: PaintExternals<'a>,
 }
@@ -314,6 +334,11 @@ pub(crate) enum PaintExternals<'a> {
 }
 
 impl<'a> PaintCx<'a> {
+    /// Returns the focused stop when it should display a keyboard focus ring.
+    pub fn focused_stop(&self) -> Option<usize> {
+        self.focused_stop
+    }
+
     /// Builds a paint context for calling a widget's paint methods without an app.
     ///
     /// Use the same external table when replaying the operations the widget
@@ -352,6 +377,7 @@ impl<'a> PaintCx<'a> {
             theme,
             now,
             reduced_motion,
+            focused_stop: None,
             externals: PaintExternals::Synthetic(externals),
         }
     }

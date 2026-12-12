@@ -12,7 +12,7 @@ use crate::input::{Key, KeyEvent};
 use crate::reactive::{RwSignal, prelude::*};
 use crate::style::WritingDirection;
 
-use super::{WidgetId, WidgetTree};
+use super::{FocusPoint, WidgetId, WidgetTree};
 
 /// Where an overlay goes, relative to the node it belongs to.
 ///
@@ -234,7 +234,7 @@ pub(crate) struct Overlay {
     /// The node that held the focus when the focus last moved into the
     /// overlay from outside it, where the focus goes back when the node
     /// inside that holds it is removed.
-    pub(crate) entered_from: Option<WidgetId>,
+    pub(crate) entered_from: Option<FocusPoint>,
 }
 
 impl Overlay {

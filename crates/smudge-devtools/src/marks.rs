@@ -126,9 +126,7 @@ impl Widget for Marks {
             if let Some(trap) = focus.trap {
                 stroke(out, trap, 2.0, TRAP);
             }
-            if let Some(focused) = focus.focused
-                && let Some(&(_, rect)) = focus.order.iter().find(|(id, _)| *id == focused)
-            {
+            if let Some(rect) = focus.focused_rect {
                 stroke(out, rect, 3.0, FOCUS);
             }
         }

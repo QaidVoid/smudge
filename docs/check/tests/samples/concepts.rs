@@ -203,3 +203,49 @@ fn one_window() {
         )
     }
 }
+
+#[test]
+fn widget_focus_stops() {
+    use smudge::core::geometry::{Corners, Rect};
+    use smudge::core::input::{Handled, Key, KeyEvent};
+    use smudge::core::paint::PaintOp;
+    use smudge::core::theme::ColorToken;
+    use smudge::core::widget::{PaintCx, Widget};
+
+    struct Pair {
+        chosen: usize,
+    }
+
+    impl Widget for Pair {
+        fn focus_stops(&self) -> usize {
+            2
+        }
+
+        fn stop_rect(&self, index: usize) -> Option<Rect> {
+            (index < 2).then(|| {
+                let left = 24.0 * index as f32;
+                Rect::new(left, 0.0, left + 24.0, 24.0)
+            })
+        }
+
+        fn key_at_stop(&mut self, index: usize, event: &KeyEvent) -> Handled {
+            if event.pressed && !event.repeat && event.key == Key::Enter {
+                self.chosen = index;
+                Handled::Yes
+            } else {
+                Handled::No
+            }
+        }
+
+        fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
+            if let Some(rect) = cx.focused_stop().and_then(|index| self.stop_rect(index)) {
+                out.push(PaintOp::StrokeRect {
+                    rect: rect.translated(cx.content.origin()),
+                    radius: Corners::ZERO,
+                    width: 1.5,
+                    color: cx.theme.color(ColorToken::FOCUS_RING),
+                });
+            }
+        }
+    }
+}

@@ -10,7 +10,9 @@
 //!   selection with Shift and the arrow keys, then copy it;
 //! - look at the monospace spans, whose bold and italic have no face of
 //!   their own and are drawn heavier and slanted;
-//! - type several lines in the notes at the bottom.
+//! - type several lines in the notes at the bottom;
+//! - with `--features markdown`, Tab to the footnote link under the
+//!   paragraphs and press Enter, or focus and activate it using a reader.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -190,10 +192,13 @@ fn document_pane() -> Element<Split> {
                 })
         },
     );
+    let page = paragraphs;
+    #[cfg(feature = "markdown")]
+    let page = column().child(page).child(keyboard_footnote());
     let notes = RwSignal::new(String::new());
     split(
         Direction::Column,
-        scroll(paragraphs),
+        scroll(page),
         column().padding(px(12.0)).child(
             text_area(notes)
                 .placeholder("Notes")
@@ -206,6 +211,19 @@ fn document_pane() -> Element<Split> {
     )
     .min_first(160.0)
     .min_second(100.0)
+}
+
+#[cfg(feature = "markdown")]
+fn keyboard_footnote() -> Element<Panel> {
+    use smudge::markdown::{MarkdownOptions, MarkdownSource, markdown_blocks};
+
+    let source = MarkdownSource::new();
+    source.push(concat!(
+        "Keyboard and screen readers can focus this note[^keyboard].\n\n",
+        "[^keyboard]: The tour's keyboard footnote. Use its back link to return.\n",
+    ));
+    source.finish();
+    markdown_blocks(&source, MarkdownOptions::default()).padding(px(16.0))
 }
 
 /// A paragraph of `parts`.

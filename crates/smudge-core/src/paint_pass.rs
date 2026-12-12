@@ -198,6 +198,10 @@ impl WidgetTree {
                         .unwrap_or_default()
                         .as_secs_f64(),
                     reduced_motion: self.reduced_motion,
+                    focused_stop: self
+                        .focused
+                        .filter(|point| self.keyboard_nav && point.id == id)
+                        .and_then(|point| point.stop),
                     externals: PaintExternals::Widget(&register),
                 };
                 if let Some(layers) = &style.paint.shadows {

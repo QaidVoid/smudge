@@ -1817,7 +1817,10 @@ where
                     (accesskit::Action::Click, None) => {
                         state.app.press(id);
                     }
-                    (accesskit::Action::Focus, _) => {
+                    (accesskit::Action::Focus, Some((owner, index))) => {
+                        state.app.request_focus_stop(owner, index);
+                    }
+                    (accesskit::Action::Focus, None) => {
                         state.app.request_focus(id);
                     }
                     (accesskit::Action::Increment, _) => {

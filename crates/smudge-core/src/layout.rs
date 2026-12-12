@@ -142,13 +142,20 @@ impl WidgetTree {
         // pin, so a view that follows its end still shows a focus that moved
         // inside it, and before the frame paints, so no frame shows the
         // focus out of view.
+        if self.focused.is_some_and(|point| point.stop.is_some()) {
+            self.drop_invalid_focus();
+        }
         self.resolve_focus_target();
         // A reveal's offset binding may write back without changing layout.
         // Replaying both focus and explicit reveals on that round would
         // alternate between their targets and keep waking the binding.
-        if ran || self.reveal_pending {
+        let reveal = ran || self.reveal_pending;
+        let indexed = self.reveal_focus && self.focused.is_some_and(|point| point.stop.is_some());
+        if reveal {
             self.reveal_pending = false;
-            self.resolve_reveal();
+            if !indexed {
+                self.resolve_reveal();
+            }
         }
         // The focus autofocus set, the hover the refresh above set, and the
         // offsets a follow pin or a reveal wrote, whose moved content can
@@ -167,9 +174,17 @@ impl WidgetTree {
             // runs stay bounded at two.
             self.resolve_pins();
             self.resolve_follow();
-            self.resolve_reveal();
+            if !indexed {
+                self.resolve_reveal();
+            }
         }
         self.run_layout_handlers();
+        // A stop may compute its geometry in laid_out. Delay the whole
+        // reveal batch so relative and explicit requests still run after
+        // the focus reveal, just as they do for an ordinary node.
+        if indexed && (reveal || settled) {
+            self.resolve_reveal();
+        }
         ran || settled
     }
 

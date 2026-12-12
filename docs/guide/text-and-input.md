@@ -106,7 +106,7 @@ The paragraph takes `text_size`, `weight` and `family` like a label, through `Ri
 
 A span background fills the line box behind its text, with hanging whitespace at line ends trimmed. The line box is the line's full extent as laid out, which need not match the configured line height. Its rounded corners use `RadiusToken::SMALL` from the theme. Strikethrough uses the span's resolved text color.
 
-A link paints in the theme's link color unless it sets one, and is underlined, so color is not its only cue. The pointer shows the pointing cursor over it, and a press and a release over the same link run its handler once. The paragraph responds to the pointer over its links alone, so a press on its plain words reaches the row or button around it. Links are not reachable with the keyboard yet. The accessible value is the paragraph's whole text.
+A link paints in the theme's link color unless it sets one, and is underlined, so color is not its only cue. The pointer shows the pointing cursor over it, and a press and a release over the same link run its handler once. The paragraph responds to the pointer over its links alone, so a press on its plain words reaches the row or button around it. Tab and Shift+Tab move between links in reading order. A focused link has a ring around its text, and Enter runs the same handler as a click. A link that wraps stays one stop. The accessible value is the paragraph's whole text.
 
 ### Sizes and hints
 

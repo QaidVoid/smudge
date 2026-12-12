@@ -6,6 +6,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use smudge_core::geometry::Size;
+use smudge_core::input::Key;
 use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::style::{pct, px};
 use smudge_image::{ImageSource, LoadState, load_image_bytes};
@@ -473,6 +474,25 @@ fn a_press_on_a_linked_inline_image_follows_the_link() {
             &*followed.borrow(),
             &["one"],
             "a press on the image with description {alt:?} follows its link"
+        );
+        let owner = paragraph(&mut h, "Go").id;
+        h.press_key(Key::Tab);
+        h.settle();
+        if h.app().focused_stop().is_none() {
+            // The selection scope itself is an ordinary stop.
+            h.press_key(Key::Tab);
+            h.settle();
+        }
+        assert_eq!(
+            h.app().focused_stop(),
+            Some((owner, 0)),
+            "an image link with alt {alt:?} takes Tab focus"
+        );
+        h.press_key(Key::Enter);
+        assert_eq!(
+            &*followed.borrow(),
+            &["one", "one"],
+            "Enter activates the image link"
         );
     }
 }

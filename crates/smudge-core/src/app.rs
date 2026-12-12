@@ -1236,6 +1236,25 @@ impl App {
         self.tree.focused()
     }
 
+    /// Returns the owner and zero-based index of the focused widget stop.
+    /// An ordinary focused widget has no indexed stop. Accessibility
+    /// projections use this to focus a widget's virtual child.
+    pub fn focused_stop(&self) -> Option<(WidgetId, usize)> {
+        self.tree.focused_stop()
+    }
+
+    /// Returns the count of indexed focus stops this widget reports, or zero
+    /// when the id is stale or the widget has only ordinary node focus.
+    pub fn focus_stops(&self, id: WidgetId) -> usize {
+        self.tree.focus_stops(id)
+    }
+
+    /// Returns an indexed stop's laid-out rectangle in window coordinates.
+    /// Missing widgets, stops and not-yet-laid-out rectangles return `None`.
+    pub fn focus_stop_rect(&self, id: WidgetId, index: usize) -> Option<Rect> {
+        self.tree.focus_stop_rect(id, index)
+    }
+
     /// Returns whether the keyboard navigation mode is on.
     ///
     /// A Tab or an arrow key turns the mode on and a pointer press turns it
@@ -1708,6 +1727,14 @@ impl App {
     /// [`Element::on_reveal`](crate::element::Element::on_reveal) describes.
     pub fn request_focus(&mut self, id: WidgetId) -> bool {
         self.tree.request_focus(id)
+    }
+
+    /// Focuses an indexed stop of a widget and reveals it in the next frame.
+    /// A disabled or hidden widget, or an invalid index, leaves focus alone.
+    /// Like [`App::request_focus`], an explicit request can name a widget
+    /// outside a trap. A successful request enables keyboard focus visibility.
+    pub fn request_focus_stop(&mut self, id: WidgetId, index: usize) -> bool {
+        self.tree.request_focus_stop(id, index)
     }
 
     /// Clears the keyboard focus at once, so the next key starts at the

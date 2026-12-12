@@ -7,9 +7,10 @@ use std::rc::Rc;
 use smudge_core::element::Element;
 use smudge_core::geometry::{Color, Point, Rect};
 use smudge_core::input::Key;
+use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{Edges, Length, Overflow, px};
-use smudge_core::widget::{Panel, panel};
+use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use smudge_test::Harness;
 
 /// A node 100 pixels tall that clips and scrolls a 300 pixel spacer and a
@@ -306,4 +307,53 @@ fn a_node_s_reveal_request_scrolls_a_rectangle_of_it_into_view() {
     harness.frame();
 
     assert_eq!(offset.get(), 200.0, "the view moved the least to show it");
+}
+
+struct LayoutStop(Option<Rect>);
+
+impl Widget for LayoutStop {
+    fn focus_stops(&self) -> usize {
+        1
+    }
+
+    fn stop_rect(&self, _index: usize) -> Option<Rect> {
+        self.0
+    }
+
+    fn laid_out(&mut self, _rect: Rect, content: Rect) {
+        self.0 = (!content.is_empty()).then_some(Rect::new(4.0, 102.0, 14.0, 120.0));
+    }
+
+    fn paint(&self, _cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {}
+}
+
+#[test]
+fn autofocus_reveals_the_stop_that_laid_out_supplies_on_the_first_frame() {
+    let offset = RwSignal::new(0.0);
+    let read = offset.clone();
+    let write = offset.clone();
+    let mut harness = Harness::new(100.0, 100.0, 1.0, move || {
+        panel()
+            .column()
+            .overflow(Overflow::Scroll)
+            .autofocus_first()
+            .height(px(100.0))
+            .scroll_offset(move || Point {
+                x: 0.0,
+                y: read.get(),
+            })
+            .on_reveal(move |point| write.set(point.y))
+            .child(panel().height(px(170.0)).shrink(0.0))
+            .child(Element::new(LayoutStop(None)).height(px(140.0)).shrink(0.0))
+    });
+    harness.frame();
+    assert_eq!(
+        harness.app().focused_stop().map(|(_, index)| index),
+        Some(0)
+    );
+    assert_eq!(
+        offset.get(),
+        190.0,
+        "reveal uses the laid-out stop rather than the whole widget or no box"
+    );
 }

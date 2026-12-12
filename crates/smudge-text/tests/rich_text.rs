@@ -8,6 +8,7 @@ use std::time::Duration;
 use insta::assert_binary_snapshot;
 use smudge_core::element::{Element, TOOLTIP_DELAY};
 use smudge_core::geometry::{Color, Point, Rect, Size};
+use smudge_core::input::{Key, Modifiers};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::style::{Align, px};
@@ -1251,4 +1252,248 @@ fn inline_images_keep_original_accessible_text_byte_ranges() {
     }
     assert_eq!(at, source.len());
     assert_eq!(images_and_highlights(&mut harness).0.len(), 2);
+}
+
+#[test]
+fn keyboard_focus_moves_between_link_stops_and_paints_only_their_ring() {
+    TextSystem::bundled_only().install();
+    let first = Rc::new(Cell::new(0));
+    let second = Rc::new(Cell::new(0));
+    let third = Rc::new(Cell::new(0));
+    let a = Rc::clone(&first);
+    let b = Rc::clone(&second);
+    let c = Rc::clone(&third);
+    let mut harness = Harness::new(WINDOW.0, WINDOW.1, 1.0, move || {
+        let (a, b, c) = (Rc::clone(&a), Rc::clone(&b), Rc::clone(&c));
+        panel()
+            .column()
+            .padding(px(12.0))
+            .child(rich_text(move || {
+                Rc::from([link("First", &a), plain(" and "), link("Second", &b)])
+            }))
+            .child(rich_text(move || Rc::from([link("Third", &c)])))
+    });
+    let ring = Color::rgb(209, 29, 177);
+    let mut theme = Theme::light();
+    theme.colors.insert("focus_ring", ring);
+    harness.app().set_theme(theme);
+    harness.settle();
+
+    let nodes = harness.app().semantics_nodes();
+    let first_para = nodes
+        .iter()
+        .find(|node| node.value.as_deref() == Some("First and Second"))
+        .unwrap();
+    let second_para = nodes
+        .iter()
+        .find(|node| node.value.as_deref() == Some("Third"))
+        .unwrap();
+    let first_rect = first_para
+        .text_runs
+        .iter()
+        .find(|run| run.text == "First")
+        .unwrap()
+        .bounds;
+    let count_ring = |harness: &Harness, rect: Rect| {
+        let (x0, x1) = (rect.x0.floor() as u32, rect.x1.ceil() as u32);
+        let (y0, y1) = (rect.y0.floor() as u32, rect.y1.ceil() as u32);
+        (y0..y1)
+            .map(|y| {
+                (x0..x1)
+                    .filter(|&x| harness.pixel(x, y) == Some([ring.r, ring.g, ring.b, 255]))
+                    .count()
+            })
+            .sum::<usize>()
+    };
+    assert_eq!(count_ring(&harness, first_rect), 0);
+    harness.press_key(Key::Tab);
+    harness.settle();
+    assert_eq!(harness.app().focused_stop(), Some((first_para.id, 0)));
+    assert!(
+        count_ring(&harness, first_rect) > 4,
+        "the first link's ring draws in the pixels"
+    );
+    harness.press_key(Key::Enter);
+    assert_eq!((first.get(), second.get(), third.get()), (1, 0, 0));
+
+    harness.press_key(Key::Tab);
+    harness.settle();
+    assert_eq!(harness.app().focused_stop(), Some((first_para.id, 1)));
+    assert_eq!(
+        count_ring(&harness, first_rect),
+        0,
+        "changing stops erases the old ring"
+    );
+    harness.press_key(Key::Enter);
+    assert_eq!((first.get(), second.get(), third.get()), (1, 1, 0));
+    harness.press_key(Key::Tab);
+    harness.settle();
+    assert_eq!(harness.app().focused_stop(), Some((second_para.id, 0)));
+    harness.press_key(Key::Enter);
+    assert_eq!((first.get(), second.get(), third.get()), (1, 1, 1));
+    harness.press_key_with(
+        Key::Tab,
+        Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
+    harness.settle();
+    assert_eq!(harness.app().focused_stop(), Some((first_para.id, 1)));
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn same_handler_links_stay_separate_across_an_unlinked_empty_alt_image() {
+    use smudge_core::image::Image;
+    use smudge_text::InlineImage;
+
+    let icon = Image::from_premultiplied_rgba(1, 1, vec![23, 63, 199, 255]).unwrap();
+    let action: Rc<dyn Fn()> = Rc::new(|| {});
+    let mut harness = harness(move || {
+        let linked = |text| {
+            Span::new(
+                text,
+                SpanStyle {
+                    link: Some(Rc::clone(&action)),
+                    ..SpanStyle::default()
+                },
+            )
+        };
+        Rc::from([
+            linked("A"),
+            Span::image(
+                "",
+                InlineImage::new(
+                    icon.clone(),
+                    Size {
+                        width: 28.0,
+                        height: 14.0,
+                    },
+                ),
+            ),
+            linked("B"),
+        ])
+    });
+    harness.settle();
+    let owner = harness
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.value.as_deref() == Some("AB"))
+        .unwrap();
+    assert_eq!(
+        owner.links,
+        [0..1, 1..2],
+        "the displayed unlinked box breaks link grouping"
+    );
+    let a = harness.app().focus_stop_rect(owner.id, 0).unwrap();
+    let b = harness.app().focus_stop_rect(owner.id, 1).unwrap();
+    assert!(
+        b.x0 - a.x1 >= 26.0,
+        "neither stop's ring covers the middle image"
+    );
+    harness.press_key(Key::Tab);
+    assert_eq!(harness.app().focused_stop(), Some((owner.id, 0)));
+    harness.press_key(Key::Tab);
+    assert_eq!(harness.app().focused_stop(), Some((owner.id, 1)));
+}
+
+#[test]
+fn a_link_over_hanging_whitespace_has_visible_stop_geometry() {
+    let clicks = Rc::new(Cell::new(0));
+    let count = clicks.clone();
+    let mut harness = harness(move || Rc::from([plain("Visible"), link("   ", &count)]));
+    harness.settle();
+    harness.press_key(Key::Tab);
+    let (owner, index) = harness.app().focused_stop().expect("the action has a stop");
+    let rect = harness
+        .app()
+        .focus_stop_rect(owner, index)
+        .expect("the stop has a visible boundary box");
+    assert!(!rect.is_empty());
+    harness.press_key(Key::Enter);
+    assert_eq!(clicks.get(), 1);
+}
+
+#[test]
+fn a_standalone_whitespace_link_uses_the_allocated_width_for_its_ring() {
+    for text in ["   ", "\n", "\u{200b}"] {
+        let clicks = Rc::new(Cell::new(0));
+        let count = Rc::clone(&clicks);
+        let mut harness = shaped_harness(
+            move || Rc::from([link(text, &count)]),
+            |text| text.width(px(100.0)).height(px(28.0)),
+        );
+        harness.settle();
+        harness.press_key(Key::Tab);
+        harness.settle();
+        let (owner, index) = harness
+            .app()
+            .focused_stop()
+            .expect("the logical link takes focus");
+        let rect = harness
+            .app()
+            .focus_stop_rect(owner, index)
+            .unwrap_or_else(|| panic!("allocated content box should show the ring of {text:?}"));
+        assert!(rect.width() >= 7.0);
+        assert!(
+            harness.ink_bounds().is_some(),
+            "the ring is painted on screen"
+        );
+        harness.press_key(Key::Enter);
+        assert_eq!(clicks.get(), 1);
+    }
+}
+
+#[test]
+fn revealing_an_rtl_link_after_reshaping_uses_its_current_alignment() {
+    use smudge_core::style::{Overflow, WritingDirection};
+
+    TextSystem::bundled_only().install();
+    let replaced = RwSignal::new(false);
+    let text = replaced.clone();
+    let offset = RwSignal::new(0.0);
+    let read = offset.clone();
+    let write = offset.clone();
+    let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
+        let text = text.clone();
+        panel()
+            .row()
+            .overflow(Overflow::Scroll)
+            .scroll_offset(move || Point {
+                x: read.get(),
+                y: 0.0,
+            })
+            .on_reveal(move |point| write.set(point.x))
+            .child(
+                rich_text(move || {
+                    Rc::from([Span::link(if text.get() { "New" } else { "Old" }, || {})])
+                })
+                .writing_direction(WritingDirection::RightToLeft)
+                .width(px(400.0))
+                .height(px(28.0))
+                .shrink(0.0),
+            )
+    });
+    harness.settle();
+    let owner = harness
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.value.as_deref() == Some("Old"))
+        .unwrap()
+        .id;
+    assert!(harness.app().focus_stop_rect(owner, 0).unwrap().x0 > 300.0);
+    assert_eq!(offset.get(), 0.0);
+
+    replaced.set(true);
+    assert!(harness.app().request_focus_stop(owner, 0));
+    harness.frame();
+    let rect = harness.app().focus_stop_rect(owner, 0).unwrap();
+    assert!(
+        rect.x0 >= -0.5 && rect.x1 <= 100.5,
+        "the first frame must use the right-aligned link geometry: {rect:?}"
+    );
+    assert!(offset.get() > 250.0);
 }

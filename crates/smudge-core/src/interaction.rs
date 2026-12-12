@@ -771,7 +771,7 @@ impl WidgetTree {
                 _ => false,
             };
         let Some(focused) = self
-            .focused
+            .focused()
             .filter(|&focused| asks && !self.behind_trap(focused))
         else {
             return false;

@@ -692,3 +692,35 @@ fn the_spinner_rides_the_harness_clock() {
         "half a second of clock moves the spinner"
     );
 }
+
+#[test]
+fn the_text_sections_first_tab_stops_at_its_link_then_the_name_field() {
+    let state = Gallery::new();
+    let mut harness = mount(
+        &state,
+        Theme::light(),
+        SECTION_WIDTH,
+        580.0,
+        view::text_section,
+    );
+    let (owner, index) = harness
+        .app()
+        .focused_stop()
+        .expect("the first Tab focuses the inline link");
+    let paragraph = harness.app().semantics_node(owner).unwrap();
+    assert_eq!(
+        paragraph
+            .value
+            .as_deref()
+            .and_then(|text| text.get(paragraph.links[index].clone())),
+        Some("link")
+    );
+
+    harness.press_key(Key::Tab);
+    harness.frame();
+    assert_eq!(harness.app().focused_stop(), None);
+    let focused = harness.app().focused().unwrap();
+    let field = harness.app().semantics_node(focused).unwrap();
+    assert_eq!(field.role, Role::TextInput);
+    assert_eq!(field.value.as_deref(), Some("Ada Lovelace"));
+}
