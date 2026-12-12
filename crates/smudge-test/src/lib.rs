@@ -905,3 +905,6 @@ pub const MISSING_PAINT_OUTLINE_FONT: &[u8] =
 /// A COLRv0 glyph with matching red palette and foreground silhouettes.
 pub const COLR_ALPHA_OVERLAP_FONT: &[u8] =
     include_bytes!("../assets/fonts/SmudgeColrAlphaOverlapTest.ttf");
+
+/// An OFL subset with square and asymmetric EBDT masks beside CBDT and sbix.
+pub const MONO_STRIKES_FONT: &[u8] = include_bytes!("../assets/fonts/SmudgeMonochromeTest.ttf");

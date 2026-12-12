@@ -1,0 +1,6 @@
+---
+source: crates/smudge-cpu/tests/color_glyphs.rs
+expression: cpu.encode_png()
+extension: png
+snapshot_kind: binary
+---

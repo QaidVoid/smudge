@@ -376,30 +376,9 @@ fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
                 let brush = images.brush(image, drawn.width(), drawn.height());
                 if let Some(tint) = tint {
                     let bounds = drawn.inflate(1.0, 1.0);
-                    scene.push_layer(
-                        Fill::NonZero,
-                        BlendMode::default(),
-                        1.0,
-                        Affine::IDENTITY,
-                        &bounds,
-                    );
-                    draw_brush(scene, transform, rect, radius, brush);
-                    scene.push_layer(
-                        Fill::NonZero,
-                        Compose::SrcIn,
-                        1.0,
-                        Affine::IDENTITY,
-                        &bounds,
-                    );
-                    scene.fill(
-                        Fill::NonZero,
-                        Affine::IDENTITY,
-                        peniko_color(tint),
-                        None,
-                        &bounds,
-                    );
-                    scene.pop_layer();
-                    scene.pop_layer();
+                    draw_tinted(scene, bounds, tint, |scene| {
+                        draw_brush(scene, transform, rect, radius, brush);
+                    });
                 } else {
                     draw_brush(scene, transform, rect, radius, brush);
                 }
@@ -429,6 +408,39 @@ fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
         // An operation added after this renderer draws nothing here.
         _ => {}
     }
+}
+
+/// Draws a tinted image in an isolated layer, using only its coverage.
+pub(crate) fn draw_tinted(
+    scene: &mut Scene,
+    bounds: KurboRect,
+    tint: Color,
+    source: impl FnOnce(&mut Scene),
+) {
+    scene.push_layer(
+        Fill::NonZero,
+        BlendMode::default(),
+        1.0,
+        Affine::IDENTITY,
+        &bounds,
+    );
+    source(scene);
+    scene.push_layer(
+        Fill::NonZero,
+        Compose::SrcIn,
+        1.0,
+        Affine::IDENTITY,
+        &bounds,
+    );
+    scene.fill(
+        Fill::NonZero,
+        Affine::IDENTITY,
+        peniko_color(tint),
+        None,
+        &bounds,
+    );
+    scene.pop_layer();
+    scene.pop_layer();
 }
 
 /// Draws `brush` stretched over `rect`, rounded by `radius`.

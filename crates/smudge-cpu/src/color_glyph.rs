@@ -26,9 +26,9 @@ use tiny_skia::{
 /// The palette index COLR uses for the text's own color.
 const FOREGROUND_INDEX: u16 = 0xFFFF;
 
-/// A color glyph rasterized at one size, slant and subpixel phase.
-pub(crate) struct ColorImage {
-    /// Premultiplied RGBA, row-major with no padding.
+/// A bitmap or color glyph rasterized at one size, slant and subpixel phase.
+pub(crate) struct GlyphImage {
+    /// Coverage bytes or premultiplied RGBA, row-major with no padding.
     pub(crate) data: Vec<u8>,
     /// The image width in pixels.
     pub(crate) width: u32,
@@ -38,6 +38,8 @@ pub(crate) struct ColorImage {
     pub(crate) left: i32,
     /// Distance from the glyph's baseline y to the image's top edge.
     pub(crate) top: i32,
+    /// Whether data holds one coverage byte per pixel.
+    pub(crate) coverage: bool,
     /// Whether the paint used the foreground color, so the image depends on
     /// it.
     pub(crate) foreground: bool,
@@ -49,6 +51,10 @@ pub(crate) struct ColorImage {
 pub(crate) struct Placement {
     /// The font size in physical pixels.
     pub(crate) size: f32,
+    /// Whether the unquantized physical size was a whole ppem.
+    pub(crate) native_ppem: bool,
+    /// The first whole ppem at or above the unrounded mask request.
+    pub(crate) mask_cutoff: u16,
     /// How far a point moves right per pixel it sits above the baseline.
     pub(crate) slope: f32,
     /// The fraction of a pixel the origin sits right of its whole pixel.
@@ -58,9 +64,9 @@ pub(crate) struct Placement {
 }
 
 /// The font, face, glyph and strike that identify one bitmap decode.
-pub(crate) type BitmapKey = ((u64, u32), u32, usize);
+pub(crate) type BitmapKey = ((u64, u32), u32, BitmapFormat, usize);
 
-/// Rasterizes the first color form of `glyph` that parses and paints, or
+/// Rasterizes the first drawable color or bitmap form of `glyph` that parses and paints, or
 /// returns `None` when the glyph has none and is drawn from its outline.
 ///
 /// A paint that names the foreground entry uses `foreground`, at the
@@ -73,12 +79,13 @@ pub(crate) fn rasterize(
     foreground: Color,
     face: (u64, u32),
     rejected: &mut HashSet<BitmapKey>,
-) -> Option<ColorImage> {
+) -> Option<GlyphImage> {
     let location = LocationRef::new(coords);
     [ColorGlyphFormat::ColrV1, ColorGlyphFormat::ColrV0]
         .into_iter()
         .find_map(|format| colr(font, glyph, format, location, placement, foreground))
-        .or_else(|| bitmap(font, glyph, placement, face, rejected))
+        .or_else(|| bitmap(font, glyph, location, placement, face, rejected, false))
+        .or_else(|| bitmap(font, glyph, location, placement, face, rejected, true))
 }
 
 /// Paints the COLR glyph of `format`, or returns `None` when there is none
@@ -90,7 +97,7 @@ fn colr(
     location: LocationRef<'_>,
     placement: Placement,
     foreground: Color,
-) -> Option<ColorImage> {
+) -> Option<GlyphImage> {
     let color = font.color_glyphs().get_with_format(glyph, format)?;
     let palettes = skrifa::color::ColorPalettes::new(font);
     let palette = palettes.get(0)?;
@@ -152,12 +159,13 @@ fn colr(
         return None;
     }
     let (pixmap, _) = painter.layers.into_iter().next()?;
-    Some(ColorImage {
+    Some(GlyphImage {
         data: pixmap.take(),
         width: frame.width,
         height: frame.height,
         left: frame.left,
         top: frame.top,
+        coverage: false,
         foreground: painter.used_foreground,
     })
 }
@@ -587,37 +595,93 @@ impl OutlinePen for SkiaPen {
     }
 }
 
-/// Tries each bitmap strike in physical-size order until one can be drawn.
+/// Tries strikes in physical-size order until one can be drawn. Masks
+/// may stand in for a drawable outline only at their native sizes.
 fn bitmap(
     font: &FontRef<'_>,
     glyph: GlyphId,
+    location: LocationRef<'_>,
     placement: Placement,
     face: (u64, u32),
     rejected: &mut HashSet<BitmapKey>,
-) -> Option<ColorImage> {
-    let available = BitmapStrikes::new(font);
-    let baseline_adjusted = available.format() == Some(BitmapFormat::Sbix)
+    coverage: bool,
+) -> Option<GlyphImage> {
+    let available = if coverage {
+        [
+            BitmapStrikes::with_format(font, BitmapFormat::Cbdt),
+            BitmapStrikes::with_format(font, BitmapFormat::Ebdt),
+        ]
+    } else {
+        [
+            BitmapStrikes::with_format(font, BitmapFormat::Sbix),
+            BitmapStrikes::with_format(font, BitmapFormat::Cbdt),
+        ]
+    };
+    let mut strikes: Vec<_> = available
+        .iter()
+        .flatten()
+        .filter_map(|table| table.format().map(|format| (table, format)))
+        .flat_map(|(table, format)| {
+            table
+                .iter()
+                .enumerate()
+                .filter_map(move |(i, strike)| strike.get(glyph).map(|bitmap| (format, i, bitmap)))
+        })
+        .filter(|(_, _, b)| {
+            b.ppem_y.is_finite()
+                && b.ppem_y > 0.0
+                && (!coverage || (b.ppem_x.is_finite() && b.ppem_x > 0.0))
+                && matches!(b.data, BitmapData::Mask(_)) == coverage
+        })
+        .collect();
+    let target = if coverage {
+        f32::from(placement.mask_cutoff)
+    } else {
+        placement.size
+    };
+    let native =
+        |b: &BitmapGlyph<'_>| placement.native_ppem && b.ppem_x == target && b.ppem_y == target;
+    let only_native = coverage
+        && strikes.iter().any(|(_, _, b)| !native(b))
+        && font.outline_glyphs().get(glyph).is_some_and(|outline| {
+            // The header can advertise ink even when a composite outline
+            // cannot actually be drawn. Let the bitmap serve that glyph.
+            let mut pen = SkiaPen(PathBuilder::new());
+            outline
+                .draw(DrawSettings::unhinted(Size::unscaled(), location), &mut pen)
+                .is_ok()
+                && pen
+                    .0
+                    .finish()
+                    .is_some_and(|path| path.bounds().width() > 0.0 && path.bounds().height() > 0.0)
+        });
+    // Prefer sbix for color strikes, as before, but try CBDT before masks
+    // when sbix cannot supply the glyph.
+    let priority = |format| u8::from(!coverage && format == BitmapFormat::Cbdt);
+    strikes.sort_by(|(a_format, _, a), (b_format, _, b)| {
+        priority(*a_format)
+            .cmp(&priority(*b_format))
+            .then_with(|| (coverage && native(b)).cmp(&(coverage && native(a))))
+            .then_with(|| strike_order(target, a.ppem_y, b.ppem_y))
+            .then_with(|| {
+                if coverage {
+                    strike_order(target, a.ppem_x, b.ppem_x)
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
+    });
+    let baseline_adjusted = strikes
+        .iter()
+        .any(|(format, _, _)| *format == BitmapFormat::Sbix)
         && font
             .localized_strings(skrifa::string::StringId::POSTSCRIPT_NAME)
             .any(|name| name.chars().eq("AppleColorEmoji".chars()));
-    let mut strikes: Vec<_> = available
-        .iter()
-        .enumerate()
-        .filter_map(|(i, strike)| strike.get(glyph).map(|bitmap| (i, bitmap)))
-        .filter(|(_, bitmap)| bitmap.ppem_y.is_finite() && bitmap.ppem_y > 0.0)
-        .collect();
-    let target = placement.size;
-    strikes.sort_by(|(_, a), (_, b)| {
-        (a.ppem_y < target).cmp(&(b.ppem_y < target)).then_with(|| {
-            if a.ppem_y < target {
-                b.ppem_y.total_cmp(&a.ppem_y)
-            } else {
-                a.ppem_y.total_cmp(&b.ppem_y)
-            }
-        })
-    });
-    for (strike, bitmap) in strikes {
-        let key = (face, glyph.to_u32(), strike);
+    for (format, strike, bitmap) in strikes {
+        if only_native && !native(&bitmap) {
+            continue;
+        }
+        let key = (face, glyph.to_u32(), format, strike);
         if rejected.contains(&key) {
             continue;
         }
@@ -628,20 +692,38 @@ fn bitmap(
             rejected.insert(key);
             continue;
         };
-        if let Some(image) = place_bitmap(font, &bitmap, &pixels, placement, baseline_adjusted) {
-            return Some(image);
+        let baseline_adjusted = baseline_adjusted && format == BitmapFormat::Sbix;
+        let image = if coverage {
+            place_bitmap::<1>(font, &bitmap, &pixels, placement, baseline_adjusted)
+        } else {
+            place_bitmap::<4>(font, &bitmap, &pixels, placement, baseline_adjusted)
+        };
+        if image.is_some() {
+            return image;
         }
     }
     None
 }
 
-/// Decodes a color strike independently of its scaling and placement.
+/// Orders nearest sizes at or above the target ahead of smaller ones.
+fn strike_order(target: f32, a: f32, b: f32) -> std::cmp::Ordering {
+    (a < target).cmp(&(b < target)).then_with(|| {
+        if a < target {
+            b.total_cmp(&a)
+        } else {
+            a.total_cmp(&b)
+        }
+    })
+}
+
+/// Decodes a strike independently of its scaling and placement.
 fn decode_bitmap(bitmap: &BitmapGlyph<'_>, limit: u32) -> Option<Vec<u8>> {
     let (width, height) = (bitmap.width, bitmap.height);
     if width == 0 || height == 0 || width > limit || height > limit {
         return None;
     }
-    match bitmap.data {
+    match &bitmap.data {
+        BitmapData::Mask(mask) => mask.decode(width, height).ok(),
         BitmapData::Png(data) => decode_png(data, width, height),
         BitmapData::Bgra(data) if data.len() == width as usize * height as usize * 4 => Some(
             data.as_chunks::<4>()
@@ -655,13 +737,13 @@ fn decode_bitmap(bitmap: &BitmapGlyph<'_>, limit: u32) -> Option<Vec<u8>> {
 }
 
 /// Places the decoded strike about the glyph's baseline.
-fn place_bitmap(
+fn place_bitmap<const CHANNELS: usize>(
     font: &FontRef<'_>,
     bitmap: &BitmapGlyph<'_>,
     pixels: &[u8],
     placement: Placement,
     baseline_adjusted: bool,
-) -> Option<ColorImage> {
+) -> Option<GlyphImage> {
     let (width, height) = (bitmap.width, bitmap.height);
     let upem = f32::from(font.head().ok()?.units_per_em());
     let units = if upem > 0.0 {
@@ -669,18 +751,31 @@ fn place_bitmap(
     } else {
         0.0
     };
-    let scale = placement.size / bitmap.ppem_y;
+    let scale_y = placement.size / bitmap.ppem_y;
+    let scale_x = if CHANNELS == 1 {
+        placement.size / bitmap.ppem_x
+    } else {
+        scale_y
+    };
     let (outer_x, outer_y) = if baseline_adjusted {
         (0.0, placement.size / 8.0)
     } else {
         (bitmap.bearing_x * units, -bitmap.bearing_y * units)
     };
-    let left = outer_x + scale * bitmap.inner_bearing_x;
-    let mut top = outer_y - scale * bitmap.inner_bearing_y;
+    let left = outer_x + scale_x * bitmap.inner_bearing_x;
+    let mut top = outer_y - scale_y * bitmap.inner_bearing_y;
     if bitmap.placement_origin == Origin::BottomLeft {
-        top -= scale * height as f32;
+        top -= scale_y * height as f32;
     }
-    resample(pixels, width, height, left, top, scale, placement)
+    resample::<CHANNELS>(
+        pixels,
+        width,
+        height,
+        left,
+        top,
+        [scale_x, scale_y],
+        placement,
+    )
 }
 
 /// Decodes a PNG into premultiplied RGBA8 of exactly `width` by `height`.
@@ -716,40 +811,44 @@ fn png_reader(data: &[u8], width: u32, height: u32) -> Option<png::Reader<Cursor
     fits.then_some(reader)
 }
 
-/// Resamples a premultiplied `width` by `height` bitmap whose top left
+/// Resamples a coverage or premultiplied `width` by `height` bitmap whose top left
 /// corner sits at `(left, top)` from the glyph's origin and whose pixels are
-/// `scale` physical pixels wide, slanted and shifted as `placement` asks.
+/// `scale` physical pixels wide and tall, slanted and shifted as `placement` asks.
 ///
 /// Each image pixel averages the bitmap over a box at least one bitmap pixel
 /// wide around the point it maps to, weighted by how much of each bitmap
 /// pixel the box covers. Shrinking averages every covered bitmap pixel, and
 /// enlarging interpolates between neighbors.
-fn resample(
+fn resample<const CHANNELS: usize>(
     pixels: &[u8],
     width: u32,
     height: u32,
     left: f32,
     top: f32,
-    scale: f32,
+    scale: [f32; 2],
     placement: Placement,
-) -> Option<ColorImage> {
-    if !scale.is_finite() || scale <= 0.0 {
+) -> Option<GlyphImage> {
+    if scale
+        .into_iter()
+        .any(|axis| !axis.is_finite() || axis <= 0.0)
+    {
         return None;
     }
-    let half = (0.5 / scale).max(0.5);
-    let reach = half * scale;
-    let (w, h) = (width as f32 * scale, height as f32 * scale);
+    let [scale_x, scale_y] = scale;
+    let [half_x, half_y] = scale.map(|axis| (0.5 / axis).max(0.5));
+    let (reach_x, reach_y) = (half_x * scale_x, half_y * scale_y);
+    let (w, h) = (width as f32 * scale_x, height as f32 * scale_y);
     let slant = |y: f32| -placement.slope * y;
-    let (top_shift, bottom_shift) = (slant(top - reach), slant(top + h + reach));
+    let (top_shift, bottom_shift) = (slant(top - reach_y), slant(top + h + reach_y));
     let frame = Frame::new(
-        left - reach + top_shift.min(bottom_shift),
-        top - reach,
-        left + w + reach + top_shift.max(bottom_shift),
-        top + h + reach,
+        left - reach_x + top_shift.min(bottom_shift),
+        top - reach_y,
+        left + w + reach_x + top_shift.max(bottom_shift),
+        top + h + reach_y,
         placement,
     )?;
-    let mut data = vec![0u8; frame.width as usize * frame.height as usize * 4];
-    let weights = |center: f32, count: u32, out: &mut Vec<(u32, f32)>| {
+    let mut data = vec![0u8; frame.width as usize * frame.height as usize * CHANNELS];
+    let weights = |center: f32, half: f32, count: u32, out: &mut Vec<(u32, f32)>| {
         out.clear();
         let (from, to) = (center - half, center + half);
         let first = from.floor().max(0.0) as u32;
@@ -761,40 +860,41 @@ fn resample(
             }
         }
     };
-    let area = (2.0 * half) * (2.0 * half);
+    let area = (2.0 * half_x) * (2.0 * half_y);
     let (mut columns, mut rows) = (Vec::new(), Vec::new());
     for row in 0..frame.height {
         let y = (frame.top + row as i32) as f32 + 0.5;
-        weights((y - top) / scale, height, &mut rows);
+        weights((y - top) / scale_y, half_y, height, &mut rows);
         if rows.is_empty() {
             continue;
         }
         let shift = slant(y);
         for column in 0..frame.width {
             let x = (frame.left + column as i32) as f32 + 0.5 - placement.shift - shift;
-            weights((x - left) / scale, width, &mut columns);
-            let mut sum = [0.0f32; 4];
+            weights((x - left) / scale_x, half_x, width, &mut columns);
+            let mut sum = [0.0f32; CHANNELS];
             for &(v, wy) in &rows {
                 for &(u, wx) in &columns {
-                    let at = (v as usize * width as usize + u as usize) * 4;
+                    let at = (v as usize * width as usize + u as usize) * CHANNELS;
                     let weight = wx * wy;
-                    for (total, &channel) in sum.iter_mut().zip(&pixels[at..at + 4]) {
+                    for (total, &channel) in sum.iter_mut().zip(&pixels[at..at + CHANNELS]) {
                         *total += f32::from(channel) * weight;
                     }
                 }
             }
-            let at = (row as usize * frame.width as usize + column as usize) * 4;
-            for (out, total) in data[at..at + 4].iter_mut().zip(sum) {
+            let at = (row as usize * frame.width as usize + column as usize) * CHANNELS;
+            for (out, total) in data[at..at + CHANNELS].iter_mut().zip(sum) {
                 *out = (total / area + 0.5).min(255.0) as u8;
             }
         }
     }
-    Some(ColorImage {
+    Some(GlyphImage {
         data,
         width: frame.width,
         height: frame.height,
         left: frame.left,
         top: frame.top,
+        coverage: CHANNELS == 1,
         foreground: false,
     })
 }

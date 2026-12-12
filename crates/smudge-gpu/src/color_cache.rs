@@ -6,28 +6,38 @@ use std::sync::Arc;
 
 use skrifa::bitmap::{BitmapData, BitmapFormat, BitmapGlyph, BitmapStrikes, Origin};
 use skrifa::color::ColorGlyphFormat;
-use skrifa::instance::{LocationRef, NormalizedCoord};
+use skrifa::instance::{LocationRef, NormalizedCoord, Size};
+use skrifa::outline::DrawSettings;
 use skrifa::raw::TableProvider;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 use smudge_core::geometry::Color;
 use smudge_core::paint::{FontBlob, GlyphRun, PositionedGlyph};
 use vello::Scene;
-use vello::kurbo::{Affine, Rect, Vec2};
+use vello::kurbo::{Affine, BezPath, Rect, Shape, Vec2};
 use vello::peniko::{BlendMode, Blob, Fill, ImageAlphaType, ImageData, ImageFormat};
 
-use crate::color_painter::{ColoredScene, colr};
+use crate::color_painter::{GlyphScene, colr};
+use crate::encoder::{BezPen, draw_tinted};
 
 const LIMIT: usize = 16 * 1024 * 1024;
 const ENTRIES: usize = 8192;
 const STRIKE_LIMIT: u32 = 4096;
 
 type Font = (u64, u32);
-type Strike = (Font, u32, usize);
-type Key = (Font, u32, u32, u32, Option<Color>);
+type Strike = (Font, u32, BitmapFormat, usize);
+type Key = (Font, u32, u32, u32, u32, bool, Option<Color>);
+
+/// The size bin used for caching, with exact unquantized native ppem separate.
+#[derive(Clone, Copy)]
+struct BitmapSize {
+    physical: f32,
+    native_ppem: bool,
+    mask_cutoff: u32,
+}
 
 #[derive(Default)]
 struct Generation {
-    entries: HashMap<Key, Option<ColoredScene>>,
+    entries: HashMap<Key, Option<GlyphScene>>,
     strikes: HashMap<Strike, Option<ImageData>>,
     weight: usize,
 }
@@ -54,7 +64,12 @@ impl ColorCache {
             let face = face(font);
             face.is_none_or(|face| {
                 !(face.colr().is_ok() && face.cpal().is_ok())
-                    && BitmapStrikes::new(&face).is_empty()
+                    && [BitmapFormat::Sbix, BitmapFormat::Cbdt, BitmapFormat::Ebdt]
+                        .into_iter()
+                        .all(|format| {
+                            BitmapStrikes::with_format(&face, format)
+                                .is_none_or(|strikes| strikes.is_empty())
+                        })
             })
         })
     }
@@ -69,8 +84,7 @@ impl ColorCache {
         placement: Affine,
     ) -> bool {
         let (font, coords, glyph) = (&run.font, &*run.coords, glyph.id);
-        let Color { r, g, b, a: alpha } = run.color;
-        let foreground = Color::rgb(r, g, b);
+        let foreground = Color::rgb(run.color.r, run.color.g, run.color.b);
         let font_key = (font.id, font.index);
         if self.instances.len() >= ENTRIES || self.ids == u32::MAX {
             self.instances.clear();
@@ -95,21 +109,35 @@ impl ColorCache {
         };
         // Match the CPU glyph cache's physical size bin, so the two
         // renderers choose the same bitmap strike near a native size.
-        let physical = (physical * 64.0).round() / 64.0;
-        let plain = (font_key, instance, glyph, physical.to_bits(), None);
+        let size = BitmapSize {
+            physical: (physical * 64.0).round() / 64.0,
+            native_ppem: physical.fract() == 0.0,
+            mask_cutoff: physical.ceil() as u32,
+        };
+        let plain = (
+            font_key,
+            instance,
+            glyph,
+            size.physical.to_bits(),
+            size.mask_cutoff,
+            size.native_ppem,
+            None,
+        );
         let colored = (
             font_key,
             instance,
             glyph,
-            physical.to_bits(),
+            size.physical.to_bits(),
+            size.mask_cutoff,
+            size.native_ppem,
             Some(foreground),
         );
         for key in [plain, colored] {
             if let Some(scene) = self.current.entries.get(&key) {
-                return append(scene.as_ref(), out, placement, alpha);
+                return append(scene.as_ref(), out, placement, run.color);
             }
             if let Some(scene) = self.previous.entries.remove(&key) {
-                let answer = append(scene.as_ref(), out, placement, alpha);
+                let answer = append(scene.as_ref(), out, placement, run.color);
                 let weight = scene.as_ref().map_or(0, |paint| scene_weight(&paint.scene));
                 self.previous.weight = self.previous.weight.saturating_sub(weight);
                 self.current.weight += weight;
@@ -136,7 +164,8 @@ impl ColorCache {
                 .into_iter()
                 .find_map(|format| colr(&face, id, format, location, foreground))
                 .or_else(|| {
-                    self.bitmap(&face, font_key, id, physical)
+                    self.bitmap(&face, font_key, id, location, size, false)
+                        .or_else(|| self.bitmap(&face, font_key, id, location, size, true))
                         .map(|scene| (scene, false))
                 })
         });
@@ -145,7 +174,7 @@ impl ColorCache {
             Some((scene, false)) => (plain, Some(scene)),
             None => (plain, None),
         };
-        let answer = append(scene.as_ref(), out, placement, alpha);
+        let answer = append(scene.as_ref(), out, placement, run.color);
         self.current.weight += scene.as_ref().map_or(0, |paint| scene_weight(&paint.scene));
         self.current.entries.insert(key, scene);
         answer
@@ -157,34 +186,92 @@ impl ColorCache {
         face: &FontRef<'_>,
         font: Font,
         id: GlyphId,
-        size: f32,
-    ) -> Option<ColoredScene> {
+        location: LocationRef<'_>,
+        size: BitmapSize,
+        coverage: bool,
+    ) -> Option<GlyphScene> {
         let upem = f64::from(face.head().ok()?.units_per_em());
         if upem <= 0.0 {
             return None;
         }
-        let available = BitmapStrikes::new(face);
-        let baseline_adjusted = available.format() == Some(BitmapFormat::Sbix)
+        let available = if coverage {
+            [
+                BitmapStrikes::with_format(face, BitmapFormat::Cbdt),
+                BitmapStrikes::with_format(face, BitmapFormat::Ebdt),
+            ]
+        } else {
+            [
+                BitmapStrikes::with_format(face, BitmapFormat::Sbix),
+                BitmapStrikes::with_format(face, BitmapFormat::Cbdt),
+            ]
+        };
+        let mut strikes: Vec<_> = available
+            .iter()
+            .flatten()
+            .filter_map(|table| table.format().map(|format| (table, format)))
+            .flat_map(|(table, format)| {
+                table
+                    .iter()
+                    .enumerate()
+                    .filter_map(move |(i, strike)| strike.get(id).map(|bitmap| (format, i, bitmap)))
+            })
+            .filter(|(_, _, b)| {
+                b.ppem_y.is_finite()
+                    && b.ppem_y > 0.0
+                    && (!coverage || (b.ppem_x.is_finite() && b.ppem_x > 0.0))
+                    && matches!(b.data, BitmapData::Mask(_)) == coverage
+            })
+            .collect();
+        let target = if coverage {
+            size.mask_cutoff as f32
+        } else {
+            size.physical
+        };
+        let native =
+            |b: &BitmapGlyph<'_>| size.native_ppem && b.ppem_x == target && b.ppem_y == target;
+        let only_native = coverage
+            && strikes.iter().any(|(_, _, b)| !native(b))
+            && face.outline_glyphs().get(id).is_some_and(|outline| {
+                let mut path = BezPath::new();
+                if outline
+                    .draw(
+                        DrawSettings::unhinted(Size::unscaled(), location),
+                        &mut BezPen(&mut path),
+                    )
+                    .is_err()
+                {
+                    return false;
+                }
+                let ink = path.bounding_box();
+                ink.width() > 0.0 && ink.height() > 0.0 && path.segments().next().is_some()
+            });
+        // Keep sbix precedence for color, but try CBDT before masks when
+        // none of the sbix strikes can draw the glyph.
+        let priority = |format| u8::from(!coverage && format == BitmapFormat::Cbdt);
+        strikes.sort_by(|(a_format, _, a), (b_format, _, b)| {
+            priority(*a_format)
+                .cmp(&priority(*b_format))
+                .then_with(|| (coverage && native(b)).cmp(&(coverage && native(a))))
+                .then_with(|| strike_order(target, a.ppem_y, b.ppem_y))
+                .then_with(|| {
+                    if coverage {
+                        strike_order(target, a.ppem_x, b.ppem_x)
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+        });
+        let baseline_adjusted = strikes
+            .iter()
+            .any(|(format, _, _)| *format == BitmapFormat::Sbix)
             && face
                 .localized_strings(skrifa::string::StringId::POSTSCRIPT_NAME)
                 .any(|name| name.chars().eq("AppleColorEmoji".chars()));
-        let mut strikes: Vec<_> = available
-            .iter()
-            .enumerate()
-            .filter_map(|(i, s)| s.get(id).map(|g| (i, g)))
-            .filter(|(_, g)| g.ppem_y.is_finite() && g.ppem_y > 0.0)
-            .collect();
-        strikes.sort_by(|(_, a), (_, b)| {
-            (a.ppem_y < size).cmp(&(b.ppem_y < size)).then_with(|| {
-                if a.ppem_y < size {
-                    b.ppem_y.total_cmp(&a.ppem_y)
-                } else {
-                    a.ppem_y.total_cmp(&b.ppem_y)
-                }
-            })
-        });
-        for (index, glyph) in strikes {
-            let key = (font, id.to_u32(), index);
+        for (format, index, glyph) in strikes {
+            if only_native && !native(&glyph) {
+                continue;
+            }
+            let key = (font, id.to_u32(), format, index);
             let image = if let Some(known) = self.current.strikes.get(&key) {
                 known.clone()
             } else {
@@ -198,7 +285,13 @@ impl ColorCache {
                 decoded
             };
             let Some(image) = image else { continue };
-            let scale = 1.0 / f64::from(glyph.ppem_y);
+            let scale_y = 1.0 / f64::from(glyph.ppem_y);
+            let scale_x = if coverage {
+                1.0 / f64::from(glyph.ppem_x)
+            } else {
+                scale_y
+            };
+            let baseline_adjusted = baseline_adjusted && format == BitmapFormat::Sbix;
             let (outer_x, outer_y) = if baseline_adjusted {
                 (0.0, 1.0 / 8.0)
             } else {
@@ -207,25 +300,26 @@ impl ColorCache {
                     -f64::from(glyph.bearing_y) / upem,
                 )
             };
-            let x = outer_x + scale * f64::from(glyph.inner_bearing_x);
-            let mut y = outer_y - scale * f64::from(glyph.inner_bearing_y);
+            let x = outer_x + scale_x * f64::from(glyph.inner_bearing_x);
+            let mut y = outer_y - scale_y * f64::from(glyph.inner_bearing_y);
             if glyph.placement_origin == Origin::BottomLeft {
-                y -= scale * f64::from(glyph.height);
+                y -= scale_y * f64::from(glyph.height);
             }
             let mut scene = Scene::new();
             scene.draw_image(
                 &image,
-                Affine::translate(Vec2::new(x, y)) * Affine::scale(scale),
+                Affine::translate(Vec2::new(x, y)) * Affine::scale_non_uniform(scale_x, scale_y),
             );
             let ink = Rect::new(
                 x,
                 y,
-                x + f64::from(image.width) * scale,
-                y + f64::from(image.height) * scale,
+                x + f64::from(image.width) * scale_x,
+                y + f64::from(image.height) * scale_y,
             );
-            return Some(ColoredScene {
+            return Some(GlyphScene {
                 scene,
                 ink: Some(ink),
+                coverage,
             });
         }
         None
@@ -252,32 +346,48 @@ impl ColorCache {
     }
 }
 
+/// Orders nearest sizes at or above the target ahead of smaller ones.
+fn strike_order(target: f32, a: f32, b: f32) -> std::cmp::Ordering {
+    (a < target).cmp(&(b < target)).then_with(|| {
+        if a < target {
+            b.total_cmp(&a)
+        } else {
+            a.total_cmp(&b)
+        }
+    })
+}
+
 /// Parses the face without guessing formats on corrupted data.
 fn face(font: &FontBlob) -> Option<FontRef<'_>> {
     FontRef::from_index(font.data.as_ref().as_ref(), font.index).ok()
 }
 
 /// Replays a cached scene without needing to parse the font or allocate a cache key.
-fn append(paint: Option<&ColoredScene>, out: &mut Scene, transform: Affine, alpha: u8) -> bool {
+fn append(paint: Option<&GlyphScene>, out: &mut Scene, transform: Affine, color: Color) -> bool {
     let Some(paint) = paint else { return false };
-    if alpha == 255 {
+    let alpha = color.a;
+    if !paint.coverage && alpha == 255 {
         out.append(&paint.scene, Some(transform));
     } else if alpha != 0
         && let Some(ink) = paint.ink
     {
-        // Give the clip a pixel of slack so it cannot trim an
-        // antialiased edge, even under the run's shear and scale.
         let clip = transform.transform_rect_bbox(ink).inflate(1.0, 1.0);
         if clip.is_finite() {
-            out.push_layer(
-                Fill::NonZero,
-                BlendMode::default(),
-                f32::from(alpha) / 255.0,
-                Affine::IDENTITY,
-                &clip,
-            );
-            out.append(&paint.scene, Some(transform));
-            out.pop_layer();
+            if paint.coverage {
+                draw_tinted(out, clip, color, |out| {
+                    out.append(&paint.scene, Some(transform))
+                });
+            } else {
+                out.push_layer(
+                    Fill::NonZero,
+                    BlendMode::default(),
+                    f32::from(alpha) / 255.0,
+                    Affine::IDENTITY,
+                    &clip,
+                );
+                out.append(&paint.scene, Some(transform));
+                out.pop_layer();
+            }
         }
     }
     true
@@ -311,7 +421,15 @@ fn decode(glyph: &BitmapGlyph<'_>) -> Option<ImageData> {
         return None;
     }
     let expected = width as usize * height as usize * 4;
-    let (data, alpha_type) = match glyph.data {
+    let (data, alpha_type) = match &glyph.data {
+        BitmapData::Mask(mask) => {
+            let alpha = mask.decode(width, height).ok()?;
+            let rgba = alpha
+                .into_iter()
+                .flat_map(|a| [255, 255, 255, a])
+                .collect::<Box<_>>();
+            (rgba, ImageAlphaType::Alpha)
+        }
         BitmapData::Bgra(data) if data.len() == expected => {
             let rgba = data
                 .as_chunks::<4>()

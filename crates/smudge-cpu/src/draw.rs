@@ -1436,6 +1436,8 @@ struct GlyphPlacement<'a> {
     shift_x: f32,
     shift_y: f32,
     size: i32,
+    native_ppem: bool,
+    mask_cutoff: u16,
     embolden: i32,
     skew: i32,
 }
@@ -1464,6 +1466,8 @@ impl<'a> GlyphPlacement<'a> {
             shift_x: offset.x * scale,
             shift_y: offset.y * scale,
             size,
+            native_ppem: size_px.fract() == 0.0,
+            mask_cutoff: size_px.ceil() as u16,
             embolden: (embolden * scale * 64.0).round() as i32,
             skew: (skew * 64.0).round() as i32,
         })
@@ -1486,6 +1490,8 @@ impl<'a> GlyphPlacement<'a> {
                 glyph_id: glyph.id,
                 instance,
                 size: self.size,
+                native_ppem: self.native_ppem,
+                mask_cutoff: self.mask_cutoff,
                 embolden: self.embolden,
                 skew: self.skew,
                 subpixel: ((x - origin_x) * 4.0) as u32 % 4,

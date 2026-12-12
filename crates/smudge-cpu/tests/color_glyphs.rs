@@ -432,3 +432,308 @@ fn animating_the_color_glyph_alpha_matches_a_full_repaint() {
     cpu.render(&frame(&list, &external, &whole, true));
     assert!(cpu.pixels() == faded, "damage matches a full repaint");
 }
+
+// The mixed CBDT/EBDT fixture has a left-hand L at 16 ppem and a right-hand
+// L at 32 ppem, both for a heart with no outline and a star with an outline.
+fn monochrome_scene(font: FontBlob, id: u32, size: f32, color: Color) -> DisplayList {
+    let mut list = DisplayList::new();
+    list.push_op(PaintOp::Glyphs(Arc::new(GlyphRun {
+        font,
+        size,
+        color,
+        glyphs: vec![PositionedGlyph {
+            id,
+            x: 6.0,
+            y: 40.0,
+        }],
+        embolden: 0.0,
+        skew: 0.0,
+        coords: vec![],
+        ink_bounds: Rect::new(0.0, 0.0, 64.0, 64.0),
+    })));
+    list.finish();
+    list
+}
+
+fn monochrome_frame<'a>(
+    list: &'a DisplayList,
+    external: &'a ExternalTable,
+    damage: &'a [PixelRect],
+    full: bool,
+) -> FrameOutput<'a> {
+    FrameOutput {
+        list,
+        externals: external,
+        damage,
+        full,
+        scale: 1.0,
+        clear_color: Color::WHITE,
+    }
+}
+
+const MONO_WHOLE: PixelRect = PixelRect {
+    x: 0,
+    y: 0,
+    width: 64,
+    height: 64,
+};
+
+fn monochrome_font(id: u64, bytes: Vec<u8>) -> FontBlob {
+    FontBlob {
+        id,
+        index: 0,
+        data: Arc::new(bytes),
+    }
+}
+
+fn mono_pixel(pixels: &[u8], x: usize, y: usize) -> [u8; 4] {
+    pixels.as_chunks::<4>().0[y * 64 + x]
+}
+
+#[test]
+fn a_native_mask_draws_in_the_text_color_instead_of_its_outline() {
+    let ext = ExternalTable::default();
+    let mut cpu = CpuRenderer::new(64, 64);
+    let list = monochrome_scene(
+        monochrome_font(9260, smudge_test::MONO_STRIKES_FONT.to_vec()),
+        3,
+        16.0,
+        Color::rgb(20, 110, 220),
+    );
+    cpu.render(&monochrome_frame(&list, &ext, &[MONO_WHOLE], true));
+    assert_eq!(
+        mono_pixel(cpu.pixels(), 6, 32),
+        [20, 110, 220, 255],
+        "left leg of the native mask"
+    );
+    assert_eq!(
+        mono_pixel(cpu.pixels(), 11, 32),
+        [255; 4],
+        "inside the L is empty"
+    );
+    assert_eq!(
+        mono_pixel(cpu.pixels(), 11, 39),
+        [20, 110, 220, 255],
+        "bottom leg of the native mask"
+    );
+    insta::assert_binary_snapshot!(".png", cpu.encode_png());
+}
+
+#[test]
+fn a_non_native_mask_yields_to_the_available_outline() {
+    let ext = ExternalTable::default();
+    let mut cpu = CpuRenderer::new(64, 64);
+    let font = smudge_test::MONO_STRIKES_FONT;
+    let outline = smudge_test::set_table_length(font, b"EBLC", 0).expect("test has EBLC");
+    let actual = monochrome_scene(monochrome_font(9260, font.to_vec()), 3, 20.0, Color::BLACK);
+    let outline = monochrome_scene(monochrome_font(9261, outline), 3, 20.0, Color::BLACK);
+    cpu.render(&monochrome_frame(&actual, &ext, &[MONO_WHOLE], true));
+    let pixels = cpu.pixels().to_vec();
+    assert!(
+        pixels.as_chunks::<4>().0.iter().any(|p| p[0] < 32),
+        "the outline must draw"
+    );
+    cpu.render(&monochrome_frame(&outline, &ext, &[MONO_WHOLE], true));
+    assert!(
+        pixels == cpu.pixels(),
+        "a non-native size draws the exact outline"
+    );
+}
+
+#[test]
+fn an_outline_less_glyph_uses_the_nearest_larger_mask_and_repaints_when_tinted() {
+    let ext = ExternalTable::default();
+    let mut cpu = CpuRenderer::new(64, 64);
+    let font = || monochrome_font(9260, smudge_test::MONO_STRIKES_FONT.to_vec());
+    let first = monochrome_scene(font(), 2, 20.0, Color::rgb(210, 20, 50));
+    let next = monochrome_scene(font(), 2, 20.0, Color::rgb(20, 110, 220));
+    cpu.render(&monochrome_frame(&first, &ext, &[MONO_WHOLE], true));
+    let first = cpu.pixels().to_vec();
+    // The larger right-hand mask shrinks to 15 pixels, starting at x=6.
+    assert_eq!(
+        mono_pixel(&first, 20, 28),
+        [210, 20, 50, 255],
+        "right leg of the larger strike"
+    );
+    assert_eq!(mono_pixel(&first, 7, 28), [255; 4]);
+    let damage = [PixelRect {
+        x: 4,
+        y: 22,
+        width: 20,
+        height: 20,
+    }];
+    cpu.render(&monochrome_frame(&next, &ext, &damage, false));
+    let changed = cpu.pixels().to_vec();
+    assert_eq!(mono_pixel(&changed, 20, 28), [20, 110, 220, 255]);
+    cpu.render(&monochrome_frame(&next, &ext, &[MONO_WHOLE], true));
+    assert!(
+        changed == cpu.pixels(),
+        "partial tinted repaint matches a full repaint"
+    );
+}
+
+#[test]
+fn a_shaped_bitmap_only_glyph_claims_ink_even_beside_a_color_bitmap_table() {
+    let mut system = TextSystem::bundled_only();
+    system
+        .register_font(smudge_test::MONO_STRIKES_FONT)
+        .expect("the mixed bitmap test font registers");
+    system.install();
+    let glyphs = runs(
+        "Smudge Monochrome Test",
+        "\u{2764}",
+        20.0,
+        Point { x: 6.0, y: 6.0 },
+        Color::BLACK,
+    );
+    let [run] = glyphs.as_slice() else {
+        panic!("the mixed font shapes one run");
+    };
+    assert_eq!(
+        run.font.data.as_ref().as_ref(),
+        smudge_test::MONO_STRIKES_FONT
+    );
+    assert_eq!(run.glyphs[0].id, 2);
+    assert!(
+        run.ink_bounds.width() >= 15.0 && run.ink_bounds.height() >= 15.0,
+        "layout damage covers the bitmap-only glyph's resized strike"
+    );
+}
+
+#[test]
+fn an_asymmetric_mask_scales_the_horizontal_bearing_and_coverage_separately() {
+    let ext = ExternalTable::default();
+    let mut cpu = CpuRenderer::new(64, 64);
+    let list = monochrome_scene(
+        monochrome_font(9260, smudge_test::MONO_STRIKES_FONT.to_vec()),
+        2,
+        48.0,
+        Color::BLACK,
+    );
+    cpu.render(&monochrome_frame(&list, &ext, &[MONO_WHOLE], true));
+    assert_eq!(
+        mono_pixel(cpu.pixels(), 25, 20),
+        [0, 0, 0, 255],
+        "right leg in its horizontal ppem"
+    );
+    assert_eq!(mono_pixel(cpu.pixels(), 26, 20), [255; 4]);
+}
+
+#[test]
+fn an_outline_wins_when_the_size_is_only_near_the_native_mask_size() {
+    let ext = ExternalTable::default();
+    let mut cpu = CpuRenderer::new(64, 64);
+    let font = smudge_test::MONO_STRIKES_FONT;
+    let outline = smudge_test::set_table_length(font, b"EBLC", 0).expect("test has EBLC");
+    let fixture = || monochrome_font(9260, font.to_vec());
+    let native = monochrome_scene(fixture(), 3, 16.0, Color::BLACK);
+    cpu.render(&monochrome_frame(&native, &ext, &[MONO_WHOLE], true));
+    for size in [16.004, 48.0] {
+        let actual = monochrome_scene(fixture(), 3, size, Color::BLACK);
+        cpu.render(&monochrome_frame(&actual, &ext, &[MONO_WHOLE], true));
+        let pixels = cpu.pixels().to_vec();
+        let control = monochrome_scene(
+            monochrome_font(9261, outline.clone()),
+            3,
+            size,
+            Color::BLACK,
+        );
+        cpu.render(&monochrome_frame(&control, &ext, &[MONO_WHOLE], true));
+        assert!(
+            pixels == cpu.pixels(),
+            "an outline wins at the non-native size {size}"
+        );
+    }
+}
+
+#[test]
+fn a_cbdt_color_strike_beats_a_mask_when_sbix_has_no_matching_glyph() {
+    let ext = ExternalTable::default();
+    let mut cpu = CpuRenderer::new(64, 64);
+    let list = monochrome_scene(
+        monochrome_font(9260, smudge_test::MONO_STRIKES_FONT.to_vec()),
+        1,
+        16.0,
+        Color::BLACK,
+    );
+    cpu.render(&monochrome_frame(&list, &ext, &[MONO_WHOLE], true));
+    assert_eq!(
+        mono_pixel(cpu.pixels(), 6, 32),
+        [20, 190, 70, 255],
+        "CBDT color wins over the mask"
+    );
+}
+
+#[test]
+fn a_mask_exact_in_both_axes_wins_when_two_strikes_share_vertical_ppem() {
+    let ext = ExternalTable::default();
+    let mut cpu = CpuRenderer::new(64, 64);
+    let list = monochrome_scene(
+        monochrome_font(9260, smudge_test::MONO_STRIKES_FONT.to_vec()),
+        2,
+        16.0,
+        Color::BLACK,
+    );
+    cpu.render(&monochrome_frame(&list, &ext, &[MONO_WHOLE], true));
+    assert_eq!(
+        mono_pixel(cpu.pixels(), 6, 32),
+        [0, 0, 0, 255],
+        "the exact left-hand strike wins over the earlier right-hand strike"
+    );
+}
+
+#[test]
+fn an_unreadable_outline_does_not_hide_the_only_usable_mask() {
+    let bytes = smudge_test::MONO_STRIKES_FONT;
+    let head = smudge_test::table(bytes, b"head").expect("test font has head");
+    let locations = smudge_test::table(bytes, b"loca").expect("test font has loca");
+    let glyphs = smudge_test::table(bytes, b"glyf").expect("test font has glyf");
+    let at = if head[50..52] == [0, 0] {
+        usize::from(u16::from_be_bytes(
+            locations[6..8].try_into().expect("short offset"),
+        )) * 2
+    } else {
+        u32::from_be_bytes(locations[12..16].try_into().expect("long offset")) as usize
+    };
+    let at = at + (glyphs.as_ptr() as usize - bytes.as_ptr() as usize);
+    let mut broken = bytes.to_vec();
+    // Keep the star's valid header bounds but replace its outline with a
+    // composite referencing a nonexistent subglyph.
+    broken[at..at + 2].copy_from_slice(&[0xff, 0xff]);
+    broken[at + 10..at + 18].copy_from_slice(&[0, 3, 0xff, 0xfe, 0, 0, 0, 0]);
+    let ext = ExternalTable::default();
+    let mut cpu = CpuRenderer::new(64, 64);
+    let list = monochrome_scene(monochrome_font(9262, broken), 3, 20.0, Color::BLACK);
+    cpu.render(&monochrome_frame(&list, &ext, &[MONO_WHOLE], true));
+    assert_eq!(
+        mono_pixel(cpu.pixels(), 20, 28),
+        [0, 0, 0, 255],
+        "an unreadable outline yields to the mask"
+    );
+}
+
+#[test]
+fn two_sizes_in_the_same_raster_bin_can_choose_different_mask_strikes() {
+    let ext = ExternalTable::default();
+    let mut cpu = CpuRenderer::new(64, 64);
+    let font = || monochrome_font(9260, smudge_test::MONO_STRIKES_FONT.to_vec());
+    let lower = monochrome_scene(font(), 2, 15.996, Color::BLACK);
+    let higher = monochrome_scene(font(), 2, 16.004, Color::BLACK);
+    cpu.render(&monochrome_frame(&lower, &ext, &[MONO_WHOLE], true));
+    let lower = cpu.pixels().to_vec();
+    cpu.render(&monochrome_frame(&higher, &ext, &[MONO_WHOLE], true));
+    assert!(
+        lower != cpu.pixels(),
+        "requesting just above the strike chooses a larger strike"
+    );
+    assert_eq!(
+        mono_pixel(&lower, 6, 32),
+        [0, 0, 0, 255],
+        "the smaller request uses the 16 ppem left-hand mask"
+    );
+    assert_eq!(
+        mono_pixel(cpu.pixels(), 6, 32),
+        [255; 4],
+        "the larger request uses the 32 ppem right-hand mask"
+    );
+}

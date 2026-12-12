@@ -16,9 +16,11 @@ use vello::peniko::{BlendMode, Brush as SceneBrush, Compose, Fill, Gradient, Mix
 use crate::encoder::{BezPen, peniko_color};
 
 /// A cached one-em drawing with conservative bounds for an opacity group.
-pub(super) struct ColoredScene {
+pub(super) struct GlyphScene {
     pub(super) scene: Scene,
     pub(super) ink: Option<Rect>,
+    /// Whether the cached scene is an untinted bitmap coverage mask.
+    pub(super) coverage: bool,
 }
 
 /// Tries one COLR form, returning its scene and whether it uses the text color.
@@ -28,7 +30,7 @@ pub(super) fn colr(
     format: ColorGlyphFormat,
     location: LocationRef<'_>,
     color: Color,
-) -> Option<(ColoredScene, bool)> {
+) -> Option<(GlyphScene, bool)> {
     let glyph = face.color_glyphs().get_with_format(id, format)?;
     let palettes = ColorPalettes::new(face);
     let palette = palettes.get(0)?;
@@ -65,9 +67,10 @@ pub(super) fn colr(
     };
     glyph.paint(location, &mut painter).ok()?;
     painter.valid.then_some((
-        ColoredScene {
+        GlyphScene {
             scene: painter.scene,
             ink: painter.ink,
+            coverage: false,
         },
         painter.foreground_used,
     ))

@@ -2299,3 +2299,71 @@ fn a_color_glyph_fades_as_one_picture_and_repaints_in_damage() {
         "damage matches full repaint"
     );
 }
+
+#[test]
+fn the_native_ebdt_mask_has_the_same_tint_and_placement_on_both_renderers() {
+    use smudge_core::app::FrameOutput;
+    use smudge_core::geometry::{PixelRect, Rect};
+    use smudge_core::paint::{
+        DisplayList, ExternalTable, FontBlob, GlyphRun, PaintOp, PositionedGlyph,
+    };
+
+    let Some((device, queue, _)) = headless_device() else {
+        return;
+    };
+    let mut gpu = GpuRenderer::new(device, queue, 64, 64).expect("the test extent is valid");
+    let mut cpu = CpuRenderer::new(64, 64);
+    let mut list = DisplayList::new();
+    list.push_op(PaintOp::Glyphs(Arc::new(GlyphRun {
+        font: FontBlob {
+            id: 9_320,
+            index: 0,
+            data: Arc::new(smudge_test::MONO_STRIKES_FONT),
+        },
+        size: 16.0,
+        color: Color::rgba(20, 110, 220, 128),
+        glyphs: vec![PositionedGlyph {
+            id: 3,
+            x: 6.0,
+            y: 40.0,
+        }],
+        embolden: 0.0,
+        skew: 0.0,
+        coords: vec![],
+        ink_bounds: Rect::new(0.0, 0.0, 64.0, 64.0),
+    })));
+    list.finish();
+    let frame = FrameOutput {
+        list: &list,
+        externals: &ExternalTable::default(),
+        damage: &[PixelRect {
+            x: 0,
+            y: 0,
+            width: 64,
+            height: 64,
+        }],
+        scale: 1.0,
+        clear_color: Color::WHITE,
+        full: true,
+    };
+    cpu.render(&frame);
+    gpu.render(&frame);
+    let gpu = gpu.read_pixels().expect("headless readback succeeds");
+    for pixels in [&gpu[..], cpu.pixels()] {
+        let pixels = pixels.as_chunks::<4>().0;
+        for (x, y) in [(6, 32), (11, 39)] {
+            let got = pixels[y * 64 + x];
+            assert!(
+                got.iter()
+                    .zip([137, 182, 237, 255])
+                    .all(|(&a, b)| a.abs_diff(b) <= 1),
+                "the native mask retains the intended tint and alpha at {x},{y}: {got:?}"
+            );
+        }
+        assert_eq!(
+            pixels[32 * 64 + 11],
+            [255; 4],
+            "the notch of the L is not painted"
+        );
+    }
+}

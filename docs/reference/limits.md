@@ -17,7 +17,6 @@
 
 ## Drawing
 
-- **Monochrome bitmap glyphs use their outlines.** Both renderers try COLRv1, COLRv0 and color bitmap strikes before drawing an outline. Monochrome bitmaps are not among the forms they paint.
 - **Static faces imitate the styles they lack.** A variable font draws at the weight the text asks for through its weight axis. A family of static faces draws an italic that none of its faces has by slanting the closest face, and a weight more than 200 above the closest face's by widening it, which comes close to a bold but leaves a medium or a semibold at the regular weight.
 - **The GPU renderer draws images from a size-matched copy.** It packs the images of a frame into one atlas of at most 8192 by 8192 pixels, and the device's largest texture can lower that. So each image is handed over at the size it is drawn at, rounded up to a power of two and capped at that limit, and images outside the window or their clips are left out. An image larger than that size is downscaled to fit, keeping its aspect ratio, so it can look slightly different from the CPU renderer's drawing of the full image. The copy is made again when the image comes back after a few frames out of view. An image drawn bigger than 8192 pixels on a side is softer on the GPU, and visible images whose drawn sizes add up to more than the atlas holds can still leave one out.
 - **The GPU renderer redraws the whole frame.** Damage tracking still decides whether a frame is needed at all, but a GPU frame draws everything.

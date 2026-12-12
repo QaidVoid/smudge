@@ -72,13 +72,17 @@ pub(crate) struct MaskKey {
     pub(crate) instance: u32,
     /// The font size in 1/64 physical pixels.
     pub(crate) size: i32,
+    /// True only when the size was a whole ppem before rounding.
+    pub(crate) native_ppem: bool,
+    /// The first integer mask strike at or above the unrounded size.
+    pub(crate) mask_cutoff: u16,
     /// How far the outline is pushed outward, in 1/64 physical pixels.
     pub(crate) embolden: i32,
     /// The slant in 1/64 degrees, positive to lean the top right.
     pub(crate) skew: i32,
     /// The quarter-pixel phase of the x origin, from 0 to 3.
     pub(crate) subpixel: u32,
-    /// The text color as RGBA bytes, for the image of a color glyph whose
+    /// The opaque text RGB, for the image of a color glyph whose
     /// paint uses it, or `None` for every other entry.
     pub(crate) foreground: Option<u32>,
 }
@@ -88,12 +92,12 @@ pub(crate) struct MaskKey {
 pub(crate) enum Pixels {
     /// One coverage byte per pixel, drawn in the run's color.
     Coverage,
-    /// Four premultiplied RGBA bytes per pixel, drawn as they are.
+    /// Four premultiplied RGBA bytes per pixel, composited at the run alpha.
     Color,
     /// No bytes: the glyph is a color glyph whose image depends on the text
     /// color, and is cached under the key with that color.
     Foreground,
-    /// No bytes: the glyph is a color glyph, which embolden does not change,
+    /// No bytes: the glyph is a color or bitmap glyph that embolden does not change,
     /// and is cached under the key without embolden.
     Unemboldened,
 }
@@ -432,6 +436,8 @@ fn rasterize(
         .collect();
     let placement = Placement {
         size: key.size as f32 / 64.0,
+        native_ppem: key.native_ppem,
+        mask_cutoff: key.mask_cutoff,
         slope: (key.skew as f32 / 64.0).to_radians().tan(),
         shift: key.subpixel as f32 / 4.0,
         max_dimension: MAX_MASK_DIMENSION,
@@ -460,7 +466,11 @@ fn rasterize(
         }
         return Some(GlyphMask {
             data: image.data,
-            pixels: Pixels::Color,
+            pixels: if image.coverage {
+                Pixels::Coverage
+            } else {
+                Pixels::Color
+            },
             width: image.width,
             height: image.height,
             left: image.left,

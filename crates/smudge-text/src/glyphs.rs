@@ -16,7 +16,7 @@ use parley::FontData;
 use parley::PositionedLayoutItem;
 use skrifa::GlyphId;
 use skrifa::MetadataProvider;
-use skrifa::bitmap::{BitmapFormat, BitmapStrikes, Origin};
+use skrifa::bitmap::{BitmapData, BitmapFormat, BitmapStrikes, Origin};
 use skrifa::color::{ColorGlyphCollection, ColorGlyphFormat};
 use skrifa::instance::{LocationRef, NormalizedCoord, Size};
 use skrifa::raw::TableProvider;
@@ -414,8 +414,8 @@ fn paint_run(
 struct ColorExtents<'a> {
     /// The face's COLR glyphs.
     colors: ColorGlyphCollection<'a>,
-    /// The face's bitmap strikes.
-    strikes: BitmapStrikes<'a>,
+    /// Every available bitmap table, because one table may lack the glyph.
+    strikes: [Option<BitmapStrikes<'a>>; 3],
     /// Whether this sbix face has a fixed platform baseline adjustment.
     baseline_adjusted: bool,
     /// The face's bounding box from `head`, which covers a COLR glyph
@@ -436,8 +436,9 @@ impl<'a> ColorExtents<'a> {
             .map(|head| head.units_per_em())
             .filter(|&upem| upem > 0)
             .map_or(0.0, |upem| size / f32::from(upem));
-        let strikes = face.bitmap_strikes();
-        let baseline_adjusted = strikes.format() == Some(BitmapFormat::Sbix)
+        let strikes = [BitmapFormat::Sbix, BitmapFormat::Cbdt, BitmapFormat::Ebdt]
+            .map(|format| BitmapStrikes::with_format(face, format));
+        let baseline_adjusted = strikes[0].is_some()
             && face
                 .localized_strings(skrifa::string::StringId::POSTSCRIPT_NAME)
                 .any(|name| name.chars().eq("AppleColorEmoji".chars()));
@@ -458,7 +459,7 @@ impl<'a> ColorExtents<'a> {
         }
     }
 
-    /// Calls `claim` with each extent a color form of `glyph` can cover:
+    /// Calls `claim` with each extent a color or bitmap form of `glyph` can cover:
     /// a COLRv1 clip box, the face's box for a COLR glyph without one, and
     /// the scaled pixels of every strike's bitmap, grown by half a bitmap
     /// pixel for the resampling that enlarges it.
@@ -481,28 +482,46 @@ impl<'a> ColorExtents<'a> {
         {
             claim(x_min, y_min, x_max, y_max);
         }
-        for strike in self.strikes.iter() {
+        let all = self.strikes.iter().flatten().flat_map(|table| {
+            let baseline_adjusted =
+                self.baseline_adjusted && table.format() == Some(BitmapFormat::Sbix);
+            table.iter().map(move |strike| (strike, baseline_adjusted))
+        });
+        for (strike, baseline_adjusted) in all {
             let Some(bitmap) = strike.get(glyph) else {
                 continue;
             };
             if !bitmap.ppem_y.is_finite() || bitmap.ppem_y <= 0.0 {
                 continue;
             }
-            let scale = self.size / bitmap.ppem_y;
-            let (outer_x, outer_y) = if self.baseline_adjusted {
+            let scale_y = self.size / bitmap.ppem_y;
+            let scale_x = if matches!(bitmap.data, BitmapData::Mask(_)) {
+                if !bitmap.ppem_x.is_finite() || bitmap.ppem_x <= 0.0 {
+                    continue;
+                }
+                self.size / bitmap.ppem_x
+            } else {
+                scale_y
+            };
+            let (outer_x, outer_y) = if baseline_adjusted {
                 (0.0, -self.size / 8.0)
             } else {
                 (bitmap.bearing_x * self.units, bitmap.bearing_y * self.units)
             };
-            let left = outer_x + scale * bitmap.inner_bearing_x;
-            let mut top = outer_y + scale * bitmap.inner_bearing_y;
+            let left = outer_x + scale_x * bitmap.inner_bearing_x;
+            let mut top = outer_y + scale_y * bitmap.inner_bearing_y;
             if bitmap.placement_origin == Origin::BottomLeft {
-                top += scale * bitmap.height as f32;
+                top += scale_y * bitmap.height as f32;
             }
-            let bottom = top - scale * bitmap.height as f32;
-            let right = left + scale * bitmap.width as f32;
-            let reach = scale * 0.5;
-            claim(left - reach, bottom - reach, right + reach, top + reach);
+            let bottom = top - scale_y * bitmap.height as f32;
+            let right = left + scale_x * bitmap.width as f32;
+            let (reach_x, reach_y) = (scale_x * 0.5, scale_y * 0.5);
+            claim(
+                left - reach_x,
+                bottom - reach_y,
+                right + reach_x,
+                top + reach_y,
+            );
         }
     }
 }

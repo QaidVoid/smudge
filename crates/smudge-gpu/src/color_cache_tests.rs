@@ -43,7 +43,7 @@ fn a_cached_palette_glyph_replays_without_repainting_when_the_text_color_changes
 #[test]
 fn an_old_failed_strike_is_evicted_without_counting_on_pixel_bytes() {
     let mut cache = ColorCache::default();
-    let key = |i| ((1, 0), 1, i);
+    let key = |i| ((1, 0), 1, skrifa::bitmap::BitmapFormat::Cbdt, i);
     for i in 0..=2 * super::ENTRIES {
         cache.remember_strike(key(i), None);
     }
