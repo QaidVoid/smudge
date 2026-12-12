@@ -289,6 +289,8 @@ pub enum Key {
 pub enum Drag {
     /// The pointer moved while the press is held, to this position relative
     /// to the top left of the node's rectangle. It can lie outside the node.
+    /// With [`Element::on_drag_delta`](crate::element::Element::on_drag_delta),
+    /// the point is instead a displacement from the original press.
     Moved(Point),
     /// The press ended, released or taken away, so the drag is over.
     Ended,

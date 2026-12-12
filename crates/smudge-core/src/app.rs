@@ -1430,7 +1430,8 @@ impl App {
         self.tree.queue_animations();
         self.damage.clear();
         let paint_start = Instant::now();
-        self.stats.nodes_painted = self.tree.paint(&mut self.damage);
+        let (painted, retest_pointer) = self.tree.paint(&mut self.damage);
+        self.stats.nodes_painted = painted;
         self.stats.paint = paint_start.elapsed();
 
         let full = self.force_full || self.config.repaint == RepaintMode::Full;
@@ -1445,6 +1446,15 @@ impl App {
             }
         }
         self.stats.list = list_start.elapsed();
+
+        // Freeze the list first: a late hover patch can change its live
+        // style, but its layout/paint and damage belong to the next frame.
+        if retest_pointer {
+            self.tree.retest_pointer_after_direction_clip();
+            if self.tree.has_pending_work() {
+                self._root.wake();
+            }
+        }
 
         if full {
             self.damage.add_full();

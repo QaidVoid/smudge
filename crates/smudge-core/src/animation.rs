@@ -363,6 +363,7 @@ impl Transition {
     /// set, every prop is at its value at once.
     ///
     /// A node's first paint shows its values without motion.
+    #[cfg(test)]
     pub(crate) fn update(
         &mut self,
         resolved: &Style,
@@ -370,6 +371,25 @@ impl Transition {
         now: Instant,
         jump: bool,
     ) -> bool {
+        self.update_direction(
+            resolved,
+            theme,
+            now,
+            jump,
+            crate::style::WritingDirection::LeftToRight,
+        )
+        .0
+    }
+
+    /// Advances the springs, returning (anything still moving, radius settled).
+    pub(crate) fn update_direction(
+        &mut self,
+        resolved: &Style,
+        theme: &Theme,
+        now: Instant,
+        jump: bool,
+        direction: crate::style::WritingDirection,
+    ) -> (bool, bool) {
         let paint = &resolved.paint;
         let target = |value: &Option<ColorValue>| value.as_ref().map(|value| value.resolve(theme));
         let spring = self.spring;
@@ -382,7 +402,7 @@ impl Transition {
         let (text, moving_text) = self
             .text
             .update(target(&paint.text_color), spring, now, jump);
-        let corners = paint.corner_radius.resolve(theme);
+        let corners = paint.corner_radius.resolve(direction, theme);
         let radius_target = [
             f64::from(corners.top_left),
             f64::from(corners.top_right),
@@ -411,9 +431,17 @@ impl Transition {
             top_right: corner(top_right),
             bottom_right: corner(bottom_right),
             bottom_left: corner(bottom_left),
-        };
+        }
+        .into();
         animated.opacity = shown_opacity as f32;
-        moving_background || moving_border || moving_text || !radius_settled || !opacity_settled
+        (
+            moving_background
+                || moving_border
+                || moving_text
+                || !radius_settled
+                || !opacity_settled,
+            radius_settled,
+        )
     }
 
     /// Samples the text color without advancing the parent's retained motion.

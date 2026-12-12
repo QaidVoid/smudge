@@ -93,7 +93,7 @@ pub fn grid(columns: impl IntoIterator<Item = Track>) -> Element<Panel> {
 pub fn stack() -> Element<Panel> {
     panel().style_children(|style: &mut Style| {
         style.layout.position = Position::Absolute;
-        style.layout.inset = Edges::all(Length::px(0.0));
+        style.layout.inset = Edges::all(Length::px(0.0)).into();
     })
 }
 

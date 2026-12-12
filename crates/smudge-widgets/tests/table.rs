@@ -328,3 +328,89 @@ fn rtl_table_header_and_body_scroll_toward_the_same_columns() {
     assert_eq!(report.nodes_painted, 0);
     harness.assert_matches_full_repaint();
 }
+
+#[test]
+fn dragging_the_rtl_inline_end_left_widens_the_correct_column() {
+    use smudge_core::input::PointerButton;
+    use smudge_core::style::WritingDirection;
+
+    let rows = RwSignal::new(Rc::from([0, 1, 2]));
+    let mut harness = table_window(rows, 2);
+    harness
+        .app()
+        .set_writing_direction(WritingDirection::RightToLeft);
+    harness.settle();
+    let before = first_role(&mut harness, Role::ColumnHeader).bounds;
+    let edge = Point {
+        x: before.x0 + 2.0,
+        y: (before.y0 + before.y1) / 2.0,
+    };
+    let outward = Point {
+        x: edge.x - 24.0,
+        y: edge.y,
+    };
+    harness.move_to(edge);
+    harness.event(InputEvent::PointerDown {
+        position: edge,
+        button: PointerButton::Primary,
+    });
+    harness.move_to(outward);
+    harness.frame();
+    let intermediate = first_role(&mut harness, Role::ColumnHeader).bounds;
+    assert_eq!(intermediate.width(), before.width() + 24.0);
+    let farther = Point {
+        x: outward.x - 10.0,
+        ..outward
+    };
+    harness.move_to(farther);
+    harness.event(InputEvent::PointerUp {
+        position: farther,
+        button: PointerButton::Primary,
+    });
+    harness.settle();
+    let after = first_role(&mut harness, Role::ColumnHeader).bounds;
+    assert_eq!(
+        after.width(),
+        before.width() + 34.0,
+        "the drag keeps the same origin across layout frames"
+    );
+    assert_eq!(after.x1, before.x1, "the column keeps its inline start");
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn wheel_before_a_frame_does_not_change_a_captured_resize_delta() {
+    use smudge_core::input::PointerButton;
+
+    let rows = RwSignal::new(Rc::from([0, 1, 2]));
+    let mut harness = table_window(rows, 3);
+    let before = first_role(&mut harness, Role::ColumnHeader).bounds;
+    let edge = Point {
+        x: before.x1 - 2.0,
+        y: (before.y0 + before.y1) / 2.0,
+    };
+    harness.move_to(edge);
+    harness.event(InputEvent::PointerDown {
+        position: edge,
+        button: PointerButton::Primary,
+    });
+    harness.move_to(Point { y: 100.0, ..edge });
+    wheel(&mut harness, 45.0, 0.0);
+    let moved = Point {
+        x: edge.x + 8.0,
+        y: 100.0,
+    };
+    harness.move_to(moved);
+    harness.event(InputEvent::PointerUp {
+        position: moved,
+        button: PointerButton::Primary,
+    });
+    harness.settle();
+    let after = first_role(&mut harness, Role::ColumnHeader).bounds;
+    assert_eq!(after.x0, before.x0 - 45.0, "the wheel scrolled the header");
+    assert_eq!(
+        after.width(),
+        before.width() + 8.0,
+        "only pointer travel sets the width"
+    );
+}

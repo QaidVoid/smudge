@@ -15,9 +15,9 @@ pub(super) const MIN_FLOAT_HEIGHT: f32 = 96.0;
 /// One step through a split, starting at the layout's root.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Branch {
-    /// The left pane of a row or the top pane of a column.
+    /// The physical left, logical start, or top pane of the split.
     First,
-    /// The right pane of a row or the bottom pane of a column.
+    /// The physical right, logical end, or bottom pane of the split.
     Second,
 }
 
@@ -34,6 +34,10 @@ pub enum Zone {
     Left,
     /// Split off a group to the right.
     Right,
+    /// Split off a group at inline start; the new row follows writing direction.
+    Start,
+    /// Split off a group at inline end; the new row follows writing direction.
+    End,
     /// Split off a group above.
     Top,
     /// Split off a group below.
@@ -42,18 +46,19 @@ pub enum Zone {
 
 /// A split or tab group in a docking layout.
 #[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum DockNode {
     /// Two panes with a divider between them.
     Split {
-        /// A row lays out the panes left to right, and a column top to bottom.
-        #[cfg_attr(feature = "serde", serde(with = "persistence::SavedDirection"))]
+        /// The split axis. Columns go top to bottom; rows use inline_order below.
         direction: Direction,
+        /// A row in reading order instead of the legacy physical left/right order.
+        /// A column ignores this flag.
+        inline_order: bool,
         /// The first pane's share of the split, from zero to one.
         ratio: f32,
-        /// The left or top pane.
+        /// The first pane: left on a physical row, start on a logical row, or top.
         first: Box<DockNode>,
-        /// The right or bottom pane.
+        /// The second pane: right on a physical row, end on a logical row, or bottom.
         second: Box<DockNode>,
     },
     /// A group of panels with one visible at a time.
@@ -257,20 +262,22 @@ impl DockLayout {
                 panels.push(moved);
             }
             (zone, target) => {
-                let direction = if matches!(zone, Zone::Left | Zone::Right) {
+                let inline_order = matches!(zone, Zone::Start | Zone::End);
+                let direction = if inline_order || matches!(zone, Zone::Left | Zone::Right) {
                     Direction::Row
                 } else {
                     Direction::Column
                 };
                 let original = mem::replace(target, empty_group());
                 let added = single_panel(moved);
-                let (first, second) = if matches!(zone, Zone::Left | Zone::Top) {
+                let (first, second) = if matches!(zone, Zone::Left | Zone::Start | Zone::Top) {
                     (added, original)
                 } else {
                     (original, added)
                 };
                 *target = DockNode::Split {
                     direction,
+                    inline_order,
                     ratio: 0.5,
                     first: Box::new(first),
                     second: Box::new(second),
@@ -617,12 +624,16 @@ impl DockNode {
                 }
             }
             Self::Split {
+                direction,
+                inline_order,
                 ratio,
                 first,
                 second,
-                ..
             } => match (first.normalize(), second.normalize()) {
                 (true, true) => {
+                    if *direction == Direction::Column {
+                        *inline_order = false;
+                    }
                     *ratio = if ratio.is_nan() {
                         0.5
                     } else {

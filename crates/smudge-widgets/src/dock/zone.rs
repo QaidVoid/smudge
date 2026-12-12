@@ -4,7 +4,7 @@ use smudge_core::element::{AnyElement, IntoElement};
 use smudge_core::geometry::{Point, Size};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
-use smudge_core::style::{Edges, Length};
+use smudge_core::style::{EdgeValues, Edges, Length};
 use smudge_core::theme::ColorToken;
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 
@@ -138,12 +138,27 @@ pub(super) fn highlight(zone: RwSignal<Option<(Rc<Frame>, Zone)>>, frame: Rc<Fra
         .into_any()
 }
 
-fn rect(size: Size, zone: Zone) -> Edges<Length> {
+fn rect(size: Size, zone: Zone) -> EdgeValues<Length> {
     let strip = super::strip::STRIP;
     let (top, right, bottom, left) = match zone {
         Zone::Center => (strip, 0.0, 0.0, 0.0),
         Zone::Left => (strip, size.width / 2.0, 0.0, 0.0),
         Zone::Right => (strip, 0.0, 0.0, size.width / 2.0),
+        Zone::Start | Zone::End => {
+            let half = Length::px(size.width / 2.0);
+            let zero = Length::px(0.0);
+            let (start, end) = if zone == Zone::Start {
+                (zero, half)
+            } else {
+                (half, zero)
+            };
+            return EdgeValues::Logical {
+                top: Length::px(strip),
+                bottom: zero,
+                start,
+                end,
+            };
+        }
         Zone::Top => (strip, 0.0, size.height / 2.0, 0.0),
         Zone::Bottom => (size.height / 2.0 + strip, 0.0, 0.0, 0.0),
     };
@@ -153,4 +168,5 @@ fn rect(size: Size, zone: Zone) -> Edges<Length> {
         bottom: Length::px(bottom),
         left: Length::px(left),
     }
+    .into()
 }

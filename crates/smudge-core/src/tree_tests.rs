@@ -48,7 +48,8 @@ fn removing_an_absolute_child_keeps_its_parent_in_the_layout_tree() {
         right: Length::Auto,
         bottom: Length::Auto,
         left: Length::px(3.0),
-    };
+    }
+    .into();
     let child = tree.insert(Some(holder), Box::new(Empty), absolute);
 
     let viewport = Size {
@@ -84,7 +85,11 @@ fn removing_an_absolute_child_keeps_its_parent_right_aligned() {
     let mut absolute_style = Style::default();
     absolute_style.layout.position = Position::Absolute;
     absolute_style.layout.width = Length::px(10.0);
-    absolute_style.layout.inset.left = Length::px(4.0);
+    absolute_style
+        .layout
+        .inset
+        .make_physical(crate::style::WritingDirection::LeftToRight)
+        .left = Length::px(4.0);
     let absolute = tree.insert(Some(parent), Box::new(Empty), absolute_style);
     let viewport = Size {
         width: 100.0,
@@ -110,7 +115,11 @@ fn an_absolute_child_moves_into_its_new_containing_block() {
     let second = tree.insert(Some(root), Box::new(Empty), holder);
     let mut absolute = Style::default();
     absolute.layout.position = Position::Absolute;
-    absolute.layout.inset.left = Length::px(3.0);
+    absolute
+        .layout
+        .inset
+        .make_physical(crate::style::WritingDirection::LeftToRight)
+        .left = Length::px(3.0);
     absolute.layout.width = Length::px(4.0);
     let child = tree.insert(Some(first), Box::new(Empty), absolute);
 
@@ -699,7 +708,9 @@ fn a_tree_node_keeps_its_size() {
         0
     };
     let size = std::mem::size_of::<super::Node>();
-    assert!(size <= 1856 + devtools, "a node takes {size} bytes");
+    // The base and resolved styles each keep the physical/logical form
+    // for five properties. Allow exactly the 64 bytes this adds, not more.
+    assert!(size <= 1920 + devtools, "a node takes {size} bytes");
 }
 
 #[test]

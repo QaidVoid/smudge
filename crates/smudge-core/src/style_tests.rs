@@ -11,8 +11,8 @@ fn to_taffy_converts_px_percent_and_auto() {
         height: Length::px(30.0),
         min_width: Length::pct(25.0),
         max_height: Length::px(120.0),
-        padding: Edges::xy(Length::px(4.0).into(), Length::pct(10.0).into()),
-        margin: Edges::all(Length::auto().into()),
+        padding: Edges::xy(Length::px(4.0).into(), Length::pct(10.0).into()).into(),
+        margin: Edges::all(Length::auto().into()).into(),
         ..LayoutProps::default()
     };
 
@@ -74,7 +74,7 @@ fn default_layout_props_map_to_a_flex_row() {
 #[test]
 fn automatic_padding_becomes_zero_and_gap_maps_to_lengths() {
     let props = LayoutProps {
-        padding: Edges::all(Length::auto().into()),
+        padding: Edges::all(Length::auto().into()).into(),
         gap: (Size {
             width: 7.0,
             height: 3.0,
@@ -107,7 +107,7 @@ fn a_row_with_padding_and_gap_lays_out_its_children() {
         direction: Direction::Row,
         width: Length::px(100.0),
         height: Length::px(40.0),
-        padding: Edges::all(Length::px(10.0).into()),
+        padding: Edges::all(Length::px(10.0).into()).into(),
         gap: (Size {
             width: 5.0,
             height: 0.0,

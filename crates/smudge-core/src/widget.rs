@@ -327,6 +327,8 @@ pub struct PaintCx<'a> {
     pub content: Rect,
     /// The node's resolved style.
     pub style: &'a Style,
+    /// The logical direction used to project this node's style.
+    pub writing_direction: crate::style::WritingDirection,
     /// The direct paint parent's optional text color, sampled for this frame.
     /// Filled only when [`Widget::uses_parent_text_color`] opts in. An overlay
     /// root has no paint parent, even though events may bubble to its host.
@@ -358,6 +360,22 @@ impl<'a> PaintCx<'a> {
     /// Returns the focused stop when it should display a keyboard focus ring.
     pub fn focused_stop(&self) -> Option<usize> {
         self.focused_stop
+    }
+
+    /// Resolves this node's logical corners and theme radii for painting.
+    pub fn corner_radii(&self) -> crate::geometry::Corners {
+        self.style
+            .paint
+            .corner_radius
+            .resolve(self.writing_direction, self.theme)
+    }
+
+    /// Returns the physical border widths used by this node's layout.
+    pub fn border_widths(&self) -> crate::style::Edges<f32> {
+        self.style
+            .layout
+            .border_width
+            .resolve(self.writing_direction)
     }
 
     /// Builds a paint context for calling a widget's paint methods without an app.
@@ -395,6 +413,7 @@ impl<'a> PaintCx<'a> {
             content,
             style,
             parent_text_color: None,
+            writing_direction: crate::style::WritingDirection::LeftToRight,
             theme,
             now,
             reduced_motion,
@@ -442,18 +461,18 @@ impl Widget for Panel {
         if let Some(background) = &paint.background {
             out.push(PaintOp::FillRect {
                 rect: cx.rect,
-                radius: paint.corner_radius.resolve(cx.theme),
+                radius: cx.corner_radii(),
                 color: background.resolve(cx.theme),
             });
         }
         if let Some(border) = &paint.border_color {
-            let widths = cx.style.layout.border_width;
+            let widths = cx.border_widths();
             let sides = [widths.top, widths.right, widths.bottom, widths.left];
             if !sides.iter().any(|side| *side > 0.0) {
                 return;
             }
             let rect = cx.rect;
-            let radius = paint.corner_radius.resolve(cx.theme);
+            let radius = cx.corner_radii();
             let color = border.resolve(cx.theme);
             if let Some(dash) = &paint.border_dash {
                 let width = sides.into_iter().fold(0.0, f32::max);

@@ -169,7 +169,7 @@ fn painted(background: Option<Color>, text: Option<Color>, radius: f32) -> Style
     let mut style = Style::default();
     style.paint.background = background.map(ColorValue::Literal);
     style.paint.text_color = text.map(ColorValue::Literal);
-    style.paint.corner_radius = CornerRadii::all(radius);
+    style.paint.corner_radius = CornerRadii::all(radius).into();
     style
 }
 

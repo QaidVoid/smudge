@@ -16,17 +16,18 @@ fn only_the_properties_that_differ_from_the_default_are_listed() {
         right: Length::Px(8.0).into(),
         bottom: Length::Px(4.0).into(),
         left: Length::Px(8.0).into(),
-    };
+    }
+    .into();
     style.layout.gap = Spacing {
         width: Length::Px(6.0).into(),
         height: Length::Px(2.0).into(),
     };
-    style.layout.border_width = Edges::all(1.0);
+    style.layout.border_width = Edges::all(1.0).into();
     style.layout.align_self = Some(Align::Center);
     style.paint.background = Some(Color::rgba(16, 32, 48, 128).into());
     style.paint.text_color = Some(ColorToken::ACCENT.into());
     style.paint.underline = true;
-    style.paint.corner_radius = CornerRadii::all(6.0);
+    style.paint.corner_radius = CornerRadii::all(6.0).into();
     assert_eq!(
         style_lines(&style),
         [
@@ -49,13 +50,14 @@ fn spacing_lines_show_the_token_name_alongside_literal_values() {
     let mut style = Style::default();
     let small = SpaceToken::SMALL;
     let medium = SpaceToken::MEDIUM;
-    style.layout.padding = Edges::all(small.into());
+    style.layout.padding = Edges::all(small.into()).into();
     style.layout.margin = Edges {
         top: medium.into(),
         right: Length::Percent(5.0).into(),
         bottom: medium.into(),
         left: Length::Percent(5.0).into(),
-    };
+    }
+    .into();
     style.layout.gap = Spacing {
         width: small.into(),
         height: Length::Px(4.0).into(),

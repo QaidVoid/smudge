@@ -12,6 +12,7 @@ fn group(panels: &[&str], active: &str) -> DockNode {
 fn split(direction: Direction, ratio: f32, first: DockNode, second: DockNode) -> DockNode {
     DockNode::Split {
         direction,
+        inline_order: false,
         ratio,
         first: Box::new(first),
         second: Box::new(second),

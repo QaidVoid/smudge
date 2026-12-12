@@ -673,3 +673,101 @@ fn a_top_right_host_stacks_the_newest_toast_at_the_top() {
     assert!(new.y0 < 50.0 && new.x0 > 200.0, "at the top right: {new:?}");
     assert!(old.x0 > 200.0, "on the right: {old:?}");
 }
+
+#[test]
+fn a_physical_toast_corner_keeps_unequal_width_cards_aligned_after_a_direction_change() {
+    use smudge_core::semantics::Role;
+    use smudge_core::style::WritingDirection;
+
+    let (mut harness, toasts) = scene();
+    let short = "Toast short";
+    let long = "Toast wide enough to test the right edge with the other toast";
+    toasts.show_toast(Toast::new(short).on_press(|| {}));
+    toasts.show_toast(Toast::new(long).on_press(|| {}));
+    harness.settle();
+    let bounds = |harness: &mut Harness, name| {
+        harness
+            .app()
+            .semantics_nodes()
+            .into_iter()
+            .find(|node| node.role == Role::Button && node.label.as_deref() == Some(name))
+            .expect("the toast card is visible")
+            .bounds
+    };
+    let short_ltr = bounds(&mut harness, short);
+    let long_ltr = bounds(&mut harness, long);
+    assert!(short_ltr.width() < long_ltr.width());
+    assert_eq!(short_ltr.x1, long_ltr.x1);
+    harness
+        .app()
+        .set_writing_direction(WritingDirection::RightToLeft);
+    harness.settle();
+    let short_rtl = bounds(&mut harness, short);
+    let long_rtl = bounds(&mut harness, long);
+    assert_eq!(short_rtl.x1, long_rtl.x1);
+    assert_eq!(short_rtl.x1, short_ltr.x1);
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn gaps_between_toast_cards_pass_clicks_through_in_both_directions() {
+    use smudge_core::semantics::Role;
+    use smudge_core::style::{WritingDirection, px};
+    use smudge_core::widget::panel;
+
+    TextSystem::bundled_only().install();
+    let toasts = Toasts::new();
+    let host = toasts.clone();
+    let page_presses = Rc::new(Cell::new(0usize));
+    let on_page = page_presses.clone();
+    let (card_presses, on_card) = counter();
+    toasts.show_toast(Toast::new("First toast").on_press(on_card));
+    toasts.show_toast(Toast::new("Second toast").on_press(|| {}));
+    let mut harness = Harness::new(400.0, 300.0, 1.0, move || {
+        let on_page = on_page.clone();
+        panel()
+            .width(px(400.0))
+            .height(px(300.0))
+            .on_press(move || on_page.set(on_page.get() + 1))
+            .child(toast_host(&host))
+    });
+    for (index, direction) in [WritingDirection::LeftToRight, WritingDirection::RightToLeft]
+        .into_iter()
+        .enumerate()
+    {
+        harness.app().set_writing_direction(direction);
+        harness.settle();
+        let mut cards: Vec<_> = harness
+            .app()
+            .semantics_nodes()
+            .into_iter()
+            .filter(|node| {
+                node.role == Role::Button
+                    && node.label.as_deref().is_some_and(|s| s.ends_with(" toast"))
+            })
+            .map(|node| node.bounds)
+            .collect();
+        assert_eq!(cards.len(), 2);
+        cards.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+        let (upper, lower) = (cards[0], cards[1]);
+        assert!(upper.y1 < lower.y0);
+        harness.click(Point {
+            x: (upper.x0.max(lower.x0) + upper.x1.min(lower.x1)) / 2.0,
+            y: (upper.y1 + lower.y0) / 2.0,
+        });
+        assert_eq!(page_presses.get(), index + 1, "gap in {direction:?}");
+        assert_eq!(card_presses.get(), 0);
+    }
+    let first = harness
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.role == Role::Button && node.label.as_deref() == Some("First toast"))
+        .expect("the first toast remained open")
+        .bounds;
+    harness.click(Point {
+        x: (first.x0 + first.x1) / 2.0,
+        y: (first.y0 + first.y1) / 2.0,
+    });
+    assert_eq!((page_presses.get(), card_presses.get()), (2, 1));
+}

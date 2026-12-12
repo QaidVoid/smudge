@@ -185,6 +185,8 @@ pub(crate) struct Handlers {
     /// [`on_press`](Self::on_press) handler, which is how a button fires from
     /// the keyboard.
     pub(crate) activate_on_keys: bool,
+    /// Report drag moves as window-space displacement from the press.
+    pub(crate) drag_delta: bool,
     /// How the arrow keys move the focus among the focusable nodes inside
     /// this one, when they do.
     pub(crate) arrows: Option<ArrowNav>,
@@ -1547,6 +1549,7 @@ impl WidgetTree {
                 .button_holders
                 .iter()
                 .any(|(button, _)| *button == PointerButton::Primary);
+        let began_at = drag.began_at;
         let mut taken = false;
         for id in drag.observers.clone() {
             if self
@@ -1558,6 +1561,11 @@ impl WidgetTree {
             }
             let step = if taken {
                 Drag::Taken
+            } else if self.nodes[id].handlers.drag_delta {
+                Drag::Moved(Point {
+                    x: position.x - began_at.x,
+                    y: position.y - began_at.y,
+                })
             } else {
                 Drag::Moved(self.local_position(id, position))
             };
@@ -1893,7 +1901,11 @@ impl WidgetTree {
                 .unwrap_or(crate::theme::ColorValue::Token(
                     crate::theme::ColorToken::SURFACE,
                 )),
-            corners: node.resolved.paint.corner_radius,
+            corners: node
+                .resolved
+                .paint
+                .corner_radius
+                .physical(node.resolved_direction),
             size: crate::geometry::Size {
                 width: node.rect.width(),
                 height: node.rect.height(),

@@ -724,3 +724,35 @@ fn the_text_sections_first_tab_stops_at_its_link_then_the_name_field() {
     assert_eq!(field.role, Role::TextInput);
     assert_eq!(field.value.as_deref(), Some("Ada Lovelace"));
 }
+
+#[test]
+fn the_asymmetric_values_in_the_right_to_left_light_theme() {
+    let state = Gallery::new();
+    let mut harness = mount(
+        &state,
+        Theme::light(),
+        SECTION_WIDTH,
+        390.0,
+        view::values_section,
+    );
+    harness
+        .app()
+        .set_writing_direction(WritingDirection::RightToLeft);
+    harness.frame();
+    harness.assert_matches_full_repaint();
+    assert_binary_snapshot!(".png", harness.png());
+}
+
+#[test]
+fn a_start_aligned_menu_in_the_right_to_left_dark_theme() {
+    let state = Gallery::new();
+    let mut harness = specimen_harness(&state, Theme::dark(), 320.0, 205.0, view::menu_specimen);
+    harness
+        .app()
+        .set_writing_direction(WritingDirection::RightToLeft);
+    harness.frame();
+    let anchor = press_center(&mut harness);
+    assert_overlay_outside(&harness, anchor, Theme::dark());
+    harness.assert_matches_full_repaint();
+    assert_binary_snapshot!(".png", harness.png());
+}

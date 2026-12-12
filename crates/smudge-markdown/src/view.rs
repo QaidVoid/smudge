@@ -10,7 +10,7 @@ use smudge_core::geometry::{Point, Rect, Size};
 use smudge_core::path::{LineCap, LineJoin, Path, Stroke};
 use smudge_core::reactive::{Memo, Owner, RenderEffect, RwSignal, prelude::*};
 use smudge_core::semantics::{Announcer, Politeness, Role};
-use smudge_core::style::{Align, Display, Edges, Justify, Track, TrackSize, pct, px};
+use smudge_core::style::{Align, Display, EdgeValues, Justify, Track, TrackSize, pct, px};
 use smudge_core::theme::{ColorToken, RadiusToken};
 use smudge_core::widget::{Panel, panel};
 use smudge_core::window;
@@ -666,9 +666,11 @@ fn notes_view(
                         Rc::from([Span::link(BACK, move || back.go(Jump::Reference(number)))])
                     })
                     .shrink(0.0)
-                    .padding_edges(Edges {
-                        right: SCROLLBAR_WIDTH,
-                        ..Edges::all(0.0)
+                    .padding_edges(EdgeValues::Logical {
+                        top: 0.0,
+                        bottom: 0.0,
+                        start: 0.0,
+                        end: SCROLLBAR_WIDTH,
                     }),
                 )
                 .reveal(move || reveal.reveal(|jump| jump == Jump::Definition(number)))

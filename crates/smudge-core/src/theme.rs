@@ -313,6 +313,99 @@ impl From<Corners> for CornerRadii {
     }
 }
 
+/// Radii with either physical corner names or block/inline logical names.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum CornerValues {
+    /// The physical top-left, top-right, bottom-right and bottom-left.
+    Physical(CornerRadii),
+    /// The four logical corners, named in block, then inline order.
+    Logical {
+        /// Top inline start.
+        start_start: RadiusValue,
+        /// Top inline end.
+        start_end: RadiusValue,
+        /// Bottom inline start.
+        end_start: RadiusValue,
+        /// Bottom inline end.
+        end_end: RadiusValue,
+    },
+}
+
+impl Default for CornerValues {
+    fn default() -> Self {
+        Self::Physical(CornerRadii::default())
+    }
+}
+
+impl CornerValues {
+    /// Makes every corner the same, independently of writing direction.
+    pub fn all(radius: impl Into<RadiusValue>) -> Self {
+        Self::Physical(CornerRadii::all(radius))
+    }
+
+    /// Projects the corner names into physical space without resolving tokens.
+    pub fn physical(self, direction: crate::style::WritingDirection) -> CornerRadii {
+        use crate::style::WritingDirection;
+        match self {
+            Self::Physical(radii) => radii,
+            Self::Logical {
+                start_start,
+                start_end,
+                end_start,
+                end_end,
+            } => match direction {
+                WritingDirection::LeftToRight => CornerRadii {
+                    top_left: start_start,
+                    top_right: start_end,
+                    bottom_left: end_start,
+                    bottom_right: end_end,
+                },
+                WritingDirection::RightToLeft => CornerRadii {
+                    top_left: start_end,
+                    top_right: start_start,
+                    bottom_left: end_end,
+                    bottom_right: end_start,
+                },
+            },
+        }
+    }
+
+    /// Produces the physical corners in logical pixels for this node.
+    pub fn resolve(self, direction: crate::style::WritingDirection, theme: &Theme) -> Corners {
+        self.physical(direction).resolve(theme)
+    }
+}
+
+impl From<CornerRadii> for CornerValues {
+    fn from(radii: CornerRadii) -> Self {
+        Self::Physical(radii)
+    }
+}
+
+impl From<Corners> for CornerValues {
+    fn from(radii: Corners) -> Self {
+        Self::Physical(radii.into())
+    }
+}
+
+impl From<RadiusValue> for CornerValues {
+    fn from(radius: RadiusValue) -> Self {
+        Self::all(radius)
+    }
+}
+
+impl From<RadiusToken> for CornerValues {
+    fn from(radius: RadiusToken) -> Self {
+        Self::all(radius)
+    }
+}
+
+impl From<f32> for CornerValues {
+    fn from(radius: f32) -> Self {
+        Self::all(radius)
+    }
+}
+
 /// The name of a spacing value in a [`Theme`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SpaceToken(

@@ -29,7 +29,9 @@ use smudge_core::input::{Drag, Handled};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, Semantics};
-use smudge_core::style::{Align, Direction, Edges, Length, Overflow, WritingDirection, pct, px};
+use smudge_core::style::{
+    Align, Direction, EdgeValues, Length, Overflow, WritingDirection, pct, px,
+};
 use smudge_core::theme::ColorToken;
 use smudge_core::timer::{TimerHandle, every};
 use smudge_core::tree::Dirty;
@@ -258,7 +260,7 @@ impl Widget for ScrollView {
     }
 
     fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
-        let border = cx.style.layout.border_width;
+        let border = cx.border_widths();
         let visible = finite(cx.content.height());
         report(
             &self.chrome.viewport,
@@ -1264,17 +1266,15 @@ fn thumb(chrome: Rc<ScrollChrome>, along: Along) -> Element<Panel> {
         } else {
             0.0
         };
-        let rtl = corner_chrome.rtl();
-        let (mut left, mut right) = match along {
+        let (start, end) = match along {
             Along::Y => (Length::Auto, px(0.0)),
             Along::X => (px(0.0), px(corner)),
         };
-        if rtl {
-            std::mem::swap(&mut left, &mut right);
-        }
-        Edges {
-            left,
-            right,
+        // The track can pin its own direction LTR for physical thumb math.
+        // The placement around the view still follows the owning scroll.
+        EdgeValues::Logical {
+            start,
+            end,
             top: if along == Along::Y {
                 px(0.0)
             } else {
@@ -1286,6 +1286,7 @@ fn thumb(chrome: Rc<ScrollChrome>, along: Along) -> Element<Panel> {
                 px(0.0)
             },
         }
+        .resolve(corner_chrome.direction.get())
     });
     let track = match along {
         Along::Y => track

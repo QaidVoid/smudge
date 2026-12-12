@@ -161,7 +161,7 @@ fn tags() {
     let tags = row()
         .gap(6.0)
         .style_children(|style| {
-            style.layout.padding = Edges::all(SpaceToken::SMALL.into());
+            style.layout.padding = Edges::all(SpaceToken::SMALL.into()).into();
             style.paint.background = Some(ColorToken::SURFACE_HOVER.into());
         })
         .children(["rust", "gui", "cpu"].map(label));

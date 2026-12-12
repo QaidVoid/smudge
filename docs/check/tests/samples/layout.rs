@@ -132,3 +132,25 @@ fn pinned() {
         .child(label("Grows as it wraps"))
         .child(label("Stays 100 pixels down"));
 }
+
+
+#[test]
+fn logical_edges_and_corners() {
+    use smudge::prelude::*;
+
+    let card = panel()
+        .padding_edges(EdgeValues::Logical {
+            top: 8.0,
+            bottom: 8.0,
+            start: 16.0,
+            end: 6.0,
+        })
+        .corner_radii(CornerValues::Logical {
+            start_start: 12.0.into(),
+            start_end: 4.0.into(),
+            end_start: 12.0.into(),
+            end_end: 4.0.into(),
+        })
+        .child(label("Starts on the leading edge"));
+    drop(card);
+}

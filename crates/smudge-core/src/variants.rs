@@ -40,8 +40,10 @@
 use std::rc::Rc;
 
 use crate::geometry::Size;
-use crate::style::{Align, Direction, Edges, Justify, Length, Overflow, Position, Style};
-use crate::theme::{ColorValue, CornerRadii, LengthValue, RadiusValue, Spacing};
+use crate::style::{
+    Align, Direction, EdgeValues, Edges, Justify, Length, Overflow, Position, Style,
+};
+use crate::theme::{ColorValue, CornerValues, LengthValue, RadiusValue, Spacing};
 
 use crate::tree::interaction::Interaction;
 
@@ -132,7 +134,7 @@ impl PatchBuilder {
     /// Sets the same padding on all four sides from a length or a theme token.
     pub fn padding(self, padding: impl Into<LengthValue>) -> Self {
         let padding = padding.into();
-        self.push(move |style| style.layout.padding = Edges::all(padding))
+        self.push(move |style| style.layout.padding = Edges::all(padding).into())
     }
 
     /// Sets the horizontal padding from `width` and the vertical padding from
@@ -140,14 +142,26 @@ impl PatchBuilder {
     pub fn padding_xy(self, padding: impl Into<Spacing>) -> Self {
         let padding = padding.into();
         self.push(move |style| {
-            style.layout.padding = Edges::xy(padding.width, padding.height);
+            style.layout.padding = Edges::xy(padding.width, padding.height).into();
         })
     }
 
     /// Sets the same margin on all four sides from a length or a theme token.
     pub fn margin(self, margin: impl Into<LengthValue>) -> Self {
         let margin = margin.into();
-        self.push(move |style| style.layout.margin = Edges::all(margin))
+        self.push(move |style| style.layout.margin = Edges::all(margin).into())
+    }
+
+    /// Sets physical or logical per-side padding in logical pixels.
+    pub fn padding_edges(self, padding: impl Into<EdgeValues<f32>>) -> Self {
+        let padding = padding.into().map(|value| Length::px(value).into());
+        self.push(move |style| style.layout.padding = padding)
+    }
+
+    /// Sets physical or logical per-side margins in logical pixels.
+    pub fn margin_edges(self, margin: impl Into<EdgeValues<f32>>) -> Self {
+        let margin = margin.into().map(|value| Length::px(value).into());
+        self.push(move |style| style.layout.margin = margin)
     }
 
     /// Sets the space between adjacent children using lengths or theme tokens.
@@ -222,14 +236,21 @@ impl PatchBuilder {
 
     /// Sets the offsets from the containing block's edges. This takes part in
     /// layout.
-    pub fn inset(self, inset: Edges<Length>) -> Self {
+    pub fn inset(self, inset: impl Into<EdgeValues<Length>>) -> Self {
+        let inset = inset.into();
         self.push(move |style| style.layout.inset = inset)
     }
 
     /// Sets the border width, the same on all four sides. This takes part in
     /// layout, because the border takes space away from the content.
     pub fn border(self, width: f32) -> Self {
-        self.push(move |style| style.layout.border_width = Edges::all(width))
+        self.push(move |style| style.layout.border_width = Edges::all(width).into())
+    }
+
+    /// Sets a physical or logical border thickness for each side.
+    pub fn border_edges(self, widths: impl Into<EdgeValues<f32>>) -> Self {
+        let widths = widths.into();
+        self.push(move |style| style.layout.border_width = widths)
     }
 
     /// Clips the children to the node's bounds. This takes part in layout.
@@ -289,7 +310,13 @@ impl PatchBuilder {
     /// the theme that is current when the node paints.
     pub fn corner_radius(self, radius: impl Into<RadiusValue>) -> Self {
         let radius = radius.into();
-        self.push(move |style| style.paint.corner_radius = CornerRadii::all(radius))
+        self.push(move |style| style.paint.corner_radius = CornerValues::all(radius))
+    }
+
+    /// Sets each radius with physical or logical corner names.
+    pub fn corner_radii(self, radii: impl Into<CornerValues>) -> Self {
+        let radii = radii.into();
+        self.push(move |style| style.paint.corner_radius = radii)
     }
 
     /// Sets how opaque the node and everything under it draw, from 0.0 to

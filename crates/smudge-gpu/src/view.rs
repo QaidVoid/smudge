@@ -81,7 +81,7 @@ impl Widget for GpuView {
     /// corners like an image.
     fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
         smudge_core::widget::Panel.paint(cx, out);
-        let radius = cx.style.paint.corner_radius.resolve(cx.theme);
+        let radius = cx.corner_radii();
         let left = cx.content.x0 - cx.rect.x0;
         let top = cx.content.y0 - cx.rect.y0;
         let right = cx.rect.x1 - cx.content.x1;

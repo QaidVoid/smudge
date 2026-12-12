@@ -245,6 +245,8 @@ impl State {
             Zone::Center => "into the group with",
             Zone::Left => "to the left of",
             Zone::Right => "to the right of",
+            Zone::Start => "toward the start of",
+            Zone::End => "toward the end of",
             Zone::Top => "above",
             Zone::Bottom => "below",
         };
@@ -509,6 +511,7 @@ enum Kind {
     Empty,
     Group,
     Row,
+    InlineRow,
     Column,
 }
 
@@ -522,8 +525,13 @@ fn position(path: GroupPath, state: Rc<State>, store: KeepAlive) -> Element<Slot
                 Some(DockNode::Group { .. }) => Some(Kind::Group),
                 Some(DockNode::Split {
                     direction: Direction::Row,
+                    inline_order,
                     ..
-                }) => Some(Kind::Row),
+                }) => Some(if *inline_order {
+                    Kind::InlineRow
+                } else {
+                    Kind::Row
+                }),
                 Some(DockNode::Split {
                     direction: Direction::Column,
                     ..
@@ -538,15 +546,16 @@ fn position(path: GroupPath, state: Rc<State>, store: KeepAlive) -> Element<Slot
         move |kind| match kind {
             Kind::Empty => empty_group(Rc::clone(&state)),
             Kind::Group => group(path.clone(), Rc::clone(&state), store.clone()),
-            Kind::Row | Kind::Column => split_group(
+            Kind::Row | Kind::InlineRow | Kind::Column => split_group(
                 path.clone(),
                 Rc::clone(&state),
                 store.clone(),
-                if kind == Kind::Row {
-                    Direction::Row
-                } else {
+                if kind == Kind::Column {
                     Direction::Column
+                } else {
+                    Direction::Row
                 },
+                kind == Kind::InlineRow,
             ),
         },
     ))
@@ -666,6 +675,7 @@ fn split_group(
     state: Rc<State>,
     store: KeepAlive,
     direction: Direction,
+    inline_order: bool,
 ) -> AnyElement {
     let canonical_state = Rc::clone(&state);
     let canonical_path = path.clone();
@@ -708,10 +718,10 @@ fn split_group(
     let pane_direction = state.direction.clone();
     let first = position(first_path, Rc::clone(&state), store.clone());
     let second = position(second_path, state, store);
-    let split = if direction == Direction::Row {
+    let split = if direction == Direction::Row && !inline_order {
         physical_row_split(first, second, pane_direction)
     } else {
-        split(direction, first, second)
+        split(direction, first, second).writing_direction(move || pane_direction.get())
     };
     split
         .ratio(ratio)

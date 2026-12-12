@@ -10,13 +10,14 @@ use taffy::{
     AvailableSpace as TaffySpace, LayoutInput, LayoutOutput, ResolveOrZero, Size as TaffySize,
 };
 
-use crate::geometry::{Point, Rect, Size};
+use crate::geometry::{Corners, Point, Rect, Size};
 use crate::reactive::{Read, RwSignal};
 use crate::style::{Length, Overflow, Position, WritingDirection, bounded_or};
 use crate::widget::{AvailableSpace, MeasureInput};
 
 use super::overlay::Placement;
-use super::{Dirty, PaintedBounds, WidgetId, WidgetTree};
+use super::paint_pass::inner_radii;
+use super::{DirectionClip, Dirty, PaintedBounds, WidgetId, WidgetTree};
 
 /// Converts the engine's space variant to the type a widget's measure sees.
 fn from_engine(space: TaffySpace) -> AvailableSpace {
@@ -786,6 +787,35 @@ impl WidgetTree {
         node.paint_shift = shift;
         node.paint_rect = paint_rect;
         node.paint_content = paint_content;
+        // A direction update can reflect the inner border before the paint
+        // pass runs. Give layout's hit tests coherent radii with that new
+        // rectangle, using the last painted sample of any moving spring.
+        if node.direction_clip != DirectionClip::Idle && !clip.is_empty() {
+            let current = if self.reduced_motion {
+                &node.resolved
+            } else {
+                node.transition
+                    .as_ref()
+                    .map_or(&node.resolved, |motion| motion.animated())
+            };
+            let radii = if overflow.clips() {
+                inner_radii(
+                    current
+                        .paint
+                        .corner_radius
+                        .resolve(node.resolved_direction, &self.theme),
+                    paint_rect,
+                    inset(paint_rect, layout.border),
+                )
+            } else {
+                Corners::ZERO
+            };
+            if radii != node.clip_radii {
+                node.clip_radii = radii;
+                node.direction_clip = DirectionClip::Changed;
+                self.subtree_changed.push(id);
+            }
+        }
         let repaint = repaint || (changed && node.stalled && node.shows());
         let frame = ChildFrame::new(
             paint_rect,

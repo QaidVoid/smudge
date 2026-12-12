@@ -88,10 +88,12 @@ fn layout(keys: &[&str], active: &str) -> DockLayout {
 fn nested_layout() -> DockLayout {
     DockLayout::new(DockNode::Split {
         direction: Direction::Row,
+        inline_order: false,
         ratio: 0.3,
         first: Box::new(group(&["Files"], "Files")),
         second: Box::new(DockNode::Split {
             direction: Direction::Column,
+            inline_order: false,
             ratio: 0.6,
             first: Box::new(group(&["Editor", "Search"], "Editor")),
             second: Box::new(group(&["Log"], "Log")),
@@ -130,6 +132,7 @@ fn banded(width: f32, height: f32) -> (Harness, RwSignal<DockLayout>) {
 fn split_layout() -> DockLayout {
     DockLayout::new(DockNode::Split {
         direction: Direction::Row,
+        inline_order: false,
         ratio: 0.5,
         first: Box::new(group(&["One"], "One")),
         second: Box::new(group(&["Two"], "Two")),
@@ -361,6 +364,7 @@ fn moves_reorders_and_layout_replacements_keep_panel_state_and_focus() {
     model.set(
         DockLayout::new(DockNode::Split {
             direction: Direction::Column,
+            inline_order: false,
             ratio: 0.45,
             first: Box::new(group(&["One"], "One")),
             second: Box::new(group(&["Two", "Three"], "Two")),
@@ -537,6 +541,7 @@ fn closing_active_tabs_selects_neighbors_then_collapses_the_group_without_rebuil
     let model = RwSignal::new(
         DockLayout::new(DockNode::Split {
             direction: Direction::Row,
+            inline_order: false,
             ratio: 0.5,
             first: Box::new(group(&["One", "Two", "Three"], "Two")),
             second: Box::new(group(&["Four"], "Four")),
@@ -674,6 +679,7 @@ fn check_overflowing_tabs(direction: WritingDirection) {
     let model = RwSignal::new(
         DockLayout::new(DockNode::Split {
             direction: Direction::Row,
+            inline_order: false,
             ratio: 0.5,
             first: Box::new(DockNode::Group {
                 panels: keys("Left"),
@@ -747,6 +753,7 @@ fn moving_a_group_and_activating_its_tab_in_one_edit_reveals_the_new_tab() {
     let model = RwSignal::new(
         DockLayout::new(DockNode::Split {
             direction: Direction::Row,
+            inline_order: false,
             ratio: 0.5,
             first: Box::new(group(&["Left"], "Left")),
             second: Box::new(group(
@@ -954,6 +961,7 @@ fn assert_damage_within(report: &FrameReport, allowed: Rect) {
 fn a_drop_in_each_zone_gives_the_layout_move_panel_gives_and_keeps_panels_mounted() {
     let initial = DockLayout::new(DockNode::Split {
         direction: Direction::Row,
+        inline_order: false,
         ratio: 0.5,
         first: Box::new(group(&["One"], "One")),
         second: Box::new(group(&["Two", "Three"], "Two")),
@@ -1316,6 +1324,7 @@ fn a_drag_from_one_dock_never_lands_in_another() {
 fn a_hovering_drag_shows_a_translucent_accent_rectangle_for_each_zone() {
     let initial = DockLayout::new(DockNode::Split {
         direction: Direction::Row,
+        inline_order: false,
         ratio: 0.5,
         first: Box::new(group(&["One"], "One")),
         second: Box::new(group(&["Two", "Three"], "Two")),
@@ -2596,4 +2605,86 @@ fn a_tab_selected_while_hidden_is_revealed_when_the_strip_returns() {
     hidden.set(false);
     harness.frame();
     assert_selected_tab_revealed_on_this_frame(&mut harness, "Five");
+}
+
+#[test]
+fn logical_dock_split_follows_start_without_rebuilding_panes_or_rewriting_shares() {
+    let mut initial = layout(&["One", "Two"], "One");
+    initial
+        .move_panel("Two", &[], Zone::Start)
+        .expect("split at inline start");
+    initial
+        .set_ratio(&[], 0.36)
+        .expect("set the start pane width");
+    assert!(matches!(
+        initial.root(),
+        Some(DockNode::Split {
+            direction: Direction::Row,
+            inline_order: true,
+            ..
+        })
+    ));
+
+    let model = RwSignal::new(initial.clone());
+    let builds = Builds::default();
+    let mut harness = window(model.clone(), builds.clone());
+    let start = named(&mut harness, Role::Group, "Two");
+    let end = named(&mut harness, Role::Group, "One");
+    assert!(start.bounds.x1 <= end.bounds.x0);
+
+    harness
+        .app()
+        .set_writing_direction(WritingDirection::RightToLeft);
+    harness.settle();
+    let mirrored_start = named(&mut harness, Role::Group, "Two");
+    let mirrored_end = named(&mut harness, Role::Group, "One");
+    assert!(mirrored_end.bounds.x1 <= mirrored_start.bounds.x0);
+    assert_eq!((mirrored_start.id, mirrored_end.id), (start.id, end.id));
+    assert_eq!(mirrored_start.bounds.width(), start.bounds.width());
+    assert_eq!(model.get(), initial);
+    builds.assert_once(&["One", "Two"]);
+    harness.assert_matches_full_repaint();
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn logical_and_legacy_physical_rows_restore_their_original_order_kind()
+-> Result<(), serde_json::Error> {
+    let physical = split_layout();
+    let json = serde_json::to_string(&physical)?;
+    assert!(
+        !json.contains("InlineRow"),
+        "old physical saves keep their shape"
+    );
+    assert_eq!(serde_json::from_str::<DockLayout>(&json)?, physical);
+
+    let mut logical = layout(&["One", "Two"], "One");
+    logical
+        .move_panel("Two", &[], Zone::End)
+        .expect("split at inline end");
+    let json = serde_json::to_string(&logical)?;
+    assert!(json.contains("\"direction\":\"InlineRow\""));
+    assert_eq!(serde_json::from_str::<DockLayout>(&json)?, logical);
+    Ok(())
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn a_four_field_positional_legacy_split_keeps_its_wire_order() -> Result<(), serde_json::Error> {
+    let node: DockNode = serde_json::from_str(
+        r#"{"Split":["Row",0.3,{"Group":[["One"],"One"]},{"Group":[["Two"],"Two"]}]}"#,
+    )?;
+    let DockNode::Split {
+        direction,
+        inline_order,
+        ratio,
+        ..
+    } = node
+    else {
+        panic!("legacy split was not restored");
+    };
+    assert_eq!(direction, Direction::Row);
+    assert!(!inline_order);
+    assert_eq!(ratio, 0.3);
+    Ok(())
 }

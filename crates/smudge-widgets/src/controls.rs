@@ -14,7 +14,7 @@ use smudge_core::paint::PaintOp;
 use smudge_core::path::{LineCap, LineJoin, Path, PathPaint, Stroke};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Checked, Role, Semantics, ValueRange};
-use smudge_core::style::{Align, Edges, Justify, Length, WritingDirection, pct, px};
+use smudge_core::style::{Align, EdgeValues, Edges, Justify, Length, WritingDirection, pct, px};
 use smudge_core::theme::{ColorToken, ColorValue, RadiusToken, SpaceToken, Spacing};
 use smudge_core::timer::{self, TimerHandle};
 use smudge_core::tree::Dirty;
@@ -324,13 +324,7 @@ fn slider_on_track(
     // from the node's corner.
     let along = |x: f32| x - RING - TRACK_INSET;
     let (sized, spanned) = (value.clone(), range.clone());
-    let thumb_share = move || {
-        horizontal_position(
-            value_share(&sized, &spanned),
-            100.0,
-            slider_direction(&thumb_direction),
-        )
-    };
+    let thumb_share = move || value_share(&sized, &spanned);
 
     let set_at = {
         let (value, range, width) = (value.clone(), range.clone(), Rc::clone(&width));
@@ -415,19 +409,20 @@ fn slider_on_track(
     .child(
         panel()
             .absolute()
-            .inset(Edges {
-                left: Length::px(0.0),
-                right: Length::px(2.0 * TRACK_INSET),
+            .writing_direction(move || slider_direction(&thumb_direction))
+            .inset(EdgeValues::Logical {
+                start: Length::px(0.0),
+                end: Length::px(2.0 * TRACK_INSET),
                 top: Length::px(0.0),
                 bottom: Length::px(0.0),
             })
             .child(
                 panel()
                     .absolute()
-                    .inset(move || Edges {
-                        left: Length::Percent(thumb_share()),
+                    .inset(move || EdgeValues::Logical {
+                        start: Length::Percent(thumb_share()),
                         top: Length::px(0.0),
-                        right: Length::Auto,
+                        end: Length::Auto,
                         bottom: Length::Auto,
                     })
                     .width(px(2.0 * TRACK_INSET))
@@ -473,10 +468,10 @@ fn range_thumb(
 ) -> Element<Panel> {
     panel()
         .absolute()
-        .inset(move || Edges {
-            left: Length::Percent(share()),
+        .inset(move || EdgeValues::Logical {
+            start: Length::Percent(share()),
             top: px(0.0),
-            right: Length::Auto,
+            end: Length::Auto,
             bottom: Length::Auto,
         })
         .width(px(2.0 * TRACK_INSET))
@@ -618,14 +613,8 @@ impl IntoElement for RangeSlider {
             move || share(false)
         };
         let high_share = move || share(true);
-        let low_lane = {
-            let (share, direction) = (low_share.clone(), direction.clone());
-            move || horizontal_position(share(), 100.0, direction.get())
-        };
-        let high_lane = {
-            let (share, direction) = (high_share.clone(), direction.clone());
-            move || horizontal_position(share(), 100.0, direction.get())
-        };
+        let low_lane = low_share.clone();
+        let high_lane = high_share.clone();
         let place = {
             let (low, high, range, width) =
                 (low.clone(), high.clone(), range.clone(), Rc::clone(&width));
@@ -821,20 +810,11 @@ impl IntoElement for RangeSlider {
                 .child(
                     panel()
                         .absolute()
-                        .inset(move || {
-                            let (start, end) = (low_share(), 100.0 - high_share());
-                            let (left, right) = if direction.get() == WritingDirection::RightToLeft
-                            {
-                                (end, start)
-                            } else {
-                                (start, end)
-                            };
-                            Edges {
-                                left: Length::Percent(left),
-                                right: Length::Percent(right),
-                                top: px(0.0),
-                                bottom: px(0.0),
-                            }
+                        .inset(move || EdgeValues::Logical {
+                            start: Length::Percent(low_share()),
+                            end: Length::Percent(100.0 - high_share()),
+                            top: px(0.0),
+                            bottom: px(0.0),
                         })
                         .corner_radius(2.0)
                         .background(ColorToken::ACCENT),
@@ -843,9 +823,9 @@ impl IntoElement for RangeSlider {
         .child(
             panel()
                 .absolute()
-                .inset(Edges {
-                    left: px(0.0),
-                    right: px(2.0 * TRACK_INSET),
+                .inset(EdgeValues::Logical {
+                    start: px(0.0),
+                    end: px(2.0 * TRACK_INSET),
                     top: px(0.0),
                     bottom: px(0.0),
                 })
@@ -1283,11 +1263,11 @@ impl IntoElement for NumberField {
             .child(
                 column()
                     .width(px(18.0))
-                    .border_edges(Edges {
+                    .border_edges(EdgeValues::Logical {
                         top: 0.0,
-                        right: 0.0,
                         bottom: 0.0,
-                        left: 1.0,
+                        start: 1.0,
+                        end: 0.0,
                     })
                     .border_color(ColorToken::BORDER)
                     .child(stepper(Shape::Up, 1.0))

@@ -22,7 +22,7 @@ use smudge_core::paint::PaintOp;
 use smudge_core::path::Path;
 use smudge_core::reactive::{Memo, RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SortDirection};
-use smudge_core::style::{Align, Direction, Edges, Justify, Length, WritingDirection, px};
+use smudge_core::style::{Align, Direction, EdgeValues, Justify, Length, WritingDirection, px};
 use smudge_core::theme::{ColorToken, ColorValue, SpaceToken, Spacing};
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use smudge_core::window::Cursor;
@@ -326,6 +326,7 @@ where
         let horizontal = horizontal.clone();
         let direction = signal(WritingDirection::LeftToRight);
         let offset_direction = direction.clone();
+        let resize_direction = direction.clone();
         Element::new(TableHeader(direction))
             .row()
             .shrink(0.0)
@@ -340,12 +341,9 @@ where
                 },
                 y: 0.0,
             })
-            .children(
-                columns
-                    .iter()
-                    .enumerate()
-                    .map(|(index, column)| header_cell(index, column, &widths, &sort)),
-            )
+            .children(columns.iter().enumerate().map(|(index, column)| {
+                header_cell(index, column, &widths, &sort, &resize_direction)
+            }))
     };
 
     let list_view = current_rows.clone();
@@ -632,6 +630,7 @@ fn header_cell(
     column: &Column,
     widths: &RwSignal<Vec<f32>>,
     sort: &RwSignal<Option<(usize, SortDirection)>>,
+    direction: &RwSignal<WritingDirection>,
 ) -> Element<Panel> {
     let sortable = column.sortable;
     let min_width = column.min_width;
@@ -701,7 +700,7 @@ fn header_cell(
                     },
                 )),
         )
-        .child(resize_strip(index, widths, min_width))
+        .child(resize_strip(index, widths, min_width, direction))
 }
 
 /// Draws the triangle that points the way the column sorts.
@@ -748,18 +747,24 @@ fn sort_arrow(direction: impl Fn() -> Option<SortDirection> + 'static) -> Elemen
     .shrink(0.0)
 }
 
-/// Builds the strip at a header cell's right edge that drags the column's
+/// Builds the strip at a header cell's inline end edge that drags the column's
 /// width, never below `min_width`.
-fn resize_strip(index: usize, widths: &RwSignal<Vec<f32>>, min_width: f32) -> Element<Panel> {
-    let start: Rc<Cell<Option<(f32, f32)>>> = Rc::new(Cell::new(None));
+fn resize_strip(
+    index: usize,
+    widths: &RwSignal<Vec<f32>>,
+    min_width: f32,
+    direction: &RwSignal<WritingDirection>,
+) -> Element<Panel> {
+    let start: Rc<Cell<Option<f32>>> = Rc::new(Cell::new(None));
     let down_start = Rc::clone(&start);
     let drag_widths = widths.clone();
     let down_widths = widths.clone();
+    let direction = direction.clone();
     panel()
         .absolute()
-        .inset(move || Edges {
-            left: Length::Auto,
-            right: px(0.0),
+        .inset(EdgeValues::Logical {
+            start: Length::Auto,
+            end: px(0.0),
             top: px(0.0),
             bottom: px(0.0),
         })
@@ -775,13 +780,17 @@ fn resize_strip(index: usize, widths: &RwSignal<Vec<f32>>, min_width: f32) -> El
             if event.button != PointerButton::Primary {
                 return Handled::No;
             }
-            down_start.set(Some((event.position.x, down_widths.read(|all| all[index]))));
+            down_start.set(Some(down_widths.read(|all| all[index])));
             Handled::Yes
         })
-        .on_drag(move |step| match step {
-            Drag::Moved(at) => {
-                if let Some((from, width)) = start.get() {
-                    let next = (width + at.x - from).max(min_width);
+        .on_drag_delta(move |step| match step {
+            Drag::Moved(delta) => {
+                if let Some(width) = start.get() {
+                    let dx = match direction.get() {
+                        WritingDirection::LeftToRight => delta.x,
+                        WritingDirection::RightToLeft => -delta.x,
+                    };
+                    let next = (width + dx).max(min_width);
                     drag_widths.update(|all| all[index] = next);
                 }
                 Handled::Yes

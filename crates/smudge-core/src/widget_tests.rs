@@ -34,8 +34,8 @@ fn a_panel_paints_its_background_and_border() {
     let mut style = Style::default();
     style.paint.background = Some(Color::WHITE.into());
     style.paint.border_color = Some(Color::BLACK.into());
-    style.paint.corner_radius = CornerRadii::all(4.0);
-    style.layout.border_width = Edges::all(2.0);
+    style.paint.corner_radius = CornerRadii::all(4.0).into();
+    style.layout.border_width = Edges::all(2.0).into();
 
     assert_eq!(
         paint(&style),
@@ -70,7 +70,7 @@ fn a_panel_border_with_different_sides_draws_each_side_at_its_width() {
         bottom: 2.0,
         left: 3.0,
     };
-    style.layout.border_width = widths;
+    style.layout.border_width = widths.into();
 
     assert_eq!(
         paint(&style),

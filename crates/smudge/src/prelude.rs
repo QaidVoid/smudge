@@ -114,11 +114,12 @@ pub use smudge_core::path::{Dash, Path, PathPaint, Stroke};
 pub use smudge_core::reactive::prelude::*;
 pub use smudge_core::reactive::{Memo, Owner, ReadSignal, RenderEffect, RwSignal, WriteSignal};
 pub use smudge_core::style::{
-    Align, Direction, Justify, Length, Overflow, Shadow, Track, TrackSize, WritingDirection, pct,
-    px,
+    Align, Direction, EdgeValues, Justify, Length, Overflow, Shadow, Track, TrackSize,
+    WritingDirection, pct, px,
 };
 pub use smudge_core::theme::{
-    ColorScheme, ColorToken, CornerRadii, LengthValue, RadiusToken, SpaceToken, Spacing, Theme,
+    ColorScheme, ColorToken, CornerRadii, CornerValues, LengthValue, RadiusToken, SpaceToken,
+    Spacing, Theme,
 };
 pub use smudge_core::widget::{Panel, panel};
 pub use smudge_core::window::Cursor;

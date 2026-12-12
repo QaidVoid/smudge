@@ -13,7 +13,7 @@
 
 ## Layout
 
-- **Writing direction does not mirror named edges or placement specified in physical coordinates.** Padding, margin, border widths, and absolute insets do not have logical start and end variants. Popup placement and dock split and drop sides also stay physical. See [Right-to-left interfaces](/guide/layout#right-to-left-interfaces).
+- **Physical positions remain physical when writing direction changes.** Named left/right edges, window corners and explicit coordinates don't mirror. Use logical edges, the reading-order popup placements, and dock Start/End for direction-aware behavior; legacy dock rows remain physical. See [Right-to-left interfaces](/guide/layout#right-to-left-interfaces).
 
 ## Drawing
 

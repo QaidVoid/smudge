@@ -22,10 +22,10 @@ use super::{FocusPoint, WidgetId, WidgetTree};
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Placement {
-    /// Below the node, its left edge on the node's left edge, as a dropdown
+    /// Below the node, with the inline start edges aligned, as a dropdown
     /// opens.
     Below,
-    /// Above the node, its left edge on the node's left edge.
+    /// Above the node, with the inline start edges aligned.
     Above,
     /// Below the node, its end edge on the node's end edge, as a menu at
     /// the end of a toolbar opens. The end edge is the right one in a
@@ -33,7 +33,7 @@ pub enum Placement {
     BelowEnd,
     /// Above the node, its end edge on the node's end edge.
     AboveEnd,
-    /// Right of the node, its top on the node's top, as a submenu opens.
+    /// Toward inline end from the node, both top edges aligned, as a submenu opens.
     After,
     /// With its top left corner at this point, relative to the top left of
     /// the node's rectangle, as a context menu opens at the pointer. It
@@ -59,7 +59,7 @@ pub enum Placement {
     /// pixels, or the overlay's full size if smaller, visible on each axis.
     Window(Point),
     /// Below this rectangle, relative to the top left of the node's
-    /// rectangle, its left edge on the rectangle's left edge, as
+    /// rectangle, with the inline start edges aligned, as
     /// [`Placement::Below`] places it under the whole node. A tooltip
     /// anchored at one word of a paragraph uses it.
     BelowRect(Rect),
@@ -135,6 +135,10 @@ impl Placement {
                 above
             }
         };
+        let start = || match direction {
+            WritingDirection::LeftToRight => anchor.x0,
+            WritingDirection::RightToLeft => anchor.x1 - width,
+        };
         let end = || match direction {
             WritingDirection::LeftToRight => anchor.x1 - width,
             WritingDirection::RightToLeft => anchor.x0,
@@ -149,17 +153,26 @@ impl Placement {
                 );
                 return Placement::Below.place(rect, size, viewport, direction);
             }
-            Placement::Below => (anchor.x0, below()),
-            Placement::Above => (anchor.x0, above()),
+            Placement::Below => (start(), below()),
+            Placement::Above => (start(), above()),
             Placement::BelowEnd => (end(), below()),
             Placement::AboveEnd => (end(), above()),
             Placement::After => {
-                let after = anchor.x1;
-                let before = anchor.x0 - width;
-                let x = if after + width > viewport.width && before >= 0.0 {
-                    before
-                } else {
-                    after
+                let right = anchor.x1;
+                let left = anchor.x0 - width;
+                let x = match direction {
+                    WritingDirection::LeftToRight
+                        if right + width > viewport.width && left >= 0.0 =>
+                    {
+                        left
+                    }
+                    WritingDirection::LeftToRight => right,
+                    WritingDirection::RightToLeft
+                        if left < 0.0 && right + width <= viewport.width =>
+                    {
+                        right
+                    }
+                    WritingDirection::RightToLeft => left,
                 };
                 (x, anchor.y0)
             }

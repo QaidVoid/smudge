@@ -174,11 +174,11 @@ fn nested_rects_match_the_snapshot() {
     let mut tree = WidgetTree::new();
     let mut root_style = Style::default();
     root_style.layout.direction = Direction::Column;
-    root_style.layout.padding = Edges::all(Length::px(10.0).into());
+    root_style.layout.padding = Edges::all(Length::px(10.0).into()).into();
     let root = tree.insert(None, Box::new(Empty), root_style);
 
     let mut row_style = Style::default();
-    row_style.layout.padding = Edges::all(Length::px(5.0).into());
+    row_style.layout.padding = Edges::all(Length::px(5.0).into()).into();
     let row = tree.insert(Some(root), Box::new(Empty), row_style);
     tree.insert(Some(row), Box::new(Fixed(30.0, 10.0)), Style::default());
     tree.insert(Some(row), Box::new(Fixed(20.0, 10.0)), Style::default());
@@ -491,7 +491,7 @@ fn a_two_column_form_lines_its_fields_up() {
         height: 8.0,
     })
     .into();
-    form_style.layout.padding = Edges::all(Length::px(10.0).into());
+    form_style.layout.padding = Edges::all(Length::px(10.0).into()).into();
     let root = tree.insert(None, Box::new(Empty), form_style);
     let name_label = tree.insert(Some(root), Box::new(Fixed(60.0, 16.0)), Style::default());
     let name_field = tree.insert(Some(root), Box::new(Fixed(100.0, 16.0)), Style::default());
@@ -549,7 +549,7 @@ proptest! {
         let mut grid_style = fixed(400.0, 200.0);
         grid_style.layout.display = Display::Grid;
         grid_style.layout.grid_columns = columns;
-        grid_style.layout.padding = Edges::all(Length::px(10.0).into());
+        grid_style.layout.padding = Edges::all(Length::px(10.0).into()).into();
         let root = tree.insert(None, Box::new(Empty), grid_style);
         let ids: Vec<_> = (0..children)
             .map(|_| tree.insert(Some(root), Box::new(Empty), Style::default()))
@@ -587,7 +587,11 @@ fn a_child_is_clipped_by_every_clipping_ancestor() {
 
     let mut inner_style = fixed(100.0, 100.0);
     inner_style.layout.overflow = Overflow::Clip;
-    inner_style.layout.margin.left = Length::px(60.0).into();
+    inner_style
+        .layout
+        .margin
+        .make_physical(crate::style::WritingDirection::LeftToRight)
+        .left = Length::px(60.0).into();
     let inner = tree.insert(Some(outer), Box::new(Empty), inner_style);
 
     let leaf = tree.insert(Some(inner), Box::new(Empty), fixed(400.0, 400.0));
@@ -617,7 +621,8 @@ fn a_clipping_parent_clips_its_children_inside_its_border() {
         right: 2.0,
         bottom: 3.0,
         left: 4.0,
-    };
+    }
+    .into();
     let parent = tree.insert(Some(root), Box::new(Empty), parent_style);
     let child = tree.insert(Some(parent), Box::new(Empty), fixed(200.0, 200.0));
 
@@ -643,14 +648,26 @@ fn scrolled_tree() -> (WidgetTree, WidgetId, WidgetId, WidgetId, WidgetId) {
     let root = tree.insert(None, Box::new(Empty), root_style);
     tree.insert(Some(root), Box::new(Empty), fixed(10.0, 10.0));
     let mut scrolled_style = fixed(80.0, 40.0);
-    scrolled_style.layout.margin.left = Length::px(30.0).into();
+    scrolled_style
+        .layout
+        .margin
+        .make_physical(crate::style::WritingDirection::LeftToRight)
+        .left = Length::px(30.0).into();
     scrolled_style.layout.overflow = Overflow::Clip;
     let scrolled = tree.insert(Some(root), Box::new(Empty), scrolled_style);
     let flowing = tree.insert(Some(scrolled), Box::new(Empty), fixed(80.0, 100.0));
     let mut absolute_style = fixed(4.0, 10.0);
     absolute_style.layout.position = Position::Absolute;
-    absolute_style.layout.inset.top = Length::px(0.0);
-    absolute_style.layout.inset.right = Length::px(0.0);
+    absolute_style
+        .layout
+        .inset
+        .make_physical(crate::style::WritingDirection::LeftToRight)
+        .top = Length::px(0.0);
+    absolute_style
+        .layout
+        .inset
+        .make_physical(crate::style::WritingDirection::LeftToRight)
+        .right = Length::px(0.0);
     let absolute = tree.insert(Some(scrolled), Box::new(Empty), absolute_style);
     tree.layout(Size {
         width: 200.0,
@@ -787,7 +804,7 @@ fn a_leaf_is_measured_inside_its_own_size_and_padding() {
     let root = tree.insert(None, Box::new(Empty), root_style);
     let mut leaf_style = Style::default();
     leaf_style.layout.width = Length::px(100.0);
-    leaf_style.layout.padding = Edges::all(Length::px(10.0).into());
+    leaf_style.layout.padding = Edges::all(Length::px(10.0).into()).into();
     let leaf = tree.insert(
         Some(root),
         Box::new(WidthRecorder(Rc::clone(&offered))),
@@ -906,7 +923,11 @@ fn painted_scrolled_tree() -> (WidgetTree, WidgetId, WidgetId, WidgetId, WidgetI
     let root = tree.insert(None, Box::new(Empty), root_style);
     tree.insert(Some(root), Box::new(Empty), fixed(10.0, 10.0));
     let mut scrolled_style = fixed(80.0, 40.0);
-    scrolled_style.layout.margin.left = Length::px(30.0).into();
+    scrolled_style
+        .layout
+        .margin
+        .make_physical(crate::style::WritingDirection::LeftToRight)
+        .left = Length::px(30.0).into();
     scrolled_style.layout.overflow = Overflow::Clip;
     let scrolled = tree.insert(Some(root), Box::new(Empty), scrolled_style);
     let flowing = tree.insert(
@@ -916,8 +937,16 @@ fn painted_scrolled_tree() -> (WidgetTree, WidgetId, WidgetId, WidgetId, WidgetI
     );
     let mut absolute_style = fixed(4.0, 10.0);
     absolute_style.layout.position = Position::Absolute;
-    absolute_style.layout.inset.top = Length::px(0.0);
-    absolute_style.layout.inset.right = Length::px(0.0);
+    absolute_style
+        .layout
+        .inset
+        .make_physical(crate::style::WritingDirection::LeftToRight)
+        .top = Length::px(0.0);
+    absolute_style
+        .layout
+        .inset
+        .make_physical(crate::style::WritingDirection::LeftToRight)
+        .right = Length::px(0.0);
     absolute_style.paint.background = Some(Color::BLACK.into());
     let absolute = tree.insert(Some(scrolled), Box::new(Panel), absolute_style);
     tree.layout(SCROLL_VIEWPORT);
@@ -945,7 +974,7 @@ fn a_scroll_repaints_no_moved_node_and_damages_both_inks() {
         "a scroll keeps the moved child's operations, so it marks nothing for paint"
     );
 
-    let painted = tree.paint(&mut damage);
+    let (painted, _) = tree.paint(&mut damage);
     let rects = damage.finish(1.0, 200, 100).to_vec();
 
     assert_eq!(painted, 0, "the scroll frame repaints no node");
@@ -970,7 +999,11 @@ fn the_paint_pass_gives_widgets_paint_coordinates() {
     let root = tree.insert(None, Box::new(Empty), root_style);
     tree.insert(Some(root), Box::new(Empty), fixed(10.0, 10.0));
     let mut scrolled_style = fixed(80.0, 40.0);
-    scrolled_style.layout.margin.left = Length::px(30.0).into();
+    scrolled_style
+        .layout
+        .margin
+        .make_physical(crate::style::WritingDirection::LeftToRight)
+        .left = Length::px(30.0).into();
     scrolled_style.layout.overflow = Overflow::Clip;
     let scrolled = tree.insert(Some(root), Box::new(Empty), scrolled_style);
     let flowing = tree.insert(
@@ -1018,7 +1051,7 @@ fn a_scroll_without_painted_content_damages_nothing() {
 
     tree.set_scroll_offset(scrolled, Point { x: 0.0, y: 25.0 });
 
-    let painted = tree.paint(&mut damage);
+    let (painted, _) = tree.paint(&mut damage);
     let rects = damage.finish(1.0, 200, 100).to_vec();
 
     assert_eq!(painted, 0);
@@ -1051,7 +1084,7 @@ fn a_scroll_that_moves_a_nested_clip_repaints_nothing_inside_it() {
         "the clip moved with the card, which the operations do not hold"
     );
     assert_eq!(
-        tree.paint(&mut damage),
+        tree.paint(&mut damage).0,
         0,
         "the scroll frame repaints no node"
     );
@@ -1210,10 +1243,26 @@ fn a_follow_pin_ignores_children_out_of_the_flow() {
     let content = tree.insert(Some(view), Box::new(Fixed(200.0, 50.0)), Style::default());
     let mut badge_style = fixed(20.0, 20.0);
     badge_style.layout.position = Position::Absolute;
-    badge_style.layout.inset.top = Length::px(100.0);
-    badge_style.layout.inset.left = Length::px(0.0);
-    badge_style.layout.inset.right = Length::px(0.0);
-    badge_style.layout.inset.bottom = Length::Auto;
+    badge_style
+        .layout
+        .inset
+        .make_physical(crate::style::WritingDirection::LeftToRight)
+        .top = Length::px(100.0);
+    badge_style
+        .layout
+        .inset
+        .make_physical(crate::style::WritingDirection::LeftToRight)
+        .left = Length::px(0.0);
+    badge_style
+        .layout
+        .inset
+        .make_physical(crate::style::WritingDirection::LeftToRight)
+        .right = Length::px(0.0);
+    badge_style
+        .layout
+        .inset
+        .make_physical(crate::style::WritingDirection::LeftToRight)
+        .bottom = Length::Auto;
     tree.insert(Some(view), Box::new(Empty), badge_style);
     tree.set_follow(view, RwSignal::new(true));
 
@@ -1428,9 +1477,9 @@ fn any_style() -> impl Strategy<Value = Style> {
                 layout.max_width = max_width;
                 layout.max_height = max_height;
                 layout.basis = basis;
-                layout.padding = Edges::all(padding.into());
-                layout.margin = Edges::all(margin.into());
-                layout.inset = Edges::all(inset);
+                layout.padding = Edges::all(padding.into()).into();
+                layout.margin = Edges::all(margin.into()).into();
+                layout.inset = Edges::all(inset).into();
                 layout.grow = grow;
                 layout.shrink = shrink;
                 layout.gap = (Size {
@@ -1438,7 +1487,7 @@ fn any_style() -> impl Strategy<Value = Style> {
                     height: row_gap,
                 })
                 .into();
-                layout.border_width = Edges::all(border);
+                layout.border_width = Edges::all(border).into();
                 layout.wrap = wrap;
                 if column {
                     layout.direction = Direction::Column;
@@ -1489,7 +1538,7 @@ fn a_margin_that_is_not_a_number_lays_out_as_no_margin() {
     let mut tree = WidgetTree::new();
     let root = tree.insert(None, Box::new(Empty), Style::default());
     let mut style = fixed(10.0, 10.0);
-    style.layout.margin = Edges::all(Length::px(f32::NAN).into());
+    style.layout.margin = Edges::all(Length::px(f32::NAN).into()).into();
     let child = tree.insert(Some(root), Box::new(Empty), style);
     tree.layout(Size {
         width: 800.0,
@@ -1616,19 +1665,51 @@ fn rtl_column_alignment_mirrors_without_swapping_physical_edges() {
     let mut style = fixed(100.0, 80.0);
     style.layout.direction = Direction::Column;
     style.layout.align_items = Some(Align::Start);
-    style.layout.padding.left = Length::px(8.0).into();
-    style.layout.padding.right = Length::px(13.0).into();
-    style.layout.border_width.left = 3.0;
-    style.layout.border_width.right = 5.0;
+    style
+        .layout
+        .padding
+        .make_physical(crate::style::WritingDirection::LeftToRight)
+        .left = Length::px(8.0).into();
+    style
+        .layout
+        .padding
+        .make_physical(crate::style::WritingDirection::LeftToRight)
+        .right = Length::px(13.0).into();
+    style
+        .layout
+        .border_width
+        .make_physical(crate::style::WritingDirection::LeftToRight)
+        .left = 3.0;
+    style
+        .layout
+        .border_width
+        .make_physical(crate::style::WritingDirection::LeftToRight)
+        .right = 5.0;
     let root = tree.insert(None, Box::new(Empty), style);
     let mut style = fixed(20.0, 10.0);
-    style.layout.margin.left = Length::px(7.0).into();
-    style.layout.margin.right = Length::px(2.0).into();
+    style
+        .layout
+        .margin
+        .make_physical(crate::style::WritingDirection::LeftToRight)
+        .left = Length::px(7.0).into();
+    style
+        .layout
+        .margin
+        .make_physical(crate::style::WritingDirection::LeftToRight)
+        .right = Length::px(2.0).into();
     let flow = tree.insert(Some(root), Box::new(Empty), style);
     let mut style = fixed(14.0, 10.0);
     style.layout.position = Position::Absolute;
-    style.layout.inset.left = Length::px(9.0);
-    style.layout.inset.top = Length::px(24.0);
+    style
+        .layout
+        .inset
+        .make_physical(crate::style::WritingDirection::LeftToRight)
+        .left = Length::px(9.0);
+    style
+        .layout
+        .inset
+        .make_physical(crate::style::WritingDirection::LeftToRight)
+        .top = Length::px(24.0);
     let absolute = tree.insert(Some(root), Box::new(Empty), style);
 
     tree.layout(viewport);
@@ -1640,7 +1721,12 @@ fn rtl_column_alignment_mirrors_without_swapping_physical_edges() {
     assert_eq!(tree.rect(flow).unwrap().x1, 80.0);
     assert_eq!(tree.rect(absolute).unwrap(), anchor);
 
-    tree.apply_layout(absolute, |layout| layout.inset.right = Length::px(11.0));
+    tree.apply_layout(absolute, |layout| {
+        layout
+            .inset
+            .make_physical(crate::style::WritingDirection::LeftToRight)
+            .right = Length::px(11.0)
+    });
     tree.layout(viewport);
     assert_eq!(tree.rect(absolute).unwrap().x1, 84.0);
     tree.set_writing_direction(WritingDirection::LeftToRight);
@@ -1727,7 +1813,7 @@ proptest! {
         let row = |width, height| {
             let mut style = fixed(width, height);
             style.layout.gap.width = Length::px(2.0 * f32::from(gap)).into();
-            style.layout.padding = Edges::xy(Length::px(padding).into(), Length::px(0.0).into());
+            style.layout.padding = Edges::xy(Length::px(padding).into(), Length::px(0.0).into()).into();
             style.layout.justify_content = Some(justify);
             style
         };
@@ -1999,4 +2085,60 @@ fn a_wrapping_leaf_is_left_broken_at_the_width_it_is_laid_out_at() {
             "at a {width} wide window the leaf was last measured at the width it is laid out at"
         );
     }
+}
+
+#[test]
+fn logical_padding_margin_border_and_child_local_inset_follow_direction() {
+    use crate::style::EdgeValues;
+    let viewport = Size {
+        width: 100.0,
+        height: 80.0,
+    };
+    let mut tree = WidgetTree::new();
+    let mut style = fixed(100.0, 80.0);
+    style.layout.direction = Direction::Column;
+    style.layout.align_items = Some(Align::Start);
+    style.layout.padding = EdgeValues::Logical {
+        top: 0.0,
+        bottom: 0.0,
+        start: 8.0,
+        end: 12.0,
+    }
+    .map(|side| Length::px(side).into());
+    style.layout.border_width = EdgeValues::Logical {
+        top: 0.0,
+        bottom: 0.0,
+        start: 3.0,
+        end: 1.0,
+    };
+    let root = tree.insert(None, Box::new(Empty), style);
+    let mut flow = fixed(20.0, 10.0);
+    flow.layout.margin = EdgeValues::Logical {
+        top: 0.0,
+        bottom: 0.0,
+        start: 7.0,
+        end: 2.0,
+    }
+    .map(|side| Length::px(side).into());
+    let flow = tree.insert(Some(root), Box::new(Empty), flow);
+    let mut absolute = fixed(14.0, 10.0);
+    absolute.layout.position = Position::Absolute;
+    absolute.layout.inset = EdgeValues::Logical {
+        top: Length::px(24.0),
+        bottom: Length::Auto,
+        start: Length::px(9.0),
+        end: Length::Auto,
+    };
+    let absolute = tree.insert(Some(root), Box::new(Empty), absolute);
+
+    tree.layout(viewport);
+    assert_eq!(tree.rect(flow).expect("flow rectangle").x0, 18.0);
+    assert_eq!(tree.rect(absolute).expect("absolute rectangle").x0, 12.0);
+    tree.set_node_writing_direction(absolute, WritingDirection::RightToLeft);
+    tree.layout(viewport);
+    assert_eq!(tree.rect(absolute).expect("RTL child in LTR host").x1, 90.0);
+    tree.set_writing_direction(WritingDirection::RightToLeft);
+    tree.layout(viewport);
+    assert_eq!(tree.rect(flow).expect("mirrored flow").x1, 82.0);
+    assert_eq!(tree.rect(absolute).expect("RTL child in RTL host").x1, 88.0);
 }

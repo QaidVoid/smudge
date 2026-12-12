@@ -26,7 +26,7 @@ use crate::style::shown_opacity;
 use crate::theme::ColorValue;
 use crate::widget::{PaintCx, PaintExternals};
 
-use super::{Dirty, PaintedBounds, WidgetId, WidgetTree};
+use super::{DirectionClip, Dirty, PaintedBounds, WidgetId, WidgetTree};
 
 impl WidgetTree {
     /// Samples a node's explicit text color independently of paint order.
@@ -101,10 +101,11 @@ impl WidgetTree {
     /// The pass reuses the queue and every node's operation buffer, so it
     /// allocates nothing once those buffers have grown to the size they need.
     ///
-    /// Returns the number of nodes painted.
-    pub(crate) fn paint(&mut self, damage: &mut DamageAccumulator) -> u32 {
+    /// Returns the count and whether the pointer needs a late retest.
+    pub(crate) fn paint(&mut self, damage: &mut DamageAccumulator) -> (u32, bool) {
         self.mark_animated_text_color_children();
         let mut painted = 0u32;
+        let mut direction_clip_arrived = false;
         // The queue is taken out while it is walked, because finding a
         // node's rectangle inside its border reads the tree, and it is put
         // back cleared so its capacity is reused.
@@ -142,20 +143,21 @@ impl WidgetTree {
             let mut animating = false;
             if !node.clip.is_empty() {
                 self.theme.reset_consulted();
-                let style = match node.transition.as_deref_mut() {
+                let (style, radius_settled) = match node.transition.as_deref_mut() {
                     Some(transition) => {
-                        let moving = transition.update(
+                        let (moving, radius_settled) = transition.update_direction(
                             &node.resolved,
                             &self.theme,
                             self.now,
                             self.reduced_motion,
+                            node.resolved_direction,
                         );
                         if moving {
                             self.animating.push(id);
                         }
-                        transition.animated()
+                        (transition.animated(), radius_settled)
                     }
-                    None => &node.resolved,
+                    None => (&node.resolved, true),
                 };
                 let mut opacity = shown_opacity(style.paint.opacity);
                 if let Some(presence) = node.presence.as_deref_mut() {
@@ -173,7 +175,10 @@ impl WidgetTree {
                 }
                 let clip_radii = if style.layout.overflow.clips() {
                     inner_radii(
-                        style.paint.corner_radius.resolve(&self.theme),
+                        style
+                            .paint
+                            .corner_radius
+                            .resolve(node.resolved_direction, &self.theme),
                         node.paint_rect,
                         inside,
                     )
@@ -183,6 +188,15 @@ impl WidgetTree {
                 if clip_radii != node.clip_radii {
                     node.clip_radii = clip_radii;
                     self.subtree_changed.push(id);
+                    if node.direction_clip != DirectionClip::Idle {
+                        node.direction_clip = DirectionClip::Changed;
+                    }
+                }
+                if node.direction_clip != DirectionClip::Idle
+                    && (!style.layout.overflow.clips() || radius_settled)
+                {
+                    direction_clip_arrived |= node.direction_clip == DirectionClip::Changed;
+                    node.direction_clip = DirectionClip::Idle;
                 }
                 let externals = RefCell::new(&mut self.externals);
                 let register = |content| externals.borrow_mut().insert_for_widget(id, content);
@@ -190,6 +204,7 @@ impl WidgetTree {
                     rect: node.paint_rect,
                     content: node.paint_content,
                     style,
+                    writing_direction: node.resolved_direction,
                     parent_text_color,
                     theme: &self.theme,
                     now: self
@@ -205,7 +220,10 @@ impl WidgetTree {
                     externals: PaintExternals::Widget(&register),
                 };
                 if let Some(layers) = &style.paint.shadows {
-                    let corners = style.paint.corner_radius.resolve(&self.theme);
+                    let corners = style
+                        .paint
+                        .corner_radius
+                        .resolve(node.resolved_direction, &self.theme);
                     let radius = corners
                         .top_left
                         .max(corners.top_right)
@@ -297,7 +315,20 @@ impl WidgetTree {
             bounds.damage(damage);
         }
 
-        painted
+        (painted, direction_clip_arrived && self.pointer_inside)
+    }
+
+    /// Retests a stationary pointer after the frame has frozen its display
+    /// list. An interaction patch is work for the next frame, not this one.
+    /// Only retest a direction-driven clip once, after any spring lands:
+    /// retesting on every radius paint could make hover round its own target
+    /// and then immediately invalidate itself.
+    pub(crate) fn retest_pointer_after_direction_clip(&mut self) {
+        if !self.holds_pointer() {
+            self.refresh_hover();
+        }
+        self.deliver_drag_over();
+        self.redeliver_dnd();
     }
 }
 
@@ -327,7 +358,7 @@ impl WidgetTree {
 ///
 /// `rect` is the node's rectangle and `inside` the rectangle inside its
 /// border, so their difference is the border on each side.
-fn inner_radii(outer: Corners, rect: Rect, inside: Rect) -> Corners {
+pub(super) fn inner_radii(outer: Corners, rect: Rect, inside: Rect) -> Corners {
     let (left, top) = (inside.x0 - rect.x0, inside.y0 - rect.y0);
     let (right, bottom) = (rect.x1 - inside.x1, rect.y1 - inside.y1);
     let shrink = |radius: f32, across: f32, down: f32| {

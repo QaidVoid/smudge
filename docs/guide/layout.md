@@ -144,9 +144,38 @@ fn main() -> Result<(), PlatformError> {
 }
 ```
 
+### Logical sides
+
+Use `Edges` when a side should stay physical. Use `EdgeValues::Logical` with `top`, `bottom`, `start` and `end` to follow the node's own writing direction. Per-side padding, margin, border widths and insets accept either form; each property keeps only the last value set, including reactive values. `CornerRadii` names physical corners; `CornerValues::Logical` names the block side first and inline side second, so `start_start` is the top leading corner.
+
+Existing builder calls with typed physical values still work. If an untyped expression becomes ambiguous, specify the physical type (for example, `corner_radii(|| CornerRadii::default())`) or pass `Edges` directly instead of adding `.into()` at a builder call. When constructing a raw style field, convert the physical value with `.into()`.
+
+```rust
+use smudge::prelude::*;
+
+let card = panel()
+    .padding_edges(EdgeValues::Logical {
+        top: 8.0,
+        bottom: 8.0,
+        start: 16.0,
+        end: 6.0,
+    })
+    .corner_radii(CornerValues::Logical {
+        start_start: 12.0.into(),
+        start_end: 4.0.into(),
+        end_start: 12.0.into(),
+        end_end: 4.0.into(),
+    })
+    .child(label("Starts on the leading edge"));
+```
+
+The default `Below`, `Above` and `BelowRect` placement aligns inline start; `After` opens toward inline end and can flip when it runs out of room. `BelowEnd` and `AboveEnd` align inline end. Window corners, manual coordinates, and the coordinates in a `BelowRect` anchor rectangle remain physical.
+
+In a dock, `Zone::Left` and `Zone::Right` stay physical, including in a restored layout. `Zone::Start` and `Zone::End` create a logical row: its first pane stays at inline start, its split ratio follows that pane, and later direction changes move both panes without swapping their identities. Layout saves retain which rows are logical. Existing physical row saves need no migration; code that constructs a `DockNode::Split` directly supplies `inline_order: false` for their previous behavior.
+
 Text in a right-to-left subtree starts at the right, including Latin labels. Writing direction does not translate strings or provide fonts. Choose a family that covers the script, either from the host with the `system-fonts` feature or by [registering your own fonts](./text-and-input#your-own-fonts).
 
-Horizontal scroll views count from the reading start, and controls such as tabs and sliders mirror their horizontal navigation. See [Widgets](./widgets) for the individual controls. Named edges stay physical: left padding, margin, border widths, and absolute insets stay on the left. Use symmetric spacing or choose the physical side yourself when an asymmetric edge should move with the direction.
+Horizontal scroll views count from the reading start, and controls such as tabs and sliders mirror their horizontal navigation. See [Widgets](./widgets) for the individual controls. Named edges stay physical: left padding, margin, border widths, and absolute insets stay on the left. Use the logical edge forms below when an asymmetric edge should move with the direction.
 
 ## Absolute placement
 

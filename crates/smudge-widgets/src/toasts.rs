@@ -10,10 +10,10 @@ use smudge_core::geometry::Size;
 use smudge_core::input::{Handled, Key};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Announcer, Politeness, Role};
-use smudge_core::style::{Align, px};
+use smudge_core::style::{Align, WritingDirection, px};
 use smudge_core::theme::{ColorToken, RadiusToken};
 use smudge_core::timer::{after, now};
-use smudge_core::widget::{Panel, panel};
+use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use smudge_text::label;
 use web_time::Instant;
 
@@ -405,17 +405,23 @@ pub fn toast_host_at(toasts: &Toasts, placement: Placement) -> Element<Panel> {
     let open = crate::signal(true);
     let list = toasts.clone();
     let top = matches!(placement, Placement::TopLeft | Placement::TopRight);
-    let align = match placement {
-        Placement::TopLeft | Placement::BottomLeft => Align::Start,
-        _ => Align::End,
-    };
+    let physical_left = matches!(placement, Placement::TopLeft | Placement::BottomLeft);
+    let writing = crate::signal(WritingDirection::LeftToRight);
     panel()
         .absolute()
         .width(px(0.0))
         .height(px(0.0))
         .announcer(&toasts.announcer)
+        .child(
+            Element::new(ToastDirection(writing.clone()))
+                .absolute()
+                .hidden(true),
+        )
         .overlay_in(Layer::Toast, open, placement, move || {
             let (ids, toasts) = (list.clone(), list.clone());
+            let align_direction = writing.clone();
+            // Keep the keyed stack itself at the overlay root. Only that
+            // root is transparent to clicks outside the cards.
             for_each(
                 move || {
                     ids.shown.with(|shown| {
@@ -431,13 +437,31 @@ pub fn toast_host_at(toasts: &Toasts, placement: Placement) -> Element<Panel> {
                 move |id| toast(&toasts, id),
             )
             .column()
-            .align_items(align)
+            .align_items(move || {
+                let ltr = align_direction.get() == WritingDirection::LeftToRight;
+                if physical_left == ltr {
+                    Align::Start
+                } else {
+                    Align::End
+                }
+            })
             .gap(Size {
                 width: 0.0,
                 height: 8.0,
             })
             .margin(px(16.0))
         })
+}
+
+/// Observes the host's inherited direction without forcing its cards LTR.
+struct ToastDirection(RwSignal<WritingDirection>);
+
+impl Widget for ToastDirection {
+    fn paint(&self, _: &PaintCx<'_>, _: &mut Vec<smudge_core::paint::PaintOp>) {}
+
+    fn writing_direction_changed(&mut self, direction: WritingDirection) {
+        self.0.set(direction);
+    }
 }
 
 /// The timer of one toast, which pauses while the pointer is over it or

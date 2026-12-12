@@ -54,11 +54,12 @@ use crate::reactive::{
 };
 use crate::semantics::{Announcer, Checked, Role, SortDirection, ValueRange};
 use crate::style::{
-    Align, Direction, Display, Edges, Justify, LayoutProps, Length, Overflow, PaintProps, Position,
-    Shadow, Style, Track, WritingDirection,
+    Align, Direction, Display, EdgeValues, Edges, Justify, LayoutProps, Length, Overflow,
+    PaintProps, Position, Shadow, Style, Track, WritingDirection,
 };
 use crate::theme::{
-    ColorToken, ColorValue, CornerRadii, LengthValue, RadiusToken, RadiusValue, SpaceToken, Spacing,
+    ColorToken, ColorValue, CornerRadii, CornerValues, LengthValue, RadiusToken, RadiusValue,
+    SpaceToken, Spacing,
 };
 use crate::tree::interaction::Handlers;
 use crate::tree::overlay::Opening;
@@ -164,12 +165,15 @@ static_values!(
     ColorValue,
     RadiusValue,
     CornerRadii,
+    CornerValues,
     LengthValue,
     Spacing,
     Length,
     Size,
     Edges<Length>,
     Edges<f32>,
+    EdgeValues<f32>,
+    EdgeValues<Length>,
     Checked,
     ValueRange,
     usize,
@@ -1260,7 +1264,7 @@ impl<W: Widget> Element<W> {
     /// Sets the same padding on all four sides from a length or a theme token.
     pub fn padding(self, padding: impl Into<Value<LengthValue>>) -> Self {
         self.layout_value(Prop::Padding, padding, |layout, padding| {
-            layout.padding = Edges::all(padding);
+            layout.padding = Edges::all(padding).into();
         })
     }
 
@@ -1268,7 +1272,7 @@ impl<W: Widget> Element<W> {
     /// `height`. Each axis can have a length or a theme token.
     pub fn padding_xy(self, padding: impl Into<Value<Spacing>>) -> Self {
         self.layout_value(Prop::Padding, padding, |layout, padding| {
-            layout.padding = Edges::xy(padding.width, padding.height);
+            layout.padding = Edges::xy(padding.width, padding.height).into();
         })
     }
 
@@ -1286,21 +1290,29 @@ impl<W: Widget> Element<W> {
     ///     left: 20.0,
     /// });
     /// ```
-    pub fn padding_edges(self, padding: impl Into<Value<Edges<f32>>>) -> Self {
+    pub fn padding_edges<T: Into<EdgeValues<f32>> + 'static>(
+        self,
+        padding: impl Into<Value<T>>,
+    ) -> Self {
         self.layout_value(Prop::Padding, padding, |layout, padding| {
-            layout.padding = Edges {
-                top: Length::px(padding.top).into(),
-                right: Length::px(padding.right).into(),
-                bottom: Length::px(padding.bottom).into(),
-                left: Length::px(padding.left).into(),
-            };
+            layout.padding = padding.into().map(|value| Length::px(value).into());
         })
     }
 
     /// Sets the same margin on all four sides from a length or a theme token.
     pub fn margin(self, margin: impl Into<Value<LengthValue>>) -> Self {
         self.layout_value(Prop::Margin, margin, |layout, margin| {
-            layout.margin = Edges::all(margin);
+            layout.margin = Edges::all(margin).into();
+        })
+    }
+
+    /// Sets physical or logical per-side margins in logical pixels.
+    pub fn margin_edges<T: Into<EdgeValues<f32>> + 'static>(
+        self,
+        margin: impl Into<Value<T>>,
+    ) -> Self {
+        self.layout_value(Prop::Margin, margin, |layout, margin| {
+            layout.margin = margin.into().map(|value| Length::px(value).into());
         })
     }
 
@@ -1468,8 +1480,10 @@ impl<W: Widget> Element<W> {
 
     /// Sets the offsets from the containing block's edges. This takes part in
     /// layout.
-    pub fn inset(self, inset: impl Into<Value<Edges<Length>>>) -> Self {
-        self.layout_value(Prop::Inset, inset, |layout, inset| layout.inset = inset)
+    pub fn inset<T: Into<EdgeValues<Length>> + 'static>(self, inset: impl Into<Value<T>>) -> Self {
+        self.layout_value(Prop::Inset, inset, |layout, inset| {
+            layout.inset = inset.into()
+        })
     }
 
     /// Sets the border width, the same on all four sides. This takes part in
@@ -1477,7 +1491,7 @@ impl<W: Widget> Element<W> {
     /// is painted in the color set by [`Element::border_color`].
     pub fn border(self, width: impl Into<Value<f32>>) -> Self {
         self.layout_value(Prop::BorderWidth, width, |layout, width| {
-            layout.border_width = Edges::all(width);
+            layout.border_width = Edges::all(width).into();
         })
     }
 
@@ -1506,9 +1520,12 @@ impl<W: Widget> Element<W> {
     ///     })
     ///     .border_color(Color::rgb(200, 200, 200));
     /// ```
-    pub fn border_edges(self, widths: impl Into<Value<Edges<f32>>>) -> Self {
+    pub fn border_edges<T: Into<EdgeValues<f32>> + 'static>(
+        self,
+        widths: impl Into<Value<T>>,
+    ) -> Self {
         self.layout_value(Prop::BorderWidth, widths, |layout, widths| {
-            layout.border_width = widths;
+            layout.border_width = widths.into();
         })
     }
 
@@ -1760,7 +1777,7 @@ impl<W: Widget> Element<W> {
     /// the theme that is current when the node paints.
     pub fn corner_radius(self, radius: impl Into<Value<RadiusValue>>) -> Self {
         self.paint_value(Prop::Radius, radius, |paint, radius| {
-            paint.corner_radius = CornerRadii::all(radius);
+            paint.corner_radius = CornerValues::all(radius);
         })
     }
 
@@ -1773,7 +1790,7 @@ impl<W: Widget> Element<W> {
     /// that names a [`RadiusToken`] for any corner, or a closure returning a
     /// [`CornerRadii`]. A token resolves against the theme that is current
     /// when the node paints.
-    /// Children clip to a rectangle whatever the radii.
+    /// Logical corner names resolve in this node’s writing direction.
     ///
     /// ```
     /// use smudge_core::geometry::Corners;
@@ -1792,9 +1809,9 @@ impl<W: Widget> Element<W> {
     ///     ..CornerRadii::default()
     /// });
     /// ```
-    pub fn corner_radii(self, radii: impl Into<Value<CornerRadii>>) -> Self {
+    pub fn corner_radii<T: Into<CornerValues> + 'static>(self, radii: impl Into<Value<T>>) -> Self {
         self.paint_value(Prop::Radius, radii, |paint, radii| {
-            paint.corner_radius = radii;
+            paint.corner_radius = radii.into();
         })
     }
 
@@ -2240,6 +2257,20 @@ impl<W: Widget> Element<W> {
         mut self,
         handler: impl FnMut(crate::input::Drag) -> crate::input::Handled + 'static,
     ) -> Self {
+        self.handlers.drag_delta = false;
+        self.handlers.on_drag = Some(Box::new(crate::hot::wrap1_mut(handler)));
+        self
+    }
+
+    /// Like [`Self::on_drag`], but a move reports its displacement from the
+    /// original press in window logical pixels, not a node-local position.
+    /// Use it when the drag can resize, scroll, or otherwise move the node.
+    /// Replaces a previously set [`Self::on_drag`] handler.
+    pub fn on_drag_delta(
+        mut self,
+        handler: impl FnMut(crate::input::Drag) -> crate::input::Handled + 'static,
+    ) -> Self {
+        self.handlers.drag_delta = true;
         self.handlers.on_drag = Some(Box::new(crate::hot::wrap1_mut(handler)));
         self
     }

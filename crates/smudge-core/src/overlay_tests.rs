@@ -148,3 +148,47 @@ fn end_placements_slide_inside_the_left_and_right_edges() {
         assert_eq!(placement.place(left, POPUP, WINDOW, RTL).x, 0.0);
     }
 }
+
+#[test]
+fn below_above_and_rect_align_start_in_each_writing_direction() {
+    let anchor = Rect::new(70.0, 45.0, 112.0, 58.0);
+    assert_eq!(
+        Placement::Below.place(anchor, POPUP, WINDOW, LTR),
+        Point { x: 70.0, y: 58.0 }
+    );
+    assert_eq!(
+        Placement::Below.place(anchor, POPUP, WINDOW, RTL),
+        Point { x: 52.0, y: 58.0 }
+    );
+    assert_eq!(
+        Placement::Above.place(anchor, POPUP, WINDOW, RTL),
+        Point { x: 52.0, y: 5.0 }
+    );
+    let word = Placement::BelowRect(Rect::new(5.0, 0.0, 20.0, 10.0));
+    assert_eq!(
+        word.place(anchor, POPUP, WINDOW, RTL),
+        Point { x: 30.0, y: 55.0 }
+    );
+    assert_eq!(
+        Placement::BottomRight.place(anchor, POPUP, WINDOW, RTL),
+        Placement::BottomRight.place(anchor, POPUP, WINDOW, LTR)
+    );
+}
+
+#[test]
+fn after_mirrors_toward_end_before_considering_the_other_side() {
+    let center = Rect::new(75.0, 10.0, 100.0, 30.0);
+    assert_eq!(
+        Placement::After.place(center, POPUP, WINDOW, RTL),
+        Point { x: 15.0, y: 10.0 }
+    );
+    assert_eq!(
+        Placement::After.place(center, POPUP, WINDOW, LTR),
+        Point { x: 100.0, y: 10.0 }
+    );
+    let near_left = Rect::new(18.0, 10.0, 42.0, 30.0);
+    assert_eq!(
+        Placement::After.place(near_left, POPUP, WINDOW, RTL),
+        Point { x: 42.0, y: 10.0 }
+    );
+}

@@ -11,7 +11,7 @@
 use std::rc::Rc;
 
 use crate::geometry::Point;
-use crate::theme::{ColorValue, CornerRadii, LengthValue, Spacing, Theme};
+use crate::theme::{ColorValue, CornerValues, LengthValue, Spacing, Theme};
 
 /// A length along one axis.
 ///
@@ -108,6 +108,100 @@ impl<T: Copy> Edges<T> {
     }
 }
 
+/// Four box edges named either in physical coordinates or in reading order.
+///
+/// A style property keeps one whole set. A later value replaces that set;
+/// it does not merge physical and logical names.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum EdgeValues<T> {
+    /// The physical top, right, bottom and left.
+    Physical(Edges<T>),
+    /// A horizontal writing mode's top, bottom, start and end edges.
+    Logical {
+        /// The physical top.
+        top: T,
+        /// The physical bottom.
+        bottom: T,
+        /// Inline start: left in LTR and right in RTL.
+        start: T,
+        /// Inline end: right in LTR and left in RTL.
+        end: T,
+    },
+}
+
+impl<T> From<Edges<T>> for EdgeValues<T> {
+    fn from(edges: Edges<T>) -> Self {
+        Self::Physical(edges)
+    }
+}
+
+impl<T> EdgeValues<T> {
+    /// Converts to the physical sides against this node's writing direction.
+    pub fn resolve(self, direction: WritingDirection) -> Edges<T> {
+        match self {
+            Self::Physical(edges) => edges,
+            Self::Logical {
+                top,
+                bottom,
+                start,
+                end,
+            } => {
+                let (left, right) = match direction {
+                    WritingDirection::LeftToRight => (start, end),
+                    WritingDirection::RightToLeft => (end, start),
+                };
+                Edges {
+                    top,
+                    right,
+                    bottom,
+                    left,
+                }
+            }
+        }
+    }
+
+    /// Changes the side value type without mixing or resolving the two forms.
+    pub fn map<U>(self, mut map: impl FnMut(T) -> U) -> EdgeValues<U> {
+        match self {
+            Self::Physical(Edges {
+                top,
+                right,
+                bottom,
+                left,
+            }) => EdgeValues::Physical(Edges {
+                top: map(top),
+                right: map(right),
+                bottom: map(bottom),
+                left: map(left),
+            }),
+            Self::Logical {
+                top,
+                bottom,
+                start,
+                end,
+            } => EdgeValues::Logical {
+                top: map(top),
+                bottom: map(bottom),
+                start: map(start),
+                end: map(end),
+            },
+        }
+    }
+}
+
+impl<T: Copy> EdgeValues<T> {
+    /// Converts this value to physical edges before mutating a named side.
+    pub fn make_physical(&mut self, direction: WritingDirection) -> &mut Edges<T> {
+        if matches!(self, Self::Logical { .. }) {
+            *self = Self::Physical(self.resolve(direction));
+        }
+        match self {
+            Self::Physical(edges) => edges,
+            Self::Logical { .. } => unreachable!("logical edges were converted"),
+        }
+    }
+}
+
 /// The main axis of a flex layout.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum Direction {
@@ -119,7 +213,7 @@ pub enum Direction {
 
 /// The horizontal reading order of an interface.
 ///
-/// Rows and horizontal start and end alignment follow this direction.
+/// Rows, start/end alignment and logical edges follow this direction.
 /// Named left and right edges remain physical.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WritingDirection {
@@ -298,9 +392,9 @@ pub struct LayoutProps {
     /// Upper bound for [`LayoutProps::height`].
     pub max_height: Length,
     /// Space between the node's edge and its children.
-    pub padding: Edges<LengthValue>,
+    pub padding: EdgeValues<LengthValue>,
     /// Space around the node, outside its border.
-    pub margin: Edges<LengthValue>,
+    pub margin: EdgeValues<LengthValue>,
     /// Space between adjacent children.
     pub gap: Spacing,
     /// Cross axis alignment for this node's children. `None` leaves the layout
@@ -320,10 +414,10 @@ pub struct LayoutProps {
     /// Offsets from the containing block's edges. They position an absolutely
     /// positioned node and shift a relatively positioned one from its flow
     /// position.
-    pub inset: Edges<Length>,
+    pub inset: EdgeValues<Length>,
     /// Border thickness inside the node's edge. The border takes space away
     /// from the content and is painted in [`PaintProps::border_color`].
-    pub border_width: Edges<f32>,
+    pub border_width: EdgeValues<f32>,
     /// Whether content that does not fit is clipped. This also affects the
     /// automatic minimum size of a flex item, so it is a layout property.
     pub overflow: Overflow,
@@ -363,15 +457,15 @@ impl Default for LayoutProps {
             min_height: Length::Auto,
             max_width: Length::Auto,
             max_height: Length::Auto,
-            padding: Edges::all(Length::px(0.0).into()),
-            margin: Edges::all(Length::px(0.0).into()),
+            padding: Edges::all(Length::px(0.0).into()).into(),
+            margin: Edges::all(Length::px(0.0).into()).into(),
             gap: Spacing::all(Length::px(0.0)),
             align_items: None,
             align_self: None,
             justify_content: None,
             position: Position::Relative,
-            inset: Edges::all(Length::auto()),
-            border_width: Edges::all(0.0),
+            inset: Edges::all(Length::auto()).into(),
+            border_width: Edges::all(0.0).into(),
             overflow: Overflow::Visible,
             grid_columns: Vec::new(),
             grid_rows: Vec::new(),
@@ -383,15 +477,17 @@ impl Default for LayoutProps {
 
 impl LayoutProps {
     fn spacing_values(&self) -> [LengthValue; 10] {
+        let padding = self.padding.resolve(WritingDirection::LeftToRight);
+        let margin = self.margin.resolve(WritingDirection::LeftToRight);
         [
-            self.padding.top,
-            self.padding.right,
-            self.padding.bottom,
-            self.padding.left,
-            self.margin.top,
-            self.margin.right,
-            self.margin.bottom,
-            self.margin.left,
+            padding.top,
+            padding.right,
+            padding.bottom,
+            padding.left,
+            margin.top,
+            margin.right,
+            margin.bottom,
+            margin.left,
             self.gap.width,
             self.gap.height,
         ]
@@ -460,10 +556,12 @@ impl LayoutProps {
             width: to_length_percentage_auto(self.max_width),
             height: to_length_percentage_auto(self.max_height),
         };
-        style.padding = to_taffy_edges(self.padding, |value| {
+        style.padding = to_taffy_edges(self.padding.resolve(direction), |value| {
             to_length_percentage(value.resolve(theme))
         });
-        style.margin = to_taffy_edges(self.margin, |value| to_margin(value.resolve(theme)));
+        style.margin = to_taffy_edges(self.margin.resolve(direction), |value| {
+            to_margin(value.resolve(theme))
+        });
         style.gap = taffy::Size {
             width: to_length_percentage(self.gap.width.resolve(theme)),
             height: to_length_percentage(self.gap.height.resolve(theme)),
@@ -495,8 +593,8 @@ impl LayoutProps {
             Position::Relative => taffy::Position::Relative,
             Position::Absolute => taffy::Position::Absolute,
         };
-        style.inset = to_taffy_edges(self.inset, to_length_percentage_auto);
-        style.border = to_taffy_edges(self.border_width, |width| {
+        style.inset = to_taffy_edges(self.inset.resolve(direction), to_length_percentage_auto);
+        style.border = to_taffy_edges(self.border_width.resolve(direction), |width| {
             taffy::LengthPercentage::length(bounded_or(width, 0.0))
         });
         style.overflow = taffy::Point {
@@ -598,7 +696,7 @@ impl Shadow {
 /// The properties that are painted but never laid out.
 ///
 /// Colors are [`ColorValue`]s and the corner radii a
-/// [`CornerRadii`], whose every corner is a
+/// [`CornerValues`], whose every corner is a
 /// [`RadiusValue`](crate::theme::RadiusValue), so a style can name a theme
 /// token. They resolve to concrete values when the node paints, against the
 /// theme that is current then.
@@ -619,7 +717,7 @@ pub struct PaintProps {
     /// own. Widgets without text ignore it.
     pub text_color: Option<ColorValue>,
     /// Corner radii of the background and the border, one per corner.
-    pub corner_radius: CornerRadii,
+    pub corner_radius: CornerValues,
     /// Whether the node's text draws an underline. A widget's text paints
     /// the line in its text color under its glyph runs; a widget without
     /// text ignores it.
@@ -652,7 +750,7 @@ impl Default for PaintProps {
             border_color: None,
             border_dash: None,
             text_color: None,
-            corner_radius: CornerRadii::default(),
+            corner_radius: CornerValues::default(),
             underline: false,
             opacity: 1.0,
         }

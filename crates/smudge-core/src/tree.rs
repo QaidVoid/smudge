@@ -159,6 +159,14 @@ const MEASURES_KEPT: usize = 16;
 /// rounds both edges of a box, which can narrow it by up to a pixel.
 const SETTLE_SLACK: f32 = 1.0;
 
+/// Deferred rounded hit geometry for an effective direction update.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DirectionClip {
+    Idle,
+    Projecting,
+    Changed,
+}
+
 /// One widget and everything the frame needs to know about it.
 struct Node {
     /// The widget this node owns.
@@ -293,6 +301,8 @@ struct Node {
     /// inside its border, or zero when it clips them to a rectangle or does
     /// not clip them. The paint pass resolves them.
     clip_radii: Corners,
+    /// Reconcile stationary pointer state once a direction-driven clip lands.
+    direction_clip: DirectionClip,
     /// The bounds the node painted last frame and the clip it painted under.
     painted: Option<PaintedBounds>,
     /// Whether the widget reported motion at its last paint while nothing
@@ -866,6 +876,7 @@ impl WidgetTree {
             ops: Vec::new(),
             inner_ops: Vec::new(),
             clip_radii: Corners::ZERO,
+            direction_clip: DirectionClip::Idle,
             painted: None,
             stalled: false,
             transition: None,
@@ -1652,6 +1663,11 @@ impl WidgetTree {
         let resolved = node.writing_direction.unwrap_or(inherited);
         if node.resolved_direction == resolved {
             return false;
+        }
+        // Direction and style bindings may land in either order. Check
+        // the actual inner clip during paint, not the previous style here.
+        if node.direction_clip == DirectionClip::Idle {
+            node.direction_clip = DirectionClip::Projecting;
         }
         node.resolved_direction = resolved;
         node.widget.writing_direction_changed(resolved);

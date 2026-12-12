@@ -1,8 +1,8 @@
 //! A node's style written as the inspector lists it: one line for each
 //! property that differs from the default, in a short form.
 
-use smudge_core::style::{Edges, Length, Style};
-use smudge_core::theme::{ColorValue, CornerRadii, LengthValue, RadiusValue, Spacing};
+use smudge_core::style::{EdgeValues, Edges, Length, Style};
+use smudge_core::theme::{ColorValue, CornerValues, LengthValue, RadiusValue, Spacing};
 
 /// Returns a line for each property of `style` that differs from the
 /// default style's: its name and its value.
@@ -159,7 +159,24 @@ fn pixels(value: f32) -> String {
 /// Writes four edges as one value when they agree, as the vertical and the
 /// horizontal value when the opposite edges agree, and as all four, from
 /// the top clockwise, otherwise.
-fn edges<T: PartialEq + Copy>(edges: Edges<T>, write: fn(T) -> String) -> String {
+fn edges<T: PartialEq + Copy>(edges: EdgeValues<T>, write: fn(T) -> String) -> String {
+    let edges = match edges {
+        EdgeValues::Physical(edges) => edges,
+        EdgeValues::Logical {
+            top,
+            bottom,
+            start,
+            end,
+        } => {
+            return format!(
+                "top {} end {} bottom {} start {}",
+                write(top),
+                write(end),
+                write(bottom),
+                write(start)
+            );
+        }
+    };
     let Edges {
         top,
         right,
@@ -210,10 +227,27 @@ fn color(color: ColorValue) -> String {
 
 /// Writes corner radii as one value when every corner agrees, and as all
 /// four from the top left clockwise otherwise.
-fn radii(radii: CornerRadii) -> String {
+fn radii(radii: CornerValues) -> String {
     let radius = |radius: RadiusValue| match radius {
         RadiusValue::Literal(value) => pixels(value),
         RadiusValue::Token(token) => format!("theme {}", token.0),
+    };
+    let radii = match radii {
+        CornerValues::Physical(radii) => radii,
+        CornerValues::Logical {
+            start_start,
+            start_end,
+            end_start,
+            end_end,
+        } => {
+            return format!(
+                "start-start {} start-end {} end-end {} end-start {}",
+                radius(start_start),
+                radius(start_end),
+                radius(end_end),
+                radius(end_start)
+            );
+        }
     };
     let corners = [
         radii.top_left,
