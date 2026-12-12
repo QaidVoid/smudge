@@ -519,3 +519,198 @@ fn a_symbol_the_bundled_sans_lacks_falls_back_to_a_system_font() {
         );
     }
 }
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn font_diagnostic_subprocess_probe() {
+    use crate::layout::{RichLayout, RichLayoutOptions};
+    use smudge_core::style::WritingDirection;
+
+    let Ok(mode) = std::env::var("SMUDGE_TEST_FONT_DIAGNOSTICS") else {
+        return;
+    };
+    let mut system = TextSystem::empty();
+    let mut style = TextStyle::default();
+    if mode == "unknown"
+        || mode == "defaults"
+        || mode == "explicit_noto"
+        || mode == "explicit_label"
+    {
+        let _ = system
+            .register_font(include_bytes!("../assets/fonts/NotoSansMono-Regular.ttf"))
+            .expect("the non-Noto-Sans fixture font registers");
+        if mode == "unknown" {
+            style.family =
+                FontFamily::Source("Smudge Diagnostic Missing, smudge diagnostic missing".into());
+        } else if mode == "explicit_noto" {
+            style.family = FontFamily::named("Noto Sans");
+        }
+    }
+    system.install();
+    if mode == "explicit_label" {
+        use crate::{LabelExt, label};
+        use smudge_core::{
+            app::{App, AppConfig, RepaintMode},
+            geometry::Size,
+        };
+        let mut app = App::new(
+            AppConfig {
+                viewport: Size {
+                    width: 100.0,
+                    height: 36.0,
+                },
+                scale: 1.0,
+                clear_color: Color::WHITE,
+                repaint: RepaintMode::Damage,
+            },
+            || label("explicit family").family(FontFamily::named("Noto Sans")),
+        );
+        app.frame();
+        return;
+    }
+    if mode == "defaults" {
+        for built_in in [true, false] {
+            style.family = crate::style::default_family(built_in);
+            assert!(first_font(&TextLayout::new("hello", &style, None)).is_some());
+        }
+        return;
+    }
+    if mode == "empty" {
+        let _ = TextLayout::new("", &style, None);
+    } else if mode == "rich" {
+        for text in ["", "first", "second"] {
+            let _ = RichLayout::new(
+                text,
+                &style,
+                &[],
+                None,
+                RichLayoutOptions {
+                    direction: WritingDirection::LeftToRight,
+                    overflow_wrap_anywhere: false,
+                },
+            );
+        }
+    } else {
+        let _ = TextLayout::new("", &style, None);
+        let _ = TextLayout::new("first", &style, None);
+        let _ = TextLayout::new("second", &style, None);
+    }
+    if mode == "plain" || mode == "rich" {
+        TextSystem::with(|system| {
+            let _ = system
+                .register_font(include_bytes!("../assets/fonts/NotoSans-Regular.ttf"))
+                .expect("the fixture font registers");
+        });
+        let after = TextLayout::new("after registration", &style, None);
+        assert!(
+            first_font(&after).is_some(),
+            "text draws after registration"
+        );
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn diagnostic_stderr(mode: &str) -> String {
+    let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+        .args([
+            "--exact",
+            "system::tests::font_diagnostic_subprocess_probe",
+            "--nocapture",
+        ])
+        .env("SMUDGE_TEST_FONT_DIAGNOSTICS", mode)
+        .output()
+        .expect("the font diagnostic probe can run");
+    assert!(
+        output.status.success(),
+        "the font diagnostic probe succeeded"
+    );
+    String::from_utf8(output.stderr).expect("the diagnostic is UTF-8")
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn composing_plain_or_rich_text_warns_once_with_no_fonts() {
+    assert!(
+        diagnostic_stderr("empty").is_empty(),
+        "empty text does not warn"
+    );
+    for mode in ["plain", "rich"] {
+        let stderr = diagnostic_stderr(mode);
+        assert!(stderr.contains("TextSystem::register_font"), "{stderr}");
+        assert_eq!(
+            stderr
+                .lines()
+                .filter(|line| line.starts_with("smudge:"))
+                .count(),
+            1,
+            "the {mode} layout reports exactly one registration warning: {stderr}"
+        );
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn an_explicit_unknown_family_warns_once_when_other_fonts_exist() {
+    let stderr = diagnostic_stderr("unknown");
+    assert_eq!(
+        stderr
+            .lines()
+            .filter(|line| line.starts_with("smudge:")
+                && line
+                    .to_ascii_lowercase()
+                    .contains("smudge diagnostic missing"))
+            .count(),
+        1,
+        "the named fallback warns once: {stderr}"
+    );
+    assert!(
+        !stderr.contains("TextSystem::register_font"),
+        "some fonts were registered"
+    );
+    for mode in ["explicit_noto", "explicit_label"] {
+        let stderr = diagnostic_stderr(mode);
+        assert!(
+            stderr.contains("unknown font family \"Noto Sans\""),
+            "{mode}: {stderr}"
+        );
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn framework_defaults_are_not_warned_about_as_explicit_families() {
+    let stderr = diagnostic_stderr("defaults");
+    assert!(
+        stderr.is_empty(),
+        "usable fonts and default styles emit no warning: {stderr}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_unwritable_stderr_does_not_interrupt_text_layout() {
+    use std::{
+        fs::File,
+        process::{Command, Stdio},
+    };
+
+    let full = File::options()
+        .write(true)
+        .open("/dev/full")
+        .expect("Linux provides an always-full output sink");
+    let status = Command::new(std::env::current_exe().expect("the test binary"))
+        .args([
+            "--exact",
+            "system::tests::font_diagnostic_subprocess_probe",
+            "--nocapture",
+        ])
+        .env("SMUDGE_TEST_FONT_DIAGNOSTICS", "plain")
+        .stdout(Stdio::null())
+        .stderr(full)
+        .status()
+        .expect("the font diagnostic probe can run");
+    assert!(
+        status.success(),
+        "text layout still works when stderr rejects the warning: {status}"
+    );
+}

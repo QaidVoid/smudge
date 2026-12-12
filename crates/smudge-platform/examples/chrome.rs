@@ -72,7 +72,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("smudge: {error}");
+            smudge_core::diagnostics::warn(&format!("{error}"));
             ExitCode::FAILURE
         }
     }

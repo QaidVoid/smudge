@@ -70,7 +70,7 @@ fn spawn(name: &str, key: &'static str, deliver: impl Fn(Option<u32>) + Send + '
         // what it holds, which is the honest answer on a machine with none.
         .spawn(move || run(key, dbus::Connection::connect(), deliver));
     if let Err(error) = spawned {
-        eprintln!("smudge: the {name} watcher could not start: {error}");
+        smudge_core::diagnostics::warn(&format!("the {name} watcher could not start: {error}"));
     }
 }
 

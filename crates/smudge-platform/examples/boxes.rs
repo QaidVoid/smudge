@@ -68,19 +68,21 @@ fn main() -> ExitCode {
                 Some("gpu") => renderer = RendererChoice::Gpu,
                 Some("auto") => renderer = RendererChoice::Auto,
                 other => {
-                    eprintln!("smudge: --renderer needs cpu, gpu or auto, got {other:?}");
+                    smudge_core::diagnostics::warn(&format!(
+                        "--renderer needs cpu, gpu or auto, got {other:?}"
+                    ));
                     return ExitCode::FAILURE;
                 }
             },
             "--frames" => match arguments.next().and_then(|value| value.parse::<u64>().ok()) {
                 Some(frames) => frame_limit = Some(frames),
                 None => {
-                    eprintln!("smudge: --frames needs a number of presented frames");
+                    smudge_core::diagnostics::warn("--frames needs a number of presented frames");
                     return ExitCode::FAILURE;
                 }
             },
             other => {
-                eprintln!("smudge: unknown argument {other:?}");
+                smudge_core::diagnostics::warn(&format!("unknown argument {other:?}"));
                 return ExitCode::FAILURE;
             }
         }
@@ -179,7 +181,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("smudge: {error}");
+            smudge_core::diagnostics::warn(&format!("{error}"));
             ExitCode::FAILURE
         }
     }

@@ -678,7 +678,7 @@ fn one_line() -> Length {
 
 /// Applies the ambient text style to the editor and the placeholder.
 fn apply_ambient_style(input: &mut TextInput, ambient: TextStyle) -> Dirty {
-    if input.style == ambient {
+    if input.style.same_for_layout(&ambient) {
         return Dirty::Clean;
     }
     input.style = ambient;

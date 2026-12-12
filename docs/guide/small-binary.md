@@ -109,7 +109,7 @@ Discovery for the fonts installed on the machine. Adding it on top of the bundle
 
 Makes the fonts the application registers itself, as [Text and input](./text-and-input#your-own-fonts) describes, its font source, so the build needs neither the bundled faces nor the machine's. The feature adds no code: the binary carries the font files the application embeds instead of the five bundled faces, which suits the web best, where it is the only alternative to them.
 
-The first family the application registers becomes the font of the sans serif, system UI and monospace families, so text in the default style and monospace text draw in it without naming it. Text draws nothing until a font is registered, so register the fonts before the window opens. What is lost: the bundled faces' coverage. Characters the application's fonts have no glyph for draw as missing.
+The first family the application registers becomes the font of the sans serif, system UI and monospace families, so text in the default style and monospace text draw in it without naming it. Text draws nothing until a font is registered, so register the fonts before the window opens. If non-empty text is laid out first, Smudge warns once on stderr (native) or in the browser console (web), naming `TextSystem::register_font` and pointing to the Fonts guide. The devtools Inspector lists the available families in its Text section. What is lost: the bundled faces' coverage. Characters the application's fonts have no glyph for draw as missing.
 
 ## Measured sizes
 

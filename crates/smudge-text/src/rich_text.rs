@@ -1130,7 +1130,7 @@ fn set_weight(rich: &mut RichText, weight: FontWeight) -> Dirty {
 /// when it changed.
 fn set_family(rich: &mut RichText, family: FontFamily<'static>) -> Dirty {
     rich.explicit.family = true;
-    if rich.style.family == family {
+    if crate::style::same_family(&rich.style.family, &family) {
         return Dirty::Clean;
     }
     rich.style.family = family;
@@ -1151,7 +1151,7 @@ fn apply_ambient_style(rich: &mut RichText, mut ambient: TextStyle) -> Dirty {
     if explicit.weight {
         ambient.weight = rich.style.weight;
     }
-    if ambient == rich.style {
+    if ambient.same_for_layout(&rich.style) {
         return Dirty::Clean;
     }
     rich.style = ambient;

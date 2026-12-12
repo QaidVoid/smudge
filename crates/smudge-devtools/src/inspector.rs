@@ -11,7 +11,7 @@ use smudge_core::semantics::Role;
 use smudge_core::style::{Align, Direction, Justify, px};
 use smudge_core::theme::ColorValue;
 use smudge_core::widget::Panel;
-use smudge_text::{FontWeight, LabelExt, label};
+use smudge_text::{FontWeight, LabelExt, TextSystem, label};
 use smudge_widgets::{column, row, scroll, spacer, virtual_list};
 
 use crate::look::{self, action, chip, fact, gap, heading, mono, note, number, rows, section};
@@ -66,12 +66,26 @@ pub(crate) fn inspector(tools: &Tools) -> Element<Panel> {
                         width: 0.0,
                         height: 4.0,
                     })
-                    .child(details(&tools.details)),
+                    .gap(gap(12.0))
+                    .child(details(&tools.details))
+                    .child(text_families()),
             )
             .grow(1.0)
             .basis(px(0.0))
             .min_height(px(3.0 * ROW)),
         )
+}
+
+/// Lists the fonts visible to the app and the inspector on this thread.
+fn text_families() -> Element<Panel> {
+    section("Text", "Font families available on this thread.").child(note(|| {
+        let names = TextSystem::family_names();
+        if names.is_empty() {
+            String::from("No fonts registered")
+        } else {
+            names.join("\n")
+        }
+    }))
 }
 
 /// Builds the toolbar: the pick button, the copy button, and how many nodes

@@ -262,6 +262,7 @@ impl TextLayout {
         // renderer can quantize them itself.
         #[cfg(test)]
         SHAPES.with(|shapes| shapes.set(shapes.get() + 1));
+        system.check_fonts(text, &style.family);
         let family = system.fallback.stack(&style.family);
         let mut builder = system
             .layouts
@@ -1139,6 +1140,7 @@ impl RichLayout {
     ) -> RichLayout {
         let (text, offsets) = object_text(text, spans);
         TextSystem::with(|system| {
+            system.check_fonts(&text, &base.family);
             let family = system.fallback.stack(&base.family);
             let mut builder =
                 system

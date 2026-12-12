@@ -680,7 +680,7 @@ fn line_floor(lines: Value<u32>) -> Length {
 
 /// Applies the ambient text style to the editor and the placeholder.
 fn apply_ambient_style(area: &mut TextArea, ambient: TextStyle) -> Dirty {
-    if area.style == ambient {
+    if area.style.same_for_layout(&ambient) {
         return Dirty::Clean;
     }
     area.style = ambient;

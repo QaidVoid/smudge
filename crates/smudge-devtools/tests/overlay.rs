@@ -465,3 +465,43 @@ fn a_narrow_window_holds_the_whole_panel() {
         "the panel fits the window: {panel:?}"
     );
 }
+
+#[test]
+fn the_inspector_lists_fonts_and_updates_after_a_registration() {
+    let mut harness = overlay();
+    press(&mut harness, "Inspector");
+
+    let shown = |harness: &mut Harness, name: &str| {
+        harness.app().semantics_nodes().into_iter().any(|node| {
+            node.value
+                .is_some_and(|text| text.lines().any(|line| line == name))
+        })
+    };
+    assert!(
+        shown(&mut harness, "Noto Sans"),
+        "shows a bundled family without a selected node"
+    );
+    let registered = TextSystem::with(|system| {
+        system
+            .register_font(include_bytes!(
+                "../../smudge-text/tests/assets/SmudgeWordsOnly.ttf"
+            ))
+            .expect("the fixture font registers")
+    });
+    assert_eq!(registered.len(), 1);
+    harness.frame();
+    assert!(
+        shown(&mut harness, &registered[0]),
+        "shows a family registered while the inspector is open"
+    );
+    TextSystem::bundled_only().install();
+    harness.frame();
+    assert!(
+        shown(&mut harness, "Noto Sans"),
+        "keeps bundled fonts in a replacement"
+    );
+    assert!(
+        !shown(&mut harness, &registered[0]),
+        "no longer shows fonts from the replaced system"
+    );
+}

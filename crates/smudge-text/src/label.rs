@@ -633,7 +633,7 @@ fn set_weight(label: &mut Label, weight: FontWeight) -> Dirty {
 /// Writes `family` into the label's style and relays it out when it changed.
 fn set_family(label: &mut Label, family: FontFamily<'static>) -> Dirty {
     label.explicit.family = true;
-    if label.style.family == family {
+    if crate::style::same_family(&label.style.family, &family) {
         return Dirty::Clean;
     }
     label.style.family = family;
@@ -668,7 +668,7 @@ fn apply_ambient_style(label: &mut Label, mut ambient: TextStyle) -> Dirty {
     if explicit.weight {
         ambient.weight = label.style.weight;
     }
-    if ambient == label.style {
+    if ambient.same_for_layout(&label.style) {
         return Dirty::Clean;
     }
     label.style = ambient;

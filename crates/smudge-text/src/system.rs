@@ -11,7 +11,7 @@
 //! choices first and to the bundled face last, while the default text style
 //! names the bundled family directly, so it never depends on the host.
 
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::HashSet};
 
 use smudge_core::reactive::{Owner, RwSignal, prelude::*};
 
@@ -31,6 +31,12 @@ pub struct TextSystem {
     /// The host families found for characters font matching left without a
     /// glyph.
     pub(crate) fallback: crate::fallback::CharFallback,
+    /// True once this system is known to have a font.
+    has_fonts: bool,
+    /// A system without a font only reports it on the first non-empty shape.
+    warned_empty: bool,
+    /// Named families already reported absent.
+    warned_families: HashSet<String>,
 }
 
 impl TextSystem {
@@ -62,6 +68,9 @@ impl TextSystem {
             layouts: parley::LayoutContext::new(),
             rich_layouts: parley::LayoutContext::new(),
             fallback: crate::fallback::CharFallback::default(),
+            has_fonts: false,
+            warned_empty: false,
+            warned_families: HashSet::new(),
         }
     }
 
@@ -79,9 +88,61 @@ impl TextSystem {
             layouts: parley::LayoutContext::new(),
             rich_layouts: parley::LayoutContext::new(),
             fallback: crate::fallback::CharFallback::default(),
+            has_fonts: false,
+            warned_empty: false,
+            warned_families: HashSet::new(),
         };
         system.register_bundled_fonts();
         system
+    }
+
+    /// Reports a missing font source or explicit named family before shaping.
+    pub(crate) fn check_fonts(&mut self, text: &str, family: &parley::FontFamily<'_>) {
+        if text.is_empty() {
+            return;
+        }
+        if !self.has_fonts && !self.warned_empty {
+            self.has_fonts = self.fonts.collection.family_names().next().is_some();
+            if !self.has_fonts {
+                self.warned_empty = true;
+                smudge_core::diagnostics::warn(
+                    "no fonts are registered. Call TextSystem::register_font before laying out text; see Fonts in the Text and input guide.",
+                );
+            }
+        }
+        if !self.has_fonts || crate::style::is_default_family(family) {
+            return;
+        }
+        match family {
+            parley::FontFamily::Single(name) => self.check_named_font(name),
+            parley::FontFamily::List(names) => {
+                for name in names.iter() {
+                    self.check_named_font(name);
+                }
+            }
+            parley::FontFamily::Source(source) => {
+                for name in parley::FontFamilyName::parse_css_list(source).flatten() {
+                    self.check_named_font(&name);
+                }
+            }
+        }
+    }
+
+    /// A generic family can legitimately pick a fallback. Only report
+    /// an explicit family name that is unknown to this text system.
+    fn check_named_font(&mut self, name: &parley::FontFamilyName<'_>) {
+        let parley::FontFamilyName::Named(name) = name else {
+            return;
+        };
+        if self.fonts.collection.family_by_name(name).is_none()
+            && self
+                .warned_families
+                .insert(name.chars().flat_map(char::to_lowercase).collect())
+        {
+            smudge_core::diagnostics::warn(&format!(
+                "unknown font family {name:?}; using fallback"
+            ));
+        }
     }
 
     /// Installs this system for the current thread, replacing whatever the
@@ -102,6 +163,9 @@ impl TextSystem {
             );
             *slot = Some(self);
         });
+        // Existing layouts do not opt into replacing their system. The
+        // inspector's catalog does, even if no fonts were just registered.
+        CATALOG_INSTALL_REVISION.with(|revision| revision.update(|count| *count += 1));
     }
 
     /// Runs `f` with the current thread's system, creating one on first use:
@@ -121,6 +185,30 @@ impl TextSystem {
             result = Some(f(system));
         });
         result.expect("with_current calls its closure once")
+    }
+
+    /// The current thread's available font families, sorted by name.
+    ///
+    /// Includes bundled and application fonts, and system fonts when enabled.
+    /// A reactive read updates after registration or system replacement.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called inside [`TextSystem::with`] on the same thread.
+    pub fn family_names() -> Vec<String> {
+        let _ = font_generation();
+        let _ = CATALOG_INSTALL_REVISION.with(RwSignal::get);
+        let mut names: Vec<String> = Self::with(|system| {
+            system
+                .fonts
+                .collection
+                .family_names()
+                .map(str::to_owned)
+                .collect()
+        });
+        names.sort_unstable();
+        names.dedup();
+        names
     }
 
     /// Registers the font faces in `data`, a font file or a font collection
@@ -189,6 +277,7 @@ impl TextSystem {
         if registered.is_empty() {
             return Err(FontError::NoFace);
         }
+        self.has_fonts = true;
         bump_font_generation();
         registered.sort_by_key(|(_, faces)| faces.iter().map(|face| face.index()).min());
         let first = registered[0].0;
@@ -324,6 +413,9 @@ thread_local! {
     /// The count of font changes on this thread, in a signal under a root
     /// owner of its own, so no unmounted widget takes it along.
     static FONT_GENERATION: RwSignal<u64> = new_font_generation();
+    /// Replacing the catalog updates inspector bindings without invalidating
+    /// every mounted text layout in every app on this thread.
+    static CATALOG_INSTALL_REVISION: RwSignal<u64> = new_font_generation();
 }
 
 /// Creates the font generation signal under a root owner that is never

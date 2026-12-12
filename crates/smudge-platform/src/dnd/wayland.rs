@@ -245,7 +245,7 @@ fn read_socket(
             Ok(0) => continue,
             Err(Errno::INTR) => continue,
             Err(error) => {
-                eprintln!("smudge: the file drag reader stopped: {error}");
+                smudge_core::diagnostics::warn(&format!("the file drag reader stopped: {error}"));
                 break;
             }
             Ok(_) => {}
@@ -260,7 +260,7 @@ fn read_socket(
                 wake()
             }
             Err(error) => {
-                eprintln!("smudge: the file drag reader stopped: {error}");
+                smudge_core::diagnostics::warn(&format!("the file drag reader stopped: {error}"));
                 break;
             }
         }

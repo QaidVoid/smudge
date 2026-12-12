@@ -323,9 +323,9 @@ fn start_from(
 ) -> Option<JoinHandle<()>> {
     let socket = PathBuf::from(socket?);
     if main == 0 {
-        eprintln!(
-            "smudge: hot reload is off, because this binary does not export `main` in its \
-             dynamic symbol table, which the patch builder must arrange when it links"
+        smudge_core::diagnostics::warn(
+            "hot reload is off, because this binary does not export `main` in its \
+             dynamic symbol table, which the patch builder must arrange when it links",
         );
         return None;
     }
@@ -340,10 +340,10 @@ fn start_from(
     ) {
         Ok(receiver) => Some(receiver),
         Err(error) => {
-            eprintln!(
-                "smudge: hot reload is off, because the patch builder at {} cannot be reached: {error}",
+            smudge_core::diagnostics::warn(&format!(
+                "hot reload is off, because the patch builder at {} cannot be reached: {error}",
                 socket.display()
-            );
+            ));
             None
         }
     }
@@ -382,7 +382,7 @@ fn receive(mut stream: UnixStream, deliver: impl Fn(Patch), report: impl Fn(Buil
             Ok(Some(frame)) => frame,
             Ok(None) => return,
             Err(error) => {
-                eprintln!("smudge: hot reload stopped: {error}");
+                smudge_core::diagnostics::warn(&format!("hot reload stopped: {error}"));
                 return;
             }
         };
@@ -414,7 +414,7 @@ fn receive(mut stream: UnixStream, deliver: impl Fn(Patch), report: impl Fn(Buil
         let answer = match outcome {
             Ok(()) => write_frame(&mut stream, APPLIED, &[]),
             Err(reason) => {
-                eprintln!("smudge: a hot patch was not applied: {reason}");
+                smudge_core::diagnostics::warn(&format!("a hot patch was not applied: {reason}"));
                 write_frame(&mut stream, FAILED, reason.as_bytes())
             }
         };

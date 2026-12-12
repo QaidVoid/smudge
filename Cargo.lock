@@ -3251,6 +3251,7 @@ dependencies = [
  "smudge-test",
  "subsecond",
  "taffy",
+ "web-sys",
  "web-time",
 ]
 
