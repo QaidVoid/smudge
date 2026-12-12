@@ -13,7 +13,7 @@
 //! rfd runs the panel as a modal on the main thread, preventing normal
 //! interaction with the window until the panel closes.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rfd::FileDialog;
 use smudge::core::channel::{UiSender, channel};
@@ -154,6 +154,8 @@ fn drop_zone(paths: RwSignal<Vec<PathBuf>>) -> impl IntoElement {
     let (shown, land) = (hovering.clone(), paths.clone());
     let hover_names = RwSignal::new(String::new());
     let names = hover_names.clone();
+    let last_read = RwSignal::new(String::new());
+    let read_status = last_read.clone();
     panel()
         .width(pct(100.0))
         .height(px(ZONE_HEIGHT))
@@ -178,11 +180,7 @@ fn drop_zone(paths: RwSignal<Vec<PathBuf>>) -> impl IntoElement {
             let mut preview = files
                 .iter()
                 .take(3)
-                .map(|path| {
-                    path.file_name()
-                        .unwrap_or(path.as_os_str())
-                        .to_string_lossy()
-                })
+                .map(DroppedFile::name)
                 .collect::<Vec<_>>()
                 .join(", ");
             if files.len() > 3 {
@@ -190,7 +188,24 @@ fn drop_zone(paths: RwSignal<Vec<PathBuf>>) -> impl IntoElement {
             }
             names.set(preview);
         })
-        .on_file_drop(move |files, _at| add_paths(&land, files))
+        .on_file_drop(move |files, _at| {
+            let native: Vec<_> = files
+                .iter()
+                .filter_map(DroppedFile::path)
+                .map(Path::to_owned)
+                .collect();
+            add_paths(&land, &native);
+            if let Some(file) = files.first() {
+                let name = file.name().to_owned();
+                let status = read_status.clone();
+                file.read(256 * 1024, move |result| {
+                    status.set(match result {
+                        Ok(bytes) => format!("{name}: {} bytes read", bytes.len()),
+                        Err(error) => format!("{name}: {error}"),
+                    });
+                });
+            }
+        })
         .child(label(move || {
             if shown.get() {
                 hover_names.with(|names| {
@@ -201,7 +216,13 @@ fn drop_zone(paths: RwSignal<Vec<PathBuf>>) -> impl IntoElement {
                     }
                 })
             } else {
-                String::from("Drop files from the file manager here")
+                last_read.with(|status| {
+                    if status.is_empty() {
+                        String::from("Drop files from the file manager here")
+                    } else {
+                        status.clone()
+                    }
+                })
             }
         }))
 }

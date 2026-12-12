@@ -107,6 +107,7 @@
 //! ```
 
 pub use smudge_core::animation::Spring;
+pub use smudge_core::dropped_file::DroppedFile;
 pub use smudge_core::element::{AnyElement, Element, IntoElement, Slot, for_each, show};
 pub use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
 pub use smudge_core::path::{Dash, Path, PathPaint, Stroke};

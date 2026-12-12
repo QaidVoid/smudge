@@ -11,9 +11,9 @@
 
 use std::any::Any;
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::rc::Rc;
 
+use crate::dropped_file::DroppedFile;
 use crate::geometry::{Corners, Point, Rect};
 use crate::input::{ButtonEvent, ClipboardAction, Drag, Handled, Key, KeyEvent, PointerButton};
 use crate::reactive::{RwSignal, prelude::*};
@@ -95,13 +95,13 @@ pub(crate) type PreeditHandler = Box<dyn FnMut(&str, Option<(usize, usize)>)>;
 /// with it the moves and the release of the button.
 pub(crate) type ButtonDownHandler = Box<dyn FnMut(ButtonEvent) -> Handled>;
 
-/// A file hover handler: it hears the paths of the files over the node, or
+/// A file hover handler: it hears the files over the node, or
 /// `None` when they left it.
-pub(crate) type FileHoverHandler = Box<dyn FnMut(Option<&[PathBuf]>)>;
+pub(crate) type FileHoverHandler = Box<dyn FnMut(Option<&[DroppedFile]>)>;
 
-/// A file drop handler: it hears the paths of the files dropped on the node
+/// A file drop handler: it hears the files dropped on the node
 /// and where they landed.
-pub(crate) type FileDropHandler = Box<dyn FnMut(&[PathBuf], Point)>;
+pub(crate) type FileDropHandler = Box<dyn FnMut(&[DroppedFile], Point)>;
 
 /// The input handlers one node owns.
 ///
@@ -2061,15 +2061,15 @@ impl WidgetTree {
         })
     }
 
-    /// Routes a hover of `paths` over the window at `position` to the drop
+    /// Routes a hover of `files` over the window at `position` to the drop
     /// zones under it.
     ///
     /// The zone that hears it is the deepest enabled node under `position`
     /// that sets `on_file_hover`, and it hears every report, so a list of
     /// files that grows reaches it. A hover moving from one zone to another
-    /// tells the first `None` before it tells the second the paths, and a
+    /// tells the first `None` before it tells the second the files, and a
     /// hover that leaves every zone tells the zone it last hovered `None`.
-    pub(crate) fn file_hover(&mut self, paths: &[PathBuf], position: Point) {
+    pub(crate) fn file_hover(&mut self, files: &[DroppedFile], position: Point) {
         match self.file_target(position, |h| {
             h.file.as_ref().is_some_and(|f| f.hover.is_some())
         }) {
@@ -2078,19 +2078,19 @@ impl WidgetTree {
                     self.clear_file_hover();
                     self.file_hover = Some(id);
                 }
-                self.run_file_hover(id, Some(paths));
+                self.run_file_hover(id, Some(files));
             }
             None => self.clear_file_hover(),
         }
     }
 
-    /// Routes a drop of `paths` at `position` to the drop zone under it.
+    /// Routes a drop of `files` at `position` to the drop zone under it.
     ///
     /// The zone that receives it is the deepest enabled node under
     /// `position` that sets `on_file_drop`, so a zone inside a zone takes
     /// the drop and the one around it hears nothing. A drop always ends
     /// the current file hover, even when no zone receives the files.
-    pub(crate) fn file_drop(&mut self, paths: &[PathBuf], position: Point) {
+    pub(crate) fn file_drop(&mut self, files: &[DroppedFile], position: Point) {
         let target = self.file_target(position, |h| {
             h.file.as_ref().is_some_and(|f| f.drop.is_some())
         });
@@ -2109,7 +2109,7 @@ impl WidgetTree {
                 .and_then(|node| node.handlers.file.as_mut())
                 .and_then(|file| file.drop.as_mut())
             {
-                on_file_drop(paths, local);
+                on_file_drop(files, local);
             }
         });
     }
@@ -2129,8 +2129,8 @@ impl WidgetTree {
         self.run_file_hover(id, None);
     }
 
-    /// Runs `on_file_hover` of `id` inside the node's owner with `paths`.
-    fn run_file_hover(&mut self, id: WidgetId, paths: Option<&[PathBuf]>) {
+    /// Runs `on_file_hover` of `id` inside the node's owner with `files`.
+    fn run_file_hover(&mut self, id: WidgetId, files: Option<&[DroppedFile]>) {
         let Some(owner) = self.owner(id).cloned() else {
             return;
         };
@@ -2141,7 +2141,7 @@ impl WidgetTree {
                 .and_then(|node| node.handlers.file.as_mut())
                 .and_then(|file| file.hover.as_mut())
             {
-                on_file_hover(paths);
+                on_file_hover(files);
             }
         });
     }

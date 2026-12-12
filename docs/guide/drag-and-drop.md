@@ -1,19 +1,21 @@
 # Drag and drop
 
-## Drops from the desktop
+## File drops
 
-Use `on_file_hover` to highlight a drop zone and `on_file_drop` to receive the paths. A hover report passes `Some(paths)`. On Wayland, entry and motion use positions reported by the compositor. The first hover may pass `Some(&[])`; when the source supplies its file list, the same hover receives the paths without needing another pointer movement. When no mounted element handles file hover, the app requests paths only on drop. Reading the file list does not block the window. Hover time does not eat into the one-second wait after release. A report that moves the hover away, a cancellation, or a reported drop ends the hover. This includes a reported drop outside every drop zone. The previous hover handler, if still present, receives `None` before any drop handler runs. The deepest enabled element under the reported position with the corresponding handler receives the event. The drop handler receives paths and a position in logical pixels relative to the element's top left.
+Use `on_file_hover` to highlight a drop zone and `on_file_drop` to receive `DroppedFile` values. Each file has a display name and a length when known. Desktop drops also have their original filesystem paths; a browser drop never exposes a path. Call `read(limit, done)` from an app handler on either platform. The callback runs on the UI thread, and a file over the limit is rejected rather than truncated.
+
+A hover report passes `Some(files)`. On Wayland it can start with an empty list, then fill in without a pointer movement when the source's file list arrives. If no mounted element handles file hover, Wayland requests the list only after release. This does not block the window, and hover time does not spend the one-second wait after release. Browsers withhold the file list until the drop, so browser hover stays empty.
+
+The deepest enabled element under the reported position with the corresponding handler receives the event. Leaving, cancellation, or dropping anywhere in the canvas ends the hover; its old handler receives `None` before any drop handler runs. A drop handler receives the files and the position in logical pixels relative to the element's top left.
 
 ```rust
-use std::path::PathBuf;
-
 use smudge::core::theme::ColorValue;
 use smudge::prelude::*;
 
-let paths = RwSignal::new(Vec::<PathBuf>::new());
 let hovering = RwSignal::new(false);
 let highlight = hovering.clone();
-let dropped = paths.clone();
+let status = RwSignal::new(String::from("Drop files here"));
+let shown = status.clone();
 
 let zone = panel()
     .size(Size::new(280.0, 96.0))
@@ -27,11 +29,23 @@ let zone = panel()
         }
     })
     .on_file_hover(move |files| hovering.set(files.is_some()))
-    .on_file_drop(move |files, _at| dropped.set(files.to_vec()))
-    .child(label("Drop files here"));
+    .on_file_drop(move |files, _at| {
+        let Some(file) = files.first() else {
+            return;
+        };
+        let name = file.name().to_owned();
+        let result = status.clone();
+        file.read(64 * 1024, move |bytes| {
+            result.set(match bytes {
+                Ok(bytes) => format!("{name}: {} bytes", bytes.len()),
+                Err(error) => format!("{name}: {error}"),
+            });
+        });
+    })
+    .child(label(move || shown.get()));
 ```
 
-See [Known limits](/reference/limits#platforms) for how the desktop reports positions and for browser support.
+See [Known limits](/reference/limits#platforms) for how desktop backends report positions.
 
 ## Drags within an app
 

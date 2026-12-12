@@ -10,11 +10,13 @@ use super::{
     UserEvent, WindowEvent, WindowId,
 };
 use crate::web_clipboard::Listener;
+use crate::web_drop::{FileDrag, listen_for_files};
 
-/// Keeps the application reachable during synchronous DOM clipboard events.
+/// Keeps the application reachable during synchronous DOM canvas events.
 pub(super) struct WebPlatform<E: IntoElement, B: FnOnce() -> E> {
     platform: Rc<RefCell<Platform<E, B>>>,
-    listeners: Vec<Listener>,
+    clipboard_listeners: Vec<Listener>,
+    file_listeners: Vec<Listener>,
 }
 
 impl<E: IntoElement, B: FnOnce() -> E> WebPlatform<E, B> {
@@ -22,7 +24,8 @@ impl<E: IntoElement, B: FnOnce() -> E> WebPlatform<E, B> {
     pub(super) fn new(platform: Platform<E, B>) -> Self {
         Self {
             platform: Rc::new(RefCell::new(platform)),
-            listeners: Vec::new(),
+            clipboard_listeners: Vec::new(),
+            file_listeners: Vec::new(),
         }
     }
 }
@@ -35,7 +38,7 @@ where
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         let mut platform = self.platform.borrow_mut();
         platform.resumed(event_loop);
-        if !self.listeners.is_empty() {
+        if !self.clipboard_listeners.is_empty() && !self.file_listeners.is_empty() {
             return;
         }
         let proxy = platform.proxy.clone();
@@ -45,32 +48,65 @@ where
         let Some(canvas) = state.window.canvas() else {
             return;
         };
-        let weak = Rc::downgrade(&self.platform);
-        let clipboard = state.browser_clipboard.clone();
-        let Ok(listeners) = clipboard.listen(&canvas, move |action| {
-            let Some(platform) = weak.upgrade() else {
-                return;
-            };
-            let Ok(mut platform) = platform.try_borrow_mut() else {
-                return;
-            };
-            if let Some(state) = platform.state.as_mut() {
-                state.dispatch(InputEvent::Clipboard(action));
-                if state.needs_frame() {
-                    state.window.request_redraw();
+        if self.clipboard_listeners.is_empty() {
+            let weak = Rc::downgrade(&self.platform);
+            let clipboard = state.browser_clipboard.clone();
+            let proxy = proxy.clone();
+            if let Ok(listeners) = clipboard.listen(&canvas, move |action| {
+                let Some(platform) = weak.upgrade() else {
+                    return;
+                };
+                let Ok(mut platform) = platform.try_borrow_mut() else {
+                    return;
+                };
+                if let Some(state) = platform.state.as_mut() {
+                    state.dispatch(InputEvent::Clipboard(action));
+                    if state.needs_frame() {
+                        state.window.request_redraw();
+                    }
+                    state.update_ime(false);
+                    let _ = proxy.send_event(UserEvent::Wake);
                 }
-                state.update_ime(false);
-                let _ = proxy.send_event(UserEvent::Wake);
+            }) {
+                #[cfg(feature = "_devtools")]
+                state
+                    .devtools
+                    .app
+                    .set_clipboard(Box::new(clipboard.clone()));
+                self.clipboard_listeners = listeners;
             }
-        }) else {
-            return;
-        };
-        #[cfg(feature = "_devtools")]
-        state
-            .devtools
-            .app
-            .set_clipboard(Box::new(clipboard.clone()));
-        self.listeners = listeners;
+        }
+        if self.file_listeners.is_empty() {
+            let weak = Rc::downgrade(&self.platform);
+            if let Ok(listeners) = listen_for_files(&canvas, move |drag| {
+                let Some(platform) = weak.upgrade() else {
+                    return;
+                };
+                let Ok(mut platform) = platform.try_borrow_mut() else {
+                    return;
+                };
+                if let Some(state) = platform.state.as_mut() {
+                    let input = match drag {
+                        FileDrag::Hover { at } => InputEvent::FileHovered {
+                            files: Vec::new(),
+                            position: at,
+                        },
+                        FileDrag::Drop { at, files } => InputEvent::FileDropped {
+                            files,
+                            position: at,
+                        },
+                        FileDrag::Leave => InputEvent::FileHoverCancelled,
+                    };
+                    state.dispatch(input);
+                    if state.needs_frame() {
+                        state.window.request_redraw();
+                    }
+                    let _ = proxy.send_event(UserEvent::Wake);
+                }
+            }) {
+                self.file_listeners = listeners;
+            }
+        }
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {

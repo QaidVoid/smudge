@@ -97,6 +97,8 @@ mod reduced_motion;
 mod renderer;
 #[cfg(target_arch = "wasm32")]
 mod web_clipboard;
+#[cfg(target_arch = "wasm32")]
+mod web_drop;
 mod window;
 
 pub use error::PlatformError;

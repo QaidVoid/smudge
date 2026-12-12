@@ -9,6 +9,7 @@
 use std::path::Path;
 use std::path::PathBuf;
 
+use smudge_core::dropped_file::DroppedFile;
 use smudge_core::geometry::Point;
 use smudge_core::input::{InputEvent, Key, KeyEvent, Modifiers, PointerButton};
 use winit::dpi::PhysicalPosition;
@@ -148,12 +149,20 @@ impl EventTranslator {
         self.hovering = !gathered.dropped;
         if gathered.dropped {
             InputEvent::FileDropped {
-                paths: gathered.paths,
+                files: gathered
+                    .paths
+                    .into_iter()
+                    .map(DroppedFile::from_path)
+                    .collect(),
                 position,
             }
         } else {
             InputEvent::FileHovered {
-                paths: gathered.paths,
+                files: gathered
+                    .paths
+                    .into_iter()
+                    .map(DroppedFile::from_path)
+                    .collect(),
                 position,
             }
         }

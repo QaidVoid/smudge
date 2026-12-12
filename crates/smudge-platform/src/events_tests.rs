@@ -4,6 +4,7 @@
 //! translation is tested on the pure functions, and the events winit does
 //! allow constructing go through the translator itself.
 
+use smudge_core::dropped_file::DroppedFile;
 use smudge_core::geometry::Point;
 use smudge_core::input::{InputEvent, Key, Modifiers, PointerButton};
 use winit::dpi::PhysicalPosition;
@@ -236,7 +237,10 @@ fn hovered_files_of_one_drag_gather_into_one_hover() {
     assert_eq!(
         translator.flush_files(),
         Some(InputEvent::FileHovered {
-            paths: vec!["/tmp/a.txt".into(), "/tmp/b.txt".into()],
+            files: vec![
+                DroppedFile::from_path("/tmp/a.txt"),
+                DroppedFile::from_path("/tmp/b.txt")
+            ],
             position: Point { x: 0.0, y: 0.0 },
         })
     );
@@ -258,7 +262,10 @@ fn dropped_files_of_one_drag_gather_into_one_drop() {
     assert_eq!(
         translator.flush_files(),
         Some(InputEvent::FileDropped {
-            paths: vec!["/tmp/a.txt".into(), "/tmp/b.txt".into()],
+            files: vec![
+                DroppedFile::from_path("/tmp/a.txt"),
+                DroppedFile::from_path("/tmp/b.txt")
+            ],
             position: Point { x: 0.0, y: 0.0 },
         })
     );
@@ -282,7 +289,7 @@ fn a_drag_interrupted_by_another_event_reports_before_it() {
         translated,
         vec![
             InputEvent::FileHovered {
-                paths: vec!["/tmp/a.txt".into()],
+                files: vec![DroppedFile::from_path("/tmp/a.txt")],
                 position: Point { x: 0.0, y: 0.0 },
             },
             InputEvent::PointerMoved {
@@ -303,7 +310,7 @@ fn a_drop_after_a_reported_hover_reports_the_hover_first() {
     assert_eq!(
         translator.flush_files(),
         Some(InputEvent::FileHovered {
-            paths: vec!["/tmp/a.txt".into()],
+            files: vec![DroppedFile::from_path("/tmp/a.txt")],
             position: Point { x: 0.0, y: 0.0 },
         })
     );
@@ -315,7 +322,7 @@ fn a_drop_after_a_reported_hover_reports_the_hover_first() {
     assert_eq!(
         translator.flush_files(),
         Some(InputEvent::FileDropped {
-            paths: vec!["/tmp/a.txt".into()],
+            files: vec![DroppedFile::from_path("/tmp/a.txt")],
             position: Point { x: 0.0, y: 0.0 },
         })
     );
@@ -365,14 +372,14 @@ fn a_drop_in_the_same_batch_reports_the_hover_before_it() {
     assert_eq!(
         translated,
         [InputEvent::FileHovered {
-            paths: vec!["/tmp/a.txt".into()],
+            files: vec![DroppedFile::from_path("/tmp/a.txt")],
             position: Point { x: 0.0, y: 0.0 },
         }]
     );
     assert_eq!(
         translator.flush_files(),
         Some(InputEvent::FileDropped {
-            paths: vec!["/tmp/a.txt".into()],
+            files: vec![DroppedFile::from_path("/tmp/a.txt")],
             position: Point { x: 0.0, y: 0.0 },
         })
     );
@@ -410,7 +417,7 @@ fn a_drop_reports_at_the_last_pointer_position() {
     assert_eq!(
         translator.flush_files(),
         Some(InputEvent::FileDropped {
-            paths: vec!["/tmp/a.txt".into()],
+            files: vec![DroppedFile::from_path("/tmp/a.txt")],
             position: Point { x: 30.0, y: 40.0 },
         })
     );

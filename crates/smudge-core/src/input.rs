@@ -8,7 +8,7 @@
 
 use crate::geometry::Point;
 
-use std::path::PathBuf;
+use crate::dropped_file::DroppedFile;
 
 /// One input event, translated from the windowing system or injected by a
 /// test.
@@ -97,14 +97,14 @@ pub enum InputEvent {
     /// Files hover over the window while a drag from outside holds them.
     ///
     /// The platform reports it while the files' ghost is over the window,
-    /// with their paths and the pointer's position in logical pixels. The
+    /// with the files and the pointer's position in logical pixels. The
     /// hover ends with a drop, which carries
     /// [`InputEvent::FileDropped`], or with
     /// [`InputEvent::FileHoverCancelled`] when the drag
     /// leaves the window or the source cancels it.
     FileHovered {
-        /// The paths of the files under the pointer.
-        paths: Vec<PathBuf>,
+        /// Files under the pointer; an unfinished hover may not know them yet.
+        files: Vec<DroppedFile>,
         /// Where the pointer is, in logical pixels.
         position: Point,
     },
@@ -114,8 +114,8 @@ pub enum InputEvent {
     /// This ends any active file hover even if no enabled drop zone receives
     /// the files.
     FileDropped {
-        /// The paths of the dropped files.
-        paths: Vec<PathBuf>,
+        /// The dropped files, with contents readable on desktop or web.
+        files: Vec<DroppedFile>,
         /// Where the pointer was, in logical pixels.
         position: Point,
     },

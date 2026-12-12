@@ -16,6 +16,7 @@ pub mod channel;
 pub mod clipboard;
 mod damage;
 pub mod diagnostics;
+pub mod dropped_file;
 pub mod element;
 pub mod geometry;
 /// Hot reload of the closures the tree stores, for the facade to re-export.

@@ -21,6 +21,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use smudge_core::clipboard::Clipboard;
+use smudge_core::dropped_file::DroppedFile;
 use smudge_core::geometry::Point;
 use smudge_core::input::InputEvent;
 use wayland_client::backend::{Backend, WaylandError};
@@ -587,7 +588,15 @@ impl State {
     fn complete_transfer(&mut self, completion: Completion) {
         let Completion { id, paths } = completion;
         if let Some(drop) = self.drops.remove(&id) {
-            let event = finish_drop(drop.offer, paths.unwrap_or_default(), drop.position);
+            let event = finish_drop(
+                drop.offer,
+                paths
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(DroppedFile::from_path)
+                    .collect(),
+                drop.position,
+            );
             if !matches!(event, InputEvent::FileHoverCancelled)
                 || self
                     .seats
@@ -604,7 +613,9 @@ impl State {
                 && matches!(drag.paths, DragPaths::Reading(active) if active == id)
             {
                 let complete = paths.as_ref().is_some_and(|paths| !paths.is_empty());
-                drag.paths = paths.map_or(DragPaths::Failed, DragPaths::Ready);
+                drag.paths = paths.map_or(DragPaths::Failed, |paths| {
+                    DragPaths::Ready(paths.into_iter().map(DroppedFile::from_path).collect())
+                });
                 if complete
                     && self.hover_seat == Some(name)
                     && let Some(hover) = seat.drag.hover()
@@ -1177,7 +1188,7 @@ enum DragPaths {
     /// This specific transfer may complete for hover or for a drop.
     Reading(ReadId),
     /// File paths already available for all later reports.
-    Ready(Vec<PathBuf>),
+    Ready(Vec<DroppedFile>),
     /// The transfer failed before drop, which may try again.
     Failed,
 }
@@ -1231,7 +1242,7 @@ impl DragState {
             _ => Vec::new(),
         };
         Some(InputEvent::FileHovered {
-            paths,
+            files: paths,
             position: self.position,
         })
     }
@@ -1378,16 +1389,16 @@ fn request_files(
 /// Concludes the offer only after reading the drop and never reports empties.
 fn finish_drop(
     offer: wl_data_offer::WlDataOffer,
-    paths: Vec<PathBuf>,
+    files: Vec<DroppedFile>,
     position: Point,
 ) -> InputEvent {
-    let event = if paths.is_empty() {
+    let event = if files.is_empty() {
         InputEvent::FileHoverCancelled
     } else {
         if offer.version() >= 3 {
             offer.finish();
         }
-        InputEvent::FileDropped { paths, position }
+        InputEvent::FileDropped { files, position }
     };
     offer.destroy();
     event

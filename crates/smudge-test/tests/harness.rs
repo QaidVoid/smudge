@@ -166,14 +166,14 @@ fn a_drop_reaches_the_deepest_zone_and_not_its_ancestors() {
         panel()
             .on_file_drop({
                 let heard = outer_heard.clone();
-                move |paths, _| heard.borrow_mut().push(paths.to_vec())
+                move |paths, _| heard.borrow_mut().push(native_paths(paths))
             })
             // A spacer first, so the zone sits in the second row slot and
             // its own origin differs from the window's.
             .child(panel().width(px(40.0)).height(px(30.0)))
             .child(panel().width(px(40.0)).height(px(30.0)).on_file_drop({
                 let heard = inner_heard.clone();
-                move |paths, at| heard.borrow_mut().push((paths.to_vec(), at))
+                move |paths, at| heard.borrow_mut().push((native_paths(paths), at))
             }))
     });
     harness.frame();
@@ -210,11 +210,11 @@ fn a_hover_tells_a_zone_when_the_files_enter_and_leave_it() {
         panel()
             .child(panel().width(px(40.0)).height(px(30.0)).on_file_hover({
                 let heard = top_heard.clone();
-                move |paths| heard.borrow_mut().push(paths.map(|p| p.to_vec()))
+                move |paths| heard.borrow_mut().push(paths.map(native_paths))
             }))
             .child(panel().width(px(40.0)).height(px(30.0)).on_file_hover({
                 let heard = bottom_heard.clone();
-                move |paths| heard.borrow_mut().push(paths.map(|p| p.to_vec()))
+                move |paths| heard.borrow_mut().push(paths.map(native_paths))
             }))
     });
     harness.frame();
@@ -259,7 +259,7 @@ fn a_cancelled_hover_clears_the_zone() {
             panel()
                 .width(px(40.0))
                 .height(px(30.0))
-                .on_file_hover(move |paths| recorder.borrow_mut().push(paths.map(|p| p.to_vec()))),
+                .on_file_hover(move |paths| recorder.borrow_mut().push(paths.map(native_paths))),
         )
     });
     harness.frame();
@@ -293,11 +293,11 @@ fn a_disabled_zone_hears_nothing() {
         panel()
             .on_file_drop({
                 let heard = outer_drop_heard.clone();
-                move |paths, _| heard.borrow_mut().push(paths.to_vec())
+                move |paths, _| heard.borrow_mut().push(native_paths(paths))
             })
             .on_file_hover({
                 let heard = outer_hover_heard.clone();
-                move |paths| heard.borrow_mut().push(paths.map(|p| p.to_vec()))
+                move |paths| heard.borrow_mut().push(paths.map(native_paths))
             })
             .child(
                 panel()
@@ -306,11 +306,11 @@ fn a_disabled_zone_hears_nothing() {
                     .disabled(|| true)
                     .on_file_drop({
                         let heard = inner_drop_heard.clone();
-                        move |paths, _| heard.borrow_mut().push(paths.to_vec())
+                        move |paths, _| heard.borrow_mut().push(native_paths(paths))
                     })
                     .on_file_hover({
                         let heard = inner_hover_heard.clone();
-                        move |paths| heard.borrow_mut().push(paths.map(|p| p.to_vec()))
+                        move |paths| heard.borrow_mut().push(paths.map(native_paths))
                     }),
             )
     });
@@ -355,7 +355,7 @@ fn check_unhandled_file_drop_clears_hover(release: Point) {
                 panel()
                     .width(px(40.0))
                     .height(px(30.0))
-                    .on_file_hover(move |paths| hovered.borrow_mut().push(paths.map(<[_]>::to_vec)))
+                    .on_file_hover(move |paths| hovered.borrow_mut().push(paths.map(native_paths)))
                     .on_file_drop({
                         let dropped = Rc::clone(&dropped);
                         move |_, _| dropped.borrow_mut().push("enabled")
@@ -494,4 +494,12 @@ fn a_drop_clears_the_hovered_zone_and_delivers_to_its_own() {
         ["hover", "clear", "drop"],
         "the zone hears the hover's clear before the drop"
     );
+}
+
+/// Legacy desktop assertions check the original reported paths.
+fn native_paths(files: &[smudge_core::dropped_file::DroppedFile]) -> Vec<std::path::PathBuf> {
+    files
+        .iter()
+        .map(|file| file.path().expect("desktop test path").to_owned())
+        .collect()
 }

@@ -1171,13 +1171,13 @@ impl App {
             InputEvent::ImeCommit { text } => self.tree.ime_commit(&text),
             InputEvent::ImePreedit { text, cursor } => self.tree.ime_preedit(&text, cursor),
             InputEvent::PointerMotion { delta } => self.tree.pointer_motion(delta),
-            InputEvent::FileHovered { paths, position } => {
+            InputEvent::FileHovered { files, position } => {
                 self.pointer = position;
-                self.tree.file_hover(&paths, position);
+                self.tree.file_hover(&files, position);
             }
-            InputEvent::FileDropped { paths, position } => {
+            InputEvent::FileDropped { files, position } => {
                 self.pointer = position;
-                self.tree.file_drop(&paths, position);
+                self.tree.file_drop(&files, position);
             }
             InputEvent::FileHoverCancelled => self.tree.file_hover_cancel(),
             InputEvent::WindowFocus(focused) => {

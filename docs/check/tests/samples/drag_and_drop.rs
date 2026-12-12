@@ -2,30 +2,40 @@
 
 #[test]
 fn desktop_file_drop_zone() {
-    use std::path::PathBuf;
-
     use smudge::core::theme::ColorValue;
-    use smudge::prelude::*;
+use smudge::prelude::*;
 
-    let paths = RwSignal::new(Vec::<PathBuf>::new());
-    let hovering = RwSignal::new(false);
-    let highlight = hovering.clone();
-    let dropped = paths.clone();
+let hovering = RwSignal::new(false);
+let highlight = hovering.clone();
+let status = RwSignal::new(String::from("Drop files here"));
+let shown = status.clone();
 
-    let zone = panel()
-        .size(Size::new(280.0, 96.0))
-        .padding(px(16.0))
-        .border(2.0)
-        .border_color(move || {
-            if highlight.get() {
-                ColorValue::from(ColorToken::ACCENT)
-            } else {
-                ColorValue::from(ColorToken::BORDER)
-            }
-        })
-        .on_file_hover(move |files| hovering.set(files.is_some()))
-        .on_file_drop(move |files, _at| dropped.set(files.to_vec()))
-        .child(label("Drop files here"));
+let zone = panel()
+    .size(Size::new(280.0, 96.0))
+    .padding(px(16.0))
+    .border(2.0)
+    .border_color(move || {
+        if highlight.get() {
+            ColorValue::from(ColorToken::ACCENT)
+        } else {
+            ColorValue::from(ColorToken::BORDER)
+        }
+    })
+    .on_file_hover(move |files| hovering.set(files.is_some()))
+    .on_file_drop(move |files, _at| {
+        let Some(file) = files.first() else {
+            return;
+        };
+        let name = file.name().to_owned();
+        let result = status.clone();
+        file.read(64 * 1024, move |bytes| {
+            result.set(match bytes {
+                Ok(bytes) => format!("{name}: {} bytes", bytes.len()),
+                Err(error) => format!("{name}: {error}"),
+            });
+        });
+    })
+    .child(label(move || shown.get()));
 
     drop(zone);
 }

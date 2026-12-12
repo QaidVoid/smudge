@@ -228,7 +228,8 @@ pub(crate) struct Listener {
 }
 
 impl Listener {
-    fn new(
+    /// Registers a canvas or document callback until this guard is dropped.
+    pub(crate) fn new(
         target: &EventTarget,
         name: &'static str,
         capture: bool,

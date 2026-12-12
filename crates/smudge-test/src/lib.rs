@@ -16,6 +16,7 @@ use std::time::Duration;
 use web_time::Instant;
 
 use smudge_core::app::{App, AppConfig, FrameOutput, RepaintMode};
+use smudge_core::dropped_file::DroppedFile;
 use smudge_core::element::IntoElement;
 use smudge_core::geometry::{Color, PixelRect, Point, Rect, Size};
 use smudge_core::input::{InputEvent, Key, KeyEvent, Modifiers, PointerButton};
@@ -566,7 +567,10 @@ impl Harness {
     /// [`InputEvent::FileHoverCancelled`] to end
     /// the gesture.
     pub fn hover_files(&mut self, paths: Vec<PathBuf>, position: Point) {
-        self.event(InputEvent::FileHovered { paths, position });
+        self.event(InputEvent::FileHovered {
+            files: paths.into_iter().map(DroppedFile::from_path).collect(),
+            position,
+        });
     }
 
     /// Injects a drop of `paths` at `position`, in logical pixels.
@@ -575,7 +579,10 @@ impl Harness {
     /// [`Element::on_file_drop`](smudge_core::element::Element::on_file_drop),
     /// and the hover of the zone that heard it ends with a `None`.
     pub fn drop_files(&mut self, paths: Vec<PathBuf>, position: Point) {
-        self.event(InputEvent::FileDropped { paths, position });
+        self.event(InputEvent::FileDropped {
+            files: paths.into_iter().map(DroppedFile::from_path).collect(),
+            position,
+        });
     }
 
     /// Moves the app's clock forward by `by` and runs one frame, which is

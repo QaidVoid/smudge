@@ -2,6 +2,8 @@
 
 <p class="lead">The same application runs in a browser. The window becomes a canvas, the CPU renderer draws into it, and damage tracking works exactly as on the desktop.</p>
 
+Browser file drops reach the canvas's drop zones as files with names, sizes and readable contents, but never filesystem paths. Hover has no file names until release. A drop over the canvas does not open the file in the page, even outside a drop zone. See [File drops](/guide/drag-and-drop#file-drops) for the same bounded read API used on desktop.
+
 ## What changes on the web
 
 - The window is a `<canvas>` appended to the page's body, or the page's own canvas when `WindowOptions::web_canvas` names one. An appended canvas starts at `WindowOptions::size`. Either follows any size the page gives it, so a page that sizes the canvas to the viewport gets an application that resizes with the browser window and with page zoom. `commands::size()` reports its current logical size.

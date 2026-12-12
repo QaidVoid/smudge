@@ -3246,11 +3246,14 @@ version = "0.6.0"
 dependencies = [
  "criterion",
  "insta",
+ "js-sys",
  "proptest",
+ "rustix 1.1.5",
  "slotmap",
  "smudge-test",
  "subsecond",
  "taffy",
+ "wasm-bindgen-futures",
  "web-sys",
  "web-time",
 ]

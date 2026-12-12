@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use smudge_core::dropped_file::DroppedFile;
 use smudge_core::geometry::Point;
 use smudge_core::input::InputEvent;
 use smudge_core::style::px;
@@ -75,7 +76,11 @@ fn file_drag_motion_moves_hover_between_zones_until_leave() {
             let zone = |name| {
                 panel().width(px(40.0)).height(px(30.0)).on_file_hover({
                     let heard = heard.clone();
-                    move |paths| heard.borrow_mut().push((name, paths.map(<[_]>::to_vec)))
+                    move |paths| {
+                        heard
+                            .borrow_mut()
+                            .push((name, paths.map(native_file_paths)))
+                    }
                 })
             };
             panel().child(zone("left")).child(zone("right"))
@@ -94,7 +99,7 @@ fn file_drag_motion_moves_hover_between_zones_until_leave() {
     assert!(
         matches!(
             events.as_slice(),
-            [InputEvent::FileHovered { paths, position }]
+            [InputEvent::FileHovered { files: paths, position }]
                 if paths.is_empty() && *position == Point { x: 50.25, y: 10.5 }
         ),
         "unexpected motion events: {events:?}"
@@ -782,7 +787,7 @@ fn a_drop_on_an_inactive_seat_republishes_the_current_hover() {
     state.publish_drag_events(
         7,
         vec![InputEvent::FileDropped {
-            paths: vec![PathBuf::from("/file")],
+            files: vec![DroppedFile::from_path("/file")],
             position: Point::default(),
         }],
     );
@@ -912,7 +917,7 @@ fn completed_prefetch_reaches_the_hover_and_is_reused_at_drop() {
     let mut writer = None;
     start_hover(&mut state, &conn, true, &mut writer);
     assert!(
-        matches!(state.events.as_slice(), [InputEvent::FileHovered { paths, .. }] if paths.is_empty())
+        matches!(state.events.as_slice(), [InputEvent::FileHovered { files: paths, .. }] if paths.is_empty())
     );
     state.events.clear();
     state.drags.push((
@@ -929,15 +934,15 @@ fn completed_prefetch_reaches_the_hover_and_is_reused_at_drop() {
     pump_drag_result(&mut reader);
     state.finish_transfers();
     assert!(
-        matches!(state.events.as_slice(), [InputEvent::FileHovered { paths, position }]
-        if paths == &[PathBuf::from("/example.txt")] && *position == Point { x: 25.0, y: 5.0 })
+        matches!(state.events.as_slice(), [InputEvent::FileHovered { files: paths, position }]
+        if native_file_paths(paths) == [PathBuf::from("/example.txt")] && *position == Point { x: 25.0, y: 5.0 })
     );
     state.events.clear();
     state.drags.push((7, wl_data_device::Event::Drop));
     state.dispatch_drag_events(|| true, |_, _, _| panic!("already read during hover"));
     assert!(
-        matches!(state.events.as_slice(), [InputEvent::FileDropped { paths, position }]
-        if paths == &[PathBuf::from("/example.txt")] && *position == Point { x: 25.0, y: 5.0 })
+        matches!(state.events.as_slice(), [InputEvent::FileDropped { files: paths, position }]
+        if native_file_paths(paths) == [PathBuf::from("/example.txt")] && *position == Point { x: 25.0, y: 5.0 })
     );
 }
 
@@ -969,8 +974,8 @@ fn without_a_listener_the_first_receive_is_deferred_to_drop() {
     pump_drag_result(&mut reader);
     state.finish_transfers();
     assert!(
-        matches!(state.events.as_slice(), [InputEvent::FileDropped { paths, .. }]
-        if paths == &[PathBuf::from("/example.txt")])
+        matches!(state.events.as_slice(), [InputEvent::FileDropped { files: paths, .. }]
+        if native_file_paths(paths) == [PathBuf::from("/example.txt")])
     );
 }
 
@@ -995,8 +1000,8 @@ fn drop_waits_off_thread_for_the_same_incomplete_hover_receive() {
     pump_drag_result(&mut reader);
     state.finish_transfers();
     assert!(
-        matches!(state.events.as_slice(), [InputEvent::FileDropped { paths, .. }]
-        if paths == &[PathBuf::from("/example.txt")])
+        matches!(state.events.as_slice(), [InputEvent::FileDropped { files: paths, .. }]
+        if native_file_paths(paths) == [PathBuf::from("/example.txt")])
     );
     assert!(state.drops.is_empty());
 }
@@ -1126,7 +1131,14 @@ fn hovering_past_the_drop_budget_does_not_expire_the_single_receive() {
     pump_drag_result(&mut reader);
     state.finish_transfers();
     assert!(
-        matches!(state.events.as_slice(), [InputEvent::FileDropped { paths, .. }]
-        if paths == &[PathBuf::from("/example.txt")])
+        matches!(state.events.as_slice(), [InputEvent::FileDropped { files: paths, .. }]
+        if native_file_paths(paths) == [PathBuf::from("/example.txt")])
     );
+}
+
+fn native_file_paths(files: &[DroppedFile]) -> Vec<PathBuf> {
+    files
+        .iter()
+        .map(|file| file.path().expect("desktop path").to_owned())
+        .collect()
 }
