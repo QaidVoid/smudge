@@ -12,6 +12,8 @@ use Property::*;
 pub(super) struct Context {
     pub(super) direction: WritingDirection,
     pub(super) current: Rgba,
+    pub(super) initial_color: Rgba,
+    pub(super) em: f32,
     pub(super) accent: Rgba,
     pub(super) accent_text: Rgba,
 }
@@ -27,15 +29,7 @@ fn length(value: CssLength) -> Option<Length> {
         CssLength::Px(value) => Some(Length::px(value)),
         CssLength::Percent(value) => Some(Length::pct(value)),
         CssLength::Auto => Some(Length::auto()),
-        CssLength::Em(_) => None,
-    }
-}
-
-fn pixels(value: CssLength) -> Option<f32> {
-    if let CssLength::Px(value) = value {
-        Some(value)
-    } else {
-        None
+        CssLength::Em(factor) => Some(Length::Em(factor)),
     }
 }
 
@@ -102,6 +96,11 @@ pub(super) fn apply(
     parent_theme: &Theme,
     cx: Context,
 ) {
+    let pixels = |length| match length {
+        CssLength::Px(value) => Some(value),
+        CssLength::Em(factor) => Some(factor * cx.em),
+        _ => None,
+    };
     let property = &decl.property;
     let inherited_length = |value: LengthValue| LengthValue::Literal(value.resolve(parent_theme));
     let value = &decl.value;
@@ -151,7 +150,49 @@ pub(super) fn apply(
     match property {
         BackgroundColor => color!(background),
         BorderColor => color!(border_color),
-        Color => color!(text_color),
+        Color => match value {
+            CssValue::Inherit | CssValue::Color(super::CssColor::CurrentColor) => {
+                style.text.color = None;
+            }
+            CssValue::Color(value) => style.text.color = Some(cx.color(value).into()),
+            CssValue::ColorToken(token) => style.text.color = Some((*token).into()),
+            CssValue::Initial => style.text.color = Some(cx.initial_color.into()),
+            _ => {}
+        },
+        FontSize => match value {
+            CssValue::Length(value) => {
+                if let Some(size) = length(*value) {
+                    style.set_size(size);
+                }
+            }
+            CssValue::Initial => style.set_size(Length::px(14.0)),
+            CssValue::Inherit => style.set_size(Length::Auto),
+            _ => {}
+        },
+        FontFamily => match value {
+            CssValue::FontFamilies(families) => style.text.family = Some(families.clone()),
+            CssValue::Initial => style.text.family = Some(Rc::from([])),
+            CssValue::Inherit => style.text.family = None,
+            _ => {}
+        },
+        FontWeight => match value {
+            CssValue::FontWeight(weight) => style.text.weight = Some(*weight),
+            CssValue::Initial => style.text.weight = Some(400),
+            CssValue::Inherit => style.text.weight = None,
+            _ => {}
+        },
+        FontStyle => match value {
+            CssValue::Bool(italic) => style.text.italic = Some(*italic),
+            CssValue::Initial => style.text.italic = Some(false),
+            CssValue::Inherit => style.text.italic = None,
+            _ => {}
+        },
+        LineHeight => match value {
+            CssValue::Number(height) => style.text.line_height = Some(*height),
+            CssValue::Initial => style.text.line_height = Some(1.3),
+            CssValue::Inherit => style.text.line_height = None,
+            _ => {}
+        },
         Opacity => scalar!(paint.opacity, Number, Some),
         TextDecorationLine => scalar!(paint.underline, Bool, Some),
         Transition => scalar!(paint.transition, Spring, Some),

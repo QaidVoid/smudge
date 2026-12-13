@@ -10,7 +10,7 @@ use smudge_core::style::{Align, Justify, px};
 use smudge_core::theme::ColorValue;
 use smudge_core::tree::Dirty;
 use smudge_core::widget::Panel;
-use smudge_text::{LabelExt, label};
+use smudge_text::label;
 use smudge_widgets::{column, row, spacer};
 
 use crate::Tools;
@@ -106,7 +106,7 @@ fn stats(summary: &Memo<Summary>) -> Element<Panel> {
                             value(&summary)
                         }
                     })
-                    .text_size(look::BODY + 1.0)
+                    .font_size(look::BODY + 1.0)
                     .text_color(move || {
                         let summary = paint.get();
                         if summary.frames == 0 {
@@ -288,7 +288,7 @@ fn breakdown(
                 .child(spacer())
                 .child(
                     mono(move || millis(total()))
-                        .text_size(look::BODY)
+                        .font_size(look::BODY)
                         .text_color(move || cost_color(total_color())),
                 ),
         )
@@ -300,7 +300,7 @@ fn breakdown(
                     |frame| frame.describe(),
                 )
             })
-            .text_size(look::SMALL)
+            .font_size(look::SMALL)
             .text_color(look::MUTED),
         )
 }

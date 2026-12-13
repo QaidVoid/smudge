@@ -4,24 +4,24 @@ use std::rc::Rc;
 
 use similar::{Algorithm, ChangeTag, TextDiff, udiff::UnifiedHunkHeader};
 use smudge_core::element::{AnyElement, IntoElement, Value, show};
-use smudge_core::reactive::{Get, Memo};
+use smudge_core::reactive::{Get, Memo, With};
 use smudge_core::semantics::Role;
-use smudge_core::style::{Align, Length, WritingDirection, pct, px};
+use smudge_core::style::{Align, Length, WritingDirection, lh, pct, px};
 use smudge_core::theme::ColorToken;
 use smudge_core::widget::panel;
-use smudge_text::{
-    FontFamily, GenericFamily, RichTextWrapExt, Span, SpanStyle, TextLayout, current_text_style,
-    rich_text,
-};
-use smudge_widgets::{row, virtual_list_keyed, virtual_list_with_width};
+use smudge_text::{RichTextExt, RichTextWrapExt, Span, SpanStyle, TextLayout, rich_text};
+use smudge_widgets::row;
 
-use crate::highlight::{CodeSyntaxes, Highlighter};
+use crate::code_view::{LineMetrics, RichWidths, view_spans};
+use crate::highlight::{CodeLine, CodeSyntaxes, Highlighter};
 use crate::unified_diff::{DiffKind, DiffLine, DiffParseError, parse};
 
 /// Shows a unified line diff with line numbers and one row per source line.
 ///
 /// Creates hunks with three lines of unchanged context. Set a source
-/// language with [`DiffView::language`] to color tokens.
+/// language with [`DiffView::language`] to color tokens. Unseen lines use
+/// their plain width. If an individual font or syntax rule widens a line,
+/// its measured width contributes to the scrollable area once it mounts.
 ///
 /// ```
 /// use smudge_core::style::px;
@@ -152,12 +152,19 @@ impl IntoElement for DiffView {
         show(
             || true,
             move || {
-                let mut style = current_text_style();
-                style.family = FontFamily::from(GenericFamily::Monospace);
-                let height = style.size * style.line_height;
                 let lines = Rc::clone(&self.lines);
                 let wrap = self.wrap;
-                let syntax = RefCell::new(SyntaxRows::new(&lines, self.language.as_deref()));
+                let syntax = Rc::new(RefCell::new(SyntaxRows::new(
+                    &lines,
+                    self.language.as_deref(),
+                )));
+                let metrics = LineMetrics::new(!wrap && syntax.borrow().syntaxes.changes_metrics());
+                let observe = metrics.clone();
+                let styles = metrics.styles.clone();
+                let style = Memo::new({
+                    let styles = styles.clone();
+                    move || styles.with(|known| known.as_ref().map(|s| s.base.clone()))
+                });
                 let digits = lines
                     .iter()
                     .flat_map(|line| [line.old, line.new])
@@ -166,31 +173,59 @@ impl IntoElement for DiffView {
                     .unwrap_or(0)
                     .to_string()
                     .len();
-                let sizes = Memo::new({
+                let widths = Memo::new({
                     let lines = Rc::clone(&lines);
                     move || {
-                        let gutter = TextLayout::new(&"0".repeat(digits), &style, None)
-                            .size()
-                            .width
-                            .ceil()
-                            + 12.0;
-                        let content = if wrap {
-                            0.0
-                        } else {
-                            lines
-                                .iter()
-                                .map(|line| {
-                                    let text = format!(
-                                        "{}{}{}",
-                                        line.prefix(),
-                                        line.display(),
-                                        line.suffix()
-                                    );
-                                    TextLayout::new(&text, &style, None).size().width
+                        style.with(|style| {
+                            let Some(style) = style else {
+                                return 0.0;
+                            };
+                            if wrap {
+                                0.0
+                            } else {
+                                lines
+                                    .iter()
+                                    .map(|line| {
+                                        let text = format!(
+                                            "{}{}{}",
+                                            line.prefix(),
+                                            line.display(),
+                                            line.suffix()
+                                        );
+                                        TextLayout::new(&text, style, None).size().width
+                                    })
+                                    .fold(0.0f32, f32::max)
+                            }
+                        })
+                    }
+                });
+                let sizes = Memo::new({
+                    let syntax = Rc::clone(&syntax);
+                    let lines = Rc::clone(&lines);
+                    let rich = RefCell::new(RichWidths::default());
+                    move || {
+                        styles.with(|known| {
+                            let Some(styles) = known else {
+                                return (0.0, 0.0);
+                            };
+                            let gutter = std::iter::once(&styles.base)
+                                .chain(&styles.gutters)
+                                .map(|style| {
+                                    TextLayout::new(&"0".repeat(digits), style, None)
+                                        .size()
+                                        .width
                                 })
                                 .fold(0.0f32, f32::max)
-                        };
-                        (gutter, content + 2.0 * gutter + 2.0)
+                                .ceil()
+                                + 12.0;
+                            let extra = if wrap {
+                                0.0
+                            } else {
+                                rich.borrow_mut()
+                                    .measure(styles, |index| syntax.borrow_mut().row(&lines, index))
+                            };
+                            (gutter, widths.get().max(extra) + 2.0 * gutter + 2.0)
+                        })
                     }
                 });
                 let gutter = sizes.clone();
@@ -207,30 +242,36 @@ impl IntoElement for DiffView {
                         let gutter = gutter.clone();
                         move || px(gutter.get().0)
                     });
+                    let body = syntax.borrow_mut().row(&lines, index);
+                    let body = if body.upright.is_some() {
+                        CodeLine::paragraph(move || body.clone())
+                    } else {
+                        rich_text(body.spans)
+                    };
                     row()
                         .background(fill)
-                        .min_height(px(height))
                         .align_items(Align::Start)
-                        .child(line_number(line.old, gutter.clone(), "Old line"))
-                        .child(line_number(line.new, gutter, "New line"))
+                        .child(line_number(
+                            line.old,
+                            gutter.clone(),
+                            "Old line",
+                            &observe,
+                            index,
+                            1,
+                        ))
+                        .child(line_number(
+                            line.new, gutter, "New line", &observe, index, 2,
+                        ))
                         .child(
-                            rich_text(syntax.borrow_mut().row(&lines, index))
+                            body.on_text_metrics(observe.observe(index, 0))
+                                .min_height(lh(1.0))
                                 .overflow_wrap_anywhere(wrap)
                                 .min_width(px(0.0))
                                 .grow(1.0),
                         )
                 };
-                let view = if wrap {
-                    let keys: Rc<[usize]> = (0..count).collect();
-                    virtual_list_keyed(move || Rc::clone(&keys), |&i| i, height, move |&i| build(i))
-                } else {
-                    let sizes = sizes.clone();
-                    virtual_list_with_width(move || count, height, move || px(sizes.get().1), build)
-                };
-                view.width(pct(100.0))
-                    .height(pct(100.0))
-                    .min_width(px(0.0))
-                    .min_height(px(0.0))
+                let width = (!wrap).then(|| Value::from(move || px(sizes.get().1)));
+                metrics.list(move || count, width, build).height(pct(100.0))
             },
         )
         .role(Role::Group)
@@ -287,16 +328,23 @@ impl Line {
         if self.no_newline { "  ⏎ missing" } else { "" }
     }
 
-    fn decorate(&self, spans: Rc<[Span]>) -> Rc<[Span]> {
+    fn decorate(&self, line: CodeLine) -> CodeLine {
         let prefix = self.prefix();
         let suffix = self.suffix();
         if prefix.is_empty() && suffix.is_empty() {
-            spans
+            line
         } else {
-            std::iter::once(mono_span(prefix))
-                .chain(spans.iter().cloned())
-                .chain((!suffix.is_empty()).then(|| mono_span(suffix)))
-                .collect()
+            let spans = std::iter::once(plain_span(prefix))
+                .chain(line.iter().cloned())
+                .chain((!suffix.is_empty()).then(|| plain_span(suffix)))
+                .collect();
+            let upright = line.upright.map(|mask| {
+                std::iter::once(false)
+                    .chain(mask.iter().copied())
+                    .chain((!suffix.is_empty()).then_some(false))
+                    .collect()
+            });
+            CodeLine { spans, upright }
         }
     }
 }
@@ -339,7 +387,7 @@ impl SyntaxRows {
         }
     }
 
-    fn row(&mut self, lines: &[Line], index: usize) -> Rc<[Span]> {
+    fn row(&mut self, lines: &[Line], index: usize) -> CodeLine {
         let line = &lines[index];
         if !matches!(line.kind, DiffKind::File | DiffKind::Hunk) {
             let hunk = self.hunks.partition_point(|hunk| hunk.start <= index);
@@ -356,11 +404,11 @@ impl SyntaxRows {
                         let spans = cursor.advance(line);
                         cursor.rows.push(spans);
                     }
-                    return Rc::clone(&cursor.rows[offset]);
+                    return cursor.rows[offset].clone();
                 }
             }
         }
-        line.decorate(mono(line.display().into_owned()))
+        line.decorate(CodeLine::single(plain_span(line.display().into_owned())))
     }
 }
 
@@ -373,7 +421,7 @@ struct HunkSyntax {
 struct SyntaxCursor {
     old: Highlighter,
     new: Highlighter,
-    rows: Vec<Rc<[Span]>>,
+    rows: Vec<CodeLine>,
 }
 
 impl SyntaxCursor {
@@ -385,7 +433,7 @@ impl SyntaxCursor {
         }
     }
 
-    fn advance(&mut self, line: &Line) -> Rc<[Span]> {
+    fn advance(&mut self, line: &Line) -> CodeLine {
         let text = line.display();
         let spans = match line.kind {
             DiffKind::Removed => self.old.advance(&text),
@@ -394,29 +442,31 @@ impl SyntaxCursor {
                 self.old.advance(&text);
                 self.new.advance(&text)
             }
-            DiffKind::File | DiffKind::Hunk => mono(text.into_owned()),
+            DiffKind::File | DiffKind::Hunk => CodeLine::single(plain_span(text.into_owned())),
         };
-        line.decorate(spans)
+        line.decorate(view_spans(spans))
     }
 }
 
-fn mono_span(text: impl Into<String>) -> Span {
-    Span::new(
-        text,
-        SpanStyle {
-            monospace: true,
-            ..SpanStyle::default()
-        },
-    )
+fn plain_span(text: impl Into<String>) -> Span {
+    Span::new(text, SpanStyle::default())
 }
 
-fn mono(text: impl Into<String>) -> Rc<[Span]> {
-    Rc::from([mono_span(text)])
+fn plain(text: impl Into<String>) -> Rc<[Span]> {
+    Rc::from([plain_span(text)])
 }
 
-fn line_number(value: Option<u64>, width: Value<Length>, side: &str) -> AnyElement {
+fn line_number(
+    value: Option<u64>,
+    width: Value<Length>,
+    side: &str,
+    observe: &LineMetrics,
+    index: usize,
+    column: u8,
+) -> AnyElement {
     match value {
-        Some(n) => rich_text(mono(n.to_string()))
+        Some(n) => rich_text(plain(n.to_string()))
+            .on_text_metrics(observe.observe(index, column))
             .width(width)
             .shrink(0.0)
             .text_color(ColorToken::TEXT_MUTED)

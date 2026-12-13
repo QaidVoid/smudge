@@ -61,7 +61,7 @@ fn code_lines_streamed_after_mount_are_disposed_with_their_block() {
         })
     });
     block.cleanup();
-    lines.texts[1].set(Rc::from([]));
+    lines.texts[1].set(super::CodeLine::default());
     flush();
     assert_eq!(runs.get(), 1, "a disposed line still notified its reader");
 }

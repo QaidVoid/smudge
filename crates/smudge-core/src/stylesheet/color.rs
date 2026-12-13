@@ -1,5 +1,7 @@
 //! Parses literal colors and retains colors that need node or system values.
 
+use std::rc::Rc;
+
 use crate::geometry::Color;
 
 const MAX_COLOR_DEPTH: u32 = 32;
@@ -18,10 +20,21 @@ pub(crate) enum CssColor {
     /// The configured foreground for the accent color.
     AccentColorText,
     /// A color function with one or more contextual inputs.
-    Deferred(Box<ColorExpr>),
+    Deferred(Rc<ColorExpr>),
 }
 
 impl CssColor {
+    /// Which of `currentColor`, `AccentColor` and `AccentColorText` are read.
+    pub(super) fn inputs(&self) -> [bool; 3] {
+        match self {
+            Self::Literal(_) => [false; 3],
+            Self::CurrentColor => [true, false, false],
+            Self::AccentColor => [false, true, false],
+            Self::AccentColorText => [false, false, true],
+            Self::Deferred(expression) => expression.inputs(true),
+        }
+    }
+
     /// Resolves the contextual inputs, rounding the resulting channels once.
     pub(crate) fn resolve(&self, current: Color, accent: Color, accent_text: Color) -> Color {
         match self {
@@ -37,8 +50,40 @@ impl CssColor {
 }
 
 /// Holds full-precision components until the complete expression is evaluated.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct ColorExpr(Expr);
+
+/// A computed mix keeps its independent weight and opacity. Inputs
+/// discarded by normalization cannot distinguish its live samples.
+impl PartialEq for ColorExpr {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (
+                Expr::Mix {
+                    space,
+                    first,
+                    second,
+                    second_weight,
+                    opacity,
+                },
+                Expr::Mix {
+                    space: other_space,
+                    first: left,
+                    second: right,
+                    second_weight: weight,
+                    opacity: alpha,
+                },
+            ) => {
+                space == other_space
+                    && second_weight == weight
+                    && opacity == alpha
+                    && (*weight == 1.0 || first == left)
+                    && (*weight == 0.0 || second == right)
+            }
+            _ => self.0 == other.0,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 enum Expr {
@@ -139,12 +184,28 @@ impl Space {
 }
 
 impl ColorExpr {
-    fn is_contextual(&self) -> bool {
+    fn inputs(&self, contributing_only: bool) -> [bool; 3] {
         match &self.0 {
-            Expr::Sample(_) => false,
-            Expr::Current | Expr::Accent | Expr::AccentText => true,
-            Expr::Contrast(color) => color.is_contextual(),
-            Expr::Mix { first, second, .. } => first.is_contextual() || second.is_contextual(),
+            Expr::Sample(_) => [false; 3],
+            Expr::Current => [true, false, false],
+            Expr::Accent => [false, true, false],
+            Expr::AccentText => [false, false, true],
+            Expr::Contrast(color) => color.inputs(contributing_only),
+            Expr::Mix {
+                first,
+                second_weight: 0.0,
+                ..
+            } if contributing_only => first.inputs(true),
+            Expr::Mix {
+                second,
+                second_weight: 1.0,
+                ..
+            } if contributing_only => second.inputs(true),
+            Expr::Mix { first, second, .. } => {
+                let left = first.inputs(contributing_only);
+                let right = second.inputs(contributing_only);
+                std::array::from_fn(|i| left[i] || right[i])
+            }
         }
     }
 
@@ -178,15 +239,15 @@ impl ColorExpr {
 /// Returns a message for malformed colors and color functions nested more
 /// than 32 levels deep.
 pub(crate) fn parse_color(input: &str) -> Result<CssColor, &'static str> {
-    let expression = parse_expr(input, 0)?;
+    let expression = parse_expr(input, 0, &mut |_| {})?;
     Ok(match expression.0 {
         Expr::Sample(color) => CssColor::Literal(color.to_color()),
         Expr::Current => CssColor::CurrentColor,
         Expr::Accent => CssColor::AccentColor,
         Expr::AccentText => CssColor::AccentColorText,
         _ => {
-            let contextual = expression.is_contextual();
-            let color = CssColor::Deferred(Box::new(expression));
+            let contextual = expression.inputs(false) != [false; 3];
+            let color = CssColor::Deferred(Rc::new(expression));
             if contextual {
                 color
             } else {
@@ -253,7 +314,67 @@ fn trim(input: &str) -> &str {
     input.trim_matches(|c: char| c.is_ascii_whitespace())
 }
 
-fn parse_expr(input: &str, depth: u32) -> Result<ColorExpr, &'static str> {
+/// A raw substitution can supply multiple components of a border or
+/// mix. Keep the positions of its inputs until the use site can select
+/// just the winning color and its contributing stops.
+pub(super) fn needs_positions(value: &str) -> bool {
+    if value.ends_with('%') && !value.contains(',') {
+        return false;
+    }
+    let normalized;
+    let value = if value
+        .split("/*")
+        .skip(1)
+        .any(|tail| !tail.starts_with("*/"))
+    {
+        let Ok(text) = super::value::comment_boundaries(value) else {
+            return false;
+        };
+        normalized = text;
+        trim(&normalized)
+    } else {
+        value
+    };
+    matches!(split_component(value, true), Ok(Some(_)))
+}
+
+/// Common interior percentages cannot discard either stop. Leave
+/// endpoints, weights small enough to round away and uncertain token
+/// boundaries for the actual color parser after substitution.
+pub(super) fn may_discard_stop(mut text: &str) -> bool {
+    while let Some((before, after)) = text.split_once('%') {
+        let word = before
+            .rsplit_once(|c: char| c.is_ascii_whitespace())
+            .map_or(before, |(_, weight)| weight);
+        if !number(word).is_ok_and(|percent| percent > 100.0 * f64::EPSILON && percent < 100.0) {
+            return true;
+        }
+        text = after;
+    }
+    false
+}
+
+/// Spans of complete stops with zero normalized weight, including
+/// those whose weight was implicit on one side of the mix.
+pub(super) fn inactive_stops(input: &str) -> Vec<std::ops::Range<usize>> {
+    let mut stops = Vec::new();
+    let start = input.as_ptr().addr();
+    let mut record = |stop: &str| {
+        let offset = stop.as_ptr().addr() - start;
+        stops.push(offset..offset + stop.len());
+    };
+    if parse_expr(input, 0, &mut record).is_err() {
+        return Vec::new();
+    }
+    stops.sort_unstable_by_key(|span| span.start);
+    stops
+}
+
+fn parse_expr(
+    input: &str,
+    depth: u32,
+    inactive: &mut dyn FnMut(&str),
+) -> Result<ColorExpr, &'static str> {
     let input = trim(input);
     if let Some(hex) = input.strip_prefix('#') {
         return hex_color(hex).map(|c| ColorExpr(Expr::Sample(Sample::from_color(c))));
@@ -270,8 +391,8 @@ fn parse_expr(input: &str, depth: u32) -> Result<ColorExpr, &'static str> {
             "hsl" | "hsla" => Expr::Sample(hsl(body)?),
             "oklab" => Expr::Sample(ok_color(body, false)?),
             "oklch" => Expr::Sample(ok_color(body, true)?),
-            "contrast-color" => Expr::Contrast(Box::new(parse_expr(body, depth + 1)?)),
-            "color-mix" => parse_mix(body, depth + 1)?,
+            "contrast-color" => Expr::Contrast(Box::new(parse_expr(body, depth + 1, inactive)?)),
+            "color-mix" => parse_mix(body, depth + 1, inactive)?,
             _ => return Err("unknown color function"),
         }
     } else {
@@ -501,6 +622,10 @@ fn ok_color(body: &str, polar: bool) -> Result<Sample, &'static str> {
 }
 
 fn split_at_comma(input: &str) -> Result<Option<(&str, &str)>, &'static str> {
+    split_component(input, false)
+}
+
+fn split_component(input: &str, space: bool) -> Result<Option<(&str, &str)>, &'static str> {
     let mut depth = 0u32;
     for (at, byte) in input.bytes().enumerate() {
         match byte {
@@ -515,7 +640,14 @@ fn split_at_comma(input: &str) -> Result<Option<(&str, &str)>, &'static str> {
                     .checked_sub(1)
                     .ok_or("unmatched closing parenthesis in color function")?;
             }
-            b',' if depth == 0 => return Ok(Some((&input[..at], &input[at + 1..]))),
+            _ if depth == 0
+                && (byte == b','
+                    || (space
+                        && (byte.is_ascii_whitespace()
+                            || (byte == b'/' && input[at..].starts_with("/**/"))))) =>
+            {
+                return Ok(Some((&input[..at], &input[at + 1..])));
+            }
             _ => {}
         }
     }
@@ -525,7 +657,11 @@ fn split_at_comma(input: &str) -> Result<Option<(&str, &str)>, &'static str> {
     Ok(None)
 }
 
-fn mix_stop(input: &str, depth: u32) -> Result<(Box<ColorExpr>, Option<f64>), &'static str> {
+fn mix_stop(
+    input: &str,
+    depth: u32,
+    inactive: &mut dyn FnMut(&str),
+) -> Result<(Box<ColorExpr>, Option<f64>), &'static str> {
     let input = trim(input);
     if let Some((color, percent)) = input.rsplit_once(|c: char| c.is_ascii_whitespace())
         && let Some(percent) = percent.strip_suffix('%')
@@ -534,12 +670,12 @@ fn mix_stop(input: &str, depth: u32) -> Result<(Box<ColorExpr>, Option<f64>), &'
         if !(0.0..=1.0).contains(&weight) {
             return Err("color-mix weights must be between 0% and 100%");
         }
-        return Ok((Box::new(parse_expr(color, depth)?), Some(weight)));
+        return Ok((Box::new(parse_expr(color, depth, inactive)?), Some(weight)));
     }
-    Ok((Box::new(parse_expr(input, depth)?), None))
+    Ok((Box::new(parse_expr(input, depth, inactive)?), None))
 }
 
-fn parse_mix(body: &str, depth: u32) -> Result<Expr, &'static str> {
+fn parse_mix(body: &str, depth: u32, inactive: &mut dyn FnMut(&str)) -> Result<Expr, &'static str> {
     let error = "color-mix expects a color space and two comma-separated colors";
     let (space, stops) = split_at_comma(body)?.ok_or(error)?;
     let (first, second) = split_at_comma(stops)?.ok_or(error)?;
@@ -563,8 +699,8 @@ fn parse_mix(body: &str, depth: u32) -> Result<Expr, &'static str> {
         "oklab" => Space::Oklab,
         _ => return Err("color-mix supports srgb, srgb-linear and oklab"),
     };
-    let (first, one) = mix_stop(first, depth)?;
-    let (second, two) = mix_stop(second, depth)?;
+    let (left, one) = mix_stop(first, depth, inactive)?;
+    let (right, two) = mix_stop(second, depth, inactive)?;
     let (one, two) = match (one, two) {
         (Some(one), Some(two)) => (one, two),
         (Some(one), None) => (one, 1.0 - one),
@@ -575,11 +711,17 @@ fn parse_mix(body: &str, depth: u32) -> Result<Expr, &'static str> {
     if total == 0.0 {
         return Err("color-mix weights cannot both be zero");
     }
+    let second_weight = two / total;
+    if second_weight == 0.0 {
+        inactive(second);
+    } else if second_weight == 1.0 {
+        inactive(first);
+    }
     Ok(Expr::Mix {
         space,
-        first,
-        second,
-        second_weight: two / total,
+        first: left,
+        second: right,
+        second_weight,
         opacity: total.min(1.0),
     })
 }

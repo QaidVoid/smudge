@@ -563,8 +563,7 @@ pub(crate) fn ellipsis_from_marks(
     })
 }
 
-/// Measures a marker from a loaded face when ordinary family/weight
-/// matching could not shape it, honoring the requested variable weight.
+/// Measures a fallback marker with the requested weight and slant.
 pub(crate) fn marker_from_face(
     info: &fontique::FontInfo,
     cache: &mut fontique::SourceCache,
@@ -575,7 +574,7 @@ pub(crate) fn marker_from_face(
     let data = info.load(Some(cache))?;
     let face = skrifa::FontRef::from_index(data.as_ref(), info.index()).ok()?;
     let glyph = face.charmap().map(mark)?;
-    let synthesis = info.synthesis(Default::default(), Default::default(), style.weight);
+    let synthesis = info.synthesis(Default::default(), style.slant(), style.weight);
     let location = face
         .axes()
         .location(synthesis.variation_settings().iter().copied());

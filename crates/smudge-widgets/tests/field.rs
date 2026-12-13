@@ -10,7 +10,7 @@ use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::style::{Align, px};
 use smudge_core::theme::ColorToken;
 use smudge_test::Harness;
-use smudge_text::{TextStyle, TextSystem, label, provide_text_style, text_input};
+use smudge_text::{TextSystem, label, text_input};
 use smudge_widgets::{FieldExt, column, field, row};
 
 fn input(harness: &mut Harness) -> SemanticsNode {
@@ -162,11 +162,8 @@ fn even_a_long_message_does_not_resize_the_field_or_move_its_neighbors() {
     let reason = RwSignal::new(String::new());
     let read = reason.clone();
     let mut harness = Harness::new(340.0, 200.0, 1.0, move || {
-        provide_text_style(TextStyle {
-            size: 19.0,
-            ..TextStyle::default()
-        });
         column()
+            .font_size(19.0)
             .align_items(Align::Start)
             .child(
                 row()
@@ -272,4 +269,41 @@ fn a_hint_and_an_error_in_the_dark_theme() {
 #[test]
 fn a_hint_and_an_error_in_the_light_theme() {
     insta::assert_binary_snapshot!(".png", examples(ColorScheme::Light));
+}
+
+#[test]
+fn the_empty_message_reserves_a_rounded_line_when_inherited_metrics_change() {
+    TextSystem::bundled_only().install();
+    let height = RwSignal::new(1.25);
+    let read = height.clone();
+    let mut harness = Harness::new(300.0, 240.0, 1.0, move || {
+        column()
+            .font_size(17.0)
+            .line_height(move || read.get())
+            .child(field(
+                "Name",
+                smudge_core::widget::panel()
+                    .height(px(40.0))
+                    .role(Role::Button),
+            ))
+            .child(label("After"))
+    });
+    for factor in [1.25, 1.6] {
+        height.set(factor);
+        harness.frame();
+        harness.settle();
+        let nodes = harness.app().semantics_nodes();
+        let control = nodes
+            .iter()
+            .find(|node| node.role == Role::Button)
+            .expect("the control shows");
+        let after = nodes
+            .iter()
+            .find(|node| node.value.as_deref() == Some("After"))
+            .expect("the next label shows");
+        assert_eq!(
+            after.bounds.y0 - control.bounds.y1,
+            4.0 + (17.0 * factor).ceil()
+        );
+    }
 }

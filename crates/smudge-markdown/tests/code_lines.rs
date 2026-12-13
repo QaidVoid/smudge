@@ -50,6 +50,77 @@ fn lines(harness: &mut Harness) -> Vec<Rect> {
     lines
 }
 
+fn check_fence_family(language: &str) {
+    use smudge_core::geometry::Color;
+    use smudge_core::paint::{DisplayItem, PaintOp};
+    use smudge_core::style::{ComputedText, FontFamily};
+    use smudge_core::stylesheet::Stylesheet;
+    use smudge_text::{TextLayout, TextStyle};
+
+    const SOURCE: &str = "iiiiiiii";
+    let source = MarkdownSource::new();
+    source.push(&format!("```{language}\n{SOURCE}\n```\n"));
+    for blocks in [false, true] {
+        let (mut harness, _) = view(&source, blocks, false);
+        for family in [FontFamily::Monospace, FontFamily::named("Noto Sans")] {
+            if family != FontFamily::Monospace {
+                let sheet =
+                    Stylesheet::parse("code.css", "* { font-family: 'Noto Sans' !important; }");
+                assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+                harness.app().add_stylesheet(sheet);
+                harness.frame();
+                harness.settle();
+            }
+            let text = ComputedText {
+                family: Some(std::rc::Rc::from([family])),
+                ..ComputedText::default()
+            };
+            let expected = TextLayout::new(SOURCE, &TextStyle::from(&text), None);
+            let face = expected.glyph_runs_at(Point::default(), Color::BLACK);
+            let line = harness
+                .app()
+                .semantics_nodes()
+                .into_iter()
+                .find(|node| node.value.as_deref() == Some(SOURCE))
+                .expect("fenced source line");
+            let advance =
+                line.text_runs.last().expect("shaped line").bounds.x1 - line.text_runs[0].bounds.x0;
+            let run = harness
+                .app()
+                .display_list()
+                .items()
+                .iter()
+                .find_map(|item| match item {
+                    DisplayItem::Op(PaintOp::Glyphs(run)) => Some(run),
+                    _ => None,
+                })
+                .expect("painted source line");
+            assert_eq!(
+                run.font,
+                face[0].font,
+                "advance {advance} vs {}",
+                expected.size().width
+            );
+            assert!(
+                (advance - expected.size().width).abs() < 0.01,
+                "{advance} vs {}",
+                expected.size().width
+            );
+            harness.assert_matches_full_repaint();
+        }
+    }
+}
+
+#[test]
+fn a_plain_fence_follows_its_computed_family() {
+    check_fence_family("");
+}
+
+#[test]
+fn a_rust_fence_follows_its_computed_family() {
+    check_fence_family("rust");
+}
+
 fn command() -> Modifiers {
     Modifiers {
         control: !cfg!(target_os = "macos"),

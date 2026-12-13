@@ -696,7 +696,7 @@ fn synthetic_bold_and_slant_match_the_cpu_renderer() {
 
 #[test]
 fn an_italic_slant_axis_matches_the_cpu() {
-    use smudge_text::{FontFamily, TextStyle, provide_text_style};
+    use smudge_core::style::FontFamily;
 
     let Some(mut gpu) = headless_renderer(80, 90) else {
         return;
@@ -714,11 +714,6 @@ fn an_italic_slant_axis_matches_the_cpu() {
             repaint: RepaintMode::Full,
         },
         || {
-            provide_text_style(TextStyle {
-                family: FontFamily::named(smudge_test::SLANT_FAMILY),
-                size: 64.0,
-                ..TextStyle::default()
-            });
             rich_text(Rc::from([Span::new(
                 "l",
                 SpanStyle {
@@ -726,6 +721,8 @@ fn an_italic_slant_axis_matches_the_cpu() {
                     ..SpanStyle::default()
                 },
             )]))
+            .font_family(FontFamily::named(smudge_test::SLANT_FAMILY))
+            .font_size(64.0)
         },
     );
     let frame = app.frame();

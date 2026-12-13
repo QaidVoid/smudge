@@ -3,7 +3,9 @@ use std::rc::Rc;
 
 use crate::geometry::Color;
 use crate::theme::{ColorScheme, ColorToken, ColorValue, RadiusToken, Scope, SpaceToken, Theme};
+use crate::tree::WidgetId;
 
+use super::Ink;
 use super::color::{CssColor, parse_color};
 use super::media::MediaEnvironment;
 use super::property::{CssValue, Property};
@@ -15,7 +17,17 @@ const CORE_DEFAULT: &str = include_str!("../default.css");
 thread_local! {
     static DEFAULTS: Stylesheet = {
         let mut sheet = Stylesheet::parse("smudge-core/default.css", CORE_DEFAULT);
-        Rc::get_mut(&mut sheet.0).expect("new stylesheet has no other owners").core_default = true;
+        let parsed = Rc::get_mut(&mut sheet.0).expect("new stylesheet has no other owners");
+        parsed.core_default = true;
+        for rule in &mut parsed.rules {
+            for decl in &mut rule.declarations {
+                if decl.property == Property::Color
+                    && matches!(&decl.value, CssValue::Deferred(raw) if &**raw == "var(--text)")
+                {
+                    decl.value = CssValue::ColorToken(ColorToken::TEXT);
+                }
+            }
+        }
         sheet
     };
     static LIGHT: Theme = palette(ColorScheme::Light);
@@ -50,7 +62,7 @@ fn palette(scheme: ColorScheme) -> Theme {
         apply(
             &blank,
             &blank,
-            |_| Color::BLACK,
+            |_| (Color::BLACK, WidgetId::default(), &blank),
             &mut winners.rows,
             |decl, reason| {
                 crate::diagnostics::warn(&format!(
@@ -183,10 +195,33 @@ pub(crate) fn token_length(text: &str) -> Result<f32, &'static str> {
     }
 }
 
-pub(super) fn apply(
+pub(super) fn token_ink(theme: &Theme, token: ColorToken, owner: WidgetId) -> Ink {
+    let scope = theme.scope();
+    let raw_color = || parse_token_color(theme.custom_raw(token.0)?).ok();
+    let (accent, text) = scope.raw_system_colors;
+    if !scope.text_tokens.is_empty()
+        && let Some(ink) = scope.text_tokens.get(token.0)
+    {
+        if scope.colors.contains_key(token.0) {
+            return ink.clone();
+        }
+        return ink.at_consumer(owner, [accent, text], || {
+            raw_color().map_or([false; 3], |color| color.inputs())
+        });
+    }
+    if scope.contextual_raw
+        && !scope.colors.contains_key(token.0)
+        && let Some(color) = raw_color()
+    {
+        return Ink::color(&color, owner, [accent, text]).0;
+    }
+    Ink::Independent
+}
+
+pub(super) fn apply<'a>(
     inherited: &Theme,
     system: &Theme,
-    text_color: impl Fn(usize) -> Color,
+    sample: impl Fn(usize) -> (Color, WidgetId, &'a Theme),
     winners: &mut [Winner<'_>],
     mut invalid: impl FnMut(&Declaration, &'static str),
 ) -> (Theme, bool) {
@@ -218,16 +253,21 @@ pub(super) fn apply(
         .copied()
         .unwrap_or(Color::WHITE);
     let mut errors = Vec::new();
+    let mut text_order = Vec::new();
     let raw = variables::resolve(
         &declarations,
         |name| inherited.scope().raw.get(name).cloned().flatten(),
         |i, value| {
             let name = &declarations[i].0[2..];
             let kind = builtin_kind(name).or(winners[i].declaration.token_kind);
+            let mut ink = Ink::Independent;
+            let mut context = Default::default();
             let typed = if kind == Some(TokenKind::Color) {
                 let color = parse_token_color(value)?;
-                contextual |= matches!(color, CssColor::CurrentColor | CssColor::Deferred(_));
-                Typed::Color(color.resolve(text_color(i), accent, accent_text))
+                let (current, owner, _) = sample(i);
+                (ink, context) = Ink::color(&color, owner, [accent, accent_text]);
+                contextual |= ink != Ink::Independent;
+                Typed::Color(color.resolve(current, accent, accent_text))
             } else if kind == Some(TokenKind::Radius) {
                 Typed::Radius(token_length(value)?)
             } else if kind == Some(TokenKind::Space) {
@@ -236,6 +276,9 @@ pub(super) fn apply(
                 Typed::Raw
             };
             winners[i].computed_locally = true;
+            if ink != Ink::Independent || !text_order.is_empty() || !next.text_tokens.is_empty() {
+                text_order.push((i, ink, context));
+            }
             let canonical = match typed {
                 Typed::Color(value) => {
                     next.colors.insert(Rc::from(name), value);
@@ -275,6 +318,9 @@ pub(super) fn apply(
     }
     for winner in winners {
         let name = &winner.name[2..];
+        if raw.get(winner.name).is_none_or(Option::is_none) {
+            next.text_tokens.remove(name);
+        }
         if winner.declaration.token_kind.is_none()
             && builtin_kind(name).is_none()
             && (winner.computed_locally || raw.get(winner.name).is_none_or(Option::is_none))
@@ -285,6 +331,24 @@ pub(super) fn apply(
         }
     }
     next.raw.extend(raw);
+    for (i, ink, context) in text_order {
+        let (key, value) = &declarations[i];
+        let name = &key[2..];
+        let (_, _, previous) = sample(i);
+        let ink = ink.substituted(
+            value,
+            &next,
+            context,
+            previous.scope().text_tokens.get(name),
+            next.raw.get(key).and_then(Option::as_deref),
+            false,
+        );
+        if ink != Ink::Independent {
+            next.text_tokens.insert(Rc::from(name), ink);
+        } else {
+            next.text_tokens.remove(name);
+        }
+    }
     let theme = if &next == inherited.scope() {
         inherited.clone()
     } else {

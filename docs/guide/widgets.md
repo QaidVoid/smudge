@@ -35,7 +35,7 @@ let actions = row()
 ## Label
 
 ```rust
-let title = label("Settings").text_size(22.0);
+let title = label("Settings").font_size(22.0);
 let status = label(move || format!("{} unread", unread.get()));
 ```
 
@@ -515,11 +515,13 @@ let view = canvas(move |painter| {
 
 A `Path` is built from moves, lines, quadratic and cubic curves, arcs and closes, and `Path::line`, `Path::polyline`, `Path::polygon`, `Path::circle` and `Path::ellipse` build the common ones. `fill` covers it by the nonzero rule, and `draw` with a `PathPaint` picks the even-odd rule, which cuts a hole wherever one subpath lies inside another, or fills and strokes in one call. A `Stroke` has a width, a color, miter, round or bevel joins, butt, round or square caps, a miter limit and an optional dash. A path with a point that is not finite, or more than a million logical pixels from the origin, draws nothing. A dash pattern that would cut its path into more than a hundred thousand pieces draws the stroke solid. Both renderers draw paths, so a canvas looks the same on the CPU and the GPU to within their antialiasing.
 
+`painter.color()` gives the canvas's computed text color, including an inherited color or one in transition. Pass it to `painter.text` or use it to fill a shape that should match nearby text.
+
 `painter.now()` is the frame's time in seconds, and `.animate(true)` makes the canvas draw again every display refresh while it is mounted and shows, so a drawing made from the time moves. A canvas that is hidden, scrolled out of sight or unmounted asks for no frames. Under reduced motion an animating canvas draws one frame and asks for no more until motion runs at full again. `painter.image(&image, rect, tint)` stretches an image over a rectangle, in its own colors or in one tint over its alpha, and `painter.text_styled(text, at, &style)` draws text in any family, weight, size and color, where a theme token redraws the canvas when the theme changes:
 
 ```rust
 use smudge::image::load_svg_bytes;
-use smudge::text::FontFamily;
+use smudge::text::FontFamily as ShapingFamily;
 
 const ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><circle cx="4" cy="4" r="4"/></svg>"#;
 
@@ -533,11 +535,11 @@ let mark = canvas(move |painter| {
         painter.image(&icon, Rect::new(dot.x - 8.0, dot.y - 8.0, dot.x + 8.0, dot.y + 8.0), Some(accent));
     }
     let label = TextStyle {
-        family: FontFamily::named("Noto Sans Mono"),
+        family: ShapingFamily::named("Noto Sans Mono"),
         weight: FontWeight::BOLD,
         size: 13.0,
         color: ColorToken::TEXT.into(),
-        ..current_text_style()
+        ..TextStyle::default()
     };
     painter.text_styled("working", Point { x: 88.0, y: 32.0 }, &label);
 })
@@ -863,7 +865,7 @@ fn stat(title: &'static str, value: RwSignal<u32>) -> Element<Panel> {
         .corner_radius(RadiusToken::MEDIUM)
         .background(ColorToken::SURFACE)
         .child(label(title).text_color(ColorToken::TEXT_MUTED))
-        .child(label(move || value.get().to_string()).text_size(24.0))
+        .child(label(move || value.get().to_string()).font_size(24.0))
 }
 ```
 

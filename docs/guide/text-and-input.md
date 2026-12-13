@@ -9,19 +9,23 @@ In a right-to-left subtree, labels, rich text, text fields, and placeholders use
 ```rust
 use smudge::prelude::*;
 
-let heading = label("Account").text_size(22.0);
+let heading = label("Account").font_size(22.0);
 let hint = label("Changes save automatically").text_color(ColorToken::TEXT_MUTED);
 ```
 
 | Method | Effect |
 |---|---|
-| `text_size(f32)` | Font size in logical pixels. Accepts a closure. |
-| `text_color(...)` | Glyph color, a `Color`, a token or a closure. |
-| `weight(FontWeight)` | Font weight, for example `FontWeight::BOLD`. |
-| `family(FontFamily)` | Font family, named or generic. |
-| `max_lines(Option<u32>)` | The most lines shown, `Some(n)` or `None`. Accepts a closure. |
+| `font_size(18.0)` | Font size in logical pixels. Use `em(1.5)` for one and a half times the parent's size. |
+| `text_color(...)` | Glyph color, either a `Color` or a theme token. |
+| `font_family(...)` | A named or generic `FontFamily`, or a `FontFamilies` list in fallback order. |
+| `font_weight(700)` | Numeric weight. Regular is 400 and bold is 700. |
+| `italic(true)` | Request an italic face. |
+| `line_height(1.4)` | Line height as a multiple of the font size. |
+| `max_lines(Option<u32>)` | The most lines shown, `Some(n)` or `None`. |
 
-`weight` takes `FontWeight`, which the prelude re-exports. `family` takes `FontFamily`, which comes from `smudge_text`: `use smudge::text::FontFamily;`. No other crate is needed to name them.
+Each method also accepts a closure. Only `max_lines` is specific to labels.
+The other six work on any element and [inherit](./styling#text-style).
+For a color closure, return a color or token converted with `.into()`.
 
 A label wraps at the width its parent gives it, and its height follows the number of lines. A label with `max_lines` keeps its first lines and reports their height. When a label is truncated, its last visible line is cut back to fit an ellipsis at the reading end. The ellipsis goes on the left in a right-to-left paragraph, even if its last visible line contains only Latin text. The marker uses the cut run’s font if it has an ellipsis or a full stop. Otherwise the font fallback chain is searched for an ellipsis and then for a full stop; a full-stop marker uses three dots. The accessible value keeps the full text, so a screen reader reads what was cut. A width below the ellipsis's own advance leaves it standing alone and past the width.
 
@@ -34,15 +38,39 @@ let open = label("Open-ended").max_lines(None);
 
 ### Default style
 
-`provide_text_style` sets the size, color, family, weight and line height for every label and input built after it, below the current owner:
+The root starts at 14 logical pixels, weight 400, upright, with a line
+height of 1.3 and the color of `--text`. The font family depends on the
+build's [font sources](#fonts) unless you choose one. Set properties on
+the root for a whole window or on a container for just its subtree:
 
 ```rust
-provide_text_style(TextStyle {
-    size: 15.0,
-    line_height: 1.4,
-    ..current_text_style()
-});
+let size = RwSignal::new(15.0_f32);
+let shown = size.clone();
+let form = column()
+    .font_size(move || shown.get())
+    .line_height(1.4)
+    .child(label("Name").font_weight(600))
+    .child(text_input(RwSignal::new(String::new())).accessible_label("Name"))
+    .child(label("Visible to everyone").italic(true))
+    .child(button("Larger text").on_press(move || size.set(18.0)));
 ```
+
+Pressing the button changes the font size of the whole form to 18 pixels.
+Changing just the form's text color repaints without measuring again.
+
+The prelude's `FontFamily` has `Serif`, `SansSerif`, `Monospace` and
+`SystemUi` variants, plus `FontFamily::named("Brand")` for a specific name.
+For a fallback, use `FontFamilies::from([FontFamily::named("Brand"), FontFamily::SansSerif])`.
+
+For custom widgets, `Style::text` holds the `TextProps` declarations, including
+`style.text.color`. If you construct a `Style` directly, set `font_size_in_em`
+when `text.size` is a multiplier rather than a pixel size.
+`Widget::text_changed` receives the computed properties
+at mount and when they change. During paint, `cx.text()` reads the same
+`ComputedText`. Use `TextStyle::from(cx.text())` for shaping. A `TextStyle`
+literal takes `smudge::text::FontFamily`, not the builder's `FontFamily`,
+and includes `italic: false` for upright text. Use `..TextStyle::default()`
+to fill the fields you do not set.
 
 ## Rich text
 
@@ -87,7 +115,8 @@ let summary = rich_text(move || {
         ),
         Span::new(".", SpanStyle::default()),
     ])
-});
+})
+.code_size(em(0.9));
 ```
 
 | `SpanStyle` field | Effect |
@@ -99,10 +128,10 @@ let summary = rich_text(move || {
 | `background: Option<ColorValue>` | A background color, a `Color` or a token, or `None` for no background. |
 | `strikethrough: bool` | Draws a line through the span when `true`. Defaults to `false`. |
 | `link` | A handler a click on the span runs, which makes the span a link. `Span::link(text, handler)` builds one, and keeps the handler running the newest code across hot patches. |
-| `size: Option<f32>` | The span's font size in logical pixels, or `None` for the paragraph's. A line that mixes sizes is as tall as its largest run needs. |
+| `size: Option<f32>` | An explicit size in logical pixels takes precedence. With `None`, the span uses the paragraph's size, except that monospace spans use `code_size` when set. A line that mixes sizes is as tall as its largest run needs. |
 | `hint: Option<Rc<str>>` | Text shown in a tooltip below the link's line while the pointer rests on the span's link, or `None` for no tooltip. A span with no link ignores it. |
 
-The paragraph takes `text_size`, `weight` and `family` like a label, through `RichTextExt`, and `text_color` for the spans that set no color. A change that touches only span colors, backgrounds or strikethrough repaints the paragraph without laying it out again, and so does a theme switch. Any change to the text, a weight, a slant, a family, a size or which spans are links lays it out again. A change to a hint does neither.
+The paragraph inherits the same properties as a label. A span's own settings take precedence. Use `.code_size(em(0.9))` on the paragraph to size its monospace spans relative to the paragraph, leaving spans with an explicit size alone. A change that touches only colors, backgrounds or strikethrough repaints the paragraph without laying it out again. Any change to the text, a weight, a slant, a family, a size or which spans are links lays it out again. A change to a hint does neither.
 
 A span background fills the line box behind its text, with hanging whitespace at line ends trimmed. The line box is the line's full extent as laid out, which need not match the configured line height. Its rounded corners use `RadiusToken::SMALL` from the theme. Strikethrough uses the span's resolved text color.
 
@@ -137,7 +166,7 @@ let note = rich_text(Rc::from([
     ),
     Span::new(".", SpanStyle::default()),
 ]))
-.text_size(15.0);
+.font_size(15.0);
 ```
 
 ## Selecting text
@@ -220,14 +249,11 @@ Turning on `system-fonts` makes the installed fonts available but does not chang
 
 ```rust
 use smudge::prelude::*;
-use smudge::text::{FontFamily, GenericFamily};
 
 fn root() -> Element<Panel> {
-    provide_text_style(TextStyle {
-        family: FontFamily::from(GenericFamily::SystemUi),
-        ..TextStyle::default()
-    });
-    column().child(label("Drawn in the host's interface font"))
+    column()
+        .font_family(FontFamily::SystemUi)
+        .child(label("Drawn in the host's interface font"))
 }
 ```
 
@@ -237,16 +263,13 @@ An application ships fonts of its own by embedding the files with `include_bytes
 
 ```rust
 use smudge::prelude::*;
-use smudge::text::{FontFamily, TextSystem};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     TextSystem::with(|system| system.register_font(include_bytes!("../assets/Brand.ttf")))?;
     run(WindowOptions::default(), || {
-        provide_text_style(TextStyle {
-            family: FontFamily::named("Brand"),
-            ..TextStyle::default()
-        });
-        column().child(label("Drawn in the brand font"))
+        column()
+            .font_family(FontFamily::named("Brand"))
+            .child(label("Drawn in the brand font"))
     })?;
     Ok(())
 }
@@ -399,7 +422,7 @@ let field = text_area(draft.clone())
 
 `text_area(signal)` edits multi-line text bound to a `RwSignal<String>`, through the same editing machinery as the single-line input: the same undo, IME composition, clipboard and pointer behavior, now across paragraphs. Enter and Shift+Enter insert a line break and are handled, so they do not reach a parent's key handler; Enter with Ctrl, Cmd or Alt bubbles, so a parent can make it a submit shortcut. Paste keeps line breaks, and Windows line breaks become plain ones.
 
-The area is at least one line tall, and `min_lines(n)` raises that floor to `n` lines of the ambient text style, so a field of a few lines holds its size while the text is short and grows with it. Without an explicit height the area measures its whole text; with one it clips and scrolls, and the wheel scrolls it without moving the caret. A wheel the area cannot use, because its text fits or is already scrolled to its end in that direction, passes on to the page around it.
+The area is at least one line tall, and `min_lines(n)` raises that floor to `n` lines of the area's computed text style, so a field of a few lines holds its size while the text is short and grows with it. Without an explicit height the area measures its whole text; with one it clips and scrolls, and the wheel scrolls it without moving the caret. A wheel the area cannot use, because its text fits or is already scrolled to its end in that direction, passes on to the page around it.
 
 ### Long documents
 

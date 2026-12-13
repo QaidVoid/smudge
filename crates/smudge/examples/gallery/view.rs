@@ -313,7 +313,7 @@ fn card(title: &str, body: impl IntoElement) -> Element<Panel> {
                 width: 0.0,
                 height: 12.0,
             })
-            .child(label(title).text_size(16.0).weight(FontWeight::SEMI_BOLD))
+            .child(label(title).font_size(16.0).font_weight(600))
             .child(body),
     )
 }
@@ -329,8 +329,8 @@ fn group(caption: &str, body: impl IntoElement) -> Element<Panel> {
             })
             .child(
                 label(caption)
-                    .text_size(12.0)
-                    .weight(FontWeight::SEMI_BOLD)
+                    .font_size(12.0)
+                    .font_weight(600)
                     .text_color(ColorToken::TEXT_MUTED),
             )
             .child(body),
@@ -408,9 +408,7 @@ pub(crate) fn text_section(g: &Gallery) -> Element<Panel> {
             group(
                 "Labels",
                 spread([
-                    label("Heading")
-                        .text_size(18.0)
-                        .weight(FontWeight::SEMI_BOLD),
+                    label("Heading").font_size(18.0).font_weight(600),
                     label("A muted caption").text_color(ColorToken::TEXT_MUTED),
                     label("Plain text"),
                 ]),
@@ -1101,7 +1099,7 @@ pub(crate) fn images_section(g: &Gallery) -> Element<Panel> {
                     }))
                     .child(
                         label("Natural")
-                            .text_size(12.0)
+                            .font_size(12.0)
                             .text_color(ColorToken::TEXT_MUTED),
                     ),
                 column()
@@ -1118,7 +1116,7 @@ pub(crate) fn images_section(g: &Gallery) -> Element<Panel> {
                     )
                     .child(
                         label("Tinted")
-                            .text_size(12.0)
+                            .font_size(12.0)
                             .text_color(ColorToken::TEXT_MUTED),
                     ),
                 column()
@@ -1136,7 +1134,7 @@ pub(crate) fn images_section(g: &Gallery) -> Element<Panel> {
                     )
                     .child(
                         label("Rounded")
-                            .text_size(12.0)
+                            .font_size(12.0)
                             .text_color(ColorToken::TEXT_MUTED),
                     ),
                 column()
@@ -1154,7 +1152,7 @@ pub(crate) fn images_section(g: &Gallery) -> Element<Panel> {
                     )
                     .child(
                         label("Missing")
-                            .text_size(12.0)
+                            .font_size(12.0)
                             .text_color(ColorToken::TEXT_MUTED),
                     ),
             ]),
@@ -1188,11 +1186,7 @@ fn top_bar(g: &Gallery) -> Element<Panel> {
                 width: 0.0,
                 height: 10.0,
             })
-            .child(
-                label("Smudge gallery")
-                    .text_size(20.0)
-                    .weight(FontWeight::SEMI_BOLD),
-            )
+            .child(label("Smudge gallery").font_size(20.0).font_weight(600))
             .child(
                 row()
                     .wrap(true)

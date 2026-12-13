@@ -708,7 +708,51 @@ fn a_tree_node_keeps_its_size() {
         0
     };
     let size = std::mem::size_of::<super::Node>();
-    assert!(size <= 1976 + devtools, "a node takes {size} bytes");
+    assert!(size <= 2104 + devtools, "a node takes {size} bytes");
+}
+
+#[test]
+fn the_cascade_keeps_only_winning_live_paint_sources() {
+    let mut tree = WidgetTree::new();
+    let root = tree.insert(None, Box::new(Empty), Style::default());
+    let mut style = Style::default();
+    style.paint.transition = Some(crate::animation::Spring::SMOOTH);
+    let id = tree.insert(Some(root), Box::new(Empty), style.clone());
+    tree.mount_style_tags(id, None, vec!["mix"], vec![]);
+    let slot = tree.reserve_app_stylesheet();
+    tree.replace_app_stylesheet(
+        slot,
+        crate::stylesheet::Stylesheet::parse(
+            "mix.css",
+            ".mix { background: color-mix(in srgb,currentColor,white); }
+         .plain { background: black; }",
+        ),
+    );
+    let snapshot = |tree: &WidgetTree, id| {
+        tree.nodes[id]
+            .transition
+            .as_ref()
+            .and_then(|t| t.text_paint.as_ref())
+            .map(Rc::downgrade)
+    };
+    let first = snapshot(&tree, id).expect("the winning mix was retained");
+    tree.apply_text(id, |style| style.text.color = Some(Color::BLACK.into()));
+    assert!(first.ptr_eq(&snapshot(&tree, id).expect("only the sample changed")));
+    tree.change_class(id, "plain", true);
+    assert!(snapshot(&tree, id).is_none());
+    assert!(first.upgrade().is_none());
+    tree.change_class(id, "plain", false);
+    let second = snapshot(&tree, id).expect("the mix won again");
+    tree.change_class(id, "mix", false);
+    assert!(snapshot(&tree, id).is_none());
+    assert!(second.upgrade().is_none());
+    tree.change_class(id, "mix", true);
+    let third = snapshot(&tree, id).expect("the mix was restored");
+    tree.remove(id);
+    assert!(third.upgrade().is_none());
+    let replacement = tree.insert(Some(root), Box::new(Empty), style);
+    assert_ne!(id, replacement);
+    assert!(snapshot(&tree, replacement).is_none());
 }
 
 #[test]

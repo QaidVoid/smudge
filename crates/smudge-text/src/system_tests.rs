@@ -5,7 +5,7 @@
 //! reads the host's fonts says so in its name and gates on them.
 
 use crate::layout::TextLayout;
-use crate::style::{TextStyle, current_text_style, provide_text_style};
+use crate::style::TextStyle;
 #[cfg(feature = "bundled-fonts")]
 use crate::system::FontError;
 use crate::system::TextSystem;
@@ -24,6 +24,49 @@ fn setup() -> Owner {
     let owner = Owner::new();
     owner.set();
     owner
+}
+
+#[test]
+fn standalone_editors_leave_the_font_notifier_uninitialized() {
+    use smudge_core::reactive::RwSignal;
+
+    let editor = crate::Editor::new(RwSignal::new(String::new()));
+    editor.set_style(&TextStyle::default());
+    assert_eq!(TextSystem::font_generation_untracked(), 0);
+    assert!(super::FONT_NOTIFIER.with(|signal| signal.get().is_none()));
+}
+
+#[cfg(feature = "bundled-fonts")]
+#[test]
+fn a_late_font_observer_sees_earlier_changes_and_tracks_later_ones() {
+    use smudge_core::reactive::{RenderEffect, flush};
+    use std::{cell::RefCell, rc::Rc};
+
+    let mut system = TextSystem::bundled_only();
+    let mono = system
+        .register_font(crate::fonts::MONO_REGULAR)
+        .expect("the bundled mono is a font");
+    system
+        .prefer_family(GenericFamily::SansSerif, &mono[0])
+        .expect("the registered family is known");
+    assert_eq!(TextSystem::font_generation_untracked(), 2);
+    assert!(super::FONT_NOTIFIER.with(|signal| signal.get().is_none()));
+
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let reads = Rc::clone(&seen);
+    let _effect = RenderEffect::new(move || reads.borrow_mut().push(TextSystem::font_generation()));
+    assert_eq!(*seen.borrow(), [2]);
+    system
+        .register_font(crate::fonts::SANS_REGULAR)
+        .expect("the bundled sans is a font");
+    flush();
+    assert_eq!(TextSystem::font_generation_untracked(), 3);
+    system
+        .prefer_family(GenericFamily::SansSerif, "Noto Sans")
+        .expect("the bundled sans is known");
+    flush();
+    assert_eq!(TextSystem::font_generation_untracked(), 4);
+    assert_eq!(*seen.borrow(), [2, 3, 4]);
 }
 
 #[test]
@@ -84,29 +127,6 @@ fn runs_lay_out_in_visual_order_across_directions() {
         runs[1].offset()
     );
     assert_eq!(layout.line_count(), 1);
-}
-
-#[test]
-fn current_style_defaults_then_follows_the_provider() {
-    let _owner = setup();
-
-    assert_eq!(
-        current_text_style(),
-        TextStyle::default(),
-        "without a provider the style is the default"
-    );
-
-    let style = TextStyle {
-        size: 22.0,
-        ..TextStyle::default()
-    };
-    provide_text_style(style);
-
-    assert_eq!(
-        current_text_style().size,
-        22.0,
-        "the provided style reaches the current owner's descendants"
-    );
 }
 
 /// The font the first run of `layout` paints with, or `None` when it paints
@@ -426,7 +446,7 @@ fn spans_keep_their_weight_in_the_default_family_of_an_app_fonts_build() {
     let text = "plain bold";
     let plain = SpanFont {
         weight: None,
-        italic: false,
+        italic: None,
         monospace: false,
         underline: false,
         size: None,
@@ -548,7 +568,7 @@ fn font_diagnostic_subprocess_probe() {
     }
     system.install();
     if mode == "explicit_label" {
-        use crate::{LabelExt, label};
+        use crate::label;
         use smudge_core::{
             app::{App, AppConfig, RepaintMode},
             geometry::Size,
@@ -563,7 +583,10 @@ fn font_diagnostic_subprocess_probe() {
                 clear_color: Color::WHITE.into(),
                 repaint: RepaintMode::Damage,
             },
-            || label("explicit family").family(FontFamily::named("Noto Sans")),
+            || {
+                label("explicit family")
+                    .font_family(smudge_core::style::FontFamily::named("Noto Sans"))
+            },
         );
         app.frame();
         return;

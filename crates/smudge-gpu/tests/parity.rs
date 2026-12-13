@@ -17,17 +17,16 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use parley::{FontFamily, FontWeight, GenericFamily};
 use smudge_core::app::{App, AppConfig, RepaintMode};
 use smudge_core::element::Element;
 use smudge_core::geometry::{Color, Corners, Point, Size};
 use smudge_core::renderer::Renderer;
-use smudge_core::style::{Align, Edges, Length, Shadow, px};
+use smudge_core::style::{Align, Edges, FontFamily, Length, Shadow, px};
 use smudge_core::widget::{Panel, panel};
 use smudge_cpu::CpuRenderer;
 use smudge_gpu::wgpu::{Device, Queue};
 use smudge_gpu::{GpuRenderer, device_features, device_limits, instance, wgpu};
-use smudge_text::{LabelExt, TextSystem, label};
+use smudge_text::{TextSystem, label};
 use smudge_widgets::{ImageExt, image};
 
 /// The viewport every scene mounts in, in logical pixels.
@@ -1577,19 +1576,19 @@ fn text_lines() -> Element<Panel> {
         })
         .child(
             label("Parity smudge 12")
-                .text_size(16.0)
+                .font_size(16.0)
                 .text_color(Color::rgb(20, 60, 200)),
         )
         .child(
             label("mono {glyphs} 07")
-                .text_size(13.0)
-                .family(FontFamily::from(GenericFamily::Monospace))
+                .font_size(13.0)
+                .font_family(FontFamily::Monospace)
                 .text_color(Color::rgb(160, 30, 30)),
         )
         .child(
             label("Bold parity")
-                .text_size(14.0)
-                .weight(FontWeight::BOLD)
+                .font_size(14.0)
+                .font_weight(700)
                 .text_color(Color::rgb(10, 110, 70)),
         )
 }
@@ -1597,11 +1596,11 @@ fn text_lines() -> Element<Panel> {
 /// The test variable font at its lightest, middle and heaviest weights,
 /// which only a renderer that draws its variation coordinates tells apart.
 fn variable_text() -> Element<Panel> {
-    let line = |weight: f32| {
+    let line = |weight: u16| {
         label("Variable weight")
-            .text_size(18.0)
-            .family(FontFamily::named(smudge_test::VARIABLE_FAMILY))
-            .weight(FontWeight::new(weight))
+            .font_size(18.0)
+            .font_family(FontFamily::named(smudge_test::VARIABLE_FAMILY))
+            .font_weight(weight)
             .text_color(Color::rgb(20, 20, 20))
     };
     panel()
@@ -1611,9 +1610,9 @@ fn variable_text() -> Element<Panel> {
             width: 0.0,
             height: 8.0,
         })
-        .child(line(100.0))
-        .child(line(500.0))
-        .child(line(900.0))
+        .child(line(100))
+        .child(line(500))
+        .child(line(900))
 }
 
 /// Emoji of the test font `family` at two sizes, and when the font has it
@@ -1621,8 +1620,8 @@ fn variable_text() -> Element<Panel> {
 fn emoji(family: &'static str, star: bool) -> Element<Panel> {
     let line = |text: &'static str, size: f32| {
         label(text)
-            .text_size(size)
-            .family(FontFamily::named(family))
+            .font_size(size)
+            .font_family(FontFamily::named(family))
             .text_color(Color::rgb(200, 30, 40))
     };
     let mut column = panel()
@@ -1651,8 +1650,8 @@ fn colr_emoji() -> Element<Panel> {
 fn colr_sweep() -> Element<Panel> {
     let line = |size: f32| {
         label("\u{E000}")
-            .text_size(size)
-            .family(FontFamily::named(smudge_test::COLR_FAMILY))
+            .font_size(size)
+            .font_family(FontFamily::named(smudge_test::COLR_FAMILY))
     };
     panel()
         .row()

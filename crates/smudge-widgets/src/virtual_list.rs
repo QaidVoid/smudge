@@ -11,10 +11,11 @@
 //! edits in the middle, use [`virtual_list_keyed`](crate::virtual_list_keyed),
 //! which measures rows and anchors the view across edits.
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use smudge_core::element::{Element, IntoElement, Value, for_each};
-use smudge_core::reactive::{RwSignal, prelude::*};
+use smudge_core::reactive::{Memo, RenderEffect, RwSignal, prelude::*};
 use smudge_core::semantics::Role;
 use smudge_core::style::{Edges, Length, px};
 use smudge_core::widget::panel;
@@ -81,7 +82,7 @@ pub fn virtual_list<E: IntoElement>(
     row_height: f32,
     row: impl Fn(usize) -> E + 'static,
 ) -> Element<ScrollView> {
-    build_list(count, row_height, None, row)
+    build_list(count, Value::Static(row_height.into()), None, row)
 }
 
 /// Creates a fixed-height [`virtual_list`] that also scrolls horizontally.
@@ -111,26 +112,219 @@ pub fn virtual_list_with_width<E: IntoElement>(
     content_width: impl Into<Value<Length>>,
     row: impl Fn(usize) -> E + 'static,
 ) -> Element<ScrollView> {
-    build_list(count, row_height, Some(content_width.into()), row)
+    build_list(
+        count,
+        Value::Static(row_height.into()),
+        Some(content_width.into()),
+        row,
+    )
+}
+
+/// The common stride and any known exceptions in a [`virtual_lines`] view.
+///
+/// Unwrapped lines normally all share a stride. To account for individual
+/// lines with different fonts, pass their zero-based indices and actual
+/// heights to [`Self::new`]. A plain `f32` is also accepted for uniform lines.
+#[derive(Clone, PartialEq)]
+pub struct LineHeights {
+    stride: f32,
+    exceptions: Rc<[(usize, f32)]>,
+}
+
+impl From<f32> for LineHeights {
+    fn from(stride: f32) -> Self {
+        Self::new(stride, BTreeMap::new())
+    }
+}
+
+impl LineHeights {
+    /// Heights are logical pixels. A nonpositive or nonfinite stride shows
+    /// no lines; an invalid exception falls back to the stride.
+    #[must_use]
+    pub fn new(stride: f32, exceptions: BTreeMap<usize, f32>) -> Self {
+        Self {
+            stride: valid_height(stride),
+            exceptions: exceptions
+                .into_iter()
+                .filter(|&(_, h)| h != stride && valid_height(h) > 0.0)
+                .collect(),
+        }
+    }
+
+    fn top(&self, index: usize) -> f32 {
+        let mut top = index as f32 * self.stride;
+        for &(row, height) in self.exceptions.iter() {
+            if row >= index {
+                break;
+            }
+            top += height - self.stride;
+        }
+        top
+    }
+
+    fn position(&self, offset: f32) -> f32 {
+        let mut adjusted = offset;
+        for &(row, height) in self.exceptions.iter() {
+            let start = row as f32 * self.stride;
+            if adjusted < start {
+                break;
+            }
+            if adjusted < start + height {
+                return row as f32 + (adjusted - start) / height;
+            }
+            adjusted -= height - self.stride;
+        }
+        adjusted / self.stride
+    }
+
+    fn offset(&self, position: f32) -> f32 {
+        if self.exceptions.is_empty() {
+            return position * self.stride;
+        }
+        let row = position.floor() as usize;
+        let top = self.top(row);
+        top + position.fract() * (self.top(row.saturating_add(1)) - top)
+    }
+}
+
+/// Shows text lines whose height follows the font.
+///
+/// `line_height` reads the current height of one line in logical pixels.
+/// With a content width, pass a stride or [`LineHeights`] and the view
+/// scrolls on both axes, as in [`virtual_list_with_width`]. Without one,
+/// rows can wrap. The view measures them as in
+/// [`virtual_list_keyed`](crate::virtual_list_keyed), using one line as
+/// the initial height of rows that have not mounted and ignoring any
+/// exceptions. A change of stride or measured line height keeps the first
+/// visible line and its fractional offset anchored where the bounds allow.
+/// When subpixel heights would mount more lines than the window permits,
+/// unwrapped views sample the range between its first and last lines
+/// without changing their positions or the total scroll extent.
+/// Nonpositive and nonfinite heights show no rows.
+///
+/// Build the list under a reactive owner. It owns its scroll axes and
+/// vertical offset. Each `row` gets its zero-based index and stays mounted
+/// until it leaves the window, so make changing row content reactive.
+///
+/// ```
+/// use smudge_core::reactive::{RwSignal, prelude::*};
+/// use smudge_core::style::{lh, px};
+/// use smudge_text::label;
+/// use smudge_widgets::virtual_lines;
+///
+/// let build = || {
+///     let size = RwSignal::new(16.0);
+///     let read = size.clone();
+///     virtual_lines(|| 500, move || read.get() * 1.5, None, |i| {
+///         label(format!("Line {i}")).min_height(lh(1.0))
+///     })
+///     .font_size(move || size.get())
+///     .line_height(1.5)
+///     .height(px(240.0))
+/// };
+/// ```
+#[track_caller]
+pub fn virtual_lines<E: IntoElement, H: Into<LineHeights> + 'static>(
+    count: impl Fn() -> usize + 'static,
+    line_height: impl Fn() -> H + 'static,
+    content_width: Option<Value<Length>>,
+    row: impl Fn(usize) -> E + 'static,
+) -> Element<ScrollView> {
+    let height = Memo::new(move || line_height().into());
+    if content_width.is_some() {
+        build_list(count, Value::from(move || height.get()), content_width, row)
+    } else {
+        let count = Memo::new(count);
+        let lines = Memo::new(move || (0..count.get()).collect::<Rc<[usize]>>());
+        crate::virtual_list_keyed::keyed(
+            move || lines.get(),
+            |&i| i,
+            Value::from(move || height.with(|h| h.stride)),
+            move |&i| row(i),
+            true,
+            None,
+            None,
+        )
+    }
+}
+
+/// Invalid strides show an empty list instead of overflowing its window.
+pub(crate) fn valid_height(height: f32) -> f32 {
+    if height.is_finite() && height > 0.0 {
+        height
+    } else {
+        0.0
+    }
+}
+
+/// Many subpixel lines can fall within a single viewport. Retain the
+/// leading overscan, the anchor and the far edge, distributing remaining
+/// samples across the visible range at their true positions.
+fn sampled_window(first: usize, end: usize, viewport: f32) -> Vec<usize> {
+    let start = first.saturating_sub(OVERSCAN);
+    let cap = crate::virtual_list_keyed::window_cap(viewport);
+    if end.saturating_sub(start) <= cap {
+        return (start..end).collect();
+    }
+    let steps = cap - (first - start) - 1;
+    let span = end - first - 1;
+    (start..first)
+        .chain((0..=steps).map(|i| first + ((i as u128 * span as u128) / steps as u128) as usize))
+        .collect()
 }
 
 #[track_caller]
 fn build_list<E: IntoElement>(
     count: impl Fn() -> usize + 'static,
-    row_height: f32,
+    row_height: Value<LineHeights>,
     content_width: Option<Value<Length>>,
     row: impl Fn(usize) -> E + 'static,
 ) -> Element<ScrollView> {
-    let row_height = if row_height.is_finite() && row_height > 0.0 {
-        row_height
-    } else {
-        0.0
-    };
     let count = Rc::new(smudge_core::hot::wrap(count));
     let row = Rc::new(smudge_core::hot::wrap1(row));
     let visible: RwSignal<Option<f32>> = crate::signal(None);
     let offset = crate::signal(0.0);
+    let (extent, content_height, row_height) = match &row_height {
+        Value::Static(height) => {
+            let count = Rc::clone(&count);
+            let height = height.stride;
+            (
+                None,
+                Value::from(move || px(count() as f32 * height)),
+                row_height,
+            )
+        }
+        Value::Dynamic(read) => {
+            let read = Rc::clone(read);
+            let applied = RwSignal::new(LineHeights::from(0.0));
+            let previous = applied.clone();
+            let count = Rc::clone(&count);
+            let offset = offset.clone();
+            let total = crate::signal(0.0);
+            let extent = total.clone();
+            RenderEffect::new(move || {
+                let height = read();
+                let old = previous.read(Clone::clone);
+                let end = height.top(count()).round();
+                if total.read(|value| *value != end) {
+                    total.set(end);
+                }
+                if old != height {
+                    if old.stride > 0.0 {
+                        offset.update(|value| *value = height.offset(old.position(*value)));
+                    }
+                    previous.set(height);
+                }
+            });
+            (
+                Some(extent.clone()),
+                Value::from(move || px(extent.get())),
+                Value::from(move || applied.get()),
+            )
+        }
+    };
 
+    let range_height = row_height.clone();
     let range_count = Rc::clone(&count);
     let range_offset = offset.clone();
     let range_visible = visible.clone();
@@ -140,40 +334,51 @@ fn build_list<E: IntoElement>(
             let Some(viewport) = range_visible.get() else {
                 return Vec::new();
             };
-            if row_height == 0.0 {
+            let row_height = match &range_height {
+                Value::Static(height) => height,
+                Value::Dynamic(read) => &read(),
+            };
+            if row_height.stride == 0.0 {
                 return Vec::new();
             }
             let offset = range_offset.get();
-            let first = (offset / row_height).floor();
-            let last = ((offset + viewport) / row_height).ceil();
-            let start = (first as usize).saturating_sub(OVERSCAN);
-            let end = (last as usize).saturating_add(OVERSCAN).min(count);
+            let first = row_height.position(offset).floor() as usize;
+            let last = row_height.position(offset + viewport).ceil() as usize;
+            let end = last.saturating_add(OVERSCAN).min(count);
+            if matches!(&range_height, Value::Dynamic(_)) {
+                let at_end = offset >= row_height.top(count).round() - viewport;
+                return sampled_window(first, if at_end { count } else { end }, viewport);
+            }
+            let start = first.saturating_sub(OVERSCAN);
             (start..end).collect()
         },
         |&index| index,
         move |index| {
-            panel()
-                .column()
-                .absolute()
-                .inset(Edges {
-                    top: px(index as f32 * row_height),
-                    right: px(0.0),
-                    bottom: Length::Auto,
-                    left: px(0.0),
-                })
-                .role(Role::ListItem)
+            let inset = move |top| Edges {
+                top: px(top),
+                right: px(0.0),
+                bottom: Length::Auto,
+                left: px(0.0),
+            };
+            let item = panel().column().absolute();
+            let item = match &row_height {
+                Value::Static(height) => item.inset(inset(height.top(index))),
+                Value::Dynamic(read) => {
+                    let read = Rc::clone(read);
+                    item.inset(move || inset(read().top(index)))
+                }
+            };
+            item.role(Role::ListItem)
                 .accessible_position(index)
                 .child(row(index))
         },
     );
 
-    let height_count = Rc::clone(&count);
-    let size_count = Rc::clone(&count);
     let content = panel()
         .column()
-        .height(move || px(height_count() as f32 * row_height))
+        .height(content_height)
         .role(Role::List)
-        .accessible_set_size(move || size_count())
+        .accessible_set_size(move || count())
         .child(rows);
 
     let vertical_only = content_width.is_none();
@@ -182,7 +387,7 @@ fn build_list<E: IntoElement>(
         None => content,
     };
     let view =
-        scroll_with_visible_height(content, visible, None, crate::signal(None), vertical_only)
+        scroll_with_visible_height(content, visible, extent, crate::signal(None), vertical_only)
             .offset(offset);
     if vertical_only {
         view

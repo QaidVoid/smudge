@@ -1,17 +1,18 @@
-//! Style data for one node, split into layout properties and paint properties.
+//! Layout, paint and inherited text properties for one node.
 //!
 //! The split is the mechanism that lets a paint-only change skip layout.
 //! [`LayoutProps`] converts to the layout engine's style and is compared before
 //! and after a change to decide whether the node needs layout again, while
 //! [`PaintProps`] never reaches the layout engine.
 //!
-//! Each node carries a complete [`Style`] of its own. Writing direction is
-//! inherited separately from these properties.
+//! Each node carries its own [`Style`]. Text metrics can affect geometry,
+//! while text color alone never invalidates a measurement. Widgets receive
+//! [`ComputedText`] after inheritance. Writing direction is inherited separately.
 
 use std::rc::Rc;
 
-use crate::geometry::Point;
-use crate::theme::{ColorValue, CornerValues, LengthValue, Spacing, Theme};
+use crate::geometry::{Color, Point};
+use crate::theme::{ColorToken, ColorValue, CornerValues, LengthValue, Spacing, Theme};
 
 /// A length along one axis.
 ///
@@ -26,6 +27,12 @@ use crate::theme::{ColorValue, CornerValues, LengthValue, Spacing, Theme};
 pub enum Length {
     /// A fixed length in logical pixels.
     Px(f32),
+    /// A multiple of this node's computed font size. For the font size
+    /// itself, the multiplier applies to the parent's computed size.
+    Em(f32),
+    /// A multiple of the node's computed line height, for builder lengths
+    /// such as a text field's minimum height. Not a stylesheet unit.
+    Lh(f32),
     /// A percentage of the containing block's size, where `50.0` is half.
     Percent(f32),
     /// A length the layout algorithm computes from the content and the space
@@ -33,7 +40,31 @@ pub enum Length {
     Auto,
 }
 
+impl From<f32> for Length {
+    fn from(value: f32) -> Self {
+        Self::Px(value)
+    }
+}
+
 impl Length {
+    /// A length in multiples of the computed font size.
+    pub const fn em(value: f32) -> Length {
+        Length::Em(value)
+    }
+
+    /// A builder length in multiples of the node's computed line height.
+    pub const fn lh(lines: f32) -> Length {
+        Length::Lh(lines)
+    }
+
+    fn computed(self, text: &ComputedText) -> Self {
+        match self {
+            Self::Em(factor) => Self::Px(factor * text.size),
+            Self::Lh(factor) => Self::Px(text.size * text.line_height * factor),
+            other => other,
+        }
+    }
+
     /// A fixed length in logical pixels.
     pub const fn px(value: f32) -> Length {
         Length::Px(value)
@@ -59,6 +90,32 @@ impl Length {
 /// ```
 pub const fn px(value: f32) -> Length {
     Length::px(value)
+}
+
+/// A length in multiples of the computed font size. When setting the
+/// font size itself this is relative to the inherited size.
+///
+/// ```
+/// use smudge_core::style::em;
+/// use smudge_core::widget::panel;
+///
+/// let item = panel().font_size(em(1.5)).width(em(8.0));
+/// ```
+pub const fn em(factor: f32) -> Length {
+    Length::em(factor)
+}
+
+/// A multiple of this node's line height for builders. Unlike [`em`],
+/// this unit is only available to Rust builders, not stylesheets.
+///
+/// ```
+/// use smudge_core::style::lh;
+/// use smudge_core::widget::panel;
+///
+/// let reserve = panel().min_height(lh(3.0));
+/// ```
+pub const fn lh(lines: f32) -> Length {
+    Length::lh(lines)
 }
 
 /// A length in percent of the containing block's size, for builders that take
@@ -386,6 +443,11 @@ pub(crate) enum StyleField {
     BorderColor,
     BorderDash,
     TextColor,
+    FontSize,
+    FontFamily,
+    FontWeight,
+    Italic,
+    LineHeight,
     CornerRadius,
     Underline,
     Opacity,
@@ -455,7 +517,15 @@ impl PropSet {
         copy!(Background, paint.background);
         copy!(BorderColor, paint.border_color);
         clone_field!(BorderDash, paint.border_dash);
-        copy!(TextColor, paint.text_color);
+        copy!(TextColor, text.color);
+        copy!(FontSize, text.size);
+        if self.contains(StyleField::FontSize) {
+            style.font_size_in_em = source.font_size_in_em;
+        }
+        clone_field!(FontFamily, text.family);
+        copy!(FontWeight, text.weight);
+        copy!(Italic, text.italic);
+        copy!(LineHeight, text.line_height);
         copy!(CornerRadius, paint.corner_radius);
         copy!(Underline, paint.underline);
         copy!(Opacity, paint.opacity);
@@ -590,6 +660,31 @@ impl Default for LayoutProps {
 }
 
 impl LayoutProps {
+    /// Resolve before projecting the layout or inheriting a length onto a
+    /// node with a different font size. Authored lengths stay in the base.
+    pub(crate) fn compute_lengths(&mut self, text: &ComputedText) {
+        for length in [
+            &mut self.basis,
+            &mut self.width,
+            &mut self.height,
+            &mut self.min_width,
+            &mut self.min_height,
+            &mut self.max_width,
+            &mut self.max_height,
+        ] {
+            *length = length.computed(text);
+        }
+        self.inset = self.inset.map(|length| length.computed(text));
+        let spacing = |value: LengthValue| match value {
+            LengthValue::Literal(length) => length.computed(text).into(),
+            token => token,
+        };
+        self.padding = self.padding.map(spacing);
+        self.margin = self.margin.map(spacing);
+        self.gap.width = spacing(self.gap.width);
+        self.gap.height = spacing(self.gap.height);
+    }
+
     fn spacing_values(&self) -> [LengthValue; 10] {
         let padding = self.padding.resolve(WritingDirection::LeftToRight);
         let margin = self.margin.resolve(WritingDirection::LeftToRight);
@@ -827,9 +922,6 @@ pub struct PaintProps {
     /// Dash pattern of the border, or `None` for a solid border. A dashed
     /// border is as wide as its widest side.
     pub border_dash: Option<Rc<crate::path::Dash>>,
-    /// Color a widget's text paints with, or `None` to let the widget use its
-    /// own. Widgets without text ignore it.
-    pub text_color: Option<ColorValue>,
     /// Corner radii of the background and the border, one per corner.
     pub corner_radius: CornerValues,
     /// Whether the node's text draws an underline. A widget's text paints
@@ -866,12 +958,154 @@ impl Default for PaintProps {
             background: None,
             border_color: None,
             border_dash: None,
-            text_color: None,
             corner_radius: CornerValues::default(),
             underline: false,
             opacity: 1.0,
             transition: None,
         }
+    }
+}
+
+/// One named or generic family in a fallback list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FontFamily {
+    /// A specific family identified by its name.
+    Named(Rc<str>),
+    /// A serif face.
+    Serif,
+    /// A sans serif face.
+    SansSerif,
+    /// A fixed-width face.
+    Monospace,
+    /// The platform's user interface family.
+    SystemUi,
+}
+
+impl FontFamily {
+    /// Requests a family by name, even if its spelling is a generic name.
+    pub fn named(name: &str) -> Self {
+        Self::Named(name.into())
+    }
+}
+
+/// The requested families in order of preference. An empty list restores
+/// the text renderer's default family rather than inheriting a family.
+pub type FontFamilies = Rc<[FontFamily]>;
+
+impl From<FontFamily> for FontFamilies {
+    fn from(family: FontFamily) -> Self {
+        Rc::from([family])
+    }
+}
+
+/// Inherited text properties. A missing value takes the parent's computed
+/// value. A root with no parent starts from the core stylesheet.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TextProps {
+    /// Text color, resolved against this node's theme.
+    pub color: Option<ColorValue>,
+    /// The requested families in fallback order.
+    pub family: Option<FontFamilies>,
+    /// The font size in logical pixels, or a multiplier for [`Style::font_size_in_em`].
+    pub size: Option<f32>,
+    /// The requested weight, with 400 meaning regular.
+    pub weight: Option<u16>,
+    /// Whether to request an italic face.
+    pub italic: Option<bool>,
+    /// The line height as a multiple of the font size.
+    pub line_height: Option<f32>,
+}
+
+impl Style {
+    pub(crate) fn set_size(&mut self, size: Length) {
+        self.font_size_in_em = matches!(size, Length::Em(_));
+        self.text.size = match size {
+            Length::Px(value) | Length::Em(value) => Some(value),
+            Length::Percent(_) | Length::Auto | Length::Lh(_) => None,
+        };
+    }
+
+    pub(crate) fn computed_size(&self, parent: f32) -> f32 {
+        let Some(size) = self.text.size else {
+            return parent;
+        };
+        let size = if self.font_size_in_em {
+            size * parent
+        } else {
+            size
+        };
+        bounded_or(size, parent).max(0.0)
+    }
+
+    pub(crate) fn compute_text(&self, parent: &ComputedText, theme: &Theme) -> ComputedText {
+        ComputedText {
+            color: self
+                .text
+                .color
+                .map_or(parent.color, |color| color.provisional(theme)),
+            family: self
+                .text
+                .family
+                .as_ref()
+                .or(parent.family.as_ref())
+                .filter(|families| !families.is_empty())
+                .cloned(),
+            size: self.computed_size(parent.size),
+            weight: self.text.weight.unwrap_or(parent.weight),
+            italic: self.text.italic.unwrap_or(parent.italic),
+            line_height: bounded_or(
+                self.text.line_height.unwrap_or(parent.line_height),
+                parent.line_height,
+            )
+            .max(0.0),
+        }
+    }
+}
+
+/// The text a widget measures and paints, after inheritance, theme lookup
+/// and any color transition. A family of `None` selects the text renderer's
+/// build-dependent default.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComputedText {
+    /// The color of the glyphs in this frame.
+    pub color: Color,
+    /// The list of requested families, if any.
+    pub family: Option<FontFamilies>,
+    /// The font size in logical pixels.
+    pub size: f32,
+    /// The numeric weight used for face matching.
+    pub weight: u16,
+    /// Whether to request an italic face.
+    pub italic: bool,
+    /// The line height as a multiple of the font size.
+    pub line_height: f32,
+}
+
+impl ComputedText {
+    pub(crate) fn initial(theme: &Theme) -> Self {
+        Self {
+            color: theme.lookup_color(ColorToken::TEXT, false),
+            family: None,
+            size: 14.0,
+            weight: 400,
+            italic: false,
+            line_height: 1.3,
+        }
+    }
+
+    /// Whether shaping and line breaking can reuse their metrics.
+    pub fn same_metrics(&self, other: &Self) -> bool {
+        self.size == other.size
+            && self.weight == other.weight
+            && self.italic == other.italic
+            && self.line_height == other.line_height
+            && self.family == other.family
+    }
+}
+
+impl Default for ComputedText {
+    fn default() -> Self {
+        Self::initial(&Theme::light())
     }
 }
 
@@ -882,6 +1116,10 @@ pub struct Style {
     pub layout: LayoutProps,
     /// Properties that only affect painting.
     pub paint: PaintProps,
+    /// Text properties this node can pass on to its descendants.
+    pub text: TextProps,
+    /// Whether the authored [`TextProps::size`] is relative to the inherited font size.
+    pub font_size_in_em: bool,
 }
 
 /// The largest magnitude, in logical pixels or as a percentage or a factor,
@@ -915,7 +1153,7 @@ fn to_dimension(length: Length) -> taffy::Dimension {
         Length::Percent(percent) => bounded(percent).map_or(taffy::Dimension::auto(), |percent| {
             taffy::Dimension::percent(percent / 100.0)
         }),
-        Length::Auto => taffy::Dimension::auto(),
+        Length::Auto | Length::Em(_) | Length::Lh(_) => taffy::Dimension::auto(),
     }
 }
 
@@ -928,7 +1166,7 @@ fn to_length_percentage(length: Length) -> taffy::LengthPercentage {
         Length::Percent(percent) => {
             taffy::LengthPercentage::percent(bounded_or(percent, 0.0) / 100.0)
         }
-        Length::Auto => taffy::LengthPercentage::length(0.0),
+        Length::Auto | Length::Em(_) | Length::Lh(_) => taffy::LengthPercentage::length(0.0),
     }
 }
 
@@ -944,7 +1182,7 @@ fn to_length_percentage_auto(length: Length) -> taffy::LengthPercentageAuto {
             .map_or(taffy::LengthPercentageAuto::auto(), |percent| {
                 taffy::LengthPercentageAuto::percent(percent / 100.0)
             }),
-        Length::Auto => taffy::LengthPercentageAuto::auto(),
+        Length::Auto | Length::Em(_) | Length::Lh(_) => taffy::LengthPercentageAuto::auto(),
     }
 }
 
@@ -957,7 +1195,7 @@ fn to_margin(length: Length) -> taffy::LengthPercentageAuto {
         Length::Percent(percent) => {
             taffy::LengthPercentageAuto::percent(bounded_or(percent, 0.0) / 100.0)
         }
-        Length::Auto => taffy::LengthPercentageAuto::auto(),
+        Length::Auto | Length::Em(_) | Length::Lh(_) => taffy::LengthPercentageAuto::auto(),
     }
 }
 

@@ -26,7 +26,7 @@ struct State {
 
 /// The title above the counter, a helper an edit can change on its own.
 fn heading() -> Element<Label> {
-    label("Hot reload").text_size(20.0)
+    label("Hot reload").font_size(20.0)
 }
 
 fn view(state: &State) -> AnyElement {

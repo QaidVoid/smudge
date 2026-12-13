@@ -25,7 +25,7 @@ fn only_the_properties_that_differ_from_the_default_are_listed() {
     style.layout.border_width = Edges::all(1.0).into();
     style.layout.align_self = Some(Align::Center);
     style.paint.background = Some(Color::rgba(16, 32, 48, 128).into());
-    style.paint.text_color = Some(ColorToken::ACCENT.into());
+    style.text.color = Some(ColorToken::ACCENT.into());
     style.paint.underline = true;
     style.paint.corner_radius = CornerRadii::all(6.0).into();
     assert_eq!(

@@ -23,11 +23,14 @@
 //! assert!(settled && value == 1.0 && velocity == 0.0);
 //! ```
 
+use std::rc::Rc;
 use web_time::Instant;
 
 use crate::geometry::Color;
 use crate::style::Style;
+use crate::stylesheet::Ink;
 use crate::theme::{ColorValue, CornerRadii, RadiusValue, Theme};
+use crate::tree::WidgetId;
 
 /// How close to its target, and how slow, a value must be to count as
 /// arrived.
@@ -302,6 +305,14 @@ fn narrow(value: f64) -> f32 {
     (value as f32).clamp(-f32::MAX, f32::MAX)
 }
 
+/// Which inputs feed the paint springs independently of the live ink.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct TextPaint {
+    pub(crate) text: Ink,
+    pub(crate) background: Ink,
+    pub(crate) border: Ink,
+}
+
 /// The paint props of one node that move under a spring when their
 /// resolved values change, its opacity among them, and the style the node
 /// paints with meanwhile.
@@ -315,6 +326,11 @@ fn narrow(value: f64) -> f32 {
 /// values the springs have reached.
 #[derive(Debug)]
 pub(crate) struct Transition {
+    pub(crate) text_paint: Option<Rc<TextPaint>>,
+    painted: Option<Rc<TextPaint>>,
+    /// A clipped host can advance text for a visible overlay without
+    /// advancing any of its own visible-paint tracks.
+    sampled_text: Option<Rc<TextPaint>>,
     /// The spring every prop moves under.
     spring: Spring,
     /// The fill behind the node.
@@ -336,6 +352,9 @@ impl Transition {
     /// A transition under `spring` for a node that has not painted yet.
     pub(crate) fn new(spring: Spring) -> Transition {
         Transition {
+            text_paint: None,
+            painted: None,
+            sampled_text: None,
             spring,
             background: ColorTrack::default(),
             border: ColorTrack::default(),
@@ -370,8 +389,41 @@ impl Transition {
             now,
             jump,
             crate::style::WritingDirection::LeftToRight,
+            [false; 3],
         )
         .0
+    }
+
+    /// The active text source, which can differ from the last sampled one.
+    pub(crate) fn text_ink(&self) -> &Ink {
+        self.text_paint
+            .as_ref()
+            .map_or(&Ink::Independent, |paint| &paint.text)
+    }
+
+    /// A new direct text source, checked during resolution as well as paint.
+    pub(crate) fn joining_text(&self, ink: &Ink) -> Option<WidgetId> {
+        self.text.joining(
+            ink,
+            self.sampled_text
+                .as_ref()
+                .map_or(&Ink::Independent, |paint| &paint.text),
+        )
+    }
+
+    /// Owners to consult only when switching a held paint to direct ink.
+    pub(crate) fn joining_inks(&self) -> [Option<WidgetId>; 3] {
+        let Some(current) = self.text_paint.as_deref() else {
+            return [None; 3];
+        };
+        let independent = TextPaint::default();
+        let previous = self.painted.as_deref().unwrap_or(&independent);
+        [
+            self.background
+                .joining(&current.background, &previous.background),
+            self.border.joining(&current.border, &previous.border),
+            self.joining_text(&current.text),
+        ]
     }
 
     /// Advances the springs, returning (anything still moving, radius settled).
@@ -382,6 +434,7 @@ impl Transition {
         now: Instant,
         jump: bool,
         direction: crate::style::WritingDirection,
+        [join_background, join_border, join_text]: [bool; 3],
     ) -> (bool, bool) {
         let paint = &resolved.paint;
         let active = paint.transition.is_some();
@@ -394,15 +447,26 @@ impl Transition {
                 ColorValue::Token(token) => theme.lookup_color(token, active),
             })
         };
-        let (background, moving_background) =
-            self.background
-                .update(target(paint.background), spring, now, jump);
-        let (border, moving_border) =
-            self.border
-                .update(target(paint.border_color), spring, now, jump);
-        let (text, moving_text) = self
-            .text
-            .update(target(paint.text_color), spring, now, jump);
+        let independent = TextPaint::default();
+        let current = self.text_paint.as_deref().unwrap_or(&independent);
+        let previous = self.painted.as_deref().unwrap_or(&independent);
+        let (background, moving_background) = self.background.linked(
+            target(paint.background),
+            spring,
+            now,
+            jump || join_background,
+            &current.background,
+            &previous.background,
+        );
+        let (border, moving_border) = self.border.linked(
+            target(paint.border_color),
+            spring,
+            now,
+            jump || join_border,
+            &current.border,
+            &previous.border,
+        );
+        self.painted.clone_from(&self.text_paint);
         let corners = paint.corner_radius.physical(direction);
         let radius_target = [
             corners.top_left,
@@ -430,10 +494,10 @@ impl Transition {
         if active {
             self.animated.clone_from(resolved);
         }
+        let moving_text = self.update_text(resolved, theme, now, jump || join_text);
         let animated = &mut self.animated.paint;
         animated.background = background.map(ColorValue::Literal);
         animated.border_color = border.map(ColorValue::Literal);
-        animated.text_color = text.map(ColorValue::Literal);
         let corner = |radius: f64| RadiusValue::Literal(radius.max(0.0) as f32);
         animated.corner_radius = CornerRadii {
             top_left: corner(top_left),
@@ -453,20 +517,64 @@ impl Transition {
         )
     }
 
-    /// Samples the text color without advancing the parent's retained motion.
-    pub(crate) fn sample_text_color(
-        &self,
-        text_color: Option<ColorValue>,
+    /// Advances only the ink inherited by text readers. A clipped host
+    /// must not resolve unrelated paint tokens just to drive an overlay.
+    pub(crate) fn update_text(
+        &mut self,
+        resolved: &Style,
         theme: &Theme,
         now: Instant,
         jump: bool,
+    ) -> bool {
+        let mut missing = false;
+        let goal = resolved.text.color.map(|color| {
+            let value = color.provisional(theme);
+            missing = color.unresolved(value, theme);
+            value
+        });
+        let current = self
+            .text_paint
+            .as_ref()
+            .map_or(&Ink::Independent, |paint| &paint.text);
+        let previous = self
+            .sampled_text
+            .as_ref()
+            .map_or(&Ink::Independent, |paint| &paint.text);
+        let spring = resolved.paint.transition;
+        let (text, moving) = self.text.linked(
+            goal,
+            spring.unwrap_or(self.spring),
+            now,
+            jump || spring.is_none(),
+            current,
+            previous,
+        );
+        self.sampled_text.clone_from(&self.text_paint);
+        self.animated.text.color = if missing {
+            resolved.text.color
+        } else {
+            text.map(ColorValue::Literal)
+        };
+        moving
+    }
+
+    /// Samples the color and whether its own spring is moving, without
+    /// advancing the retained motion before paint.
+    pub(crate) fn sample_text_color(
+        &self,
+        target: Color,
+        now: Instant,
+        jump: bool,
         spring: Spring,
-    ) -> Option<ColorValue> {
+        ink: &Ink,
+    ) -> (Color, bool) {
         let mut text = self.text;
-        let target = text_color.map(|color| color.resolve(theme));
-        text.update(target, spring, now, jump)
-            .0
-            .map(ColorValue::Literal)
+        let previous = self
+            .sampled_text
+            .as_ref()
+            .map_or(&Ink::Independent, |paint| &paint.text);
+        let (sample, moving) = text.linked(Some(target), spring, now, jump, ink, previous);
+        (sample.unwrap_or(target), moving)
     }
 
     /// The style the node paints with, as the last update left it.
@@ -551,22 +659,81 @@ struct ColorTrack {
     /// rather than the first paint fading up from nothing.
     seen: bool,
     /// Whether a change between a color and none switches at once instead
-    /// of fading. A text color that is unset falls back to the widget's own
-    /// color, which the transition cannot see, so it cannot fade toward it.
+    /// of fading. Unset text follows the parent's computed color, including
+    /// a running spring, without applying another transition here.
     switches_unset: bool,
-    /// Whether the prop held a color at the last update.
-    held: bool,
+    /// The last sample of a present color. Text needs its straight RGB
+    /// when a spring leaves an exactly transparent color.
+    held: Option<Color>,
+    /// During entry, a moving tint changes the goal but not the origin.
+    /// A reversal can start with residual color and velocity from the exit.
+    entering: bool,
     /// The motion of the four channels, once the prop has held a color.
     motion: Option<Motion<4>>,
 }
 
 impl ColorTrack {
+    /// A missing paint and a transparent target both lead into a fade.
+    /// The spring keeps any color and velocity left by an unfinished exit.
+    fn clear_target(&self) -> bool {
+        self.motion
+            .as_ref()
+            .is_none_or(|motion| motion.target[3] == 0.0)
+    }
+
+    fn joining(&self, ink: &Ink, previous: &Ink) -> Option<WidgetId> {
+        if let Ink::Current(owner) = ink
+            && ink != previous
+            && !self.clear_target()
+        {
+            Some(*owner)
+        } else {
+            None
+        }
+    }
+
+    /// The same expression with a new ink sample moves the origin of
+    /// the independent spring, not its displacement, velocity or clock.
+    /// Changing an authored input retargets it in the usual way.
+    fn linked(
+        &mut self,
+        target: Option<Color>,
+        spring: Spring,
+        now: Instant,
+        jump: bool,
+        ink: &Ink,
+        painted: &Ink,
+    ) -> (Option<Color>, bool) {
+        let following = self.held.is_some() && !matches!(ink, Ink::Independent) && ink == painted;
+        if following && let (Some(motion), Some(target)) = (&mut self.motion, target) {
+            let goal = premultiplied(target);
+            if self.entering && motion.target != goal {
+                for ((distance, old), new) in
+                    motion.distance.iter_mut().zip(motion.target).zip(goal)
+                {
+                    *distance += old - new;
+                }
+            }
+            motion.target = goal;
+        }
+        let entering = if following {
+            self.entering
+        } else {
+            self.clear_target()
+        };
+        let result = self.update(target, spring, now, jump);
+        self.held = target.and(result.0);
+        self.entering = entering && result.1 && target.is_some();
+        result
+    }
+
     /// Moves the color toward `target` and returns the color to paint and
     /// whether it is still moving.
     ///
     /// A color that goes away fades out to nothing and paints nothing once
     /// it arrives, and one that appears fades in from nothing, unless the
-    /// track switches such changes at once.
+    /// track switches such changes at once. A settled target keeps even
+    /// the RGB channels premultiplication loses at zero alpha.
     fn update(
         &mut self,
         target: Option<Color>,
@@ -575,10 +742,8 @@ impl ColorTrack {
         jump: bool,
     ) -> (Option<Color>, bool) {
         let first = !self.seen;
-        let held = self.held;
         self.seen = true;
-        self.held = target.is_some();
-        if self.switches_unset && (target.is_none() || !held) {
+        if self.switches_unset && (target.is_none() || self.held.is_none()) {
             self.motion =
                 target.map(|color| Motion::rest(spring, premultiplied(color), now, COLOR));
             return (target, false);
@@ -592,11 +757,12 @@ impl ColorTrack {
             Motion::rest(spring, start, now, COLOR)
         });
         let (value, _, settled) = motion.step(goal, now, jump, spring);
-        let shown = match target {
-            None if settled => None,
-            _ => Some(straight(value)),
-        };
-        (shown, !settled)
+        if settled {
+            (target, false)
+        } else {
+            let ink = self.held.filter(|_| self.switches_unset);
+            (Some(straight(value, ink)), true)
+        }
     }
 }
 
@@ -622,12 +788,22 @@ fn premultiplied(color: Color) -> [f64; 4] {
 
 /// The sRGB color with straight alpha of premultiplied linear channels,
 /// each clamped to the range a color holds, since a spring can overshoot
-/// it.
-fn straight([r, g, b, a]: [f64; 4]) -> Color {
+/// it. Text can drive other colors even at zero opacity. Undo its
+/// premultiplication with the signed alpha before clamping, keeping the
+/// previous RGB only where the motion cannot encode any.
+fn straight([r, g, b, a]: [f64; 4], ink: Option<Color>) -> Color {
     let alpha = a.clamp(0.0, 1.0);
+    let divisor = if let Some(previous) = ink {
+        if a == 0.0 {
+            return Color { a: 0, ..previous };
+        }
+        a
+    } else {
+        alpha
+    };
     let channel = |value: f64| {
-        let value = if alpha > 0.0 {
-            (value / alpha).clamp(0.0, 1.0)
+        let value = if divisor != 0.0 {
+            (value / divisor).clamp(0.0, 1.0)
         } else {
             0.0
         };

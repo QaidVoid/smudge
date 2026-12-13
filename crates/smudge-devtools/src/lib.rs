@@ -39,7 +39,7 @@ use smudge_core::style::{Align, Direction, Edges, Justify, Length, Overflow, pct
 use smudge_core::theme::ColorValue;
 use smudge_core::tree::{Dirty, WidgetId};
 use smudge_core::widget::{Panel, panel};
-use smudge_text::{LabelExt, label, provide_text_style};
+use smudge_text::label;
 use smudge_widgets::{column, row, spacer};
 
 /// Where the panel opens, from the window's top left, in logical pixels.
@@ -538,7 +538,6 @@ pub fn overlay(tools: &Tools, viewport: impl Fn() -> Size + 'static) -> AnyEleme
     // under the pointer while the drag moves the panel.
     let grab: Rc<Cell<Option<Point>>> = Rc::new(Cell::new(None));
 
-    provide_text_style(look::text_style());
     let place = at.clone();
     let shown = open.clone();
     let caption = open.clone();
@@ -606,6 +605,9 @@ pub fn overlay(tools: &Tools, viewport: impl Fn() -> Size + 'static) -> AnyEleme
     let (focus, pointer) = (tools.focus.clone(), tools.pointer.clone());
     let badges = tools.focus.clone();
     Element::new(Marks::default())
+        .font_size(look::BODY)
+        .line_height(1.4)
+        .text_color(look::TEXT)
         .bind(
             Focused,
             move || focus.get(),
@@ -744,8 +746,8 @@ fn tab_order(focus: RwSignal<Option<Rc<FocusInfo>>>) -> Element<Slot> {
                         bottom: Length::Auto,
                     }
                 })
-                .text_size(look::SMALL)
-                .weight(smudge_text::FontWeight::BOLD)
+                .font_size(look::SMALL)
+                .font_weight(700)
                 .padding_xy(Size {
                     width: 4.0,
                     height: 0.0,

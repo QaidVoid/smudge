@@ -11,10 +11,11 @@ use smudge_core::image::Image;
 use smudge_core::paint::PaintOp;
 use smudge_core::path::{Path, PathPaint, Stroke};
 use smudge_core::reactive::{Memo, RwSignal, prelude::*};
+use smudge_core::style::ComputedText;
 use smudge_core::theme::{ColorToken, ColorValue, Theme};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Widget};
-use smudge_text::{TextLayout, TextStyle, current_text_style};
+use smudge_text::{TextLayout, TextStyle};
 
 /// Where a canvas draws: the top left of its content box, in paint
 /// coordinates, the content box's size, the theme it draws under, and the
@@ -27,6 +28,7 @@ struct Place {
     size: Size,
     /// The token scope the canvas draws in.
     theme: Rc<Theme>,
+    text: ComputedText,
     /// The seconds on the app's clock the canvas drew at.
     now: f64,
 }
@@ -40,12 +42,12 @@ struct Place {
 pub struct Painter {
     /// Where the canvas draws.
     place: Place,
-    /// The text style the canvas was built under, which text starts from.
-    style: TextStyle,
     /// The operations drawn so far, in paint coordinates.
     ops: Vec<PaintOp>,
     /// Whether the closure asked for the theme.
     themed: Cell<bool>,
+    colored: Cell<bool>,
+    shaped: bool,
 }
 
 impl Painter {
@@ -69,6 +71,18 @@ impl Painter {
     pub fn theme(&self) -> &Theme {
         self.themed.set(true);
         &self.place.theme
+    }
+
+    /// Returns the canvas's computed text color, including inherited and
+    /// animated color. Reading it redraws the canvas when the color changes.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, painting a drawing that reads this color panics if
+    /// its Rust token is missing where it was set. Release builds use magenta.
+    pub fn color(&self) -> Color {
+        self.colored.set(true);
+        self.place.text.color
     }
 
     /// Returns `rect`, in canvas coordinates, in paint coordinates.
@@ -142,9 +156,10 @@ impl Painter {
     /// Panics when no text system is installed on the thread, as laying text
     /// out anywhere does.
     pub fn text(&mut self, text: &str, at: Point, size: f32, color: Color) -> Size {
+        self.shaped = true;
         let style = TextStyle {
             size,
-            ..self.style.clone()
+            ..TextStyle::from(&self.place.text)
         };
         self.glyphs(text, at, &style, color)
     }
@@ -190,6 +205,7 @@ impl Painter {
 
 /// The widget [`canvas`] builds.
 pub struct Canvas {
+    text: ComputedText,
     /// Where the canvas drew last, or `None` before its first paint, which
     /// the closure draws at.
     place: RwSignal<Option<Place>>,
@@ -211,20 +227,25 @@ struct Drawing {
     /// Whether the closure asked for the theme, so it draws again when the
     /// theme changes.
     themed: bool,
+    colored: bool,
+    shaped: bool,
 }
 
 /// Runs `draw` at `place` and returns what it drew.
-fn record(draw: &dyn Fn(&mut Painter), style: &TextStyle, place: Place) -> Drawing {
+fn record(draw: &dyn Fn(&mut Painter), place: Place) -> Drawing {
     let mut painter = Painter {
         place,
-        style: style.clone(),
         ops: Vec::new(),
         themed: Cell::new(false),
+        colored: Cell::new(false),
+        shaped: false,
     };
     draw(&mut painter);
     Drawing {
         ops: Rc::new(painter.ops),
         themed: painter.themed.get(),
+        colored: painter.colored.get(),
+        shaped: painter.shaped,
     }
 }
 
@@ -247,12 +268,19 @@ impl Canvas {
             origin,
             size,
             theme,
+            text: self.text.clone(),
             now,
         }));
     }
 }
 
 impl Widget for Canvas {
+    fn text_changed(&mut self, text: &ComputedText) -> Dirty {
+        let metrics = self.text.same_metrics(text);
+        self.text.clone_from(text);
+        if metrics { Dirty::Paint } else { Dirty::Layout }
+    }
+
     /// Paints nothing outside the canvas's border: what the closure drew
     /// goes inside it.
     fn paint(&self, _cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {}
@@ -282,19 +310,23 @@ impl Widget for Canvas {
             self.place_at(origin, size, cx.theme, cx.now);
         }
         let mut drawing = self.drawing.get();
-        // A drawing that asked for the theme draws again under a new one,
-        // whether it asked before or only now.
-        let stale = drawing.as_ref().is_some_and(|drawing| drawing.themed)
-            && self.place.with(|known| {
-                known
-                    .as_ref()
-                    .is_some_and(|known| *known.theme != *cx.theme)
-            });
+        let stale = drawing.as_ref().is_some_and(|drawing| {
+            self.place.with(|known| {
+                known.as_ref().is_some_and(|known| {
+                    (drawing.themed && *known.theme != *cx.theme)
+                        || (drawing.colored && known.text.color != self.text.color)
+                        || (drawing.shaped && !known.text.same_metrics(&self.text))
+                })
+            })
+        });
         if stale {
             self.place_at(origin, size, cx.theme, cx.now);
             drawing = self.drawing.get();
         }
         if let Some(drawing) = &drawing {
+            if drawing.colored {
+                cx.text();
+            }
             out.extend(drawing.ops.iter().cloned());
             if drawing.themed {
                 cx.theme.color(ColorToken::TEXT);
@@ -357,8 +389,8 @@ impl CanvasExt for Element<Canvas> {
 ///
 /// `draw` runs with a [`Painter`] whose origin is the top left of the
 /// canvas's content box, and draws again whenever a signal it read
-/// changes, the canvas moves or resizes, or the theme changes after the
-/// closure asked for it with [`Painter::theme`], or every frame while it
+/// changes, the canvas moves or resizes, or the theme, color or font
+/// the closure used changes. It also draws every frame while it
 /// animates, as [`CanvasExt::animate`] says. What it draws past its
 /// box is cut off at the canvas's border. The canvas takes no size of its
 /// own, so give it one, or let its parent stretch it.
@@ -390,15 +422,15 @@ impl CanvasExt for Element<Canvas> {
 /// ```
 #[track_caller]
 pub fn canvas(draw: impl Fn(&mut Painter) + 'static) -> Element<Canvas> {
-    let style = current_text_style();
     let place = crate::signal(None::<Place>);
     let known = place.clone();
     // The closure runs only here, so a change of what it read and a move of
     // the canvas each draw once: the binding reads what the memo holds, and
     // paint, which moves the place, reads it again without running it.
-    let drawing = Memo::new(move || known.get().map(|place| record(&draw, &style, place)));
+    let drawing = Memo::new(move || known.get().map(|place| record(&draw, place)));
     let watched = drawing.clone();
     Element::new(Canvas {
+        text: ComputedText::default(),
         place,
         drawing,
         painted: RefCell::new(None),

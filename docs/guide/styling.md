@@ -26,7 +26,7 @@ let card = panel()
 | `corner_radius` | An `f32`, a `RadiusToken`, or a closure, the same on all four corners. |
 | `corner_radii` | A `Corners` of `f32` radii, a `CornerRadii` with an `f32` or a `RadiusToken` per corner, or a closure returning a `CornerRadii`, such as a card whose top corners are square under a header. |
 | `shadows` | An `Rc<[Shadow]>`, or a closure returning one, with outer shadow layers in paint order. |
-| `text_color` | The color of the node's own text, on a label or an input. A container ignores it; use `style_children` or `provide_text_style` to color the text below it. |
+| `text_color` | A color or token, as for `background`. Text inherits it from the nearest ancestor that sets it, including a container. |
 | `underline` | Whether a label's text draws an underline, in its text color. A rich text paragraph underlines only its link spans; a container ignores it. |
 
 `Color::rgb(r, g, b)` and `Color::rgba(r, g, b, a)` take 8-bit sRGB channels. `Color::hsl(h, s, l)` and `Color::hsla(h, s, l, a)` build a color the way a palette is written down: `h` in degrees, `s` and `l` from 0 to 1, both clamped, and `Color::hsl(214.0, 0.77, 0.53)` is a sky blue. `Color::WHITE`, `Color::BLACK` and `Color::TRANSPARENT` are predefined.
@@ -214,7 +214,7 @@ let row_item = panel()
     .on_press(|| println!("opened"));
 ```
 
-Patches apply in a fixed order: base, hovered, invalid, focused, pressed, then disabled. A pressed button that is also hovered therefore shows its pressed color, and a focus ring shows on an invalid field. A patch overrides only the properties it sets, and a state change re-resolves the node's style alone, repainting it when the patch sets paint properties. The `focused` patch applies only while focus last moved by keyboard, so a focus ring follows Tab and not a mouse click.
+Patches apply in a fixed order: base, hovered, drop target, invalid, focused, pressed, then disabled. A pressed button that is also hovered therefore shows its pressed color, and a focus ring shows on an invalid field. A patch overrides only the properties it sets. A state change can also restyle descendants, for example when they inherit a hover color. The `focused` patch applies only while focus last moved by keyboard, so a focus ring follows Tab and not a mouse click.
 
 Patches hold fixed values. For a value that changes with your own state, bind the base property to a closure and let the patches override it while their state is active.
 
@@ -247,9 +247,9 @@ let row_item = panel()
     .transition(Spring::SNAPPY);
 ```
 
-`Spring::SNAPPY` suits state changes, `Spring::SMOOTH` arrives without overshooting, and `Spring::BOUNCY` swings past its value and back. A `Spring` of your own sets its stiffness, damping and mass. Colors move in linear sRGB with premultiplied alpha, so a fade never passes through a darker or lighter color than its ends, and a background or border that appears or goes away fades in or out. A text color that becomes set or unset switches at once, since an unset text color is the widget's own. A new value that arrives mid-motion continues from where the motion is, at the speed it has, so a hover that ends halfway turns back without a jump. The node's first paint shows its values as they are.
+`Spring::SNAPPY` suits state changes, `Spring::SMOOTH` arrives without overshooting, and `Spring::BOUNCY` swings past its value and back. A `Spring` of your own sets its stiffness, damping and mass. Colors move in linear sRGB with premultiplied alpha, so a fade never passes through a darker or lighter color than its ends, and a background or border that appears or goes away fades in or out. A node can animate between two text colors of its own, but switches to or from an inherited color immediately. Children that inherit a moving text color follow it on every frame. A new value that arrives mid-motion continues from where the motion is, at the speed it has, so a hover that ends halfway turns back without a jump. The node's first paint shows its values as they are.
 
-A moving node repaints alone, with no layout. The window keeps drawing frames while anything moves and goes idle once everything has arrived. When the system asks for reduced motion, every new value shows at once. The window reads that setting from the desktop's settings portal on Linux and the `prefers-reduced-motion` media query on the web, following their changes, and from the system's accessibility settings on Windows and macOS, when it starts and whenever it regains the focus. `App::set_reduced_motion` overrides it for your app. Layout properties never move.
+Color changes repaint the affected nodes without a layout pass. Font sizes and other text metrics do not animate. The window keeps drawing frames while anything moves and goes idle once everything has arrived. When the system asks for reduced motion, every new value shows at once. The window reads that setting from the desktop's settings portal on Linux and the `prefers-reduced-motion` media query on the web, following their changes, and from the system's accessibility settings on Windows and macOS, when it starts and whenever it regains the focus. `App::set_reduced_motion` overrides it for your app. Layout properties never move.
 
 ## Styling children
 
@@ -268,13 +268,34 @@ let tags = row()
 
 ## Text style
 
-Labels and inputs read a text style from their ancestors when they mount. `provide_text_style` sets it for everything built below, so call it before building the widgets it should reach:
+Set a text property once on a container. Each descendant inherits the
+computed value unless it sets that property itself. This works for
+`text_color`, `font_family`, `font_size`, `font_weight`, `italic` and
+`line_height`, whether the value comes from a builder, a binding, a state
+patch or a stylesheet.
 
 ```rust
-provide_text_style(TextStyle { size: 15.0, ..current_text_style() });
+let summary = column()
+    .font_size(16.0)
+    .line_height(1.4)
+    .text_color(ColorToken::TEXT_MUTED)
+    .hover(|p| p.text_color(ColorToken::TEXT))
+    .child(label("Account").font_size(em(1.25)).font_weight(700))
+    .child(label("Last updated yesterday"));
 ```
 
-Individual labels override it with `.text_size(18.0)`. See [Text and input](./text-and-input).
+The heading is 20 logical pixels and bold. The second label stays at 16.
+Both change color on hover. In `font_size`, `em(1.25)` means 1.25 times the
+parent's font size. In a width, padding or other [length](./layout#lengths),
+`em` uses the element's own computed font size.
+
+In a stylesheet, set `color`, `font-family`, `font-size`, `font-weight`,
+`font-style` and `line-height`. For example, `.sidebar { color: var(--text-muted); font-size: 13px; }`
+styles the text below a sidebar. An inherited color is already resolved.
+To use a different `--text` in that subtree, set `color: var(--text)` where
+you override the token. See [Text and input](./text-and-input#default-style)
+for font choices and defaults.
+
 ## Stylesheets
 
 Use a stylesheet when the same look applies to several elements. Add

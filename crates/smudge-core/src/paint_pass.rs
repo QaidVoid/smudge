@@ -18,52 +18,161 @@
 //! of its rectangles, and a node that only changed color damages one.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 
 use crate::damage::DamageAccumulator;
 use crate::geometry::{Corners, Rect};
 use crate::paint::PaintOp;
 use crate::style::shown_opacity;
+use crate::stylesheet::Ink;
 use crate::theme::ColorValue;
 use crate::widget::{PaintCx, PaintExternals};
 
 use super::{DirectionClip, Dirty, PaintedBounds, WidgetId, WidgetTree};
 
 impl WidgetTree {
-    /// Samples a node's explicit text color independently of paint order.
-    fn sampled_text_color(&self, id: WidgetId) -> Option<ColorValue> {
-        let node = self.nodes.get(id)?;
-        let color = node.resolved.paint.text_color;
-        let sampled = match (&node.transition, node.resolved.paint.transition) {
-            (Some(transition), Some(spring)) => transition.sample_text_color(
-                color,
-                &node.theme,
-                self.now,
-                self.reduced_motion,
-                spring,
-            ),
-            _ => color,
-        };
-        sampled.map(|color| ColorValue::Literal(color.resolve(&node.theme)))
+    #[cfg(debug_assertions)]
+    fn missing_text_token(&self, mut id: WidgetId) -> Option<crate::theme::ColorToken> {
+        if !self.nodes[id].missing_text {
+            return None;
+        }
+        loop {
+            let node = &self.nodes[id];
+            match node.resolved.text.color {
+                None => id = node.parent?,
+                Some(ColorValue::Token(token)) => return Some(token),
+                Some(ColorValue::Literal(_)) => return None,
+            }
+        }
     }
 
-    /// An opted-in child must repaint alongside a changing color spring.
-    fn mark_animated_text_color_children(&mut self) {
-        if !self.transitions_mounted {
+    /// A direct paint takes over an already moving ink at its live sample.
+    /// Stationary ink is an ordinary new target, even if the paint it
+    /// replaces is still moving. Sample without advancing the owner, since
+    /// it might occur later in the queue.
+    /// Straight inheritance and single-source expressions walk one
+    /// ancestor chain. Only a branch needs storage to avoid revisiting
+    /// shared parts of a mixed expression.
+    pub(super) fn ink_moving(&self, owner: WidgetId) -> bool {
+        let mut next = Some(owner);
+        let mut pending = Vec::new();
+        let mut visited = HashSet::new();
+        while let Some(id) = next.take().or_else(|| pending.pop()) {
+            if (!pending.is_empty() || !visited.is_empty()) && !visited.insert(id) {
+                continue;
+            }
+            let Some(node) = self.nodes.get(id) else {
+                continue;
+            };
+            let Some(target) = node.resolved.text.color else {
+                next = node.parent;
+                continue;
+            };
+            let ink = self
+                .cascade
+                .as_ref()
+                .map_or(Ink::Independent, |cascade| cascade.text_ink(id));
+            if let Some(spring) = node.resolved.paint.transition
+                && let Some(transition) = node.transition.as_deref()
+                && transition
+                    .sample_text_color(
+                        target.provisional(&node.theme),
+                        self.now,
+                        false,
+                        spring,
+                        &ink,
+                    )
+                    .1
+            {
+                return true;
+            }
+            ink.visit_sources(&mut |source| {
+                if source != id && next != Some(source) {
+                    if let Some(other) = next {
+                        pending.push(other);
+                    }
+                    next = Some(source);
+                }
+            });
+        }
+        false
+    }
+
+    /// Advance inherited text before consuming any paint operations, so
+    /// readers see the same sample regardless of paint queue order.
+    fn sample_text_transitions(&mut self) {
+        if !self.transitions_mounted || self.paint_queue.is_empty() {
             return;
         }
         for i in 0..self.paint_queue.len() {
             let id = self.paint_queue[i];
-            if let Some(node) = self.nodes.get(id)
-                && !node.clip.is_empty()
-                && node.resolved.paint.transition.is_some()
-                && let Some(transition) = node.transition.as_ref()
-                && (node.resolved.paint.text_color.is_some()
-                    || transition.animated().paint.text_color.is_some())
-                && transition.animated().paint.text_color != self.sampled_text_color(id)
-            {
-                self.mark_text_color_children(id);
+            if self.nodes.get(id).is_some_and(|node| !node.clip.is_empty()) {
+                self.sample_text_transition(id);
             }
         }
+        if !self.overlays.is_empty() {
+            self.sample_overlay_text();
+        }
+    }
+
+    fn sample_text_transition(&mut self, id: WidgetId) {
+        let node = &self.nodes[id];
+        if node.resolved.paint.transition.is_some()
+            && let Some(transition) = node.transition.as_deref()
+            && let Some(color) = node.resolved.text.color
+            && self.sample_text(
+                id,
+                &node.resolved,
+                color.provisional(&node.theme),
+                transition.text_ink(),
+            ) != node.text.color
+        {
+            self.re_resolve(id);
+        }
+    }
+
+    /// A shown overlay inherits through its host's clip. Advance only
+    /// the ink on that path, including on the first frame after opening
+    /// when the host itself might not be queued for paint.
+    fn sample_overlay_text(&mut self) {
+        let mut hosts = std::mem::take(&mut self.walk);
+        for i in 0..self.overlays.len() {
+            let root = &self.nodes[self.overlays[i].root];
+            if root.clip.is_empty() {
+                continue;
+            }
+            let prior = hosts.len();
+            let mut parent = root.parent;
+            while let Some(id) = parent {
+                let node = &self.nodes[id];
+                if !node.clip.is_empty() {
+                    break;
+                }
+                parent = node.parent;
+                if node.transition.is_some() {
+                    if hosts[..prior].contains(&id) {
+                        break;
+                    }
+                    hosts.push(id);
+                    self.sample_text_transition(id);
+                }
+            }
+        }
+        for id in hosts.drain(..) {
+            let jump = self.reduced_motion
+                || self.nodes[id]
+                    .transition
+                    .as_deref()
+                    .and_then(|transition| transition.joining_text(transition.text_ink()))
+                    .is_some_and(|owner| self.ink_moving(owner));
+            let node = &mut self.nodes[id];
+            if let Some(transition) = node.transition.as_deref_mut()
+                && transition.update_text(&node.resolved, &node.theme, self.now, jump)
+            {
+                self.animating.push(id);
+            }
+        }
+        self.walk = hosts;
     }
 
     /// Paints every queued node and adds the pixels each one may have changed
@@ -109,7 +218,7 @@ impl WidgetTree {
     ///
     /// Returns the count and whether the pointer needs a late retest.
     pub(crate) fn paint(&mut self, damage: &mut DamageAccumulator) -> (u32, bool) {
-        self.mark_animated_text_color_children();
+        self.sample_text_transitions();
         let mut painted = 0u32;
         let mut direction_clip_arrived = false;
         // The queue is taken out while it is walked, because finding a
@@ -130,7 +239,29 @@ impl WidgetTree {
                         && !self.is_overlay_root(id)
                 })
                 .and_then(|node| node.parent)
-                .and_then(|parent| self.sampled_text_color(parent));
+                .map(|parent| {
+                    #[cfg(debug_assertions)]
+                    if let Some(token) = self.missing_text_token(parent) {
+                        panic!("the theme defines no color token named {:?}", token.0);
+                    }
+                    ColorValue::Literal(self.nodes[parent].text.color)
+                });
+            #[cfg(debug_assertions)]
+            let missing_text = self.missing_text_token(id);
+            let joins = self
+                .nodes
+                .get(id)
+                .filter(|node| {
+                    !self.reduced_motion
+                        && !node.clip.is_empty()
+                        && node.resolved.paint.transition.is_some()
+                })
+                .and_then(|node| node.transition.as_deref())
+                .map_or([false; 3], |transition| {
+                    transition
+                        .joining_inks()
+                        .map(|source| source.is_some_and(|owner| self.ink_moving(owner)))
+                });
             let Some(node) = self.nodes.get_mut(id) else {
                 continue;
             };
@@ -157,6 +288,7 @@ impl WidgetTree {
                             self.now,
                             self.reduced_motion,
                             node.resolved_direction,
+                            joins,
                         );
                         if moving {
                             self.animating.push(id);
@@ -216,6 +348,10 @@ impl WidgetTree {
                     style,
                     writing_direction: node.resolved_direction,
                     parent_text_color,
+                    text: node.text.clone(),
+                    text_read: Default::default(),
+                    #[cfg(debug_assertions)]
+                    missing_text,
                     theme: &node.theme,
                     now: self
                         .now
@@ -267,10 +403,12 @@ impl WidgetTree {
                 node.widget.paint_inside(&cx, &mut node.inner_ops);
                 animating = node.widget.animating(&cx);
                 node.uses_tokens = node.theme.consulted();
+                node.uses_text = cx.text_read.get();
             } else {
                 // A node that paints nothing shows no theme value, and one
                 // that fades out unseen is done fading.
                 node.uses_tokens = false;
+                node.uses_text = false;
                 if node
                     .presence
                     .as_ref()

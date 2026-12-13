@@ -9,9 +9,8 @@
 //! draws an underline, shows the pointing cursor, and runs its handler when
 //! it is clicked or activated with Enter at its keyboard stop.
 //!
-//! Create one with [`rich_text`] and set its block style with the
-//! [`RichTextExt`] builder methods. At mount it reads the ambient text style,
-//! like a [`label`](crate::label) does.
+//! Create one with [`rich_text`]. The paragraph inherits its text properties
+//! from its parent. Each span can override the paragraph's defaults.
 
 use std::cell::{Cell, Ref, RefCell};
 use std::fmt;
@@ -20,7 +19,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use parley::layout::Affinity;
-use parley::{Cursor as ParleyCursor, FontFamily, FontWeight};
+use parley::{Cursor as ParleyCursor, FontWeight};
 use smudge_core::element::{Element, Value};
 use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
 use smudge_core::image::Image;
@@ -28,7 +27,7 @@ use smudge_core::input::{Handled, Key, KeyEvent};
 use smudge_core::paint::{GlyphRun, PaintOp};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, Semantics, TextSelection};
-use smudge_core::style::WritingDirection;
+use smudge_core::style::{ComputedText, Length, WritingDirection};
 use smudge_core::theme::{ColorToken, ColorValue, RadiusToken};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Widget};
@@ -38,8 +37,8 @@ use crate::a11y::{projected_text_runs, scope_range, scope_selection};
 use crate::glyphs::rich_glyph_runs;
 use crate::label::wrap_width;
 use crate::layout::{RichLayout, RichLayoutOptions, SpanFont, break_rtl, caret_rect};
-use crate::style::{TextStyle, current_text_style};
-use crate::system::font_generation;
+use crate::style::TextStyle;
+use crate::system::TextSystem;
 use crate::tooltip::tooltip_box;
 
 /// One run of text in a [`rich_text`] paragraph, with the style it sets
@@ -191,7 +190,7 @@ impl Span {
 pub struct SpanStyle {
     /// The weight, or `None` for the paragraph's.
     pub weight: Option<FontWeight>,
-    /// Whether the span is set in the italic face of its family.
+    /// Whether to request italics even when the paragraph is upright.
     pub italic: bool,
     /// Whether the span is set in the generic monospace family.
     pub monospace: bool,
@@ -219,7 +218,9 @@ pub struct SpanStyle {
     /// the view builds the spans again. [`Span::link`] wraps its handler so
     /// it runs the newest code after every hot patch.
     pub link: Option<Rc<dyn Fn()>>,
-    /// The font size in logical pixels, or `None` for the paragraph's.
+    /// The font size in logical pixels. Without one, a monospace span
+    /// uses [`RichTextExt::code_size`] when set. Other spans use the
+    /// paragraph's font size.
     ///
     /// The line height scales with it, so a line that mixes sizes is as
     /// tall as its largest run needs. Changing this lays the paragraph out
@@ -285,6 +286,11 @@ struct TextLink {
     action: Rc<dyn Fn()>,
 }
 
+struct MetricsObserver {
+    notify: Box<dyn Fn(&ComputedText)>,
+    initial: bool,
+}
+
 /// A wrapping paragraph of styled spans.
 ///
 /// Build one with [`rich_text`]. Like a label, it keeps the layout of its
@@ -295,16 +301,17 @@ struct TextLink {
 pub struct RichText {
     /// The spans the paragraph shows.
     spans: Rc<[Span]>,
+    /// Explicit upright overrides that cannot be expressed by `SpanStyle::italic`.
+    upright: Option<Rc<[bool]>>,
     /// The text of every span, joined.
     text: String,
     /// The byte range of each span in [`RichText::text`].
     ranges: Vec<Range<usize>>,
-    /// The block style, resolved from the ambient style and the explicit
-    /// fields at mount.
+    /// The paragraph's computed font and color.
     style: TextStyle,
-    /// The style fields an explicit write set, which the ambient style
-    /// leaves alone.
-    explicit: ExplicitStyle,
+    metrics_observer: Option<MetricsObserver>,
+    /// The default size for monospace spans.
+    code_size: Length,
     /// The font generation the shaped text was laid out under.
     font_generation: u64,
     /// The layout of the spans, shared with the pointer handlers that look
@@ -405,7 +412,7 @@ fn span_font(span: &Span) -> SpanFont {
     let style = &span.style;
     SpanFont {
         weight: style.weight,
-        italic: style.italic,
+        italic: style.italic.then_some(true),
         monospace: style.monospace,
         underline: style.link.is_some(),
         size: style.size,
@@ -414,7 +421,82 @@ fn span_font(span: &Span) -> SpanFont {
     }
 }
 
+fn apply_upright(fonts: &mut [(Range<usize>, SpanFont)], upright: &[bool]) {
+    if !upright.is_empty() && upright.len() == fonts.len() {
+        for ((_, font), force) in fonts.iter_mut().zip(upright) {
+            if *force {
+                font.italic = Some(false);
+            }
+        }
+    }
+}
+
 impl RichText {
+    /// Creates a paragraph like [`rich_text`] with explicit upright spans.
+    ///
+    /// The closure supplies the spans and an optional mask in one binding.
+    /// Each `true` forces the corresponding span upright, even in an italic
+    /// paragraph or when [`SpanStyle::italic`] is set. A `false` keeps the
+    /// usual span style. An absent mask or one with the wrong number of
+    /// entries leaves every span unchanged.
+    ///
+    /// ```
+    /// use std::rc::Rc;
+    /// use smudge_text::{RichText, Span, SpanStyle};
+    ///
+    /// let spans = Rc::from([
+    ///     Span::new("Emphasis ", SpanStyle::default()),
+    ///     Span::new("upright", SpanStyle::default()),
+    /// ]);
+    /// let paragraph = RichText::with_upright_spans(move || {
+    ///     (Rc::clone(&spans), Some(Rc::from([false, true])))
+    /// }).italic(true);
+    /// ```
+    #[track_caller]
+    pub fn with_upright_spans(
+        spans: impl Fn() -> (Rc<[Span]>, Option<Rc<[bool]>>) + 'static,
+    ) -> Element<RichText> {
+        paragraph().bind(SpansKey, spans, set_upright_spans)
+    }
+
+    /// Measures the widest line of `spans` in logical pixels without soft
+    /// wrapping. This is the max-content width of a [`rich_text`] paragraph
+    /// with the default writing direction and no [`RichTextExt::code_size`]
+    /// override. Font registration and preference changes invalidate a memo
+    /// or binding that reads this width.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called inside [`TextSystem::with`] on the same thread.
+    pub fn unwrapped_width(spans: &[Span], style: &TextStyle) -> f32 {
+        Self::unwrapped_width_with_upright(spans, style, &[])
+    }
+
+    /// Measures [`Self::unwrapped_width`] with the same upright mask as
+    /// [`Self::with_upright_spans`]. An empty or mismatched mask is ignored.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called inside [`TextSystem::with`] on the same thread.
+    pub fn unwrapped_width_with_upright(
+        spans: &[Span],
+        style: &TextStyle,
+        upright: &[bool],
+    ) -> f32 {
+        TextSystem::font_generation();
+        let mut text = String::new();
+        let mut fonts = Vec::with_capacity(spans.len());
+        for span in spans {
+            let start = text.len();
+            text.push_str(&span.text);
+            fonts.push((start..text.len(), span_font(span)));
+        }
+        apply_upright(&mut fonts, upright);
+        RichLayout::new(&text, style, &fonts, None, RichLayoutOptions::default())
+            .size()
+            .width
+    }
+
     /// Returns each link of the paragraph: the byte range it covers in
     /// the joined text and what a press on it runs, in order. Neighbouring
     /// spans that share a handler are one link.
@@ -547,10 +629,12 @@ impl RichText {
     ) -> RichText {
         RichText {
             spans: Rc::from([]),
+            upright: None,
             text: String::new(),
             ranges: Vec::new(),
             style: TextStyle::default(),
-            explicit: ExplicitStyle::default(),
+            metrics_observer: None,
+            code_size: Length::Auto,
             font_generation: 0,
             layout,
             direction: WritingDirection::default(),
@@ -589,12 +673,26 @@ impl RichText {
         match &mut *layout {
             Some(layout) if layout.boxes_fit(max_width) => layout.rebreak(max_width),
             _ => {
-                let fonts: Vec<(Range<usize>, SpanFont)> = self
+                let mut fonts: Vec<(Range<usize>, SpanFont)> = self
                     .ranges
                     .iter()
                     .zip(self.spans.iter())
-                    .map(|(range, span)| (range.clone(), span_font(span)))
+                    .map(|(range, span)| {
+                        let mut font = span_font(span);
+                        if font.monospace && font.size.is_none() {
+                            font.size = match self.code_size {
+                                Length::Px(size) => Some(size),
+                                Length::Em(factor) => Some(self.style.size * factor),
+                                _ => None,
+                            }
+                            .filter(|size| size.is_finite() && *size >= 0.0);
+                        }
+                        (range.clone(), font)
+                    })
                     .collect();
+                if let Some(upright) = &self.upright {
+                    apply_upright(&mut fonts, upright);
+                }
                 *layout = Some(RichLayout::new(
                     &self.text,
                     &self.style,
@@ -625,6 +723,22 @@ impl RichText {
 }
 
 impl Widget for RichText {
+    fn text_changed(&mut self, text: &ComputedText) -> Dirty {
+        let changed = self.style.update(text);
+        if let Some(observer) = &mut self.metrics_observer
+            && (observer.initial || changed)
+        {
+            observer.initial = false;
+            (observer.notify)(text);
+        }
+        if changed {
+            self.invalidate_layout();
+            Dirty::Layout
+        } else {
+            Dirty::Paint
+        }
+    }
+
     fn laid_out(&mut self, _rect: Rect, content: Rect) {
         self.update_content_width(content.width().max(0.0));
         if !content.is_empty()
@@ -769,10 +883,7 @@ impl Widget for RichText {
         if let Some(reveal) = &self.reveal {
             reveal.painted();
         }
-        let base = match &cx.style.paint.text_color {
-            Some(color) => color.resolve(cx.theme),
-            None => self.style.color.resolve(cx.theme),
-        };
+        let base = cx.text().color;
         let origin = cx.content.origin();
         self.inset.set(Point {
             x: origin.x - cx.rect.x0,
@@ -990,6 +1101,11 @@ impl RichText {
 /// ```
 #[track_caller]
 pub fn rich_text(spans: impl Into<Value<Rc<[Span]>>>) -> Element<RichText> {
+    paragraph().bind(SpansKey, spans, set_spans)
+}
+
+#[track_caller]
+fn paragraph() -> Element<RichText> {
     let layout: Rc<RefCell<Option<RichLayout>>> = Rc::new(RefCell::new(None));
     let links: Links = Rc::new(RefCell::new(Vec::new()));
     let hints: Hints = Rc::new(RefCell::new(Vec::new()));
@@ -1033,13 +1149,13 @@ pub fn rich_text(spans: impl Into<Value<Rc<[Span]>>>) -> Element<RichText> {
         Rc::clone(&hints),
         inset,
     );
-    // The ambient style binding is installed first, so its update runs before
-    // the updates of the builder methods and an explicit field wins over it.
     // The cursor shows only where the paragraph responds, over its links.
     Element::new(rich)
-        .bind(AmbientStyleKey, current_text_style, apply_ambient_style)
-        .bind(FontGenerationKey, font_generation, apply_font_generation)
-        .bind(SpansKey, spans, set_spans)
+        .bind(
+            FontGenerationKey,
+            TextSystem::font_generation,
+            apply_font_generation,
+        )
         .cursor(Cursor::Pointer)
         .responds_at(move |point| region_link(point).is_some())
         .on_pointer_move(move |point| {
@@ -1100,35 +1216,58 @@ fn hinted_line(
         .map(|(rect, _)| rect)
 }
 
-/// Builder methods that set the block style of a [`rich_text`] element.
-///
-/// Import the trait to use them. Every method sets one field of the
-/// paragraph's text style, which every span starts from. The remaining
-/// fields come from the ambient style at mount. The text color of the spans
-/// that set none is a paint property of the node, set with
-/// [`text_color`](smudge_core::element::Element::text_color).
-///
-/// ```
-/// use std::rc::Rc;
-///
-/// use smudge_text::{FontWeight, RichTextExt, Span, SpanStyle, rich_text};
-///
-/// let paragraph = rich_text(Rc::from([Span::new("Hello", SpanStyle::default())]))
-///     .text_size(18.0)
-///     .weight(FontWeight::SEMI_BOLD);
-/// ```
+/// Additional text styling for a [`rich_text`] paragraph.
 pub trait RichTextExt: Sized {
-    /// Sets the font size in logical pixels, which lays the paragraph out
-    /// again.
-    fn text_size(self, size: impl Into<Value<f32>>) -> Self;
+    /// Sets the default size of spans marked [`SpanStyle::monospace`].
+    /// A span's own size takes precedence. Pass pixels or an `em` factor
+    /// relative to the paragraph's computed font size. Other units,
+    /// negative and nonfinite values use the paragraph size.
+    ///
+    /// ```
+    /// use std::rc::Rc;
+    /// use smudge_core::style::em;
+    /// use smudge_text::{RichTextExt, Span, SpanStyle, rich_text};
+    ///
+    /// let paragraph = rich_text(Rc::from([Span::new("code", SpanStyle {
+    ///     monospace: true,
+    ///     ..SpanStyle::default()
+    /// })])).code_size(em(0.9));
+    /// ```
+    fn code_size(self, size: Length) -> Self;
 
-    /// Sets the weight of the spans that set none, which lays the paragraph
-    /// out again.
-    fn weight(self, weight: FontWeight) -> Self;
+    /// Reports the paragraph's computed text on mount and whenever its
+    /// font family, size, weight, slant or line height changes. Color alone
+    /// never triggers the handler. A binding or stylesheet can revise the
+    /// initial metrics before the first layout.
+    ///
+    /// Use this to size another view to match the paragraph. Do not feed
+    /// the reported metrics back into the paragraph's own text style.
+    /// For changes to available fonts, track [`TextSystem::font_generation`]
+    /// separately. The last handler set wins.
+    fn on_text_metrics(self, handler: impl Fn(&ComputedText) + 'static) -> Self;
+}
 
-    /// Sets the family of the spans that are not monospace, which lays the
-    /// paragraph out again.
-    fn family(self, family: FontFamily<'static>) -> Self;
+struct CodeSizeKey;
+struct MetricsKey;
+
+impl RichTextExt for Element<RichText> {
+    fn code_size(self, size: Length) -> Self {
+        self.bind(CodeSizeKey, Value::Static(size), |rich, size| {
+            rich.code_size = size;
+            Dirty::Layout
+        })
+    }
+
+    fn on_text_metrics(self, handler: impl Fn(&ComputedText) + 'static) -> Self {
+        let observer = MetricsObserver {
+            notify: Box::new(smudge_core::hot::wrap1_ref(handler)),
+            initial: true,
+        };
+        self.bind(MetricsKey, Value::Static(observer), |rich, observer| {
+            rich.metrics_observer = Some(observer);
+            Dirty::Clean
+        })
+    }
 }
 
 /// Builder method for emergency line breaks in a [`rich_text`] element.
@@ -1165,44 +1304,23 @@ impl RichTextWrapExt for Element<RichText> {
     }
 }
 
-/// The key of a paragraph's ambient text style binding.
-struct AmbientStyleKey;
-
 /// The key of a paragraph's spans binding.
 struct SpansKey;
 
-/// The key of a paragraph's font size binding.
-struct TextSizeKey;
-
-/// The key of a paragraph's weight binding.
-struct WeightKey;
-
-/// The key of a paragraph's family binding.
-struct FamilyKey;
-
-impl RichTextExt for Element<RichText> {
-    fn text_size(self, size: impl Into<Value<f32>>) -> Self {
-        self.bind(TextSizeKey, size, set_text_size)
+fn set_upright_spans(
+    rich: &mut RichText,
+    (spans, upright): (Rc<[Span]>, Option<Rc<[bool]>>),
+) -> Dirty {
+    let upright = upright.filter(|mask| mask.len() == spans.len() && mask.iter().any(|flag| *flag));
+    let changed = rich.upright != upright;
+    rich.upright = upright;
+    let dirty = set_spans(rich, spans);
+    if changed && dirty != Dirty::Layout {
+        rich.invalidate_layout();
+        Dirty::Layout
+    } else {
+        dirty
     }
-
-    fn weight(self, weight: FontWeight) -> Self {
-        self.bind(WeightKey, Value::Static(weight), set_weight)
-    }
-
-    fn family(self, family: FontFamily<'static>) -> Self {
-        self.bind(FamilyKey, Value::Static(family), set_family)
-    }
-}
-
-/// Which fields of the block style an explicit write has set.
-#[derive(Clone, Copy, Default)]
-struct ExplicitStyle {
-    /// The family was set by [`RichTextExt::family`].
-    family: bool,
-    /// The size was set by [`RichTextExt::text_size`].
-    size: bool,
-    /// The weight was set by [`RichTextExt::weight`].
-    weight: bool,
 }
 
 /// Writes `spans` into the paragraph, and lays it out again or repaints it
@@ -1254,63 +1372,6 @@ fn set_spans(rich: &mut RichText, spans: Rc<[Span]>) -> Dirty {
         _ if relinked => Dirty::Paint,
         _ => Dirty::Clean,
     }
-}
-
-/// Writes `size` into the block style and lays the paragraph out again when
-/// it changed.
-fn set_text_size(rich: &mut RichText, size: f32) -> Dirty {
-    rich.explicit.size = true;
-    if rich.style.size == size {
-        return Dirty::Clean;
-    }
-    rich.style.size = size;
-    rich.invalidate_layout();
-    Dirty::Layout
-}
-
-/// Writes `weight` into the block style and lays the paragraph out again
-/// when it changed.
-fn set_weight(rich: &mut RichText, weight: FontWeight) -> Dirty {
-    rich.explicit.weight = true;
-    if rich.style.weight == weight {
-        return Dirty::Clean;
-    }
-    rich.style.weight = weight;
-    rich.invalidate_layout();
-    Dirty::Layout
-}
-
-/// Writes `family` into the block style and lays the paragraph out again
-/// when it changed.
-fn set_family(rich: &mut RichText, family: FontFamily<'static>) -> Dirty {
-    rich.explicit.family = true;
-    if crate::style::same_family(&rich.style.family, &family) {
-        return Dirty::Clean;
-    }
-    rich.style.family = family;
-    rich.invalidate_layout();
-    Dirty::Layout
-}
-
-/// Fills the fields of the block style that no explicit write has set from
-/// the ambient style, which is read once at mount.
-fn apply_ambient_style(rich: &mut RichText, mut ambient: TextStyle) -> Dirty {
-    let explicit = rich.explicit;
-    if explicit.family {
-        ambient.family = rich.style.family.clone();
-    }
-    if explicit.size {
-        ambient.size = rich.style.size;
-    }
-    if explicit.weight {
-        ambient.weight = rich.style.weight;
-    }
-    if ambient.same_for_layout(&rich.style) {
-        return Dirty::Clean;
-    }
-    rich.style = ambient;
-    rich.invalidate_layout();
-    Dirty::Layout
 }
 
 /// The layout of a paragraph, shared with its pointer handlers.

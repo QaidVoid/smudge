@@ -2,7 +2,8 @@
 
 use std::rc::Rc;
 
-use smudge_text::{Span, SpanStyle};
+use smudge_core::element::Element;
+use smudge_text::{RichText, Span, SpanStyle, TextStyle};
 
 #[cfg(feature = "syntax-highlighting")]
 use smudge_core::reactive::{provide_context, use_context};
@@ -50,6 +51,19 @@ impl CodeSyntaxes {
         };
         #[cfg(not(feature = "syntax-highlighting"))]
         Self::default()
+    }
+
+    /// Whether the supplied theme can change line advances.
+    pub(crate) fn changes_metrics(&self) -> bool {
+        #[cfg(feature = "syntax-highlighting")]
+        return self.theme.as_ref().is_some_and(|theme| {
+            theme
+                .rules
+                .iter()
+                .any(|(_, style)| style.weight.is_some() || style.italic.is_some())
+        });
+        #[cfg(not(feature = "syntax-highlighting"))]
+        false
     }
 
     /// Whether both name the same set and the same theme.
@@ -117,8 +131,8 @@ pub fn provide_code_syntaxes(syntaxes: SyntaxSet) {
 /// Each rule pairs a scope selector with a [`CodeStyle`]. For every run of
 /// code, each property is taken from the matching rule whose selector
 /// matches the run's scopes most specifically, and on a tie from the later
-/// rule. A property no matching rule sets keeps the code's default: the
-/// text color, the regular weight and the upright face.
+/// rule. A property no matching rule sets keeps the code paragraph's
+/// inherited color, weight or slant.
 /// With the `syntax-highlighting` feature.
 ///
 /// ```
@@ -163,7 +177,8 @@ pub struct CodeStyle {
     pub color: Option<ColorValue>,
     /// The font weight.
     pub weight: Option<FontWeight>,
-    /// Whether the text is set in the italic face.
+    /// Whether to use the italic face. `Some(false)` requests upright text
+    /// even inside a paragraph that inherits an italic face.
     pub italic: Option<bool>,
 }
 
@@ -336,6 +351,54 @@ pub fn provide_code_theme(theme: CodeTheme) {
     provide_context(ProvidedTheme(Arc::new(theme)));
 }
 
+/// A code line keeps an upright override separate from the inherited
+/// slant of ordinary spans. The mask has one entry per span and is absent
+/// unless a rule explicitly requested upright text.
+#[derive(Clone, Default)]
+pub(crate) struct CodeLine {
+    pub(crate) spans: Rc<[Span]>,
+    pub(crate) upright: Option<Rc<[bool]>>,
+}
+
+impl CodeLine {
+    pub(crate) fn single(span: Span) -> Self {
+        Self {
+            spans: Rc::from([span]),
+            upright: None,
+        }
+    }
+
+    pub(crate) fn paragraph(read: impl Fn() -> Self + 'static) -> Element<RichText> {
+        RichText::with_upright_spans(move || {
+            let line = read();
+            (line.spans, line.upright)
+        })
+    }
+
+    pub(crate) fn width(&self, style: &TextStyle) -> f32 {
+        RichText::unwrapped_width_with_upright(
+            &self.spans,
+            style,
+            self.upright.as_deref().unwrap_or_default(),
+        )
+    }
+}
+
+impl std::ops::Deref for CodeLine {
+    type Target = [Span];
+
+    fn deref(&self) -> &[Span] {
+        &self.spans
+    }
+}
+
+impl PartialEq for CodeLine {
+    fn eq(&self, other: &Self) -> bool {
+        (Rc::ptr_eq(&self.spans, &other.spans) || self.spans == other.spans)
+            && self.upright == other.upright
+    }
+}
+
 /// A code block's syntax state, indexed by physical line.
 #[derive(Default)]
 pub(crate) struct Highlighter {
@@ -397,7 +460,7 @@ impl Highlighter {
     }
 
     /// Styles the next physical line and keeps only the resulting state.
-    pub(crate) fn advance(&mut self, text: &str) -> Rc<[Span]> {
+    pub(crate) fn advance(&mut self, text: &str) -> CodeLine {
         #[cfg(feature = "syntax-highlighting")]
         if let (Some(set), Some(theme), Some(checkpoint)) =
             (&self.set, &self.theme, self.checkpoints.last_mut())
@@ -408,14 +471,14 @@ impl Highlighter {
                 return spans;
             }
         }
-        Rc::from([code_span(text)])
+        CodeLine::single(code_span(text))
     }
 
     /// Styles one complete physical line, without its line ending in `text`.
     ///
     /// Start at zero and pass successive lines in order. To replace a suffix,
     /// start again at its first changed line. A gap with no checkpoint is plain.
-    pub(crate) fn line(&mut self, index: usize, text: &str) -> Rc<[Span]> {
+    pub(crate) fn line(&mut self, index: usize, text: &str) -> CodeLine {
         #[cfg(feature = "syntax-highlighting")]
         if let (Some(set), Some(theme)) = (&self.set, &self.theme)
             && self.checkpoints.len() > index
@@ -430,7 +493,7 @@ impl Highlighter {
         }
         #[cfg(not(feature = "syntax-highlighting"))]
         let _ = index;
-        Rc::from([code_span(text)])
+        CodeLine::single(code_span(text))
     }
 }
 
@@ -465,7 +528,7 @@ struct Checkpoint {
 
 #[cfg(feature = "syntax-highlighting")]
 impl Checkpoint {
-    fn line(&mut self, text: &str, set: &SyntaxSet, theme: &CodeTheme) -> Option<Rc<[Span]>> {
+    fn line(&mut self, text: &str, set: &SyntaxSet, theme: &CodeTheme) -> Option<CodeLine> {
         let mut physical = String::with_capacity(text.len() + 1);
         physical.push_str(text);
         physical.push('\n');
@@ -473,6 +536,7 @@ impl Checkpoint {
         HIGHLIGHTED_LINES.with(|count| count.set(count.get() + 1));
         let changes = self.parser.parse_line(&physical, set).ok()?;
         let mut spans = Vec::<Span>::new();
+        let mut upright = Vec::new();
         let mut start = 0;
         for (offset, op) in changes {
             if !physical.is_char_boundary(offset) {
@@ -480,27 +544,42 @@ impl Checkpoint {
             }
             let end = offset.min(text.len());
             if end != start {
-                self.add_span(&mut spans, text.get(start..end)?, theme);
+                self.add_span(&mut spans, &mut upright, text.get(start..end)?, theme);
                 start = end;
             }
             self.scopes.apply(&op).ok()?;
         }
         if start < text.len() || spans.is_empty() {
-            self.add_span(&mut spans, text.get(start..)?, theme);
+            self.add_span(&mut spans, &mut upright, text.get(start..)?, theme);
         }
-        Some(spans.into())
+        Some(CodeLine {
+            spans: spans.into(),
+            upright: (!upright.is_empty()).then(|| upright.into()),
+        })
     }
 
-    fn add_span(&self, spans: &mut Vec<Span>, text: &str, theme: &CodeTheme) {
+    fn add_span(
+        &self,
+        spans: &mut Vec<Span>,
+        upright: &mut Vec<bool>,
+        text: &str,
+        theme: &CodeTheme,
+    ) {
         let style = theme.resolve(self.scopes.as_slice());
         let italic = style.italic.unwrap_or(false);
+        let force_upright = style.italic == Some(false);
         if let Some(last) = spans.last_mut()
             && last.style.color == style.color
             && last.style.weight == style.weight
             && last.style.italic == italic
+            && upright.last().copied().unwrap_or(false) == force_upright
         {
             last.text.push_str(text);
         } else {
+            if force_upright || !upright.is_empty() {
+                upright.resize(spans.len(), false);
+                upright.push(force_upright);
+            }
             spans.push(Span::new(
                 text,
                 SpanStyle {

@@ -18,7 +18,7 @@ use smudge_core::style::{Align, Length, px};
 use smudge_core::theme::ColorScheme;
 use smudge_core::widget::panel;
 use smudge_platform::{PlatformError, PresentStatsHandle, WindowOptions, run_with};
-use smudge_text::{LabelExt, label};
+use smudge_text::label;
 
 /// How many boxes the grid holds.
 const BOXES: usize = 120;
@@ -130,12 +130,12 @@ fn run() -> Result<(), PlatformError> {
             .background(Color::rgb(24, 26, 32))
             .child(
                 label("Smudge boxes")
-                    .text_size(20.0)
+                    .font_size(20.0)
                     .text_color(Color::WHITE),
             )
             .child(
                 label(move || caption_read.get())
-                    .text_size(13.0)
+                    .font_size(13.0)
                     .text_color(Color::rgb(160, 164, 178)),
             )
             .child(grid)

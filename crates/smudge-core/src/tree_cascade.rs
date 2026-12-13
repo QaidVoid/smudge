@@ -38,17 +38,20 @@ static STYLES: StyleHooks = StyleHooks {
 
 fn resolve(tree: &WidgetTree, id: WidgetId, variants: &Variants) -> Option<CascadeResult> {
     let node = tree.nodes.get(id)?;
-    let parent = node
-        .parent
-        .and_then(|id| tree.nodes.get(id))
-        .map(|parent| Parent {
+    let parent = node.parent.and_then(|id| {
+        tree.nodes.get(id).map(|parent| Parent {
+            id,
             style: &parent.resolved,
+            text: &parent.text,
             direction: parent.resolved_direction,
             theme: &parent.theme,
-        });
+        })
+    });
     let mut resolved = tree.cascade.as_deref()?.resolve(
         id,
         Inline {
+            sample: &|style, target, ink| tree.sample_text(id, style, target, ink),
+            previous: &node.theme,
             style: &node.base,
             fields: node.inline_fields,
             variants,
@@ -365,21 +368,25 @@ impl WidgetTree {
             }
             let parent = node.parent.and_then(|id| {
                 let node = self.nodes.get(id)?;
-                let (style, theme) = hypothetical
-                    .get(&id)
-                    .map_or((&node.resolved, &node.theme), |(style, theme)| {
-                        (style, theme)
-                    });
+                let (style, theme, text) = hypothetical.get(&id).map_or(
+                    (&node.resolved, &node.theme, &node.text),
+                    |(style, theme, text)| (style, theme, text),
+                );
                 Some(Parent {
+                    id,
                     style,
+                    text,
                     direction: node.resolved_direction,
                     theme,
                 })
             });
+            let parent_text = parent.as_ref().map(|parent| parent.text);
             let variants = node.variants.as_deref().unwrap_or(&no_variants);
             let result = cascade.resolve_with_lookup(
                 id,
                 Inline {
+                    sample: &|_, target, _| target,
+                    previous: &node.theme,
                     style: &node.base,
                     fields: node.inline_fields,
                     variants,
@@ -393,14 +400,18 @@ impl WidgetTree {
             let mut alternate = result
                 .style
                 .unwrap_or_else(|| crate::variants::resolve(&node.base, variants, state));
+            let initial = crate::style::ComputedText::initial(&self.theme);
+            let text = alternate.compute_text(parent_text.unwrap_or(&initial), &result.theme);
+            alternate.layout.compute_lengths(&text);
             self.constrain_sheet_viewport(id, &mut alternate);
-            if alternate.layout != node.resolved.layout
+            if !node.text.same_metrics(&text)
+                || alternate.layout != node.resolved.layout
                 || alternate.layout.spacing_changed(&node.theme, &result.theme)
             {
                 return true;
             }
-            hypothetical.insert(id, (alternate, result.theme));
-            self.style_children_of(id, &mut pending);
+            hypothetical.insert(id, (alternate, result.theme, text));
+            pending.extend(self.style_children_of(id));
         }
         false
     }
@@ -429,20 +440,21 @@ impl WidgetTree {
         while let Some(id) = pending.pop() {
             self.rematch_one(id);
             order.push(id);
-            self.style_children_of(id, &mut pending);
+            pending.extend(self.style_children_of(id));
         }
         for id in order {
             self.re_resolve_one(id);
         }
     }
 
-    fn style_children_of(&self, id: WidgetId, list: &mut Vec<WidgetId>) {
-        if let Some(node) = self.nodes.get(id) {
-            list.extend(node.children.iter().rev().copied());
-        }
-        list.extend(self.overlays.iter().filter_map(|overlay| {
-            (self.nodes.get(overlay.root)?.parent == Some(id)).then_some(overlay.root)
-        }));
+    fn style_children_of(&self, id: WidgetId) -> impl Iterator<Item = WidgetId> + '_ {
+        self.nodes
+            .get(id)
+            .into_iter()
+            .flat_map(|node| node.children.iter().rev().copied())
+            .chain(self.overlays.iter().filter_map(move |overlay| {
+                (self.nodes.get(overlay.root)?.parent == Some(id)).then_some(overlay.root)
+            }))
     }
 
     pub(super) fn restyle_branch(&mut self, root: WidgetId) -> bool {
@@ -451,34 +463,37 @@ impl WidgetTree {
         while let Some(id) = stack.pop() {
             self.rematch_one(id);
             layout |= self.re_resolve_one(id).0 == Dirty::Layout;
-            self.style_children_of(id, &mut stack);
+            stack.extend(self.style_children_of(id));
         }
         layout
     }
 
-    pub(super) fn restyle_inherits(&mut self, parent: WidgetId, scope_changed: bool) -> bool {
-        if self.cascade.is_none() {
-            return false;
-        }
-        let mut children = Vec::new();
-        self.style_children_of(parent, &mut children);
-        let mut stack: Vec<_> = children.drain(..).map(|id| (id, scope_changed)).collect();
-        let mut layout = false;
-        while let Some((id, parent_scope)) = stack.pop() {
-            if parent_scope
+    fn inheriting_children(
+        &self,
+        parent: WidgetId,
+        inherited_changed: bool,
+    ) -> impl Iterator<Item = WidgetId> + '_ {
+        self.style_children_of(parent).filter(move |&id| {
+            inherited_changed
                 || self
                     .cascade
                     .as_deref()
                     .is_some_and(|cascade| cascade.inherits(id))
-            {
-                let (dirty, scope) = self.re_resolve_one(id);
-                layout |= dirty == Dirty::Layout;
-                if dirty != Dirty::Clean || scope {
-                    self.style_children_of(id, &mut children);
-                    stack.extend(children.drain(..).map(|id| (id, scope)));
-                }
+        })
+    }
+
+    pub(super) fn restyle_inherits(&mut self, parent: WidgetId, inherited_changed: bool) -> bool {
+        let mut stack = std::mem::take(&mut self.inherited_walk);
+        stack.extend(self.inheriting_children(parent, inherited_changed));
+        let mut layout = false;
+        while let Some(id) = stack.pop() {
+            let (dirty, inherited) = self.re_resolve_one(id);
+            layout |= dirty == Dirty::Layout;
+            if dirty != Dirty::Clean || inherited {
+                stack.extend(self.inheriting_children(id, inherited));
             }
         }
+        self.inherited_walk = stack;
         layout
     }
 }

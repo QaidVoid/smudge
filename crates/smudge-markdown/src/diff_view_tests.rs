@@ -46,7 +46,7 @@ fn calculated_hunks_keep_both_number_columns_and_mark_the_missing_newline() {
     assert_eq!((lines[2].old, lines[2].new), (Some(2), None));
     assert_eq!((lines[3].old, lines[3].new), (None, Some(2)));
     let mut syntax = SyntaxRows::new(lines, None);
-    let display = |row: Rc<[Span]>| {
+    let display = |row: CodeLine| {
         row.iter()
             .map(|span| span.text.as_str())
             .collect::<String>()
@@ -70,7 +70,7 @@ fn a_requested_hunk_colors_only_its_prefix_and_reuses_colored_rows() {
     let middle = syntax.row(lines, 8);
     assert_color(&middle, "still comment", ColorToken::CODE_COMMENT);
     assert_eq!(HIGHLIGHTED_LINES.with(|count| count.get()), 2);
-    assert!(Rc::ptr_eq(&middle, &syntax.row(lines, 8)));
+    assert!(Rc::ptr_eq(&middle.spans, &syntax.row(lines, 8).spans));
     assert_eq!(HIGHLIGHTED_LINES.with(|count| count.get()), 2);
     syntax.row(lines, 9);
     assert_eq!(HIGHLIGHTED_LINES.with(|count| count.get()), 3);

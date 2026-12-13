@@ -11,10 +11,10 @@ use std::sync::Arc;
 use smudge_core::app::{App, AppConfig, FrameOutput, RepaintMode};
 use smudge_core::geometry::{Color, PixelRect, Point, Rect, Size};
 use smudge_core::paint::{DisplayItem, DisplayList, ExternalTable, GlyphRun, PaintOp};
+use smudge_core::style;
 use smudge_cpu::CpuRenderer;
 use smudge_text::{
-    FontFamily, FontWeight, Span, SpanStyle, TextLayout, TextStyle, TextSystem, provide_text_style,
-    rich_text,
+    FontFamily, FontWeight, Span, SpanStyle, TextLayout, TextStyle, TextSystem, rich_text,
 };
 
 /// Every printable ASCII character, so the runs hold ascenders, descenders and
@@ -275,11 +275,6 @@ fn slanted_color_glyphs_draw_nothing_outside_their_claimed_ink_bounds() {
                 repaint: RepaintMode::Full,
             },
             move || {
-                provide_text_style(TextStyle {
-                    family: FontFamily::named(family),
-                    size: 22.0,
-                    ..TextStyle::default()
-                });
                 rich_text(move || {
                     Rc::from([Span::new(
                         EMOJI,
@@ -289,6 +284,8 @@ fn slanted_color_glyphs_draw_nothing_outside_their_claimed_ink_bounds() {
                         },
                     )])
                 })
+                .font_family(style::FontFamily::named(family))
+                .font_size(22.0)
             },
         );
         let runs: Vec<GlyphRun> = app
@@ -336,11 +333,6 @@ fn an_italic_slant_axis_leans_the_stem_forward() {
             repaint: RepaintMode::Full,
         },
         || {
-            provide_text_style(TextStyle {
-                family: FontFamily::named(smudge_test::SLANT_FAMILY),
-                size: 64.0,
-                ..TextStyle::default()
-            });
             rich_text(Rc::from([Span::new(
                 "l",
                 SpanStyle {
@@ -348,6 +340,8 @@ fn an_italic_slant_axis_leans_the_stem_forward() {
                     ..SpanStyle::default()
                 },
             )]))
+            .font_family(style::FontFamily::named(smudge_test::SLANT_FAMILY))
+            .font_size(64.0)
         },
     );
     let mut cpu = CpuRenderer::new(80, 90);

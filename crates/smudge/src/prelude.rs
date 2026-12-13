@@ -1,12 +1,14 @@
 //! The types an application names most often, in one glob import.
 //!
-//! The text style types come along, so naming a weight needs no other
-//! crate:
+//! Set a font on a container and override just the properties a child needs:
 //!
 //! ```
 //! use smudge::prelude::*;
 //!
-//! let heading = label("Account").text_size(22.0).weight(FontWeight::SEMI_BOLD);
+//! let section = column()
+//!     .font_family(FontFamily::SansSerif)
+//!     .font_size(16.0)
+//!     .child(label("Account").font_size(em(1.5)).font_weight(600));
 //! ```
 
 //! A helper can name the widget type in its return signature. The caller
@@ -25,10 +27,10 @@
 //! #     text_area(value).placeholder("Street address")
 //! # }
 //! # fn title() -> Element<Label> {
-//! #     label("Account").text_size(22.0)
+//! #     label("Account").font_size(22.0)
 //! # }
 //! # fn summary() -> Element<RichText> {
-//! #     rich_text(|| vec![Span::new("Summary", SpanStyle::default())].into()).text_size(16.0)
+//! #     rich_text(|| vec![Span::new("Summary", SpanStyle::default())].into()).font_size(16.0)
 //! # }
 //! # fn save() -> Element<Panel> { button("Save").primary() }
 //! # fn surface() -> Element<Panel> { panel() }
@@ -114,8 +116,8 @@ pub use smudge_core::path::{Dash, Path, PathPaint, Stroke};
 pub use smudge_core::reactive::prelude::*;
 pub use smudge_core::reactive::{Memo, Owner, ReadSignal, RenderEffect, RwSignal, WriteSignal};
 pub use smudge_core::style::{
-    Align, Direction, EdgeValues, Justify, Length, Overflow, Shadow, Track, TrackSize,
-    WritingDirection, pct, px,
+    Align, ComputedText, Direction, EdgeValues, FontFamilies, FontFamily, Justify, Length,
+    Overflow, Shadow, TextProps, Track, TrackSize, WritingDirection, em, lh, pct, px,
 };
 pub use smudge_core::theme::{
     ColorScheme, ColorToken, CornerRadii, CornerValues, LengthValue, RadiusToken, SpaceToken,
@@ -125,8 +127,8 @@ pub use smudge_core::widget::{Panel, panel};
 pub use smudge_core::window::Cursor;
 pub use smudge_text::{
     FontWeight, Label, LabelExt, RichText, RichTextExt, SelectableExt, Span, SpanStyle, TextArea,
-    TextAreaExt, TextInput, TextInputExt, TextLayout, TextStyle, TextSystem, current_text_style,
-    label, provide_text_style, rich_text, selection_scope, text_area, text_input,
+    TextAreaExt, TextInput, TextInputExt, TextLayout, TextStyle, TextSystem, label, rich_text,
+    selection_scope, text_area, text_input,
 };
 pub use smudge_widgets::{
     ButtonExt, Canvas, CanvasExt, Column, Field, FieldExt, ImageExt, ImageView, Modal, Painter,

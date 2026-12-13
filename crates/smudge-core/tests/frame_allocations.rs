@@ -8,10 +8,17 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use smudge_core::animation::Spring;
 use smudge_core::app::{App, AppConfig, RepaintMode};
 use smudge_core::channel;
+use smudge_core::element::Placement;
 use smudge_core::geometry::{Color, Size};
+use smudge_core::reactive::{RwSignal, prelude::*};
+use smudge_core::style::px;
+use smudge_core::stylesheet::Stylesheet;
+use smudge_core::theme::ColorToken;
 use smudge_core::widget::panel;
+use smudge_test::Harness;
 
 /// How many allocations have been made.
 static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
@@ -83,6 +90,7 @@ fn frame_allocations_do_not_grow_for_idle_channels_or_layout_roots() {
     );
     assert_eq!(holder.borrow().len(), 3, "the senders stay alive");
     a_layout_pass_does_not_allocate_a_root_list();
+    idle_covers_sharing_a_clipped_color_source_do_not_allocate();
 }
 
 /// Compares a warmed resize with a forced repaint that skips layout.
@@ -113,4 +121,44 @@ fn a_layout_pass_does_not_allocate_a_root_list() {
         with_layout, without_layout,
         "a warmed layout needs no extra allocations"
     );
+}
+
+fn idle_covers_sharing_a_clipped_color_source_do_not_allocate() {
+    let clip = RwSignal::new(false);
+    let clipped = clip.clone();
+    let mut harness = Harness::new(100.0, 60.0, 1.0, || {
+        let hosts = [0.0, 30.0].map(|offset| {
+            panel().overlay(RwSignal::new(true), Placement::Cover, move || {
+                panel()
+                    .row()
+                    .child(panel().width(px(offset)))
+                    .child(panel().class("swatch").width(px(20.0)).height(px(20.0)))
+            })
+        });
+        panel().child(
+            panel().height(px(0.0)).clip(move || clipped.get()).child(
+                panel()
+                    .width(px(80.0))
+                    .height(px(30.0))
+                    .shrink(0.0)
+                    .background(Color::BLACK)
+                    .text_color(ColorToken("brand"))
+                    .transition(Spring::SMOOTH)
+                    .children(hosts),
+            ),
+        )
+    });
+    harness.app().add_stylesheet(Stylesheet::parse(
+        "covers.css",
+        ":root { --brand: red } .swatch { background: currentColor }",
+    ));
+    harness.frame();
+    assert_eq!(harness.pixel(60, 10), Some([0, 0, 0, 255]));
+    clip.set(true);
+    harness.frame();
+    assert_eq!(harness.pixel(60, 10), Some([255; 4]));
+    for x in [5, 35] {
+        assert_eq!(harness.pixel(x, 5), Some([255, 0, 0, 255]));
+    }
+    assert_eq!(idle_frame_allocations(harness.app()), 0);
 }

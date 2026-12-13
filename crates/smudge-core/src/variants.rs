@@ -43,8 +43,8 @@ use crate::animation::Spring;
 use crate::geometry::Size;
 use crate::path::Dash;
 use crate::style::{
-    Align, Direction, Display, EdgeValues, Edges, Justify, Length, Overflow, Position, PropSet,
-    Shadow, Style, StyleField, Track,
+    Align, Direction, Display, EdgeValues, Edges, FontFamilies, Justify, Length, Overflow,
+    Position, PropSet, Shadow, Style, StyleField, Track,
 };
 use crate::theme::{ColorValue, CornerValues, LengthValue, RadiusValue, Spacing};
 
@@ -406,16 +406,47 @@ impl PatchBuilder {
         })
     }
 
-    /// Sets the color a widget's text paints with.
-    ///
-    /// Widgets that show text read it; widgets without text ignore it. The
-    /// color can be a [`Color`](crate::geometry::Color) or a
-    /// [`ColorToken`](crate::theme::ColorToken). A token resolves against the
-    /// theme that is current when the node paints.
+    /// Sets the text color for this node and its inheriting descendants.
     pub fn text_color(self, color: impl Into<ColorValue>) -> Self {
         let color = color.into();
         self.push(StyleField::TextColor, move |style| {
-            style.paint.text_color = Some(color)
+            style.text.color = Some(color)
+        })
+    }
+
+    /// Sets a family or an ordered list of fallback families to inherit.
+    pub fn font_family(self, family: impl Into<FontFamilies>) -> Self {
+        let family = family.into();
+        self.push(StyleField::FontFamily, move |style| {
+            style.text.family = Some(family.clone())
+        })
+    }
+
+    /// Sets the font size in logical pixels or a multiple of the inherited
+    /// size in `em`. Other units besides `px` and `em` inherit unchanged.
+    pub fn font_size(self, size: impl Into<Length>) -> Self {
+        let size = size.into();
+        self.push(StyleField::FontSize, move |style| style.set_size(size))
+    }
+
+    /// Sets the inherited font weight. Regular is 400 and bold is 700.
+    pub fn font_weight(self, weight: u16) -> Self {
+        self.push(StyleField::FontWeight, move |style| {
+            style.text.weight = Some(weight)
+        })
+    }
+
+    /// Sets whether this node and its inheriting descendants use italic text.
+    pub fn italic(self, italic: bool) -> Self {
+        self.push(StyleField::Italic, move |style| {
+            style.text.italic = Some(italic)
+        })
+    }
+
+    /// Sets the inherited line height as a multiple of the font size.
+    pub fn line_height(self, height: f32) -> Self {
+        self.push(StyleField::LineHeight, move |style| {
+            style.text.line_height = Some(height)
         })
     }
 

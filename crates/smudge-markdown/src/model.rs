@@ -14,9 +14,11 @@ use pulldown_cmark::{
 
 use smudge_text::{Span, SpanStyle};
 
-use crate::highlight::CodeSyntaxes;
+#[cfg(feature = "syntax-highlighting")]
+use crate::code_view::view_spans;
 #[cfg(feature = "syntax-highlighting")]
 use crate::highlight::Highlighter;
+use crate::highlight::{CodeLine, CodeSyntaxes};
 
 /// The parser extensions every parse uses, the splitter's included, so a
 /// block parses the same wherever it is read.
@@ -75,7 +77,7 @@ struct CodeHighlights {
     language: String,
     syntaxes: CodeSyntaxes,
     engine: Highlighter,
-    lines: Vec<Rc<[Span]>>,
+    lines: Vec<CodeLine>,
 }
 
 impl fmt::Debug for CodeText {
@@ -115,14 +117,14 @@ impl CodeText {
         line_slice(&storage.text, &storage.starts, index).map(str::to_owned)
     }
 
-    /// Renders one line as monospace spans, reusing highlighted spans even
-    /// when the same block is shown again after leaving the viewport.
+    /// Code spans inherit the line's font family. Reuse highlighted spans
+    /// even when a block returns to the viewport.
     pub(crate) fn spans(
         &self,
         index: usize,
         language: Option<&str>,
         syntaxes: &CodeSyntaxes,
-    ) -> Rc<[Span]> {
+    ) -> CodeLine {
         #[cfg(feature = "syntax-highlighting")]
         if let Some(language) = language {
             let mut storage = self.0.borrow_mut();
@@ -146,24 +148,21 @@ impl CodeText {
                 while cache.lines.len() <= index {
                     let at = cache.lines.len();
                     let Some(line) = line_slice(text, starts, at) else {
-                        return Rc::from([]);
+                        return CodeLine::default();
                     };
                     #[cfg(test)]
                     LINE_READS.set(LINE_READS.get() + 1);
-                    cache.lines.push(cache.engine.line(at, line));
+                    cache.lines.push(view_spans(cache.engine.line(at, line)));
                 }
-                return Rc::clone(&cache.lines[index]);
+                return cache.lines[index].clone();
             }
         }
         #[cfg(not(feature = "syntax-highlighting"))]
         let _ = (language, syntaxes);
-        Rc::from([Span::new(
+        CodeLine::single(Span::new(
             self.line(index).unwrap_or_default(),
-            SpanStyle {
-                monospace: true,
-                ..SpanStyle::default()
-            },
-        )])
+            SpanStyle::default(),
+        ))
     }
 
     /// Whether `other` is this same text rather than an equal copy, so

@@ -7,7 +7,7 @@ use smudge_core::style::{Align, pct};
 use smudge_core::widget::panel;
 use smudge_markdown::{MarkdownOptions, MarkdownSource, markdown};
 use smudge_test::Harness;
-use smudge_text::{TextSystem, current_text_style};
+use smudge_text::{TextStyle, TextSystem};
 
 /// The window the view fills.
 const WINDOW: (f32, f32) = (400.0, 240.0);
@@ -86,7 +86,7 @@ fn a_wide_table_scrolls_sideways_with_every_cell_at_its_natural_width() {
     assert_natural(&rects[..4]);
     assert!(rects[3].x1 > WINDOW.0, "the table is wider than the view");
     let notes = rects[9];
-    let cap = current_text_style().size * 40.0;
+    let cap = TextStyle::default().size * 40.0;
     assert!(
         notes.width() <= cap - 2.0 * BETWEEN_CELLS / 2.0 && notes.height() > line,
         "a cell past the cap wraps: {notes:?}"

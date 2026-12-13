@@ -78,7 +78,7 @@ pub use toasts::{
     toast_host_at,
 };
 pub use tree_view::{TreeView, tree_view};
-pub use virtual_list::{virtual_list, virtual_list_with_width};
+pub use virtual_list::{LineHeights, virtual_lines, virtual_list, virtual_list_with_width};
 pub use virtual_list_keyed::{
     ListScroll, reorderable_list, virtual_column_keyed, virtual_column_keyed_revealing,
     virtual_list_keyed, virtual_list_keyed_revealing, virtual_list_keyed_with_scroll,

@@ -13,7 +13,7 @@ use smudge_core::semantics::{Role, SemanticsNode, ValueRange};
 use smudge_core::style::{Align, Length, px};
 use smudge_core::widget::panel;
 use smudge_test::{FrameReport, Harness};
-use smudge_text::{TextStyle, TextSystem, label, provide_text_style};
+use smudge_text::{TextSystem, label};
 use smudge_widgets::{column, progress, row, spinner};
 
 /// One tick of an animated control, one frame of a 60-hertz display.
@@ -325,25 +325,19 @@ fn reduced_motion_stills_a_bar_of_unknown_length() {
 #[test]
 fn a_spinner_measures_a_line_of_the_text_around_it() {
     TextSystem::bundled_only().install();
-    let mut small = Harness::new(200.0, 100.0, 1.0, || {
-        provide_text_style(TextStyle {
-            size: 12.0,
-            ..TextStyle::default()
-        });
-        panel().align_items(Align::Start).child(spinner())
+    let size = RwSignal::new(12.0);
+    let read = size.clone();
+    let mut harness = Harness::new(200.0, 100.0, 1.0, move || {
+        panel()
+            .font_size(move || read.get())
+            .align_items(Align::Start)
+            .child(spinner())
     });
-    let mut large = Harness::new(200.0, 100.0, 1.0, || {
-        provide_text_style(TextStyle {
-            size: 32.0,
-            ..TextStyle::default()
-        });
-        panel().align_items(Align::Start).child(spinner())
-    });
-    small.frame();
-    large.frame();
-
-    let small = control(&mut small).bounds;
-    let large = control(&mut large).bounds;
+    harness.frame();
+    let small = control(&mut harness).bounds;
+    size.set(32.0);
+    harness.frame();
+    let large = control(&mut harness).bounds;
     assert!(
         (small.x1 - small.x0 - (small.y1 - small.y0)).abs() < 0.5,
         "a spinner is square: {small:?}"

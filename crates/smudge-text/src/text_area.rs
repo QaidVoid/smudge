@@ -24,7 +24,7 @@ use smudge_core::input::{Handled, Key, KeyEvent};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, Semantics, TextSelection};
-use smudge_core::style::{Length, WritingDirection};
+use smudge_core::style::{ComputedText, Length, WritingDirection, lh};
 use smudge_core::theme::{ColorToken, ColorValue};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Panel, Widget};
@@ -36,8 +36,8 @@ use crate::chrome::{
     handle_press, handle_release, handle_wheel, is_shortcut, paint_paragraphs, paint_selection,
     types_text,
 };
-use crate::style::{TextStyle, current_text_style};
-use crate::system::font_generation;
+use crate::style::TextStyle;
+use crate::system::TextSystem;
 use crate::{CaretRange, Editor, TextDocument};
 
 /// The application's selection signal and the last range synchronized with it.
@@ -68,8 +68,7 @@ pub struct TextArea {
     resolved_highlights: RefCell<Vec<(Range<usize>, Color)>>,
     /// The text shown while the editor is empty.
     placeholder: RefCell<Placeholder>,
-    /// The text style the editor lays out and the area paints with,
-    /// resolved from the ambient style at mount.
+    /// The font and color computed for the area.
     style: TextStyle,
     /// The glyph runs of the editor's text, with everything they were built
     /// from.
@@ -84,8 +83,15 @@ pub struct TextArea {
 }
 
 impl TextArea {
+    fn invalidate_layout(&mut self) {
+        self.chrome.set_style(&self.style);
+        self.placeholder.get_mut().invalidate_style();
+        *self.runs.get_mut() = None;
+        self.relayout.update(|count| *count += 1);
+    }
+
     /// Creates an area with an empty placeholder and the default style
-    /// until the mount reads the ambient one, sharing the measured height
+    /// until its text style arrives at mount, sharing the measured height
     /// and the relayout counter with its body.
     fn new(
         chrome: Rc<InputChrome>,
@@ -118,18 +124,17 @@ impl TextArea {
             self.relayout.update(|count| *count += 1);
         }
     }
-
-    /// Returns the color the text and the caret draw with: the node's text
-    /// color when it sets one, otherwise the area's style color.
-    fn text_color(&self, cx: &PaintCx<'_>) -> Color {
-        match &cx.style.paint.text_color {
-            Some(color) => color.resolve(cx.theme),
-            None => self.style.color.resolve(cx.theme),
-        }
-    }
 }
 
 impl Widget for TextArea {
+    fn text_changed(&mut self, text: &ComputedText) -> Dirty {
+        if !self.style.update(text) {
+            return Dirty::Paint;
+        }
+        self.invalidate_layout();
+        Dirty::Layout
+    }
+
     fn laid_out(&mut self, rect: Rect, content: Rect) {
         self.chrome.layout(rect, content);
     }
@@ -215,7 +220,7 @@ impl Widget for TextArea {
     /// or when the glyph run cache is already borrowed on this thread,
     /// which the paint pass cannot do.
     fn paint_inside(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
-        let color = self.text_color(cx);
+        let color = cx.text().color;
         let scroll_x = self.chrome.scroll_x.get();
         let scroll_y = self.chrome.scroll_y.get();
         let text_origin = Point {
@@ -413,10 +418,13 @@ fn build_area(editor: Editor) -> Element<TextArea> {
     .clip(true)
     .cursor(Cursor::Text)
     .column()
-    .min_height(|| line_floor(Value::Static(1)))
+    .min_height(lh(1.0))
     .invalid_style(|patch| patch.border_color(ColorToken::ERROR))
-    .bind(AmbientStyleKey, current_text_style, apply_ambient_style)
-    .bind(FontGenerationKey, font_generation, apply_font_generation)
+    .bind(
+        FontGenerationKey,
+        TextSystem::font_generation,
+        apply_font_generation,
+    )
     .bind(
         ValueKey,
         move || {
@@ -621,9 +629,6 @@ pub trait TextAreaExt: Sized {
 /// The key of the field's first key handler.
 struct KeyFirstKey;
 
-/// The key of the area's ambient text style binding.
-struct AmbientStyleKey;
-
 /// The key of the area's value binding.
 struct ValueKey;
 
@@ -675,35 +680,11 @@ impl TextAreaExt for Element<TextArea> {
     }
 
     fn min_lines(self, lines: impl Into<Value<u32>>) -> Self {
-        let lines = lines.into();
-        self.min_height(move || line_floor(lines.clone()))
+        match lines.into() {
+            Value::Static(count) => self.min_height(lh(count as f32)),
+            Value::Dynamic(get) => self.min_height(move || lh(get() as f32)),
+        }
     }
-}
-
-/// Returns the height floor `lines` measures, from the ambient text style.
-///
-/// The floor is read when the node mounts, the same moment the area reads
-/// the ambient style for its own text.
-fn line_floor(lines: Value<u32>) -> Length {
-    let lines = match lines {
-        Value::Static(lines) => lines,
-        Value::Dynamic(get) => get(),
-    };
-    let style = current_text_style();
-    Length::px(lines as f32 * style.size * style.line_height)
-}
-
-/// Applies the ambient text style to the editor and the placeholder.
-fn apply_ambient_style(area: &mut TextArea, ambient: TextStyle) -> Dirty {
-    if area.style.same_for_layout(&ambient) {
-        return Dirty::Clean;
-    }
-    area.style = ambient;
-    area.chrome.set_style(&area.style);
-    area.placeholder.borrow_mut().invalidate_style();
-    *area.runs.borrow_mut() = None;
-    area.relayout_if_resized();
-    Dirty::Layout
 }
 
 /// Applies the latest text before the selection, then publishes local caret moves.
@@ -774,7 +755,7 @@ fn visible_lines(chrome: &InputChrome) -> isize {
         .get()
         .map(|(content, _)| content.height())
         .unwrap_or(0.0);
-    let line = chrome.line_height.get().max(1.0);
+    let line = chrome.line_height.read(|line| line.max(1.0));
     ((content / line) as isize).max(1)
 }
 
@@ -945,10 +926,7 @@ fn apply_font_generation(area: &mut TextArea, generation: u64) -> Dirty {
         return Dirty::Clean;
     }
     area.font_generation = generation;
-    area.chrome.set_style(&area.style);
-    area.placeholder.borrow_mut().invalidate_style();
-    *area.runs.borrow_mut() = None;
-    area.relayout_if_resized();
+    area.invalidate_layout();
     Dirty::Layout
 }
 

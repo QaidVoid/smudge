@@ -737,11 +737,9 @@ fn sort_arrow(direction: impl Fn() -> Option<SortDirection> + 'static) -> Elemen
                 },
             ],
         };
-        painter.fill(
-            &Path::polygon(points),
-            ColorValue::Token(ColorToken::TEXT).resolve(painter.theme()),
-        );
+        painter.fill(&Path::polygon(points), painter.color());
     })
+    .text_color(ColorToken::TEXT)
     .width(px(9.0))
     .height(px(9.0))
     .shrink(0.0)

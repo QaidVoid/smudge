@@ -19,14 +19,16 @@ use web_time::Instant;
 use crate::animation::{Presence, Spring, Transition};
 use crate::damage::DamageAccumulator;
 use crate::element::FocusTarget;
-use crate::geometry::{Corners, Point, Rect, Size};
+use crate::geometry::{Color, Corners, Point, Rect, Size};
 use crate::paint::{ExternalTable, PaintOp};
 use crate::reactive::{Owner, RwSignal};
 use crate::semantics::{
     A11yChanges, Checked, Role, Semantics, SemanticsNode, SortDirection, ValueRange,
 };
-use crate::style::{Display, LayoutProps, PaintProps, PropSet, Style, WritingDirection};
-use crate::theme::{ColorScheme, ColorValue, Theme};
+use crate::style::{
+    ComputedText, Display, LayoutProps, PaintProps, PropSet, Style, WritingDirection,
+};
+use crate::theme::{ColorScheme, Theme};
 use crate::variants::{Variants, resolve};
 use crate::widget::{AvailableSpace, MeasureInput, Widget};
 
@@ -185,6 +187,12 @@ struct Node {
     /// The style layout and paint read, with the patches of the active
     /// interaction states applied over the base style.
     resolved: Style,
+    /// The inherited text used by measurement and this frame's paint.
+    text: ComputedText,
+    /// Whether paint consulted [`crate::widget::PaintCx::text`].
+    uses_text: bool,
+    /// Whether the winning token is unresolved in its defining scope.
+    missing_text: bool,
     /// The direction explicitly set on this node, if any.
     writing_direction: Option<WritingDirection>,
     /// The direction after inheriting from the parent or application.
@@ -641,6 +649,7 @@ pub(crate) struct WidgetTree {
     /// The theme that paint-time token resolution reads.
     theme: Theme,
     scheme: ColorScheme,
+    inherited_walk: Vec<WidgetId>,
     scheme_override: Option<ColorScheme>,
     scheme_system: Option<ColorScheme>,
     /// The nodes whose projected accessibility state may have changed, in the
@@ -742,6 +751,7 @@ impl WidgetTree {
             pinned: Vec::new(),
             theme: Theme::light(),
             scheme: ColorScheme::Light,
+            inherited_walk: Vec::new(),
             scheme_override: None,
             scheme_system: None,
             a11y_dirty: Vec::new(),
@@ -849,9 +859,19 @@ impl WidgetTree {
             .and_then(|id| self.nodes.get(id))
             .map_or(&self.theme, |node| &node.theme)
             .clone();
+        let text = match parent {
+            Some(id) => style.compute_text(&self.nodes[id].text, &theme),
+            None => style.compute_text(&ComputedText::initial(&theme), &theme),
+        };
+        let missing_text = style.text.color.map_or_else(
+            || parent.is_some_and(|id| self.nodes[id].missing_text),
+            |value| value.unresolved(text.color, &theme),
+        );
+        let mut resolved = style.clone();
+        resolved.layout.compute_lengths(&text);
         let taffy = self
             .taffy
-            .new_leaf(self.taffy_style(&style.layout, direction, parent, &theme))
+            .new_leaf(self.taffy_style(&resolved.layout, direction, parent, &theme))
             .expect("the layout engine accepts a new leaf node");
         let owner = match (owner, parent) {
             (Some(owner), _) => owner.child(),
@@ -864,6 +884,7 @@ impl WidgetTree {
             (None, None) => Owner::new(),
         };
         widget.writing_direction_changed(direction);
+        owner.with(|| widget.text_changed(&text));
         let transition = style
             .paint
             .transition
@@ -873,7 +894,10 @@ impl WidgetTree {
             widget,
             parent,
             children: Vec::new(),
-            resolved: style.clone(),
+            resolved,
+            text,
+            uses_text: false,
+            missing_text,
             writing_direction: None,
             resolved_direction: direction,
             base: style,
@@ -1850,6 +1874,19 @@ impl WidgetTree {
         self.re_resolve(id);
     }
 
+    /// Writes a text binding, including its authored size unit.
+    pub(crate) fn apply_text(&mut self, id: WidgetId, apply: impl FnOnce(&mut Style)) {
+        let Some(node) = self.nodes.get_mut(id) else {
+            return;
+        };
+        let old = node.base.text.clone();
+        let was_relative = node.base.font_size_in_em;
+        apply(&mut node.base);
+        if old != node.base.text || was_relative != node.base.font_size_in_em {
+            self.re_resolve(id);
+        }
+    }
+
     /// Recomputes the node's resolved style from its base style, its variant
     /// patches and its interaction state, with the window's size for the top
     /// node of an overlay that covers the window, and marks the node for
@@ -1869,6 +1906,29 @@ impl WidgetTree {
         }
     }
 
+    fn sample_text(
+        &self,
+        id: WidgetId,
+        style: &Style,
+        target: Color,
+        ink: &crate::stylesheet::Ink,
+    ) -> Color {
+        if let Some(spring) = style.paint.transition
+            && style.text.color.is_some()
+            && let Some(transition) = self.nodes[id].transition.as_ref()
+        {
+            let jump = self.reduced_motion
+                || transition
+                    .joining_text(ink)
+                    .is_some_and(|owner| self.ink_moving(owner));
+            transition
+                .sample_text_color(target, self.now, jump, spring, ink)
+                .0
+        } else {
+            target
+        }
+    }
+
     fn re_resolve_one(&mut self, id: WidgetId) -> (Dirty, bool) {
         let Some(node) = self.nodes.get(id) else {
             return (Dirty::Clean, false);
@@ -1878,11 +1938,37 @@ impl WidgetTree {
         let cascaded = self
             .style_hooks
             .and_then(|hooks| (hooks.resolve)(self, id, variants));
-        let (cascaded_style, next_theme) = cascaded.map_or((None, self.theme.clone()), |result| {
-            (result.style, result.theme)
-        });
+        let ink_changed = cascaded.as_ref().is_some_and(|result| result.ink_changed);
+        let (cascaded_style, next_theme, text_paint) = cascaded
+            .map_or((None, self.theme.clone(), Default::default()), |result| {
+                (result.style, result.theme, result.text_paint)
+            });
+        let links_changed = ink_changed
+            || node
+                .transition
+                .as_ref()
+                .is_some_and(|t| t.text_paint != text_paint);
         let mut resolved =
             cascaded_style.unwrap_or_else(|| resolve(&node.base, variants, node.interaction));
+        let mut text = match node.parent {
+            Some(parent) => resolved.compute_text(&self.nodes[parent].text, &next_theme),
+            None => resolved.compute_text(&ComputedText::initial(&self.theme), &next_theme),
+        };
+        let target = text.color;
+        let ink = text_paint
+            .as_ref()
+            .map_or(&crate::stylesheet::Ink::Independent, |paint| &paint.text);
+        text.color = self.sample_text(id, &resolved, target, ink);
+        resolved.layout.compute_lengths(&text);
+        let missing_text = resolved.text.color.map_or_else(
+            || {
+                node.parent
+                    .is_some_and(|parent| self.nodes[parent].missing_text)
+            },
+            |value| value.unresolved(target, &next_theme),
+        );
+        let validity_changed = missing_text != node.missing_text;
+        let text_changed = text != node.text || validity_changed;
         let scope_changed = next_theme != node.theme;
         let scope_paint = scope_changed && node.uses_tokens;
         let scope_layout =
@@ -1899,38 +1985,56 @@ impl WidgetTree {
             resolved.layout.width = crate::style::Length::px(viewport.width);
             resolved.layout.height = crate::style::Length::px(viewport.height);
         }
-        if resolved == node.resolved && !scope_changed {
+        if resolved == node.resolved && !scope_changed && !text_changed && !links_changed {
             return (Dirty::Clean, false);
         }
         let became_hidden = resolved.layout.hidden && !node.resolved.layout.hidden;
         let became_visible = !resolved.layout.hidden && node.resolved.layout.hidden;
-        let layout_changed = scope_layout || resolved.layout != node.resolved.layout;
-        let paint_changed = scope_paint || resolved.paint != node.resolved.paint;
-        let spring_changed = resolved.paint.transition != node.resolved.paint.transition;
-        let text_color_changed = if resolved.paint.transition.is_none() {
-            spring_changed
-                || resolved.paint.text_color != node.resolved.paint.text_color
-                || (scope_changed
-                    && matches!(resolved.paint.text_color, Some(ColorValue::Token(_))))
-        } else {
-            false
-        };
+        let color_changed = text.color != node.text.color || validity_changed;
+        let layout_changed = scope_layout
+            || resolved.layout != node.resolved.layout
+            || !node.text.same_metrics(&text);
+        let paint_changed = scope_paint
+            || links_changed
+            || resolved.paint != node.resolved.paint
+            || (color_changed && node.uses_text)
+            || resolved.text != node.resolved.text
+            || resolved.font_size_in_em != node.resolved.font_size_in_em
+            || (node.transition.is_some() && scope_changed && resolved.text.color.is_some());
         if let Some(spring) = resolved.paint.transition
             && node.transition.is_none()
         {
             self.nodes[id].transition = Some(Box::new(Transition::new(spring)));
             self.transitions_mounted = true;
         }
-        self.nodes[id].resolved = resolved;
-        self.nodes[id].theme = next_theme;
-        if text_color_changed {
+        let node = &mut self.nodes[id];
+        if let Some(transition) = &mut node.transition {
+            transition.text_paint = text_paint;
+        }
+        node.resolved = resolved;
+        node.theme = next_theme;
+        node.missing_text = missing_text;
+        let requested = if text_changed {
+            node.text = text;
+            node.owner.with(|| node.widget.text_changed(&node.text))
+        } else {
+            Dirty::Clean
+        };
+        if color_changed {
             self.mark_text_color_children(id);
         }
-        if layout_changed {
+        let dirty = if layout_changed {
             self.sync_layout_style(id);
-        } else if paint_changed {
-            self.mark(id, Dirty::Paint);
-        }
+            Dirty::Layout
+        } else {
+            let dirty = if paint_changed {
+                requested.max(Dirty::Paint)
+            } else {
+                requested
+            };
+            self.mark(id, dirty);
+            dirty
+        };
         if became_hidden {
             self.drop_focus_after_kept_moves();
         }
@@ -1942,14 +2046,7 @@ impl WidgetTree {
         if became_visible {
             self.push_a11y_visible_subtree(id);
         }
-        let dirty = if layout_changed {
-            Dirty::Layout
-        } else if paint_changed {
-            Dirty::Paint
-        } else {
-            Dirty::Clean
-        };
-        (dirty, scope_changed)
+        (dirty, scope_changed || text_changed)
     }
 
     /// Repaints only children that opt into the parent's text color.

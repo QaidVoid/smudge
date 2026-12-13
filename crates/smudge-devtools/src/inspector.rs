@@ -11,7 +11,7 @@ use smudge_core::semantics::Role;
 use smudge_core::style::{Align, Direction, Justify, px};
 use smudge_core::theme::ColorValue;
 use smudge_core::widget::Panel;
-use smudge_text::{FontWeight, LabelExt, TextSystem, label};
+use smudge_text::{TextSystem, label};
 use smudge_widgets::{column, row, scroll, spacer, virtual_list};
 
 use crate::look::{self, action, chip, fact, gap, heading, mono, note, number, rows, section};
@@ -166,7 +166,7 @@ fn status(tools: &Tools) -> Element<smudge_core::element::Slot> {
                     message.get().unwrap_or_default()
                 }
             })
-            .text_size(look::SMALL)
+            .font_size(look::SMALL)
             .text_color(move || {
                 ColorValue::from(if color.get() {
                     look::ACCENT
@@ -339,7 +339,7 @@ fn identity(details: &Details) -> Element<Panel> {
             row()
                 .gap(gap(8.0))
                 .align_items(Align::Center)
-                .child(label(name).text_size(15.0).weight(FontWeight::BOLD))
+                .child(label(name).font_size(15.0).font_weight(700))
                 .child(look::when(
                     move || has_role().is_some(),
                     move || {

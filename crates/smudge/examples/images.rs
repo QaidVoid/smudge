@@ -63,7 +63,7 @@ fn gallery() -> impl IntoElement {
                 width: 0.0,
                 height: 12.0,
             })
-            .child(label("Image gallery").text_size(24.0))
+            .child(label("Image gallery").font_size(24.0))
             .child(label("The status below each picture follows the loader."))
             .child(
                 row()
@@ -93,7 +93,7 @@ fn gallery() -> impl IntoElement {
                         100.0,
                     )),
             )
-            .child(label("Markdown field note").text_size(18.0))
+            .child(label("Markdown field note").font_size(18.0))
             .child(field_note()),
     )
 }
@@ -131,7 +131,7 @@ fn card(title: &'static str, source: ImageSource, width: f32, height: f32) -> im
         .align_items(Align::Start)
         .corner_radius(8.0)
         .background(ColorToken::SURFACE)
-        .child(label(title).weight(FontWeight::SEMI_BOLD))
+        .child(label(title).font_weight(600))
         .child(
             image(source)
                 .width(px(width))

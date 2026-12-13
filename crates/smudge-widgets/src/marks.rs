@@ -9,7 +9,6 @@ use smudge_core::geometry::{Color, Point, Rect};
 use smudge_core::paint::PaintOp;
 use smudge_core::path::{LineCap, LineJoin, Path, PathPaint, Stroke};
 use smudge_core::style::px;
-use smudge_core::theme::{ColorToken, ColorValue};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Widget};
 
@@ -39,18 +38,12 @@ pub(crate) struct Mark {
 struct Shown;
 
 impl Widget for Mark {
-    /// Strokes the mark while it shows, in the node's text color, or the
-    /// theme's text color without one.
+    /// Strokes the mark while it shows, in the node's computed text color.
     fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
         if !self.shown {
             return;
         }
-        let color = cx
-            .style
-            .paint
-            .text_color
-            .unwrap_or(ColorValue::Token(ColorToken::TEXT))
-            .resolve(cx.theme);
+        let color = cx.text().color;
         let area = cx.content;
         let mut drawn = self.drawn.borrow_mut();
         if let Some((rect, ink, op)) = &*drawn

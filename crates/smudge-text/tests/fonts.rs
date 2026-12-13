@@ -5,25 +5,20 @@
 
 use std::rc::Rc;
 
-use smudge_core::element::IntoElement;
+use smudge_core::element::Element;
 use smudge_core::geometry::Rect;
 use smudge_core::paint::{DisplayItem, PaintOp};
 use smudge_core::reactive::RwSignal;
 use smudge_core::style::Align;
+use smudge_core::style::FontFamily;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::{
-    FontFamily, GenericFamily, LabelExt, RichTextExt, Span, SpanStyle, TextStyle, TextSystem,
-    label, provide_text_style, rich_text, text_area, text_input,
+    GenericFamily, Span, SpanStyle, TextSystem, label, rich_text, text_area, text_input,
 };
 
 /// The bundled monospace font, whose advances differ from the sans serif's.
 const MONO: &[u8] = include_bytes!("../assets/fonts/NotoSansMono-Regular.ttf");
-
-/// The generic family the tests move to another font.
-fn sans() -> FontFamily<'static> {
-    FontFamily::from(GenericFamily::SansSerif)
-}
 
 /// The absolute rectangles of every visible node, in paint order.
 fn node_rects(harness: &mut Harness) -> Vec<Rect> {
@@ -51,7 +46,7 @@ fn mounted_label_relays_out_with_a_registered_font() {
     let mut harness = Harness::new(400.0, 100.0, 1.0, || {
         panel()
             .align_items(Align::Start)
-            .child(label("iiiiiiii").family(sans()))
+            .child(label("iiiiiiii").font_family(FontFamily::SansSerif))
     });
     harness.frame();
     let before = node_rects(&mut harness)[1];
@@ -76,7 +71,7 @@ fn mounted_rich_text_relays_out_with_a_registered_font() {
     let mut harness = Harness::new(400.0, 100.0, 1.0, move || {
         panel()
             .align_items(Align::Start)
-            .child(rich_text(Rc::clone(&spans)).family(sans()))
+            .child(rich_text(Rc::clone(&spans)).font_family(FontFamily::SansSerif))
     });
     harness.frame();
     let before = node_rects(&mut harness)[1];
@@ -111,7 +106,7 @@ fn preferring_the_family_already_first_runs_no_layout() {
     let mut harness = Harness::new(400.0, 100.0, 1.0, || {
         panel()
             .align_items(Align::Start)
-            .child(label("iiiiiiii").family(sans()))
+            .child(label("iiiiiiii").font_family(FontFamily::SansSerif))
     });
     switch_sans_to_mono();
     harness.frame();
@@ -129,15 +124,13 @@ fn preferring_the_family_already_first_runs_no_layout() {
     assert!(!harness.frame().layout_ran, "no frame runs the layout pass");
 }
 
-/// Mounts `build` under an ambient style of generic sans serif text.
-fn sans_harness<E: IntoElement>(build: impl Fn() -> E + 'static) -> Harness {
+/// Mounts `build` with a generic sans serif font.
+fn sans_harness<W: smudge_core::widget::Widget + 'static>(
+    build: impl Fn() -> Element<W> + 'static,
+) -> Harness {
     TextSystem::bundled_only().install();
     Harness::new(400.0, 200.0, 1.0, move || {
-        provide_text_style(TextStyle {
-            family: sans(),
-            ..TextStyle::default()
-        });
-        build()
+        build().font_family(FontFamily::SansSerif)
     })
 }
 

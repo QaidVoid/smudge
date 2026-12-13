@@ -213,6 +213,19 @@ impl From<ColorToken> for ColorValue {
 }
 
 impl ColorValue {
+    pub(crate) fn provisional(self, theme: &Theme) -> Color {
+        match self {
+            Self::Literal(value) => value,
+            Self::Token(token) => theme.lookup_color(token, false),
+        }
+    }
+
+    pub(crate) fn unresolved(self, provisional: Color, theme: &Theme) -> bool {
+        cfg!(debug_assertions)
+            && provisional == MISSING_COLOR
+            && matches!(self, Self::Token(token) if theme.try_color(token).is_none())
+    }
+
     /// Resolves the value to a color.
     ///
     /// A literal is itself. A token is looked up in `theme`.
@@ -574,6 +587,9 @@ pub(crate) struct Scope {
     pub(crate) raw: HashMap<Rc<str>, Option<Rc<str>>>,
     pub(crate) raw_system_colors: (Color, Color),
     pub(crate) contextual_raw: bool,
+    /// Canonicalizing a typed color erases its `currentColor` expression.
+    /// Keep that dependency through substitutions and inherited scopes.
+    pub(crate) text_tokens: HashMap<Rc<str>, crate::stylesheet::Ink>,
     pub(crate) colors: HashMap<Rc<str>, Color>,
     pub(crate) radii: HashMap<Rc<str>, f32>,
     pub(crate) spaces: HashMap<Rc<str>, f32>,
@@ -745,7 +761,7 @@ impl Theme {
             .unwrap_or(0.0)
     }
 
-    fn custom_raw(&self, name: &str) -> Option<&str> {
+    pub(crate) fn custom_raw(&self, name: &str) -> Option<&str> {
         self.scope.raw.get(format!("--{name}").as_str())?.as_deref()
     }
 

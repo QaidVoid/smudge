@@ -6,7 +6,7 @@ use smudge_core::style::px;
 use smudge_core::theme::{ColorToken, RadiusToken, SpaceToken, Spacing};
 use smudge_core::widget::{Panel, Widget, panel};
 
-use crate::label::{LabelExt, label};
+use crate::label::label;
 
 /// The builder of a tooltip with text.
 pub trait TooltipExt: Sized {
@@ -37,5 +37,5 @@ pub(crate) fn tooltip_box(text: impl Into<Value<String>>) -> Element<Panel> {
         .border(1.0)
         .border_color(ColorToken::BORDER)
         .corner_radius(RadiusToken::SMALL)
-        .child(label(text).text_size(12.0))
+        .child(label(text).font_size(12.0))
 }

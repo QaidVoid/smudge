@@ -5,9 +5,11 @@ use std::fmt::Write as _;
 use smudge_core::geometry::{Color, Point};
 use smudge_core::input::InputEvent;
 use smudge_core::paint::{DisplayItem, PaintOp};
+use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::style::px;
 use smudge_core::theme::{ColorToken, Theme};
+use smudge_core::widget::panel;
 use smudge_markdown::{DiffView, diff_view, diff_view_from_unified};
 use smudge_test::Harness;
 use smudge_text::TextSystem;
@@ -285,4 +287,32 @@ fn loading_a_truncated_hunk_reports_where_parsing_failed() {
         panic!("a hunk missing its declared addition was accepted");
     };
     assert!(error.to_string().contains("line 3"), "{error}");
+}
+
+#[test]
+fn a_retained_diff_resizes_its_gutters_and_line_stride_with_the_font() {
+    TextSystem::bundled_only().install();
+    let size = RwSignal::new(16.0);
+    let read = size.clone();
+    let mut harness = Harness::new(WIDTH, HEIGHT, 1.0, move || {
+        panel()
+            .font_size(move || read.get())
+            .line_height(1.25)
+            .child(diff_view_from_unified(PATCH).expect("the patch parses"))
+    });
+    harness.frame();
+    harness.settle();
+    let before = labels(&mut harness);
+    let first = label(&before, HEADING);
+    assert!((label(&before, "  keep before").bounds.y0 - first.bounds.y0 - 20.0).abs() < 0.1);
+    size.set(24.0);
+    assert!(harness.frame().layout_ran);
+    harness.settle();
+    let after = labels(&mut harness);
+    let heading = label(&after, HEADING);
+    assert_eq!(first.id, heading.id);
+    assert!(heading.bounds.x0 > first.bounds.x0);
+    assert!(heading.bounds.width() > first.bounds.width());
+    assert!((label(&after, "  keep before").bounds.y0 - heading.bounds.y0 - 30.0).abs() < 0.1);
+    harness.assert_matches_full_repaint();
 }

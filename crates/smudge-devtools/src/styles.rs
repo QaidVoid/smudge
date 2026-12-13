@@ -104,7 +104,7 @@ pub(crate) fn style_lines(style: &Style) -> Vec<(&'static str, String)> {
     for (name, value, default) in [
         ("background", paint.background, was.background),
         ("border color", paint.border_color, was.border_color),
-        ("text color", paint.text_color, was.text_color),
+        ("text color", style.text.color, base.text.color),
     ] {
         add(
             name,
@@ -134,10 +134,12 @@ pub(crate) fn style_lines(style: &Style) -> Vec<(&'static str, String)> {
     lines
 }
 
-/// Writes a length as `12px`, `50%` or `auto`.
+/// Writes a length as `12px`, `1.5em`, `2lh`, `50%` or `auto`.
 fn length(length: Length) -> String {
     match length {
         Length::Px(value) => pixels(value),
+        Length::Em(value) => format!("{value}em"),
+        Length::Lh(value) => format!("{value}lh"),
         Length::Percent(value) => format!("{value}%"),
         Length::Auto => String::from("auto"),
     }

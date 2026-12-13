@@ -1307,3 +1307,76 @@ fn a_batch_of_short_rows_appended_while_following_fills_the_viewport() {
     }
     settle(&mut harness);
 }
+
+fn resize_mounted_labels(pending: bool) {
+    use smudge_widgets::virtual_lines;
+
+    TextSystem::bundled_only().install();
+    let height = RwSignal::new(40.0);
+    let font = RwSignal::new(40.0);
+    let estimate = height.clone();
+    let read = font.clone();
+    let mut harness = Harness::new(200.0, 120.0, 1.0, move || {
+        virtual_lines(
+            || 7,
+            move || estimate.get(),
+            None,
+            move |index| {
+                let size = read.clone();
+                label(format!("Row {index}"))
+                    .font_size(move || size.get())
+                    .line_height(1.0)
+                    .min_height(px(40.0))
+            },
+        )
+    });
+    harness.frame();
+    harness.settle();
+    harness.move_to(Point { x: 50.0, y: 50.0 });
+    wheel(&mut harness, 20.0);
+    harness.frame();
+    harness.settle();
+    let before = rows_by_position(&harness);
+    assert_eq!(before.len(), 7);
+    assert_eq!(before[0], (-20.0, 40.0));
+
+    if pending {
+        font.set(60.0);
+        harness.frame();
+    } else {
+        font.set(20.0);
+    }
+    height.set(20.0);
+    harness.frame();
+    harness.settle();
+    let resized = rows_by_position(&harness);
+    wheel(&mut harness, 1_000_000.0);
+    harness.frame();
+    harness.settle();
+    let end = rows_by_position(&harness);
+    let actual = if pending { 60.0 } else { 40.0 };
+    assert!(
+        harness
+            .app()
+            .semantics_nodes()
+            .iter()
+            .any(|node| node.value.as_deref() == Some("Row 6") && node.bounds.y1 == 120.0),
+        "last row unreachable: {end:?}"
+    );
+    assert_eq!(
+        (resized[0], *end.last().expect("last mounted row")),
+        ((-actual / 2.0, actual), (120.0 - actual, actual)),
+        "resized={resized:?}, end={end:?}"
+    );
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn a_smaller_stride_keeps_the_anchor_and_extent_of_unchanged_mounted_rows() {
+    resize_mounted_labels(false);
+}
+
+#[test]
+fn a_smaller_stride_keeps_the_latest_height_reported_before_the_change() {
+    resize_mounted_labels(true);
+}

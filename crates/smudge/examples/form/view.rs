@@ -83,7 +83,7 @@ impl FormState {
 }
 
 /// Builds the form with the given two-way input bindings.
-pub(super) fn form(name: RwSignal<String>, email: RwSignal<String>) -> impl IntoElement {
+pub(super) fn form(name: RwSignal<String>, email: RwSignal<String>) -> Element<Panel> {
     let state = FormState {
         name,
         email,

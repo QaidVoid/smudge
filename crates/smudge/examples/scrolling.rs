@@ -11,7 +11,6 @@
 
 use smudge::core::theme::ColorScheme;
 use smudge::prelude::*;
-use smudge::text::{FontFamily, GenericFamily};
 use smudge::widgets::{ScrollAxis, ScrollExt};
 
 /// A card of the strip, `index` deciding its color.
@@ -52,7 +51,7 @@ fn grid() -> Element<Panel> {
 
 /// A heading over the section that follows it.
 fn heading(text: &str) -> Element<Label> {
-    label(text.to_owned()).text_size(18.0)
+    label(text.to_owned()).font_size(18.0)
 }
 
 fn main() -> Result<(), PlatformError> {
@@ -97,7 +96,7 @@ fn main() -> Result<(), PlatformError> {
                 )
                 .child(heading("A long line"))
                 .child(
-                    scroll(label(line).family(FontFamily::from(GenericFamily::Monospace)))
+                    scroll(label(line).font_family(FontFamily::Monospace))
                         .axis(ScrollAxis::Horizontal)
                         .padding(px(8.0))
                         .background(ColorToken::SURFACE_HOVER),

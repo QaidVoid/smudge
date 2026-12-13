@@ -30,7 +30,7 @@ use smudge_core::input::{Handled, ImePurpose, Key, KeyEvent};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, Semantics, TextSelection};
-use smudge_core::style::{Length, WritingDirection, px};
+use smudge_core::style::{ComputedText, WritingDirection, px};
 use smudge_core::theme::ColorToken;
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Panel, Widget, panel};
@@ -42,8 +42,8 @@ use crate::chrome::{
     handle_commit, handle_focus, handle_move, handle_preedit, handle_press, handle_release,
     is_shortcut, outside_write, paint_paragraphs, paint_selection, types_text,
 };
-use crate::style::{TextStyle, current_text_style};
-use crate::system::font_generation;
+use crate::style::TextStyle;
+use crate::system::TextSystem;
 
 /// One line of editable text.
 ///
@@ -55,8 +55,7 @@ pub struct TextInput {
     chrome: Rc<InputChrome>,
     /// The text shown while the editor is empty.
     placeholder: RefCell<Placeholder>,
-    /// The text style the editor lays out and the input paints with,
-    /// resolved from the ambient style at mount.
+    /// The font and color computed for the input.
     style: TextStyle,
     /// The glyph runs of the editor's text, with everything they were built
     /// from.
@@ -66,8 +65,14 @@ pub struct TextInput {
 }
 
 impl TextInput {
+    fn invalidate_layout(&mut self) {
+        self.chrome.set_style(&self.style);
+        self.placeholder.get_mut().invalidate_style();
+        *self.runs.get_mut() = None;
+    }
+
     /// Creates an input with an empty placeholder and the default style
-    /// until the mount reads the ambient one.
+    /// until its computed text arrives at mount.
     fn new(chrome: Rc<InputChrome>) -> TextInput {
         TextInput {
             chrome,
@@ -78,17 +83,6 @@ impl TextInput {
         }
     }
 
-    /// Returns the color the text and the caret draw with: the node's text
-    /// color when it sets one, otherwise the input's style color.
-    fn text_color(&self, cx: &PaintCx<'_>) -> Color {
-        match &cx.style.paint.text_color {
-            Some(color) => color.resolve(cx.theme),
-            None => self.style.color.resolve(cx.theme),
-        }
-    }
-}
-
-impl TextInput {
     /// Returns the role the field reports: a password field's while it
     /// masks its text.
     fn role_now(&self) -> Role {
@@ -101,6 +95,14 @@ impl TextInput {
 }
 
 impl Widget for TextInput {
+    fn text_changed(&mut self, text: &ComputedText) -> Dirty {
+        if !self.style.update(text) {
+            return Dirty::Paint;
+        }
+        self.invalidate_layout();
+        Dirty::Layout
+    }
+
     fn laid_out(&mut self, rect: Rect, content: Rect) {
         self.chrome.layout(rect, content);
     }
@@ -216,7 +218,7 @@ impl Widget for TextInput {
     /// or when the glyph run cache is already borrowed on this thread,
     /// which the paint pass cannot do.
     fn paint_inside(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
-        let color = self.text_color(cx);
+        let color = cx.text().color;
         let scroll_x = self.chrome.scroll_x.get();
         let scroll_y = self.chrome.scroll_y.get();
         let text_origin = Point {
@@ -334,13 +336,17 @@ pub fn text_input(value: RwSignal<String>) -> Element<TextInput> {
     let edits_chrome = Rc::clone(&chrome);
     let caret_chrome = Rc::clone(&chrome);
     let value_chrome = Rc::clone(&chrome);
+    let line_height = chrome.line_height.clone();
 
     Element::new(TextInput::new(Rc::clone(&chrome)))
         .clip(true)
         .cursor(Cursor::Text)
         .invalid_style(|patch| patch.border_color(ColorToken::ERROR))
-        .bind(AmbientStyleKey, current_text_style, apply_ambient_style)
-        .bind(FontGenerationKey, font_generation, apply_font_generation)
+        .bind(
+            FontGenerationKey,
+            TextSystem::font_generation,
+            apply_font_generation,
+        )
         .bind(
             ValueKey,
             move || outside_write(&value_chrome, &value),
@@ -364,7 +370,12 @@ pub fn text_input(value: RwSignal<String>) -> Element<TextInput> {
         // An empty strut one line tall holds the content box's height, so a
         // padded or bordered field grows around its line rather than over
         // it.
-        .child(panel().width(px(0.0)).height(one_line).shrink(0.0))
+        .child(
+            panel()
+                .width(px(0.0))
+                .height(move || px(line_height.get()))
+                .shrink(0.0),
+        )
         .child(caret_node(&caret_chrome))
 }
 
@@ -514,9 +525,6 @@ pub trait TextInputExt: Sized {
 
 /// The key of the field's first key handler.
 struct KeyFirstKey;
-
-/// The key of the input's ambient text style binding.
-struct AmbientStyleKey;
 
 /// The key of the input's value binding.
 struct ValueKey;
@@ -679,27 +687,6 @@ fn set_masked(input: &mut TextInput, masked: bool) -> Dirty {
     Dirty::Layout
 }
 
-/// Returns the height of one line of the ambient text style.
-///
-/// The floor is read when the node mounts, the same moment the input reads
-/// the ambient style for its own text.
-fn one_line() -> Length {
-    let style = current_text_style();
-    Length::px(style.size * style.line_height)
-}
-
-/// Applies the ambient text style to the editor and the placeholder.
-fn apply_ambient_style(input: &mut TextInput, ambient: TextStyle) -> Dirty {
-    if input.style.same_for_layout(&ambient) {
-        return Dirty::Clean;
-    }
-    input.style = ambient;
-    input.chrome.set_style(&input.style);
-    input.placeholder.borrow_mut().invalidate_style();
-    *input.runs.borrow_mut() = None;
-    Dirty::Layout
-}
-
 /// Applies an outside write to the bound signal, which arrives as `None`
 /// when the write was the editor's own.
 fn apply_value(input: &mut TextInput, value: Option<String>) -> Dirty {
@@ -853,9 +840,7 @@ fn apply_font_generation(input: &mut TextInput, generation: u64) -> Dirty {
         return Dirty::Clean;
     }
     input.font_generation = generation;
-    input.chrome.set_style(&input.style);
-    input.placeholder.borrow_mut().invalidate_style();
-    *input.runs.borrow_mut() = None;
+    input.invalidate_layout();
     Dirty::Layout
 }
 

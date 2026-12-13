@@ -168,7 +168,7 @@ proptest! {
 fn painted(background: Option<Color>, text: Option<Color>, radius: f32) -> Style {
     let mut style = Style::default();
     style.paint.background = background.map(ColorValue::Literal);
-    style.paint.text_color = text.map(ColorValue::Literal);
+    style.text.color = text.map(ColorValue::Literal);
     style.paint.corner_radius = CornerRadii::all(radius).into();
     style
 }
@@ -267,12 +267,12 @@ fn a_text_color_that_is_set_or_unset_switches_at_once() {
     );
     assert!(!moving);
     assert_eq!(
-        transition.animated().paint.text_color,
+        transition.animated().text.color,
         Some(ColorValue::Literal(accent))
     );
     let moving = transition.update(&painted(None, None, 0.0), &theme, at(start, 32), false);
     assert!(!moving);
-    assert_eq!(transition.animated().paint.text_color, None);
+    assert_eq!(transition.animated().text.color, None);
 }
 
 #[test]

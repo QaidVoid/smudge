@@ -1,5 +1,5 @@
 use smudge::core::theme::ColorScheme;
-use smudge::text::{FontFamily, GenericFamily};
+use smudge::text::GenericFamily;
 use smudge_test::Harness;
 
 use super::*;
@@ -19,14 +19,11 @@ fn form_png(direction: WritingDirection) -> Vec<u8> {
 
     let mut harness =
         Harness::with_clear_color(WINDOW_SIZE.width, WINDOW_SIZE.height, 1.0, CLEAR, || {
-            provide_text_style(TextStyle {
-                family: FontFamily::from(GenericFamily::SansSerif),
-                ..TextStyle::default()
-            });
             form(
                 RwSignal::new("נועה לוי".into()),
                 RwSignal::new("noa@example.test".into()),
             )
+            .font_family(FontFamily::SansSerif)
         });
     harness.app().set_color_scheme(Some(ColorScheme::Dark));
     harness.app().set_writing_direction(direction);

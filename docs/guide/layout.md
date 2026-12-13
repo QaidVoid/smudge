@@ -57,6 +57,8 @@ Sizes take a `Length`. Spacing also accepts fixed lengths and can use [theme tok
 | Builder | Meaning |
 |---|---|
 | `px(24.0)` | Logical pixels, scaled by the display's scale factor. |
+| `em(2.0)` | Twice the node's computed font size. In `font_size` itself, the multiplier uses the parent's size. |
+| `lh(2.0)` | Twice the node's computed line height, for example to reserve two lines of space. This unit is available in builders only, not stylesheets. |
 | `pct(50.0)` | Percent of the parent's content box. |
 | `Length::Auto` | Sized by the content or the flex rules. The default. |
 

@@ -1,4 +1,8 @@
 :root {
+    color: var(--text);
+    font-size: 14px;
+    line-height: 1.3;
+    font-weight: 400;
     --accent: #005fcc;
     --accent-hover: #0054b5;
     --accent-pressed: #004799;

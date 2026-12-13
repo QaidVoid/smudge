@@ -163,7 +163,13 @@ fn tags() {
 
 #[test]
 fn default_style() {
-    provide_text_style(TextStyle { size: 15.0, ..current_text_style() });
+    let summary = column()
+        .font_size(16.0)
+        .line_height(1.4)
+        .text_color(ColorToken::TEXT_MUTED)
+        .hover(|p| p.text_color(ColorToken::TEXT))
+        .child(label("Account").font_size(em(1.25)).font_weight(700))
+        .child(label("Last updated yesterday"));
 }
 
 #[test]

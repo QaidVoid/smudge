@@ -167,7 +167,7 @@ impl TextLayout {
     /// Panics under the conditions of [`TextSystem::with`], in particular
     /// when called from inside another `with` call on the same thread.
     pub fn new(text: &str, style: &TextStyle, max_width: Option<f32>) -> TextLayout {
-        crate::system::font_generation();
+        TextSystem::font_generation();
         Self::new_directed(text, style, max_width, WritingDirection::LeftToRight)
     }
 
@@ -273,6 +273,9 @@ impl TextLayout {
         builder.push_default(StyleProperty::FontFamily(family));
         builder.push_default(StyleProperty::FontSize(style.size));
         builder.push_default(StyleProperty::FontWeight(style.weight));
+        if style.italic {
+            builder.push_default(StyleProperty::FontStyle(parley::FontStyle::Italic));
+        }
         builder.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
             style.line_height,
         )));
@@ -777,7 +780,7 @@ fn cut_line(
 /// Looks for the ellipsis character through the full family chain, then
 /// looks for a full stop through the same chain.
 pub(crate) fn style_ellipsis(style: &TextStyle) -> Option<Ellipsis> {
-    crate::system::font_generation();
+    TextSystem::font_generation();
     TextSystem::with(|system| {
         let mut layout = TextLayout::empty();
         for (text, mark, dots) in [("\u{2026}", '\u{2026}', 1), ("...", '.', 3)] {
@@ -800,7 +803,7 @@ pub(crate) fn style_ellipsis(style: &TextStyle) -> Option<Ellipsis> {
                     continue;
                 };
                 let preferred =
-                    family.match_index(Default::default(), Default::default(), style.weight, true);
+                    family.match_index(Default::default(), style.slant(), style.weight, true);
                 let others = (0..family.fonts().len()).filter(|&index| Some(index) != preferred);
                 for index in preferred.into_iter().chain(others) {
                     if let Some(marker) = marker_from_face(
@@ -1040,8 +1043,8 @@ pub(crate) fn rtl_range_rects<B: Brush>(
 pub(crate) struct SpanFont {
     /// The weight, or `None` for the base style's.
     pub(crate) weight: Option<parley::FontWeight>,
-    /// Whether the span is set in the family's italic face.
-    pub(crate) italic: bool,
+    /// The span's slant, or `None` for the base style's.
+    pub(crate) italic: Option<bool>,
     /// Whether the span is set in the generic monospace family.
     pub(crate) monospace: bool,
     /// Whether the span is underlined, which a link is.
@@ -1152,6 +1155,9 @@ impl RichLayout {
             builder.push_default(StyleProperty::FontFamily(family));
             builder.push_default(StyleProperty::FontSize(base.size));
             builder.push_default(StyleProperty::FontWeight(base.weight));
+            if base.italic {
+                builder.push_default(StyleProperty::FontStyle(parley::FontStyle::Italic));
+            }
             builder.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
                 base.line_height,
             )));
@@ -1172,11 +1178,13 @@ impl RichLayout {
                 if let Some(weight) = font.weight {
                     builder.push(StyleProperty::FontWeight(weight), range.clone());
                 }
-                if font.italic {
-                    builder.push(
-                        StyleProperty::FontStyle(parley::FontStyle::Italic),
-                        range.clone(),
-                    );
+                if let Some(italic) = font.italic {
+                    let slant = if italic {
+                        parley::FontStyle::Italic
+                    } else {
+                        parley::FontStyle::Normal
+                    };
+                    builder.push(StyleProperty::FontStyle(slant), range.clone());
                 }
                 if font.monospace {
                     builder.push(

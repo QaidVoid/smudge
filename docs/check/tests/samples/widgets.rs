@@ -30,7 +30,7 @@ fn actions() {
 #[test]
 fn labels() {
     let unread = RwSignal::new(0_u32);
-    let title = label("Settings").text_size(22.0);
+    let title = label("Settings").font_size(22.0);
     let status = label(move || format!("{} unread", unread.get()));
 }
 
@@ -337,7 +337,7 @@ fn canvas_sample() {
 #[test]
 fn animated_canvas() {
     use smudge::image::load_svg_bytes;
-    use smudge::text::FontFamily;
+    use smudge::text::FontFamily as ShapingFamily;
 
     const ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><circle cx="4" cy="4" r="4"/></svg>"#;
 
@@ -351,11 +351,11 @@ fn animated_canvas() {
             painter.image(&icon, Rect::new(dot.x - 8.0, dot.y - 8.0, dot.x + 8.0, dot.y + 8.0), Some(accent));
         }
         let label = TextStyle {
-            family: FontFamily::named("Noto Sans Mono"),
+            family: ShapingFamily::named("Noto Sans Mono"),
             weight: FontWeight::BOLD,
             size: 13.0,
             color: ColorToken::TEXT.into(),
-            ..current_text_style()
+            ..TextStyle::default()
         };
         painter.text_styled("working", Point { x: 88.0, y: 32.0 }, &label);
     })
@@ -595,6 +595,6 @@ fn custom_component() {
             .corner_radius(RadiusToken::MEDIUM)
             .background(ColorToken::SURFACE)
             .child(label(title).text_color(ColorToken::TEXT_MUTED))
-            .child(label(move || value.get().to_string()).text_size(24.0))
+            .child(label(move || value.get().to_string()).font_size(24.0))
     }
 }

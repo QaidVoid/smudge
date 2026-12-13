@@ -110,7 +110,7 @@ fn a_slanted_bold_run_claims_the_ink_of_its_widened_sheared_outlines() {
     };
     let font = SpanFont {
         weight: Some(parley::FontWeight::BOLD),
-        italic: true,
+        italic: Some(true),
         monospace: false,
         underline: false,
         size: None,

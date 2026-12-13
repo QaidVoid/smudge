@@ -502,7 +502,7 @@ fn a_retained_color_dependent_widget_repaints_when_its_parent_changes() {
     let container = |color: Color| {
         let mut style = fixed(70.0, 30.0);
         style.layout.position = Position::Absolute;
-        style.paint.text_color = Some(color.into());
+        style.text.color = Some(color.into());
         style
     };
     let first = tree.insert(Some(root), Box::new(Panel), container(red));
@@ -535,7 +535,7 @@ fn an_overlay_root_does_not_read_its_hosts_text_color() {
     let red = Color::rgb(200, 30, 40);
     let mut tree = WidgetTree::new();
     let mut host_style = packing();
-    host_style.paint.text_color = Some(red.into());
+    host_style.text.color = Some(red.into());
     let host = tree.insert(None, Box::new(Panel), host_style);
     let open = tree.owner(host).unwrap().with(|| RwSignal::new(true));
     tree.insert_overlay(
@@ -571,7 +571,7 @@ fn clipped_nodes_do_not_resolve_parent_colors_before_they_paint() {
     let root = tree.insert(None, Box::new(Panel), packing());
     let mut hidden = fixed(45.0, 35.0);
     hidden.layout.hidden = true;
-    hidden.paint.text_color = Some(custom.into());
+    hidden.text.color = Some(custom.into());
     let parent = tree.insert(Some(root), Box::new(Panel), hidden);
     tree.set_transition(parent, Spring::SMOOTH);
     tree.insert(Some(parent), Box::new(ParentColorMark), fixed(20.0, 20.0));

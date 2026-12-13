@@ -2,8 +2,8 @@ use std::rc::Rc;
 
 use crate::animation::Spring;
 use crate::style::{
-    Align, Direction, Display as LayoutDisplay, Justify, Overflow as LayoutOverflow,
-    Position as LayoutPosition, Track, TrackSize,
+    Align, Direction, Display as LayoutDisplay, FontFamily as CssFamily, Justify,
+    Overflow as LayoutOverflow, Position as LayoutPosition, Track, TrackSize,
 };
 
 use super::color::{CssColor, color_hint, parse_color};
@@ -142,15 +142,6 @@ properties! {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum CssFamily {
-    Named(Rc<str>),
-    Serif,
-    SansSerif,
-    Monospace,
-    SystemUi,
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CssShadow {
     pub(crate) x: CssLength,
     pub(crate) y: CssLength,
@@ -166,6 +157,7 @@ pub(crate) enum CssValue {
     Raw(Rc<str>),
     Deferred(Rc<str>),
     Color(CssColor),
+    ColorToken(crate::theme::ColorToken),
     Length(CssLength),
     Number(f32),
     Bool(bool),
@@ -356,6 +348,28 @@ fn border(input: &str) -> Result<Values, String> {
         return Ok(values);
     }
 
+    let (width, color) = border_parts(input, component_color)?;
+    let mut values: Values = BORDER_EDGES
+        .iter()
+        .cloned()
+        .map(|prop| (prop, CssValue::Length(width)))
+        .collect();
+    values.extend([
+        (BorderDash, CssValue::Dash(Rc::from([]))),
+        (BorderColor, CssValue::Color(color)),
+    ]);
+    Ok(values)
+}
+
+/// The color part of an already validated shorthand, in any legal order.
+pub(super) fn border_color_part(input: &str) -> Option<&str> {
+    border_parts(input, Ok).ok().map(|(_, color)| color)
+}
+
+fn border_parts<'a, T>(
+    input: &'a str,
+    parse: impl Fn(&'a str) -> Result<T, String>,
+) -> Result<(CssLength, T), String> {
     let items = space_values(input)?;
     if items.len() != 3 {
         return Err("expected a width, a style (solid or none) and a color".into());
@@ -374,7 +388,7 @@ fn border(input: &str) -> Result<Values, String> {
             if width.replace(value).is_some() {
                 return Err("duplicate border width".into());
             }
-        } else if color.replace(component_color(item)?).is_some() {
+        } else if color.replace(parse(item)?).is_some() {
             return Err("duplicate border color".into());
         }
     }
@@ -386,16 +400,7 @@ fn border(input: &str) -> Result<Values, String> {
     } else {
         width
     };
-    let mut values: Values = BORDER_EDGES
-        .iter()
-        .cloned()
-        .map(|prop| (prop, CssValue::Length(width)))
-        .collect();
-    values.extend([
-        (BorderDash, CssValue::Dash(Rc::from([]))),
-        (BorderColor, CssValue::Color(color)),
-    ]);
-    Ok(values)
+    Ok((width, color))
 }
 
 fn dash(input: &str) -> Result<CssValue, &'static str> {

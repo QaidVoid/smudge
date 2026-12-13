@@ -159,6 +159,9 @@ pub struct Editor {
     history: RefCell<History>,
     /// The font style the paragraphs lay out with.
     style: RefCell<TextStyle>,
+    font_generation: Cell<u64>,
+    /// Saved caret columns are pixels in one set of font metrics.
+    metrics_revision: Cell<u32>,
     /// The width paragraphs wrap at, in logical pixels, or `None` to lay
     /// each out as one unbroken line.
     width: Cell<Option<f32>>,
@@ -227,6 +230,7 @@ struct Delta {
 struct HistorySelection {
     selection: Selection,
     masked: bool,
+    metrics_revision: u32,
 }
 
 /// One undo step, possibly containing several consecutive edits.
@@ -599,6 +603,8 @@ impl Editor {
             compose: RefCell::new(None),
             history: RefCell::new(History::default()),
             style: RefCell::new(TextStyle::default()),
+            font_generation: Cell::new(TextSystem::font_generation_untracked()),
+            metrics_revision: Cell::new(0),
             width: Cell::new(None),
             direction: Cell::new(WritingDirection::default()),
             alignment_width: Cell::new(None),
@@ -692,10 +698,14 @@ impl Editor {
     ///
     /// The next layout rebuild picks the style up. Changing the font size
     /// changes what the editor measures, so a widget applies this before it
-    /// measures.
+    /// measures. When font metrics change, vertical movement resumes from
+    /// the reshaped caret rather than its former horizontal position.
     pub fn set_style(&self, style: &TextStyle) {
-        *self.style.borrow_mut() = style.clone();
-        self.invalidate_layouts();
+        let mut previous = self.style.replace(style.clone());
+        previous.color = style.color;
+        let fonts = TextSystem::font_generation_untracked();
+        let changed = self.font_generation.replace(fonts) != fonts || previous != *style;
+        self.invalidate_layouts(changed);
     }
 
     /// Returns the writing direction of the field that owns the editor.
@@ -711,8 +721,7 @@ impl Editor {
         if direction == WritingDirection::LeftToRight {
             self.alignment_width.set(None);
         }
-        self.selection.borrow_mut().h_pos = None;
-        self.invalidate_layouts();
+        self.invalidate_layouts(true);
         true
     }
 
@@ -2043,6 +2052,7 @@ impl Editor {
         HistorySelection {
             selection: *self.selection.borrow(),
             masked: self.is_masked(),
+            metrics_revision: self.metrics_revision.get(),
         }
     }
 
@@ -2060,6 +2070,9 @@ impl Editor {
             }
             let saved = if forward { step.after } else { step.before };
             session.selection = session.convert_selection(saved);
+            if saved.metrics_revision != self.metrics_revision.get() {
+                session.selection.h_pos = None;
+            }
         });
     }
 
@@ -2098,8 +2111,14 @@ impl Editor {
         self.history.borrow_mut().open = None;
     }
 
-    /// Drops every paragraph layout so the next need rebuilds them.
-    fn invalidate_layouts(&self) {
+    /// A new coordinate system invalidates the horizontal target, including
+    /// targets saved before an undo or redo, without walking the history.
+    fn invalidate_layouts(&self, metrics_changed: bool) {
+        if metrics_changed {
+            self.metrics_revision
+                .set(self.metrics_revision.get().wrapping_add(1));
+            self.selection.borrow_mut().h_pos = None;
+        }
         self.paragraphs
             .borrow_mut()
             .paragraphs

@@ -1309,7 +1309,7 @@ fn an_italic_span_uses_the_negative_slant_axis() {
         &[(
             0..1,
             SpanFont {
-                italic: true,
+                italic: Some(true),
                 ..Default::default()
             },
         )],

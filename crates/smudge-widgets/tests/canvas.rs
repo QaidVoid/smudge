@@ -14,9 +14,7 @@ use smudge_core::style::{Length, px};
 use smudge_core::theme::{ColorToken, ColorValue, Theme};
 use smudge_core::widget::panel;
 use smudge_test::Harness;
-use smudge_text::{
-    FontFamily, FontWeight, GenericFamily, TextStyle, TextSystem, provide_text_style,
-};
+use smudge_text::{FontFamily, FontWeight, GenericFamily, TextStyle, TextSystem};
 use smudge_widgets::{CanvasExt, ScrollExt, canvas, column, scroll, stack};
 
 /// One frame of a 60-hertz display.
@@ -621,15 +619,12 @@ fn canvas_text_takes_a_font_registered_after_it_drew() {
     let (size, count) = (Rc::clone(&measured), Rc::clone(&runs));
     let mut harness = Harness::new(200.0, 40.0, 1.0, move || {
         let (size, count) = (Rc::clone(&size), Rc::clone(&count));
-        provide_text_style(TextStyle {
-            family: FontFamily::from(GenericFamily::SansSerif),
-            ..TextStyle::default()
-        });
         canvas(move |painter| {
             count.set(count.get() + 1);
             let drawn = painter.text("iiiiiiii", Point { x: 0.0, y: 0.0 }, 16.0, Color::BLACK);
             size.set(drawn.width);
         })
+        .font_family(smudge_core::style::FontFamily::SansSerif)
         .width(px(200.0))
         .height(px(40.0))
     });
@@ -655,4 +650,152 @@ fn canvas_text_takes_a_font_registered_after_it_drew() {
         "narrow letters widen in the monospace font: {before} then {}",
         measured.get()
     );
+}
+
+#[test]
+fn a_canvas_redraws_for_inherited_fonts_and_colors_only_when_it_uses_them() {
+    use smudge_core::style::FontFamily;
+
+    TextSystem::bundled_only().install();
+    let family = RwSignal::new(FontFamily::SansSerif);
+    let color = RwSignal::new(INK);
+    let width = Rc::new(Cell::new(0.0));
+    let calls = Rc::new(Cell::new(0));
+    let idle = Rc::new(Cell::new(0));
+    let (face, ink) = (family.clone(), color.clone());
+    let (measured, drawn, unused) = (width.clone(), calls.clone(), idle.clone());
+    let mut harness = Harness::new(200.0, 80.0, 1.0, move || {
+        column()
+            .font_family(move || face.get())
+            .text_color(move || ink.get().into())
+            .child(
+                canvas(move |painter| {
+                    drawn.set(drawn.get() + 1);
+                    let drawn =
+                        painter.text("iiiiiiii", Point { x: 0.0, y: 0.0 }, 16.0, painter.color());
+                    measured.set(drawn.width);
+                })
+                .height(px(32.0)),
+            )
+            .child(canvas(move |_| unused.set(unused.get() + 1)).height(px(32.0)))
+    });
+    harness.frame();
+    harness.settle();
+    let narrow = width.get();
+    assert!(narrow > 0.0);
+    color.set(Color::BLACK);
+    assert!(!harness.frame().layout_ran);
+    assert_eq!(calls.get(), 2);
+    let black = harness.png();
+    family.set(FontFamily::Monospace);
+    assert!(harness.frame().layout_ran);
+    harness.settle();
+    assert!(width.get() > narrow + 1.0);
+    assert_ne!(harness.png(), black);
+    assert_eq!(calls.get(), 3);
+    assert_eq!(idle.get(), 1);
+    harness.assert_matches_full_repaint();
+}
+
+const UNDEFINED_INK: ColorToken = ColorToken("undefined-canvas-ink");
+const MAGENTA: Color = Color::rgb(255, 0, 255);
+
+fn check_canvas_token(inherited: bool, cached: bool) {
+    let color = RwSignal::new(if cached {
+        ColorValue::from(MAGENTA)
+    } else {
+        ColorValue::from(UNDEFINED_INK)
+    });
+    let read = color.clone();
+    let calls = Rc::new(Cell::new(0));
+    let recorded = Rc::clone(&calls);
+    let mut harness = Harness::new(32.0, 32.0, 1.0, move || {
+        let view = canvas(move |p| {
+            recorded.set(recorded.get() + 1);
+            assert_eq!(
+                recorded.get(),
+                1,
+                "a cached drawing does not need recording again"
+            );
+            p.fill_rect(Rect::new(0.0, 0.0, 32.0, 32.0), Corners::ZERO, p.color());
+        })
+        .width(px(32.0))
+        .height(px(32.0));
+        if inherited {
+            panel().text_color(move || read.get()).child(view)
+        } else {
+            panel().child(view.text_color(move || read.get()))
+        }
+    });
+    harness.frame();
+    harness.settle();
+    if cached {
+        assert_eq!(harness.pixel(5, 5), Some([255, 0, 255, 255]));
+        color.set(UNDEFINED_INK.into());
+        assert!(!harness.frame().layout_ran);
+    }
+    assert_eq!(harness.pixel(5, 5), Some([255, 0, 255, 255]));
+    assert_eq!(calls.get(), 1);
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    should_panic(expected = "the theme defines no color token named \"undefined-canvas-ink\"")
+)]
+fn a_canvas_checks_its_own_text_token_when_painting() {
+    check_canvas_token(false, false);
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    should_panic(expected = "the theme defines no color token named \"undefined-canvas-ink\"")
+)]
+fn a_canvas_checks_the_inherited_text_token_when_painting() {
+    check_canvas_token(true, false);
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    should_panic(expected = "the theme defines no color token named \"undefined-canvas-ink\"")
+)]
+fn a_canvas_checks_the_inherited_text_token_even_for_identical_cached_ink() {
+    check_canvas_token(true, true);
+}
+
+#[test]
+fn a_canvas_can_ignore_an_undefined_text_token_until_it_uses_color() {
+    let color = RwSignal::new(ColorValue::from(UNDEFINED_INK));
+    let use_ink = RwSignal::new(false);
+    let calls = Rc::new(Cell::new(0));
+    let (read, enabled, count) = (color.clone(), use_ink.clone(), Rc::clone(&calls));
+    let mut harness = Harness::new(32.0, 32.0, 1.0, move || {
+        panel().text_color(move || read.get()).child(
+            canvas(move |p| {
+                count.set(count.get() + 1);
+                let ink = if enabled.get() { p.color() } else { INK };
+                p.fill_rect(Rect::new(0.0, 0.0, 32.0, 32.0), Corners::ZERO, ink);
+            })
+            .width(px(32.0))
+            .height(px(32.0)),
+        )
+    });
+    harness.frame();
+    harness.settle();
+    assert!(inked(&harness, 5, 5));
+    color.set(Color::BLACK.into());
+    assert!(!harness.frame().layout_ran);
+    assert_eq!(calls.get(), 1);
+    use_ink.set(true);
+    assert!(!harness.frame().layout_ran);
+    harness.settle();
+    assert_eq!(harness.pixel(5, 5), Some([0, 0, 0, 255]));
+    let active = calls.get();
+    color.set(INK.into());
+    assert!(!harness.frame().layout_ran);
+    assert_eq!(calls.get(), active + 1);
+    assert!(inked(&harness, 5, 5));
+    harness.assert_matches_full_repaint();
 }

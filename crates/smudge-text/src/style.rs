@@ -1,15 +1,16 @@
-//! The text style that widgets inherit through reactive context.
-//!
-//! There is no cascade: a widget that wants something other than the ambient
-//! style states it explicitly at mount. The style is provided under the
-//! current reactive owner with [`provide_text_style`] and read by descendants
-//! with [`current_text_style`].
+//! Shaping properties shared by the text widgets and low-level layouts.
 
-use parley::FontWeight;
-use smudge_core::reactive::{provide_context, use_context};
+use std::borrow::Cow;
+
+use parley::{FontFamilyName, FontWeight, GenericFamily};
+use smudge_core::style::{ComputedText, FontFamily};
 use smudge_core::theme::{ColorToken, ColorValue};
 
-/// How a text widget lays out and paints its text.
+/// Font and color settings for shaping and painting text.
+///
+/// Build these from a widget's inherited style with
+/// `TextStyle::from(cx.text())`. An unset family uses the build's default
+/// font stack, including registered application fonts in an app-only build.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextStyle {
     /// The font family to resolve, named or generic.
@@ -18,6 +19,8 @@ pub struct TextStyle {
     pub size: f32,
     /// The weight the family is matched with.
     pub weight: FontWeight,
+    /// Whether to prefer an italic face.
+    pub italic: bool,
     /// The line height as a multiple of the font size.
     pub line_height: f32,
     /// The color the glyphs paint with, which may name a theme token and
@@ -48,18 +51,74 @@ pub(crate) fn is_default_family(family: &parley::FontFamily<'_>) -> bool {
     }
 }
 
-/// Whether a binding can keep a family without changing shaping or warnings.
-pub(crate) fn same_family(
-    a: &parley::FontFamily<'static>,
-    b: &parley::FontFamily<'static>,
-) -> bool {
-    a == b && is_default_family(a) == is_default_family(b)
+fn family_name(family: &FontFamily) -> FontFamilyName<'_> {
+    match family {
+        FontFamily::Named(name) => FontFamilyName::named(name),
+        FontFamily::Serif => GenericFamily::Serif.into(),
+        FontFamily::SansSerif => GenericFamily::SansSerif.into(),
+        FontFamily::Monospace => GenericFamily::Monospace.into(),
+        FontFamily::SystemUi => GenericFamily::SystemUi.into(),
+    }
+}
+
+impl From<&ComputedText> for TextStyle {
+    fn from(text: &ComputedText) -> Self {
+        let mut style = Self::default();
+        style.update(text);
+        style
+    }
 }
 
 impl TextStyle {
-    /// Like equality, but also preserves whether its family came from the default.
-    pub(crate) fn same_for_layout(&self, other: &Self) -> bool {
-        self == other && is_default_family(&self.family) == is_default_family(&other.family)
+    /// The requested slant for face matching and synthetic styling.
+    pub(crate) fn slant(&self) -> parley::FontStyle {
+        if self.italic {
+            parley::FontStyle::Italic
+        } else {
+            parley::FontStyle::Normal
+        }
+    }
+
+    /// Takes a computed style, returning whether the text needs reshaping.
+    /// A color change alone keeps the font stack and all measured geometry.
+    pub(crate) fn update(&mut self, text: &ComputedText) -> bool {
+        self.color = text.color.into();
+        let weight = FontWeight::new(f32::from(text.weight));
+        let same_family = match (&self.family, text.family.as_deref()) {
+            (family, None) => is_default_family(family),
+            (parley::FontFamily::List(Cow::Owned(names)), Some(families)) => {
+                names.len() == families.len()
+                    && names
+                        .iter()
+                        .zip(families)
+                        .all(|(name, family)| *name == family_name(family))
+            }
+            _ => false,
+        };
+        if same_family
+            && self.size == text.size
+            && self.weight == weight
+            && self.italic == text.italic
+            && self.line_height == text.line_height
+        {
+            return false;
+        }
+        if !same_family {
+            self.family = match text.family.as_deref() {
+                Some(families) => parley::FontFamily::List(Cow::Owned(
+                    families
+                        .iter()
+                        .map(|family| family_name(family).into_owned())
+                        .collect(),
+                )),
+                None => default_family(crate::BUILT_IN_FONTS),
+            };
+        }
+        self.size = text.size;
+        self.weight = weight;
+        self.italic = text.italic;
+        self.line_height = text.line_height;
+        true
     }
 }
 
@@ -89,22 +148,9 @@ impl Default for TextStyle {
             family: default_family(crate::BUILT_IN_FONTS),
             size: 14.0,
             weight: FontWeight::NORMAL,
+            italic: false,
             line_height: 1.3,
             color: ColorValue::Token(ColorToken::TEXT),
         }
     }
-}
-
-/// Provides the text style that widgets created under the current owner read.
-///
-/// A later call on an ancestor does not reach widgets that already read the
-/// style, because text styles are read once at mount.
-pub fn provide_text_style(style: TextStyle) {
-    provide_context(style);
-}
-
-/// Returns the text style of the closest ancestor that called
-/// [`provide_text_style`], or [`TextStyle::default`] when none did.
-pub fn current_text_style() -> TextStyle {
-    use_context::<TextStyle>().unwrap_or_default()
 }

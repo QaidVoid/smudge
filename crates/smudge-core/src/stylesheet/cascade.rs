@@ -8,14 +8,17 @@ mod values;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
 
+use crate::animation::TextPaint;
 use crate::geometry::Color;
-use crate::style::{PropSet, Style, StyleField, WritingDirection};
+use crate::style::{ComputedText, PropSet, Style, StyleField, WritingDirection};
 use crate::theme::{ColorToken, ColorValue, Theme};
 use crate::tree::WidgetId;
 use crate::tree::interaction::Interaction;
-use crate::variants::Variants;
+use crate::variants::{StylePatch, Variants};
 
+use super::Ink;
 use super::color::CssColor;
 use super::media::MediaEnvironment;
 use super::property::{CssLength, CssValue, Property, invalid_at_computed_value, parse_property};
@@ -30,6 +33,9 @@ pub(crate) use matcher::state_bits;
 pub(crate) struct Cascade {
     index: index::Index,
     matches: HashMap<WidgetId, Matched>,
+    /// Contextual paints that `inherit` must follow, even across nodes
+    /// without a transition of their own.
+    ink: RefCell<HashMap<WidgetId, Rc<TextPaint>>>,
     warned: RefCell<HashSet<u64>>,
 }
 
@@ -53,11 +59,15 @@ struct Matched {
 }
 
 pub(crate) struct CascadeResult {
+    pub(crate) text_paint: Option<Rc<TextPaint>>,
+    pub(crate) ink_changed: bool,
     pub(crate) style: Option<Style>,
     pub(crate) theme: Theme,
 }
 
 pub(crate) struct Parent<'a> {
+    pub(crate) id: WidgetId,
+    pub(crate) text: &'a ComputedText,
     pub(crate) style: &'a Style,
     pub(crate) direction: WritingDirection,
     pub(crate) theme: &'a Theme,
@@ -73,18 +83,86 @@ struct Computed<'a> {
 }
 
 fn cascade_color(value: ColorValue, theme: &Theme) -> Color {
-    match value {
-        ColorValue::Literal(color) => color,
-        ColorValue::Token(token) => theme.lookup_color(token, false),
+    value.provisional(theme)
+}
+
+#[derive(Default)]
+struct Sources<'a> {
+    color: Option<&'a Declaration>,
+    background: Option<&'a Declaration>,
+    border: Option<&'a Declaration>,
+}
+
+impl Sources<'_> {
+    fn clear(&mut self, fields: PropSet) {
+        if fields.contains(StyleField::TextColor) {
+            self.color = None;
+        }
+        if fields.contains(StyleField::Background) {
+            self.background = None;
+        }
+        if fields.contains(StyleField::BorderColor) {
+            self.border = None;
+        }
     }
 }
 
 impl Computed<'_> {
-    fn apply(&self, style: &mut Style, decl: &Declaration) {
-        let apply = |style: &mut Style, decl: &Declaration| {
+    fn ink(
+        &self,
+        source: Option<&Declaration>,
+        value: Option<ColorValue>,
+        theme: &Theme,
+        owner: WidgetId,
+        inherited: impl FnOnce() -> Ink,
+    ) -> Ink {
+        if let Some(ColorValue::Token(token)) = value {
+            return tokens::token_ink(theme, token, owner);
+        }
+        let Some(source) = source else {
+            return Ink::Independent;
+        };
+        let system = [self.context.accent, self.context.accent_text];
+        match &source.value {
+            CssValue::Inherit => inherited(),
+            CssValue::Color(color) => Ink::color(color, owner, system).0,
+            CssValue::Deferred(text) => {
+                if let Some(values) = self.resolved_variables.get(&std::ptr::from_ref(source)) {
+                    for (_, value) in values {
+                        match value {
+                            CssValue::Inherit => return inherited(),
+                            CssValue::Color(color) => {
+                                let (ink, context) = Ink::color(color, owner, system);
+                                return ink.substituted(
+                                    text,
+                                    theme.scope(),
+                                    context,
+                                    None,
+                                    None,
+                                    source.property == Property::Border,
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Ink::Independent
+            }
+            _ => Ink::Independent,
+        }
+    }
+
+    fn apply<'a>(&self, style: &mut Style, decl: &'a Declaration, sources: &mut Sources<'a>) {
+        let mut apply = |style: &mut Style, concrete: &Declaration| {
+            match concrete.property {
+                Property::Color => sources.color = Some(decl),
+                Property::BackgroundColor => sources.background = Some(decl),
+                Property::BorderColor => sources.border = Some(decl),
+                _ => {}
+            }
             values::apply(
                 style,
-                decl,
+                concrete,
                 self.initial,
                 self.parent,
                 self.parent_direction,
@@ -106,11 +184,28 @@ impl Computed<'_> {
 }
 
 pub(crate) struct Inline<'a> {
+    pub(crate) sample: &'a dyn Fn(&Style, Color, &Ink) -> Color,
+    pub(crate) previous: &'a Theme,
     pub(crate) style: &'a Style,
     pub(crate) fields: PropSet,
     pub(crate) variants: &'a Variants,
     pub(crate) state: Interaction,
     pub(crate) direction: WritingDirection,
+}
+
+impl Inline<'_> {
+    fn patches(&self) -> [Option<&StylePatch>; 7] {
+        let variants = self.variants;
+        [
+            None,
+            variants.hovered.as_ref(),
+            variants.drop.as_ref(),
+            variants.invalid.as_ref(),
+            variants.focused.as_ref(),
+            variants.pressed.as_ref(),
+            variants.disabled.as_ref(),
+        ]
+    }
 }
 
 /// The tree can retain selector metadata without a registered stylesheet.
@@ -129,6 +224,7 @@ pub(crate) trait StyleEngine {
     fn can_animate(&self, node: &Subject<'_>, dynamic: &[&'static str]) -> bool;
     fn wants_state(&self, id: WidgetId, node: &Subject<'_>, states: u8) -> bool;
     fn inherits(&self, id: WidgetId) -> bool;
+    fn text_ink(&self, id: WidgetId) -> Ink;
     fn compute_matches<'a>(
         &self,
         id: WidgetId,
@@ -195,6 +291,7 @@ impl StyleEngine for Cascade {
 
     fn forget(&mut self, id: WidgetId) {
         self.matches.remove(&id);
+        self.ink.get_mut().remove(&id);
     }
 
     fn active(&self) -> bool {
@@ -226,6 +323,14 @@ impl StyleEngine for Cascade {
             .is_some_and(|matched| matched.inherits)
     }
 
+    fn text_ink(&self, id: WidgetId) -> Ink {
+        self.ink
+            .borrow()
+            .get(&id)
+            .map(|paint| paint.text.clone())
+            .unwrap_or_default()
+    }
+
     fn compute_matches<'a>(
         &self,
         id: WidgetId,
@@ -249,7 +354,7 @@ impl StyleEngine for Cascade {
         parent: Option<Parent<'_>>,
         system: &Theme,
     ) -> CascadeResult {
-        self.resolve_matched(self.matches.get(&id), inline, parent, system, true)
+        self.resolve_matched(self.matches.get(&id), inline, parent, system, Some(id))
     }
 
     fn resolve_with_lookup<'a>(
@@ -261,7 +366,7 @@ impl StyleEngine for Cascade {
         lookup: &dyn Fn(WidgetId) -> Option<Subject<'a>>,
     ) -> CascadeResult {
         let matched = self.prepare(self.compute_matches(id, lookup));
-        self.resolve_matched(matched.as_ref(), inline, parent, system, false)
+        self.resolve_matched(matched.as_ref(), inline, parent, system, None)
     }
 }
 
@@ -312,20 +417,60 @@ impl Cascade {
         }
     }
 
+    /// Retains one shared snapshot only while the winning declarations
+    /// use live ink. Hypothetical hover geometry never updates the cache.
+    fn resolved(
+        &self,
+        id: Option<WidgetId>,
+        style: Option<Style>,
+        theme: Theme,
+        paint: TextPaint,
+    ) -> CascadeResult {
+        let mut result = CascadeResult {
+            style,
+            theme,
+            text_paint: None,
+            ink_changed: false,
+        };
+        if let Some(id) = id {
+            let mut ink = self.ink.borrow_mut();
+            if paint == TextPaint::default() {
+                result.ink_changed = ink.remove(&id).is_some();
+            } else if let Some(old) = ink.get(&id)
+                && **old == paint
+            {
+                result.text_paint = Some(old.clone());
+            } else {
+                let next = Rc::new(paint);
+                ink.insert(id, next.clone());
+                result.text_paint = Some(next);
+                result.ink_changed = true;
+            }
+        }
+        result
+    }
+
     fn resolve_matched<'a>(
         &'a self,
         matched: Option<&Matched>,
         inline: Inline<'_>,
         parent: Option<Parent<'_>>,
         system: &Theme,
-        diagnostics: bool,
+        id: Option<WidgetId>,
     ) -> CascadeResult {
+        let diagnostics = id.is_some();
         let inherited = parent.as_ref().map_or(system, |parent| parent.theme);
-        if matched.is_none() && !inherited.scope().contextual_raw {
-            return CascadeResult {
-                style: None,
-                theme: inherited.clone(),
-            };
+        let parent_id = parent.as_ref().map(|parent| parent.id);
+        let inherited_ink = |field: fn(&TextPaint) -> &Ink| {
+            parent_id
+                .and_then(|id| self.ink.borrow().get(&id).map(|paint| field(paint).clone()))
+                .unwrap_or_default()
+        };
+        if matched.is_none()
+            && !inherited.scope().contextual_raw
+            && inherited.scope().text_tokens.is_empty()
+        {
+            return self.resolved(id, None, inherited.clone(), TextPaint::default());
         }
         let empty = Matched::default();
         let matched = matched.unwrap_or(&empty);
@@ -336,18 +481,22 @@ impl Cascade {
                 .all(|&r| self.index.get(r).core_default());
         let active = state_bits(inline.state);
         let initial = Style::default();
-        let (parent, parent_direction) = parent.map_or((&initial, inline.direction), |parent| {
-            (parent.style, parent.direction)
-        });
-        let inherited_color = parent
-            .paint
-            .text_color
-            .map_or(Color::BLACK, |value| cascade_color(value, inherited));
+        let initial_text = ComputedText::initial(system);
+        let (parent, parent_direction, parent_text) = parent
+            .map_or((&initial, inline.direction, &initial_text), |parent| {
+                (parent.style, parent.direction, parent.text)
+            });
+        let inherited_color = parent_text.color;
         let mut winners = tokens::Winners::default();
         let mut deferred = Vec::new();
+        let mut captures = matches!(inline.style.text.color, Some(ColorValue::Token(_)));
         let mut accept = |decl: &'a Declaration| match &decl.property {
             Property::Custom(name) if !palette_only => winners.record(name, decl),
-            _ if matches!(decl.value, CssValue::Deferred(_)) => deferred.push(decl),
+            Property::Color if matches!(decl.value, CssValue::ColorToken(_)) => captures = true,
+            _ if matches!(decl.value, CssValue::Deferred(_)) => {
+                captures |= decl.property == Property::Color;
+                deferred.push(decl);
+            }
             _ => {}
         };
         for &r in &matched.rows {
@@ -370,13 +519,27 @@ impl Cascade {
                 }
             }
         }
-        let build_scope = |color, dependencies: &[bool], rows: &mut [_]| {
-            let sample = |i: usize| {
-                if dependencies.get(i) == Some(&true) {
-                    inherited_color
-                } else {
-                    color
+        let owner = id.unwrap_or_default();
+        let incoming = parent_id.unwrap_or_default();
+        if !captures && active != 0 && !winners.rows.is_empty() {
+            captures = inline
+                .patches()
+                .into_iter()
+                .skip(1)
+                .enumerate()
+                .any(|(bit, patch)| {
+                    active & (1 << bit) != 0
+                        && patch.is_some_and(|p| p.fields().contains(StyleField::TextColor))
+                });
+        }
+        let provisional = if captures { incoming } else { owner };
+        let build_scope = |rows: &mut [_], local: Option<(Color, &[bool], &Theme)>| {
+            let sample = |i: usize| match local {
+                None => (inherited_color, provisional, inline.previous),
+                Some((_, dependencies, first)) if dependencies[i] => {
+                    (inherited_color, incoming, first)
                 }
+                Some((color, ..)) => (color, owner, inline.previous),
             };
             tokens::apply(inherited, system, sample, rows, |decl, reason| {
                 if diagnostics {
@@ -384,7 +547,7 @@ impl Cascade {
                 }
             })
         };
-        let (mut theme, contextual) = build_scope(inherited_color, &[], &mut winners.rows);
+        let (mut theme, contextual) = build_scope(&mut winners.rows, None);
         theme.set_current(inherited_color);
         let resolved_variables = self.resolve_variables(&deferred, &theme, diagnostics);
         let mut computed = Computed {
@@ -396,38 +559,72 @@ impl Cascade {
             context: values::Context {
                 direction: inline.direction,
                 current: inherited_color,
+                initial_color: initial_text.color,
+                em: parent_text.size,
                 accent: system.lookup_color(ColorToken::ACCENT, false),
                 accent_text: system.lookup_color(ColorToken::ACCENT_TEXT, false),
             },
         };
-        let mut colors = Style::default();
-        colors.paint.text_color = inline.style.paint.text_color;
-        let source = self.walk(matched, &inline, active, &mut colors, &computed, true);
-        let color = colors.paint.text_color;
-        computed.context.current = color.map_or(Color::BLACK, |value| cascade_color(value, &theme));
+        let mut colors = inline.style.clone();
+        let source = self
+            .walk(matched, &inline, active, &mut colors, &computed, true)
+            .color;
+        let color = colors.text.color;
+        computed.context.em = colors.computed_size(parent_text.size);
+        let target = color.map_or(inherited_color, |value| cascade_color(value, &theme));
+        let text = if color.is_some() {
+            computed.ink(source, color, &theme, incoming, || Ink::Independent)
+        } else {
+            Ink::Independent
+        };
+        computed.context.current = (inline.sample)(&colors, target, &text);
         let contextual_variables;
-        if contextual && computed.context.current != inherited_color {
-            let dependencies = winners.color_dependencies(color, source, &theme);
-            theme = build_scope(computed.context.current, &dependencies, &mut winners.rows).0;
-            contextual_variables = self.resolve_variables(&deferred, &theme, diagnostics);
-            computed.resolved_variables = &contextual_variables;
+        if contextual && (color.is_some() || captures) {
+            let dependencies = winners.color_dependencies(color, color.and(source), &theme);
+            if !dependencies.iter().all(|&used| used) {
+                theme = build_scope(
+                    &mut winners.rows,
+                    Some((computed.context.current, &dependencies, &theme)),
+                )
+                .0;
+                if computed.context.current != inherited_color {
+                    contextual_variables = self.resolve_variables(&deferred, &theme, diagnostics);
+                    computed.resolved_variables = &contextual_variables;
+                }
+            }
         }
         theme.set_current(computed.context.current);
         let mut style = inline.style.clone();
-        self.walk(matched, &inline, active, &mut style, &computed, false);
-        style.paint.text_color = match color {
+        let sources = self.walk(matched, &inline, active, &mut style, &computed, false);
+        style.text.size = colors.text.size;
+        style.font_size_in_em = colors.font_size_in_em;
+        style.paint.transition = colors.paint.transition;
+        style.text.color = match color {
             Some(ColorValue::Token(token))
-                if theme.scope().contextual_raw
-                    && theme.lookup_color(token, false) != computed.context.current =>
+                if theme.scope().contextual_raw && theme.lookup_color(token, false) != target =>
             {
-                Some(ColorValue::Literal(computed.context.current))
+                Some(ColorValue::Literal(target))
             }
             _ => color,
         };
-        CascadeResult {
-            style: Some(style),
-            theme,
-        }
+        let text_paint = TextPaint {
+            text,
+            background: computed.ink(
+                sources.background,
+                style.paint.background,
+                &theme,
+                owner,
+                || inherited_ink(|paint| &paint.background),
+            ),
+            border: computed.ink(
+                sources.border,
+                style.paint.border_color,
+                &theme,
+                owner,
+                || inherited_ink(|paint| &paint.border),
+            ),
+        };
+        self.resolved(id, Some(style), theme, text_paint)
     }
 
     fn resolve_variables(
@@ -468,64 +665,56 @@ impl Cascade {
         active: u8,
         style: &mut Style,
         computed: &Computed<'_>,
-        colors_only: bool,
-    ) -> Option<&Declaration> {
-        let mut source = None;
-        let variants = inline.variants;
-        let patches = [
-            None,
-            variants.hovered.as_ref(),
-            variants.drop.as_ref(),
-            variants.invalid.as_ref(),
-            variants.focused.as_ref(),
-            variants.pressed.as_ref(),
-            variants.disabled.as_ref(),
-        ];
+        text_context: bool,
+    ) -> Sources<'_> {
+        let in_pass = |decl: &Declaration| {
+            matches!(
+                decl.property,
+                Property::Color | Property::FontSize | Property::Transition
+            ) == text_context
+        };
+        let mut sources = Sources::default();
+        let patches = inline.patches();
         let mut lo = 0;
         for (layer, (hi, patch)) in matched.ends.iter().copied().zip(patches).enumerate() {
             for &r in &matched.rows[lo..hi] {
                 let row = self.index.get(r);
                 if row.states & active == row.states {
-                    for decl in row.declarations().iter().filter(|decl| {
-                        !decl.important && (decl.property == Property::Color) == colors_only
-                    }) {
-                        computed.apply(style, decl);
-                        source = Some(decl);
+                    for decl in row
+                        .declarations()
+                        .iter()
+                        .filter(|decl| !decl.important && in_pass(decl))
+                    {
+                        computed.apply(style, decl, &mut sources);
                     }
                 }
             }
             lo = hi;
             if layer == 0 {
-                if colors_only {
-                    if inline.fields.contains(StyleField::TextColor) {
-                        style.paint.text_color = inline.style.paint.text_color;
-                        source = None;
-                    }
-                } else {
-                    inline.fields.apply(style, inline.style);
-                }
+                inline.fields.apply(style, inline.style);
+                sources.clear(inline.fields);
             } else if active & (1 << (layer - 1)) != 0
                 && let Some(patch) = patch
-                && (!colors_only || patch.fields().contains(StyleField::TextColor))
             {
                 patch.apply(style);
-                source = None;
+                sources.clear(patch.fields());
             }
         }
         for origin in [2, 1] {
             for &r in &matched.rows {
                 let row = self.index.get(r);
                 if row.origin() == origin && row.states & active == row.states {
-                    for decl in row.declarations().iter().filter(|decl| {
-                        decl.important && (decl.property == Property::Color) == colors_only
-                    }) {
-                        computed.apply(style, decl);
-                        source = Some(decl);
+                    for decl in row
+                        .declarations()
+                        .iter()
+                        .filter(|decl| decl.important && in_pass(decl))
+                    {
+                        computed.apply(style, decl, &mut sources);
                     }
                 }
             }
         }
-        source
+        sources
     }
 }
 

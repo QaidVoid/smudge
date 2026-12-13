@@ -663,3 +663,73 @@ fn an_active_word_selection_does_not_reuse_mask_bytes_after_unmasking() {
         "unmasked range uses old bullet bytes: {selection:?}"
     );
 }
+
+fn restored_vertical_target(redo: bool, resize: bool) {
+    let text = if resize {
+        "0123456789\n0123456789\n0123456789"
+    } else {
+        "0123456789\n0\n0123456789"
+    };
+    let editor = editor_with(text);
+    let mut style = crate::TextStyle {
+        family: crate::GenericFamily::Monospace.into(),
+        size: 12.0,
+        ..crate::TextStyle::default()
+    };
+    editor.set_style(&style);
+    if redo {
+        editor.insert("!");
+    }
+    editor.set_caret_range(super::CaretRange::at(6));
+    editor.move_down();
+    let saved = editor.caret_range();
+    let saved_text = editor.text();
+    assert_eq!(saved.caret, if resize { 17 } else { 12 });
+
+    if redo {
+        editor.undo();
+    } else {
+        editor.insert("!");
+    }
+    if resize {
+        style.size = 24.0;
+    } else {
+        style.color = smudge_core::geometry::Color::BLACK.into();
+    }
+    editor.set_style(&style);
+    if redo {
+        editor.redo();
+    } else {
+        editor.undo();
+    }
+    assert_eq!(editor.text(), saved_text);
+    assert_eq!(editor.caret_range(), saved);
+    editor.move_down();
+    assert_eq!(editor.caret_range().caret, if resize { 28 } else { 19 });
+}
+
+#[test]
+fn undo_restores_a_vertical_target_only_when_its_metrics_still_match() {
+    restored_vertical_target(false, false);
+    restored_vertical_target(false, true);
+}
+
+#[test]
+fn redo_restores_a_vertical_target_only_when_its_metrics_still_match() {
+    restored_vertical_target(true, false);
+    restored_vertical_target(true, true);
+}
+
+#[test]
+fn recoloring_an_editor_preserves_its_target_across_a_short_line() {
+    let editor = editor_with("0123456789\n0\n0123456789");
+    editor.set_caret_range(super::CaretRange::at(6));
+    editor.move_down();
+    assert_eq!(editor.caret_range().caret, 12);
+    editor.set_style(&crate::TextStyle {
+        color: smudge_core::geometry::Color::BLACK.into(),
+        ..crate::TextStyle::default()
+    });
+    editor.move_down();
+    assert_eq!(editor.caret_range().caret, 19);
+}

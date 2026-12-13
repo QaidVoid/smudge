@@ -1,11 +1,12 @@
 //! Collapsible sections: toggling by press and by key, the content mounted
 //! only while open, and what a screen reader hears.
 
-use smudge_core::geometry::{Point, Size};
+use smudge_core::geometry::{Color, Point, Size};
 use smudge_core::input::Key;
 use smudge_core::reactive::RwSignal;
 use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::style::{Align, px};
+use smudge_core::stylesheet::Stylesheet;
 use smudge_core::theme::ColorScheme;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
@@ -73,6 +74,31 @@ fn window(open: bool) -> Harness {
     });
     harness.frame();
     harness
+}
+
+#[test]
+fn the_disclosure_triangle_tracks_its_own_computed_color() {
+    let mut harness = window(false);
+    for (css, color) in [
+        ("#233444", Color::rgb(35, 52, 68)),
+        ("#fa510e", Color::rgb(250, 81, 14)),
+    ] {
+        let sheet = Stylesheet::parse("triangle.css", &format!("* {{ color: {css} !important; }}"));
+        assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+        harness.app().add_stylesheet(sheet);
+        assert!(!harness.frame().layout_ran);
+        let mut triangle = None;
+        harness.app().visit_nodes(|_, name, rect| {
+            if name.ends_with("::Canvas") {
+                triangle = Some(rect);
+            }
+        });
+        let bounds = triangle.expect("the disclosure canvas is visible");
+        let x = ((bounds.x0 + bounds.x1) / 2.0) as u32;
+        let y = ((bounds.y0 + bounds.y1) / 2.0) as u32;
+        assert_eq!(harness.pixel(x, y), Some([color.r, color.g, color.b, 255]));
+        harness.assert_matches_full_repaint();
+    }
 }
 
 #[test]

@@ -11,7 +11,10 @@
 //! choices first and to the bundled face last, while the default text style
 //! names the bundled family directly, so it never depends on the host.
 
-use std::{cell::RefCell, collections::HashSet};
+use std::{
+    cell::{Cell, OnceCell, RefCell},
+    collections::HashSet,
+};
 
 use smudge_core::reactive::{Owner, RwSignal, prelude::*};
 
@@ -185,6 +188,26 @@ impl TextSystem {
         result.expect("with_current calls its closure once")
     }
 
+    /// Reads this thread's font revision for caches of shaped text.
+    /// A reactive read tracks font registration and changes to preferred
+    /// families, like [`crate::TextLayout::new`]. Replacing the installed
+    /// system does not invalidate existing layouts.
+    #[inline(never)]
+    pub fn font_generation() -> u64 {
+        FONT_NOTIFIER.with(|notifier| {
+            notifier
+                .get_or_init(|| new_font_generation(FONT_GENERATION.get()))
+                .get()
+        })
+    }
+
+    /// Current font revision without subscribing an editor's caller or
+    /// allocating a reactive owner for a standalone editor.
+    #[inline(never)]
+    pub(crate) fn font_generation_untracked() -> u64 {
+        FONT_GENERATION.get()
+    }
+
     /// The current thread's available font families, sorted by name.
     ///
     /// Includes bundled and application fonts, and system fonts when enabled.
@@ -194,7 +217,7 @@ impl TextSystem {
     ///
     /// Panics if called inside [`TextSystem::with`] on the same thread.
     pub fn family_names() -> Vec<String> {
-        let _ = font_generation();
+        let _ = Self::font_generation();
         let _ = CATALOG_INSTALL_REVISION.with(RwSignal::get);
         let mut names: Vec<String> = Self::with(|system| {
             system
@@ -405,36 +428,35 @@ const DEFAULT_GENERICS: [fontique::GenericFamily; 3] = [
 thread_local! {
     /// The system this thread owns, if it has one already.
     static CURRENT: RefCell<Option<TextSystem>> = const { RefCell::new(None) };
-    /// The count of font changes on this thread, in a signal under a root
-    /// owner of its own, so no unmounted widget takes it along.
-    static FONT_GENERATION: RwSignal<u64> = new_font_generation();
+    /// The count of font changes on this thread, even before any tracked read.
+    static FONT_GENERATION: Cell<u64> = const { Cell::new(0) };
+    /// The first tracked read creates a signal that outlives any one widget.
+    static FONT_NOTIFIER: OnceCell<RwSignal<u64>> = const { OnceCell::new() };
     /// Replacing the catalog updates inspector bindings without invalidating
     /// every mounted text layout in every app on this thread.
-    static CATALOG_INSTALL_REVISION: RwSignal<u64> = new_font_generation();
+    static CATALOG_INSTALL_REVISION: RwSignal<u64> = new_font_generation(0);
 }
 
 /// Creates the font generation signal under a root owner that is never
 /// cleaned up, because a cleanup at thread exit would reach the reactive
 /// runtime after it is gone.
-fn new_font_generation() -> RwSignal<u64> {
+fn new_font_generation(initial: u64) -> RwSignal<u64> {
     let owner = Owner::root();
-    let signal = owner.with(|| RwSignal::new(0));
+    let signal = owner.with(|| RwSignal::new(initial));
     std::mem::forget(owner);
     signal
-}
-
-/// Reads how many times this thread's fonts changed, tracking the read, so a
-/// text widget's binding reruns and lays its text out again when a font is
-/// registered or a family preferred.
-#[inline(never)]
-pub(crate) fn font_generation() -> u64 {
-    FONT_GENERATION.with(RwSignal::get)
 }
 
 /// Counts a change of this thread's fonts and wakes the text that reads it.
 #[inline(never)]
 fn bump_font_generation() {
-    FONT_GENERATION.with(|generation| generation.update(|count| *count += 1));
+    let next = FONT_GENERATION.get() + 1;
+    FONT_GENERATION.set(next);
+    FONT_NOTIFIER.with(|notifier| {
+        if let Some(signal) = notifier.get() {
+            signal.set(next);
+        }
+    });
 }
 
 /// Runs `f` once with the current thread's system, creating one on first

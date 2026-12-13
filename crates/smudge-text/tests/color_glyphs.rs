@@ -2,12 +2,13 @@
 //! harness.
 
 use insta::assert_binary_snapshot;
-use smudge_core::element::IntoElement;
+use smudge_core::element::Element;
 use smudge_core::geometry::Color;
 use smudge_core::reactive::RwSignal;
+use smudge_core::style::FontFamily;
 use smudge_core::style::px;
 use smudge_test::Harness;
-use smudge_text::{FontFamily, TextStyle, TextSystem, label, provide_text_style, text_area};
+use smudge_text::{TextSystem, label, text_area};
 
 /// A grinning face and a heart, both color glyphs in both test fonts.
 const EMOJI: &str = "\u{1F600}\u{2764}";
@@ -18,23 +19,20 @@ const STAR: &str = "\u{2B50}";
 
 /// Mounts `build` at scale one with only the bundled fonts and the given
 /// test font, which every text in the tree uses at 24 pixels.
-fn surface<E: IntoElement>(
+fn surface<W: smudge_core::widget::Widget + 'static>(
     font: &'static [u8],
     family: &'static str,
     width: f32,
     height: f32,
-    build: impl FnOnce() -> E,
+    build: impl FnOnce() -> Element<W>,
 ) -> Harness {
     let mut system = TextSystem::bundled_only();
     system.register_font(font).expect("the test font registers");
     system.install();
     let mut harness = Harness::new(width, height, 1.0, move || {
-        provide_text_style(TextStyle {
-            family: FontFamily::named(family),
-            size: 24.0,
-            ..TextStyle::default()
-        });
         build()
+            .font_family(FontFamily::named(family))
+            .font_size(24.0)
     });
     harness.frame();
     harness
@@ -149,12 +147,10 @@ fn a_sweep_gradient_turns_counter_clockwise_from_the_right() {
         .expect("the test font registers");
     system.install();
     let mut harness = Harness::new(96.0, 96.0, 1.0, || {
-        provide_text_style(TextStyle {
-            family: FontFamily::named(smudge_test::COLR_FAMILY),
-            size: 64.0,
-            ..TextStyle::default()
-        });
-        label(SWEEP).padding(px(8.0))
+        label(SWEEP)
+            .font_family(FontFamily::named(smudge_test::COLR_FAMILY))
+            .font_size(64.0)
+            .padding(px(8.0))
     });
     harness.frame();
     let painted: Vec<(u32, u32)> = (0..96)

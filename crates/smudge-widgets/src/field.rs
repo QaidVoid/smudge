@@ -4,13 +4,13 @@ use smudge_core::element::{Element, Value};
 use smudge_core::geometry::Size;
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{Memo, RwSignal, prelude::*};
-use smudge_core::style::{Align, Overflow, px};
+use smudge_core::style::{Align, ComputedText, Edges, Overflow, px};
 use smudge_core::theme::ColorToken;
 use smudge_core::tree::Dirty;
-use smudge_core::widget::{PaintCx, Panel, Widget};
-use smudge_text::{LabelExt, current_text_style, label};
+use smudge_core::widget::{MeasureInput, PaintCx, Panel, Widget, panel};
+use smudge_text::{LabelExt, label};
 
-use crate::{signal, stack};
+use crate::signal;
 
 /// A column containing a name, a control and a message line.
 ///
@@ -23,6 +23,29 @@ impl Widget for Field {
     fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
         Panel.paint(cx, out);
     }
+}
+
+/// The reserved height does not depend on the current message or its width.
+struct MessageLine(f32);
+
+impl Widget for MessageLine {
+    fn text_changed(&mut self, text: &ComputedText) -> Dirty {
+        let height = (text.size * text.line_height).ceil();
+        if self.0 == height {
+            return Dirty::Paint;
+        }
+        self.0 = height;
+        Dirty::Layout
+    }
+
+    fn measure(&mut self, _input: MeasureInput) -> Option<Size> {
+        Some(Size {
+            width: 0.0,
+            height: self.0,
+        })
+    }
+
+    fn paint(&self, _cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {}
 }
 
 #[derive(Default)]
@@ -99,16 +122,15 @@ pub fn field<W: Widget>(name: impl Into<String>, control: Element<W>) -> Element
                 }),
         )
         .child(
-            stack()
+            panel()
                 .align_self(Align::Stretch)
-                .height(|| {
-                    let style = current_text_style();
-                    px((style.size * style.line_height).ceil())
-                })
                 .shrink(0.0)
                 .overflow(Overflow::Clip)
+                .child(Element::new(MessageLine(0.0)))
                 .child(
                     label(move || text.with(|message| message.text.clone()))
+                        .absolute()
+                        .inset(Edges::all(px(0.0)))
                         .max_lines(Some(1))
                         .text_color(move || {
                             message.with(|message| {

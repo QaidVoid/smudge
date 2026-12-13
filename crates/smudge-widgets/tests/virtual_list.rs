@@ -18,7 +18,7 @@ use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::{TextSystem, label};
 
-use smudge_widgets::{ScrollExt, column, scroll, virtual_list};
+use smudge_widgets::{ScrollExt, column, scroll, virtual_lines, virtual_list};
 
 /// The height of one row, in logical pixels.
 const ROW_HEIGHT: f32 = 24.0;
@@ -325,6 +325,30 @@ fn a_row_height_that_is_not_positive_mounts_no_rows() {
             0,
             "a row height of {row_height} mounted rows"
         );
+    }
+}
+
+#[test]
+fn a_view_resumes_showing_lines_when_their_height_becomes_valid_again() {
+    TextSystem::bundled_only().install();
+    for width in [None, Some(px(300.0).into())] {
+        let stride = RwSignal::new(24.0);
+        let read = stride.clone();
+        let mut harness = Harness::new(300.0, 120.0, 1.0, move || {
+            virtual_lines(
+                || 50,
+                move || read.get(),
+                width,
+                |i| label(format!("Row {i}")),
+            )
+        });
+        for height in [24.0, f32::NAN, 0.0, 24.0] {
+            stride.set(height);
+            harness.frame();
+            harness.settle();
+            assert_eq!(!label_rows(&harness).is_empty(), height > 0.0);
+            harness.assert_matches_full_repaint();
+        }
     }
 }
 

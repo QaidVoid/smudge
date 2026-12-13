@@ -4,19 +4,20 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use smudge_core::element::IntoElement;
+use smudge_core::element::{Element, IntoElement};
 use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::input::{InputEvent, Key, Modifiers};
 use smudge_core::paint::{DisplayItem, PaintOp, PositionedGlyph};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode, TextAffinity, TextRun};
+use smudge_core::style::FontFamily;
 use smudge_core::style::{WritingDirection, px};
 use smudge_core::theme::ColorScheme;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::{
-    FontFamily, GenericFamily, LabelExt, RichTextExt, Span, SpanStyle, TextAreaExt, TextInputExt,
-    TextStyle, TextSystem, label, provide_text_style, rich_text, text_area, text_input,
+    GenericFamily, LabelExt, Span, SpanStyle, TextAreaExt, TextInputExt, TextSystem, label,
+    rich_text, text_area, text_input,
 };
 
 use WritingDirection::{LeftToRight as Ltr, RightToLeft as Rtl};
@@ -27,7 +28,11 @@ const PAD: f32 = 8.0;
 /// fields use.
 const BLINK: Duration = Duration::from_millis(530);
 
-fn surface<E: IntoElement>(width: f32, height: f32, build: impl FnOnce() -> E) -> Harness {
+fn surface<W: smudge_core::widget::Widget + 'static>(
+    width: f32,
+    height: f32,
+    build: impl FnOnce() -> Element<W>,
+) -> Harness {
     let mut system = TextSystem::bundled_only();
     let names = system
         .register_font(
@@ -40,11 +45,7 @@ fn surface<E: IntoElement>(width: f32, height: f32, build: impl FnOnce() -> E) -
         .expect("the registered family can be selected");
     system.install();
     Harness::new(width, height, 1.0, move || {
-        provide_text_style(TextStyle {
-            family: FontFamily::from(GenericFamily::SansSerif),
-            ..TextStyle::default()
-        });
-        build()
+        build().font_family(FontFamily::SansSerif)
     })
 }
 
@@ -666,7 +667,7 @@ fn mirrored_text_and_editing_snapshot() {
                 .writing_direction(direction)
                 .child(
                     label(title)
-                        .text_size(18.0)
+                        .font_size(18.0)
                         .text_color(Color::rgb(18, 39, 68)),
                 )
                 .child(
@@ -680,7 +681,7 @@ fn mirrored_text_and_editing_snapshot() {
                             },
                         ),
                     ]))
-                    .text_size(16.0),
+                    .font_size(16.0),
                 )
                 .child(
                     text_input(RwSignal::new(String::new()))

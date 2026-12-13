@@ -5,7 +5,7 @@
 //! a queue, and the frame applies them.
 
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -15,8 +15,9 @@ use crate::input::{Handled, ImePurpose, KeyEvent};
 use crate::paint::{External, ExternalId, ExternalTable, PaintOp};
 use crate::path::{Dash, Path, PathPaint, Stroke};
 use crate::semantics::{Role, Semantics, TextSelection};
-use crate::style::{Style, WritingDirection};
+use crate::style::{ComputedText, Style, WritingDirection};
 use crate::theme::Theme;
+use crate::tree::Dirty;
 
 /// The space a measure call offers on one axis, or the intrinsic size it asks
 /// for instead.
@@ -114,11 +115,25 @@ pub trait Widget: Any + type_name::TypeName {
     /// paint data here. The default does nothing.
     fn writing_direction_changed(&mut self, _direction: WritingDirection) {}
 
+    /// Receives the computed text style at mount and whenever it changes,
+    /// including the sampled color of a running transition. A change during
+    /// mounting can replace the initial inherited values before layout.
+    /// Missing tokens provisionally supply magenta until bindings settle.
+    /// Read [`PaintCx::text`] when painting to check the winning token.
+    ///
+    /// Return `Dirty::Layout` for changed text metrics and `Dirty::Paint` for
+    /// a color change. Widgets that only read text during paint can rely
+    /// on [`PaintCx::text`] instead. The default does nothing.
+    fn text_changed(&mut self, _text: &ComputedText) -> Dirty {
+        Dirty::Clean
+    }
+
     /// Whether this widget's paint reads its immediate parent's text color.
     ///
     /// Opting in populates [`PaintCx::parent_text_color`] and repaints the
     /// node when that value changes, including during a color transition.
-    /// The default is false.
+    /// The default is false. In debug builds, painting an opted-in widget
+    /// checks for a missing parent color token as [`PaintCx::text`] does.
     fn uses_parent_text_color(&self) -> bool {
         false
     }
@@ -327,12 +342,15 @@ pub struct PaintCx<'a> {
     pub content: Rect,
     /// The node's resolved style.
     pub style: &'a Style,
+    pub(crate) text: ComputedText,
+    pub(crate) text_read: Cell<bool>,
+    #[cfg(debug_assertions)]
+    pub(crate) missing_text: Option<crate::theme::ColorToken>,
     /// The logical direction used to project this node's style.
     pub writing_direction: crate::style::WritingDirection,
-    /// The direct paint parent's optional text color, sampled for this frame.
+    /// The direct paint parent's computed text color, sampled for this frame.
     /// Filled only when [`Widget::uses_parent_text_color`] opts in. An overlay
     /// root has no paint parent, even though events may bubble to its host.
-    /// When the parent has no explicit color, the child can use its own.
     pub parent_text_color: Option<crate::theme::ColorValue>,
     /// The theme that style values which name a token resolve against.
     pub theme: &'a Theme,
@@ -357,6 +375,23 @@ pub(crate) enum PaintExternals<'a> {
 }
 
 impl<'a> PaintCx<'a> {
+    /// The text properties for this paint, including the inherited and
+    /// animated text color. Reading them requests a repaint on a change.
+    ///
+    /// # Panics
+    ///
+    /// Panics in debug builds when the winning Rust text color names a
+    /// token absent from the theme where it was set. Release builds use
+    /// magenta for a missing color.
+    pub fn text(&self) -> &ComputedText {
+        #[cfg(debug_assertions)]
+        if let Some(token) = self.missing_text {
+            panic!("the theme defines no color token named {:?}", token.0);
+        }
+        self.text_read.set(true);
+        &self.text
+    }
+
     /// Returns the focused stop when it should display a keyboard focus ring.
     pub fn focused_stop(&self) -> Option<usize> {
         self.focused_stop
@@ -408,11 +443,25 @@ impl<'a> PaintCx<'a> {
         reduced_motion: bool,
         externals: &'a RefCell<ExternalTable>,
     ) -> Self {
+        let text = style.compute_text(&ComputedText::initial(theme), theme);
+        #[cfg(debug_assertions)]
+        let missing_text = match style.text.color {
+            Some(value @ crate::theme::ColorValue::Token(token))
+                if value.unresolved(text.color, theme) =>
+            {
+                Some(token)
+            }
+            _ => None,
+        };
         Self {
             rect,
             content,
             style,
             parent_text_color: None,
+            text,
+            text_read: Cell::new(false),
+            #[cfg(debug_assertions)]
+            missing_text,
             writing_direction: crate::style::WritingDirection::LeftToRight,
             theme,
             now,

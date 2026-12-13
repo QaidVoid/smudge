@@ -54,8 +54,9 @@ use crate::reactive::{
 };
 use crate::semantics::{Announcer, Checked, Role, SortDirection, ValueRange};
 use crate::style::{
-    Align, Direction, Display, EdgeValues, Edges, Justify, LayoutProps, Length, Overflow,
-    PaintProps, Position, PropSet, Shadow, Style, StyleField, Track, WritingDirection,
+    Align, Direction, Display, EdgeValues, Edges, FontFamilies, FontFamily, Justify, LayoutProps,
+    Length, Overflow, PaintProps, Position, PropSet, Shadow, Style, StyleField, Track,
+    WritingDirection,
 };
 use crate::theme::{
     ColorToken, ColorValue, CornerRadii, CornerValues, LengthValue, RadiusToken, RadiusValue,
@@ -195,6 +196,7 @@ macro_rules! static_values {
 
 static_values!(
     ColorValue,
+    FontFamily,
     RadiusValue,
     CornerRadii,
     CornerValues,
@@ -382,6 +384,37 @@ impl<F: Fn() -> T + 'static, T: 'static> From<F> for Value<T> {
     }
 }
 
+/// A fixed or reactive font size for [`Element::font_size`]. Pass a
+/// number of logical pixels, a length, or a closure returning either.
+pub struct FontSize(Value<Length>);
+
+impl From<f32> for FontSize {
+    fn from(size: f32) -> Self {
+        Self(Value::Static(Length::px(size)))
+    }
+}
+
+impl From<Length> for FontSize {
+    fn from(size: Length) -> Self {
+        Self(Value::Static(size))
+    }
+}
+
+impl<F: Fn() -> T + 'static, T: Into<Length> + 'static> From<F> for FontSize {
+    fn from(get: F) -> Self {
+        Self(Value::from(move || get().into()))
+    }
+}
+
+impl<T: Into<Length> + 'static> From<Value<T>> for FontSize {
+    fn from(size: Value<T>) -> Self {
+        Self(match size {
+            Value::Static(size) => Value::Static(size.into()),
+            Value::Dynamic(get) => Value::Dynamic(Rc::new(move || get().into())),
+        })
+    }
+}
+
 /// Installs a binding's effect inside a node's owner and returns its handle.
 type Install = Box<dyn FnOnce(WidgetId, &UpdateQueue) -> RenderEffect>;
 
@@ -444,6 +477,11 @@ enum Prop {
     BorderColor,
     BorderDash,
     TextColor,
+    FontSize,
+    FontFamily,
+    FontWeight,
+    Italic,
+    LineHeight,
     Radius,
     Underline,
     Opacity,
@@ -489,6 +527,11 @@ impl Prop {
             Self::BorderColor => StyleField::BorderColor,
             Self::BorderDash => StyleField::BorderDash,
             Self::TextColor => StyleField::TextColor,
+            Self::FontSize => StyleField::FontSize,
+            Self::FontFamily => StyleField::FontFamily,
+            Self::FontWeight => StyleField::FontWeight,
+            Self::Italic => StyleField::Italic,
+            Self::LineHeight => StyleField::LineHeight,
             Self::Underline => StyleField::Underline,
             Self::Opacity => StyleField::Opacity,
             Self::Radius => StyleField::CornerRadius,
@@ -540,6 +583,23 @@ impl Binding {
                     let queue = queue.clone();
                     queue.push(Box::new(move |tree| {
                         tree.apply_paint(id, move |paint| write(paint, value));
+                    }));
+                })
+            }),
+        }
+    }
+
+    /// A binding that writes one text property.
+    fn text<T: 'static>(prop: Prop, get: Rc<dyn Fn() -> T>, write: fn(&mut Style, T)) -> Binding {
+        Binding {
+            key: Some(Key::Style(prop)),
+            install: Box::new(move |id, queue| {
+                let queue = queue.clone();
+                RenderEffect::new_unwrapped(move || {
+                    let value = get();
+                    let queue = queue.clone();
+                    queue.push(Box::new(move |tree| {
+                        tree.apply_text(id, move |text| write(text, value));
                     }));
                 })
             }),
@@ -1357,6 +1417,21 @@ impl<W: Widget> Element<W> {
         self
     }
 
+    /// Writes one text property, or records a binding for it.
+    fn text_value<T: 'static>(
+        mut self,
+        prop: Prop,
+        value: impl Into<Value<T>>,
+        write: fn(&mut Style, T),
+    ) -> Self {
+        self.replace_binding(prop);
+        match value.into() {
+            Value::Static(value) => write(&mut self.style, value),
+            Value::Dynamic(get) => self.bindings.push(Binding::text(prop, get, write)),
+        }
+        self
+    }
+
     /// Sets the width. This takes part in layout.
     pub fn width(self, width: impl Into<Value<Length>>) -> Self {
         self.layout_value(Prop::Width, width, |layout, width| layout.width = width)
@@ -1900,16 +1975,55 @@ impl<W: Widget> Element<W> {
         })
     }
 
-    /// Sets the color a widget's text paints with. This repaints the node
-    /// without laying it out again.
-    ///
-    /// Widgets that show text read it; widgets without text ignore it. The
-    /// color can be a [`Color`] or a
-    /// [`ColorToken`]. A token resolves against the
-    /// theme that is current when the node paints.
+    /// Sets the text color for this node and its inheriting descendants.
+    /// A token resolves in this node's theme. Changing color alone does
+    /// not invalidate text measurements.
     pub fn text_color(self, color: impl Into<Value<ColorValue>>) -> Self {
-        self.paint_value(Prop::TextColor, color, |paint, color| {
-            paint.text_color = Some(color)
+        self.text_value(Prop::TextColor, color, |style, color| {
+            style.text.color = Some(color)
+        })
+    }
+
+    /// Sets a family or an ordered list of fallback families to inherit.
+    ///
+    /// ```
+    /// use smudge_core::style::{FontFamilies, FontFamily};
+    /// use smudge_core::widget::panel;
+    ///
+    /// let families = FontFamilies::from([FontFamily::named("Example"), FontFamily::SansSerif]);
+    /// let article = panel().font_family(families);
+    /// ```
+    pub fn font_family<T: Into<FontFamilies> + 'static>(self, family: impl Into<Value<T>>) -> Self {
+        self.text_value(Prop::FontFamily, family, |style, family| {
+            style.text.family = Some(family.into())
+        })
+    }
+
+    /// Sets the inherited font size. A number is in logical pixels.
+    /// An `em` length is relative to the parent's computed size. Other
+    /// units besides `px` and `em` inherit unchanged.
+    pub fn font_size(self, size: impl Into<FontSize>) -> Self {
+        self.text_value(Prop::FontSize, size.into().0, Style::set_size)
+    }
+
+    /// Sets the inherited font weight. Regular is 400 and bold is 700.
+    pub fn font_weight(self, weight: impl Into<Value<u16>>) -> Self {
+        self.text_value(Prop::FontWeight, weight, |style, weight| {
+            style.text.weight = Some(weight)
+        })
+    }
+
+    /// Sets whether this node and its inheriting descendants use italic text.
+    pub fn italic(self, italic: impl Into<Value<bool>>) -> Self {
+        self.text_value(Prop::Italic, italic, |style, italic| {
+            style.text.italic = Some(italic)
+        })
+    }
+
+    /// Sets the inherited line height as a multiple of the font size.
+    pub fn line_height(self, height: impl Into<Value<f32>>) -> Self {
+        self.text_value(Prop::LineHeight, height, |style, height| {
+            style.text.line_height = Some(height)
         })
     }
 
@@ -2912,9 +3026,9 @@ impl<W: Widget> Element<W> {
     /// passes through a color darker or lighter than its ends. A new value
     /// mid-motion continues from where the motion is, at the speed it has.
     /// A background or border that appears or goes away fades in or out. A
-    /// text color that becomes set or unset switches at once, since an
-    /// unset one is the widget's own, which the transition cannot see. The
-    /// node's first paint shows its values as they are. The window keeps
+    /// text color that becomes set or unset switches at once. Inheriting
+    /// descendants follow this node's color through every frame of its spring.
+    /// The node's first paint shows its values as they are. The window keeps
     /// drawing frames while anything moves and stops once everything has
     /// arrived, and an app with reduced motion shows every new value at
     /// once, as [`App::set_reduced_motion`](crate::app::App::set_reduced_motion)

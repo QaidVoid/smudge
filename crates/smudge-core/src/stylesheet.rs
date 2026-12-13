@@ -21,6 +21,7 @@ use std::rc::Rc;
 
 pub(crate) mod cascade;
 mod color;
+mod ink;
 pub(crate) mod media;
 mod property;
 mod selector;
@@ -29,6 +30,7 @@ mod tokens;
 mod value;
 mod variables;
 
+pub(crate) use ink::Ink;
 pub use token_builder::Tokens;
 pub(crate) use tokens::{default_palette, default_sheet, token_color, token_length};
 

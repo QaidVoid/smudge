@@ -327,7 +327,7 @@ Signals, memos and effects belong to an `Owner`. The widget tree creates an owne
 
 ## Context
 
-`provide_context` makes a value available to everything built below the current owner, and `use_context` reads it. The text style uses this: `provide_text_style` sets the default font size and color for every label and input underneath.
+`provide_context` makes a value available to everything built below the current owner, and `use_context` reads it. For example, a settings panel can share its compact mode with nested controls without passing the setting through every function.
 
 ```rust
 use smudge::core::reactive::{provide_context, use_context};

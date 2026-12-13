@@ -1,8 +1,8 @@
 //! Text layout for Smudge, backed by parley.
 //!
 //! This crate owns parley's font and layout contexts in a per-thread
-//! [`TextSystem`], lays out text through [`TextLayout`], and shares a
-//! [`TextStyle`] with widgets through reactive context.
+//! [`TextSystem`], lays out text through [`TextLayout`], and converts
+//! computed text properties to [`TextStyle`] for shaping.
 //!
 //! The fonts in this crate's `assets/fonts` directory are embedded by
 //! default, so layout is deterministic and never depends on the fonts
@@ -102,7 +102,7 @@ pub use selection::{
     SelectableExt, SelectionKeys, selectable_rich_text_with_reveal, selection_scope,
     selection_scope_appending, selection_scope_appending_revealing, selection_scope_revealing,
 };
-pub use style::{TextStyle, current_text_style, provide_text_style};
+pub use style::TextStyle;
 pub use system::{FontError, TextSystem};
 pub use text_area::{TextArea, TextAreaExt, text_area, text_area_document};
 pub use text_input::{PressHold, TextAlign, TextInput, TextInputExt, text_input};

@@ -6,29 +6,21 @@
 //! the family or the line cap lays the label out again, and a change to the
 //! color only repaints it.
 //!
-//! Create one with [`label`] and shape it with the [`LabelExt`] builder
-//! methods. At mount the label reads the ambient text style, which
-//! [`provide_text_style`](crate::provide_text_style) sets, and fills every
-//! style field that no builder method set. The color the glyphs paint with
-//! resolves against the theme when the label paints, so a theme switch
-//! repaints it: the node's
-//! [`text_color`](smudge_core::element::Element::text_color) when it sets
-//! one, which may name a theme token, and otherwise the ambient style's
-//! color, which defaults to the theme's text token.
+//! Create one with [`label`]. Text properties inherit from the parent
+//! unless a stylesheet or a builder such as [`Element::font_size`] sets
+//! them. Import [`LabelExt`] to set a line cap.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use parley::FontFamily;
-use parley::FontWeight;
 use smudge_core::element::Element;
 use smudge_core::element::Value;
 use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
 use smudge_core::paint::GlyphRun;
 use smudge_core::paint::PaintOp;
 use smudge_core::semantics::{Role, Semantics, TextSelection};
-use smudge_core::style::WritingDirection;
+use smudge_core::style::{ComputedText, WritingDirection};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::AvailableSpace;
 use smudge_core::widget::MeasureInput;
@@ -38,8 +30,7 @@ use smudge_core::widget::Widget;
 use crate::a11y::{Hidden, scope_range, scope_selection, text_runs};
 use crate::layout::{TextLayout, break_rtl};
 use crate::style::TextStyle;
-use crate::style::current_text_style;
-use crate::system::{TextSystem, font_generation};
+use crate::system::TextSystem;
 
 /// A block of text laid out with one text style.
 ///
@@ -51,12 +42,8 @@ use crate::system::{TextSystem, font_generation};
 pub struct Label {
     /// The text the label shows.
     text: String,
-    /// The text style the label lays out and paints with, resolved from the
-    /// ambient style and the explicit fields at mount.
+    /// The font and color computed for this label.
     style: TextStyle,
-    /// The style fields an explicit write set, which the ambient style leaves
-    /// alone.
-    explicit: ExplicitStyle,
     /// The most lines the label shows, or `None` for every line.
     max_lines: Option<u32>,
     /// The layout of [`Label::text`], unavailable before the first measure
@@ -190,13 +177,11 @@ struct CachedRuns {
 }
 
 impl Label {
-    /// Creates a label with the default style until the mount reads the
-    /// ambient one.
+    /// Creates a label with the default style until it mounts.
     fn new(text: String) -> Label {
         Label {
             text,
             style: TextStyle::default(),
-            explicit: ExplicitStyle::default(),
             max_lines: None,
             layout: LayoutSlot::Own(RefCell::default()),
             direction: WritingDirection::default(),
@@ -221,6 +206,15 @@ impl Label {
 }
 
 impl Widget for Label {
+    fn text_changed(&mut self, text: &ComputedText) -> Dirty {
+        if self.style.update(text) {
+            self.invalidate_layout();
+            Dirty::Layout
+        } else {
+            Dirty::Paint
+        }
+    }
+
     fn laid_out(&mut self, _rect: Rect, content: Rect) {
         if !content.is_empty()
             && let Some(reveal) = &self.reveal
@@ -339,11 +333,8 @@ impl Widget for Label {
     ///
     /// The runs are rebuilt when they were invalidated, when the content box
     /// paints at another position, or when the resolved text color changed,
-    /// because glyph positions and colors are baked into them. Each run
-    /// carries the color the node's text color or the label's style resolves
-    /// to under the current theme. When that color is a token, resolving it
-    /// marks the node to repaint on a theme switch, and a literal color does
-    /// not.
+    /// because glyph positions and colors are baked into them. The
+    /// computed color can change with the theme or an ancestor's state.
     ///
     /// # Panics
     ///
@@ -389,7 +380,7 @@ impl Label {
                 out,
             );
         }
-        let color = self.text_color(cx);
+        let color = cx.text().color;
         let origin = cx.content.origin();
         let mut cache = self.runs.borrow_mut();
         let rebuild = match &*cache {
@@ -465,17 +456,6 @@ impl Label {
         self.aligned_width.set(None);
         *self.runs.borrow_mut() = None;
     }
-
-    /// Returns the color the glyphs paint with: the node's text color when it
-    /// sets one, otherwise the label's style color. Both may name a theme
-    /// token, so both resolve against the theme that is current at paint
-    /// time.
-    fn text_color(&self, cx: &PaintCx<'_>) -> Color {
-        match &cx.style.paint.text_color {
-            Some(color) => color.resolve(cx.theme),
-            None => self.style.color.resolve(cx.theme),
-        }
-    }
 }
 
 /// Creates a label that shows `text`.
@@ -492,51 +472,17 @@ impl Label {
 /// ```
 #[track_caller]
 pub fn label(text: impl Into<Value<String>>) -> Element<Label> {
-    // The ambient style binding is installed first, so its update runs before
-    // the updates of the builder methods and an explicit field wins over it.
     Element::new(Label::new(String::new()))
-        .bind(AmbientStyleKey, current_text_style, apply_ambient_style)
-        .bind(FontGenerationKey, font_generation, apply_font_generation)
+        .bind(
+            FontGenerationKey,
+            TextSystem::font_generation,
+            apply_font_generation,
+        )
         .bind(TextKey, text, set_text)
 }
 
-/// Builder methods that set the text style of a [`label`] element.
-///
-/// Import the trait to use them. The style types the methods name come from
-/// this crate, so nothing else is needed:
-///
-/// ```
-/// use smudge_text::FontWeight;
-/// use smudge_text::LabelExt;
-/// use smudge_text::label;
-///
-/// let element = label("Hello").text_size(18.0).weight(FontWeight::SEMI_BOLD);
-/// ```
-///
-/// Every method sets one field of the label's text style; the remaining
-/// fields come from the ambient style at mount. The color the glyphs paint
-/// with is a paint property of the node, set with
-/// [`text_color`](smudge_core::element::Element::text_color), which needs no
-/// import.
+/// Sets the wrapping limit of a [`label`] element.
 pub trait LabelExt: Sized {
-    /// Sets the font size in logical pixels.
-    ///
-    /// The size changes what the label measures, so the node is laid out
-    /// again.
-    fn text_size(self, size: impl Into<Value<f32>>) -> Self;
-
-    /// Sets the weight the family is matched with.
-    ///
-    /// The weight can change what the label measures, so the node is laid out
-    /// again.
-    fn weight(self, weight: FontWeight) -> Self;
-
-    /// Sets the font family the text resolves to.
-    ///
-    /// The family can change what the label measures, so the node is laid out
-    /// again.
-    fn family(self, family: FontFamily<'static>) -> Self;
-
     /// Caps the lines the label shows at `max_lines`.
     ///
     /// A layout that breaks into more lines, or whose last kept line is
@@ -561,54 +507,16 @@ pub trait LabelExt: Sized {
     fn max_lines(self, max_lines: impl Into<Value<Option<u32>>>) -> Self;
 }
 
-/// The key of a label's ambient text style binding.
-struct AmbientStyleKey;
-
 /// The key of a label's text binding.
 struct TextKey;
-
-/// The key of a label's font size binding.
-struct TextSizeKey;
-
-/// The key of a label's weight binding.
-struct WeightKey;
-
-/// The key of a label's family binding.
-struct FamilyKey;
 
 /// The key of a label's line cap binding.
 struct MaxLinesKey;
 
 impl LabelExt for Element<Label> {
-    fn text_size(self, size: impl Into<Value<f32>>) -> Self {
-        self.bind(TextSizeKey, size, set_text_size)
-    }
-
-    fn weight(self, weight: FontWeight) -> Self {
-        self.bind(WeightKey, Value::Static(weight), set_weight)
-    }
-
-    fn family(self, family: FontFamily<'static>) -> Self {
-        self.bind(FamilyKey, Value::Static(family), set_family)
-    }
-
     fn max_lines(self, max_lines: impl Into<Value<Option<u32>>>) -> Self {
         self.bind(MaxLinesKey, max_lines, set_max_lines)
     }
-}
-
-/// Which fields of the text style an explicit write has set.
-///
-/// The ambient style is read once at mount and fills only the other fields,
-/// so an explicit size keeps its value when the ambient style differs.
-#[derive(Clone, Copy, Default)]
-struct ExplicitStyle {
-    /// The family was set by [`LabelExt::family`].
-    family: bool,
-    /// The size was set by [`LabelExt::text_size`].
-    size: bool,
-    /// The weight was set by [`LabelExt::weight`].
-    weight: bool,
 }
 
 /// Writes `text` into the label and relays it out when it changed.
@@ -617,39 +525,6 @@ fn set_text(label: &mut Label, text: String) -> Dirty {
         return Dirty::Clean;
     }
     label.text = text;
-    label.invalidate_layout();
-    Dirty::Layout
-}
-
-/// Writes `size` into the label's style and relays it out when it changed.
-fn set_text_size(label: &mut Label, size: f32) -> Dirty {
-    label.explicit.size = true;
-    if label.style.size == size {
-        return Dirty::Clean;
-    }
-    label.style.size = size;
-    label.invalidate_layout();
-    Dirty::Layout
-}
-
-/// Writes `weight` into the label's style and relays it out when it changed.
-fn set_weight(label: &mut Label, weight: FontWeight) -> Dirty {
-    label.explicit.weight = true;
-    if label.style.weight == weight {
-        return Dirty::Clean;
-    }
-    label.style.weight = weight;
-    label.invalidate_layout();
-    Dirty::Layout
-}
-
-/// Writes `family` into the label's style and relays it out when it changed.
-fn set_family(label: &mut Label, family: FontFamily<'static>) -> Dirty {
-    label.explicit.family = true;
-    if crate::style::same_family(&label.style.family, &family) {
-        return Dirty::Clean;
-    }
-    label.style.family = family;
     label.invalidate_layout();
     Dirty::Layout
 }
@@ -665,27 +540,6 @@ fn set_max_lines(label: &mut Label, max_lines: Option<u32>) -> Dirty {
     label.broken_width = None;
     label.min_content = None;
     *label.runs.borrow_mut() = None;
-    Dirty::Layout
-}
-
-/// Fills the fields of the label's style that no explicit write has set from
-/// the ambient style, which is read once at mount.
-fn apply_ambient_style(label: &mut Label, mut ambient: TextStyle) -> Dirty {
-    let explicit = label.explicit;
-    if explicit.family {
-        ambient.family = label.style.family.clone();
-    }
-    if explicit.size {
-        ambient.size = label.style.size;
-    }
-    if explicit.weight {
-        ambient.weight = label.style.weight;
-    }
-    if ambient.same_for_layout(&label.style) {
-        return Dirty::Clean;
-    }
-    label.style = ambient;
-    label.invalidate_layout();
     Dirty::Layout
 }
 

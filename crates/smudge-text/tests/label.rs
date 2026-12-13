@@ -11,7 +11,7 @@ use smudge_core::theme::ColorScheme;
 use smudge_core::theme::{ColorToken, Theme};
 use smudge_core::widget::panel;
 use smudge_test::Harness;
-use smudge_text::{LabelExt, TextStyle, TextSystem, label, provide_text_style};
+use smudge_text::{TextSystem, label};
 
 /// The absolute rectangles of every visible node, in paint order.
 fn node_rects(harness: &mut Harness) -> Vec<Rect> {
@@ -172,24 +172,16 @@ fn label_repaints_at_its_new_position_when_a_sibling_grows() {
 }
 
 #[test]
-fn label_uses_the_ambient_style_and_explicit_fields_win() {
+fn label_inherits_unless_it_sets_its_own_size() {
     TextSystem::bundled_only().install();
-    let ambient = TextStyle {
-        size: 30.0,
-        ..TextStyle::default()
-    };
-    let mut big = Harness::new(320.0, 240.0, 1.0, {
-        let ambient = ambient.clone();
-        move || {
-            provide_text_style(ambient);
-            // A column stretches the label across, but its height stays the
-            // height of its text.
-            panel().column().child(label("Hi"))
-        }
+    let mut big = Harness::new(320.0, 240.0, 1.0, || {
+        panel().column().font_size(30.0).child(label("Hi"))
     });
-    let mut small = Harness::new(320.0, 240.0, 1.0, move || {
-        provide_text_style(ambient);
-        panel().column().child(label("Hi").text_size(10.0))
+    let mut small = Harness::new(320.0, 240.0, 1.0, || {
+        panel()
+            .column()
+            .font_size(30.0)
+            .child(label("Hi").font_size(10.0))
     });
     let mut plain = Harness::new(320.0, 240.0, 1.0, || panel().column().child(label("Hi")));
     big.frame();
@@ -202,12 +194,12 @@ fn label_uses_the_ambient_style_and_explicit_fields_win() {
 
     assert!(
         big_height > plain_height,
-        "the ambient size applies when no builder sets one, found {big_height} \
+        "the inherited size applies when no builder sets one, found {big_height} \
          against {plain_height}"
     );
     assert!(
         small_height < plain_height,
-        "an explicit size wins over the ambient one, found {small_height} \
+        "an explicit size wins over the inherited one, found {small_height} \
          against {plain_height}"
     );
 }
@@ -331,16 +323,16 @@ fn a_label_with_a_literal_text_color_ignores_a_theme_switch() {
 }
 
 #[test]
-fn a_fixed_text_size_after_a_bound_one_wins() {
+fn a_fixed_font_size_after_a_bound_one_wins() {
     TextSystem::bundled_only().install();
     let (size, set_size) = signal_local(40.0f32);
     let mut replaced = Harness::new(320.0, 240.0, 1.0, move || {
         panel()
             .column()
-            .child(label("Hi").text_size(move || size.get()).text_size(10.0))
+            .child(label("Hi").font_size(move || size.get()).font_size(10.0))
     });
     let mut fixed = Harness::new(320.0, 240.0, 1.0, || {
-        panel().column().child(label("Hi").text_size(10.0))
+        panel().column().child(label("Hi").font_size(10.0))
     });
     replaced.frame();
     fixed.frame();

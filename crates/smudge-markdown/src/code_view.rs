@@ -1,18 +1,19 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
 
-use smudge_core::element::{AnyElement, IntoElement, Value, show};
-use smudge_core::reactive::{Memo, prelude::*};
-use smudge_core::style::{Length, WritingDirection, pct, px};
+use smudge_core::element::{AnyElement, Element, IntoElement, Value, show};
+use smudge_core::reactive::{Memo, Owner, RwSignal, prelude::*};
+use smudge_core::style::{ComputedText, FontFamily, Length, WritingDirection, lh, pct, px};
+use smudge_core::widget::{Panel, panel};
 use smudge_text::{
-    FontFamily, GenericFamily, RichTextWrapExt, SelectableExt, Span, TextLayout, TextStyle,
-    current_text_style, rich_text, selection_scope,
+    RichTextExt, RichTextWrapExt, SelectableExt, TextLayout, TextStyle, TextSystem, selection_scope,
 };
-use smudge_widgets::{virtual_list_keyed, virtual_list_with_width};
+use smudge_widgets::{LineHeights, virtual_lines};
 
-use crate::highlight::{CodeSyntaxes, Highlighter};
+use crate::highlight::{CodeLine, CodeSyntaxes, Highlighter};
 
 /// A selectable, read-only source viewer with virtualized lines.
 ///
@@ -33,6 +34,9 @@ pub struct CodeView {
 /// extension selects syntax colors when the `syntax-highlighting` feature
 /// is enabled. An empty or unknown language displays plain monospace text.
 /// Long lines scroll together horizontally unless [`CodeView::wrap`] is set.
+/// Unseen lines use their unhighlighted width. As each line mounts, its
+/// own computed font and any changes of advance from syntax styling can
+/// widen the scrollable area.
 /// Selection and copy use the source text, not the visual wrapping. Source
 /// rows are delimited by LF or CRLF. A bare carriage return displays as a
 /// space and is retained when copied.
@@ -105,9 +109,8 @@ impl IntoElement for CodeView {
                     },
                     move |&index| copy.with(|s| s.raw_line(index).unwrap_or_default().to_owned()),
                     move || {
-                        let mut style = current_text_style();
-                        style.family = FontFamily::from(GenericFamily::Monospace);
-                        let line_height = style.size * style.line_height;
+                        let metrics = LineMetrics::new(!self.wrap && syntaxes.changes_metrics());
+                        let observe = metrics.clone();
                         let state = Rc::new(RefCell::new(Highlights {
                             highlighter: Highlighter::new(Some(&language), &syntaxes),
                             source: None,
@@ -115,39 +118,36 @@ impl IntoElement for CodeView {
                         }));
                         let text = source.clone();
                         let wrap = self.wrap;
+                        let shapes = Rc::clone(&state);
                         let row = move |index| {
                             let text = text.clone();
                             let state = Rc::clone(&state);
-                            rich_text(move || state.borrow_mut().line(text.get(), index))
+                            CodeLine::paragraph(move || state.borrow_mut().line(text.get(), index))
+                                .on_text_metrics(observe.observe(index, 0))
                                 .overflow_wrap_anywhere(wrap)
-                                .min_height(px(line_height))
+                                .min_height(lh(1.0))
                                 .selectable(index)
                         };
-                        let view = if self.wrap {
-                            let keys = keys.clone();
-                            virtual_list_keyed(
-                                move || keys.get(),
-                                |&index| index,
-                                line_height,
-                                move |&index| row(index),
-                            )
-                        } else {
-                            let count = count.clone();
+                        let width = (!wrap).then(|| {
+                            let style = metrics.styles.clone();
                             let text = source.clone();
                             let widths = RefCell::new(Widths::default());
-                            let width =
-                                Memo::new(move || widths.borrow_mut().update(text.get(), &style));
-                            virtual_list_with_width(
-                                move || count.get(),
-                                line_height,
-                                move || px(width.get()),
-                                row,
-                            )
-                        };
-                        view.width(pct(100.0))
-                            .min_width(px(0.0))
-                            .min_height(px(0.0))
-                            .grow(1.0)
+                            Value::from(move || {
+                                style.with(|style| {
+                                    px(style.as_ref().map_or(0.0, |style| {
+                                        let source = text.get();
+                                        let mut widths = widths.borrow_mut();
+                                        let plain = widths.update(Rc::clone(&source), &style.base);
+                                        let extra = widths.rich.measure(style, |index| {
+                                            shapes.borrow_mut().line(Rc::clone(&source), index)
+                                        });
+                                        plain.max(extra)
+                                    }))
+                                })
+                            })
+                        });
+                        let count = count.clone();
+                        metrics.list(move || count.get(), width, row).grow(1.0)
                     },
                 )
                 .width(pct(100.0))
@@ -163,6 +163,217 @@ impl IntoElement for CodeView {
         .min_width(px(0.0))
         .min_height(px(0.0))
         .into_any()
+    }
+}
+
+/// The displayed font, including rules that apply inside a virtual row.
+/// A common style estimates unmounted lines; the mounted window supplies
+/// corrections for individual lines and the two number columns.
+#[derive(Clone)]
+pub(crate) struct LineMetrics {
+    rows: RwSignal<Observed>,
+    pub(crate) styles: Memo<Option<Rc<LineStyles>>>,
+}
+
+type Observed = BTreeMap<(usize, u8), ComputedText>;
+
+#[derive(PartialEq)]
+pub(crate) struct LineStyles {
+    pub(crate) base: TextStyle,
+    pub(crate) gutters: Vec<TextStyle>,
+    rich: BTreeMap<usize, TextStyle>,
+    heights: LineHeights,
+    collapsed: bool,
+}
+
+impl LineStyles {
+    fn observed(rows: &Observed, syntax: bool) -> Option<Self> {
+        let mut bodies = rows
+            .iter()
+            .filter(|((_, column), _)| *column == 0)
+            .map(|(_, text)| text);
+        let mut base = bodies.next()?;
+        let mut score = 1;
+        for text in bodies {
+            if score == 0 {
+                base = text;
+                score = 1;
+            } else if text.same_metrics(base) {
+                score += 1;
+            } else {
+                score -= 1;
+            }
+        }
+        let collapsed = rows
+            .values()
+            .all(|text| text.size * text.line_height == 0.0);
+        let stride = match base.size * base.line_height {
+            0.0 => 1.0,
+            stride => stride,
+        };
+        let mut heights = BTreeMap::<usize, f32>::new();
+        let mut rich = BTreeMap::new();
+        let mut gutters = Vec::new();
+        for (&(row, column), text) in rows {
+            let h = text.size * text.line_height;
+            if column == 0 {
+                if h != stride {
+                    heights.insert(row, h);
+                }
+                if syntax || !text.same_metrics(base) {
+                    rich.insert(row, TextStyle::from(text));
+                }
+            } else {
+                if h > heights.get(&row).copied().unwrap_or(stride) {
+                    heights.insert(row, h);
+                }
+                if !text.same_metrics(base) {
+                    let style = TextStyle::from(text);
+                    if !gutters.contains(&style) {
+                        gutters.push(style);
+                    }
+                }
+            }
+        }
+        Some(Self {
+            base: TextStyle::from(base),
+            heights: LineHeights::new(stride, heights),
+            collapsed,
+            rich,
+            gutters,
+        })
+    }
+}
+
+impl LineMetrics {
+    pub(crate) fn new(syntax: bool) -> Self {
+        let rows = RwSignal::new(Observed::new());
+        let read = rows.clone();
+        let latest = RefCell::new(None);
+        let styles = Memo::new(move || {
+            if let Some(styles) = read.with(|rows| LineStyles::observed(rows, syntax)) {
+                latest.replace(Some(Rc::new(styles)));
+            }
+            latest.borrow().clone()
+        });
+        Self { rows, styles }
+    }
+
+    pub(crate) fn observe(&self, index: usize, column: u8) -> impl Fn(&ComputedText) + use<> {
+        let rows = self.rows.clone();
+        let key = (index, column);
+        Owner::on_cleanup(move || {
+            rows.update(|rows| rows.remove(&key));
+        });
+        let rows = self.rows.clone();
+        move |text| {
+            if !rows.read(|rows| rows.get(&key).is_some_and(|old| old.same_metrics(text))) {
+                let mut measured = text.clone();
+                measured.color = smudge_core::geometry::Color::BLACK;
+                rows.update(|rows| rows.insert(key, measured));
+            }
+        }
+    }
+
+    /// Keep one leaf listening while a sheet collapses all line heights;
+    /// when the rule changes, the restored stride remounts the window.
+    pub(crate) fn list<E: IntoElement>(
+        self,
+        count: impl Fn() -> usize + 'static,
+        width: Option<Value<Length>>,
+        row: impl Fn(usize) -> E + 'static,
+    ) -> Element<Panel> {
+        let styles = self.styles.clone();
+        let collapsed = Memo::new(move || {
+            styles.with(|known| known.as_ref().is_some_and(|style| style.collapsed))
+        });
+        let hidden = collapsed.clone();
+        let count = move || {
+            let len = count();
+            if collapsed.get() { len.min(1) } else { len }
+        };
+        let height = move || {
+            self.styles.with(|known| {
+                known.as_ref().map_or_else(
+                    || {
+                        let seed = ComputedText::default();
+                        LineHeights::from(seed.size * seed.line_height)
+                    },
+                    |style| style.heights.clone(),
+                )
+            })
+        };
+        panel()
+            .font_family(FontFamily::Monospace)
+            .column()
+            .width(pct(100.0))
+            .min_width(px(0.0))
+            .min_height(px(0.0))
+            .child(
+                virtual_lines(count, height, width, row)
+                    .hidden(move || hidden.get())
+                    .width(pct(100.0))
+                    .min_width(px(0.0))
+                    .min_height(px(0.0))
+                    .grow(1.0),
+            )
+    }
+}
+
+/// Highlighting stays lazy. Once shaped, a line with syntax-dependent
+/// advances contributes its exact width even after leaving the viewport.
+#[derive(Default)]
+pub(crate) struct RichWidths {
+    style: Option<TextStyle>,
+    fonts: u64,
+    known: BTreeMap<usize, f32>,
+    widest: f32,
+}
+
+impl RichWidths {
+    fn truncate(&mut self, keep: usize) {
+        if self
+            .known
+            .last_key_value()
+            .is_some_and(|(&index, _)| index >= keep)
+        {
+            self.known.split_off(&keep);
+            self.widest = self.known.values().copied().fold(0.0, f32::max);
+        }
+    }
+
+    pub(crate) fn measure(
+        &mut self,
+        styles: &LineStyles,
+        mut row: impl FnMut(usize) -> CodeLine,
+    ) -> f32 {
+        let fonts = TextSystem::font_generation();
+        if self.fonts != fonts || self.style.as_ref() != Some(&styles.base) {
+            self.truncate(0);
+            self.fonts = fonts;
+            self.style = Some(styles.base.clone());
+        }
+        let mut extra = 0.0f32;
+        for (&index, style) in &styles.rich {
+            if style == &styles.base {
+                let width = self.known.entry(index).or_insert_with(|| {
+                    let spans = row(index);
+                    if (style.italic && spans.upright.is_some())
+                        || spans
+                            .iter()
+                            .any(|span| span.style.weight.is_some() || span.style.italic)
+                    {
+                        spans.width(style)
+                    } else {
+                        0.0
+                    }
+                });
+                self.widest = self.widest.max(*width);
+            } else {
+                extra = extra.max(row(index).width(style));
+            }
+        }
+        self.widest.max(extra)
     }
 }
 
@@ -226,14 +437,32 @@ impl Source {
 struct Widths {
     source: Option<Rc<Source>>,
     prefix_max: Vec<f32>,
+    rich: RichWidths,
+    style: Option<TextStyle>,
+    fonts: u64,
 }
 
 impl Widths {
     fn update(&mut self, source: Rc<Source>, style: &TextStyle) -> f32 {
-        let keep = self.source.as_ref().map_or(0, |previous| {
-            source.unchanged_lines(previous, self.prefix_max.len())
-        });
+        let fonts = TextSystem::font_generation();
+        let keep = if self.fonts == fonts && self.style.as_ref() == Some(style) {
+            if self
+                .source
+                .as_ref()
+                .is_some_and(|previous| Rc::ptr_eq(previous, &source))
+            {
+                return self.prefix_max.last().copied().unwrap_or_default();
+            }
+            self.source.as_ref().map_or(0, |previous| {
+                source.unchanged_lines(previous, self.prefix_max.len())
+            })
+        } else {
+            self.style = Some(style.clone());
+            self.fonts = fonts;
+            0
+        };
         self.prefix_max.truncate(keep);
+        self.rich.truncate(keep);
         let mut max = self.prefix_max.last().copied().unwrap_or_default();
         for line in (keep..source.lines.len()).filter_map(|i| source.line(i)) {
             #[cfg(test)]
@@ -254,11 +483,11 @@ thread_local! {
 struct Highlights {
     highlighter: Highlighter,
     source: Option<Rc<Source>>,
-    spans: Vec<Rc<[Span]>>,
+    spans: Vec<CodeLine>,
 }
 
 impl Highlights {
-    fn line(&mut self, source: Rc<Source>, index: usize) -> Rc<[Span]> {
+    fn line(&mut self, source: Rc<Source>, index: usize) -> CodeLine {
         if let Some(old) = &self.source
             && !Rc::ptr_eq(old, &source)
         {
@@ -269,12 +498,21 @@ impl Highlights {
         while self.spans.len() <= index {
             let i = self.spans.len();
             let Some(line) = source.line(i) else {
-                return Rc::from([]);
+                return CodeLine::default();
             };
-            self.spans.push(self.highlighter.line(i, &line));
+            self.spans.push(view_spans(self.highlighter.line(i, &line)));
         }
-        Rc::clone(&self.spans[index])
+        self.spans[index].clone()
     }
+}
+
+/// Source views choose their default monospace family on the container so
+/// each line can honor its actual computed font, including app overrides.
+pub(crate) fn view_spans(mut spans: CodeLine) -> CodeLine {
+    for span in Rc::make_mut(&mut spans.spans) {
+        span.style.monospace = false;
+    }
+    spans
 }
 
 #[cfg(test)]

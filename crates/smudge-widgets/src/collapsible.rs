@@ -8,7 +8,7 @@ use smudge_core::path::Path;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::Role;
 use smudge_core::style::{Align, px};
-use smudge_core::theme::{ColorToken, ColorValue, RadiusToken};
+use smudge_core::theme::{ColorToken, RadiusToken};
 use smudge_core::widget::{Panel, panel};
 
 /// How wide and tall the disclosure triangle is, in logical pixels.
@@ -135,11 +135,9 @@ fn disclosure(open: RwSignal<bool>) -> Element<Canvas> {
                 },
             ]
         };
-        painter.fill(
-            &Path::polygon(points),
-            ColorValue::Token(ColorToken::TEXT).resolve(painter.theme()),
-        );
+        painter.fill(&Path::polygon(points), painter.color());
     })
+    .text_color(ColorToken::TEXT)
     .size(Size {
         width: DISCLOSURE,
         height: DISCLOSURE,

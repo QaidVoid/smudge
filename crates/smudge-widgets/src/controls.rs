@@ -14,13 +14,15 @@ use smudge_core::paint::PaintOp;
 use smudge_core::path::{LineCap, LineJoin, Path, PathPaint, Stroke};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Checked, Role, Semantics, ValueRange};
-use smudge_core::style::{Align, EdgeValues, Edges, Justify, Length, WritingDirection, pct, px};
+use smudge_core::style::{
+    Align, ComputedText, EdgeValues, Edges, Justify, Length, WritingDirection, pct, px,
+};
 use smudge_core::theme::{ColorToken, ColorValue, RadiusToken, SpaceToken, Spacing};
 use smudge_core::timer::{self, TimerHandle};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{MeasureInput, PaintCx, Panel, Widget, panel};
 use smudge_core::window::{self, Cursor};
-use smudge_text::{PressHold, TextInputExt, TextStyle, current_text_style, label, text_input};
+use smudge_text::{PressHold, TextInputExt, label, text_input};
 
 use crate::containers::{column, row};
 use crate::marks::{Shape, mark};
@@ -1654,9 +1656,6 @@ struct PulseKey;
 /// The key of the binding that reads a control's pulse flips.
 struct FlipKey;
 
-/// The key of a spinner's ambient text style binding.
-struct AmbientStyleKey;
-
 /// Applies one share to a progress bar: clamped for painting and for what
 /// a screen reader hears.
 fn apply_fraction(progress: &mut Progress, fraction: Option<f32>) -> Dirty {
@@ -1683,19 +1682,6 @@ fn repaint_progress(progress: &mut Progress, _: u32) -> Dirty {
     } else {
         Dirty::Clean
     }
-}
-
-/// Applies the ambient text style to a spinner, whose size follows the
-/// size of a line of the text around it.
-fn apply_ambient_style(spinner: &mut Spinner, ambient: TextStyle) -> Dirty {
-    let size = (ambient.size * ambient.line_height)
-        .round()
-        .max(MIN_SPINNER);
-    if spinner.size == size {
-        return Dirty::Clean;
-    }
-    spinner.size = size;
-    Dirty::Layout
 }
 
 /// Repaints a spinner for one counted pulse flip, whose paint reads the
@@ -1849,6 +1835,15 @@ pub struct Spinner {
 }
 
 impl Widget for Spinner {
+    fn text_changed(&mut self, text: &ComputedText) -> Dirty {
+        let size = (text.size * text.line_height).round().max(MIN_SPINNER);
+        if self.size == size {
+            return Dirty::Paint;
+        }
+        self.size = size;
+        Dirty::Layout
+    }
+
     /// Measures the diameter a line of the ambient text takes.
     fn measure(&mut self, _input: MeasureInput) -> Option<Size> {
         Some(Size {
@@ -1928,7 +1923,6 @@ pub fn spinner() -> Element<Spinner> {
     let arm = Rc::clone(&pulse);
     let read = Rc::clone(&pulse);
     Element::new(Spinner { size: 0.0 })
-        .bind(AmbientStyleKey, current_text_style, apply_ambient_style)
         // With motion at full the window paces the arc, so the pulse runs
         // only while motion is reduced.
         .bind(

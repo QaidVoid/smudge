@@ -296,6 +296,130 @@ fn strikes_paint_only_marked_spans_in_their_resolved_foreground() {
     }
 }
 
+#[cfg(feature = "bundled-fonts")]
+#[test]
+fn upright_overrides_follow_the_same_spans_in_paint_and_intrinsic_width() {
+    use super::RichText;
+    use smudge_core::paint::PaintOp;
+    use smudge_core::reactive::{prelude::*, signal_local};
+    use smudge_core::widget::panel;
+
+    TextSystem::bundled_only().install();
+    let mut pair = spans("WmWm", "WWmm", None);
+    pair[1].style.italic = true;
+    let pair: Rc<[Span]> = pair.into();
+    let source = Rc::clone(&pair);
+    let (base, set_base) = signal_local(true);
+    let (mask, set_mask) = signal_local(None::<Rc<[bool]>>);
+    let mut harness = smudge_test::Harness::new(240.0, 60.0, 1.0, move || {
+        panel()
+            .italic(move || base.get())
+            .child(RichText::with_upright_spans(move || {
+                (Rc::clone(&source), mask.get())
+            }))
+    });
+    let mut check = |italic, mask: Option<Rc<[bool]>>, expected: [bool; 2]| {
+        set_base.set(italic);
+        let style = TextStyle {
+            italic,
+            ..TextStyle::default()
+        };
+        let measured = RichText::unwrapped_width_with_upright(
+            &pair,
+            &style,
+            mask.as_deref().unwrap_or_default(),
+        );
+        set_mask.set(mask);
+        harness.frame();
+        let ops = paint_ops(&mut harness);
+        let italic: Vec<_> = ops
+            .iter()
+            .filter_map(|op| match op {
+                PaintOp::Glyphs(run) => {
+                    Some(run.font.data.as_ref().as_ref() == crate::fonts::SANS_ITALIC)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(italic, expected);
+        let paragraph = harness
+            .app()
+            .semantics_nodes()
+            .into_iter()
+            .find(|node| node.value.as_deref() == Some("WmWmWWmm"))
+            .expect("the spans share one paragraph");
+        let first = paragraph.text_runs.first().expect("the first span");
+        let last = paragraph.text_runs.last().expect("the last span");
+        let width = last.bounds.x1 - first.bounds.x0;
+        assert!((measured - width).abs() < 0.01, "{measured} vs {width}");
+        harness.assert_matches_full_repaint();
+    };
+    check(true, None, [true, true]);
+    check(true, Some(Rc::from([true, false])), [false, true]);
+    check(true, Some(Rc::from([true])), [true, true]);
+    check(true, Some(Rc::from([false, true])), [true, false]);
+    check(true, Some(Rc::from([true, true, true])), [true, true]);
+    check(true, Some(Rc::from([true, true])), [false, false]);
+    check(true, None, [true, true]);
+    check(false, Some(Rc::from([true, false])), [false, true]);
+}
+
+#[test]
+fn unwrapped_width_matches_max_content_of_a_formatted_paragraph() {
+    use super::{RichText, set_spans};
+    use smudge_core::style::{ComputedText, FontFamily};
+    use smudge_core::widget::{AvailableSpace, MeasureInput, Widget};
+
+    TextSystem::bundled_only().install();
+    let spans = Rc::from([
+        Span::new("AV\tTo", SpanStyle::default()),
+        Span::new(
+            "World",
+            SpanStyle {
+                size: Some(23.0),
+                weight: Some(FontWeight::BOLD),
+                italic: true,
+                ..SpanStyle::default()
+            },
+        ),
+        Span::new(
+            " = 1;",
+            SpanStyle {
+                monospace: true,
+                ..SpanStyle::default()
+            },
+        ),
+    ]);
+    let mut paragraph = RichText::new(
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+    );
+    set_spans(&mut paragraph, Rc::clone(&spans));
+    for family in [FontFamily::Monospace, FontFamily::SansSerif] {
+        let text = ComputedText {
+            family: Some(family.into()),
+            size: 17.0,
+            ..ComputedText::default()
+        };
+        paragraph.text_changed(&text);
+        let size = paragraph
+            .measure(MeasureInput {
+                known_width: None,
+                known_height: None,
+                available_width: AvailableSpace::MaxContent,
+                available_height: AvailableSpace::MaxContent,
+                scale: 1.0,
+            })
+            .expect("a paragraph has intrinsic size");
+        assert_eq!(
+            RichText::unwrapped_width(&spans, &TextStyle::from(&text)),
+            size.width
+        );
+    }
+}
+
 #[test]
 fn text_in_a_max_content_grid_column_draws_on_one_line() {
     use smudge_core::paint::PaintOp;
@@ -341,4 +465,29 @@ fn text_in_a_max_content_grid_column_draws_on_one_line() {
         baselines.iter().all(|y| *y == baselines[0]),
         "each cell draws on one line: {baselines:?}"
     );
+}
+
+#[test]
+fn memoized_unwrapped_width_follows_a_new_font_preference() {
+    use crate::GenericFamily;
+    use smudge_core::reactive::{Get, Memo};
+
+    TextSystem::bundled_only().install();
+    let owner = Owner::new();
+    let width = owner.with(|| {
+        Memo::new(|| {
+            let style = TextStyle {
+                family: GenericFamily::SansSerif.into(),
+                ..TextStyle::default()
+            };
+            super::RichText::unwrapped_width(&spans("iiii", "iiii", None), &style)
+        })
+    });
+    let before = width.get();
+    TextSystem::with(|system| {
+        system
+            .prefer_family(GenericFamily::SansSerif, "Noto Sans Mono")
+            .expect("bundled mono is registered")
+    });
+    assert!(width.get() > before);
 }

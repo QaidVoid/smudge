@@ -7,11 +7,11 @@ use std::cell::RefCell;
 
 use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::paint::PaintOp;
-use smudge_core::style::Style;
+use smudge_core::style::{ComputedText, FontFamily, Style};
 use smudge_core::theme::Theme;
 use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Widget};
 
-use crate::label::{Label, set_max_lines, set_text, set_text_size};
+use crate::label::{Label, set_max_lines, set_text};
 use crate::layout::{SHAPES, TextLayout};
 use crate::style::TextStyle;
 use crate::system::TextSystem;
@@ -117,10 +117,14 @@ fn a_style_change_measures_and_paints_the_new_style() {
     TextSystem::bundled_only().install();
     let mut changed = Label::new(TEXT.to_owned());
     measure_pass(&mut changed);
-    set_text_size(&mut changed, 22.0);
+    let text = ComputedText {
+        size: 22.0,
+        ..ComputedText::default()
+    };
+    changed.text_changed(&text);
     let answers = measure_pass(&mut changed);
     let mut fresh = Label::new(TEXT.to_owned());
-    set_text_size(&mut fresh, 22.0);
+    fresh.text_changed(&text);
     let fresh_answers = measure_pass(&mut fresh);
 
     assert_eq!(answers, fresh_answers);
@@ -372,7 +376,10 @@ fn install_sparse_marker_fonts(with_dots: bool) {
 
 fn sparse_marker_label() -> Label {
     let mut label = Label::new(TEXT.to_owned());
-    super::set_family(&mut label, crate::FontFamily::named("Smudge Words Only"));
+    label.text_changed(&ComputedText {
+        family: Some(FontFamily::named("Smudge Words Only").into()),
+        ..ComputedText::default()
+    });
     set_max_lines(&mut label, Some(1));
     measure_pass(&mut label);
     label
@@ -475,16 +482,23 @@ fn a_non_default_face_can_supply_the_marker_when_its_family_default_lacks_it() {
         );
     });
     let mut label = sparse_marker_label();
-    super::set_weight(&mut label, parley::FontWeight::NORMAL);
-    measure_pass(&mut label);
-    let ops = painted_ops(&label);
-    let Some(PaintOp::Glyphs(marker)) =
-        ops.iter().rev().find(|op| matches!(op, PaintOp::Glyphs(_)))
-    else {
-        panic!("the measured label has a glyph run");
-    };
-    assert!(
-        marker.font.data.as_ref().as_ref() == bold,
-        "the non-default face supplies the marker"
-    );
+    for italic in [false, true] {
+        label.text_changed(&ComputedText {
+            family: Some(FontFamily::named("Smudge Words Only").into()),
+            italic,
+            ..ComputedText::default()
+        });
+        measure_pass(&mut label);
+        let ops = painted_ops(&label);
+        let Some(PaintOp::Glyphs(marker)) =
+            ops.iter().rev().find(|op| matches!(op, PaintOp::Glyphs(_)))
+        else {
+            panic!("the measured label has a glyph run");
+        };
+        assert!(
+            marker.font.data.as_ref().as_ref() == bold,
+            "the non-default face supplies the marker"
+        );
+        assert_eq!(marker.skew, if italic { 14.0 } else { 0.0 });
+    }
 }

@@ -127,16 +127,65 @@ impl<'a> Program<'a> {
     }
 }
 
-pub(super) fn visit_references(text: &str, mut present: impl FnMut(&str) -> bool) {
-    let Ok(program) = Program::parse(text) else {
-        return;
+/// Replay the same bounded expansion, retaining the positions of
+/// nonempty substitutions after CSS comments become token boundaries.
+pub(super) fn substitution_spans(
+    text: &str,
+    raw: &Raw,
+) -> Result<(String, Vec<std::ops::Range<usize>>), &'static str> {
+    let program = Program::parse(text)?;
+    let mut expansion = Expansion {
+        remaining: VALUE_BYTES,
+        chunks: Vec::new(),
     };
-    let mut skip_until = 0;
-    for reference in program.refs {
-        if reference.start >= skip_until && present(&reference.name) {
-            skip_until = reference.end;
+    program.write(0, text.len(), &mut expansion, &|name| {
+        raw.get(name).cloned().flatten()
+    })?;
+    let mut out = String::with_capacity(VALUE_BYTES - expansion.remaining);
+    let mut spans = Vec::new();
+    for chunk in expansion.chunks {
+        let start = out.len();
+        let value = chunk.value();
+        if value == "/**/" {
+            out.push(' ');
+        } else {
+            out.push_str(&super::value::comment_boundaries(value)?);
+        }
+        if matches!(chunk, Chunk::Substitution(_)) {
+            spans.push(start..out.len());
         }
     }
+    Ok((out, spans))
+}
+
+/// Visits the selected references and reports whether the entire value
+/// (or chosen fallback) is just one substitution, apart from CSS trivia.
+pub(super) fn visit_references(text: &str, mut present: impl FnMut(&str) -> bool) -> bool {
+    let Ok(program) = Program::parse(text) else {
+        return false;
+    };
+    let trivia = |value: &str| skip_trivia(value).is_ok_and(|(rest, _)| rest.is_empty());
+    let mut whole = Some((0, text.len()));
+    let mut skip_until = 0;
+    for reference in program.refs {
+        if reference.start < skip_until {
+            continue;
+        }
+        let found = present(&reference.name);
+        if found {
+            skip_until = reference.end;
+        }
+        if let Some((start, end)) = whole.take()
+            && trivia(&text[start..reference.start])
+            && trivia(&text[reference.end..end])
+        {
+            if found {
+                return true;
+            }
+            whole = reference.fallback.map(|start| (start, reference.end - 1));
+        }
+    }
+    false
 }
 
 fn visit_order(edges: &[Vec<usize>]) -> Vec<usize> {

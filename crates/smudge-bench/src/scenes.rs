@@ -19,14 +19,11 @@ use smudge_core::element::Element;
 use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::input::{InputEvent, Key, KeyEvent, Modifiers, PointerButton};
 use smudge_core::reactive::{self, RwSignal, prelude::*};
-use smudge_core::style::{Align, Edges, Length, Shadow, px};
+use smudge_core::style::{Align, Edges, FontFamilies, FontFamily, Length, Shadow, px};
 use smudge_core::theme::ColorToken;
 use smudge_core::widget::{Panel, panel};
 use smudge_markdown::{MarkdownOptions, MarkdownSource, markdown, markdown_blocks};
-use smudge_text::{
-    FontFamily, GenericFamily, LabelExt, TextInputExt, TextStyle, TextSystem, label,
-    provide_text_style, text_input,
-};
+use smudge_text::{LabelExt, TextInputExt, TextSystem, label, text_input};
 use smudge_widgets::{
     ScrollExt, checkbox, collapsible, column, number_field, progress, radio_group, row, scroll,
     slider, switch, virtual_list, virtual_list_keyed,
@@ -1102,10 +1099,6 @@ fn mount_agent(driver: &mut Driver) -> Element<Panel> {
             .register_font(AGENT_COLOR_FONT)
             .expect("the benchmark color font parses");
     });
-    provide_text_style(TextStyle {
-        family: FontFamily::Source("Noto Sans, Smudge COLR Test".into()),
-        ..TextStyle::default()
-    });
     let original: Rc<[(u64, AgentEntry)]> = (0..AGENT_ENTRIES)
         .map(|id| {
             let entry = match id % 4 {
@@ -1134,21 +1127,28 @@ fn mount_agent(driver: &mut Driver) -> Element<Panel> {
         last_reply_text: last_reply.text(),
         last_reply,
     });
-    panel().child(
-        virtual_list_keyed(
-            move || entries.get(),
-            |(id, _)| *id,
-            AGENT_ESTIMATE,
-            |(id, entry)| match entry {
-                AgentEntry::Reply(source) => markdown_blocks(source, MarkdownOptions::default()),
-                AgentEntry::Tool => agent_tool(*id),
-                AgentEntry::Diff => agent_diff(*id),
-            },
+    panel()
+        .font_family(FontFamilies::from([
+            FontFamily::named("Noto Sans"),
+            FontFamily::named("Smudge COLR Test"),
+        ]))
+        .child(
+            virtual_list_keyed(
+                move || entries.get(),
+                |(id, _)| *id,
+                AGENT_ESTIMATE,
+                |(id, entry)| match entry {
+                    AgentEntry::Reply(source) => {
+                        markdown_blocks(source, MarkdownOptions::default())
+                    }
+                    AgentEntry::Tool => agent_tool(*id),
+                    AgentEntry::Diff => agent_diff(*id),
+                },
+            )
+            .follow_end(following)
+            .width(px(VIEWPORT.0))
+            .height(px(VIEWPORT.1)),
         )
-        .follow_end(following)
-        .width(px(VIEWPORT.0))
-        .height(px(VIEWPORT.1)),
-    )
 }
 
 /// Drives the agent transcript scene.
@@ -1251,11 +1251,6 @@ fn agent_code(id: u64) -> String {
     text
 }
 
-/// The monospace family of tool output and diff rows.
-fn agent_monospace() -> FontFamily<'static> {
-    FontFamily::from(GenericFamily::Monospace)
-}
-
 /// Builds tool card `id`: a header row and an open section of
 /// [`AGENT_TOOL_LINES`] monospace output labels.
 fn agent_tool(id: u64) -> Element<Panel> {
@@ -1270,7 +1265,7 @@ fn agent_tool(id: u64) -> Element<Panel> {
             label("Output"),
             move || {
                 lines.iter().fold(column(), |output, line| {
-                    output.child(label(line.clone()).family(agent_monospace()))
+                    output.child(label(line.clone()).font_family(FontFamily::Monospace))
                 })
             },
         ))
@@ -1289,9 +1284,11 @@ fn agent_diff(id: u64) -> Element<Panel> {
         };
         let text = format!("{sign} {}", agent_words(40, &mut rng));
         diff.child(
-            panel()
-                .background(background)
-                .child(label(text).family(agent_monospace()).max_lines(Some(1))),
+            panel().background(background).child(
+                label(text)
+                    .font_family(FontFamily::Monospace)
+                    .max_lines(Some(1)),
+            ),
         )
     })
 }

@@ -10,15 +10,17 @@ use smudge_core::geometry::{Point, Rect, Size};
 use smudge_core::path::{LineCap, LineJoin, Path, Stroke};
 use smudge_core::reactive::{Memo, Owner, RenderEffect, RwSignal, prelude::*};
 use smudge_core::semantics::{Announcer, Politeness, Role};
-use smudge_core::style::{Align, Display, EdgeValues, Justify, Track, TrackSize, pct, px};
+use smudge_core::style::{
+    Align, Display, EdgeValues, FontFamily, Justify, Track, TrackSize, em, lh, pct, px,
+};
 use smudge_core::theme::{ColorToken, RadiusToken};
 use smudge_core::widget::{Panel, panel};
 use smudge_core::window;
 use smudge_image::ImageSource;
 use smudge_text::{
-    FontWeight, InlineImage, RichText, RichTextExt, SelectableExt, Span, SpanStyle,
-    current_text_style, label, rich_text, selectable_rich_text_with_reveal,
-    selection_scope_appending, selection_scope_appending_revealing,
+    FontWeight, InlineImage, RichText, RichTextExt, SelectableExt, Span, SpanStyle, label,
+    rich_text, selectable_rich_text_with_reveal, selection_scope_appending,
+    selection_scope_appending_revealing,
 };
 use smudge_widgets::{
     SCROLLBAR_WIDTH, ScrollAxis, ScrollExt, button, canvas, image, row, scroll,
@@ -26,7 +28,7 @@ use smudge_widgets::{
 };
 
 use crate::document::Footnotes;
-use crate::highlight::CodeSyntaxes;
+use crate::highlight::{CodeLine, CodeSyntaxes};
 use crate::model::{CodeText, Inline, MathStyle, Node};
 use crate::source::{
     BlockKey, Leaf, MarkdownSource, NOTES, children_at, inlines_at, leaf_at, node_at, node_start,
@@ -788,13 +790,12 @@ impl View {
         let Some(node) = node else {
             return panel().into_any();
         };
-        let base = current_text_style().size;
         match node {
             Node::Heading { level, .. } => {
                 let scale = [2.0, 1.6, 1.3, 1.15, 1.0, 0.9][usize::from(level.clamp(1, 6)) - 1];
-                self.leaf(path, scale)
-                    .text_size(base * scale)
-                    .weight(FontWeight::BOLD)
+                self.leaf(path)
+                    .font_size(em(scale))
+                    .font_weight(700)
                     .role(Role::Heading)
                     .accessible_level(usize::from(level.clamp(1, 6)))
                     .into_any()
@@ -803,11 +804,11 @@ impl View {
                 if self.options.images.is_some() || self.options.math.is_some() {
                     self.image_or_leaf(path).into_any()
                 } else {
-                    self.leaf(path, 1.0).into_any()
+                    self.leaf(path).into_any()
                 }
             }
             Node::Footnote { .. } => panel().hidden(true).into_any(),
-            Node::Html { .. } => self.leaf(path, 1.0).into_any(),
+            Node::Html { .. } => self.leaf(path).into_any(),
             // A long line of code scrolls sideways rather than wrapping,
             // and a vertical wheel over it scrolls the document on. The
             // top and bottom padding sit inside the view, where its
@@ -932,7 +933,6 @@ impl View {
             }
         });
         let view = self.clone();
-        let style = current_text_style();
         for_each(
             move || (0..count.get() as u32).collect(),
             |line| *line,
@@ -942,23 +942,23 @@ impl View {
                     .texts
                     .get(line as usize)
                     .cloned()
-                    .unwrap_or_else(|| RwSignal::new(Rc::from([])));
+                    .unwrap_or_else(|| RwSignal::new(CodeLine::default()));
                 let mut line_path = path.to_vec();
                 line_path.push(line);
-                view.code_line(&line_path, text)
-                    .min_height(px(style.size * style.line_height))
+                view.code_line(&line_path, text).min_height(lh(1.0))
             },
         )
         .display(Display::Block)
+        .font_family(FontFamily::Monospace)
         .align_items(Align::Start)
     }
 
     /// One code line at `path`, selectable as one leaf, showing `text`.
-    fn code_line(&self, path: &[u32], text: RwSignal<Rc<[Span]>>) -> Element<RichText> {
+    fn code_line(&self, path: &[u32], text: RwSignal<CodeLine>) -> Element<RichText> {
         let key = self
             .nodes
             .read(|nodes| leaf_at(self.block.generation, nodes, path));
-        let line = rich_text(move || text.get());
+        let line = CodeLine::paragraph(move || text.get());
         match key {
             Some(key) => line.selectable(key),
             None => line,
@@ -1059,7 +1059,6 @@ impl View {
         let columns_at = Rc::clone(&path);
         let columns_of = self.nodes.clone();
         let view = self.clone();
-        let cap = current_text_style().size * COLUMN_CAP;
         let grid = for_each(
             move || {
                 nodes.with(|nodes| match node_at(nodes, &at) {
@@ -1077,9 +1076,9 @@ impl View {
             move |(row_index, column)| {
                 let mut cell: Vec<u32> = path.to_vec();
                 cell.extend([row_index, column]);
-                let text = view.leaf(Rc::from(cell), 1.0);
+                let text = view.leaf(Rc::from(cell));
                 let text = if row_index == 0 {
-                    text.weight(FontWeight::BOLD)
+                    text.font_weight(700)
                 } else {
                     text
                 };
@@ -1099,7 +1098,7 @@ impl View {
                         })
                     })
                     .align_items(Align::Start)
-                    .max_width(px(cap))
+                    .max_width(em(COLUMN_CAP))
                     .padding(px(6.0))
                     .border(1.0)
                     .border_color(ColorToken::BORDER)
@@ -1162,7 +1161,7 @@ impl View {
                     view.picture(Rc::clone(&path), image.map(|math| math.image), true)
                         .into_any()
                 }
-                _ => view.leaf(Rc::clone(&path), 1.0).into_any(),
+                _ => view.leaf(Rc::clone(&path)).into_any(),
             },
         )
         .column()
@@ -1182,7 +1181,7 @@ impl View {
             return panel()
                 .column()
                 .width(pct(100.0))
-                .child(self.leaf_with(path, 1.0, false));
+                .child(self.leaf_with(path, false));
         };
         let read = source.clone();
         let width = Memo::new(move || {
@@ -1202,7 +1201,7 @@ impl View {
                 Align::Stretch
             })
             .child(
-                self.leaf_with(path, 1.0, false)
+                self.leaf_with(path, false)
                     .hidden(move || fallback.get().is_some()),
             )
             .child(
@@ -1224,16 +1223,15 @@ impl View {
     }
 
     /// The paragraph of text at `path`, selectable as one leaf, whose runs
-    /// update in place while the block stays open, set at `scale` times the
-    /// ambient font size.
-    fn leaf(&self, path: Rc<[u32]>, scale: f32) -> Element<RichText> {
-        self.leaf_with(path, scale, true)
+    /// update in place while the block stays open.
+    fn leaf(&self, path: Rc<[u32]>) -> Element<RichText> {
+        self.leaf_with(path, true)
     }
 
     /// The paragraph [`View::leaf`] builds, which shows the images inside
     /// it in its text when `inline_images` is set and the view resolves
     /// images, and their descriptions otherwise.
-    fn leaf_with(&self, path: Rc<[u32]>, scale: f32, inline_images: bool) -> Element<RichText> {
+    fn leaf_with(&self, path: Rc<[u32]>, inline_images: bool) -> Element<RichText> {
         let nodes = self.nodes.clone();
         let at = Rc::clone(&path);
         let runs =
@@ -1241,11 +1239,11 @@ impl View {
         let key = self
             .nodes
             .read(|nodes| leaf_at(self.block.generation, nodes, &path));
+        let code_chips = key.as_ref().is_none_or(|leaf| leaf.line.is_none());
         let inlines = Inlines {
             on_link: self.options.on_link.clone(),
             link_hints: self.options.link_hints,
-            code_chips: key.as_ref().is_none_or(|leaf| leaf.line.is_none()),
-            code_size: current_text_style().size * scale * INLINE_CODE_SCALE,
+            code_chips,
             images: self.options.images.clone().filter(|_| inline_images),
             loaded: RefCell::new(Vec::new()),
             math: self.options.math.clone().filter(|_| inline_images),
@@ -1253,6 +1251,11 @@ impl View {
             jumps: Rc::clone(&self.jumps),
         };
         let text = rich_text(move || runs.with(|runs| inlines.spans(runs)));
+        let text = if code_chips {
+            text.code_size(em(INLINE_CODE_SCALE))
+        } else {
+            text
+        };
         let Some(key) = key else {
             return text;
         };
@@ -1282,8 +1285,6 @@ struct Inlines {
     /// Whether inline code sits on a chip at its smaller size, which it
     /// does outside code blocks.
     code_chips: bool,
-    /// The font size of inline code.
-    code_size: f32,
     /// How the paragraph resolves the images inside it, or `None` to show
     /// their descriptions.
     images: Option<ImageResolver>,
@@ -1311,7 +1312,7 @@ struct CodeLines {
     /// The code text and language the lines were last read from.
     code: Option<(CodeText, Option<String>)>,
     /// One signal per line, holding the line's styled text.
-    texts: Vec<RwSignal<Rc<[Span]>>>,
+    texts: Vec<RwSignal<CodeLine>>,
 }
 
 impl CodeLines {
@@ -1340,7 +1341,7 @@ impl CodeLines {
                 let text = code.spans(index, language.as_deref(), syntaxes);
                 match self.texts.get(index) {
                     Some(line) => {
-                        if line.read(|line| !Rc::ptr_eq(line, &text) && *line != text) {
+                        if line.read(|line| *line != text) {
                             line.set(text);
                         }
                     }
@@ -1407,7 +1408,6 @@ impl Inlines {
                         weight: run.strong.then_some(FontWeight::BOLD),
                         italic: run.emphasis,
                         monospace: run.code,
-                        size: (run.code && self.code_chips).then_some(self.code_size),
                         hint: run
                             .link
                             .as_deref()
@@ -1477,7 +1477,6 @@ impl Inlines {
             run.text.clone(),
             SpanStyle {
                 monospace: true,
-                size: self.code_chips.then_some(self.code_size),
                 background: self.code_chips.then_some(ColorToken::SURFACE_HOVER.into()),
                 ..SpanStyle::default()
             },
@@ -1600,7 +1599,7 @@ fn task_marker(checked: bool) -> Element<Panel> {
             .child(
                 canvas(move |painter| {
                     if checked {
-                        let color = painter.theme().color(ColorToken::ACCENT_TEXT);
+                        let color = painter.color();
                         let path = Path::new()
                             .move_to(Point { x: 2.0, y: 6.0 })
                             .line_to(Point { x: 5.0, y: 9.0 })
@@ -1613,6 +1612,7 @@ fn task_marker(checked: bool) -> Element<Panel> {
                         );
                     }
                 })
+                .text_color(ColorToken::ACCENT_TEXT)
                 .width(px(12.0))
                 .height(px(12.0)),
             ),

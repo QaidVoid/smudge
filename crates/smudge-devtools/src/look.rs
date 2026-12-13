@@ -8,10 +8,10 @@ use smudge_core::element::{Element, Slot, for_each, show};
 use smudge_core::geometry::{Color, Size};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Checked, Role};
-use smudge_core::style::{Align, Justify, pct, px};
+use smudge_core::style::{Align, FontFamily, Justify, pct, px};
 use smudge_core::theme::ColorValue;
 use smudge_core::widget::Panel;
-use smudge_text::{FontFamily, FontWeight, GenericFamily, Label, LabelExt, TextStyle, label};
+use smudge_text::{Label, label};
 use smudge_widgets::{button, column, row, scroll};
 
 /// The panel's background.
@@ -55,16 +55,6 @@ pub(crate) const BODY: f32 = 12.0;
 /// The size of explanations and secondary text, in logical pixels.
 pub(crate) const SMALL: f32 = 11.0;
 
-/// The text style every label of the panel starts from.
-pub(crate) fn text_style() -> TextStyle {
-    TextStyle {
-        size: BODY,
-        line_height: 1.4,
-        color: ColorValue::Literal(TEXT),
-        ..TextStyle::default()
-    }
-}
-
 /// Builds a gap of `size` logical pixels both ways.
 pub(crate) fn gap(size: f32) -> Size {
     Size {
@@ -76,7 +66,7 @@ pub(crate) fn gap(size: f32) -> Size {
 /// Builds text that explains, in the muted color and the small size.
 #[track_caller]
 pub(crate) fn note(text: impl Into<smudge_core::element::Value<String>>) -> Element<Label> {
-    label(text).text_size(SMALL).text_color(MUTED)
+    label(text).font_size(SMALL).text_color(MUTED)
 }
 
 /// Builds text in the monospace family, for places in the source, numbers
@@ -84,14 +74,14 @@ pub(crate) fn note(text: impl Into<smudge_core::element::Value<String>>) -> Elem
 #[track_caller]
 pub(crate) fn mono(text: impl Into<smudge_core::element::Value<String>>) -> Element<Label> {
     label(text)
-        .family(FontFamily::from(GenericFamily::Monospace))
-        .text_size(SMALL)
+        .font_family(FontFamily::Monospace)
+        .font_size(SMALL)
 }
 
 /// Builds a bold heading.
 #[track_caller]
 pub(crate) fn heading(text: impl Into<smudge_core::element::Value<String>>) -> Element<Label> {
-    label(text).weight(FontWeight::BOLD)
+    label(text).font_weight(700)
 }
 
 /// Builds a section: a heading, a line that says what the section is for,
@@ -180,7 +170,7 @@ pub(crate) fn chip(
         })
         .corner_radius(4.0)
         .background(Color::rgba(color.r, color.g, color.b, 36))
-        .child(label(text).text_size(SMALL).text_color(color))
+        .child(label(text).font_size(SMALL).text_color(color))
 }
 
 /// Builds a row that turns a setting on and off: a switch, the setting's

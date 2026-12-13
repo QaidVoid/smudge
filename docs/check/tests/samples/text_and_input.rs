@@ -19,21 +19,18 @@ use smudge::prelude::*;
 fn labels() {
     use smudge::prelude::*;
     
-    let heading = label("Account").text_size(22.0);
+    let heading = label("Account").font_size(22.0);
     let hint = label("Changes save automatically").text_color(ColorToken::TEXT_MUTED);
 }
 
 #[test]
 fn system_ui() {
     use smudge::prelude::*;
-    use smudge::text::{FontFamily, GenericFamily};
-    
+
     fn root() -> Element<Panel> {
-        provide_text_style(TextStyle {
-            family: FontFamily::from(GenericFamily::SystemUi),
-            ..TextStyle::default()
-        });
-        column().child(label("Drawn in the host's interface font"))
+        column()
+            .font_family(FontFamily::SystemUi)
+            .child(label("Drawn in the host's interface font"))
     }
 }
 
@@ -47,16 +44,13 @@ fn own_fonts() {
         };
     }
     use smudge::prelude::*;
-    use smudge::text::{FontFamily, TextSystem};
-    
+
     fn main() -> Result<(), Box<dyn std::error::Error>> {
         TextSystem::with(|system| system.register_font(include_bytes!("../assets/Brand.ttf")))?;
         run(WindowOptions::default(), || {
-            provide_text_style(TextStyle {
-                family: FontFamily::named("Brand"),
-                ..TextStyle::default()
-            });
-            column().child(label("Drawn in the brand font"))
+            column()
+                .font_family(FontFamily::named("Brand"))
+                .child(label("Drawn in the brand font"))
         })?;
         Ok(())
     }
@@ -87,11 +81,15 @@ fn max_lines() {
 
 #[test]
 fn default_style() {
-    provide_text_style(TextStyle {
-        size: 15.0,
-        line_height: 1.4,
-        ..current_text_style()
-    });
+    let size = RwSignal::new(15.0_f32);
+    let shown = size.clone();
+    let form = column()
+        .font_size(move || shown.get())
+        .line_height(1.4)
+        .child(label("Name").font_weight(600))
+        .child(text_input(RwSignal::new(String::new())).accessible_label("Name"))
+        .child(label("Visible to everyone").italic(true))
+        .child(button("Larger text").on_press(move || size.set(18.0)));
 }
 
 #[test]
@@ -134,7 +132,8 @@ fn rich_text_sample() {
             ),
             Span::new(".", SpanStyle::default()),
         ])
-    });
+    })
+    .code_size(em(0.9));
 }
 
 #[test]
@@ -163,7 +162,7 @@ fn span_sizes_and_hints() {
         ),
         Span::new(".", SpanStyle::default()),
     ]))
-    .text_size(15.0);
+    .font_size(15.0);
 }
 
 #[test]

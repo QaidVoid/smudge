@@ -21,7 +21,6 @@ use smudge_core::paint::GlyphRun;
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{Edges, Length, WritingDirection, px};
-use smudge_core::theme::{ColorToken, ColorValue};
 use smudge_core::timer::{self, TimerHandle};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Widget};
@@ -64,8 +63,6 @@ pub(crate) struct InputChrome {
     pub(crate) edits: RwSignal<u64>,
     /// The caret rectangle in paint coordinates, placed by layout or an edit.
     pub(crate) caret: RwSignal<Option<Rect>>,
-    /// The ambient text color the caret uses if the field has no explicit one.
-    caret_color: RwSignal<ColorValue>,
     /// The blink phase: `true` while the caret shows.
     pub(crate) caret_on: RwSignal<bool>,
     /// Whether the widget holds the keyboard focus.
@@ -100,8 +97,9 @@ pub(crate) struct InputChrome {
     /// does: a one-line input keeps its first line at the top even while a
     /// preedit holds a line break.
     pub(crate) scrolls_vertically: bool,
-    /// The height of a line in the field's current text style.
-    pub(crate) line_height: Cell<f32>,
+    /// The field's line height. Its strut measures the field's own
+    /// line even if a selector styles the strut's text differently.
+    pub(crate) line_height: RwSignal<f32>,
     /// Whether the pointer is held down on the widget, which turns moves
     /// into selection extensions.
     pub(crate) dragging: Cell<bool>,
@@ -189,7 +187,6 @@ impl InputChrome {
             editor,
             edits: RwSignal::new(0),
             caret: RwSignal::new(None),
-            caret_color: RwSignal::new(ColorToken::TEXT.into()),
             caret_on: RwSignal::new(true),
             focused: RwSignal::new(false),
             active: Cell::new(false),
@@ -200,7 +197,7 @@ impl InputChrome {
             align_x: Cell::new(0.0),
             align_y: Cell::new(0.0),
             scrolls_vertically: multi_line,
-            line_height: Cell::new({
+            line_height: RwSignal::new({
                 let style = TextStyle::default();
                 style.size * style.line_height
             }),
@@ -302,11 +299,11 @@ impl InputChrome {
         true
     }
 
-    /// Updates editor metrics and the ambient paint color before the next paint.
+    /// Updates editor metrics and caret placement before the next paint.
     pub(crate) fn set_style(&self, style: &TextStyle) {
-        self.line_height.set(style.size * style.line_height);
-        if self.caret_color.read(|color| *color) != style.color {
-            self.caret_color.set(style.color);
+        let height = style.size * style.line_height;
+        if self.line_height.read(|old| *old) != height {
+            self.line_height.set(height);
         }
         self.editor.set_style(style);
         self.place_before_paint();
@@ -501,18 +498,18 @@ impl Widget for Caret {
         {
             let color = cx
                 .parent_text_color
-                .unwrap_or_else(|| self.chrome.caret_color.read(|color| *color));
+                .map_or_else(|| cx.text().color, |color| color.resolve(cx.theme));
             out.push(PaintOp::FillRect {
                 rect,
                 radius: Corners::ZERO,
-                color: color.resolve(cx.theme),
+                color,
             });
         }
     }
 }
 
-/// A change in the caret rectangle or its ambient color repaints the caret.
-fn apply_caret_paint(_caret: &mut Caret, _paint: (Option<Rect>, ColorValue)) -> Dirty {
+/// A change in the caret rectangle repaints the caret.
+fn apply_caret_paint(_caret: &mut Caret, _paint: Option<Rect>) -> Dirty {
     Dirty::Paint
 }
 
@@ -553,7 +550,7 @@ pub(crate) fn caret_node(chrome: &Rc<InputChrome>) -> Element<Caret> {
     })
     .bind(
         CaretPaintKey,
-        move || (paint_chrome.caret.get(), paint_chrome.caret_color.get()),
+        move || paint_chrome.caret.get(),
         apply_caret_paint,
     )
     .bind(

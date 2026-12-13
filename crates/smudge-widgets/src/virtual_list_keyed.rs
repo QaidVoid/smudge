@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::rc::Rc;
 
-use smudge_core::element::{Element, IntoElement, for_each};
+use smudge_core::element::{Element, IntoElement, Value, for_each};
 use smudge_core::input::{Handled, Key, KeyEvent};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{Memo, Owner, RenderEffect, RwSignal, prelude::*};
@@ -31,6 +31,7 @@ use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 
 use crate::height_index::HeightIndex;
 use crate::scroll::{ScrollExt, ScrollView, scroll_with_visible_height};
+use crate::virtual_list::valid_height;
 
 /// The rows mounted above and below the viewport, so a small scroll shows
 /// content in the frame before the mount follows it.
@@ -514,7 +515,7 @@ pub fn virtual_column_keyed_revealing<
 pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
     items: impl Fn() -> Rc<[T]> + 'static,
     key: impl Fn(&T) -> K + 'static,
-    estimate: f32,
+    estimate: impl Into<Value<f32>>,
     row: impl Fn(&T) -> E + 'static,
     list: bool,
     shared: Option<ListScroll>,
@@ -525,11 +526,7 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
     // once the request is spent.
     reveal: Option<RwSignal<Option<K>>>,
 ) -> Element<ScrollView> {
-    let estimate = if estimate.is_finite() && estimate > 0.0 {
-        estimate
-    } else {
-        0.0
-    };
+    let height = estimate.into();
     let items = smudge_core::hot::wrap(items);
     let current_items = Memo::new(move || Snapshot(items()));
     let key = Rc::new(smudge_core::hot::wrap1_ref(key));
@@ -545,7 +542,7 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
         index: HeightIndex::new(),
         measured: HashMap::new(),
         anchor: None,
-        estimate,
+        estimate: 0.0,
         smallest: f32::INFINITY,
     })));
     let state: Rc<RefCell<KeyedList<T, K>>> = carried.read(Rc::clone);
@@ -600,19 +597,27 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
         // and estimate this list's first run must check, even when the items
         // are the very ones the old list last saw.
         let first_run = std::cell::Cell::new(true);
+        let resizing = std::cell::Cell::new(None::<(K, f32, f32)>);
         RenderEffect::new(move || {
+            let estimate = match &height {
+                Value::Static(value) => valid_height(*value),
+                Value::Dynamic(read) => read(),
+            };
             let snapshot = current_items.with(|snapshot| Rc::clone(&snapshot.0));
             // The counter is the tracked read that a report at paint wakes.
             // The batch moves out of the cell instead of the signal, because
             // writing the signal back from here would wake this effect
             // against itself.
-            let batch = if reported.get() > 0 {
+            let mut batch = if reported.get() > 0 {
                 std::mem::take(&mut *pending.borrow_mut())
             } else {
                 Vec::new()
             };
             let viewport = visible.get();
             let mut wanted: f32 = offset.get();
+            let mut relative = resizing
+                .take()
+                .filter(|(_, _, expected)| *expected == wanted);
             let mut follows = following.get().is_some_and(|signal| signal.get());
 
             let mut geometry_changed = false;
@@ -651,9 +656,39 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
                     list.measured = std::mem::take(&mut list.measured).into_iter().collect();
                     list.index.rehash();
                 }
-                let same_items = !first && Rc::ptr_eq(&*state.items.borrow(), &snapshot);
+                let same_items =
+                    !first && state.estimate > 0.0 && Rc::ptr_eq(&*state.items.borrow(), &snapshot);
+                let reactive = matches!(&height, Value::Dynamic(_));
+                if reactive
+                    && relative.is_none()
+                    && estimate > 0.0
+                    && let Some((key, within)) = &state.anchor
+                    && (state.estimate != estimate || batch.iter().any(|(row, _)| row == key))
+                    && let Some(at) = state.index.position(key)
+                    && state.index.height(at) > 0.0
+                {
+                    relative = Some((
+                        key.clone(),
+                        (*within / state.index.height(at)).clamp(0.0, 1.0),
+                        wanted,
+                    ));
+                }
+                if reactive && state.estimate != estimate {
+                    window.read(|mounted| {
+                        let live: HashSet<&K> = mounted.iter().collect();
+                        state.measured.retain(|key, _| live.contains(key));
+                        batch.retain(|(key, _)| live.contains(key));
+                    });
+                    state.smallest = state
+                        .measured
+                        .values()
+                        .copied()
+                        .filter(|height| *height > 0.0)
+                        .fold(f32::INFINITY, f32::min);
+                }
                 *state.items.borrow_mut() = snapshot;
                 if estimate == 0.0 {
+                    state.estimate = 0.0;
                     state.index = HeightIndex::new();
                     state.anchor = None;
                 } else {
@@ -728,9 +763,22 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
                     {
                         wanted = state.index.offset_of(at) + within;
                     }
+                    if let Some((key, fraction, _)) = relative.take()
+                        && let Some(at) = state.index.position(&key)
+                    {
+                        let top = state.index.offset_of(at);
+                        let bottom = state.index.offset_of(at + 1);
+                        wanted = (top + fraction * state.index.height(at))
+                            .min(bottom.next_down())
+                            .max(top);
+                        if !state.measured.contains_key(&key) {
+                            relative = Some((key, fraction, wanted));
+                        }
+                    }
                     if let Some(((from_end, last), viewport)) = from_end.zip(viewport)
                         && let Some(at) = state.index.position(&last)
                     {
+                        relative = None;
                         let flowed_end = state.index.offset_of(at + 1);
                         wanted = (flowed_end - viewport).max(0.0) - from_end;
                     }
@@ -740,6 +788,7 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
                     (request.filter(|_| !state.index.is_empty()), viewport)
                 {
                     let max = (state.index.total() - viewport).max(0.0);
+                    relative = None;
                     wanted = match request {
                         Seek::Offset(value) => {
                             if value.is_nan() {
@@ -770,6 +819,7 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
                     if let (Some(reveal_key), Some(viewport)) =
                         (reveal_key.filter(|_| !state.index.is_empty()), viewport)
                     {
+                        relative = None;
                         reveal.set(None);
                         if let Some(at) = state.index.position(&reveal_key) {
                             let top = state.index.offset_of(at);
@@ -798,6 +848,7 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
                 let max = (state.borrow().index.total() - viewport).max(0.0);
                 wanted = wanted.clamp(0.0, max);
             }
+            resizing.set(relative.map(|(key, fraction, _)| (key, fraction, wanted)));
             if wanted != offset.read(|value| *value) {
                 offset.set(wanted);
             }
@@ -975,7 +1026,7 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
 ///
 /// Rows a pixel tall or more show at most one per pixel plus a partial one,
 /// so a full viewport is never cut.
-fn window_cap(viewport: f32) -> usize {
+pub(crate) fn window_cap(viewport: f32) -> usize {
     MIN_WINDOW_CAP.max((viewport.ceil() as usize).saturating_add(1)) + 2 * OVERSCAN
 }
 
