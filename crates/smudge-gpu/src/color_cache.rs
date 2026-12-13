@@ -42,6 +42,12 @@ struct Generation {
     weight: usize,
 }
 
+impl Generation {
+    fn fits(&self, len: usize, weight: usize) -> bool {
+        len < ENTRIES && weight <= LIMIT - self.weight
+    }
+}
+
 /// The form and size caches for one encoder.
 #[derive(Default)]
 pub(crate) struct ColorCache {
@@ -136,17 +142,18 @@ impl ColorCache {
             if let Some(scene) = self.current.entries.get(&key) {
                 return append(scene.as_ref(), out, placement, run.color);
             }
-            if let Some(scene) = self.previous.entries.remove(&key) {
+            if let Some(scene) = self.previous.entries.get(&key) {
                 let answer = append(scene.as_ref(), out, placement, run.color);
-                let weight = scene.as_ref().map_or(0, |paint| scene_weight(&paint.scene));
-                self.previous.weight = self.previous.weight.saturating_sub(weight);
-                self.current.weight += weight;
-                self.current.entries.insert(key, scene);
+                let weight = glyph_scene_weight(scene.as_ref());
+                if self.current.fits(self.current.entries.len(), weight)
+                    && let Some(scene) = self.previous.entries.remove(&key)
+                {
+                    self.previous.weight -= weight;
+                    self.current.weight += weight;
+                    self.current.entries.insert(key, scene);
+                }
                 return answer;
             }
-        }
-        if self.current.weight >= LIMIT || self.current.entries.len() >= ENTRIES {
-            self.previous = std::mem::take(&mut self.current);
         }
         #[cfg(test)]
         {
@@ -175,8 +182,10 @@ impl ColorCache {
             None => (plain, None),
         };
         let answer = append(scene.as_ref(), out, placement, run.color);
-        self.current.weight += scene.as_ref().map_or(0, |paint| scene_weight(&paint.scene));
-        self.current.entries.insert(key, scene);
+        let weight = glyph_scene_weight(scene.as_ref());
+        if self.reserve(self.current.entries.len(), weight) {
+            self.current.entries.insert(key, scene);
+        }
         answer
     }
 
@@ -272,18 +281,11 @@ impl ColorCache {
                 continue;
             }
             let key = (font, id.to_u32(), format, index);
-            let image = if let Some(known) = self.current.strikes.get(&key) {
-                known.clone()
-            } else {
-                let decoded = self
-                    .previous
-                    .strikes
-                    .get(&key)
-                    .cloned()
-                    .unwrap_or_else(|| decode(&glyph));
+            let image = self.strike(key).unwrap_or_else(|| {
+                let decoded = decode(&glyph);
                 self.remember_strike(key, decoded.clone());
                 decoded
-            };
+            });
             let Some(image) = image else { continue };
             let scale_y = 1.0 / f64::from(glyph.ppem_y);
             let scale_x = if coverage {
@@ -325,25 +327,48 @@ impl ColorCache {
         None
     }
 
-    /// Keeps at most two generations of successful and failed strike decodes.
-    fn remember_strike(&mut self, key: Strike, decoded: Option<ImageData>) {
-        if self.current.strikes.len() >= ENTRIES {
-            let weight = |strikes: &HashMap<Strike, Option<ImageData>>| {
-                strikes
-                    .values()
-                    .flatten()
-                    .map(|image| image.data.len())
-                    .sum::<usize>()
-            };
-            let retiring = weight(&self.current.strikes);
-            let evicted = weight(&self.previous.strikes);
-            self.current.weight = self.current.weight.saturating_sub(retiring);
-            self.previous.weight = self.previous.weight.saturating_sub(evicted) + retiring;
-            self.previous.strikes = std::mem::take(&mut self.current.strikes);
+    /// Reserves space for a miss. A hit never rotates away another hit;
+    /// when it cannot be promoted, it is replayed from its old generation.
+    /// Both maps in a generation share the same byte budget.
+    fn reserve(&mut self, len: usize, weight: usize) -> bool {
+        if weight > LIMIT {
+            return false;
         }
-        self.current.weight += decoded.as_ref().map_or(0, |image| image.data.len());
-        self.current.strikes.insert(key, decoded);
+        if !self.current.fits(len, weight) {
+            self.previous = std::mem::take(&mut self.current);
+        }
+        self.current.weight += weight;
+        true
     }
+
+    fn strike(&mut self, key: Strike) -> Option<Option<ImageData>> {
+        if let Some(decoded) = self.current.strikes.get(&key) {
+            return Some(decoded.clone());
+        }
+        let decoded = self.previous.strikes.get(&key)?.clone();
+        let weight = strike_weight(decoded.as_ref());
+        if self.current.fits(self.current.strikes.len(), weight) {
+            self.previous.strikes.remove(&key);
+            self.previous.weight -= weight;
+            self.current.weight += weight;
+            self.current.strikes.insert(key, decoded.clone());
+        }
+        Some(decoded)
+    }
+
+    fn remember_strike(&mut self, key: Strike, decoded: Option<ImageData>) {
+        if self.reserve(self.current.strikes.len(), strike_weight(decoded.as_ref())) {
+            self.current.strikes.insert(key, decoded);
+        }
+    }
+}
+
+fn glyph_scene_weight(paint: Option<&GlyphScene>) -> usize {
+    paint.map_or(0, |paint| scene_weight(&paint.scene))
+}
+
+fn strike_weight(image: Option<&ImageData>) -> usize {
+    image.map_or(0, |image| image.data.len())
 }
 
 /// Orders nearest sizes at or above the target ahead of smaller ones.
