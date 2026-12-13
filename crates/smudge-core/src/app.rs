@@ -1338,7 +1338,12 @@ impl App {
     /// 5. The paint pass, which regenerates the operations of the nodes that
     ///    changed and reports their old and new bounds as damage.
     /// 6. The display list, rebuilt only when something may have changed.
+    ///    A newly rounded hit clip can then require a stationary pointer
+    ///    retest. Its style changes belong to the next frame, not this list.
     /// 7. Damage conversion and merging, then the output.
+    ///
+    /// Work from channel handlers, timers, the tick and layout that settles
+    /// before paint does not request a redundant frame.
     ///
     /// The output borrows the app until it is dropped, so read [`App::stats`]
     /// either before the output is kept or after it is let go.
@@ -1356,9 +1361,6 @@ impl App {
     /// flush, which means it writes a signal that wakes it again, directly or
     /// through another binding. A release build never returns from that frame.
     pub fn frame(&mut self) -> FrameOutput<'_> {
-        // The frame runs every effect its channels, its timers, its tick and
-        // its updates or layout wake before paint, so reporting those wakes
-        // would only ask the platform for a second frame with nothing to do.
         let quiet = QuietWakes::enter(&self._root);
         crate::channel::drain_all(&self.channels);
         timer::fire_due(&self.timers);
@@ -1382,9 +1384,6 @@ impl App {
             let applied = self.queue.apply(&mut self.tree);
             self.stats.flush += flush_start.elapsed();
 
-            // Let mounting and update effects settle before measuring any
-            // intermediate tree. In release a capped frame still lays out
-            // the tree it reached and leaves later updates queued.
             if (!flushed && !applied) || rounds >= MAX_FLUSH_ROUNDS {
                 if !prepared {
                     self.tree.finish_exits();
@@ -1425,8 +1424,6 @@ impl App {
             self._root.wake();
         }
 
-        // Animation-only dirtiness doesn't queue semantics updates. Apply it
-        // only after bindings and layout handlers have marked their changes.
         self.tree.queue_animations();
         self.damage.clear();
         let paint_start = Instant::now();
@@ -1447,8 +1444,6 @@ impl App {
         }
         self.stats.list = list_start.elapsed();
 
-        // Freeze the list first: a late hover patch can change its live
-        // style, but its layout/paint and damage belong to the next frame.
         if retest_pointer {
             self.tree.retest_pointer_after_direction_clip();
             if self.tree.has_pending_work() {

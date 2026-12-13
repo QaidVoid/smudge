@@ -116,8 +116,6 @@ async fn file_drag_reaches_the_canvas_zone_but_does_not_open_a_file_outside_it()
         canvas.get_bounding_client_rect().width() > 245.0,
         "use the custom border box"
     );
-    // 40 border + 10 padding + 70 content x: inside the 80px zone.
-    // Treating the border box as canvas content maps it outside the zone.
     let inside = [120.0, 72.0];
     let outside = [190.0, 72.0];
     let parts = Array::new();

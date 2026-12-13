@@ -52,7 +52,6 @@ font["EBLC"].strikes = [strike(ppem, names, 1, 1, ppem_x) for ppem, ppem_x in si
 font["EBDT"] = newTable("EBDT")
 font["EBDT"].version = 2.0
 font["EBDT"].strikeData = [{name: mask(ppem, ppem_x) for name in names} for ppem, ppem_x in sizes]
-# A present CBDT table must not hide the EBDT strikes of other glyphs.
 font["CBLC"] = newTable("CBLC")
 font["CBLC"].version = 3.0
 font["CBLC"].strikes = [strike(16, ("u1F600",), 17, 32)]
@@ -76,7 +75,6 @@ green.metrics.BearingX = 0
 green.metrics.Advance = 16
 green.imageData = png((20, 190, 70, 255))
 font["CBDT"].strikeData = [{"u1F600": green}]
-# A higher-precedence sbix table supplies a different glyph only.
 font["sbix"] = newTable("sbix")
 font["sbix"].version = 1
 font["sbix"].flags = 1

@@ -485,9 +485,6 @@ impl Widget for Body {
             editor.set_wrap_width(Some(width.max(0.0)));
         }
         let height = editor.layout_size().height;
-        // This is a trial width. A pass that keeps the area's box will not
-        // call laid_out, so it must still leave the visible editor wrapped
-        // to the actual width it used before this measure.
         if let Some((content, _)) = self.chrome.laid_out.get() {
             editor.set_view_width(content.width(), true);
         }

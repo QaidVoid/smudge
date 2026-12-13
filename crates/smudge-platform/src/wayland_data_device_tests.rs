@@ -462,7 +462,6 @@ fn selection_replacement_retires_only_that_seats_previous_offer() {
     }
     state.selection(7, None, None, &mut retire);
     state.selection(7, None, None, &mut retire);
-    // An offer arriving for a removed seat has no owner and must be retired.
     state.selection(
         5,
         Some(wl_data_offer::WlDataOffer::inert(backend)),
@@ -518,7 +517,6 @@ fn compositor_rejection_keeps_the_old_source_and_reports_failed_cut() {
         return;
     };
     let queue = conn.new_event_queue::<State>().handle();
-    // Only allocate local proxy identities; the socket peer is closed.
     let registry = conn.display().get_registry(&queue, ());
     let manager: wl_data_device_manager::WlDataDeviceManager = registry.bind(1, 3, &queue, ());
     let old_data = CopyText::new(7, Arc::from("old clipboard"));

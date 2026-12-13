@@ -649,8 +649,6 @@ impl Editor {
             session.selection = Selection {
                 anchor,
                 focus,
-                // A word drag's saved endpoints belong to the old text
-                // representation and must not restore old byte offsets.
                 base: Base::Cluster,
                 h_pos: None,
             };
@@ -883,8 +881,6 @@ impl Editor {
             let caret = rope_boundary(session.buffer, range.caret);
             let focus = session.anchor_at(caret, range.affinity == TextAffinity::Upstream);
             session.selection = Selection {
-                // At a soft wrap, the same byte can have two rectangles.
-                // A collapsed selection must expose just the caret's side.
                 anchor: if anchor == caret {
                     focus
                 } else {

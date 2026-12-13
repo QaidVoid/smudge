@@ -1811,6 +1811,10 @@ pub fn selection_scope_appending<K: Clone + Eq + Hash + 'static, E: IntoElement>
 /// priority. Pass the list's follow-end signal to stop following when the
 /// keyboard moves the selection's end or selects all. Ctrl or Command with Home or End moves to the scope's ends.
 /// Hold Shift to extend the selection instead of collapsing it.
+///
+/// Construct this inside a current reactive owner, normally an app build or
+/// content closure. Otherwise key changes after construction are not
+/// tracked, and the reveal callback is not called.
 #[track_caller]
 pub fn selection_scope_revealing<K: Clone + Eq + Hash + 'static, E: IntoElement>(
     keys: impl Fn() -> Rc<[K]> + 'static,
@@ -1834,7 +1838,8 @@ pub fn selection_scope_revealing<K: Clone + Eq + Hash + 'static, E: IntoElement>
 /// Reads a [`SelectionKeys`] snapshot and indexes only its newly appended
 /// keys, like [`selection_scope_appending`]. Pass the list's follow-end
 /// signal to stop following when the keyboard moves the selection's end
-/// or selects all.
+/// or selects all. As with [`selection_scope_revealing`], construct this under
+/// a current reactive owner to track key changes and deliver reveal requests.
 #[track_caller]
 pub fn selection_scope_appending_revealing<K: Clone + Eq + Hash + 'static, E: IntoElement>(
     keys: impl Fn() -> SelectionKeys<K> + 'static,
@@ -1890,8 +1895,6 @@ fn selection_scope_with<K: Clone + Eq + Hash + 'static, E: IntoElement>(
                 && let Some(key) = mount_request.update(Option::take)
                 && !reveal_key(&key)
             {
-                // The list declined the jump. If it mounts this row much
-                // later on its own, that must not resurrect the old jump.
                 let mut pending = scope.pending_reveal.borrow_mut();
                 if pending.as_ref().is_some_and(|(at, _)| at.key == key) {
                     pending.take();
@@ -2109,6 +2112,7 @@ impl SelectableExt for Element<RichText> {
 /// Makes a paragraph selectable while preserving another source of reveal
 /// requests, such as a document's footnote jump. If both request a rectangle
 /// together, the explicit reveal takes priority over the selection caret.
+/// Outside a matching selection scope, only the explicit reveal is installed.
 pub fn selectable_rich_text_with_reveal<K: Clone + Eq + Hash + 'static>(
     text: Element<RichText>,
     key: K,

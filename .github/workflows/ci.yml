@@ -181,8 +181,6 @@ jobs:
           wasm-bindgen --target web --out-dir "$out" target/wasm32-unknown-unknown/release/examples/web_boxes.wasm
           "$out/$dist/bin/wasm-opt" --all-features -Oz "$out/web_boxes_bg.wasm" -o "$out/web_boxes.opt.wasm"
           bytes=$(gzip -n -9 -c "$out/web_boxes.opt.wasm" | wc -c)
-          # S62.16 with Rust 1.100.1: 2394196 bytes before, 2396992 after (+2796).
-          # The old 2361302 cap was already exceeded; allow a small measured margin.
           budget=2400000
           echo "web_boxes: $bytes gzip bytes (budget: $budget)"
           if (( bytes > budget )); then

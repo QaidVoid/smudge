@@ -32,9 +32,6 @@ pub struct TextStyle {
 static APP_FONT_FAMILIES: std::sync::OnceLock<[parley::FontFamilyName<'static>; 2]> =
     std::sync::OnceLock::new();
 
-// Hold private backing storage for the name chosen by the framework. A
-// distinct allocation lets diagnostics ignore this default without ignoring
-// an identical name explicitly set by the app.
 static DEFAULT_SANS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 pub(crate) fn is_default_family(family: &parley::FontFamily<'_>) -> bool {

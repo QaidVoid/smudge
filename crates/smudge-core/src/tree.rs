@@ -1664,8 +1664,6 @@ impl WidgetTree {
         if node.resolved_direction == resolved {
             return false;
         }
-        // Direction and style bindings may land in either order. Check
-        // the actual inner clip during paint, not the previous style here.
         if node.direction_clip == DirectionClip::Idle {
             node.direction_clip = DirectionClip::Projecting;
         }

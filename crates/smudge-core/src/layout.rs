@@ -147,9 +147,6 @@ impl WidgetTree {
             self.drop_invalid_focus();
         }
         self.resolve_focus_target();
-        // A reveal's offset binding may write back without changing layout.
-        // Replaying both focus and explicit reveals on that round would
-        // alternate between their targets and keep waking the binding.
         let reveal = ran || self.reveal_pending;
         let indexed = self.reveal_focus && self.focused.is_some_and(|point| point.stop.is_some());
         if reveal {
@@ -180,9 +177,6 @@ impl WidgetTree {
             }
         }
         self.run_layout_handlers();
-        // A stop may compute its geometry in laid_out. Delay the whole
-        // reveal batch so relative and explicit requests still run after
-        // the focus reveal, just as they do for an ordinary node.
         if indexed && (reveal || settled) {
             self.resolve_reveal();
         }
@@ -288,8 +282,6 @@ impl WidgetTree {
     /// press before that frame drops the reveal as usual.
     pub(crate) fn layout_ahead(&mut self, viewport: Size) {
         self.layout_round(viewport);
-        // Preserve local scroll requests for the actual displayed frame.
-        // Preview callbacks can still change that frame's geometry.
         self.reveal_request = None;
         self.layout_dirty = true;
     }
@@ -787,9 +779,6 @@ impl WidgetTree {
         node.paint_shift = shift;
         node.paint_rect = paint_rect;
         node.paint_content = paint_content;
-        // A direction update can reflect the inner border before the paint
-        // pass runs. Give layout's hit tests coherent radii with that new
-        // rectangle, using the last painted sample of any moving spring.
         if node.direction_clip != DirectionClip::Idle && !clip.is_empty() {
             let current = if self.reduced_motion {
                 &node.resolved

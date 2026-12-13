@@ -325,8 +325,6 @@ impl Projection {
             .copied()
             .collect();
         while let Some(id) = stack.pop() {
-            // A retained child may move to another projected parent in the
-            // same update. Do not retire IDs the reader can still address.
             if app.is_projected(WidgetId::from_u64(id.0)) {
                 continue;
             }
@@ -431,7 +429,6 @@ impl Projection {
         let mut children = Vec::with_capacity(ids.len() + node.children.len());
         let mut boxes = without_runs.peekable();
         for (index, (((run, _), run_id), link)) in runs.iter().zip(&ids).zip(owners).enumerate() {
-            // Inline boxes with no text still have a place among the runs.
             while let Some(&link) = boxes.peek() {
                 if node.links[link].start > run.start {
                     break;

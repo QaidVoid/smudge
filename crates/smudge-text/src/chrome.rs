@@ -314,8 +314,6 @@ impl InputChrome {
 
     /// Applies the actual content width, then positions text and caret.
     pub(crate) fn layout(&self, rect: Rect, content: Rect) {
-        // Hiding a field gives it an empty box. Keep its last useful
-        // geometry so bringing it back does not change the editor's scroll.
         if rect.is_empty() {
             return;
         }

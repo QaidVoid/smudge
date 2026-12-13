@@ -113,8 +113,6 @@ impl ColorCache {
                 self.ids
             }
         };
-        // Match the CPU glyph cache's physical size bin, so the two
-        // renderers choose the same bitmap strike near a native size.
         let size = BitmapSize {
             physical: (physical * 64.0).round() / 64.0,
             native_ppem: physical.fract() == 0.0,
@@ -254,8 +252,6 @@ impl ColorCache {
                 let ink = path.bounding_box();
                 ink.width() > 0.0 && ink.height() > 0.0 && path.segments().next().is_some()
             });
-        // Keep sbix precedence for color, but try CBDT before masks when
-        // none of the sbix strikes can draw the glyph.
         let priority = |format| u8::from(!coverage && format == BitmapFormat::Cbdt);
         strikes.sort_by(|(a_format, _, a), (b_format, _, b)| {
             priority(*a_format)

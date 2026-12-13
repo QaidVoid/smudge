@@ -312,8 +312,6 @@ fn a_footnote_removed_before_paint_cannot_block_later_keyboard_navigation() {
         control: true,
         ..Modifiers::default()
     };
-    // Reach the open paragraph rather than Ctrl+End, which would seek to the
-    // definition because NOTES is also a selection row.
     let shift = Modifiers {
         shift: true,
         ..Modifiers::default()

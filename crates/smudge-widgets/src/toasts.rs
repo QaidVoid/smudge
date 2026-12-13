@@ -420,8 +420,6 @@ pub fn toast_host_at(toasts: &Toasts, placement: Placement) -> Element<Panel> {
         .overlay_in(Layer::Toast, open, placement, move || {
             let (ids, toasts) = (list.clone(), list.clone());
             let align_direction = writing.clone();
-            // Keep the keyed stack itself at the overlay root. Only that
-            // root is transparent to clicks outside the cards.
             for_each(
                 move || {
                     ids.shown.with(|shown| {

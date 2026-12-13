@@ -708,8 +708,6 @@ fn a_tree_node_keeps_its_size() {
         0
     };
     let size = std::mem::size_of::<super::Node>();
-    // The base and resolved styles each keep the physical/logical form
-    // for five properties. Allow exactly the 64 bytes this adds, not more.
     assert!(size <= 1920 + devtools, "a node takes {size} bytes");
 }
 

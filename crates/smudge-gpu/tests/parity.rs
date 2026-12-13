@@ -2039,7 +2039,6 @@ fn color_bitmaps_retry_the_next_strike_after_a_decode_failure() {
 
 #[test]
 fn both_renderers_choose_the_same_strike_near_its_native_size() {
-    // The CPU's 1/64-pixel size bin maps 20.004 to the native 20-pixel strike.
     check_color_strike(2, 2, 1.0002);
 }
 

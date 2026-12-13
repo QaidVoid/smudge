@@ -518,8 +518,6 @@ impl TestImageFile {
     #[cfg(all(unix, feature = "png"))]
     pub(super) fn rename_to(mut self, path: &Path) {
         std::fs::rename(&self.0, path).expect("replace the destination test image");
-        // The caller owns the destination. A parallel test can now claim
-        // the old source name, so this guard must never unlink it again.
         self.0.clear();
     }
 

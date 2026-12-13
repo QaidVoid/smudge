@@ -38,9 +38,9 @@ impl TryFrom<SavedLayout> for DockLayout {
     }
 }
 
-// Preserve both enum variant indices and all legacy field positions. A
-// third direction discriminant is meaningful only to new readers; old rows
-// retain their exact wire form even in a positional format such as Bincode.
+/// Existing direction discriminants and split field positions stay fixed,
+/// including when a format uses positional fields. Only new readers know
+/// the logical row discriminant.
 #[derive(Serialize, Deserialize)]
 enum SavedDirection {
     Row,

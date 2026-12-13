@@ -484,8 +484,6 @@ impl RichText {
                         joined.push(rect);
                     }
                 }
-                // A hard break or hanging space can have a logical action without
-                // ink. Use the allocated width, not the ink's intrinsic width.
                 if joined.is_empty() && !link.bytes.is_empty() {
                     let index = layout.shaped_offset(link.bytes.start);
                     let cursor =
@@ -696,8 +694,6 @@ impl Widget for RichText {
     }
 
     fn stop_rect(&self, index: usize) -> Option<Rect> {
-        // A rebreak resets RTL alignment even when the widget keeps its
-        // content rectangle and laid_out is not called again.
         if let Some(width) = self.content_width.get() {
             self.update_content_width(width);
         }

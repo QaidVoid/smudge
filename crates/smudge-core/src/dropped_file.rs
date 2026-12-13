@@ -115,10 +115,20 @@ impl DroppedFile {
 
     /// Reads at most the allowed bytes and delivers the result to the app.
     ///
-    /// Call this from an app handler or another owned scope. The callback
-    /// runs on the UI thread in that scope with the next frame, if the scope
-    /// is still mounted. A file beyond the limit returns an error rather than
-    /// truncated contents. The desktop reads a path on a background thread.
+    /// Start the read from a live scope that belongs to an app, such as an
+    /// event handler or the app's build closure. A detached reactive owner
+    /// is not enough. The callback runs once on the app's UI thread, in that
+    /// scope, on a frame after the result is ready. It does not run if the
+    /// scope or app is disposed before delivery.
+    ///
+    /// A file beyond the limit returns an error rather than truncated
+    /// contents. The desktop reads a path on a background thread.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, panics when no app-owned scope is running. In release
+    /// builds, a read started outside such a scope discards its result and
+    /// never calls the callback.
     pub fn read(&self, limit: usize, done: impl FnOnce(Result<Vec<u8>, ReadError>) + 'static) {
         let mut done = Some(done);
         let ui = crate::channel::channel(move |result| {

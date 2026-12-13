@@ -1270,8 +1270,6 @@ fn thumb(chrome: Rc<ScrollChrome>, along: Along) -> Element<Panel> {
             Along::Y => (Length::Auto, px(0.0)),
             Along::X => (px(0.0), px(corner)),
         };
-        // The track can pin its own direction LTR for physical thumb math.
-        // The placement around the view still follows the owning scroll.
         EdgeValues::Logical {
             start,
             end,

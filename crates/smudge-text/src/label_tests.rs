@@ -475,8 +475,6 @@ fn a_non_default_face_can_supply_the_marker_when_its_family_default_lacks_it() {
         );
     });
     let mut label = sparse_marker_label();
-    // Ask for regular, so both ordinary matching and the default face lack
-    // the dot. A real marker from the family's bold face is still better.
     super::set_weight(&mut label, parley::FontWeight::NORMAL);
     measure_pass(&mut label);
     let ops = painted_ops(&label);

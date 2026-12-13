@@ -333,8 +333,6 @@ pub fn markdown(source: &MarkdownSource, options: MarkdownOptions) -> Element<Pa
         move || keys.leaves(),
         move |leaf: &Leaf| texts.leaf_text_in(leaf, math),
         move |leaf: &Leaf| {
-            // The keyboard request is deferred; it must not overwrite an
-            // explicit footnote activation queued later in the same frame.
             if footnotes.row_pending() {
                 return false;
             }

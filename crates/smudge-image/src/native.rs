@@ -83,14 +83,13 @@ fn locate(path: PathBuf) -> Result<(PathBuf, File, Metadata), ImageError> {
 }
 
 /// Checks the actual open handle, not a potentially different object found
-/// by a pathname lookup before opening.
+/// by a pathname lookup before opening. On Unix a nonblocking open lets a
+/// named pipe be rejected without waiting for a writer.
 fn open_checked(path: &Path) -> Result<(File, Metadata), ImageError> {
     #[cfg(unix)]
     let file = {
         use rustix::fs::{Mode, OFlags};
 
-        // Opening a FIFO with the usual read flags could wait for a writer
-        // before we even get the chance to reject it.
         let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
         #[cfg(not(any(
             target_os = "espidf",

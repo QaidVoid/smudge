@@ -127,3 +127,19 @@ fn an_unwritten_fifo_is_rejected_without_stalling_the_read() {
     );
     worker.join().expect("the bounded reader returned");
 }
+
+#[test]
+fn a_read_without_an_app_never_calls_its_callback() {
+    use std::cell::Cell;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let file = DroppedFile::from_path(PathBuf::new());
+    let called = Rc::new(Cell::new(false));
+    let mark_called = called.clone();
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        file.read(0, move |_| mark_called.set(true));
+    }));
+    assert_eq!(outcome.is_err(), cfg!(debug_assertions));
+    assert!(!called.get());
+    assert_eq!(Rc::strong_count(&called), 1, "the callback was discarded");
+}

@@ -479,7 +479,6 @@ fn a_press_on_a_linked_inline_image_follows_the_link() {
         h.press_key(Key::Tab);
         h.settle();
         if h.app().focused_stop().is_none() {
-            // The selection scope itself is an ordinary stop.
             h.press_key(Key::Tab);
             h.settle();
         }

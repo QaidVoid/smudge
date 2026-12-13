@@ -340,8 +340,6 @@ fn scattered_flips_in_color_tables_never_panic() {
     }
 }
 
-// Make the two layers share a silhouette. A fade applied before compositing
-// lets the red bottom layer bleed through the blue foreground.
 fn overlap_scene(alpha: u8, outer_group: bool) -> DisplayList {
     let mut list = DisplayList::new();
     if outer_group {
@@ -433,8 +431,6 @@ fn animating_the_color_glyph_alpha_matches_a_full_repaint() {
     assert!(cpu.pixels() == faded, "damage matches a full repaint");
 }
 
-// The mixed CBDT/EBDT fixture has a left-hand L at 16 ppem and a right-hand
-// L at 32 ppem, both for a heart with no outline and a star with an outline.
 fn monochrome_scene(font: FontBlob, id: u32, size: f32, color: Color) -> DisplayList {
     let mut list = DisplayList::new();
     list.push_op(PaintOp::Glyphs(Arc::new(GlyphRun {
@@ -549,7 +545,6 @@ fn an_outline_less_glyph_uses_the_nearest_larger_mask_and_repaints_when_tinted()
     let next = monochrome_scene(font(), 2, 20.0, Color::rgb(20, 110, 220));
     cpu.render(&monochrome_frame(&first, &ext, &[MONO_WHOLE], true));
     let first = cpu.pixels().to_vec();
-    // The larger right-hand mask shrinks to 15 pixels, starting at x=6.
     assert_eq!(
         mono_pixel(&first, 20, 28),
         [210, 20, 50, 255],
@@ -697,8 +692,6 @@ fn an_unreadable_outline_does_not_hide_the_only_usable_mask() {
     };
     let at = at + (glyphs.as_ptr() as usize - bytes.as_ptr() as usize);
     let mut broken = bytes.to_vec();
-    // Keep the star's valid header bounds but replace its outline with a
-    // composite referencing a nonexistent subglyph.
     broken[at..at + 2].copy_from_slice(&[0xff, 0xff]);
     broken[at + 10..at + 18].copy_from_slice(&[0, 3, 0xff, 0xfe, 0, 0, 0, 0]);
     let ext = ExternalTable::default();

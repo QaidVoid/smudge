@@ -795,9 +795,6 @@ pub(crate) fn style_ellipsis(style: &TextStyle) -> Option<Ellipsis> {
             {
                 return Some(marker);
             }
-            // Normal shaping can miss a face whose family default lacks the
-            // marker, or remember a miss from before an app registered a
-            // face. Probe the remaining loaded faces for this marker only.
             for name in crate::fallback::ordered_family_names(&mut system.fonts) {
                 let Some(family) = system.fonts.collection.family_by_name(&name) else {
                     continue;

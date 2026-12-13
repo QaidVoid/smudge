@@ -25,7 +25,10 @@ If the driver cannot locate the browser, set
 whose version matches the installed browser.
 
 CI pins both browsers and drivers. It also measures the gzipped release Wasm
-of `web_boxes` after binding generation and size optimization. The commands,
-baseline and budget are in the web job of `.github/workflows/ci.yml`. When
-updating the workspace's `wasm-bindgen` version, update this crate's matching
-bindings, test runner and lockfile together.
+of `web_boxes` after binding generation and size optimization. With Rust
+1.100.1 the baseline was 2,394,196 gzip bytes, already over the old
+2,361,302-byte budget. Browser file drops added 2,796 bytes, bringing it to
+2,396,992; the web job sets a 2,400,000-byte ceiling. The commands and the
+ceiling are in `.github/workflows/ci.yml`. When updating the workspace's
+`wasm-bindgen` version, update this crate's matching bindings, test runner and
+lockfile together.

@@ -171,6 +171,8 @@ impl Client {
     }
 
     /// Reads the active seat's text, without waiting on our own selection source.
+    /// Services requests to our other seats' clipboard sources while waiting
+    /// for EOF. Drag events remain queued for the window to dispatch.
     fn paste(&mut self) -> Option<String> {
         if !self.dispatch() {
             return None;
@@ -188,13 +190,12 @@ impl Client {
             return None;
         }
         let left = deadline.checked_duration_since(Instant::now())?;
-        // The remote offer can relay one of our other seats' sources on a
-        // compositor with a shared selection. Dispatch send/cancel while waiting
-        // for EOF, but defer drag processing to the window to keep this bounded.
         read_to_end_with(reader, left, TEXT_LIMIT, Some(|| self.dispatch())).map(decode)
     }
 
     /// Publishes fresh text on the last keyboard seat using its latest serial.
+    /// Distinguishes an accepted selection from a flush or a late reply.
+    /// Cut must leave the editor alone unless copy has been confirmed.
     fn copy(&mut self, text: String) -> bool {
         if !self.dispatch() {
             return false;
@@ -210,9 +211,6 @@ impl Client {
         let deadline = Instant::now() + TEXT_TIMEOUT;
         let mut synced = false;
         if flush_within(&self.connection, TEXT_TIMEOUT) {
-            // A flush alone cannot distinguish a rejected copy from an
-            // accepted one. Process the offer/cancel events before the
-            // compositor's barrier; a false result keeps Cut from editing.
             while let Some(left) = deadline.checked_duration_since(Instant::now()) {
                 if !self.dispatch() {
                     break;
@@ -286,8 +284,6 @@ fn read_socket(
         };
         let guard = connection.prepare_read();
         if guard.is_none() {
-            // Winit may have read the display without delivering any events
-            // of its own. Give our queue a turn while the pipes still poll.
             wake();
         }
         let ready = match reader.poll(
@@ -399,7 +395,6 @@ impl State {
 
     /// Retires all our objects on shutdown or connection failure.
     fn release_all(&mut self) {
-        // Do not revive a hover from another seat while retiring them all.
         self.hover_order.clear();
         for name in self.seats.keys().copied().collect::<Vec<_>>() {
             self.remove_seat(name);
@@ -445,7 +440,6 @@ impl State {
                 && let Some(pending) = &mut seat.pending
                 && tag == Some(pending.data.tag.as_str())
             {
-                // Once known, a subsequent Leave does not undo this copy.
                 pending.observed = true;
             }
             offer = seat.replace_selection(offer);
@@ -497,9 +491,6 @@ impl State {
         {
             return false;
         }
-        // A known accepted copy is kept even if the barrier arrived too late
-        // to let Cut change the editor. An unconfirmed one stays available to
-        // the compositor, but cannot supply our local paste fast path.
         seat.settle_copy() && synced
     }
 
@@ -569,8 +560,6 @@ impl State {
         }
         if !connected {
             self.transfers = None;
-            // The reader may have stopped just as we handed it a new pipe.
-            // Resolve any remaining drop and let incomplete hovers stay empty.
             for id in self.drops.keys().copied().collect::<Vec<_>>() {
                 self.complete_transfer(Completion { id, paths: None });
             }
@@ -649,7 +638,6 @@ impl State {
                     {
                         self.hover_order.retain(|&seat| seat != name);
                     }
-                    // Core clears the hover whenever it dispatches a drop.
                     self.hover_seat = None;
                 }
                 _ => {}
@@ -790,17 +778,12 @@ impl Seat {
             return false;
         };
         if !pending.observed && (!self.focused || !pending.barrier.load(Ordering::Relaxed)) {
-            // A compositor may accept the request but notify another focused
-            // client rather than us. Keep this one source for Send, without
-            // claiming a successful Cut or using its text for an own paste.
             return false;
         }
         let Some(pending) = self.pending.take() else {
             return false;
         };
         if !pending.observed {
-            // A focused observer has now seen the events through its latest
-            // barrier: the compositor's selection was not this source.
             pending.source.destroy();
             return false;
         }
@@ -933,7 +916,6 @@ impl Dispatch<wl_seat::WlSeat, u32> for State {
         let wl_seat::Event::Capabilities { capabilities } = event else {
             return;
         };
-        // Keep interpreting known bits when newer compositors add capabilities.
         let caps = wl_seat::Capability::from_bits_truncate(match capabilities {
             WEnum::Value(value) => value.bits(),
             WEnum::Unknown(bits) => bits,
@@ -968,7 +950,6 @@ impl Dispatch<wl_keyboard::WlKeyboard, u32> for State {
         connection: &Connection,
         queue: &QueueHandle<Self>,
     ) {
-        // Some older seats keep sending events to objects without release.
         if !state
             .seats
             .get(name)
@@ -984,10 +965,6 @@ impl Dispatch<wl_keyboard::WlKeyboard, u32> for State {
                     if let Some(pending) = &mut seat.pending
                         && !pending.observed
                     {
-                        // Weston and wlroots can send Enter before the
-                        // selection. Do not use the old write sync to settle
-                        // that still-in-flight offer. The synchronous copy
-                        // caller retains its separate original sync token.
                         let barrier = Arc::new(AtomicBool::new(false));
                         connection.display().sync(queue, Arc::clone(&barrier));
                         pending.barrier = barrier;
@@ -1015,7 +992,6 @@ impl Dispatch<wl_pointer::WlPointer, u32> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        // Some older seats keep sending events to objects without release.
         if !state
             .seats
             .get(name)
@@ -1038,7 +1014,6 @@ impl Dispatch<wl_touch::WlTouch, u32> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        // Some older seats keep sending events to objects without release.
         if !state
             .seats
             .get(name)
@@ -1126,7 +1101,6 @@ impl Dispatch<wl_data_device::WlDataDevice, u32> for State {
         }
     }
 
-    // The compositor introduces each selection or drag offer before using it.
     event_created_child!(State, wl_data_device::WlDataDevice, [
         wl_data_device::EVT_DATA_OFFER_OPCODE => (wl_data_offer::WlDataOffer, OfferTypes::default()),
     ]);

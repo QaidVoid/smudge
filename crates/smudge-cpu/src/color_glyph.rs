@@ -644,8 +644,6 @@ fn bitmap(
     let only_native = coverage
         && strikes.iter().any(|(_, _, b)| !native(b))
         && font.outline_glyphs().get(glyph).is_some_and(|outline| {
-            // The header can advertise ink even when a composite outline
-            // cannot actually be drawn. Let the bitmap serve that glyph.
             let mut pen = SkiaPen(PathBuilder::new());
             outline
                 .draw(DrawSettings::unhinted(Size::unscaled(), location), &mut pen)
@@ -655,8 +653,6 @@ fn bitmap(
                     .finish()
                     .is_some_and(|path| path.bounds().width() > 0.0 && path.bounds().height() > 0.0)
         });
-    // Prefer sbix for color strikes, as before, but try CBDT before masks
-    // when sbix cannot supply the glyph.
     let priority = |format| u8::from(!coverage && format == BitmapFormat::Cbdt);
     strikes.sort_by(|(a_format, _, a), (b_format, _, b)| {
         priority(*a_format)

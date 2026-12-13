@@ -217,7 +217,6 @@ impl Reader {
             .collect();
         drop(fds);
 
-        // Cancellation wins over already buffered bytes in this poll turn.
         if signaled {
             replies |= self.commands();
         }

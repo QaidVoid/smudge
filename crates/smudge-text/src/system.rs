@@ -163,8 +163,6 @@ impl TextSystem {
             );
             *slot = Some(self);
         });
-        // Existing layouts do not opt into replacing their system. The
-        // inspector's catalog does, even if no fonts were just registered.
         CATALOG_INSTALL_REVISION.with(|revision| revision.update(|count| *count += 1));
     }
 

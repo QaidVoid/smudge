@@ -1885,9 +1885,7 @@ where
                     target_os = "macos"
                 ))
             ))]
-            PlatformEvent::WaylandDataDevice => {
-                // About-to-wait polls the data device and delivers its drag input.
-            }
+            PlatformEvent::WaylandDataDevice => {}
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
             PlatformEvent::A11y(event) => self.handle_a11y_event(event),
             #[cfg(all(feature = "hot-reload", target_os = "linux"))]

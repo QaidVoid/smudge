@@ -194,7 +194,6 @@ fn tab(
         let _ = reveal_direction.get();
         keys.with(|_| ());
         let (rect, content) = reveal_boxes.get()?;
-        // Reveal the border box, not just the area inside the tab's padding.
         Some(rect.translated(Point {
             x: -content.x0,
             y: -content.y0,
