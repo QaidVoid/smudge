@@ -171,3 +171,21 @@ fn tags() {
 fn default_style() {
     provide_text_style(TextStyle { size: 15.0, ..current_text_style() });
 }
+
+#[test]
+fn stylesheets() {
+    use smudge::core::app::App;
+    use smudge::core::stylesheet::Stylesheet;
+    use smudge::prelude::*;
+
+    fn setup(app: &mut App) {
+        app.add_stylesheet(Stylesheet::parse(
+            "alerts.css",
+            ".warning { background: #713825; } .warning:hover { background: #89472e; }",
+        ));
+    }
+
+    let warning = panel().class("warning").width(px(90.0)).height(px(28.0));
+    let _ = warning;
+    let _ = setup;
+}

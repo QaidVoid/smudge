@@ -1,0 +1,279 @@
+use std::rc::Rc;
+
+use crate::geometry::{Color as Rgba, Point};
+use crate::path::Dash;
+use crate::style::{EdgeValues, Edges, Length, Shadow, Style, WritingDirection};
+use crate::theme::{ColorValue, CornerRadii, RadiusValue};
+
+use super::{CssLength, CssValue, Declaration, Property};
+use Property::*;
+
+#[derive(Clone, Copy)]
+pub(super) struct Context {
+    pub(super) direction: WritingDirection,
+    pub(super) current: Rgba,
+    pub(super) accent: Rgba,
+    pub(super) accent_text: Rgba,
+}
+
+impl Context {
+    pub(super) fn color(self, value: &super::CssColor) -> Rgba {
+        value.resolve(self.current, self.accent, self.accent_text)
+    }
+}
+
+fn length(value: CssLength) -> Option<Length> {
+    match value {
+        CssLength::Px(value) => Some(Length::px(value)),
+        CssLength::Percent(value) => Some(Length::pct(value)),
+        CssLength::Auto => Some(Length::auto()),
+        CssLength::Em(_) => None,
+    }
+}
+
+fn pixels(value: CssLength) -> Option<f32> {
+    if let CssLength::Px(value) = value {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Side {
+    Top,
+    Right,
+    Bottom,
+    Left,
+}
+
+impl Side {
+    fn of(property: &Property) -> Self {
+        match property {
+            BorderTopWidth | PaddingTop | MarginTop | Top => Self::Top,
+            BorderRightWidth | PaddingRight | MarginRight | Right => Self::Right,
+            BorderBottomWidth | PaddingBottom | MarginBottom | Bottom => Self::Bottom,
+            _ => Self::Left,
+        }
+    }
+
+    fn slot<T>(self, sides: &mut Edges<T>) -> &mut T {
+        match self {
+            Self::Top => &mut sides.top,
+            Self::Right => &mut sides.right,
+            Self::Bottom => &mut sides.bottom,
+            Self::Left => &mut sides.left,
+        }
+    }
+}
+
+fn set_edge<T: Copy>(
+    edges: &mut EdgeValues<T>,
+    inherited: Option<(EdgeValues<T>, WritingDirection)>,
+    direction: WritingDirection,
+    side: Side,
+    authored: Option<T>,
+) {
+    let value = if let Some((inherited, direction)) = inherited {
+        Some(*side.slot(&mut inherited.resolve(direction)))
+    } else {
+        authored
+    };
+    if let Some(value) = value {
+        *side.slot(edges.make_physical(direction)) = value;
+    }
+}
+
+fn corner_slot<'a>(corners: &'a mut CornerRadii, property: &Property) -> &'a mut RadiusValue {
+    match property {
+        BorderTopLeftRadius => &mut corners.top_left,
+        BorderTopRightRadius => &mut corners.top_right,
+        BorderBottomRightRadius => &mut corners.bottom_right,
+        _ => &mut corners.bottom_left,
+    }
+}
+
+pub(super) fn apply(
+    style: &mut Style,
+    decl: &Declaration,
+    initial: &Style,
+    parent: &Style,
+    parent_direction: WritingDirection,
+    cx: Context,
+) {
+    let property = &decl.property;
+    let value = &decl.value;
+    let from = match value {
+        CssValue::Initial => Some((initial, cx.direction)),
+        CssValue::Inherit => Some((parent, parent_direction)),
+        _ => None,
+    };
+    macro_rules! scalar {
+        ($field:ident.$member:ident, $variant:ident, $map:expr) => {
+            if let Some((source, _)) = from {
+                style.$field.$member = source.$field.$member;
+            } else if let CssValue::$variant(value) = value
+                && let Some(value) = ($map)(*value)
+            {
+                style.$field.$member = value;
+            }
+        };
+    }
+    let css_len = match value {
+        CssValue::Length(value) => Some(*value),
+        _ => None,
+    };
+    macro_rules! spacing {
+        ($side:ident) => {
+            if let Some((source, _)) = from {
+                style.layout.gap.$side = source.layout.gap.$side;
+            } else if let CssValue::Length(value) = value
+                && let Some(value) = length(*value)
+            {
+                style.layout.gap.$side = value.into();
+            }
+        };
+    }
+    macro_rules! color {
+        ($field:ident) => {
+            if let Some((source, _)) = from {
+                style.paint.$field = source.paint.$field;
+            } else if let CssValue::Color(value) = value {
+                style.paint.$field = Some(ColorValue::Literal(cx.color(value)));
+            }
+        };
+    }
+    match property {
+        BackgroundColor => color!(background),
+        BorderColor => color!(border_color),
+        Color => color!(text_color),
+        Opacity => scalar!(paint.opacity, Number, Some),
+        TextDecorationLine => scalar!(paint.underline, Bool, Some),
+        Transition => scalar!(paint.transition, Spring, Some),
+        BorderTopWidth | BorderRightWidth | BorderBottomWidth | BorderLeftWidth => set_edge(
+            &mut style.layout.border_width,
+            from.map(|(style, d)| (style.layout.border_width, d)),
+            cx.direction,
+            Side::of(property),
+            css_len.and_then(pixels),
+        ),
+        BorderTopLeftRadius
+        | BorderTopRightRadius
+        | BorderBottomRightRadius
+        | BorderBottomLeftRadius => {
+            let next = if let Some((source, direction)) = from {
+                Some(*corner_slot(
+                    &mut source.paint.corner_radius.physical(direction),
+                    property,
+                ))
+            } else {
+                css_len.and_then(pixels).map(RadiusValue::Literal)
+            };
+            if let Some(next) = next {
+                let mut corners = style.paint.corner_radius.physical(cx.direction);
+                *corner_slot(&mut corners, property) = next;
+                style.paint.corner_radius = corners.into();
+            }
+        }
+        BorderDash => {
+            if let Some((source, _)) = from {
+                style
+                    .paint
+                    .border_dash
+                    .clone_from(&source.paint.border_dash);
+            } else if let CssValue::Dash(values) = value
+                && let Some(values) = values
+                    .iter()
+                    .copied()
+                    .map(pixels)
+                    .collect::<Option<Vec<_>>>()
+            {
+                style.paint.border_dash = (!values.is_empty()).then(|| Rc::new(Dash::new(values)));
+            }
+        }
+        BoxShadow => {
+            if let Some((source, _)) = from {
+                style.paint.shadows.clone_from(&source.paint.shadows);
+            } else if let CssValue::Shadows(shadows) = value {
+                let layers = shadows
+                    .iter()
+                    .map(|shadow| {
+                        Some(Shadow {
+                            offset: Point {
+                                x: pixels(shadow.x)?,
+                                y: pixels(shadow.y)?,
+                            },
+                            blur: pixels(shadow.blur)?,
+                            spread: pixels(shadow.spread)?,
+                            color: ColorValue::Literal(cx.color(&shadow.color)),
+                        })
+                    })
+                    .collect::<Option<Rc<[_]>>>();
+                if let Some(layers) = layers {
+                    style.paint.shadows = (!layers.is_empty()).then_some(layers);
+                }
+            }
+        }
+        PaddingTop | PaddingRight | PaddingBottom | PaddingLeft => set_edge(
+            &mut style.layout.padding,
+            from.map(|(style, d)| (style.layout.padding, d)),
+            cx.direction,
+            Side::of(property),
+            css_len.and_then(length).map(Into::into),
+        ),
+        MarginTop | MarginRight | MarginBottom | MarginLeft => set_edge(
+            &mut style.layout.margin,
+            from.map(|(style, d)| (style.layout.margin, d)),
+            cx.direction,
+            Side::of(property),
+            css_len.and_then(length).map(Into::into),
+        ),
+        RowGap => spacing!(height),
+        ColumnGap => spacing!(width),
+        FlexBasis => scalar!(layout.basis, Length, length),
+        Width => scalar!(layout.width, Length, length),
+        Height => scalar!(layout.height, Length, length),
+        MinWidth => scalar!(layout.min_width, Length, length),
+        MinHeight => scalar!(layout.min_height, Length, length),
+        MaxWidth => scalar!(layout.max_width, Length, length),
+        MaxHeight => scalar!(layout.max_height, Length, length),
+        FlexGrow => scalar!(layout.grow, Number, Some),
+        FlexShrink => scalar!(layout.shrink, Number, Some),
+        Display => scalar!(layout.display, Display, Some),
+        FlexDirection => scalar!(layout.direction, Direction, Some),
+        FlexWrap => scalar!(layout.wrap, Bool, Some),
+        AlignItems => scalar!(layout.align_items, Align, Some),
+        AlignSelf => scalar!(layout.align_self, Align, Some),
+        JustifyContent => scalar!(layout.justify_content, Justify, Some),
+        Position => scalar!(layout.position, Position, Some),
+        Top | Right | Bottom | Left => set_edge(
+            &mut style.layout.inset,
+            from.map(|(style, d)| (style.layout.inset, d)),
+            cx.direction,
+            Side::of(property),
+            css_len.and_then(length),
+        ),
+        Overflow => scalar!(layout.overflow, Overflow, Some),
+        GridColumn => scalar!(layout.column_span, Span, Some),
+        GridRow => scalar!(layout.row_span, Span, Some),
+        GridTemplateColumns | GridTemplateRows => {
+            let columns = *property == GridTemplateColumns;
+            let tracks = if columns {
+                &mut style.layout.grid_columns
+            } else {
+                &mut style.layout.grid_rows
+            };
+            if let Some((source, _)) = from {
+                tracks.clone_from(if columns {
+                    &source.layout.grid_columns
+                } else {
+                    &source.layout.grid_rows
+                });
+            } else if let CssValue::Tracks(values) = value {
+                tracks.clear();
+                tracks.extend_from_slice(values);
+            }
+        }
+        _ => {}
+    }
+}

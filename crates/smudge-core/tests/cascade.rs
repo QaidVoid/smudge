@@ -1,0 +1,663 @@
+//! Pixel and damage behavior through the app's stylesheet registration APIs.
+
+use smudge_core::element::Element;
+use smudge_core::element::Placement;
+use smudge_core::geometry::{Color, Point};
+use smudge_core::input::{InputEvent, PointerButton};
+use smudge_core::reactive::{RwSignal, prelude::*};
+use smudge_core::semantics::Checked;
+use smudge_core::style::px;
+use smudge_core::stylesheet::Stylesheet;
+use smudge_core::widget::{Panel, panel};
+use smudge_test::Harness;
+
+const RED: [u8; 4] = [255, 0, 0, 255];
+const GREEN: [u8; 4] = [0, 128, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+const WHITE: [u8; 4] = [255, 255, 255, 255];
+const INSIDE: Point = Point { x: 16.0, y: 16.0 };
+
+fn square() -> Element<Panel> {
+    panel().width(px(40.0)).height(px(40.0)).style_name("tile")
+}
+
+fn pixel(harness: &Harness, point: Point) -> [u8; 4] {
+    harness
+        .pixel(point.x as u32, point.y as u32)
+        .expect("inside the test surface")
+}
+
+fn sheet(source: &str, css: &str) -> Stylesheet {
+    let sheet = Stylesheet::parse(source, css);
+    assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+    sheet
+}
+
+#[test]
+fn default_desktop_app_inline_and_important_origins_are_ordered() {
+    let defaults = sheet("tiles.css", "tile { background: red; }");
+    let mut harness = Harness::new(120.0, 120.0, 1.0, move || {
+        panel()
+            .row()
+            .child(square().default_stylesheet(defaults))
+            .child(square().class("inline").background(Color::rgb(255, 0, 0)))
+    });
+    let second = Point { x: 50.0, y: 16.0 };
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), RED);
+    harness
+        .app()
+        .set_desktop_stylesheets(vec![sheet("desktop.css", "tile { background: green; }")]);
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), GREEN);
+    assert_eq!(pixel(&harness, second), RED);
+    harness
+        .app()
+        .add_stylesheet(sheet("app.css", "tile { background: blue; }"));
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), BLUE);
+    assert_eq!(pixel(&harness, second), RED);
+    harness.app().add_stylesheet(sheet(
+        "important.css",
+        "tile { background: blue !important; }",
+    ));
+    harness.frame();
+    assert_eq!(pixel(&harness, second), BLUE);
+    harness.app().set_desktop_stylesheets(vec![sheet(
+        "desktop.css",
+        "tile { background: green !important; }",
+    )]);
+    harness.frame();
+    assert_eq!(pixel(&harness, second), GREEN);
+}
+
+#[test]
+fn higher_interaction_layers_override_base_inline_and_require_all_states() {
+    let mut harness = Harness::new(120.0, 120.0, 1.0, || {
+        panel().child(square().background(Color::rgb(255, 0, 0)))
+    });
+    harness.app().add_stylesheet(sheet(
+        "states.css",
+        "tile:hover { background: green; } tile:hover:active { background: blue; }",
+    ));
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), RED);
+    harness.move_to(INSIDE);
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), GREEN);
+    harness.event(InputEvent::PointerDown {
+        position: INSIDE,
+        button: PointerButton::Primary,
+    });
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), BLUE);
+    harness.event(InputEvent::PointerLeft);
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), RED);
+}
+
+#[test]
+fn default_scope_is_deterministic_in_both_registration_orders() {
+    for reverse in [false, true] {
+        let a = sheet("tile.css", "tile { background: red; }");
+        let b = sheet(
+            "composite.css",
+            "outer { opacity: 1; } outer tile { background: green; } stray { opacity: 1; } unrelated tile { background: blue; }",
+        );
+        let (first, second) = if reverse { (b, a) } else { (a, b) };
+        let mut harness = Harness::new(120.0, 120.0, 1.0, move || {
+            panel()
+                .row()
+                .default_stylesheet(first)
+                .default_stylesheet(second)
+                .child(panel().style_name("outer").child(square()))
+                .child(panel().style_name("unrelated").child(square()))
+        });
+        harness.frame();
+        assert_eq!(pixel(&harness, INSIDE), GREEN);
+        assert_eq!(pixel(&harness, Point { x: 56.0, y: 16.0 }), RED);
+    }
+}
+
+#[test]
+fn duplicate_default_owners_use_source_names_not_mount_order() {
+    for reverse in [false, true] {
+        let a = sheet("a.css", "tile { background: red; }");
+        let b = sheet("b.css", "tile { background: blue; }");
+        let (first, second) = if reverse { (b, a) } else { (a, b) };
+        let mut harness = Harness::new(120.0, 120.0, 1.0, move || {
+            square()
+                .default_stylesheet(first)
+                .default_stylesheet(second)
+        });
+        harness.frame();
+        assert_eq!(pixel(&harness, INSIDE), BLUE);
+    }
+}
+
+#[test]
+fn specificity_then_source_order_and_unset_inline_fields() {
+    let mut harness = Harness::new(120.0, 120.0, 1.0, || {
+        panel().child(
+            square()
+                .style_name("replaced")
+                .style_name("tile")
+                .class("special"),
+        )
+    });
+    harness.app().add_stylesheet(sheet("order.css", "tile.special { background: red; } tile { background: blue; } replaced.special { background: green; }"));
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), RED);
+    harness
+        .app()
+        .add_stylesheet(sheet("tie.css", "tile.special { background: green; }"));
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), GREEN);
+}
+
+#[test]
+fn bound_sheet_keeps_source_order_and_restyles_pixels() {
+    let signal = RwSignal::new(sheet("first.css", "tile { background: red; }"));
+    let binding = signal.clone();
+    let mut harness = Harness::new(120.0, 120.0, 1.0, || panel().child(square()));
+    harness.app().bind_stylesheet(move || binding.get());
+    harness
+        .app()
+        .add_stylesheet(sheet("later.css", "tile:hover { background: blue; }"));
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), RED);
+    signal.set(sheet(
+        "first.css",
+        "tile { background: green; } tile:hover { background: red; }",
+    ));
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), GREEN);
+    harness.move_to(INSIDE);
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), BLUE);
+}
+
+#[test]
+fn class_membership_uses_or_and_rematches_only_affected_paint() {
+    let a = RwSignal::new(true);
+    let b = RwSignal::new(true);
+    let bindings = (a.clone(), b.clone());
+    let mut harness = Harness::new(120.0, 120.0, 1.0, move || {
+        panel()
+            .row()
+            .child(
+                panel()
+                    .style_name("branch")
+                    .class_if("armed", move || bindings.0.get())
+                    .class_if("armed", move || bindings.1.get())
+                    .child(square()),
+            )
+            .child(square().class("other"))
+    });
+    harness.app().add_stylesheet(sheet(
+        "classes.css",
+        "tile { background: red; } .armed tile { background: green; } .other { background: blue; }",
+    ));
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), GREEN);
+    a.set(false);
+    assert!(harness.frame().damage.is_empty());
+    b.set(false);
+    let next = harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), RED);
+    assert_eq!(next.nodes_painted, 1);
+    assert!(next.damage.iter().all(|rect| rect.x + rect.width <= 41));
+    assert_eq!(pixel(&harness, Point { x: 56.0, y: 16.0 }), BLUE);
+}
+
+#[test]
+fn ancestor_hover_and_conditions_reach_an_overlay_host_chain() {
+    let enabled = RwSignal::new(true);
+    let checked = RwSignal::new(Checked::True);
+    let bindings = (enabled, checked.clone());
+    let mut harness = Harness::new(120.0, 120.0, 1.0, move || {
+        panel().child(
+            square()
+                .style_name("host")
+                .accessible_checked(move || bindings.1.get())
+                .overlay(bindings.0, Placement::Below, || {
+                    panel().style_name("flyout").child(square())
+                }),
+        )
+    });
+    harness.app().add_stylesheet(sheet("overlay.css",
+        "host > flyout > tile { background: red; } host:checked tile { background: green; } host:checked:hover tile { background: blue; }"
+    ));
+    let popup = Point { x: 16.0, y: 56.0 };
+    harness.frame();
+    assert_eq!(pixel(&harness, popup), GREEN);
+    harness.move_to(INSIDE);
+    harness.frame();
+    assert_eq!(pixel(&harness, popup), BLUE);
+    checked.set(Checked::Mixed);
+    harness.frame();
+    assert_eq!(pixel(&harness, popup), RED);
+}
+
+#[test]
+fn descendant_matching_can_skip_a_nearer_ancestor_that_fails_a_child_link() {
+    let mut harness = Harness::new(120.0, 120.0, 1.0, || {
+        panel().style_name("outer").child(
+            panel()
+                .style_name("branch")
+                .child(panel().style_name("branch").child(square())),
+        )
+    });
+    harness.app().add_stylesheet(sheet(
+        "chain.css",
+        "outer > branch tile { background: blue; }",
+    ));
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), BLUE);
+}
+
+#[test]
+fn inherit_initial_and_current_color_use_the_correct_computed_values() {
+    let color = RwSignal::new(Color::rgb(255, 0, 0));
+    let target = color.clone();
+    let mut harness = Harness::new(120.0, 120.0, 1.0, move || {
+        panel()
+            .row()
+            .text_color(move || target.get().into())
+            .child(square().class("fill"))
+            .child(square().class("initial").background(Color::rgb(255, 0, 0)))
+    });
+    harness.app().add_stylesheet(sheet("computed.css", 
+        ".fill { background: currentColor; color: inherit; } .initial { background: initial !important; }"
+    ));
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), RED);
+    assert_eq!(pixel(&harness, Point { x: 56.0, y: 16.0 }), WHITE);
+    color.set(Color::rgb(0, 128, 0));
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), GREEN);
+}
+
+#[test]
+fn duplicate_default_source_names_still_resolve_independently_of_mount_order() {
+    let color = |reverse| {
+        let a = sheet("shared.css", "tile { background: red; }");
+        let b = sheet("shared.css", "tile { background: blue; }");
+        let (first, second) = if reverse { (b, a) } else { (a, b) };
+        let mut harness = Harness::new(120.0, 120.0, 1.0, move || {
+            square()
+                .default_stylesheet(first)
+                .default_stylesheet(second)
+        });
+        harness.frame();
+        pixel(&harness, INSIDE)
+    };
+    let ordered = color(false);
+    assert!(ordered == RED || ordered == BLUE);
+    assert_eq!(ordered, color(true));
+}
+
+#[test]
+fn a_direction_override_still_inherits_the_parents_new_physical_edge() {
+    use smudge_core::style::{EdgeValues, WritingDirection};
+    let mut harness = Harness::new(120.0, 120.0, 1.0, || {
+        panel()
+            .padding_edges(EdgeValues::Logical {
+                top: 0.0,
+                end: 4.0,
+                bottom: 0.0,
+                start: 20.0,
+            })
+            .child(
+                square()
+                    .class("inherit-padding")
+                    .writing_direction(WritingDirection::LeftToRight)
+                    .child(
+                        panel()
+                            .width(px(10.0))
+                            .height(px(10.0))
+                            .background(Color::BLACK),
+                    ),
+            )
+    });
+    harness.app().add_stylesheet(sheet(
+        "edges.css",
+        ".inherit-padding { padding-left: inherit; }",
+    ));
+    let inset = |harness: &mut Harness| {
+        let mut x = [None; 3];
+        harness
+            .app()
+            .visit_nodes(|depth, _, rect| x[depth] = Some(rect.x0));
+        x[2].expect("inner panel") - x[1].expect("panel with inherited padding")
+    };
+    harness.frame();
+    assert_eq!(inset(&mut harness), 20.0);
+    harness
+        .app()
+        .set_writing_direction(WritingDirection::RightToLeft);
+    harness.frame();
+    assert_eq!(inset(&mut harness), 4.0);
+}
+
+#[test]
+fn the_app_root_keeps_the_viewport_despite_a_stylesheet_size() {
+    let mut harness = Harness::new(120.0, 120.0, 1.0, panel);
+    harness.app().add_stylesheet(sheet(
+        "root.css",
+        ":root { width: 20px; height: 20px; background: blue; }",
+    ));
+    harness.frame();
+    assert_eq!(pixel(&harness, Point { x: 105.0, y: 105.0 }), BLUE);
+}
+
+#[test]
+fn an_invalid_default_root_rule_cannot_claim_another_librarys_type() {
+    let default = sheet(
+        "leak.css",
+        "tile:root { opacity: 1; } outer tile { background: blue; }",
+    );
+    let mut harness = Harness::new(120.0, 120.0, 1.0, move || {
+        panel()
+            .style_name("outer")
+            .default_stylesheet(default)
+            .child(square())
+    });
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), WHITE);
+}
+
+#[test]
+fn ancestor_hover_can_enable_a_spring_without_snapping_the_previously_painted_color() {
+    use std::time::Duration;
+    let mut harness = Harness::new(120.0, 120.0, 1.0, || {
+        panel().child(panel().style_name("host").child(square()))
+    });
+    harness.app().add_stylesheet(sheet("spring.css", 
+        "tile { background: red; } host:hover tile { background: blue; transition: spring(smooth); }",
+    ));
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), RED);
+    assert!(harness.app().wants_system_reduced_motion());
+    harness.move_to(INSIDE);
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), RED);
+    harness.advance(Duration::from_millis(80));
+    let moving = pixel(&harness, INSIDE);
+    assert_ne!(moving, RED);
+    assert_ne!(moving, BLUE);
+    harness.advance(Duration::from_secs(3));
+    assert_eq!(pixel(&harness, INSIDE), BLUE);
+}
+
+#[test]
+fn classes_are_tracked_before_the_first_sheet_and_after_the_last_is_removed() {
+    let active = RwSignal::new(false);
+    let class = active.clone();
+    let mut harness = Harness::new(120.0, 120.0, 1.0, move || {
+        panel().child(square().class_if("ready", move || class.get()))
+    });
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), WHITE);
+    active.set(true);
+    harness.frame();
+    let desktop = sheet("late.css", "tile.ready { background: green; }");
+    harness.app().set_desktop_stylesheets(vec![desktop.clone()]);
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), GREEN);
+    harness.app().set_desktop_stylesheets(Vec::new());
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), WHITE);
+    active.set(false);
+    harness.frame();
+    harness.app().set_desktop_stylesheets(vec![desktop]);
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), WHITE);
+    active.set(true);
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), GREEN);
+}
+
+#[test]
+fn a_stationary_pointer_retargets_after_sheet_and_class_changes() {
+    let active = RwSignal::new(false);
+    let class = active.clone();
+    let mut harness = Harness::new(120.0, 120.0, 1.0, move || {
+        panel().child(square().class_if("ready", move || class.get()))
+    });
+    harness.frame();
+    harness.move_to(INSIDE);
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), WHITE);
+    harness
+        .app()
+        .set_desktop_stylesheets(vec![sheet("hover.css", "tile:hover { background: red; }")]);
+    assert!(harness.app().needs_frame());
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), RED);
+    harness.app().set_desktop_stylesheets(vec![sheet(
+        "ready.css",
+        "tile.ready:hover { background: green; }",
+    )]);
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), WHITE);
+    active.set(true);
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), GREEN);
+    active.set(false);
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), WHITE);
+}
+
+#[test]
+fn a_stylesheet_hover_layout_stays_until_the_pointer_moves() {
+    let mut harness = Harness::new(120.0, 120.0, 1.0, || {
+        panel().child(panel().style_name("tile"))
+    });
+    harness.app().add_stylesheet(sheet(
+        "shrink.css",
+        "tile { width: 80px; height: 30px; background: red; } tile:hover { width: 20px; background: green; }",
+    ));
+    harness.frame();
+    let pointer = Point { x: 50.0, y: 16.0 };
+    harness.move_to(pointer);
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), GREEN);
+    assert_eq!(pixel(&harness, pointer), WHITE);
+    harness.move_to(Point { x: 100.0, y: 16.0 });
+    harness.frame();
+    assert_eq!(pixel(&harness, pointer), RED);
+}
+
+#[test]
+fn a_stylesheet_active_decoration_does_not_steal_the_parents_click() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let clicks = Rc::new(Cell::new(0));
+    let callback = clicks.clone();
+    let mut harness = Harness::new(120.0, 120.0, 1.0, move || {
+        panel()
+            .on_press(move || callback.set(callback.get() + 1))
+            .child(square())
+    });
+    harness
+        .app()
+        .add_stylesheet(sheet("decoration.css", "tile:active { background: red; }"));
+    harness.frame();
+    harness.move_to(INSIDE);
+    harness.event(InputEvent::PointerDown {
+        position: INSIDE,
+        button: PointerButton::Primary,
+    });
+    harness.event(InputEvent::PointerUp {
+        position: INSIDE,
+        button: PointerButton::Primary,
+    });
+    harness.frame();
+    assert_eq!(clicks.get(), 1);
+}
+
+#[test]
+fn duplicate_default_diagnostics_are_once_and_important_defaults_are_ignored() {
+    const CHILD: &str = "SMUDGE_CASCADE_DIAGNOSTIC_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let a = sheet("diagnostic-a.css", "tile { background: red; }");
+        let b = sheet(
+            "diagnostic-b.css",
+            "tile { background: red; background: green !important; }",
+        );
+        let mut harness = Harness::new(120.0, 120.0, 1.0, move || {
+            panel()
+                .child(
+                    square()
+                        .default_stylesheet(a.clone())
+                        .default_stylesheet(b.clone()),
+                )
+                .child(square().default_stylesheet(a).default_stylesheet(b))
+        });
+        harness.frame();
+        assert_eq!(pixel(&harness, INSIDE), RED);
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+        .args([
+            "--exact",
+            "duplicate_default_diagnostics_are_once_and_important_defaults_are_ignored",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .output()
+        .expect("run the default-sheet diagnostic fixture");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(
+        stderr.matches("both own the style name tile").count(),
+        1,
+        "{stderr}"
+    );
+    assert_eq!(
+        stderr
+            .matches("default stylesheets may not set !important")
+            .count(),
+        1,
+        "{stderr}"
+    );
+}
+
+#[test]
+fn removing_a_matching_class_releases_a_stationary_stylesheet_hover_pin() {
+    let ready = RwSignal::new(true);
+    let class = ready.clone();
+    let mut harness = Harness::new(120.0, 120.0, 1.0, move || {
+        panel()
+            .row()
+            .child(
+                panel()
+                    .style_name("first")
+                    .class_if("ready", move || class.get()),
+            )
+            .child(panel().style_name("second"))
+    });
+    harness.app().add_stylesheet(sheet(
+        "transfer.css",
+        concat!(
+            "first { width: 20px; height: 30px; background: red; }",
+            "first.ready { width: 80px; } first.ready:hover { width: 20px; }",
+            "second { width: 40px; height: 30px; background: blue; }",
+            "second:hover { background: green; }",
+        ),
+    ));
+    let pointer = Point { x: 50.0, y: 16.0 };
+    harness.frame();
+    harness.move_to(pointer);
+    harness.frame();
+    assert_eq!(pixel(&harness, pointer), BLUE);
+    ready.set(false);
+    harness.frame();
+    assert_eq!(pixel(&harness, pointer), GREEN);
+}
+
+#[test]
+fn a_stationary_pointer_retargets_when_an_ancestor_state_enables_css_hover() {
+    let invalid = RwSignal::new(false);
+    let app_invalid = invalid.clone();
+    let mut harness = Harness::new(120.0, 120.0, 1.0, move || {
+        panel().child(
+            panel()
+                .style_name("shell")
+                .invalid(move || app_invalid.get())
+                .child(square()),
+        )
+    });
+    harness.app().add_stylesheet(sheet(
+        "state.css",
+        "shell:invalid tile:hover { background: green; }",
+    ));
+    harness.frame();
+    harness.move_to(INSIDE);
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), WHITE);
+    invalid.set(true);
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), GREEN);
+    invalid.set(false);
+    harness.frame();
+    assert_eq!(pixel(&harness, INSIDE), WHITE);
+}
+
+#[test]
+fn a_paint_only_state_change_keeps_the_still_effective_geometry_hover() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let invalid = RwSignal::new(false);
+    let app_invalid = invalid.clone();
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let observed = changes.clone();
+    let mut harness = Harness::new(120.0, 120.0, 1.0, move || {
+        panel().child(
+            panel()
+                .style_name("tile")
+                .invalid(move || app_invalid.get())
+                .on_hover(move |hover| observed.borrow_mut().push(hover)),
+        )
+    });
+    harness.app().add_stylesheet(sheet(
+        "geometry.css",
+        concat!(
+            "tile { width: 80px; height: 30px; background: red; }",
+            "tile:hover { width: 20px; background: green; }",
+            "tile:invalid { color: blue; }",
+        ),
+    ));
+    harness.frame();
+    let pointer = Point { x: 50.0, y: 16.0 };
+    harness.move_to(pointer);
+    harness.frame();
+    assert_eq!(&*changes.borrow(), &[true]);
+    invalid.set(true);
+    harness.frame();
+    assert_eq!(&*changes.borrow(), &[true]);
+    assert_eq!(pixel(&harness, INSIDE), GREEN);
+}
+
+#[test]
+fn a_stylesheet_hover_child_does_not_swallow_an_uncaptured_release() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let releases = Rc::new(Cell::new(0));
+    let callback = releases.clone();
+    let mut harness = Harness::new(120.0, 120.0, 1.0, move || {
+        panel()
+            .on_pointer_up(move |_| callback.set(callback.get() + 1))
+            .child(square())
+    });
+    harness
+        .app()
+        .add_stylesheet(sheet("hover.css", "tile:hover { background: red; }"));
+    harness.frame();
+    harness.event(InputEvent::PointerUp {
+        position: INSIDE,
+        button: PointerButton::Primary,
+    });
+    assert_eq!(releases.get(), 1);
+}

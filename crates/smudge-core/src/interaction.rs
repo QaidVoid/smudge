@@ -517,8 +517,8 @@ impl WidgetTree {
         }
         let target = self.hover_target(position);
         self.set_hover_target(target);
-        if let Some(target) = target {
-            self.run_pointer_move(target, position);
+        if let Some(receiver) = self.intrinsic_pointer_receiver(target, position) {
+            self.run_pointer_move(receiver, position);
         }
     }
 
@@ -673,8 +673,8 @@ impl WidgetTree {
             if std::mem::take(&mut self.released_early) {
                 return;
             }
-            if let Some(hovered) = hovered {
-                self.run_pointer_up(hovered, position);
+            if let Some(receiver) = self.intrinsic_pointer_receiver(hovered, position) {
+                self.run_pointer_up(receiver, position);
             }
             return;
         };
@@ -900,6 +900,7 @@ impl WidgetTree {
     /// a removed node to clear.
     pub(crate) fn has_pending_work(&self) -> bool {
         self.layout_dirty
+            || (self.sheet_hover_dirty && self.pointer_inside && !self.holds_pointer())
             || self.reveal_focus
             || self.has_reveal_request()
             || !self.paint_queue.is_empty()
@@ -1032,10 +1033,7 @@ impl WidgetTree {
     /// lands nowhere: a disabled control swallows presses on its content
     /// rather than passing them to the nodes around it.
     fn target(&self, position: Point) -> Option<WidgetId> {
-        let mut id = self.hit_any(position, false)?;
-        while !self.takes_press_at(id, position) {
-            id = self.pointer_parent(id)?;
-        }
+        let id = self.press_landing(self.hit_any(position, false), position)?;
         let disabled = self.nodes.get(id)?.interaction.has(Interaction::DISABLED);
         (!disabled).then_some(id)
     }
@@ -1044,11 +1042,27 @@ impl WidgetTree {
     /// included: the deepest node under it, disabled or not, or the first
     /// ancestor of that node that takes a press.
     fn landing(&self, position: Point) -> Option<WidgetId> {
-        let mut id = self.hit_any(position, true)?;
-        while !self.takes_press_at(id, position) {
-            id = self.pointer_parent(id)?;
+        self.press_landing(self.hit_any(position, true), position)
+    }
+
+    fn press_landing(&self, mut next: Option<WidgetId>, position: Point) -> Option<WidgetId> {
+        let mut style_only = None;
+        while let Some(id) = next {
+            if self.takes_press_at(id, position) {
+                return Some(id);
+            }
+            if style_only.is_none()
+                && self.styles_want_state(id, Interaction::PRESSED)
+                && self
+                    .nodes
+                    .get(id)
+                    .is_some_and(|node| in_region(node, position))
+            {
+                style_only = Some(id);
+            }
+            next = self.pointer_parent(id);
         }
-        Some(id)
+        style_only
     }
 
     /// Returns the deepest node under `position` that hover lands on, or
@@ -1083,11 +1097,34 @@ impl WidgetTree {
                 .is_some_and(|variants| !variants.is_empty())
     }
 
+    fn intrinsic_pointer_receiver(
+        &self,
+        mut target: Option<WidgetId>,
+        position: Point,
+    ) -> Option<WidgetId> {
+        while let Some(id) = target {
+            if self.intrinsic_response_at(id, position) {
+                return Some(id);
+            }
+            target = self.pointer_parent(id);
+        }
+        None
+    }
+
+    fn intrinsic_response_at(&self, id: WidgetId, position: Point) -> bool {
+        self.can_respond(id)
+            && self.nodes.get(id).is_some_and(|node| {
+                !node.interaction.has(Interaction::DISABLED) && in_region(node, position)
+            })
+    }
+
     /// Returns whether a press or hover at `position` can land on the node:
     /// it can respond, and its [`responds_at`](Handlers::responds_at) region,
     /// when it sets one, holds the point.
     fn can_respond_at(&self, id: WidgetId, position: Point) -> bool {
-        if !self.can_respond(id) {
+        if !self.can_respond(id)
+            && !self.styles_want_state(id, Interaction::HOVERED | Interaction::PRESSED)
+        {
             return false;
         }
         self.nodes
@@ -1252,23 +1289,12 @@ impl WidgetTree {
         if !node.interaction.set(bit, on) {
             return;
         }
-        self.interaction_changed(id);
+        self.interaction_style_changed(id, bit);
         if bit == Interaction::HOVERED {
             self.run_hover(id, on);
         } else if bit == Interaction::FOCUSED {
             self.run_focus(id, on);
         }
-    }
-
-    /// Marks that the interaction state of `id` changed.
-    ///
-    /// The style variants resolve from the interaction bits, hover and focus
-    /// among them, so a change has to reach the style the node paints with.
-    /// Resolution does nothing for a node whose resolved style does not
-    /// change, which keeps a hovered or focused node without patches from
-    /// repainting.
-    fn interaction_changed(&mut self, id: WidgetId) {
-        self.re_resolve(id);
     }
 
     /// Runs `on_hover` of `id` inside the node's owner.

@@ -1,4 +1,4 @@
-//! Parses a strict stylesheet subset without applying it to widgets.
+//! Parses stylesheets that apps and widget libraries can register.
 //!
 //! Quoted text, declarations, selectors, conditional rules and nesting are
 //! checked as they are read. Diagnostics describe what was dropped. The
@@ -19,6 +19,7 @@ use std::fmt;
 use std::ops::Range;
 use std::rc::Rc;
 
+pub(crate) mod cascade;
 mod color;
 mod media;
 mod property;
@@ -84,6 +85,9 @@ pub(crate) struct Declaration {
 
 #[derive(Debug)]
 struct Parsed {
+    source_order: Vec<(Rc<str>, Rc<str>)>,
+    source: Rc<str>,
+    core_default: bool,
     rules: Vec<Rule>,
     diagnostics: Vec<Diagnostic>,
 }
@@ -137,6 +141,7 @@ impl Stylesheet {
 struct Parser<'a> {
     load: Option<&'a mut Loader<'a>>,
     active: Vec<Rc<str>>,
+    source_order: Vec<(Rc<str>, Rc<str>)>,
     rules: Vec<Rule>,
     diagnostics: Vec<Diagnostic>,
     remaining: usize,
@@ -341,6 +346,7 @@ impl<'a> Parser<'a> {
         Self {
             load,
             active: Vec::new(),
+            source_order: Vec::new(),
             rules: Vec::new(),
             diagnostics: Vec::new(),
             remaining: TEXT_LIMIT,
@@ -353,6 +359,9 @@ impl<'a> Parser<'a> {
     fn finish(mut self, name: &str, text: &str) -> Stylesheet {
         self.source(Rc::from(name), text);
         Stylesheet(Rc::new(Parsed {
+            source_order: self.source_order,
+            source: Rc::from(name),
+            core_default: false,
             rules: self.rules,
             diagnostics: self.diagnostics,
         }))
@@ -366,6 +375,8 @@ impl<'a> Parser<'a> {
         let truncated = cap < text.len();
         self.remaining -= cap;
         self.active.push(name.clone());
+        self.source_order
+            .push((name.clone(), Rc::from(&text[..cap])));
         let (mut source, unfinished_comment) = Source::new(name, &text[..cap]);
         self.block(&mut source, Context::default());
         if !self.stopped {

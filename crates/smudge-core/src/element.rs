@@ -38,7 +38,7 @@
 //! ```
 
 use std::any::TypeId;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hash;
 use std::rc::{Rc, Weak};
@@ -81,6 +81,38 @@ pub(crate) type Update = Box<dyn FnOnce(&mut WidgetTree)>;
 
 /// The style that an element applies to every child as it is added.
 type ChildStyling = Rc<dyn Fn(&Style, PatchBuilder) -> PatchBuilder>;
+
+type InstallStyleTags = fn(&mut WidgetTree, WidgetId, StyleTags) -> bool;
+type InstallDefaultSheet = Box<dyn FnOnce(&mut WidgetTree) -> bool>;
+
+struct StyleTags {
+    install: InstallStyleTags,
+    name: Option<&'static str>,
+    classes: Vec<&'static str>,
+    dynamic: Vec<&'static str>,
+    defaults: Vec<InstallDefaultSheet>,
+}
+
+impl StyleTags {
+    fn new() -> Box<Self> {
+        Box::new(Self {
+            install: Self::install,
+            name: None,
+            classes: Vec::new(),
+            dynamic: Vec::new(),
+            defaults: Vec::new(),
+        })
+    }
+
+    fn install(tree: &mut WidgetTree, id: WidgetId, tags: Self) -> bool {
+        tree.mount_style_tags(id, tags.name, tags.classes, tags.dynamic);
+        let mut changed = false;
+        for register in tags.defaults {
+            changed |= register(tree);
+        }
+        changed
+    }
+}
 
 /// The updates that are waiting to be applied.
 ///
@@ -1002,6 +1034,7 @@ pub struct Element<W: Widget> {
     style: Style,
     /// Fields explicitly authored on the element.
     inline_fields: PropSet,
+    style_tags: Option<Box<StyleTags>>,
     /// Bindings installed when the node mounts.
     bindings: Vec<Binding>,
     /// The style patches per interaction state, when a variant builder ran.
@@ -1108,6 +1141,7 @@ impl<W: Widget> Element<W> {
             widget,
             style: Style::default(),
             inline_fields: PropSet::default(),
+            style_tags: None,
             bindings: Vec::new(),
             variants: None,
             handlers: Handlers::default(),
@@ -1148,6 +1182,74 @@ impl<W: Widget> Element<W> {
             #[cfg(feature = "devtools")]
             created_at: std::panic::Location::caller(),
         }
+    }
+
+    /// Sets the name a stylesheet's type selector matches.
+    ///
+    /// Each node has one name. A later call replaces the previous one.
+    pub fn style_name(mut self, name: &'static str) -> Self {
+        self.style_tags.get_or_insert_with(StyleTags::new).name = Some(name);
+        self
+    }
+
+    /// Adds a class that a stylesheet can match on this node.
+    pub fn class(mut self, name: &'static str) -> Self {
+        self.style_tags
+            .get_or_insert_with(StyleTags::new)
+            .classes
+            .push(name);
+        self
+    }
+
+    /// Adds a class while `on` is true.
+    ///
+    /// A signal or closure updates the class when its value changes. Other
+    /// declarations of the same class keep it present while they are true.
+    pub fn class_if(mut self, name: &'static str, on: impl Into<Value<bool>>) -> Self {
+        match on.into() {
+            Value::Static(true) => self.class(name),
+            Value::Static(false) => self,
+            Value::Dynamic(get) => {
+                self.style_tags
+                    .get_or_insert_with(StyleTags::new)
+                    .dynamic
+                    .push(name);
+                self.bindings.push(Binding {
+                    key: None,
+                    install: Box::new(move |id, queue| {
+                        let queue = queue.clone();
+                        let previous = Cell::new(false);
+                        RenderEffect::new_unwrapped(move || {
+                            let active = get();
+                            if previous.replace(active) != active {
+                                queue.push(Box::new(move |tree| {
+                                    tree.change_class(id, name, active)
+                                }));
+                            }
+                        })
+                    }),
+                });
+                self
+            }
+        }
+    }
+
+    /// Registers a widget library's default stylesheet when this node mounts.
+    ///
+    /// A parsed sheet is registered only once per app and stays registered
+    /// after the widget unmounts. Default sheets own the type names they
+    /// select with a single compound. To style another library's type,
+    /// require an ancestor your sheet owns. Use a prefix on your names to
+    /// avoid conflicts. Only the core's built-in sheet can use `:root` or
+    /// omit the subject's type name. Default sheets cannot use `!important`.
+    pub fn default_stylesheet(mut self, sheet: crate::stylesheet::Stylesheet) -> Self {
+        self.style_tags
+            .get_or_insert_with(StyleTags::new)
+            .defaults
+            .push(Box::new(move |tree| {
+                tree.register_default_stylesheet(sheet)
+            }));
+        self
     }
 
     /// Appends `child` after the children the element already has.
@@ -4184,6 +4286,7 @@ pub struct AnyElement {
     style: Style,
     /// Fields explicitly authored on the element.
     inline_fields: PropSet,
+    style_tags: Option<Box<StyleTags>>,
     /// Bindings installed when the node mounts.
     bindings: Vec<Binding>,
     /// The style patches per interaction state, when a variant builder ran.
@@ -4282,6 +4385,7 @@ impl AnyElement {
             widget: Box::new(element.widget),
             style: element.style,
             inline_fields: element.inline_fields,
+            style_tags: element.style_tags,
             bindings: element.bindings,
             variants: element.variants,
             handlers: element.handlers,
@@ -4430,6 +4534,7 @@ fn mount_named(
         widget,
         style,
         inline_fields,
+        style_tags,
         mut bindings,
         variants,
         handlers,
@@ -4607,6 +4712,8 @@ fn mount_named(
     if scroll_offset != Point::default() {
         tree.set_scroll_offset(id, scroll_offset);
     }
+    let defaults_changed = style_tags.is_some_and(|tags| (tags.install)(tree, id, *tags));
+    tree.match_mounted_node(id, defaults_changed);
     let owner = tree.owner(id).expect("the node was just inserted").clone();
     for binding in bindings {
         owner.with(|| (binding.install)(id, queue));

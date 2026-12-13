@@ -30,6 +30,8 @@ use crate::theme::Theme;
 use crate::variants::{Variants, resolve};
 use crate::widget::{AvailableSpace, MeasureInput, Widget};
 
+#[path = "tree_cascade.rs"]
+mod cascade;
 #[path = "display_list_pass.rs"]
 mod display_list_pass;
 #[path = "focus.rs"]
@@ -510,6 +512,11 @@ pub(crate) struct WidgetTree {
     taffy: taffy::TaffyTree<WidgetId>,
     /// The root node, when the tree has one.
     root: Option<WidgetId>,
+    style_nodes: Option<Box<dyn crate::stylesheet::cascade::StyleMetadata>>,
+    style_hooks: Option<&'static cascade::StyleHooks>,
+    sheet_hover_dirty: bool,
+    sheet_hover_pins: Vec<WidgetId>,
+    cascade: Option<Box<dyn crate::stylesheet::cascade::StyleEngine>>,
     /// The application default for nodes without an overriding ancestor.
     writing_direction: WritingDirection,
     /// Keyed panels whose mount outlives a placement.
@@ -683,6 +690,11 @@ impl WidgetTree {
             nodes: SlotMap::with_key(),
             taffy: taffy::TaffyTree::new(),
             root: None,
+            style_nodes: None,
+            style_hooks: None,
+            sheet_hover_dirty: false,
+            sheet_hover_pins: Vec::new(),
+            cascade: None,
             writing_direction: WritingDirection::default(),
             retained: retained::Retained::default(),
             overlays: Vec::new(),
@@ -1079,6 +1091,13 @@ impl WidgetTree {
                 .remove(taffy)
                 .expect("every widget node has a live layout node");
             self.externals.remove_widget(current);
+            if let Some(tags) = &mut self.style_nodes {
+                tags.forget(current);
+            }
+            if let Some(cascade) = &mut self.cascade {
+                cascade.forget(current);
+                self.sheet_hover_pins.retain(|&id| id != current);
+            }
             self.nodes.remove(current);
             removed_taffy.push(taffy);
         }
@@ -1252,6 +1271,7 @@ impl WidgetTree {
         self.mark(new_parent, Dirty::Layout);
         if !same_parent {
             self.refresh_writing_direction(id);
+            self.styles_changed(cascade::StyleChange::Ancestry(id));
             if self.nodes[id].widget.uses_parent_text_color() {
                 self.mark(id, Dirty::Paint);
             }
@@ -1685,6 +1705,7 @@ impl WidgetTree {
         }
         node.resolved_direction = resolved;
         node.widget.writing_direction_changed(resolved);
+        self.styles_changed(cascade::StyleChange::Direction(id));
         self.sync_layout_style(id);
         true
     }
@@ -1821,12 +1842,21 @@ impl WidgetTree {
     /// once, before the style can draw a focus ring on a hidden node. A stale
     /// id does nothing.
     pub(crate) fn re_resolve(&mut self, id: WidgetId) {
+        if self.re_resolve_one(id) != Dirty::Clean {
+            self.styles_changed(cascade::StyleChange::Resolved(id));
+        }
+    }
+
+    fn re_resolve_one(&mut self, id: WidgetId) -> Dirty {
         let Some(node) = self.nodes.get(id) else {
-            return;
+            return Dirty::Clean;
         };
         let empty = Variants::default();
         let variants = node.variants.as_deref().unwrap_or(&empty);
-        let mut resolved = resolve(&node.base, variants, node.interaction);
+        let mut resolved = self
+            .style_hooks
+            .and_then(|hooks| (hooks.resolve)(self, id, variants))
+            .unwrap_or_else(|| resolve(&node.base, variants, node.interaction));
         // An overlay that covers the window takes the window's size, over
         // whatever size its base asks for, which comes back once it stops
         // covering.
@@ -1840,7 +1870,7 @@ impl WidgetTree {
             resolved.layout.height = crate::style::Length::px(viewport.height);
         }
         if resolved == node.resolved {
-            return;
+            return Dirty::Clean;
         }
         let became_hidden = resolved.layout.hidden && !node.resolved.layout.hidden;
         let became_visible = !resolved.layout.hidden && node.resolved.layout.hidden;
@@ -1877,6 +1907,11 @@ impl WidgetTree {
         if became_visible {
             self.push_a11y_visible_subtree(id);
         }
+        if layout_changed {
+            Dirty::Layout
+        } else {
+            Dirty::Paint
+        }
     }
 
     /// Repaints only children that opt into the parent's text color.
@@ -1907,6 +1942,7 @@ impl WidgetTree {
             return;
         }
         let old = std::mem::replace(&mut self.theme, theme);
+        self.styles_changed(cascade::StyleChange::Theme);
         if old.space != self.theme.space {
             let changed: Vec<_> = self
                 .nodes
@@ -2141,6 +2177,7 @@ impl WidgetTree {
     /// [`accessible_checked`](crate::element::Element::accessible_checked)
     /// builder value. A stale id does nothing.
     pub(crate) fn set_a11y_checked(&mut self, id: WidgetId, checked: Option<Checked>) {
+        let before = self.style_conditions(id);
         let Some(node) = self.nodes.get_mut(id) else {
             return;
         };
@@ -2149,6 +2186,7 @@ impl WidgetTree {
         }
         node.a11y_checked = checked;
         self.push_a11y(id);
+        self.styles_changed(cascade::StyleChange::Conditions(id, before));
     }
 
     /// Sets the accessible description of `id` and records the change.
@@ -2195,6 +2233,7 @@ impl WidgetTree {
     /// [`accessible_selected`](crate::element::Element::accessible_selected)
     /// builder value. A stale id does nothing.
     pub(crate) fn set_a11y_selected(&mut self, id: WidgetId, selected: Option<bool>) {
+        let before = self.style_conditions(id);
         let Some(node) = self.nodes.get_mut(id) else {
             return;
         };
@@ -2204,6 +2243,7 @@ impl WidgetTree {
         }
         extra.selected = selected;
         self.push_a11y(id);
+        self.styles_changed(cascade::StyleChange::Conditions(id, before));
     }
 
     /// Sets whether what `id` opens is open and records the change.
@@ -2212,6 +2252,7 @@ impl WidgetTree {
     /// [`accessible_expanded`](crate::element::Element::accessible_expanded)
     /// builder value. A stale id does nothing.
     pub(crate) fn set_a11y_expanded(&mut self, id: WidgetId, expanded: Option<bool>) {
+        let before = self.style_conditions(id);
         let Some(node) = self.nodes.get_mut(id) else {
             return;
         };
@@ -2221,6 +2262,7 @@ impl WidgetTree {
         }
         extra.expanded = expanded;
         self.push_a11y(id);
+        self.styles_changed(cascade::StyleChange::Conditions(id, before));
     }
 
     /// Sets the accessible value and range of `id` and records the change.

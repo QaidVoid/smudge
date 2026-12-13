@@ -13,18 +13,93 @@
 /// The family name of the bundled sans serif faces.
 pub(crate) const SANS_FAMILY: &str = "Noto Sans";
 
-#[cfg(feature = "bundled-fonts")]
+#[cfg(all(feature = "bundled-fonts", any(not(target_family = "wasm"), test)))]
 pub(crate) static SANS_REGULAR: &[u8] = include_bytes!("../assets/fonts/NotoSans-Regular.ttf");
 
-#[cfg(feature = "bundled-fonts")]
+#[cfg(all(feature = "bundled-fonts", any(not(target_family = "wasm"), test)))]
 pub(crate) static SANS_BOLD: &[u8] = include_bytes!("../assets/fonts/NotoSans-Bold.ttf");
 
-#[cfg(feature = "bundled-fonts")]
+#[cfg(all(feature = "bundled-fonts", any(not(target_family = "wasm"), test)))]
 pub(crate) static SANS_ITALIC: &[u8] = include_bytes!("../assets/fonts/NotoSans-Italic.ttf");
 
-#[cfg(feature = "bundled-fonts")]
+#[cfg(all(feature = "bundled-fonts", any(not(target_family = "wasm"), test)))]
 pub(crate) static SANS_BOLD_ITALIC: &[u8] =
     include_bytes!("../assets/fonts/NotoSans-BoldItalic.ttf");
 
-#[cfg(feature = "bundled-fonts")]
+#[cfg(all(feature = "bundled-fonts", any(not(target_family = "wasm"), test)))]
 pub(crate) static MONO_REGULAR: &[u8] = include_bytes!("../assets/fonts/NotoSansMono-Regular.ttf");
+
+/// The bundled faces in their registration order. The Web delivery format
+/// expands once per process into the same individual font files.
+#[cfg(feature = "bundled-fonts")]
+pub(crate) fn bundled_faces() -> [&'static [u8]; 5] {
+    #[cfg(target_family = "wasm")]
+    {
+        use std::sync::OnceLock;
+        static DATA: OnceLock<PackedFaces> = OnceLock::new();
+        DATA.get_or_init(decode_packed_faces).faces()
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        [
+            SANS_REGULAR,
+            MONO_REGULAR,
+            SANS_BOLD,
+            SANS_ITALIC,
+            SANS_BOLD_ITALIC,
+        ]
+    }
+}
+
+#[cfg(all(feature = "bundled-fonts", any(target_family = "wasm", test)))]
+struct PackedFaces {
+    data: Box<[u8]>,
+    lengths: [usize; 5],
+}
+
+#[cfg(all(feature = "bundled-fonts", any(target_family = "wasm", test)))]
+impl PackedFaces {
+    fn faces(&self) -> [&[u8]; 5] {
+        let mut remaining = &*self.data;
+        self.lengths.map(|size| {
+            let (face, tail) = remaining.split_at(size);
+            remaining = tail;
+            face
+        })
+    }
+}
+
+#[cfg(all(feature = "bundled-fonts", any(target_family = "wasm", test)))]
+fn decode_packed_faces() -> PackedFaces {
+    use std::io::Read;
+
+    let packed = include_bytes!("../assets/fonts/bundled.zst");
+    let (header, compressed) = packed.split_at(20);
+    let lengths: [usize; 5] = std::array::from_fn(|i| {
+        let bytes = header[i * 4..][..4]
+            .try_into()
+            .expect("each embedded face length has four bytes");
+        u32::from_le_bytes(bytes) as usize
+    });
+    let mut data = vec![0; lengths.iter().sum()];
+    let mut decoder = ruzstd::decoding::StreamingDecoder::new(compressed)
+        .expect("the bundled font archive has a valid frame header");
+    decoder
+        .read_exact(&mut data)
+        .expect("the bundled font archive contains all five complete faces");
+    let mut end = [0];
+    assert_eq!(
+        decoder
+            .read(&mut end)
+            .expect("the bundled font archive ends cleanly"),
+        0
+    );
+    PackedFaces {
+        data: data.into_boxed_slice(),
+        lengths,
+    }
+}
+
+#[cfg(all(test, feature = "bundled-fonts"))]
+#[path = "fonts_tests.rs"]
+mod tests;

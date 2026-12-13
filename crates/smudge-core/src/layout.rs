@@ -90,6 +90,9 @@ impl WidgetTree {
     /// Panics when a node has no live layout node, which is an internal
     /// invariant: every node in the tree owns exactly one layout node.
     pub(crate) fn layout_round(&mut self, viewport: Size) -> bool {
+        let sheet_hover = std::mem::take(&mut self.sheet_hover_dirty)
+            && self.pointer_inside
+            && !self.holds_pointer();
         let ran = match self.layout_pass(viewport) {
             Some(rects_changed) => {
                 let rects_changed = std::mem::take(&mut self.retained.moved) || rects_changed;
@@ -115,7 +118,9 @@ impl WidgetTree {
                     } else {
                         self.set_hover_target(None);
                     }
-                } else if rects_changed && self.pointer_inside && !self.holds_pointer() {
+                } else if sheet_hover
+                    || (rects_changed && self.pointer_inside && !self.holds_pointer())
+                {
                     self.refresh_hover();
                 }
                 // A pinned child goes back to its place with the sizes this
@@ -137,7 +142,12 @@ impl WidgetTree {
                 }
                 true
             }
-            None => false,
+            None => {
+                if sheet_hover {
+                    self.refresh_hover();
+                }
+                false
+            }
         };
         // The focused node comes into view after the pins and the follow
         // pin, so a view that follows its end still shows a focus that moved
@@ -939,7 +949,10 @@ impl WidgetTree {
                 inside = false;
             }
             let stays = target.is_some_and(|target| self.is_within(target, id));
-            if !stays && !inside && self.hover_moves_layout(id) {
+            if !stays
+                && !inside
+                && (self.stylesheet_retains_hover(id) || self.hover_moves_layout(id))
+            {
                 if leaving {
                     self.set_hover_target(Some(id));
                 }

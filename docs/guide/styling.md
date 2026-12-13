@@ -253,3 +253,30 @@ provide_text_style(TextStyle { size: 15.0, ..current_text_style() });
 ```
 
 Individual labels override it with `.text_size(18.0)`. See [Text and input](./text-and-input).
+## Stylesheets
+
+Use a stylesheet when the same look applies to several elements. Add
+classes with `class` or `class_if`; widget libraries can also give elements a
+type name with `style_name`. Register app styles during setup:
+
+```rust
+use smudge::core::app::App;
+use smudge::core::stylesheet::Stylesheet;
+use smudge::prelude::*;
+
+fn setup(app: &mut App) {
+    app.add_stylesheet(Stylesheet::parse(
+        "alerts.css",
+        ".warning { background: #713825; } .warning:hover { background: #89472e; }",
+    ));
+}
+
+let warning = panel().class("warning").width(px(90.0)).height(px(28.0));
+```
+
+Within a state, app sheets override desktop and widget defaults, and inline
+builders override normal sheets only for fields they set. States stack
+above the base appearance, so the hover rule can still change the
+background. An app's important declaration beats normal inline styles; the
+desktop's important declarations have final priority. Use
+`App::bind_stylesheet` to keep an app sheet updated from a signal.

@@ -56,6 +56,7 @@ use smudge_core::input::{InputEvent, Key, KeyEvent, Modifiers, PointerButton};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*, signal_local};
 use smudge_core::style::{Direction, Edges, Length, px};
+use smudge_core::stylesheet::Stylesheet;
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use smudge_test::Harness;
 use smudge_text::{TextLayout, TextStyle, TextSystem};
@@ -1330,6 +1331,11 @@ fn style_node<W: Widget>(scene: &Rc<Scene>, index: usize, element: Element<W>) -
     let spec = &node.spec;
 
     let mut element = element
+        .class(if index.is_multiple_of(2) {
+            "generated-even"
+        } else {
+            "generated-odd"
+        })
         .height(spec.height)
         .padding(px(spec.padding))
         .gap(Size {
@@ -1968,6 +1974,7 @@ fn assert_matches_fresh_mount(
     harness: &Harness,
     scene: &Scene,
     data: &SceneData,
+    sheet: &Stylesheet,
     replayed: &Replayed,
     applied_events: &[Vec<Edit>],
 ) {
@@ -1978,6 +1985,7 @@ fn assert_matches_fresh_mount(
     let mut mount = Harness::new(viewport.width, viewport.height, scale, move || {
         build_node(&built, 0)
     });
+    mount.app().add_stylesheet(sheet.clone());
     mount.frame();
     assert_settled(&mut mount);
     settle(&mut mount);
@@ -2010,12 +2018,29 @@ fn check_scene(scale: f32, data: &SceneData, geometry: &[Vec<Edit>], events: &[V
     let mut harness = Harness::new(VIEWPORT.width, VIEWPORT.height, scale, move || {
         build_node(&built, 0)
     });
+    let color = data
+        .nodes
+        .iter()
+        .find_map(|node| node.background)
+        .unwrap_or(Color::BLACK);
+    let Color { r, g, b, .. } = color;
+    let opacity = 0.5 + f32::from(r) / 510.0;
+    let sheet = Stylesheet::parse(
+        "generated.css",
+        &format!(
+            ".generated-even {{ opacity: {opacity}; }}
+         .generated-even:hover .generated-odd {{ background: rgb({b}, {g}, {r}); }}
+         .generated-odd:active {{ border-color: rgb({g}, {r}, {b}); }}"
+        ),
+    );
+    assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+    harness.app().add_stylesheet(sheet.clone());
 
     harness.frame();
     assert_settled(&mut harness);
     harness.assert_matches_full_repaint();
     settle(&mut harness);
-    assert_matches_fresh_mount(&harness, &scene, data, &Replayed::of(&scene), &[]);
+    assert_matches_fresh_mount(&harness, &scene, data, &sheet, &Replayed::of(&scene), &[]);
 
     for edits in geometry {
         for edit in edits {
@@ -2025,7 +2050,7 @@ fn check_scene(scale: f32, data: &SceneData, geometry: &[Vec<Edit>], events: &[V
         assert_settled(&mut harness);
         harness.assert_matches_full_repaint();
         settle(&mut harness);
-        assert_matches_fresh_mount(&harness, &scene, data, &Replayed::of(&scene), &[]);
+        assert_matches_fresh_mount(&harness, &scene, data, &sheet, &Replayed::of(&scene), &[]);
     }
 
     let replayed = Replayed::of(&scene);
@@ -2037,7 +2062,7 @@ fn check_scene(scale: f32, data: &SceneData, geometry: &[Vec<Edit>], events: &[V
         assert_settled(&mut harness);
         harness.assert_matches_full_repaint();
         settle(&mut harness);
-        assert_matches_fresh_mount(&harness, &scene, data, &replayed, &events[..=index]);
+        assert_matches_fresh_mount(&harness, &scene, data, &sheet, &replayed, &events[..=index]);
     }
 }
 

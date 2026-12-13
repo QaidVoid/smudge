@@ -625,6 +625,52 @@ impl App {
         self.tree.set_theme(theme);
     }
 
+    /// Adds an app stylesheet after the ones already registered.
+    ///
+    /// Rules may use style names and classes set by element builders. Within
+    /// a state layer, app rules beat desktop rules and yield to inline styles.
+    /// A malformed rule does not prevent other rules from being applied.
+    ///
+    /// ```
+    /// use smudge_core::app::App;
+    /// use smudge_core::stylesheet::Stylesheet;
+    ///
+    /// fn setup(app: &mut App) {
+    ///     app.add_stylesheet(Stylesheet::parse("app.css",
+    ///         ".warning { background: #a94122; }"));
+    /// }
+    /// ```
+    pub fn add_stylesheet(&mut self, sheet: crate::stylesheet::Stylesheet) {
+        let slot = self.tree.reserve_app_stylesheet();
+        self.tree.replace_app_stylesheet(slot, sheet);
+    }
+
+    /// Adds an app stylesheet whose content follows a reactive closure.
+    ///
+    /// The sheet keeps its original position in the app's source order even
+    /// when it changes. The binding lives on the app, not on a mounted node.
+    pub fn bind_stylesheet(&mut self, get: impl Fn() -> crate::stylesheet::Stylesheet + 'static) {
+        let slot = self.tree.reserve_app_stylesheet();
+        let get = crate::hot::wrap(get);
+        let queue = self.queue.clone();
+        self._root.with(|| {
+            RenderEffect::new_unwrapped(move || {
+                let sheet = get();
+                queue.push(Box::new(move |tree| {
+                    tree.replace_app_stylesheet(slot, sheet)
+                }));
+            });
+        });
+    }
+
+    /// Replaces the desktop's stylesheets in the order supplied.
+    ///
+    /// This entry point is for the windowing platform. Applications should
+    /// register their own sheets with [`App::add_stylesheet`] instead.
+    pub fn set_desktop_stylesheets(&mut self, sheets: Vec<crate::stylesheet::Stylesheet>) {
+        self.tree.set_desktop_stylesheets(sheets);
+    }
+
     /// Installs one effect that keeps the theme current.
     ///
     /// The closure is read when it is installed and again whenever a signal it

@@ -164,7 +164,7 @@ jobs:
       - name: Run headless smoke tests
         run: |
           cargo fmt --manifest-path tests/web/Cargo.toml -- --check
-          time cargo test --locked --manifest-path tests/web/Cargo.toml --target wasm32-unknown-unknown --test form --test theme --test files
+          time cargo test --locked --manifest-path tests/web/Cargo.toml --target wasm32-unknown-unknown --test form --test theme --test files --test cascade
       - name: Enforce web example size budget
         if: matrix.browser == 'chromium'
         run: |

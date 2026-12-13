@@ -1,0 +1,474 @@
+use crate::animation::{Spring, Transition};
+use crate::stylesheet::Stylesheet;
+use crate::stylesheet::cascade::{
+    Cascade, Inline, StyleEngine, StyleMetadata, StyleNodes, Subject, condition_bits, state_bits,
+};
+
+use super::interaction::Interaction;
+use super::{Dirty, WidgetId, WidgetTree};
+
+use crate::style::Style;
+use crate::variants::Variants;
+
+pub(super) enum StyleChange {
+    Mounted(WidgetId, bool),
+    Class(WidgetId, &'static str),
+    Conditions(WidgetId, u8),
+    Interaction(WidgetId, u16),
+    Ancestry(WidgetId),
+    Direction(WidgetId),
+    Resolved(WidgetId),
+    Theme,
+}
+
+pub(super) struct StyleHooks {
+    change: fn(&mut WidgetTree, StyleChange) -> bool,
+    wants: fn(&WidgetTree, WidgetId, u16) -> bool,
+    conditions: fn(&WidgetTree, WidgetId) -> u8,
+    hover_geometry: fn(&WidgetTree, WidgetId) -> bool,
+    pub(super) resolve: fn(&WidgetTree, WidgetId, &Variants) -> Option<Style>,
+}
+
+static STYLES: StyleHooks = StyleHooks {
+    change: apply_change,
+    wants: WidgetTree::sheet_wants_state,
+    conditions: WidgetTree::conditions_for,
+    hover_geometry: WidgetTree::sheet_hover_geometry,
+    resolve,
+};
+
+fn resolve(tree: &WidgetTree, id: WidgetId, variants: &Variants) -> Option<Style> {
+    let node = tree.nodes.get(id)?;
+    let parent = node
+        .parent
+        .and_then(|id| tree.nodes.get(id))
+        .map(|parent| (&parent.resolved, parent.resolved_direction));
+    let mut resolved = tree.cascade.as_deref()?.resolve(
+        id,
+        Inline {
+            style: &node.base,
+            fields: node.inline_fields,
+            variants,
+            state: node.interaction,
+            direction: node.resolved_direction,
+        },
+        parent,
+        &tree.theme,
+    )?;
+    if tree.root == Some(id)
+        && let Some(viewport) = tree.viewport
+    {
+        resolved.layout.width = crate::style::Length::px(viewport.width);
+        resolved.layout.height = crate::style::Length::px(viewport.height);
+    }
+    Some(resolved)
+}
+
+fn apply_change(tree: &mut WidgetTree, change: StyleChange) -> bool {
+    match change {
+        StyleChange::Mounted(id, defaults_changed) => tree.match_mounted(id, defaults_changed),
+        StyleChange::Class(id, class) => tree.class_style_changed(id, class),
+        StyleChange::Conditions(id, before) => tree.conditions_style_changed(id, before),
+        StyleChange::Interaction(id, bits) => {
+            return tree.interaction_style_changed_by_sheet(id, bits);
+        }
+        StyleChange::Ancestry(id) => {
+            if tree.cascade_active() {
+                tree.restyle_branch(id);
+            }
+        }
+        StyleChange::Direction(id) => {
+            if tree.cascade_active() {
+                tree.re_resolve_one(id);
+                tree.restyle_inherits(id);
+            }
+        }
+        StyleChange::Resolved(id) => {
+            if tree.cascade_active() {
+                tree.restyle_inherits(id);
+            }
+        }
+        StyleChange::Theme => {
+            if tree.cascade_active() {
+                tree.rematch_all();
+            }
+        }
+    }
+    false
+}
+
+impl WidgetTree {
+    #[inline(never)]
+    pub(super) fn styles_changed(&mut self, change: StyleChange) -> bool {
+        self.style_hooks
+            .is_some_and(|hooks| (hooks.change)(self, change))
+    }
+
+    #[inline(never)]
+    pub(super) fn style_conditions(&self, id: WidgetId) -> u8 {
+        self.style_hooks
+            .map_or(0, |hooks| (hooks.conditions)(self, id))
+    }
+
+    #[inline(never)]
+    pub(super) fn styles_want_state(&self, id: WidgetId, bits: u16) -> bool {
+        self.style_hooks
+            .is_some_and(|hooks| (hooks.wants)(self, id, bits))
+    }
+
+    pub(super) fn interaction_style_changed(&mut self, id: WidgetId, bit: u16) {
+        if !self.styles_changed(StyleChange::Interaction(id, bit)) {
+            self.re_resolve(id);
+        }
+    }
+
+    pub(crate) fn match_mounted_node(&mut self, id: WidgetId, defaults_changed: bool) {
+        self.styles_changed(StyleChange::Mounted(id, defaults_changed));
+    }
+
+    fn match_mounted(&mut self, id: WidgetId, defaults_changed: bool) {
+        if defaults_changed {
+            self.sheet_registrations_changed();
+        } else if self.cascade_active() {
+            self.rematch_one(id);
+            self.re_resolve(id);
+        }
+    }
+
+    pub(crate) fn mount_style_tags(
+        &mut self,
+        id: WidgetId,
+        name: Option<&'static str>,
+        classes: Vec<&'static str>,
+        dynamic: Vec<&'static str>,
+    ) {
+        self.tags_mut().set_tags(id, name, classes, dynamic);
+    }
+
+    fn tags_mut(&mut self) -> &mut dyn StyleMetadata {
+        self.style_nodes
+            .get_or_insert_with(|| Box::new(StyleNodes::default()))
+            .as_mut()
+    }
+
+    fn enable_styles(&mut self) -> &mut dyn StyleEngine {
+        self.style_hooks = Some(&STYLES);
+        self.cascade
+            .get_or_insert_with(|| Box::new(Cascade::default()))
+            .as_mut()
+    }
+
+    pub(crate) fn register_default_stylesheet(&mut self, sheet: Stylesheet) -> bool {
+        self.enable_styles().register_default(sheet)
+    }
+
+    pub(crate) fn reserve_app_stylesheet(&mut self) -> usize {
+        self.enable_styles().reserve_app()
+    }
+
+    pub(crate) fn replace_app_stylesheet(&mut self, slot: usize, sheet: Stylesheet) {
+        if self.enable_styles().replace_app(slot, sheet) {
+            self.sheet_registrations_changed();
+        }
+    }
+
+    pub(crate) fn set_desktop_stylesheets(&mut self, sheets: Vec<Stylesheet>) {
+        if self.enable_styles().replace_desktop(sheets) {
+            self.sheet_registrations_changed();
+        }
+    }
+
+    fn sheet_registrations_changed(&mut self) {
+        self.sheet_hover_dirty = true;
+        self.rematch_all();
+    }
+
+    pub(crate) fn change_class(&mut self, id: WidgetId, class: &'static str, on: bool) {
+        if !self.nodes.contains_key(id) {
+            return;
+        }
+        if self.tags_mut().class_change(id, class, on) {
+            self.styles_changed(StyleChange::Class(id, class));
+        }
+    }
+
+    fn class_style_changed(&mut self, id: WidgetId, class: &'static str) {
+        if self.cascade_active() {
+            self.sheet_hover_dirty = true;
+            if self.cascade.as_deref().is_some_and(|cascade| {
+                self.subject(id)
+                    .is_some_and(|node| cascade.ancestor_class_changed(&node, class))
+            }) {
+                self.restyle_branch(id);
+            } else {
+                self.rematch_one(id);
+                self.re_resolve(id);
+            }
+        }
+    }
+
+    pub(super) fn cascade_active(&self) -> bool {
+        self.cascade.as_deref().is_some_and(StyleEngine::active)
+    }
+
+    fn sheet_wants_state(&self, id: WidgetId, bits: u16) -> bool {
+        let Some(cascade) = &self.cascade else {
+            return false;
+        };
+        let mut mask = Interaction::default();
+        mask.set(bits, true);
+        self.subject(id)
+            .is_some_and(|node| cascade.wants_state(id, &node, state_bits(mask)))
+    }
+
+    fn interaction_style_changed_by_sheet(&mut self, id: WidgetId, bit: u16) -> bool {
+        let hovered = self
+            .nodes
+            .get(id)
+            .is_some_and(|node| node.interaction.has(Interaction::HOVERED));
+        if bit == Interaction::HOVERED && !hovered {
+            self.sheet_hover_pins.retain(|&pin| pin != id);
+        }
+        if !self.cascade_active() {
+            return false;
+        }
+        let mut mask = Interaction::default();
+        mask.set(bit, true);
+        let follows_ancestor = self.cascade.as_deref().is_some_and(|cascade| {
+            self.subject(id)
+                .is_some_and(|node| cascade.ancestor_changed(&node, state_bits(mask), 0))
+        });
+        if bit != Interaction::HOVERED {
+            if follows_ancestor
+                || (self.styles_want_state(id, bit)
+                    && self.styles_want_state(id, Interaction::HOVERED))
+            {
+                self.sheet_hover_dirty = true;
+            }
+            if !follows_ancestor {
+                return false;
+            }
+        }
+        let layout = if follows_ancestor {
+            self.restyle_branch(id)
+        } else {
+            match self.re_resolve_one(id) {
+                Dirty::Clean => false,
+                dirty => self.restyle_inherits(id) || dirty == Dirty::Layout,
+            }
+        };
+        if bit == Interaction::HOVERED && hovered && layout {
+            self.sheet_hover_pins.push(id);
+        }
+        true
+    }
+
+    pub(super) fn conditions_for(&self, id: WidgetId) -> u8 {
+        self.nodes.get(id).map_or(0, |node| {
+            condition_bits(
+                node.a11y_checked,
+                node.a11y_extra.as_deref().and_then(|extra| extra.selected) == Some(true),
+                node.a11y_extra.as_deref().and_then(|extra| extra.expanded) == Some(true),
+            )
+        })
+    }
+
+    pub(super) fn conditions_style_changed(&mut self, id: WidgetId, before: u8) {
+        if !self.cascade_active() {
+            return;
+        }
+        let changed = before ^ self.conditions_for(id);
+        if changed == 0 {
+            return;
+        }
+        self.sheet_hover_dirty = true;
+        if self.cascade.as_deref().is_some_and(|cascade| {
+            self.subject(id)
+                .is_some_and(|node| cascade.ancestor_changed(&node, 0, changed))
+        }) {
+            self.restyle_branch(id);
+        } else {
+            self.rematch_one(id);
+            self.re_resolve(id);
+        }
+    }
+
+    fn subject(&self, id: WidgetId) -> Option<Subject<'_>> {
+        let node = self.nodes.get(id)?;
+        let (name, classes) = self
+            .style_nodes
+            .as_deref()
+            .map_or((None, &[][..]), |tags| tags.tags(id));
+        Some(Subject {
+            parent: node.parent,
+            name,
+            classes,
+            root: self.root == Some(id),
+            states: state_bits(node.interaction),
+            conditions: self.conditions_for(id),
+        })
+    }
+
+    fn rematch_one(&mut self, id: WidgetId) {
+        let Some(cascade) = &self.cascade else {
+            return;
+        };
+        if !self.nodes.contains_key(id) {
+            return;
+        }
+        let matches = cascade.compute_matches(id, &|id| self.subject(id));
+        let needs_track = self.nodes[id].transition.is_none()
+            && self.subject(id).is_some_and(|node| {
+                cascade.can_animate(
+                    &node,
+                    self.style_nodes
+                        .as_deref()
+                        .map_or(&[], |tags| tags.dynamic(id)),
+                )
+            });
+        if let Some(cascade) = self.cascade.as_deref_mut() {
+            cascade.set_matches(id, matches);
+        }
+        if needs_track {
+            self.nodes[id].transition = Some(Box::new(Transition::new(Spring::SMOOTH)));
+            self.transitions_mounted = true;
+        }
+    }
+
+    pub(super) fn stylesheet_retains_hover(&self, anchor: WidgetId) -> bool {
+        self.sheet_hover_pins.contains(&anchor)
+            && self
+                .style_hooks
+                .is_some_and(|hooks| (hooks.hover_geometry)(self, anchor))
+    }
+
+    fn sheet_hover_geometry(&self, anchor: WidgetId) -> bool {
+        let Some(cascade) = self.cascade.as_deref() else {
+            return false;
+        };
+        if !cascade.active() {
+            return false;
+        }
+        let mut hovered = Interaction::default();
+        hovered.set(Interaction::HOVERED, true);
+        let hover_state = state_bits(hovered);
+        let lookup = |id| {
+            let mut subject = self.subject(id)?;
+            if id == anchor {
+                subject.states &= !hover_state;
+            }
+            Some(subject)
+        };
+        let no_variants = Variants::default();
+        let mut pending = vec![anchor];
+        while let Some(id) = pending.pop() {
+            let Some(node) = self.nodes.get(id) else {
+                continue;
+            };
+            let mut state = node.interaction;
+            if id == anchor {
+                state.set(Interaction::HOVERED, false);
+            }
+            let parent = node
+                .parent
+                .and_then(|id| self.nodes.get(id))
+                .map(|parent| (&parent.resolved, parent.resolved_direction));
+            let variants = node.variants.as_deref().unwrap_or(&no_variants);
+            let mut alternate = cascade
+                .resolve_with_lookup(
+                    id,
+                    Inline {
+                        style: &node.base,
+                        fields: node.inline_fields,
+                        variants,
+                        state,
+                        direction: node.resolved_direction,
+                    },
+                    parent,
+                    &self.theme,
+                    &lookup,
+                )
+                .unwrap_or_else(|| crate::variants::resolve(&node.base, variants, state));
+            self.constrain_sheet_viewport(id, &mut alternate);
+            if alternate.layout != node.resolved.layout {
+                return true;
+            }
+            self.style_children_of(id, &mut pending);
+        }
+        false
+    }
+
+    fn constrain_sheet_viewport(&self, id: WidgetId, style: &mut Style) {
+        if let Some(viewport) = self.viewport
+            && (self.root == Some(id)
+                || self.overlays.iter().any(|overlay| {
+                    overlay.root == id
+                        && overlay.placement == crate::tree::overlay::Placement::Cover
+                }))
+        {
+            style.layout.width = crate::style::Length::px(viewport.width);
+            style.layout.height = crate::style::Length::px(viewport.height);
+        }
+    }
+
+    pub(super) fn rematch_all(&mut self) {
+        let mut pending: Vec<_> = self
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.parent.is_none())
+            .map(|(id, _)| id)
+            .collect();
+        let mut order = Vec::new();
+        while let Some(id) = pending.pop() {
+            self.rematch_one(id);
+            order.push(id);
+            self.style_children_of(id, &mut pending);
+        }
+        for id in order {
+            self.re_resolve_one(id);
+        }
+    }
+
+    fn style_children_of(&self, id: WidgetId, list: &mut Vec<WidgetId>) {
+        if let Some(node) = self.nodes.get(id) {
+            list.extend(node.children.iter().rev().copied());
+        }
+        list.extend(self.overlays.iter().filter_map(|overlay| {
+            (self.nodes.get(overlay.root)?.parent == Some(id)).then_some(overlay.root)
+        }));
+    }
+
+    pub(super) fn restyle_branch(&mut self, root: WidgetId) -> bool {
+        let mut stack = vec![root];
+        let mut layout = false;
+        while let Some(id) = stack.pop() {
+            self.rematch_one(id);
+            layout |= self.re_resolve_one(id) == Dirty::Layout;
+            self.style_children_of(id, &mut stack);
+        }
+        layout
+    }
+
+    pub(super) fn restyle_inherits(&mut self, parent: WidgetId) -> bool {
+        if self.cascade.is_none() {
+            return false;
+        }
+        let mut stack = Vec::new();
+        let mut layout = false;
+        self.style_children_of(parent, &mut stack);
+        while let Some(id) = stack.pop() {
+            if self
+                .cascade
+                .as_deref()
+                .is_some_and(|cascade| cascade.inherits(id))
+            {
+                let dirty = self.re_resolve_one(id);
+                layout |= dirty == Dirty::Layout;
+                if dirty != Dirty::Clean {
+                    self.style_children_of(id, &mut stack);
+                }
+            }
+        }
+        layout
+    }
+}

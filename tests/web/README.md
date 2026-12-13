@@ -16,7 +16,7 @@ unset GECKODRIVER CHROMEDRIVER GECKODRIVER_REMOTE CHROMEDRIVER_REMOTE NO_HEADLES
 export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner
 export GECKODRIVER=/path/to/geckodriver # Firefox
 # Or: export CHROMEDRIVER=/path/to/chromedriver
-cargo test --locked --manifest-path tests/web/Cargo.toml --target wasm32-unknown-unknown --test form --test theme --test files
+cargo test --locked --manifest-path tests/web/Cargo.toml --target wasm32-unknown-unknown --test form --test theme --test files --test cascade
 ```
 
 If the driver cannot locate the browser, set

@@ -405,9 +405,61 @@ impl PropSet {
         self.0 |= other.0;
     }
 
-    #[cfg(test)]
     pub(crate) fn contains(self, field: StyleField) -> bool {
         self.0 & (1 << field as u8) != 0
+    }
+
+    pub(crate) fn apply(self, style: &mut Style, source: &Style) {
+        macro_rules! copy {
+            ($name:ident, $group:ident.$field:ident) => {
+                if self.contains(StyleField::$name) {
+                    style.$group.$field = source.$group.$field;
+                }
+            };
+        }
+        macro_rules! clone_field {
+            ($name:ident, $group:ident.$field:ident) => {
+                if self.contains(StyleField::$name) {
+                    style.$group.$field.clone_from(&source.$group.$field);
+                }
+            };
+        }
+        copy!(Display, layout.display);
+        copy!(Hidden, layout.hidden);
+        copy!(Direction, layout.direction);
+        copy!(Wrap, layout.wrap);
+        copy!(Grow, layout.grow);
+        copy!(Shrink, layout.shrink);
+        copy!(Basis, layout.basis);
+        copy!(Width, layout.width);
+        copy!(Height, layout.height);
+        copy!(MinWidth, layout.min_width);
+        copy!(MinHeight, layout.min_height);
+        copy!(MaxWidth, layout.max_width);
+        copy!(MaxHeight, layout.max_height);
+        copy!(Padding, layout.padding);
+        copy!(Margin, layout.margin);
+        copy!(Gap, layout.gap);
+        copy!(AlignItems, layout.align_items);
+        copy!(AlignSelf, layout.align_self);
+        copy!(JustifyContent, layout.justify_content);
+        copy!(Position, layout.position);
+        copy!(Inset, layout.inset);
+        copy!(BorderWidth, layout.border_width);
+        copy!(Overflow, layout.overflow);
+        clone_field!(GridColumns, layout.grid_columns);
+        clone_field!(GridRows, layout.grid_rows);
+        copy!(ColumnSpan, layout.column_span);
+        copy!(RowSpan, layout.row_span);
+        clone_field!(Shadows, paint.shadows);
+        copy!(Background, paint.background);
+        copy!(BorderColor, paint.border_color);
+        clone_field!(BorderDash, paint.border_dash);
+        copy!(TextColor, paint.text_color);
+        copy!(CornerRadius, paint.corner_radius);
+        copy!(Underline, paint.underline);
+        copy!(Opacity, paint.opacity);
+        copy!(Transition, paint.transition);
     }
 }
 

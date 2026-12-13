@@ -26,7 +26,11 @@ macro_rules! properties {
             Custom(Rc<str>),
         }
 
+        #[derive(Clone, Copy)]
+        enum KnownProperty { $($variant,)+ }
+
         pub(crate) const PROPERTY_NAMES: &[&str] = &[$($name,)+];
+        const KNOWN_PROPERTIES: &[KnownProperty] = &[$(KnownProperty::$variant,)+];
 
         impl Property {
             pub(crate) fn name(&self) -> &str {
@@ -53,13 +57,20 @@ macro_rules! properties {
             }
 
             fn by_name(name: &str) -> Option<Self> {
-                $(if name.eq_ignore_ascii_case($name) {
-                    return Some(Self::$variant);
-                })+
-                None
+                let index = name_index(name, PROPERTY_NAMES)?;
+                Some(match KNOWN_PROPERTIES[index] {
+                    $(KnownProperty::$variant => Self::$variant,)+
+                })
             }
         }
     };
+}
+
+#[inline(never)]
+fn name_index(name: &str, names: &[&str]) -> Option<usize> {
+    names
+        .iter()
+        .position(|known| name.eq_ignore_ascii_case(known))
 }
 
 properties! {

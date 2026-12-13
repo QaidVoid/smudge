@@ -339,18 +339,15 @@ impl TextSystem {
             system.fonts.collection.register_fonts(blob, None)
         };
 
-        let sans = register(self, crate::fonts::SANS_REGULAR);
-        let mono = register(self, crate::fonts::MONO_REGULAR);
+        let [regular, mono, bold, italic, bold_italic] = crate::fonts::bundled_faces();
+        let sans = register(self, regular);
+        let mono = register(self, mono);
 
         let sans_family = sans
             .first()
             .map(|(family, _)| *family)
             .expect("a font file yields at least one family");
-        for face in [
-            crate::fonts::SANS_BOLD,
-            crate::fonts::SANS_ITALIC,
-            crate::fonts::SANS_BOLD_ITALIC,
-        ] {
+        for face in [bold, italic, bold_italic] {
             let family = register(self, face)
                 .first()
                 .map(|(family, _)| *family)

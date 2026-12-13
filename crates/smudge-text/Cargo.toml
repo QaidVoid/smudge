@@ -10,7 +10,7 @@ version.workspace = true
 [features]
 default = ["bundled-fonts"]
 # Embeds the fonts in `assets/fonts` so that layout never depends on the host.
-bundled-fonts = []
+bundled-fonts = ["dep:ruzstd"]
 # Discovers system fonts in addition to the bundled ones. Not available on
 # wasm, which has no system fonts. Fontconfig is loaded at runtime through
 # dlopen, so building needs no fontconfig development files.
@@ -42,8 +42,12 @@ workspace = true
 criterion = "0.8.2"
 insta = "1.49.0"
 proptest = "1.12.0"
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 smudge-test = { path = "../smudge-test" }
 
 [[bench]]
 name = "edit"
 harness = false
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"], optional = true }

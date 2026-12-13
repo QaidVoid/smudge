@@ -148,6 +148,7 @@ impl WidgetTree {
     pub(super) fn park_kept_child(&mut self, id: WidgetId) {
         self.remember_move(id);
         self.detach_moved_child(id);
+        self.styles_changed(super::cascade::StyleChange::Ancestry(id));
         self.retained.parked.push(id);
     }
 
