@@ -1045,7 +1045,7 @@ pub(crate) struct SpanFont {
     pub(crate) weight: Option<parley::FontWeight>,
     /// The span's slant, or `None` for the base style's.
     pub(crate) italic: Option<bool>,
-    /// Whether the span is set in the generic monospace family.
+    /// Whether the span uses the code part's family.
     pub(crate) monospace: bool,
     /// Whether the span is underlined, which a link is.
     pub(crate) underline: bool,
@@ -1114,9 +1114,10 @@ fn object_text<'a>(
 }
 
 #[derive(Default)]
-pub(crate) struct RichLayoutOptions {
+pub(crate) struct RichLayoutOptions<'a> {
     pub(crate) direction: WritingDirection,
     pub(crate) overflow_wrap_anywhere: bool,
+    pub(crate) code_family: Option<&'a parley::FontFamily<'static>>,
 }
 
 impl RichLayout {
@@ -1136,12 +1137,15 @@ impl RichLayout {
         base: &TextStyle,
         spans: &[(Range<usize>, SpanFont)],
         max_width: Option<f32>,
-        options: RichLayoutOptions,
+        options: RichLayoutOptions<'_>,
     ) -> RichLayout {
         let (text, offsets) = object_text(text, spans);
         TextSystem::with(|system| {
             system.check_fonts(&text, &base.family);
             let family = system.fallback.stack(&base.family);
+            if let Some(code_family) = options.code_family {
+                system.check_fonts(&text, code_family);
+            }
             let mut builder =
                 system
                     .rich_layouts
@@ -1187,12 +1191,19 @@ impl RichLayout {
                     builder.push(StyleProperty::FontStyle(slant), range.clone());
                 }
                 if font.monospace {
-                    builder.push(
-                        StyleProperty::FontFamily(parley::FontFamily::from(
-                            parley::GenericFamily::Monospace,
-                        )),
-                        range.clone(),
-                    );
+                    match options.code_family {
+                        Some(parley::FontFamily::List(names)) => {
+                            let family = parley::FontFamily::from(names.as_ref());
+                            builder.push(StyleProperty::FontFamily(family), range.clone());
+                        }
+                        Some(family) => {
+                            builder.push(StyleProperty::FontFamily(family.clone()), range.clone())
+                        }
+                        None => builder.push(
+                            StyleProperty::FontFamily(parley::GenericFamily::Monospace.into()),
+                            range.clone(),
+                        ),
+                    }
                 }
                 if font.underline {
                     builder.push(StyleProperty::Underline(true), range.clone());

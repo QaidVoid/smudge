@@ -79,6 +79,7 @@ impl ColorToken {
                 | "info-surface"
                 | "warning-surface"
                 | "error-surface"
+                | "selection"
                 | "window"
         )
     }
@@ -94,6 +95,8 @@ impl ColorToken {
     /// The surface color of a row or item the user has chosen, such as the
     /// picked row of a table.
     pub const SURFACE_SELECTED: ColorToken = ColorToken("surface-selected");
+    /// The background behind selected text.
+    pub const SELECTION: ColorToken = ColorToken("selection");
     /// The color of primary text.
     pub const TEXT: ColorToken = ColorToken("text");
     /// The color of secondary text, such as captions and placeholders.

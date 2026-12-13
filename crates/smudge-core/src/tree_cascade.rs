@@ -8,7 +8,7 @@ use crate::stylesheet::cascade::{
 use super::interaction::Interaction;
 use super::{Dirty, WidgetId, WidgetTree};
 
-use crate::style::Style;
+use crate::style::{Part, Style};
 use crate::variants::Variants;
 
 pub(super) enum StyleChange {
@@ -331,6 +331,57 @@ impl WidgetTree {
         }
     }
 
+    pub(super) fn refresh_parts(&mut self, id: WidgetId) -> Dirty {
+        let Some(cascade) = self.cascade.as_deref() else {
+            return Dirty::Clean;
+        };
+        let node = &mut self.nodes[id];
+        let measured = node.widget.measured_parts();
+        let cache = if measured.is_empty() {
+            let Some(cache) = self.part_styles.get_mut(&id) else {
+                return Dirty::Clean;
+            };
+            cache
+        } else {
+            self.part_styles.entry(id).or_default()
+        };
+        let mut dirty = Dirty::Clean;
+        for part in Part::ALL {
+            let painted = cache.read.get() & (1 << part as u8) != 0;
+            let measures = measured.contains(&part);
+            if !painted && !measures {
+                continue;
+            }
+            let parent = Parent {
+                id,
+                style: &node.resolved,
+                text: &node.text,
+                direction: node.resolved_direction,
+                theme: &node.theme,
+            };
+            let computed = cascade.resolve_part(part, parent, node.interaction, &self.theme);
+            let slot = &mut cache.styles[part as usize];
+            if slot.get().is_some_and(|old| **old == computed) {
+                continue;
+            }
+            if painted {
+                dirty = dirty.max(Dirty::Paint);
+            }
+            if measures {
+                dirty = dirty.max(
+                    node.owner
+                        .with(|| node.widget.part_changed(part, &computed.style)),
+                );
+            }
+            if let Some(previous) = slot.get_mut() {
+                **previous = computed;
+            } else {
+                *slot = Box::new(computed).into();
+            }
+        }
+        dirty
+    }
+
     pub(super) fn stylesheet_retains_hover(&self, anchor: WidgetId) -> bool {
         self.sheet_hover_pins.contains(&anchor)
             && self
@@ -409,6 +460,33 @@ impl WidgetTree {
                 || alternate.layout.spacing_changed(&node.theme, &result.theme)
             {
                 return true;
+            }
+            for &part in node.widget.measured_parts() {
+                if let Some(current) = self
+                    .part_styles
+                    .get(&id)
+                    .and_then(|cache| cache.styles[part as usize].get())
+                {
+                    let parent = Parent {
+                        id,
+                        style: &alternate,
+                        text: &text,
+                        direction: node.resolved_direction,
+                        theme: &result.theme,
+                    };
+                    let other = cascade.part_with_lookup(part, parent, state, &self.theme, &lookup);
+                    let before = &current.style.text;
+                    let after = &other.style.text;
+                    if current.style.layout != other.style.layout
+                        || before.family != after.family
+                        || before.size != after.size
+                        || before.weight != after.weight
+                        || before.italic != after.italic
+                        || before.line_height != after.line_height
+                    {
+                        return true;
+                    }
+                }
             }
             hypothetical.insert(id, (alternate, result.theme, text));
             pending.extend(self.style_children_of(id));

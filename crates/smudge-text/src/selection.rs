@@ -34,13 +34,12 @@ use smudge_core::reactive::{
     Owner, RenderEffect, RwSignal, prelude::*, provide_context, use_context,
 };
 use smudge_core::semantics::{TextAffinity, TextOffset, TextSelection};
-use smudge_core::style::{WritingDirection, px};
-use smudge_core::theme::ColorToken;
+use smudge_core::style::{Part, WritingDirection, px};
 use smudge_core::timer::{TimerHandle, after_cancellable};
 use smudge_core::widget::{PaintCx, Panel, panel};
 use web_time::Instant;
 
-use crate::chrome::{DOUBLE_CLICK_DISTANCE, DOUBLE_CLICK_TIME, SELECTION_ALPHA};
+use crate::chrome::{DOUBLE_CLICK_DISTANCE, DOUBLE_CLICK_TIME};
 use crate::label::{Label, LabelLayout};
 use crate::layout::{
     CutPlacement, RichLayout, TextLayout, aligned_rtl, caret_rect, cursor_at_point,
@@ -1457,10 +1456,10 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
 
 /// The color a selection highlights with, the one the text inputs use.
 pub(crate) fn selection_color(cx: &PaintCx<'_>) -> Color {
-    Color {
-        a: SELECTION_ALPHA,
-        ..cx.theme.color(ColorToken::ACCENT)
-    }
+    cx.part(Part::Selection)
+        .paint
+        .background
+        .map_or(Color::TRANSPARENT, |value| value.resolve(cx.theme))
 }
 
 /// Paints the rectangles of `range` in `layout`, placed at the node's

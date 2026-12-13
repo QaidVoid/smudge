@@ -21,10 +21,15 @@ thread_local! {
         parsed.core_default = true;
         for rule in &mut parsed.rules {
             for decl in &mut rule.declarations {
-                if decl.property == Property::Color
-                    && matches!(&decl.value, CssValue::Deferred(raw) if &**raw == "var(--text)")
-                {
-                    decl.value = CssValue::ColorToken(ColorToken::TEXT);
+                if let CssValue::Deferred(raw) = &decl.value {
+                    let token = match (&decl.property, &**raw) {
+                        (Property::Color, "var(--text)") => ColorToken::TEXT,
+                        (Property::Color, "var(--text-muted)") => ColorToken::TEXT_MUTED,
+                        (Property::Color, "var(--link)") => ColorToken::LINK,
+                        (Property::BackgroundColor, "var(--selection)") => ColorToken::SELECTION,
+                        _ => continue,
+                    };
+                    decl.value = CssValue::ColorToken(token);
                 }
             }
         }

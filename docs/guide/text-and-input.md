@@ -123,19 +123,19 @@ let summary = rich_text(move || {
 |---|---|
 | `weight` | The span's weight, or `None` for the paragraph's. |
 | `italic` | Sets the span in the italic face of its family. |
-| `monospace` | Sets the span in the generic monospace family. |
-| `color` | The span's color, a `Color` or a token, or `None` for the paragraph's text color. |
-| `background: Option<ColorValue>` | A background color, a `Color` or a token, or `None` for no background. |
+| `monospace` | Uses the [`::code` part](./styling#parts), which defaults to the generic monospace family. |
+| `color` | A `Color` or a token. With `None`, links use `::link` and other spans use the paragraph's text color. |
+| `background: Option<ColorValue>` | A `Color` or a token. With `None`, code spans use the background from `::code` and other spans have no background. |
 | `strikethrough: bool` | Draws a line through the span when `true`. Defaults to `false`. |
 | `link` | A handler a click on the span runs, which makes the span a link. `Span::link(text, handler)` builds one, and keeps the handler running the newest code across hot patches. |
-| `size: Option<f32>` | An explicit size in logical pixels takes precedence. With `None`, the span uses the paragraph's size, except that monospace spans use `code_size` when set. A line that mixes sizes is as tall as its largest run needs. |
+| `size: Option<f32>` | An explicit size in logical pixels takes precedence. With `None`, code spans use `code_size` if set, then the `::code` size, which defaults to the paragraph's size. Other spans use the paragraph's size. A line that mixes sizes is as tall as its largest run needs. |
 | `hint: Option<Rc<str>>` | Text shown in a tooltip below the link's line while the pointer rests on the span's link, or `None` for no tooltip. A span with no link ignores it. |
 
 The paragraph inherits the same properties as a label. A span's own settings take precedence. Use `.code_size(em(0.9))` on the paragraph to size its monospace spans relative to the paragraph, leaving spans with an explicit size alone. A change that touches only colors, backgrounds or strikethrough repaints the paragraph without laying it out again. Any change to the text, a weight, a slant, a family, a size or which spans are links lays it out again. A change to a hint does neither.
 
 A span background fills the line box behind its text, with hanging whitespace at line ends trimmed. The line box is the line's full extent as laid out, which need not match the configured line height. Its rounded corners use `RadiusToken::SMALL` from the theme. Strikethrough uses the span's resolved text color.
 
-A link paints in the theme's link color unless it sets one, and is underlined, so color is not its only cue. The pointer shows the pointing cursor over it, and a press and a release over the same link run its handler once. The paragraph responds to the pointer over its links alone, so a press on its plain words reaches the row or button around it. Tab and Shift+Tab move between links in reading order. A focused link has a ring around its text, and Enter runs the same handler as a click. A link that wraps stays one stop. The accessible value is the paragraph's whole text.
+By default, [`::link`](./styling#parts) gives links the theme's link color and an underline. If you remove the underline, keep a cue other than color. The pointer shows the pointing cursor over it, and a press and a release over the same link run its handler once. The paragraph responds to the pointer over its links alone, so a press on its plain words reaches the row or button around it. Tab and Shift+Tab move between links in reading order. A focused link has a ring around its text, and Enter runs the same handler as a click. A link that wraps stays one stop. The accessible value is the paragraph's whole text.
 
 ### Sizes and hints
 

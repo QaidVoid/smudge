@@ -27,7 +27,7 @@ let card = panel()
 | `corner_radii` | A `Corners` of `f32` radii, a `CornerRadii` with an `f32` or a `RadiusToken` per corner, or a closure returning a `CornerRadii`, such as a card whose top corners are square under a header. |
 | `shadows` | An `Rc<[Shadow]>`, or a closure returning one, with outer shadow layers in paint order. |
 | `text_color` | A color or token, as for `background`. Text inherits it from the nearest ancestor that sets it, including a container. |
-| `underline` | Whether a label's text draws an underline, in its text color. A rich text paragraph underlines only its link spans; a container ignores it. |
+| `underline` | Whether a label's text draws an underline, in its text color. Rich text uses [`::link`](#parts) for link underlines. Containers ignore this setting. |
 
 `Color::rgb(r, g, b)` and `Color::rgba(r, g, b, a)` take 8-bit sRGB channels. `Color::hsl(h, s, l)` and `Color::hsla(h, s, l, a)` build a color the way a palette is written down: `h` in degrees, `s` and `l` from 0 to 1, both clamped, and `Color::hsl(214.0, 0.77, 0.53)` is a sky blue. `Color::WHITE`, `Color::BLACK` and `Color::TRANSPARENT` are predefined.
 
@@ -117,6 +117,9 @@ Inside the sidebar, `var(--accent)` is red but `var(--badge)` is still blue.
 To make the badge red too, repeat `--badge: var(--accent)` on `.sidebar`.
 The built-in palettes set `--accent-hover`, `--accent-pressed` and
 `--accent-text` separately, so changing `--accent` alone does not change them.
+The default `--selection` uses the accent at `:root`, so to change the
+sidebar's selection highlight, redeclare `--selection` on `.sidebar` or
+style [`::selection`](#parts) directly.
 
 Use `var(--badge, blue)` to supply a fallback for a missing or cyclic custom
 property. Without a fallback, the declaration using that property is invalid.
@@ -323,3 +326,44 @@ above the base appearance, so the hover rule can still change the
 background. An app's important declaration beats normal inline styles; the
 desktop's important declarations have final priority. Use
 `App::bind_stylesheet` to keep an app sheet updated from a signal.
+
+### Parts
+
+To change a field's placeholder without recoloring what the user types,
+put `::placeholder` at the end of the selector. It targets a part the
+widget paints, not a separate element.
+
+```rust
+use smudge::core::stylesheet::Stylesheet;
+use smudge::prelude::*;
+
+let sheet = Stylesheet::parse(
+    "search.css",
+    ".search::placeholder { color: var(--accent); }
+     .search::selection { background-color: var(--surface-selected); }
+     .hint::link { color: var(--accent); }
+     .hint::code { background-color: var(--surface-hover); }",
+);
+
+let search = text_input(RwSignal::new(String::new()))
+    .class("search")
+    .accessible_label("Filter files")
+    .placeholder("Filter by name");
+```
+
+Register `sheet` with `app.add_stylesheet(sheet)` during setup. The first
+two rules style the search field. Put `.class("hint")` on a rich text
+paragraph below it to style its links and inline code, such as `*.rs`.
+
+| Part | Where it applies | Properties the widget uses |
+|---|---|---|
+| `::selection` | Text inputs, text areas and each selectable label or rich text paragraph in a selection scope | `background-color` |
+| `::placeholder` | Empty text inputs and text areas | `color` |
+| `::link` | Rich text links | `color` and `text-decoration` (`underline` by default, or `none`) |
+| `::code` | Spans marked `monospace: true` | `font-family`, `font-size` and `background-color` |
+
+Each part starts with its element's computed text properties, not its
+background. Part rules follow the same state and priority order as other
+rules. In the same state, a normal app rule overrides the default for
+that part without changing the element. A span's explicit color, size or
+background still wins over the corresponding part value.

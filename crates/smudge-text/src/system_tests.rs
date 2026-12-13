@@ -609,7 +609,7 @@ fn font_diagnostic_subprocess_probe() {
                 None,
                 RichLayoutOptions {
                     direction: WritingDirection::LeftToRight,
-                    overflow_wrap_anywhere: false,
+                    ..Default::default()
                 },
             );
         }

@@ -189,3 +189,23 @@ fn stylesheets() {
     let _ = warning;
     let _ = setup;
 }
+
+#[test]
+fn parts() {
+    use smudge::core::stylesheet::Stylesheet;
+    use smudge::prelude::*;
+
+    let sheet = Stylesheet::parse(
+        "search.css",
+        ".search::placeholder { color: var(--accent); }
+         .search::selection { background-color: var(--surface-selected); }
+         .hint::link { color: var(--accent); }
+         .hint::code { background-color: var(--surface-hover); }",
+    );
+
+    let search = text_input(RwSignal::new(String::new()))
+        .class("search")
+        .accessible_label("Filter files")
+        .placeholder("Filter by name");
+    assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+}

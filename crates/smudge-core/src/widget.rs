@@ -5,7 +5,7 @@
 //! a queue, and the frame applies them.
 
 use std::any::Any;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -15,7 +15,7 @@ use crate::input::{Handled, ImePurpose, KeyEvent};
 use crate::paint::{External, ExternalId, ExternalTable, PaintOp};
 use crate::path::{Dash, Path, PathPaint, Stroke};
 use crate::semantics::{Role, Semantics, TextSelection};
-use crate::style::{ComputedText, Style, WritingDirection};
+use crate::style::{ComputedPart, ComputedText, Part, Style, WritingDirection};
 use crate::theme::Theme;
 use crate::tree::Dirty;
 
@@ -125,6 +125,20 @@ pub trait Widget: Any + type_name::TypeName {
     /// a color change. Widgets that only read text during paint can rely
     /// on [`PaintCx::text`] instead. The default does nothing.
     fn text_changed(&mut self, _text: &ComputedText) -> Dirty {
+        Dirty::Clean
+    }
+
+    /// Parts whose styles the widget needs before measuring, fixed for
+    /// the lifetime of the widget. The default is none. A widget that
+    /// only paints a part can just call [`PaintCx::part`].
+    fn measured_parts(&self) -> &'static [Part] {
+        &[]
+    }
+
+    /// Receives each of [`Widget::measured_parts`] at mount and whenever
+    /// its computed style changes. Return [`Dirty::Layout`] if this changes
+    /// the size the widget measures. The default does nothing.
+    fn part_changed(&mut self, _part: Part, _style: &Style) -> Dirty {
         Dirty::Clean
     }
 
@@ -330,6 +344,12 @@ pub(crate) mod type_name {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct PartStyles {
+    pub(crate) styles: [OnceCell<Box<ComputedPart>>; Part::ALL.len()],
+    pub(crate) read: Cell<u8>,
+}
+
 /// What a widget paints from.
 pub struct PaintCx<'a> {
     /// The node's rectangle in logical pixels, in the paint coordinates of
@@ -342,6 +362,8 @@ pub struct PaintCx<'a> {
     pub content: Rect,
     /// The node's resolved style.
     pub style: &'a Style,
+    pub(crate) parts: PartStyles,
+    pub(crate) resolve_part: Option<&'a dyn Fn(Part) -> ComputedPart>,
     pub(crate) text: ComputedText,
     pub(crate) text_read: Cell<bool>,
     #[cfg(debug_assertions)]
@@ -390,6 +412,48 @@ impl<'a> PaintCx<'a> {
         }
         self.text_read.set(true);
         &self.text
+    }
+
+    /// Returns the computed style of a painted part. Its text starts from
+    /// the node's text. Other properties start from their defaults. Rules
+    /// on the part modify neither the node nor its children. The returned
+    /// size is in logical pixels and the colors are resolved for this frame.
+    /// Reading a part requests a repaint when its style changes.
+    ///
+    /// # Panics
+    ///
+    /// Panics in debug builds when the part inherits a missing text color
+    /// token, as with [`Self::text`]. Release builds use magenta.
+    ///
+    /// ```
+    /// use smudge_core::style::Part;
+    /// use smudge_core::widget::PaintCx;
+    ///
+    /// fn underlines_links(cx: &PaintCx<'_>) -> bool {
+    ///     cx.part(Part::Link).paint.underline
+    /// }
+    /// ```
+    pub fn part(&self, part: Part) -> &Style {
+        self.parts
+            .read
+            .set(self.parts.read.get() | (1 << part as u8));
+        let resolved = self.parts.styles[part as usize].get_or_init(|| {
+            Box::new(match self.resolve_part {
+                Some(resolve) => resolve(part),
+                None => crate::stylesheet::cascade::synthetic_part(
+                    part,
+                    self.style,
+                    &self.text,
+                    self.theme,
+                    self.writing_direction,
+                ),
+            })
+        });
+        #[cfg(debug_assertions)]
+        if resolved.inherits_color {
+            let _ = self.text();
+        }
+        &resolved.style
     }
 
     /// Returns the focused stop when it should display a keyboard focus ring.
@@ -457,6 +521,8 @@ impl<'a> PaintCx<'a> {
             rect,
             content,
             style,
+            parts: PartStyles::default(),
+            resolve_part: None,
             parent_text_color: None,
             text,
             text_read: Cell::new(false),

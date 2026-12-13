@@ -521,6 +521,7 @@ pub(crate) struct WidgetTree {
     taffy: taffy::TaffyTree<WidgetId>,
     /// The root node, when the tree has one.
     root: Option<WidgetId>,
+    part_styles: HashMap<WidgetId, crate::widget::PartStyles>,
     style_nodes: Option<Box<dyn crate::stylesheet::cascade::StyleMetadata>>,
     style_hooks: Option<&'static cascade::StyleHooks>,
     sheet_hover_dirty: bool,
@@ -703,6 +704,7 @@ impl WidgetTree {
             nodes: SlotMap::with_key(),
             taffy: taffy::TaffyTree::new(),
             root: None,
+            part_styles: HashMap::new(),
             style_nodes: None,
             style_hooks: None,
             sheet_hover_dirty: false,
@@ -1136,6 +1138,7 @@ impl WidgetTree {
                 cascade.forget(current);
                 self.sheet_hover_pins.retain(|&id| id != current);
             }
+            self.part_styles.remove(&current);
             self.nodes.remove(current);
             removed_taffy.push(taffy);
         }
@@ -1986,7 +1989,9 @@ impl WidgetTree {
             resolved.layout.height = crate::style::Length::px(viewport.height);
         }
         if resolved == node.resolved && !scope_changed && !text_changed && !links_changed {
-            return (Dirty::Clean, false);
+            let parts = self.refresh_parts(id);
+            self.mark(id, parts);
+            return (parts, false);
         }
         let became_hidden = resolved.layout.hidden && !node.resolved.layout.hidden;
         let became_visible = !resolved.layout.hidden && node.resolved.layout.hidden;
@@ -2020,6 +2025,7 @@ impl WidgetTree {
         } else {
             Dirty::Clean
         };
+        let requested = requested.max(self.refresh_parts(id));
         if color_changed {
             self.mark_text_color_children(id);
         }

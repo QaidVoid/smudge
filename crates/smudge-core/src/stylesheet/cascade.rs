@@ -12,7 +12,9 @@ use std::rc::Rc;
 
 use crate::animation::TextPaint;
 use crate::geometry::Color;
-use crate::style::{ComputedText, PropSet, Style, StyleField, WritingDirection};
+use crate::style::{
+    ComputedPart, ComputedText, Part, PropSet, Style, StyleField, TextProps, WritingDirection,
+};
 use crate::theme::{ColorToken, ColorValue, Theme};
 use crate::tree::WidgetId;
 use crate::tree::interaction::Interaction;
@@ -32,6 +34,8 @@ pub(crate) use matcher::state_bits;
 #[derive(Default)]
 pub(crate) struct Cascade {
     index: index::Index,
+    universal_parts: [Matched; Part::ALL.len()],
+    part_matches: HashMap<WidgetId, Vec<(Part, Matched)>>,
     matches: HashMap<WidgetId, Matched>,
     /// Contextual paints that `inherit` must follow, even across nodes
     /// without a transition of their own.
@@ -65,6 +69,7 @@ pub(crate) struct CascadeResult {
     pub(crate) theme: Theme,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Parent<'a> {
     pub(crate) id: WidgetId,
     pub(crate) text: &'a ComputedText,
@@ -231,6 +236,21 @@ pub(crate) trait StyleEngine {
         lookup: &dyn Fn(WidgetId) -> Option<Subject<'a>>,
     ) -> Vec<usize>;
     fn set_matches(&mut self, id: WidgetId, rows: Vec<usize>);
+    fn resolve_part(
+        &self,
+        part: Part,
+        node: Parent<'_>,
+        state: Interaction,
+        system: &Theme,
+    ) -> ComputedPart;
+    fn part_with_lookup<'a>(
+        &self,
+        part: Part,
+        node: Parent<'_>,
+        state: Interaction,
+        system: &Theme,
+        lookup: &dyn Fn(WidgetId) -> Option<Subject<'a>>,
+    ) -> ComputedPart;
     fn resolve(
         &self,
         id: WidgetId,
@@ -252,7 +272,7 @@ impl StyleEngine for Cascade {
     fn set_media_environment(&mut self, env: MediaEnvironment) -> bool {
         let changed = self.index.set_media_environment(env);
         if changed {
-            self.matches.clear();
+            self.reset_matches();
         }
         changed
     }
@@ -264,7 +284,7 @@ impl StyleEngine for Cascade {
     fn register_default(&mut self, sheet: Stylesheet) -> bool {
         let changed = self.index.register_default(sheet);
         if changed {
-            self.matches.clear();
+            self.reset_matches();
         }
         changed
     }
@@ -276,7 +296,7 @@ impl StyleEngine for Cascade {
     fn replace_app(&mut self, slot: usize, sheet: Stylesheet) -> bool {
         let changed = self.index.replace_app(slot, sheet);
         if changed {
-            self.matches.clear();
+            self.reset_matches();
         }
         changed
     }
@@ -284,13 +304,14 @@ impl StyleEngine for Cascade {
     fn replace_desktop(&mut self, sheets: Vec<Stylesheet>) -> bool {
         let changed = self.index.replace_desktop(sheets);
         if changed {
-            self.matches.clear();
+            self.reset_matches();
         }
         changed
     }
 
     fn forget(&mut self, id: WidgetId) {
         self.matches.remove(&id);
+        self.part_matches.remove(&id);
         self.ink.get_mut().remove(&id);
     }
 
@@ -314,6 +335,11 @@ impl StyleEngine for Cascade {
         self.matches
             .get(&id)
             .is_some_and(|matched| matched.states & states != 0)
+            || self.universal_parts.iter().any(|m| m.states & states != 0)
+            || self
+                .part_matches
+                .get(&id)
+                .is_some_and(|parts| parts.iter().any(|(_, m)| m.states & states != 0))
             || self.index.ancestor_changed(node, states, 0)
     }
 
@@ -339,12 +365,72 @@ impl StyleEngine for Cascade {
         self.index.compute_matches(id, lookup)
     }
 
-    fn set_matches(&mut self, id: WidgetId, rows: Vec<usize>) {
+    fn set_matches(&mut self, id: WidgetId, mut rows: Vec<usize>) {
+        let mut scoped = Vec::new();
+        rows.retain(|&row| {
+            if let Some(part) = self.index.get(row).part() {
+                scoped.push((part, row));
+                false
+            } else {
+                true
+            }
+        });
+        if scoped.is_empty() {
+            self.part_matches.remove(&id);
+        } else {
+            let parts = Part::ALL
+                .into_iter()
+                .filter_map(|part| {
+                    let matching = scoped.iter().filter_map(|&(p, r)| (p == part).then_some(r));
+                    self.prepare_part(part, matching).map(|m| (part, m))
+                })
+                .collect();
+            self.part_matches.insert(id, parts);
+        }
         if let Some(matched) = self.prepare(rows) {
             self.matches.insert(id, matched);
         } else {
             self.matches.remove(&id);
         }
+    }
+
+    fn resolve_part(
+        &self,
+        part: Part,
+        node: Parent<'_>,
+        state: Interaction,
+        system: &Theme,
+    ) -> ComputedPart {
+        let matched = self
+            .part_matches
+            .get(&node.id)
+            .and_then(|parts| parts.iter().find(|(p, _)| *p == part))
+            .map_or(&self.universal_parts[part as usize], |(_, matched)| matched);
+        self.part_style(matched, node, state, system, true)
+    }
+
+    fn part_with_lookup<'a>(
+        &self,
+        part: Part,
+        node: Parent<'_>,
+        state: Interaction,
+        system: &Theme,
+        lookup: &dyn Fn(WidgetId) -> Option<Subject<'a>>,
+    ) -> ComputedPart {
+        let rows = self.compute_matches(node.id, lookup);
+        let matching = rows
+            .into_iter()
+            .filter(|&row| self.index.get(row).part() == Some(part));
+        let scoped = self.prepare_part(part, matching);
+        self.part_style(
+            scoped
+                .as_ref()
+                .unwrap_or(&self.universal_parts[part as usize]),
+            node,
+            state,
+            system,
+            false,
+        )
     }
 
     fn resolve(
@@ -354,7 +440,14 @@ impl StyleEngine for Cascade {
         parent: Option<Parent<'_>>,
         system: &Theme,
     ) -> CascadeResult {
-        self.resolve_matched(self.matches.get(&id), inline, parent, system, Some(id))
+        self.resolve_matched(
+            self.matches.get(&id),
+            inline,
+            parent,
+            system,
+            Some(id),
+            true,
+        )
     }
 
     fn resolve_with_lookup<'a>(
@@ -365,12 +458,83 @@ impl StyleEngine for Cascade {
         system: &Theme,
         lookup: &dyn Fn(WidgetId) -> Option<Subject<'a>>,
     ) -> CascadeResult {
-        let matched = self.prepare(self.compute_matches(id, lookup));
-        self.resolve_matched(matched.as_ref(), inline, parent, system, None)
+        let mut rows = self.compute_matches(id, lookup);
+        rows.retain(|&r| self.index.get(r).part().is_none());
+        let matched = self.prepare(rows);
+        self.resolve_matched(matched.as_ref(), inline, parent, system, None, false)
     }
 }
 
 impl Cascade {
+    fn reset_matches(&mut self) {
+        self.matches.clear();
+        self.part_matches.clear();
+        self.universal_parts = std::array::from_fn(|i| {
+            let mut rows = self.index.parts[i].clone();
+            self.index.sort(&mut rows);
+            self.prepare(rows).unwrap_or_default()
+        });
+    }
+
+    fn prepare_part(&self, part: Part, rows: impl Iterator<Item = usize>) -> Option<Matched> {
+        let mut rows: Vec<_> = rows.collect();
+        if rows.is_empty() {
+            return None;
+        }
+        rows.extend_from_slice(&self.universal_parts[part as usize].rows);
+        self.index.sort(&mut rows);
+        self.prepare(rows)
+    }
+
+    fn part_style(
+        &self,
+        matched: &Matched,
+        node: Parent<'_>,
+        state: Interaction,
+        system: &Theme,
+        diagnostics: bool,
+    ) -> ComputedPart {
+        let result = self.resolve_matched(
+            Some(matched),
+            Inline {
+                sample: &|_, color, _| color,
+                previous: node.theme,
+                style: &Style::default(),
+                fields: PropSet::default(),
+                variants: &Variants::default(),
+                state,
+                direction: node.direction,
+            },
+            Some(node),
+            system,
+            None,
+            diagnostics,
+        );
+        let mut style = result.style.unwrap_or_default();
+        #[cfg(debug_assertions)]
+        let inherits_color = style.text.color.is_none();
+        let text = style.compute_text(node.text, &result.theme);
+        style.paint.background = style
+            .paint
+            .background
+            .map(|color| color.provisional(&result.theme).into());
+        style.layout.compute_lengths(&text);
+        style.text = TextProps {
+            color: Some(text.color.into()),
+            family: text.family,
+            size: Some(text.size),
+            weight: Some(text.weight),
+            italic: Some(text.italic),
+            line_height: Some(text.line_height),
+        };
+        style.font_size_in_em = false;
+        ComputedPart {
+            style,
+            #[cfg(debug_assertions)]
+            inherits_color,
+        }
+    }
+
     fn prepare(&self, rows: Vec<usize>) -> Option<Matched> {
         if rows.is_empty() {
             return None;
@@ -457,8 +621,8 @@ impl Cascade {
         parent: Option<Parent<'_>>,
         system: &Theme,
         id: Option<WidgetId>,
+        diagnostics: bool,
     ) -> CascadeResult {
-        let diagnostics = id.is_some();
         let inherited = parent.as_ref().map_or(system, |parent| parent.theme);
         let parent_id = parent.as_ref().map(|parent| parent.id);
         let inherited_ink = |field: fn(&TextPaint) -> &Ink| {
@@ -716,6 +880,30 @@ impl Cascade {
         }
         sources
     }
+}
+
+pub(crate) fn synthetic_part(
+    part: Part,
+    style: &Style,
+    text: &ComputedText,
+    theme: &Theme,
+    direction: WritingDirection,
+) -> ComputedPart {
+    thread_local! {
+        static CORE: Cascade = {
+            let mut cascade = Cascade::default();
+            cascade.register_default(super::default_sheet());
+            cascade
+        };
+    }
+    let node = Parent {
+        id: WidgetId::default(),
+        text,
+        style,
+        direction,
+        theme,
+    };
+    CORE.with(|core| core.resolve_part(part, node, Interaction::default(), theme))
 }
 
 pub(crate) trait StyleMetadata {

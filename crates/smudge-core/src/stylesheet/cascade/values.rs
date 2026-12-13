@@ -144,6 +144,8 @@ pub(super) fn apply(
                     .map(|value| ColorValue::Literal(super::cascade_color(value, parent_theme)));
             } else if let CssValue::Color(value) = value {
                 style.paint.$field = Some(ColorValue::Literal(cx.color(value)));
+            } else if let CssValue::ColorToken(token) = value {
+                style.paint.$field = Some((*token).into());
             }
         };
     }

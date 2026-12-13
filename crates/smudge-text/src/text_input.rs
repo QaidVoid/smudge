@@ -25,7 +25,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use smudge_core::element::{Element, Value};
-use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
+use smudge_core::geometry::{Corners, Point, Rect, Size};
 use smudge_core::input::{Handled, ImePurpose, Key, KeyEvent};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
@@ -37,10 +37,10 @@ use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Panel, Widget, 
 use smudge_core::window::Cursor;
 
 use crate::chrome::{
-    Direction, HoldSlot, InputChrome, ParagraphCache, Placeholder, SELECTION_ALPHA, apply_active,
-    apply_edit_count, apply_move, apply_outside_write, caret_node, click_at, handle_clipboard,
-    handle_commit, handle_focus, handle_move, handle_preedit, handle_press, handle_release,
-    is_shortcut, outside_write, paint_paragraphs, paint_selection, types_text,
+    Direction, HoldSlot, InputChrome, ParagraphCache, Placeholder, apply_active, apply_edit_count,
+    apply_move, apply_outside_write, caret_node, click_at, handle_clipboard, handle_commit,
+    handle_focus, handle_move, handle_preedit, handle_press, handle_release, is_shortcut,
+    outside_write, paint_paragraphs, paint_selection, types_text,
 };
 use crate::style::TextStyle;
 use crate::system::TextSystem;
@@ -226,15 +226,11 @@ impl Widget for TextInput {
             y: cx.content.y0 - scroll_y + self.chrome.align_y.get(),
         };
 
-        let selection_color = Color {
-            a: SELECTION_ALPHA,
-            ..cx.theme.color(ColorToken::ACCENT)
-        };
         paint_selection(
             &self.chrome,
             text_origin,
             (f32::NEG_INFINITY, f32::INFINITY),
-            selection_color,
+            cx,
             out,
         );
 
@@ -257,13 +253,11 @@ impl Widget for TextInput {
             && !self.chrome.editor.is_composing()
             && !self.placeholder.borrow().text().is_empty()
         {
-            let muted = cx.theme.color(ColorToken::TEXT_MUTED);
             self.placeholder.borrow_mut().paint(
                 &self.style,
                 text_origin,
-                cx.content.width(),
+                cx,
                 self.chrome.editor.direction(),
-                muted,
                 out,
             );
         } else {
@@ -453,8 +447,8 @@ pub trait TextInputExt: Sized {
 
     /// Sets the text shown while the input is empty.
     ///
-    /// The placeholder paints in the theme's muted text color, so a theme
-    /// switch repaints it.
+    /// The `::placeholder` part sets its color, which defaults to the
+    /// theme's muted text color.
     fn placeholder(self, text: impl Into<Value<String>>) -> Self;
 
     /// Masks the field while `masked` reads `true`, showing one bullet per

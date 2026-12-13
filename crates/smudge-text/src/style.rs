@@ -61,6 +61,18 @@ fn family_name(family: &FontFamily) -> FontFamilyName<'_> {
     }
 }
 
+pub(crate) fn resolved_family(families: Option<&[FontFamily]>) -> parley::FontFamily<'static> {
+    match families {
+        Some(families) => parley::FontFamily::List(Cow::Owned(
+            families
+                .iter()
+                .map(|family| family_name(family).into_owned())
+                .collect(),
+        )),
+        None => default_family(crate::BUILT_IN_FONTS),
+    }
+}
+
 impl From<&ComputedText> for TextStyle {
     fn from(text: &ComputedText) -> Self {
         let mut style = Self::default();
@@ -104,15 +116,7 @@ impl TextStyle {
             return false;
         }
         if !same_family {
-            self.family = match text.family.as_deref() {
-                Some(families) => parley::FontFamily::List(Cow::Owned(
-                    families
-                        .iter()
-                        .map(|family| family_name(family).into_owned())
-                        .collect(),
-                )),
-                None => default_family(crate::BUILT_IN_FONTS),
-            };
+            self.family = resolved_family(text.family.as_deref());
         }
         self.size = text.size;
         self.weight = weight;

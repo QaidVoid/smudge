@@ -4,6 +4,7 @@
     line-height: 1.3;
     font-weight: 400;
     --accent: #005fcc;
+    --selection: color-mix(in srgb, var(--accent) 37.65%, transparent);
     --accent-hover: #0054b5;
     --accent-pressed: #004799;
     --accent-text: #ffffff;
@@ -82,4 +83,21 @@
         --space-small: 4px;
         --window: #1e1e1e;
     }
+}
+
+::selection {
+    background-color: var(--selection);
+}
+
+::placeholder {
+    color: var(--text-muted);
+}
+
+::link {
+    color: var(--link);
+    text-decoration: underline;
+}
+
+::code {
+    font-family: monospace;
 }

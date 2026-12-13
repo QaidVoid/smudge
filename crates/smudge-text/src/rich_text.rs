@@ -3,11 +3,10 @@
 //! A [`RichText`] lays its spans out as one block, each span in its own
 //! weight, slant and family, and paints each span in its own color. Colors
 //! and decorations stay out of the layout, so changing colors, backgrounds
-//! or strikethrough repaints without laying the paragraph out again. A theme
-//! switch also only repaints. A span with a link paints in the theme's link
-//! color unless it sets its own,
-//! draws an underline, shows the pointing cursor, and runs its handler when
-//! it is clicked or activated with Enter at its keyboard stop.
+//! or strikethrough repaints without laying the paragraph out again.
+//! The `::link` part sets the default link color and underline. A link
+//! shows the pointing cursor and runs its handler when clicked or
+//! activated with Enter at its keyboard stop.
 //!
 //! Create one with [`rich_text`]. The paragraph inherits its text properties
 //! from its parent. Each span can override the paragraph's defaults.
@@ -27,7 +26,7 @@ use smudge_core::input::{Handled, Key, KeyEvent};
 use smudge_core::paint::{GlyphRun, PaintOp};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, Semantics, TextSelection};
-use smudge_core::style::{ComputedText, Length, WritingDirection};
+use smudge_core::style::{ComputedText, FontFamily, Length, Part, Style, WritingDirection};
 use smudge_core::theme::{ColorToken, ColorValue, RadiusToken};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Widget};
@@ -192,12 +191,14 @@ pub struct SpanStyle {
     pub weight: Option<FontWeight>,
     /// Whether to request italics even when the paragraph is upright.
     pub italic: bool,
-    /// Whether the span is set in the generic monospace family.
+    /// Whether to use the `::code` part, which defaults to the generic
+    /// monospace family. The part can also set a size and background.
     pub monospace: bool,
-    /// The color, or `None` for the paragraph's text color, or for the
-    /// theme's link color when the span is a link.
+    /// The color, or `None` for the paragraph's text color or the
+    /// `::link` color when the span is a link.
     pub color: Option<ColorValue>,
-    /// The background behind the span, or `None` for no background.
+    /// The background behind the span. With `None`, code spans take the
+    /// `::code` background and other spans have no background.
     ///
     /// Each covered line paints a rectangle spanning its line box, the
     /// line's full extent as laid out, and the span's advance, without
@@ -219,8 +220,8 @@ pub struct SpanStyle {
     /// it runs the newest code after every hot patch.
     pub link: Option<Rc<dyn Fn()>>,
     /// The font size in logical pixels. Without one, a monospace span
-    /// uses [`RichTextExt::code_size`] when set. Other spans use the
-    /// paragraph's font size.
+    /// uses [`RichTextExt::code_size`] when set, then the `::code` size.
+    /// Other spans use the paragraph's font size.
     ///
     /// The line height scales with it, so a line that mixes sizes is as
     /// tall as its largest run needs. Changing this lays the paragraph out
@@ -312,6 +313,8 @@ pub struct RichText {
     metrics_observer: Option<MetricsObserver>,
     /// The default size for monospace spans.
     code_size: Length,
+    code_family: Option<parley::FontFamily<'static>>,
+    part_size: Option<f32>,
     /// The font generation the shaped text was laid out under.
     font_generation: u64,
     /// The layout of the spans, shared with the pointer handlers that look
@@ -359,6 +362,7 @@ struct Painted {
     colors: Vec<Color>,
     /// The resolved background color of each span.
     backgrounds: Vec<Option<Color>>,
+    underline_links: bool,
     /// The chip radius used by the backgrounds.
     radius: Corners,
     /// Background operations, painted before selection and glyphs.
@@ -461,9 +465,9 @@ impl RichText {
 
     /// Measures the widest line of `spans` in logical pixels without soft
     /// wrapping. This is the max-content width of a [`rich_text`] paragraph
-    /// with the default writing direction and no [`RichTextExt::code_size`]
-    /// override. Font registration and preference changes invalidate a memo
-    /// or binding that reads this width.
+    /// with the default writing direction, default code styling and no
+    /// [`RichTextExt::code_size`] override. Font registration and preference
+    /// changes invalidate a memo or binding that reads this width.
     ///
     /// # Panics
     ///
@@ -635,6 +639,8 @@ impl RichText {
             style: TextStyle::default(),
             metrics_observer: None,
             code_size: Length::Auto,
+            code_family: None,
+            part_size: None,
             font_generation: 0,
             layout,
             direction: WritingDirection::default(),
@@ -665,6 +671,15 @@ impl RichText {
         *self.painted.borrow_mut() = None;
     }
 
+    fn inline_code_size(&self) -> Option<f32> {
+        match self.code_size {
+            Length::Px(size) => Some(size),
+            Length::Em(factor) => Some(self.style.size * factor),
+            _ => None,
+        }
+        .filter(|size| size.is_finite() && *size >= 0.0)
+    }
+
     /// Shapes the spans when no layout is kept or its inline boxes need
     /// another size at `max_width`, and breaks its lines at
     /// `max_width`.
@@ -673,19 +688,17 @@ impl RichText {
         match &mut *layout {
             Some(layout) if layout.boxes_fit(max_width) => layout.rebreak(max_width),
             _ => {
+                let mut has_code = false;
+                let code_size = self.inline_code_size().or(self.part_size);
                 let mut fonts: Vec<(Range<usize>, SpanFont)> = self
                     .ranges
                     .iter()
                     .zip(self.spans.iter())
                     .map(|(range, span)| {
                         let mut font = span_font(span);
-                        if font.monospace && font.size.is_none() {
-                            font.size = match self.code_size {
-                                Length::Px(size) => Some(size),
-                                Length::Em(factor) => Some(self.style.size * factor),
-                                _ => None,
-                            }
-                            .filter(|size| size.is_finite() && *size >= 0.0);
+                        if font.monospace {
+                            has_code = true;
+                            font.size = font.size.or(code_size);
                         }
                         (range.clone(), font)
                     })
@@ -701,6 +714,7 @@ impl RichText {
                     RichLayoutOptions {
                         direction: self.direction,
                         overflow_wrap_anywhere: self.overflow_wrap_anywhere,
+                        code_family: self.code_family.as_ref().filter(|_| has_code),
                     },
                 ));
             }
@@ -716,13 +730,51 @@ impl RichText {
     fn span_color(span: &Span, base: Color, cx: &PaintCx<'_>) -> Color {
         match (&span.style.color, &span.style.link) {
             (Some(color), _) => color.resolve(cx.theme),
-            (None, Some(_)) => ColorValue::Token(ColorToken::LINK).resolve(cx.theme),
+            (None, Some(_)) => cx
+                .part(Part::Link)
+                .text
+                .color
+                .map_or(base, |value| value.resolve(cx.theme)),
             (None, None) => base,
         }
+    }
+
+    fn span_background(span: &Span, cx: &PaintCx<'_>) -> Option<Color> {
+        let color = match (span.style.background, span.style.monospace) {
+            (None, true) => cx.part(Part::Code).paint.background,
+            (own, _) => own,
+        };
+        color.map(|value| value.resolve(cx.theme))
     }
 }
 
 impl Widget for RichText {
+    fn measured_parts(&self) -> &'static [Part] {
+        &[Part::Code]
+    }
+
+    fn part_changed(&mut self, part: Part, style: &Style) -> Dirty {
+        if part != Part::Code {
+            return Dirty::Clean;
+        }
+        let family = match style.text.family.as_deref() {
+            Some([FontFamily::Monospace]) => None,
+            other => Some(crate::style::resolved_family(other)),
+        };
+        let family_changed = self.code_family != family;
+        let size_changed = self.part_size != style.text.size && self.inline_code_size().is_none();
+        self.code_family = family;
+        self.part_size = style.text.size;
+        if self.spans.iter().any(|span| {
+            span.style.monospace && (family_changed || (size_changed && span.style.size.is_none()))
+        }) {
+            self.invalidate_layout();
+            Dirty::Layout
+        } else {
+            Dirty::Paint
+        }
+    }
+
     fn text_changed(&mut self, text: &ComputedText) -> Dirty {
         let changed = self.style.update(text);
         if let Some(observer) = &mut self.metrics_observer
@@ -862,7 +914,7 @@ impl Widget for RichText {
     }
 
     /// Appends the glyph runs of every span, each in its span's color, and
-    /// the underline of every link.
+    /// the underlines requested by the `::link` part.
     ///
     /// The operations are rebuilt when they were invalidated, when the
     /// content box paints at another position, or when a resolved span
@@ -889,10 +941,11 @@ impl Widget for RichText {
             x: origin.x - cx.rect.x0,
             y: origin.y - cx.rect.y0,
         });
+        let underline_links = !self.text_links.is_empty() && cx.part(Part::Link).paint.underline;
         let has_background = self
             .spans
             .iter()
-            .any(|span| span.style.background.is_some());
+            .any(|span| Self::span_background(span, cx).is_some());
         let radius = if has_background {
             Corners::all(cx.theme.radius(RadiusToken::SMALL))
         } else {
@@ -901,6 +954,7 @@ impl Widget for RichText {
         let mut painted = self.painted.borrow_mut();
         let current = painted.as_ref().is_some_and(|painted| {
             painted.origin == origin
+                && painted.underline_links == underline_links
                 && painted.radius == radius
                 && painted.colors.len() == self.spans.len()
                 && self
@@ -912,9 +966,7 @@ impl Widget for RichText {
                     .spans
                     .iter()
                     .zip(&painted.backgrounds)
-                    .all(|(span, color)| {
-                        span.style.background.map(|value| value.resolve(cx.theme)) == *color
-                    })
+                    .all(|(span, color)| Self::span_background(span, cx) == *color)
         });
         if !current {
             let colors: Vec<Color> = self
@@ -925,7 +977,7 @@ impl Widget for RichText {
             let backgrounds: Vec<Option<Color>> = self
                 .spans
                 .iter()
-                .map(|span| span.style.background.map(|color| color.resolve(cx.theme)))
+                .map(|span| Self::span_background(span, cx))
                 .collect();
             let mut background_ops = Vec::new();
             if has_background {
@@ -945,15 +997,17 @@ impl Widget for RichText {
                 runs.into_iter()
                     .map(|run: GlyphRun| PaintOp::Glyphs(Arc::new(run))),
             );
-            ops.extend(
-                underlines
-                    .into_iter()
-                    .map(|(rect, color)| PaintOp::FillRect {
-                        rect,
-                        radius: Corners::ZERO,
-                        color,
-                    }),
-            );
+            if underline_links {
+                ops.extend(
+                    underlines
+                        .into_iter()
+                        .map(|(rect, color)| PaintOp::FillRect {
+                            rect,
+                            radius: Corners::ZERO,
+                            color,
+                        }),
+                );
+            }
             if self.spans.iter().any(|span| span.style.strikethrough) {
                 for (rect, span) in layout.strikethroughs(origin) {
                     if self
@@ -973,6 +1027,7 @@ impl Widget for RichText {
                 origin,
                 colors,
                 backgrounds,
+                underline_links,
                 radius,
                 background_ops,
                 ops,
@@ -1068,9 +1123,9 @@ impl RichText {
 /// laying it out, and a change to hints does neither. A change to the text,
 /// the font style, a size or which spans are links lays it out again.
 ///
-/// A span with a link paints in the theme's link color unless it sets a
-/// color, draws an underline, and shows the pointing cursor while the
-/// pointer is over it. A press and a release over the same link run its
+/// A link uses the `::link` part's underline and color unless the span
+/// overrides the color. It shows the pointing cursor while the pointer
+/// is over it. A press and a release over the same link run its
 /// handler once. A link with a hint shows it in a tooltip below its line
 /// while the pointer rests on it. The paragraph responds to the pointer
 /// over its links alone, so a press or a hover anywhere else reaches the
@@ -1221,7 +1276,8 @@ pub trait RichTextExt: Sized {
     /// Sets the default size of spans marked [`SpanStyle::monospace`].
     /// A span's own size takes precedence. Pass pixels or an `em` factor
     /// relative to the paragraph's computed font size. Other units,
-    /// negative and nonfinite values use the paragraph size.
+    /// negative and nonfinite values fall back to the `::code` size,
+    /// which inherits from the paragraph by default.
     ///
     /// ```
     /// use std::rc::Rc;

@@ -2,8 +2,9 @@ use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 
 use crate::diagnostics::warn;
+use crate::style::Part;
 use crate::stylesheet::media::MediaEnvironment;
-use crate::stylesheet::selector::{Compound, Part, Selector};
+use crate::stylesheet::selector::{Compound, Selector};
 use crate::stylesheet::{Declaration, Parsed, Stylesheet};
 use crate::tree::WidgetId;
 
@@ -22,7 +23,7 @@ pub(super) struct Index {
     rows: Vec<IndexedRule>,
     ranked_rows: Vec<usize>,
     row_ranks: Vec<usize>,
-    parts: [Vec<IndexedRule>; 3],
+    pub(super) parts: [Vec<usize>; Part::ALL.len()],
     possible_transitions: Vec<Dependency>,
     names: HashMap<Rc<str>, Vec<usize>>,
     classes: HashMap<Rc<str>, Vec<usize>>,
@@ -69,6 +70,10 @@ pub(super) struct IndexedRule {
 impl IndexedRule {
     fn selector(&self) -> &Selector {
         &self.sheet.0.rules[self.rule].selectors[self.selector]
+    }
+
+    pub(super) fn part(&self) -> Option<Part> {
+        self.selector().compounds.last()?.part
     }
 
     pub(super) fn declarations(&self) -> &[Declaration] {
@@ -361,15 +366,6 @@ impl Index {
             states,
             layer,
         };
-        if let Some(part) = subject.part {
-            self.parts[match part {
-                Part::Selection => 0,
-                Part::Placeholder => 1,
-                Part::Link => 2,
-            }]
-            .push(row);
-            return;
-        }
         for ancestor in ancestors {
             self.record_ancestor(ancestor);
         }
@@ -379,7 +375,16 @@ impl Index {
             }
         }
         let index = self.rows.len();
-        if let Some(name) = &subject.name {
+        if let Some(part) = subject.part
+            && subject.name.is_none()
+            && subject.classes.is_empty()
+            && !subject.root
+            && subject.conditions == 0
+            && subject.additional_ancestors.is_empty()
+            && ancestors.is_empty()
+        {
+            self.parts[part as usize].push(index);
+        } else if let Some(name) = &subject.name {
             self.names.entry(Rc::clone(name)).or_default().push(index);
         } else if let Some(class) = subject.classes.first() {
             self.classes
@@ -470,6 +475,10 @@ impl Index {
 
     pub(super) fn get(&self, index: usize) -> &IndexedRule {
         &self.rows[index]
+    }
+
+    pub(super) fn sort(&self, rows: &mut [usize]) {
+        rows.sort_unstable_by_key(|&r| self.row_ranks[r]);
     }
 
     pub(super) fn is_empty(&self) -> bool {

@@ -1,5 +1,7 @@
 use std::rc::Rc;
 
+use crate::style::Part;
+
 const MAX_SELECTORS: usize = 4096;
 const MAX_SELECTOR_COMPONENTS: usize = 65_536;
 const MAX_RELATIVE_WORK: usize = 2 * MAX_SELECTOR_COMPONENTS;
@@ -8,13 +10,6 @@ const MAX_RELATIVE_WORK: usize = 2 * MAX_SELECTOR_COMPONENTS;
 pub(crate) enum Combinator {
     Descendant,
     Child,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Part {
-    Selection,
-    Placeholder,
-    Link,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -562,10 +557,11 @@ fn part(name: &str) -> Result<Part, String> {
         "selection" => Ok(Part::Selection),
         "placeholder" => Ok(Part::Placeholder),
         "link" => Ok(Part::Link),
+        "code" => Ok(Part::Code),
         _ => Err(unknown_name(
             "pseudo-element",
             name,
-            &["selection", "placeholder", "link"],
+            &["selection", "placeholder", "link", "code"],
         )),
     }
 }

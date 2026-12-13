@@ -20,7 +20,7 @@ use smudge_core::input::{ClipboardAction, Handled, KeyEvent, Modifiers};
 use smudge_core::paint::GlyphRun;
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
-use smudge_core::style::{Edges, Length, WritingDirection, px};
+use smudge_core::style::{Edges, Length, Part, WritingDirection, px};
 use smudge_core::timer::{self, TimerHandle};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Widget};
@@ -44,9 +44,6 @@ pub(crate) const DOUBLE_CLICK_DISTANCE: f32 = 4.0;
 
 /// The width of the caret, in logical pixels.
 pub(crate) const CARET_WIDTH: f32 = 1.0;
-
-/// How opaque the selection is drawn, out of 255.
-pub(crate) const SELECTION_ALPHA: u8 = 96;
 
 /// A key handler that runs before the field edits, outside composition.
 pub(crate) type KeyFirst = Box<dyn FnMut(&KeyEvent) -> Handled>;
@@ -845,7 +842,7 @@ pub(crate) fn distance_squared(a: Point, b: Point) -> f32 {
 }
 
 /// Appends the selection of the editor's text for the lines that meet
-/// `visible`, in text coordinates, as fills in `color` placed at `origin`.
+/// `visible`, in text coordinates, using the selection background at `origin`.
 ///
 /// Only a widget that holds the focus inside a focused window shows its
 /// selection, so of several fields only the one being edited shows one, and
@@ -859,7 +856,7 @@ pub(crate) fn paint_selection(
     chrome: &InputChrome,
     origin: Point,
     visible: (f32, f32),
-    color: Color,
+    cx: &PaintCx<'_>,
     out: &mut Vec<PaintOp>,
 ) {
     if !chrome.active.get() {
@@ -867,6 +864,10 @@ pub(crate) fn paint_selection(
     }
     let mut rects = chrome.selection.borrow_mut();
     chrome.editor.selection_rects(visible, &mut rects);
+    if rects.is_empty() {
+        return;
+    }
+    let color = crate::selection::selection_color(cx);
     out.extend(rects.iter().map(|area| PaintOp::FillRect {
         rect: Rect::new(
             origin.x + area.x0,
@@ -1052,13 +1053,17 @@ impl Placeholder {
         &mut self,
         style: &TextStyle,
         origin: Point,
-        content_width: f32,
+        cx: &PaintCx<'_>,
         direction: WritingDirection,
-        color: Color,
         out: &mut Vec<PaintOp>,
     ) {
+        let color = cx
+            .part(Part::Placeholder)
+            .text
+            .color
+            .map_or(cx.text().color, |value| value.resolve(cx.theme));
         let alignment =
-            (direction == WritingDirection::RightToLeft).then_some(content_width.max(0.0));
+            (direction == WritingDirection::RightToLeft).then_some(cx.content.width().max(0.0));
         let layout = self
             .layout
             .get_or_insert_with(|| TextLayout::new_directed(&self.text, style, None, direction));

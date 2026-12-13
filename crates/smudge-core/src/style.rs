@@ -14,6 +14,33 @@ use std::rc::Rc;
 use crate::geometry::{Color, Point};
 use crate::theme::{ColorToken, ColorValue, CornerValues, LengthValue, Spacing, Theme};
 
+/// A painted detail that is styled separately from its node.
+///
+/// Read it with [`PaintCx::part`](crate::widget::PaintCx::part). A selector
+/// ending in a pseudo-element changes only that part of the matching node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Part {
+    /// The `::selection` highlight behind selected text.
+    Selection,
+    /// The `::placeholder` shown by an empty editor.
+    Placeholder,
+    /// The `::link` text and decoration of an inline link.
+    Link,
+    /// The `::code` font and background of an inline code run.
+    Code,
+}
+
+impl Part {
+    pub(crate) const ALL: [Self; 4] = [Self::Selection, Self::Placeholder, Self::Link, Self::Code];
+}
+
+#[derive(PartialEq)]
+pub(crate) struct ComputedPart {
+    pub(crate) style: Style,
+    #[cfg(debug_assertions)]
+    pub(crate) inherits_color: bool,
+}
+
 /// A length along one axis.
 ///
 /// Layout holds every length and every number of a node's layout within a

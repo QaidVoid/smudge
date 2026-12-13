@@ -17,9 +17,17 @@ fn both_bundled_palettes_preserve_every_color_radius_and_spacing_value() {
                 theme.color(ColorToken::SURFACE)
             }
         );
+        assert_eq!(
+            theme.color(ColorToken::SELECTION),
+            if label == "light" {
+                Color::rgba(0, 95, 204, 96)
+            } else {
+                Color::rgba(77, 163, 255, 96)
+            }
+        );
         let mut colors: Vec<_> = theme
             .colors()
-            .filter(|(name, _)| *name != "window")
+            .filter(|(name, _)| !matches!(*name, "window" | "selection"))
             .collect();
         colors.sort_unstable_by_key(|(name, _)| *name);
         for (name, value) in colors {

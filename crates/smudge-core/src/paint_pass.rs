@@ -23,8 +23,9 @@ use std::collections::HashSet;
 use crate::damage::DamageAccumulator;
 use crate::geometry::{Corners, Rect};
 use crate::paint::PaintOp;
-use crate::style::shown_opacity;
+use crate::style::{Part, shown_opacity};
 use crate::stylesheet::Ink;
+use crate::stylesheet::cascade::Parent;
 use crate::theme::ColorValue;
 use crate::widget::{PaintCx, PaintExternals};
 
@@ -342,7 +343,29 @@ impl WidgetTree {
                 }
                 let externals = RefCell::new(&mut self.externals);
                 let register = |content| externals.borrow_mut().insert_for_widget(id, content);
+                let resolve_part = |part| {
+                    let cascade = self
+                        .cascade
+                        .as_deref()
+                        .expect("the core stylesheet is installed");
+                    let parent = Parent {
+                        id,
+                        style: &node.resolved,
+                        text: &node.text,
+                        direction: node.resolved_direction,
+                        theme: &node.theme,
+                    };
+                    cascade.resolve_part(part, parent, node.interaction, &self.theme)
+                };
+                let parts = self
+                    .part_styles
+                    .get_mut(&id)
+                    .map(std::mem::take)
+                    .unwrap_or_default();
+                parts.read.set(0);
                 let cx = PaintCx {
+                    parts,
+                    resolve_part: Some(&resolve_part),
                     rect: node.paint_rect,
                     content: node.paint_content,
                     style,
@@ -403,6 +426,18 @@ impl WidgetTree {
                 node.widget.paint_inside(&cx, &mut node.inner_ops);
                 animating = node.widget.animating(&cx);
                 node.uses_tokens = node.theme.consulted();
+                let mut cache = cx.parts;
+                let measured = node.widget.measured_parts();
+                if cache.read.get() == 0 && measured.is_empty() {
+                    self.part_styles.remove(&id);
+                } else {
+                    for part in Part::ALL {
+                        if cache.read.get() & (1 << part as u8) == 0 && !measured.contains(&part) {
+                            cache.styles[part as usize].take();
+                        }
+                    }
+                    self.part_styles.insert(id, cache);
+                }
                 node.uses_text = cx.text_read.get();
             } else {
                 // A node that paints nothing shows no theme value, and one

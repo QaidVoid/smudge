@@ -31,10 +31,9 @@ use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Panel, Widget};
 use smudge_core::window::Cursor;
 
 use crate::chrome::{
-    Direction, InputChrome, ParagraphCache, Placeholder, SELECTION_ALPHA, apply_active, apply_move,
-    caret_node, handle_clipboard, handle_commit, handle_focus, handle_move, handle_preedit,
-    handle_press, handle_release, handle_wheel, is_shortcut, paint_paragraphs, paint_selection,
-    types_text,
+    Direction, InputChrome, ParagraphCache, Placeholder, apply_active, apply_move, caret_node,
+    handle_clipboard, handle_commit, handle_focus, handle_move, handle_preedit, handle_press,
+    handle_release, handle_wheel, is_shortcut, paint_paragraphs, paint_selection, types_text,
 };
 use crate::style::TextStyle;
 use crate::system::TextSystem;
@@ -228,15 +227,11 @@ impl Widget for TextArea {
             y: cx.content.y0 - scroll_y,
         };
 
-        let selection_color = Color {
-            a: SELECTION_ALPHA,
-            ..cx.theme.color(ColorToken::ACCENT)
-        };
         paint_selection(
             &self.chrome,
             text_origin,
             (scroll_y, scroll_y + cx.content.height()),
-            selection_color,
+            cx,
             out,
         );
 
@@ -259,13 +254,11 @@ impl Widget for TextArea {
             && !self.chrome.editor.is_composing()
             && !self.placeholder.borrow().text().is_empty()
         {
-            let muted = cx.theme.color(ColorToken::TEXT_MUTED);
             self.placeholder.borrow_mut().paint(
                 &self.style,
                 text_origin,
-                cx.content.width(),
+                cx,
                 self.chrome.editor.direction(),
-                muted,
                 out,
             );
         } else {
@@ -613,8 +606,8 @@ pub trait TextAreaExt: Sized {
 
     /// Sets the text shown while the area is empty.
     ///
-    /// The placeholder paints in the theme's muted text color, so a theme
-    /// switch repaints it.
+    /// The `::placeholder` part sets its color, which defaults to the
+    /// theme's muted text color.
     fn placeholder(self, text: impl Into<Value<String>>) -> Self;
 
     /// Sets the height floor of the area, in lines, which is one line until
