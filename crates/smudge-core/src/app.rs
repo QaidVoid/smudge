@@ -16,12 +16,11 @@ use crate::element::{IntoElement, UpdateQueue, mount};
 use crate::geometry::{Color, PixelRect, Point, Rect, Size};
 use crate::input::{InputEvent, Modifiers};
 use crate::paint::{DisplayList, ExternalTable};
-use crate::reactive::prelude::{Get, Set};
 use crate::reactive::runtime::Scope;
-use crate::reactive::{self, Owner, RenderEffect, RwSignal};
+use crate::reactive::{self, Owner, RenderEffect};
 use crate::semantics::{A11yChanges, SemanticsNode};
 use crate::style::WritingDirection;
-use crate::theme::{ColorScheme, Theme};
+use crate::theme::{ColorScheme, ColorValue, Theme};
 use crate::timer::{self, Clock, TimerBook};
 use crate::tree::{WidgetId, WidgetTree};
 
@@ -64,9 +63,10 @@ pub struct AppConfig {
     /// The number of physical pixels per logical pixel. Non-finite or
     /// non-positive values are replaced with 1.0 when the app starts.
     pub scale: f32,
-    /// The color a renderer fills the surface with before it replays the
-    /// display list.
-    pub clear_color: Color,
+    /// The color a renderer fills the surface with before replaying the display list.
+    /// Tokens resolve in the root scope after bindings settle and must be defined
+    /// before the first frame. Translucent token colors are rendered opaque.
+    pub clear_color: ColorValue,
     /// How much of the surface each frame repaints.
     pub repaint: RepaintMode,
 }
@@ -152,7 +152,7 @@ pub struct FrameStats {
 ///             height: 200.0,
 ///         },
 ///         scale: 1.0,
-///         clear_color: Color::WHITE,
+///         clear_color: Color::WHITE.into(),
 ///         repaint: RepaintMode::Damage,
 ///     },
 ///     || panel().width(px(120.0)).height(px(40.0)).background(Color::BLACK),
@@ -206,11 +206,8 @@ pub struct App {
     /// new build that mount in the frames after a remount.
     #[cfg(all(feature = "hot-reload", target_os = "linux"))]
     carrying: Option<crate::reactive::carry::Offered>,
-    /// The system color scheme the last report named, even when the app does
-    /// not follow it, so a follower that arrives later starts on it.
-    scheme: Option<ColorScheme>,
-    /// What the app paints with when it follows the system color scheme.
-    scheme_follow: Option<SchemeFollow>,
+    resolved_clear: Color,
+    warned_clear: std::collections::HashSet<Color>,
     /// Whether motion is reduced, as the app itself set it, which wins over
     /// the system's setting.
     reduced_motion_app: Option<bool>,
@@ -235,28 +232,6 @@ pub struct App {
     /// The clipboard the app's handlers copy and paste through, when one is
     /// installed.
     clipboard: Option<crate::clipboard::Slot>,
-}
-
-/// What an app that follows the system color scheme paints with.
-struct SchemeFollow {
-    /// The scheme as it was last reported, whose writes drive the binding.
-    scheme: RwSignal<ColorScheme>,
-    /// The themes and clear colors, shared with the binding so a later
-    /// follow swaps them under it.
-    pair: Rc<RefCell<SchemePair>>,
-}
-
-/// The themes an app that follows the color scheme paints with.
-#[derive(Clone)]
-struct SchemePair {
-    /// The theme a light report paints with.
-    light: Theme,
-    /// The color a light report starts the surface from.
-    light_clear: Color,
-    /// The theme a dark report paints with.
-    dark: Theme,
-    /// The color a dark report starts the surface from.
-    dark_clear: Color,
 }
 
 impl App {
@@ -341,8 +316,8 @@ impl App {
             force_full: true,
             #[cfg(all(feature = "hot-reload", target_os = "linux"))]
             carrying: None,
-            scheme: None,
-            scheme_follow: None,
+            resolved_clear: Color::TRANSPARENT,
+            warned_clear: std::collections::HashSet::new(),
             reduced_motion_app: None,
             reduced_motion_system: false,
             ime_reset: false,
@@ -377,8 +352,7 @@ impl App {
     /// senders answer every later `send` with an error. The node owners'
     /// cleanup functions run as they do when a [`show`](crate::element::show)
     /// child unmounts. What was created outside the build stays: signals
-    /// created before the app or with no owner, the theme and the bindings of
-    /// [`App::bind_theme`], the tick callback, the clipboard, the wake
+    /// created before the app or with no owner, stylesheet and scheme bindings, the tick callback, the clipboard, the wake
     /// callbacks and the window state. So a build that reads its state from
     /// signals kept outside it draws that state again, through whatever code
     /// `build` runs now.
@@ -401,7 +375,7 @@ impl App {
     /// navigation mode is kept.
     ///
     /// Updates queued before the call reach no node, because every id they
-    /// name is gone, except a theme that [`App::bind_theme`] queued, which
+    /// name is gone, except an app-level stylesheet or scheme binding, which
     /// still lands. The updates the new build queues at mount are applied
     /// at once, so the restored focus can find a node that a
     /// [`show`](crate::element::show) or [`for_each`](crate::element::for_each)
@@ -495,7 +469,7 @@ impl App {
     ///             height: 80.0,
     ///         },
     ///         scale: 1.0,
-    ///         clear_color: Color::WHITE,
+    ///         clear_color: Color::WHITE.into(),
     ///         repaint: RepaintMode::Damage,
     ///     },
     ///     build.clone(),
@@ -586,45 +560,6 @@ impl App {
         self.force_full = true;
     }
 
-    /// Replaces the theme that style values which name a token resolve
-    /// against, and marks for repainting every node whose last paint looked
-    /// up a token, whether through its style or inside its widget's own
-    /// `paint`.
-    ///
-    /// The tree starts on [`Theme::light`]. Nodes whose paint resolves no
-    /// value from the theme are not marked for repainting by the switch.
-    /// A node whose active spacing tokens resolve to different lengths is
-    /// marked for layout. An equal theme marks nothing.
-    ///
-    /// ```
-    /// use smudge_core::app::{App, AppConfig, RepaintMode};
-    /// use smudge_core::geometry::{Color, Size};
-    /// use smudge_core::style::px;
-    /// use smudge_core::theme::{ColorToken, Theme};
-    /// use smudge_core::widget::panel;
-    ///
-    /// let mut app = App::new(
-    ///     AppConfig {
-    ///         viewport: Size {
-    ///             width: 120.0,
-    ///             height: 80.0,
-    ///         },
-    ///         scale: 1.0,
-    ///         clear_color: Color::WHITE,
-    ///         repaint: RepaintMode::Damage,
-    ///     },
-    ///     || panel().width(px(40.0)).height(px(20.0)).background(ColorToken::SURFACE),
-    /// );
-    /// app.frame();
-    ///
-    /// app.set_theme(Theme::dark());
-    /// app.frame();
-    /// assert_eq!(app.stats().nodes_painted, 1);
-    /// ```
-    pub fn set_theme(&mut self, theme: Theme) {
-        self.tree.set_theme(theme);
-    }
-
     /// Adds an app stylesheet after the ones already registered.
     ///
     /// Rules may use style names and classes set by element builders. Within
@@ -671,180 +606,43 @@ impl App {
         self.tree.set_desktop_stylesheets(sheets);
     }
 
-    /// Installs one effect that keeps the theme current.
-    ///
-    /// The closure is read when it is installed and again whenever a signal it
-    /// reads changes; each run hands the theme it returns to
-    /// [`App::set_theme`] through the update queue, so the change lands inside
-    /// a frame like any other reactive update. Pass a closure that builds the
-    /// theme from a signal to switch the theme reactively:
-    ///
-    /// ```
-    /// use smudge_core::app::{App, AppConfig, RepaintMode};
-    /// use smudge_core::geometry::{Color, Size};
-    /// use smudge_core::reactive::{prelude::*, signal_local};
-    /// use smudge_core::style::px;
-    /// use smudge_core::theme::{ColorToken, Theme};
-    /// use smudge_core::widget::panel;
-    ///
-    /// let (dark, set_dark) = signal_local(false);
-    /// let mut app = App::new(
-    ///     AppConfig {
-    ///         viewport: Size {
-    ///             width: 120.0,
-    ///             height: 80.0,
-    ///         },
-    ///         scale: 1.0,
-    ///         clear_color: Color::WHITE,
-    ///         repaint: RepaintMode::Damage,
-    ///     },
-    ///     || panel().width(px(40.0)).height(px(20.0)).background(ColorToken::SURFACE),
-    /// );
-    /// app.bind_theme(move || if dark.get() { Theme::dark() } else { Theme::light() });
-    /// app.frame();
-    ///
-    /// set_dark.set(true);
-    /// app.frame();
-    /// assert_eq!(app.stats().nodes_painted, 1);
-    /// ```
-    ///
-    /// The binding runs under the app's root owner, so it reports its wakes
-    /// to the callback set with [`App::set_wake_callback`] and stops when the
-    /// app is dropped.
-    pub fn bind_theme(&mut self, get: impl Fn() -> Theme + 'static) {
+    /// Overrides the effective color scheme. Passing `None` follows the
+    /// latest system report, or uses light if the platform had no preference.
+    pub fn set_color_scheme(&mut self, scheme: Option<ColorScheme>) {
+        let effective = self.tree.set_color_scheme(scheme);
+        crate::window::set_color_scheme(&self.window, effective);
+    }
+
+    /// Reports the platform's color scheme without replacing an app override.
+    /// Passing `None` clears a previous system report.
+    pub fn set_system_color_scheme(&mut self, scheme: Option<ColorScheme>) {
+        let effective = self.tree.set_system_color_scheme(scheme);
+        crate::window::set_color_scheme(&self.window, effective);
+    }
+
+    /// Sets the application's scheme override from a reactive closure.
+    /// The binding follows the application across remounts.
+    pub fn bind_color_scheme(&mut self, get: impl Fn() -> Option<ColorScheme> + 'static) {
         let get = crate::hot::wrap(get);
         let queue = self.queue.clone();
+        let window = Rc::downgrade(&self.window);
         self._root.with(|| {
             RenderEffect::new_unwrapped(move || {
-                let theme = get();
-                let queue = queue.clone();
-                queue.push(Box::new(move |tree| tree.set_theme(theme)));
+                let scheme = get();
+                let window = window.clone();
+                queue.push(Box::new(move |tree| {
+                    let effective = tree.set_color_scheme(scheme);
+                    if let Some(window) = window.upgrade() {
+                        crate::window::set_color_scheme(&window, effective);
+                    }
+                }));
             });
         });
     }
 
-    /// Follows the system color scheme, switching the app's theme and the
-    /// color the surface starts from when it changes.
-    ///
-    /// The windowing layer reports the desktop or browser's color scheme
-    /// and reports again whenever it changes. While the app follows, a light
-    /// report paints `light` over `light_clear` and a dark report paints
-    /// `dark` over `dark_clear`. Both clear colors are used opaque, whatever alpha
-    /// they carry, because presentation copies only the color channels, so
-    /// a translucent one cannot fail a frame later. Following
-    /// replaces what [`App::set_theme`] last
-    /// set: from here on the scheme's changes choose the theme, until
-    /// another call to this one names new themes.
-    ///
-    /// An app that never calls this paints the themes it sets itself. The
-    /// desktop holds no scheme an app can read everywhere, so on a platform
-    /// that reports none the app keeps the light side until a report says
-    /// otherwise.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use smudge_core::app::{App, AppConfig, RepaintMode};
-    /// use smudge_core::geometry::{Color, Size};
-    /// use smudge_core::theme::{ColorScheme, Theme};
-    /// use smudge_core::widget::panel;
-    ///
-    /// # let mut app = App::new(
-    /// #     AppConfig {
-    /// #         viewport: Size { width: 120.0, height: 80.0 },
-    /// #         scale: 1.0,
-    /// #         clear_color: Color::WHITE,
-    /// #         repaint: RepaintMode::Damage,
-    /// #     },
-    /// #     || panel(),
-    /// # );
-    /// app.follow_color_scheme(
-    ///     Theme::light(),
-    ///     Color::WHITE,
-    ///     Theme::dark(),
-    ///     Color::rgb(16, 17, 21),
-    /// );
-    /// app.set_color_scheme(ColorScheme::Dark);
-    /// assert_eq!(app.frame().clear_color, Color::rgb(16, 17, 21));
-    /// ```
-    pub fn follow_color_scheme(
-        &mut self,
-        light: Theme,
-        light_clear: Color,
-        dark: Theme,
-        dark_clear: Color,
-    ) {
-        let light_clear = Color {
-            a: 255,
-            ..light_clear
-        };
-        let dark_clear = Color {
-            a: 255,
-            ..dark_clear
-        };
-        if let Some(follow) = &self.scheme_follow {
-            // A later follow swaps the pair under the standing binding; the
-            // write below wakes it, and it reads the new themes next frame.
-            let mut pair = follow.pair.borrow_mut();
-            *pair = SchemePair {
-                light,
-                light_clear,
-                dark,
-                dark_clear,
-            };
-        } else {
-            // The signal lives under the root owner, like the binding, so
-            // it dies with the app and survives every remount. The pair is
-            // shared so the binding reads whatever the latest follow named.
-            let pair = Rc::new(RefCell::new(SchemePair {
-                light,
-                light_clear,
-                dark,
-                dark_clear,
-            }));
-            let scheme = self
-                ._root
-                .with(|| RwSignal::new(self.scheme.unwrap_or(ColorScheme::Light)));
-            let signal = scheme.clone();
-            let read = pair.clone();
-            let queue = self.queue.clone();
-            self._root.with(|| {
-                RenderEffect::new_unwrapped(move || {
-                    let pair = read.borrow().clone();
-                    let theme = if signal.get() == ColorScheme::Dark {
-                        pair.dark
-                    } else {
-                        pair.light
-                    };
-                    let queue = queue.clone();
-                    queue.push(Box::new(move |tree| tree.set_theme(theme)));
-                });
-            });
-            self.scheme_follow = Some(SchemeFollow { scheme, pair });
-        }
-        // A report may have arrived before the app started following, and a
-        // first follow names the clear color the window has not applied yet.
-        let start = self.scheme.unwrap_or(ColorScheme::Light);
-        self.set_color_scheme(start);
-    }
-
-    /// Reports the system color scheme the desktop holds.
-    ///
-    /// The windowing layer calls it when the scheme changes. An app that
-    /// follows the scheme through [`App::follow_color_scheme`] switches its
-    /// theme and clear color; any app keeps the report, and a later call to
-    /// [`App::follow_color_scheme`] starts on it.
-    pub fn set_color_scheme(&mut self, scheme: ColorScheme) {
-        self.scheme = Some(scheme);
-        let Some(follow) = &self.scheme_follow else {
-            return;
-        };
-        let clear = match scheme {
-            ColorScheme::Dark => follow.pair.borrow().dark_clear,
-            ColorScheme::Light => follow.pair.borrow().light_clear,
-        };
-        follow.scheme.set(scheme);
-        self.set_clear_color(clear);
+    /// The computed token scope of the app's root element.
+    pub fn root_theme(&self) -> &Theme {
+        self.tree.root_theme()
     }
 
     /// Sets the application's writing direction for the next layout. It
@@ -862,7 +660,7 @@ impl App {
     /// let config = AppConfig {
     ///     viewport: Size { width: 320.0, height: 240.0 },
     ///     scale: 1.0,
-    ///     clear_color: Color::WHITE,
+    ///     clear_color: Color::WHITE.into(),
     ///     repaint: RepaintMode::Damage,
     /// };
     /// let mut app = App::new(config, panel);
@@ -896,7 +694,7 @@ impl App {
     ///         height: 80.0,
     ///     },
     ///     scale: 1.0,
-    ///     clear_color: Color::WHITE,
+    ///     clear_color: Color::WHITE.into(),
     ///     repaint: RepaintMode::Damage,
     /// };
     /// let mut app = App::new(config, panel);
@@ -939,7 +737,9 @@ impl App {
     ///
     /// The windowing layer uses this to start observing the system setting.
     pub fn wants_system_reduced_motion(&self) -> bool {
-        self.has_transitions() || self.window.borrow().read_reduced_motion.get()
+        self.has_transitions()
+            || self.tree.sheet_observes_motion()
+            || self.window.borrow().read_reduced_motion.get()
     }
 
     /// Whether a mounted element has a file-hover handler.
@@ -960,20 +760,18 @@ impl App {
         self.tree.is_animating()
     }
 
-    /// Whether the app follows the system color scheme.
-    ///
-    /// The windowing layer starts the watcher that reports scheme changes
-    /// only when it does, so an app that shows no interest holds no
-    /// connection to the desktop.
-    pub fn follows_color_scheme(&self) -> bool {
-        self.scheme_follow.is_some()
-    }
-
-    /// Changes the color the surface starts from, and makes the next frame
-    /// repaint the whole surface, since no pixel's paint names it.
-    fn set_clear_color(&mut self, color: Color) {
-        self.config.clear_color = color;
-        self.force_full = true;
+    fn clear_value(&self, required: bool) -> (Color, Option<Color>) {
+        let mut color = match self.config.clear_color {
+            ColorValue::Literal(color) => color,
+            ColorValue::Token(token) => self.tree.root_theme().lookup_color(token, required),
+        };
+        let transparent = (!color.is_opaque()
+            && matches!(self.config.clear_color, ColorValue::Token(_)))
+        .then_some(color);
+        if transparent.is_some() {
+            color.a = 255;
+        }
+        (color, transparent)
     }
 
     /// Installs the clipboard the app's widgets copy and paste through.
@@ -1150,9 +948,22 @@ impl App {
         if self.carrying.is_some() {
             return true;
         }
-        self.tree.has_pending_work()
+        if self.force_full
+            || self.tree.has_pending_work()
             || self.queue.has_pending()
             || crate::channel::has_pending(&self.channels)
+        {
+            return true;
+        }
+        if let ColorValue::Token(token) = self.config.clear_color
+            && reactive::runtime::has_pending_effects()
+            && self.tree.root_theme().try_color(token).is_none()
+        {
+            return true;
+        }
+        let (clear, translucent) = self.clear_value(false);
+        clear != self.resolved_clear
+            || translucent.is_some_and(|value| !self.warned_clear.contains(&value))
     }
 
     /// Handles one input event between frames.
@@ -1403,6 +1214,9 @@ impl App {
     /// to the layout that called it. Release builds carry on with the state
     /// they reached and request a later frame for any pending work.
     ///
+    /// A clear color token that remains undefined after bindings settle
+    /// also panics in debug builds. Release builds draw magenta instead.
+    ///
     /// Also panics in debug builds when one binding runs too many times in one
     /// flush, which means it writes a signal that wakes it again, directly or
     /// through another binding. A release build never returns from that frame.
@@ -1477,7 +1291,18 @@ impl App {
         self.stats.nodes_painted = painted;
         self.stats.paint = paint_start.elapsed();
 
-        let full = self.force_full || self.config.repaint == RepaintMode::Full;
+        let (clear, transparent) = self.clear_value(true);
+        if let Some(transparent) = transparent
+            && self.warned_clear.insert(transparent)
+        {
+            crate::diagnostics::warn(
+                "the clear color token resolved to translucent; drawing it opaque",
+            );
+        }
+        let full = self.force_full
+            || clear != self.resolved_clear
+            || self.config.repaint == RepaintMode::Full;
+        self.resolved_clear = clear;
         self.force_full = false;
 
         let list_start = Instant::now();
@@ -1525,7 +1350,7 @@ impl App {
             externals: self.tree.externals(),
             damage,
             full,
-            clear_color: self.config.clear_color,
+            clear_color: self.resolved_clear,
             scale: self.config.scale,
         }
     }
@@ -1559,7 +1384,7 @@ impl App {
     ///             height: 50.0,
     ///         },
     ///         scale: 1.0,
-    ///         clear_color: Color::WHITE,
+    ///         clear_color: Color::WHITE.into(),
     ///         repaint: RepaintMode::Damage,
     ///     },
     ///     || panel().child(panel().width(px(10.0)).height(px(10.0))),
@@ -1657,7 +1482,7 @@ impl App {
     /// Returns the color each frame clears the surface with.
     #[cfg(feature = "devtools")]
     pub fn clear_color(&self) -> Color {
-        self.config.clear_color
+        self.resolved_clear
     }
 
     /// Returns a copy of what the inspector shows of `id`, or `None` when

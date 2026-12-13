@@ -585,7 +585,7 @@ fn a_remount_through_the_patched_view_shows_the_new_code_and_keeps_the_state() {
                 height: 80.0,
             },
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         || original(&state),

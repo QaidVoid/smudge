@@ -16,7 +16,7 @@ use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RenderEffect, RwSignal, prelude::*};
 use smudge_core::semantics::Role;
 use smudge_core::style::px;
-use smudge_core::theme::{ColorToken, Theme};
+use smudge_core::theme::{ColorScheme, ColorToken, Theme};
 use smudge_core::timer;
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use smudge_test::Harness;
@@ -153,13 +153,13 @@ fn remount_keeps_the_theme_binding() {
     let dark = RwSignal::new(false);
     let build = || panel().child(square().background(ColorToken::SURFACE));
     let mut harness = Harness::new(100.0, 60.0, 1.0, build);
-    harness.app().bind_theme({
+    harness.app().bind_color_scheme({
         let dark = dark.clone();
         move || {
             if dark.get() {
-                Theme::dark()
+                Some(ColorScheme::Dark)
             } else {
-                Theme::light()
+                Some(ColorScheme::Light)
             }
         }
     });
@@ -181,7 +181,7 @@ fn remount_keeps_the_theme_binding() {
 fn a_theme_bound_just_before_a_remount_still_lands() {
     let build = || panel().child(square().background(ColorToken::SURFACE));
     let mut harness = Harness::new(100.0, 60.0, 1.0, build);
-    harness.app().bind_theme(Theme::dark);
+    harness.app().bind_color_scheme(|| Some(ColorScheme::Dark));
     harness.app().remount(build);
     harness.frame();
 

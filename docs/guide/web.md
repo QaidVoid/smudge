@@ -8,12 +8,12 @@ Browser file drops reach the canvas's drop zones as files with names, sizes and 
 
 - The window is a `<canvas>` appended to the page's body, or the page's own canvas when `WindowOptions::web_canvas` names one. An appended canvas starts at `WindowOptions::size`. Either follows any size the page gives it, so a page that sizes the canvas to the viewport gets an application that resizes with the browser window and with page zoom. `commands::size()` reports its current logical size.
 - The CPU renderer draws every frame. The `gpu` feature is a desktop feature.
-- `run` returns `Ok(())` as soon as the browser's event loop has started, before the first frame. Errors detected before that, such as a translucent clear color, still come back as an `Err`.
+- `run` returns `Ok(())` as soon as the browser's event loop has started, before the first frame. Errors detected before that, such as a translucent literal in `WindowOptions::clear_color`, still come back as an `Err`. A translucent token draws opaque instead.
 - The bundled fonts and the fonts the application registers are the only fonts. `system-fonts` is not available.
 - The window commands `start_move`, `start_resize`, `toggle_maximize` and `close` do nothing, because the page owns the canvas, and `commands::maximized()` stays `false`. `commands::position()` returns `None`. `WindowOptions::position`, `maximized`, `decorations` and `app_id` have no effect, and `min_size` becomes the canvas's minimum size.
 - `with_window_handles` returns an error, since there is no native window to parent a dialog to.
 - Copy, cut and paste transfer plain text when the canvas has focus. They use the browser's clipboard events. A copy outside those events, such as from a button press, writes through the browser's asynchronous clipboard API, which the browser allows during a user gesture on a secure page. That write is reported as done once it is requested, so a rejection does not reach the app. Password fields can paste but cannot copy or cut their contents.
-- Apps that call `App::follow_color_scheme` use the browser's `prefers-color-scheme` preference for the first frame and switch when it changes. Apps that do not opt in keep the theme they set themselves.
+- Apps follow the browser's `prefers-color-scheme` from their first frame. An app override set with `App::set_color_scheme` takes precedence. Clear it with `None`.
 - There is no screen reader support yet. See [Known limits](/reference/limits).
 
 ## Build

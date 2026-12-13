@@ -59,7 +59,7 @@ fn the_gallery_draws_bundled_assets_and_reports_the_missing_file() {
         AppConfig {
             viewport: WINDOW_SIZE,
             scale: 1.0,
-            clear_color: CLEAR,
+            clear_color: CLEAR.into(),
             repaint: RepaintMode::Damage,
         },
         clock.clone().into(),

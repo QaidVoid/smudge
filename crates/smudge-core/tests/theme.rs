@@ -9,6 +9,7 @@ use smudge_core::geometry::{Color, Corners, PixelRect};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{self, Owner, prelude::*};
 use smudge_core::style::px;
+use smudge_core::stylesheet::Stylesheet;
 use smudge_core::theme::{ColorScheme, ColorToken, RadiusToken, Theme};
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use smudge_test::Harness;
@@ -57,7 +58,7 @@ fn switching_the_theme_repaints_only_token_using_nodes_and_damages_their_bounds(
     let mut harness = Harness::new(100.0, 60.0, 1.0, token_scene);
     assert!(harness.frame().full, "the first frame repaints everything");
 
-    harness.app().set_theme(Theme::dark());
+    harness.app().set_color_scheme(Some(ColorScheme::Dark));
     let frame = harness.frame();
 
     assert_eq!(frame.nodes_painted, 1, "only the token-using node repaints");
@@ -81,7 +82,7 @@ fn a_literal_color_is_unaffected_by_a_theme_switch() {
     harness.frame();
     let before = plain_harness(LITERAL);
 
-    harness.app().set_theme(Theme::dark());
+    harness.app().set_color_scheme(Some(ColorScheme::Dark));
     let frame = harness.frame();
 
     assert_eq!(
@@ -96,15 +97,15 @@ fn a_literal_color_is_unaffected_by_a_theme_switch() {
 }
 
 #[test]
-fn bind_theme_follows_the_signal_it_reads() {
+fn scheme_binding_follows_the_signal_it_reads() {
     let (dark, set_dark) = reactive::signal_local(false);
     let mut harness = Harness::new(100.0, 60.0, 1.0, token_scene);
-    harness.app().bind_theme(move || {
-        if dark.get() {
-            Theme::dark()
+    harness.app().bind_color_scheme(move || {
+        Some(if dark.get() {
+            ColorScheme::Dark
         } else {
-            Theme::light()
-        }
+            ColorScheme::Light
+        })
     });
     harness.frame();
     harness.assert_matches(&plain_harness(Theme::light().color(ColorToken::SURFACE)));
@@ -126,13 +127,27 @@ fn bind_theme_follows_the_signal_it_reads() {
     harness.assert_matches(&plain_harness(Theme::light().color(ColorToken::SURFACE)));
 }
 
+fn token_clear_harness() -> Harness {
+    Harness::with_clear_color(100.0, 60.0, 1.0, ColorToken::WINDOW, token_scene)
+}
+
+fn clear_options(light: Color, dark: Color) -> Stylesheet {
+    Stylesheet::new()
+        .tokens(|t| {
+            t.color(ColorToken::WINDOW, light);
+        })
+        .tokens_for(ColorScheme::Dark, |t| {
+            t.color(ColorToken::WINDOW, dark);
+        })
+}
+
 #[test]
 fn following_the_color_scheme_switches_the_theme_and_the_clear_color() {
     let dark_clear = Color::rgb(16, 17, 21);
-    let mut harness = Harness::new(100.0, 60.0, 1.0, token_scene);
+    let mut harness = token_clear_harness();
     harness
         .app()
-        .follow_color_scheme(Theme::light(), Color::WHITE, Theme::dark(), dark_clear);
+        .add_stylesheet(clear_options(Color::WHITE, dark_clear));
     let frame = harness.frame();
     assert_eq!(
         frame.clear_color,
@@ -141,7 +156,9 @@ fn following_the_color_scheme_switches_the_theme_and_the_clear_color() {
     );
     harness.assert_matches(&plain_harness(Theme::light().color(ColorToken::SURFACE)));
 
-    harness.app().set_color_scheme(ColorScheme::Dark);
+    harness
+        .app()
+        .set_system_color_scheme(Some(ColorScheme::Dark));
     let frame = harness.frame();
     assert!(
         frame.full,
@@ -153,7 +170,9 @@ fn following_the_color_scheme_switches_the_theme_and_the_clear_color() {
         Theme::dark().color(ColorToken::SURFACE),
     ));
 
-    harness.app().set_color_scheme(ColorScheme::Light);
+    harness
+        .app()
+        .set_system_color_scheme(Some(ColorScheme::Light));
     let frame = harness.frame();
     assert_eq!(frame.clear_color, Color::WHITE);
     harness.assert_matches(&plain_harness(Theme::light().color(ColorToken::SURFACE)));
@@ -164,47 +183,54 @@ fn scheme_reports_leave_an_explicit_theme_and_clear_color_unchanged() {
     let clear = Color::rgb(10, 30, 60);
     let mut harness = Harness::with_clear_color(100.0, 60.0, 1.0, clear, token_scene);
     let surface = Color::rgb(90, 10, 45);
-    let mut theme = Theme::dark();
-    theme.colors.insert(ColorToken::SURFACE.0, surface);
     let expected = plain_harness_on(clear, surface);
-    harness.app().set_theme(theme);
-    harness.app().set_color_scheme(ColorScheme::Light);
+    harness.app().set_color_scheme(Some(ColorScheme::Dark));
+    harness.app().add_stylesheet(Stylesheet::new().tokens(|t| {
+        t.color(ColorToken::SURFACE, surface);
+    }));
+    harness
+        .app()
+        .set_system_color_scheme(Some(ColorScheme::Light));
     harness.frame();
     harness.assert_matches(&expected);
 
-    harness.app().set_color_scheme(ColorScheme::Dark);
+    harness
+        .app()
+        .set_system_color_scheme(Some(ColorScheme::Dark));
     harness.frame();
     harness.assert_matches(&expected);
 }
 
 #[test]
-fn a_translucent_clear_color_of_the_follower_is_used_opaque() {
+fn a_translucent_window_token_is_used_opaque() {
     // Presentation copies only the color channels, so a translucent clear
     // color would fail the frame that switches to it; the follower takes
     // it opaque from the start instead.
-    let mut harness = Harness::new(100.0, 60.0, 1.0, token_scene);
-    harness.app().follow_color_scheme(
-        Theme::light(),
+    let mut harness = token_clear_harness();
+    harness.app().add_stylesheet(clear_options(
         Color::rgba(250, 250, 250, 10),
-        Theme::dark(),
         Color::rgba(16, 17, 21, 200),
-    );
+    ));
     assert_eq!(harness.frame().clear_color, Color::rgb(250, 250, 250));
 
-    harness.app().set_color_scheme(ColorScheme::Dark);
+    harness
+        .app()
+        .set_system_color_scheme(Some(ColorScheme::Dark));
 
     assert_eq!(harness.frame().clear_color, Color::rgb(16, 17, 21));
 }
 
 #[test]
-fn a_scheme_reported_before_the_follow_sets_the_start() {
+fn a_scheme_reported_before_the_stylesheet_sets_the_start() {
     let dark_clear = Color::rgb(16, 17, 21);
-    let mut harness = Harness::new(100.0, 60.0, 1.0, token_scene);
+    let mut harness = token_clear_harness();
     // The desktop's report can arrive before the app asks to follow it.
-    harness.app().set_color_scheme(ColorScheme::Dark);
     harness
         .app()
-        .follow_color_scheme(Theme::light(), Color::WHITE, Theme::dark(), dark_clear);
+        .set_system_color_scheme(Some(ColorScheme::Dark));
+    harness
+        .app()
+        .add_stylesheet(clear_options(Color::WHITE, dark_clear));
     let frame = harness.frame();
     assert_eq!(
         frame.clear_color, dark_clear,
@@ -217,100 +243,91 @@ fn a_scheme_reported_before_the_follow_sets_the_start() {
 }
 
 #[test]
-fn a_first_follow_applies_the_clear_color_the_window_started_without() {
-    // hot.rs starts its window on a dark clear color; a system in light mode
-    // that has not reported yet must still land on the light side.
-    let started = Color::rgb(16, 17, 21);
-    let mut harness = Harness::with_clear_color(100.0, 60.0, 1.0, started, token_scene);
+fn the_default_scheme_uses_a_custom_light_clear_color() {
+    let light = Color::rgb(232, 235, 239);
+    let mut harness = token_clear_harness();
     harness
         .app()
-        .follow_color_scheme(Theme::light(), Color::WHITE, Theme::dark(), started);
+        .add_stylesheet(clear_options(light, Color::BLACK));
     let frame = harness.frame();
     assert_eq!(
-        frame.clear_color,
-        Color::WHITE,
-        "a follow with no report yet applies the light clear color"
+        frame.clear_color, light,
+        "without a report the light clear color applies"
     );
-    harness.assert_matches(&plain_harness(Theme::light().color(ColorToken::SURFACE)));
+    harness.assert_matches(&plain_harness_on(
+        light,
+        Theme::light().color(ColorToken::SURFACE),
+    ));
 }
 
 #[test]
-fn a_later_follow_names_the_themes_the_binding_paints() {
-    let mut light2 = Theme::light();
-    light2
-        .colors
-        .insert(ColorToken::SURFACE.0, Color::rgb(90, 10, 10));
-    let mut dark2 = Theme::dark();
-    dark2
-        .colors
-        .insert(ColorToken::SURFACE.0, Color::rgb(5, 60, 70));
-    let mut harness = Harness::new(100.0, 60.0, 1.0, token_scene);
-    harness.app().follow_color_scheme(
-        Theme::light(),
-        Color::WHITE,
-        Theme::dark(),
-        Color::rgb(16, 17, 21),
-    );
+fn a_later_stylesheet_replaces_both_scheme_palettes() {
+    let light_surface = Color::rgb(90, 10, 10);
+    let dark_surface = Color::rgb(5, 60, 70);
+    let mut harness = token_clear_harness();
+    harness
+        .app()
+        .add_stylesheet(clear_options(Color::WHITE, Color::rgb(16, 17, 21)));
     harness.frame();
 
     let (light_clear, dark_clear) = (Color::rgb(1, 2, 3), Color::rgb(4, 5, 6));
-    harness
-        .app()
-        .follow_color_scheme(light2.clone(), light_clear, dark2.clone(), dark_clear);
+    harness.app().add_stylesheet(
+        clear_options(light_clear, dark_clear)
+            .tokens(|t| {
+                t.color(ColorToken::SURFACE, light_surface);
+            })
+            .tokens_for(ColorScheme::Dark, |t| {
+                t.color(ColorToken::SURFACE, dark_surface);
+            }),
+    );
     let frame = harness.frame();
     assert_eq!(
         frame.clear_color, light_clear,
         "the replacement names a clear color the next frame paints"
     );
-    harness.assert_matches(&plain_harness_on(
-        light_clear,
-        light2.color(ColorToken::SURFACE),
-    ));
+    harness.assert_matches(&plain_harness_on(light_clear, light_surface));
 
     // Both sides of the replacement are live: the scheme flips to the
     // replacement's dark pair, then back to its light pair.
-    harness.app().set_color_scheme(ColorScheme::Dark);
+    harness
+        .app()
+        .set_system_color_scheme(Some(ColorScheme::Dark));
     let frame = harness.frame();
     assert_eq!(
         frame.clear_color, dark_clear,
         "the replacement's dark clear color paints after the flip"
     );
-    harness.assert_matches(&plain_harness_on(
-        dark_clear,
-        dark2.color(ColorToken::SURFACE),
-    ));
+    harness.assert_matches(&plain_harness_on(dark_clear, dark_surface));
 
-    harness.app().set_color_scheme(ColorScheme::Light);
+    harness
+        .app()
+        .set_system_color_scheme(Some(ColorScheme::Light));
     let frame = harness.frame();
     assert_eq!(
         frame.clear_color, light_clear,
         "the replacement's light clear color paints after the flip back"
     );
-    harness.assert_matches(&plain_harness_on(
-        light_clear,
-        light2.color(ColorToken::SURFACE),
-    ));
+    harness.assert_matches(&plain_harness_on(light_clear, light_surface));
 }
 
 #[test]
-fn a_follower_survives_a_remount_and_keeps_reporting() {
+fn a_scheme_stylesheet_survives_a_remount_and_keeps_reporting() {
     let dark_clear = Color::rgb(16, 17, 21);
-    let mut harness = Harness::with_clear_color(100.0, 60.0, 1.0, Color::WHITE, token_scene);
-    // The follow runs under an owner the caller drops, as a window's setup
-    // code might; the follower must root its signal with the app, not
-    // with whoever was current when the call landed.
+    let mut harness = token_clear_harness();
     let caller = Owner::new();
     caller.with(|| {
         harness
             .app()
-            .follow_color_scheme(Theme::light(), Color::WHITE, Theme::dark(), dark_clear);
+            .add_stylesheet(clear_options(Color::WHITE, dark_clear));
     });
     drop(caller);
     harness.frame();
 
     // The report lands before the remount, and must still drive the frame
     // after the build's owner was replaced.
-    harness.app().set_color_scheme(ColorScheme::Dark);
+    harness
+        .app()
+        .set_system_color_scheme(Some(ColorScheme::Dark));
     harness.app().remount(token_scene);
     let frame = harness.frame();
     assert_eq!(frame.clear_color, dark_clear);
@@ -319,7 +336,9 @@ fn a_follower_survives_a_remount_and_keeps_reporting() {
         Theme::dark().color(ColorToken::SURFACE),
     ));
 
-    harness.app().set_color_scheme(ColorScheme::Light);
+    harness
+        .app()
+        .set_system_color_scheme(Some(ColorScheme::Light));
     let frame = harness.frame();
     assert_eq!(frame.clear_color, Color::WHITE);
     harness.assert_matches(&plain_harness(Theme::light().color(ColorToken::SURFACE)));
@@ -367,7 +386,7 @@ fn a_widget_that_resolves_a_token_only_in_its_paint_repaints_on_a_theme_switch()
     let mut harness = Harness::new(100.0, 60.0, 1.0, || dot_scene(None));
     harness.frame();
 
-    harness.app().set_theme(Theme::dark());
+    harness.app().set_color_scheme(Some(ColorScheme::Dark));
     let frame = harness.frame();
 
     assert_eq!(
@@ -399,7 +418,7 @@ fn a_node_that_paints_nothing_is_not_repainted_by_a_theme_switch() {
     });
     harness.frame();
 
-    harness.app().set_theme(Theme::dark());
+    harness.app().set_color_scheme(Some(ColorScheme::Dark));
     let report = harness.frame();
 
     assert_eq!(

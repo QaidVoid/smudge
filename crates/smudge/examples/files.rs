@@ -13,6 +13,7 @@
 //! rfd runs the panel as a modal on the main thread, preventing normal
 //! interaction with the window until the panel closes.
 
+use smudge::core::theme::ColorScheme;
 use std::path::{Path, PathBuf};
 
 use rfd::FileDialog;
@@ -39,7 +40,7 @@ fn main() -> Result<(), PlatformError> {
                 width: 460.0,
                 height: 560.0,
             },
-            clear_color: Color::rgb(16, 17, 21),
+            clear_color: Color::rgb(16, 17, 21).into(),
             ..WindowOptions::default()
         },
         move || {
@@ -87,7 +88,7 @@ fn main() -> Result<(), PlatformError> {
                 .child(drop_zone(zone))
                 .child(chosen(paths))
         },
-        |app| app.set_theme(Theme::dark()),
+        |app| app.set_color_scheme(Some(ColorScheme::Dark)),
     )
 }
 

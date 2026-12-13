@@ -661,3 +661,49 @@ fn a_stylesheet_hover_child_does_not_swallow_an_uncaptured_release() {
     });
     assert_eq!(releases.get(), 1);
 }
+
+#[test]
+fn a_deferred_spring_keeps_the_previously_painted_value() {
+    assert_spring_from_red(false);
+}
+
+#[test]
+fn a_media_gated_spring_keeps_the_previously_painted_value() {
+    assert_spring_from_red(true);
+}
+
+fn assert_spring_from_red(media: bool) {
+    use smudge_core::theme::ColorScheme;
+    use std::time::Duration;
+    let mut h = Harness::new(80.0, 80.0, 1.0, || {
+        panel().child(panel().style_name("host").child(square()))
+    });
+    h.app().add_stylesheet(sheet(
+        "spring.css",
+        if media {
+            "tile { background: red; } @media (prefers-color-scheme: dark) {
+                    tile { background: blue; transition: spring(smooth); }
+                }"
+        } else {
+            ":root { --motion: spring(smooth); } tile { background: red; }
+                 host:hover tile { background: blue; transition: var(--motion); }"
+        },
+    ));
+    h.frame();
+    assert_eq!(pixel(&h, INSIDE), RED);
+    let tracks_motion = h.app().wants_system_reduced_motion();
+    if media {
+        h.app().set_system_color_scheme(Some(ColorScheme::Dark));
+    } else {
+        h.move_to(INSIDE);
+    }
+    h.frame();
+    assert_eq!(pixel(&h, INSIDE), RED);
+    h.advance(Duration::from_millis(80));
+    let moving = pixel(&h, INSIDE);
+    assert_ne!(moving, RED);
+    assert_ne!(moving, BLUE);
+    h.advance(Duration::from_secs(3));
+    assert_eq!(pixel(&h, INSIDE), BLUE);
+    assert!(tracks_motion);
+}

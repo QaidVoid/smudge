@@ -203,7 +203,11 @@ fn a_theme_switch_recolors_each_kind_of_diff_row_without_layout() {
             theme.color(ColorToken::DIFF_ADDED),
             theme.color(ColorToken::DIFF_REMOVED)
         );
-        harness.app().set_theme(theme.clone());
+        harness.app().set_color_scheme(Some(if index == 0 {
+            smudge_core::theme::ColorScheme::Light
+        } else {
+            smudge_core::theme::ColorScheme::Dark
+        }));
         let report = harness.frame();
         if index == 1 {
             assert!(!report.layout_ran);

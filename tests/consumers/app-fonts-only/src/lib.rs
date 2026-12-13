@@ -27,7 +27,7 @@ fn text_draws_in_the_registered_font() {
                 height: 120.0,
             },
             scale: 1.0,
-            clear_color: Color::rgb(16, 17, 21),
+            clear_color: Color::rgb(16, 17, 21).into(),
             repaint: RepaintMode::Damage,
         },
         || {

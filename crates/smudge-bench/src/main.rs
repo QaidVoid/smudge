@@ -24,7 +24,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use smudge_core::app::{App, AppConfig, FrameStats, RepaintMode};
 use smudge_core::geometry::Color;
 use smudge_core::renderer::Renderer;
-use smudge_core::theme::Theme;
+use smudge_core::theme::ColorScheme;
 use smudge_cpu::CpuRenderer;
 use smudge_platform::{
     EventHook, FrameHook, PlatformError, PresentStats, PresentStatsHandle, RendererChoice,
@@ -535,7 +535,7 @@ fn run_headless(args: &Args, repeat: u32) -> Result<(RepeatRun, Option<AdapterRe
     let build_start = Instant::now();
     let mut app = App::new(app_config(args), build);
     let build_us = us(build_start.elapsed());
-    app.set_theme(Theme::dark());
+    app.set_color_scheme(Some(ColorScheme::Dark));
     let (width, height) = app.surface_size();
     let (mut renderer, adapter) = headless_renderer(args, width, height)?;
     let allocations_before = allocations::count();
@@ -736,7 +736,7 @@ fn run_window(args: &Args) -> Result<(Vec<RepeatRun>, Option<AdapterRecord>), Pl
                 args.backend.name(),
             ),
             size: scene.viewport,
-            clear_color: CLEAR_COLOR,
+            clear_color: CLEAR_COLOR.into(),
             repaint: args.mode,
             renderer: args.renderer.choice(),
             stats: Some(stats.clone()),
@@ -746,7 +746,7 @@ fn run_window(args: &Args) -> Result<(Vec<RepeatRun>, Option<AdapterRecord>), Pl
             ..WindowOptions::default()
         },
         build,
-        |app| app.set_theme(Theme::dark()),
+        |app| app.set_color_scheme(Some(ColorScheme::Dark)),
     )?;
 
     let records = records.take();
@@ -793,7 +793,7 @@ fn app_config(args: &Args) -> AppConfig {
     AppConfig {
         viewport: args.scene.viewport,
         scale: args.scale,
-        clear_color: CLEAR_COLOR,
+        clear_color: CLEAR_COLOR.into(),
         repaint: args.mode,
     }
 }

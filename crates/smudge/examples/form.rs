@@ -4,6 +4,7 @@
 //!
 //! Run with `cargo run --example form -p smudge`.
 
+use smudge::core::theme::ColorScheme;
 use smudge::prelude::*;
 
 #[path = "form/view.rs"]
@@ -31,11 +32,11 @@ fn run_form() -> Result<(), PlatformError> {
         WindowOptions {
             title: String::from("Smudge form"),
             size: WINDOW_SIZE,
-            clear_color: CLEAR,
+            clear_color: CLEAR.into(),
             ..WindowOptions::default()
         },
         || form(RwSignal::new(String::new()), RwSignal::new(String::new())),
-        |app| app.set_theme(Theme::dark()),
+        |app| app.set_color_scheme(Some(ColorScheme::Dark)),
     )
 }
 

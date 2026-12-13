@@ -6,9 +6,8 @@
 
 Add the feature to the `smudge` dependency, for development builds only:
 
-```toml
-[dependencies]
-smudge = { version = "0.3", features = ["devtools"] }
+```sh
+cargo add smudge --features devtools
 ```
 
 The `dev` feature turns on `devtools` and `hot-reload` together, which is what `cargo smudge dev` wants.
@@ -79,31 +78,43 @@ The access tab counts the warnings and the nodes, then explains each warning and
 
 **Hot reload** lists the last few steps of `cargo smudge dev`, newest first: a patch being built, a build that failed with the compiler's message, and a patch applied with its time and what the remount kept. **Keep tree** applies patches without remounting the root, so all state stays. An edit to what the build creates shows at the next remount, and a closure created after the first patch keeps that patch's code.
 
-**Theme file** says which file `watch_theme` watches, and lists the lines its last read skipped.
+**Stylesheet** shows which file is watched and diagnostics from the last read.
 
 ## Tuning the theme from a file
 
-`smudge::devtools::watch_theme` reads a theme file whenever it changes and writes its tokens into a theme signal the app binds, so colors, radii, and spacing change while the app runs:
+Pass `configure` to `run_with` to watch a CSS file and apply it as an app
+stylesheet. The watcher polls every 250 ms. Detach the timer to keep watching
+for the life of the app, or keep the handle and drop it to stop watching:
 
 ```rust
-fn configure(app: &mut App) {
-    let theme = RwSignal::new(Theme::dark());
-    let shown = theme.clone();
-    app.bind_theme(move || shown.get());
-    std::mem::forget(smudge::devtools::watch_theme("theme.txt", theme));
+use smudge::core::stylesheet::Stylesheet;
+use smudge::prelude::*;
+
+fn configure(app: &mut smudge::core::app::App) {
+    let sheet = RwSignal::new(Stylesheet::new());
+    let shown = sheet.clone();
+    app.bind_stylesheet(move || shown.get());
+    smudge::devtools::watch_stylesheet("theme.css", sheet).detach();
 }
 ```
 
-Pass `configure` to `run_with` so the poll's timer belongs to the app. Each line sets one token. Write colors as `#rrggbb` or `#rrggbbaa` and radii or spacing as numbers of logical pixels. Lines that start with `#` are comments:
-
-```text
-# A warmer accent.
-accent = #e07a3a
-medium = 10
-space_medium = 6
+```css
+:root {
+  --accent: #e07a3a;
+  --radius-medium: 10px;
+  --space-medium: 12px;
+}
 ```
 
-If you define custom tokens, give each token a unique name across the color, radius, and spacing maps. A line that names no token, or whose value does not parse, is skipped and shown on the live tab. **Write theme** writes the watched theme in this format to `target/smudge-devtools/theme.txt`, as a starting point.
+Each successful read replaces the previous sheet. Valid declarations apply
+even if another declaration is invalid. An unreadable file leaves the last
+sheet in place.
+
+**Write stylesheet** saves the inspected app's effective root tokens for the
+current scheme as a `:root` rule in `target/smudge-devtools/theme.css`.
+Devtools checks the generated CSS before writing it. If the sheet fails to
+parse or reloading it would change a declaration, its value or its priority,
+the Live tab shows a diagnostic and the existing file stays untouched.
 
 ## What it costs
 

@@ -10,11 +10,11 @@ use smudge::prelude::*;
 fn main() -> Result<(), PlatformError> {
     run_with(
         WindowOptions {
-            clear_color: Color::rgb(16, 17, 21),
+            clear_color: Color::rgb(16, 17, 21).into(),
             ..WindowOptions::new("Notes", Size::new(640.0, 480.0))
         },
         || label("Hello"),
-        |app| app.set_theme(Theme::dark()),
+        |app| app.set_color_scheme(Some(ColorScheme::Dark)),
     )
 }
 ```
@@ -23,11 +23,11 @@ fn main() -> Result<(), PlatformError> {
 
 A frame runs after a signal write, a resize, a scale change or input that changed something. When nothing changes, the window sleeps until the next event or timer.
 
-`run_with` does the same and takes a third closure that receives the `App` once before the first frame. Use it to bind the theme, install a per-frame tick for animation, or set the clipboard:
+`run_with` does the same and takes a third closure that receives the `App` once before the first frame. Use it to set a color scheme override, install a per-frame tick for animation, or set the clipboard:
 
 ```rust
 run_with(options, build, |app| {
-    app.bind_theme(|| Theme::dark());
+    app.set_color_scheme(Some(ColorScheme::Dark));
 })?;
 ```
 
@@ -41,7 +41,7 @@ run_with(options, build, |app| {
 | `size` | The initial unmaximized content size in logical pixels. |
 | `position` | The initial top-left corner in logical desktop pixels. Defaults to `None`. Ignored on Wayland and the web, and when the saved point is off-screen or ambiguous on the current monitor layout. |
 | `maximized` | Requests a maximized window at startup. Defaults to `false`. The window system can decline, and the web ignores it. |
-| `clear_color` | The color behind everything. Must be opaque; a run with a translucent one fails before a window opens. |
+| `clear_color` | The color behind everything. It defaults to `ColorToken::WINDOW`, which follows the root's `--window` property. A translucent literal fails before the window opens. If a token resolves to a translucent color, the app draws it opaque and reports a diagnostic once per distinct value. |
 | `repaint` | `RepaintMode::Damage`, the default, repaints only what changed. `RepaintMode::Full` repaints the whole surface every frame, for comparison. |
 | `show_damage` | Tints the pixels each frame repainted. A debugging aid on the CPU renderer. |
 | `renderer` | Which renderer draws. See below. |

@@ -15,7 +15,7 @@ use smudge_core::geometry::{Color, Size};
 use smudge_core::reactive::RwSignal;
 use smudge_core::reactive::prelude::*;
 use smudge_core::style::px;
-use smudge_core::theme::Theme;
+use smudge_core::theme::ColorScheme;
 use smudge_core::widget::panel;
 use smudge_core::window::{self, Cursor, ResizeEdge};
 use smudge_platform::{WindowOptions, run_with};
@@ -60,13 +60,13 @@ fn main() -> ExitCode {
                 width: 480.0,
                 height: 320.0,
             },
-            clear_color: Color::rgb(16, 17, 21),
+            clear_color: Color::rgb(16, 17, 21).into(),
             decorations: false,
             app_id: Some(String::from("smudge-chrome")),
             ..WindowOptions::default()
         },
         build,
-        |app| app.set_theme(Theme::dark()),
+        |app| app.set_color_scheme(Some(ColorScheme::Dark)),
     );
 
     match result {

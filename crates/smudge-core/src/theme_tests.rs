@@ -36,13 +36,13 @@ fn builtin_themes_define_every_builtin_token() {
     for theme in [Theme::light(), Theme::dark()] {
         for token in COLOR_TOKENS {
             assert!(
-                theme.colors.contains_key(token.0),
+                theme.colors().any(|(name, _)| name == token.0),
                 "the theme is missing the color token {token:?}"
             );
         }
         for token in RADIUS_TOKENS {
             assert!(
-                theme.radii.contains_key(token.0),
+                theme.radii().any(|(name, _)| name == token.0),
                 "the theme is missing the radius token {token:?}"
             );
         }
@@ -60,11 +60,20 @@ fn light_and_dark_disagree_about_the_surface_color() {
 
 #[test]
 fn a_token_resolves_against_the_theme_it_is_given() {
-    let mut theme = Theme::light();
-    theme
-        .colors
-        .insert(ColorToken::ACCENT.0, Color::rgb(9, 8, 7));
-    theme.radii.insert(RadiusToken::LARGE.0, 12.0);
+    let mut app = crate::app::App::new(
+        crate::app::AppConfig {
+            viewport: crate::geometry::Size::new(10.0, 10.0),
+            scale: 1.0,
+            clear_color: Color::WHITE.into(),
+            repaint: crate::app::RepaintMode::Damage,
+        },
+        crate::widget::panel,
+    );
+    app.add_stylesheet(crate::stylesheet::Stylesheet::new().tokens(|t| {
+        t.color(ColorToken::ACCENT, Color::rgb(9, 8, 7))
+            .radius(RadiusToken::LARGE, 12.0);
+    }));
+    let theme = app.root_theme().clone();
 
     assert_eq!(
         ColorValue::from(ColorToken::ACCENT).resolve(&theme),

@@ -2262,7 +2262,7 @@ fn the_caret_uses_the_same_animated_text_color_on_the_same_frame() {
         AppConfig {
             viewport: Size::new(160.0, 44.0),
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         clock.clone().into(),

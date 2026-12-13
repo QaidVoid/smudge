@@ -25,7 +25,7 @@ struct Place {
     origin: Point,
     /// The size of the content box.
     size: Size,
-    /// The theme of the window the canvas draws in.
+    /// The token scope the canvas draws in.
     theme: Rc<Theme>,
     /// The seconds on the app's clock the canvas drew at.
     now: f64,
@@ -64,9 +64,8 @@ impl Painter {
         self.place.now
     }
 
-    /// Returns the theme of the window the canvas draws in, so its colors
-    /// can follow the theme's tokens. The canvas draws again when the theme
-    /// changes.
+    /// Returns the canvas's own token scope. A canvas that reads it draws
+    /// again when those tokens change.
     pub fn theme(&self) -> &Theme {
         self.themed.set(true);
         &self.place.theme
@@ -261,7 +260,9 @@ impl Widget for Canvas {
     /// Paints what the closure drew at the canvas's place, clipped to the
     /// box inside its border, moving the place first when the canvas moved,
     /// resized, the theme changed or, while it animates, the frame's time
-    /// moved on, which draws it there.
+    /// moved on, which draws it there. Since the closure reads a copy of
+    /// the theme, this pass also consults the canvas's own scope to record
+    /// that a token change must repaint the canvas.
     fn paint_inside(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
         let (origin, size) = (
             cx.content.origin(),
@@ -295,9 +296,6 @@ impl Widget for Canvas {
         }
         if let Some(drawing) = &drawing {
             out.extend(drawing.ops.iter().cloned());
-            // The closure read a copy of the theme, so resolving a token of
-            // the window's own records that a theme switch repaints the
-            // canvas.
             if drawing.themed {
                 cx.theme.color(ColorToken::TEXT);
             }

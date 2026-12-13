@@ -1,177 +1,132 @@
-//! The live theme file: a plain text file of `token = value` lines that a
-//! running app reads back whenever it changes.
-//!
-//! One line sets one token of the theme: a color as `#rrggbb` or
-//! `#rrggbbaa`, or a corner radius or spacing as a plain number of logical
-//! pixels. The token names are the keys of [`Theme::colors`], [`Theme::radii`]
-//! and [`Theme::space`]. Use distinct names across the three maps. Blank
-//! lines and lines starting with `#` are ignored. A line that names no token
-//! of the theme, or whose value does not parse, is skipped and reported.
-//!
-//! ```text
-//! # A warmer accent.
-//! accent = #e07a3a
-//! medium = 10
-//! space_medium = 12
-//! ```
+//! Live stylesheet loading and effective root token export.
 
 use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
-use smudge_core::geometry::Color;
 use smudge_core::reactive::{RwSignal, prelude::*};
+use smudge_core::stylesheet::Stylesheet;
 use smudge_core::theme::Theme;
 use smudge_core::timer::{self, TimerHandle};
 
-/// How often [`watch_theme`] looks at the file.
 const POLL: Duration = Duration::from_millis(250);
 
 thread_local! {
-    /// The file [`watch_theme`] watches and the theme it writes, which the
-    /// panel's "Write theme" button reads.
-    static WATCHED: RefCell<Option<(PathBuf, RwSignal<Theme>)>> = const { RefCell::new(None) };
-    /// Where the lines a read of the watched file skipped go: the signal of
-    /// the devtools panel of this thread, which shows them.
+    static WATCHED: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
     static REPORT: RefCell<Option<RwSignal<Vec<String>>>> = const { RefCell::new(None) };
 }
 
-/// Watches the theme file at `path`, and writes `theme` with the file's
-/// tokens over the theme it holds now, whenever the file changes.
+/// Polls a stylesheet and writes each successful read to `sheet`.
 ///
-/// The app binds the same signal with
-/// [`App::bind_theme`](smudge_core::app::App::bind_theme), so an edit
-/// updates it within a quarter of a second. The file is polled on the app's
-/// own thread, from a timer of the owner that calls this, so call it from
-/// the app's build or its configuration. Each read starts from the theme the
-/// signal held when watching began, so a line deleted from the file puts its
-/// token back. A file that cannot be read leaves the theme as it is. The
-/// lines a read skipped show in the devtools panel.
-///
-/// Watching stops when the returned handle is dropped.
+/// Bind the same signal with [`App::bind_stylesheet`](smudge_core::App::bind_stylesheet)
+/// to apply edits without restarting the app. Start the watcher from the app's
+/// build or configuration. Dropping the returned handle stops polling.
+/// Unreadable files leave the last sheet intact. Invalid CSS is reported, while
+/// the declarations the parser accepted still take effect.
 ///
 /// ```no_run
 /// use smudge_core::reactive::RwSignal;
-/// use smudge_core::theme::Theme;
+/// use smudge_core::stylesheet::Stylesheet;
 ///
-/// let theme = RwSignal::new(Theme::dark());
-/// let _watch = smudge_devtools::watch_theme("theme.txt", theme.clone());
+/// let sheet = RwSignal::new(Stylesheet::new());
+/// let _watch = smudge_devtools::watch_stylesheet("theme.css", sheet);
 /// ```
-pub fn watch_theme(path: impl Into<PathBuf>, theme: RwSignal<Theme>) -> TimerHandle {
+pub fn watch_stylesheet(path: impl Into<PathBuf>, sheet: RwSignal<Stylesheet>) -> TimerHandle {
     let path = path.into();
-    let base = theme.get();
-    WATCHED.with(|watched| *watched.borrow_mut() = Some((path.clone(), theme.clone())));
-    let mut seen: Option<SystemTime> = None;
+    WATCHED.with(|watched| *watched.borrow_mut() = Some(path.clone()));
+    let mut seen: Option<(SystemTime, u64)> = None;
     timer::every(POLL, move || {
-        let modified = std::fs::metadata(&path)
-            .and_then(|meta| meta.modified())
+        let key = std::fs::metadata(&path)
+            .and_then(|meta| Ok((meta.modified()?, meta.len())))
             .ok();
-        if modified.is_none() || modified == seen {
+        if key.is_none() || key == seen {
             return;
         }
-        seen = modified;
         let Ok(text) = std::fs::read_to_string(&path) else {
             return;
         };
-        let mut next = base.clone();
-        let skipped = apply_theme_file(&text, &mut next);
-        theme.set(next);
+        seen = key;
+        let next = Stylesheet::parse(&path.to_string_lossy(), &text);
         if let Some(report) = REPORT.with(|report| report.borrow().clone()) {
-            report.set(skipped);
+            report.set(next.diagnostics().iter().map(ToString::to_string).collect());
         }
+        sheet.set(next);
     })
 }
 
-/// Sets the tokens of `theme` that `text`, in the theme file format, names,
-/// and returns a line for each line it skipped, saying why.
-pub fn apply_theme_file(text: &str, theme: &mut Theme) -> Vec<String> {
-    let mut skipped = Vec::new();
-    for (index, line) in text.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let number = index + 1;
-        let Some((token, value)) = line.split_once('=') else {
-            skipped.push(format!("line {number}: `{line}` is not `token = value`"));
-            continue;
-        };
-        let (token, value) = (token.trim(), value.trim());
-        if let Some(color) = theme.colors.get_mut(token) {
-            match parse_color(value) {
-                Some(parsed) => *color = parsed,
-                None => skipped.push(format!(
-                    "line {number}: `{value}` is not a color like #rrggbb or #rrggbbaa"
-                )),
-            }
-        } else if let Some(length) = theme
-            .radii
-            .get_mut(token)
-            .or_else(|| theme.space.get_mut(token))
-        {
-            match value.parse::<f32>() {
-                Ok(parsed) if parsed.is_finite() => *length = parsed,
-                _ => skipped.push(format!("line {number}: `{value}` is not a number")),
-            }
-        } else {
-            skipped.push(format!("line {number}: the theme has no token `{token}`"));
-        }
+/// Saves the root scope and returns the status shown in the live panel.
+pub(crate) fn write_stylesheet(dir: &std::path::Path, theme: &Theme) -> String {
+    let path = dir.join("theme.css");
+    let text = match stylesheet_text(&path.to_string_lossy(), theme) {
+        Ok(text) => text,
+        Err(issue) => return format!("Could not write the stylesheet: {issue}"),
+    };
+    let written = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, text));
+    match written {
+        Ok(()) => format!("Wrote the stylesheet to {}", path.display()),
+        Err(error) => format!("Could not write the stylesheet: {error}"),
     }
-    skipped
 }
 
-/// Writes `theme` in the theme file format: its colors, radii and spacing,
-/// with each group sorted by token.
-pub fn theme_file(theme: &Theme) -> String {
-    let mut text = String::from("# Colors, as #rrggbb or #rrggbbaa.\n");
-    let mut colors: Vec<_> = theme.colors.iter().collect();
-    colors.sort_by_key(|(token, _)| **token);
-    for (token, color) in colors {
-        let _ = write!(
-            text,
-            "{token} = #{:02x}{:02x}{:02x}",
-            color.r, color.g, color.b
+fn stylesheet_text(source: &str, theme: &Theme) -> Result<String, String> {
+    let mut text = String::from(":root {\n");
+    let mut values: std::collections::BTreeMap<_, _> = theme
+        .custom_properties()
+        .map(|(name, value)| (name, value.to_owned()))
+        .collect();
+    for (name, color) in theme.colors() {
+        values.insert(
+            name,
+            format!(
+                "#{:02x}{:02x}{:02x}{:02x}",
+                color.r, color.g, color.b, color.a
+            ),
         );
-        if color.a != 255 {
-            let _ = write!(text, "{:02x}", color.a);
-        }
-        text.push('\n');
     }
-    for (heading, values) in [
-        ("# Corner radii, in logical pixels.\n", &theme.radii),
-        ("# Spacing, in logical pixels.\n", &theme.space),
-    ] {
-        text.push_str(heading);
-        let mut values: Vec<_> = values.iter().collect();
-        values.sort_by_key(|(token, _)| **token);
-        for (token, value) in values {
-            let _ = writeln!(text, "{token} = {value}");
-        }
+    for (name, value) in theme.radii().chain(theme.spaces()) {
+        values.insert(name, format!("{value}px"));
     }
-    text
+    for (name, value) in &values {
+        let name = css_name(name);
+        if Stylesheet::exported_custom_value_is_css_wide(value) {
+            return Err(format!(
+                "--{name} would act as a CSS-wide keyword on reload."
+            ));
+        }
+        let _ = writeln!(text, "  --{name}: {value};");
+    }
+    text.push_str("}\n");
+    let parsed = Stylesheet::parse(source, &text);
+    if let Some(issue) = parsed.diagnostics().last() {
+        return Err(issue.to_string());
+    }
+    if !parsed
+        .matches_root_custom_properties(values.iter().map(|(&name, value)| (name, value.as_str())))
+    {
+        return Err("the computed values would change the root declarations on reload.".into());
+    }
+    Ok(text)
 }
 
-/// Returns the theme file [`watch_theme`] watches and the theme it writes,
-/// when one is watched on this thread.
-pub(crate) fn watched() -> Option<(PathBuf, RwSignal<Theme>)> {
+fn css_name(name: &str) -> String {
+    let mut out = String::new();
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-') {
+            out.push(ch);
+        } else {
+            let _ = write!(out, "\\{:x} ", u32::from(ch));
+        }
+    }
+    out
+}
+
+pub(crate) fn watched() -> Option<PathBuf> {
     WATCHED.with(|watched| watched.borrow().clone())
 }
 
-/// Makes `report` the signal the lines a read skipped go to.
 pub(crate) fn report_to(report: RwSignal<Vec<String>>) {
     REPORT.with(|slot| *slot.borrow_mut() = Some(report));
-}
-
-/// Parses `#rrggbb` or `#rrggbbaa`.
-fn parse_color(value: &str) -> Option<Color> {
-    let hex = value.strip_prefix('#')?;
-    if !matches!(hex.len(), 6 | 8) || !hex.is_ascii() {
-        return None;
-    }
-    let channel = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).ok();
-    let alpha = if hex.len() == 8 { channel(6)? } else { 255 };
-    Some(Color::rgba(channel(0)?, channel(2)?, channel(4)?, alpha))
 }
 
 #[cfg(test)]

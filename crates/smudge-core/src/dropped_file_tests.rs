@@ -72,7 +72,7 @@ fn a_native_drop_reports_metadata_and_delivers_two_bounded_read_results() {
                 height: 20.0,
             },
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         move || {

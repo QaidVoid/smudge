@@ -7,6 +7,7 @@
 use smudge_core::geometry::{Color, Rect, Size};
 use smudge_core::reactive::{prelude::*, signal_local};
 use smudge_core::style::{Align, px};
+use smudge_core::theme::ColorScheme;
 use smudge_core::theme::{ColorToken, Theme};
 use smudge_core::widget::panel;
 use smudge_test::Harness;
@@ -249,7 +250,7 @@ fn a_theme_switch_repaints_a_label_whose_text_color_is_a_token() {
     });
     harness.frame();
 
-    harness.app().set_theme(Theme::dark());
+    harness.app().set_color_scheme(Some(ColorScheme::Dark));
     let report = harness.frame();
 
     assert_eq!(
@@ -269,7 +270,7 @@ fn a_theme_switch_repaints_a_label_whose_text_color_is_a_token() {
 fn a_default_label_paints_with_the_theme_s_text_color() {
     TextSystem::bundled_only().install();
     let mut harness = Harness::new(200.0, 100.0, 1.0, || label("Hello"));
-    harness.app().set_theme(Theme::dark());
+    harness.app().set_color_scheme(Some(ColorScheme::Dark));
     harness.frame();
 
     let mut expected = Harness::new(200.0, 100.0, 1.0, || {
@@ -285,7 +286,7 @@ fn a_theme_switch_repaints_a_default_label_and_damages_it() {
     let mut harness = Harness::new(200.0, 100.0, 1.0, || label("Hello"));
     harness.frame();
 
-    harness.app().set_theme(Theme::dark());
+    harness.app().set_color_scheme(Some(ColorScheme::Dark));
     let report = harness.frame();
 
     assert_eq!(
@@ -312,7 +313,7 @@ fn a_label_with_a_literal_text_color_ignores_a_theme_switch() {
     let mut harness = Harness::new(200.0, 100.0, 1.0, || label("Hello").text_color(LITERAL));
     harness.frame();
 
-    harness.app().set_theme(Theme::dark());
+    harness.app().set_color_scheme(Some(ColorScheme::Dark));
     let report = harness.frame();
 
     assert_eq!(

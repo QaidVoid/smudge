@@ -284,7 +284,7 @@ fn main() -> Result<(), PlatformError> {
     run_with(
         WindowOptions::new("Notes", Size::new(640.0, 480.0)),
         move || text_area(draft).placeholder("Write something"),
-        |app| app.set_theme(Theme::dark()),
+        |app| app.set_color_scheme(Some(ColorScheme::Dark)),
     )
 }
 ```

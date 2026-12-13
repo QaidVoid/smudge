@@ -11,7 +11,7 @@ use smudge_core::paint::{DisplayItem, PaintOp, PositionedGlyph};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode, TextAffinity, TextRun};
 use smudge_core::style::{WritingDirection, px};
-use smudge_core::theme::Theme;
+use smudge_core::theme::ColorScheme;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::{
@@ -704,7 +704,7 @@ fn mirrored_text_and_editing_snapshot() {
             .child(column(Rtl, "RTL paragraph", "Name / שלום"))
             .child(column(Ltr, "Auto paragraph", "Name / שלום"))
     });
-    harness.app().set_theme(Theme::light());
+    harness.app().set_color_scheme(Some(ColorScheme::Light));
     harness.app().set_writing_direction(Rtl);
     harness.settle();
     let rtl = harness

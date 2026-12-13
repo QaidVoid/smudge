@@ -252,14 +252,18 @@ fn switching_theme_recolors_highlighted_code_without_layout() {
     let mut harness = view(RwSignal::new("let answer = 42;".to_owned()), false, "rust");
     let light = Theme::light();
     let dark = Theme::dark();
-    harness.app().set_theme(light.clone());
+    harness
+        .app()
+        .set_color_scheme(Some(smudge_core::theme::ColorScheme::Light));
     harness.frame();
     assert!(
         glyphs(&mut harness)
             .iter()
             .any(|run| run.color == light.color(ColorToken::CODE_KEYWORD))
     );
-    harness.app().set_theme(dark.clone());
+    harness
+        .app()
+        .set_color_scheme(Some(smudge_core::theme::ColorScheme::Dark));
     let changed = harness.frame();
     assert!(!changed.layout_ran);
     assert!(changed.nodes_painted > 0);

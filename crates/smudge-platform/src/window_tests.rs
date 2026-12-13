@@ -35,7 +35,7 @@ fn options(clear_color: Color) -> WindowOptions {
             width: 100.0,
             height: 100.0,
         },
-        clear_color,
+        clear_color: clear_color.into(),
         ..WindowOptions::default()
     }
 }

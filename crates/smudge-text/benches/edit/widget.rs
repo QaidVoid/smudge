@@ -61,7 +61,7 @@ impl Area {
         let config = AppConfig {
             viewport: Size::new(1280.0, 800.0),
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         };
         let start = Instant::now();

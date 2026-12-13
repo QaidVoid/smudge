@@ -3,6 +3,7 @@
 //!
 //! Run with `cargo run --example lists -p smudge`.
 
+use smudge::core::theme::ColorScheme;
 use smudge::prelude::*;
 
 /// How many rows the list holds before filtering.
@@ -27,7 +28,7 @@ fn main() -> Result<(), PlatformError> {
                 width: 420.0,
                 height: 560.0,
             },
-            clear_color: Color::rgb(16, 17, 21),
+            clear_color: Color::rgb(16, 17, 21).into(),
             ..WindowOptions::default()
         },
         move || {
@@ -83,7 +84,7 @@ fn main() -> Result<(), PlatformError> {
                     .height(px(VIEW_HEIGHT)),
                 )
         },
-        |app| app.set_theme(Theme::dark()),
+        |app| app.set_color_scheme(Some(ColorScheme::Dark)),
     )
 }
 

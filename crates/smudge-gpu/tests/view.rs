@@ -72,7 +72,7 @@ fn app(blue: RwSignal<bool>, draws: Rc<Cell<u32>>, fallback: Option<Image>) -> A
         AppConfig {
             viewport: VIEWPORT,
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         move || {
@@ -161,7 +161,7 @@ fn a_gpu_view_draws_only_when_visible_through_clips_and_offsets() {
         AppConfig {
             viewport: VIEWPORT,
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         move || {

@@ -1,5 +1,6 @@
 //! Behavior tests for literal and theme-based layout spacing.
 
+use smudge_core::stylesheet::Stylesheet;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -8,7 +9,7 @@ use smudge_core::geometry::{Color, Rect, Size};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{prelude::*, signal_local};
 use smudge_core::style::{Align, Edges, Length, pct, px};
-use smudge_core::theme::{SpaceToken, Spacing, Theme};
+use smudge_core::theme::{ColorScheme, SpaceToken, Spacing};
 use smudge_core::widget::{MeasureInput, PaintCx, Widget, panel};
 use smudge_test::Harness;
 
@@ -67,12 +68,12 @@ fn changing_spacing_remeasures_only_the_leaf_using_the_changed_token() {
         calls.set(0);
     }
 
-    let mut theme = Theme::dark();
-    harness.app().set_theme(theme.clone());
+    harness.app().set_color_scheme(Some(ColorScheme::Dark));
     assert!(!harness.frame().layout_ran);
 
-    theme.space.insert(SpaceToken::SMALL.0, 10.0);
-    harness.app().set_theme(theme);
+    harness.app().add_stylesheet(Stylesheet::new().tokens(|t| {
+        t.space(SpaceToken::SMALL, 10.0);
+    }));
     assert!(harness.frame().layout_ran);
     let after = rects(&mut harness);
     assert_eq!(after[0].height(), 30.0);
@@ -96,9 +97,9 @@ fn reactive_gap_and_custom_margin_use_the_current_theme() {
             .child(panel().size(Size::new(10.0, 10.0)).margin(CUSTOM))
             .child(panel().size(Size::new(10.0, 10.0)))
     });
-    let mut theme = Theme::light();
-    theme.space.insert(CUSTOM.0, 2.0);
-    harness.app().set_theme(theme.clone());
+    harness.app().add_stylesheet(Stylesheet::new().tokens(|t| {
+        t.space(CUSTOM, 2.0);
+    }));
     harness.frame();
     assert_eq!(
         rects(&mut harness),
@@ -112,13 +113,15 @@ fn reactive_gap_and_custom_margin_use_the_current_theme() {
     assert!(harness.frame().layout_ran);
     assert_eq!(rects(&mut harness)[1].y0, 29.0);
 
-    theme.space.insert(SpaceToken::SMALL.0, 6.0);
-    harness.app().set_theme(theme.clone());
+    harness.app().add_stylesheet(Stylesheet::new().tokens(|t| {
+        t.space(SpaceToken::SMALL, 6.0);
+    }));
     assert!(!harness.frame().layout_ran);
 
-    theme.space.insert(SpaceToken::LARGE.0, 16.0);
-    theme.space.insert(CUSTOM.0, 1.0);
-    harness.app().set_theme(theme);
+    harness.app().add_stylesheet(Stylesheet::new().tokens(|t| {
+        t.space(SpaceToken::LARGE, 16.0);
+        t.space(CUSTOM, 1.0);
+    }));
     assert!(harness.frame().layout_ran);
     assert_eq!(
         rects(&mut harness),
@@ -144,13 +147,14 @@ fn theme_changes_follow_the_active_spacing_variant() {
     harness.frame();
     assert_eq!(rects(&mut harness)[1], Rect::new(8.0, 2.0, 18.0, 12.0));
 
-    let mut theme = Theme::light();
-    theme.space.insert(SpaceToken::SMALL.0, 6.0);
-    harness.app().set_theme(theme.clone());
+    harness.app().add_stylesheet(Stylesheet::new().tokens(|t| {
+        t.space(SpaceToken::SMALL, 6.0);
+    }));
     assert!(!harness.frame().layout_ran);
 
-    theme.space.insert(SpaceToken::MEDIUM.0, 10.0);
-    harness.app().set_theme(theme);
+    harness.app().add_stylesheet(Stylesheet::new().tokens(|t| {
+        t.space(SpaceToken::MEDIUM, 10.0);
+    }));
     assert!(harness.frame().layout_ran);
     assert_eq!(rects(&mut harness)[1], Rect::new(10.0, 2.0, 20.0, 12.0));
 

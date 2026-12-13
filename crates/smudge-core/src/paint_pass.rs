@@ -33,16 +33,17 @@ impl WidgetTree {
     fn sampled_text_color(&self, id: WidgetId) -> Option<ColorValue> {
         let node = self.nodes.get(id)?;
         let color = node.resolved.paint.text_color;
-        match (&node.transition, node.resolved.paint.transition) {
+        let sampled = match (&node.transition, node.resolved.paint.transition) {
             (Some(transition), Some(spring)) => transition.sample_text_color(
                 color,
-                &self.theme,
+                &node.theme,
                 self.now,
                 self.reduced_motion,
                 spring,
             ),
             _ => color,
-        }
+        };
+        sampled.map(|color| ColorValue::Literal(color.resolve(&node.theme)))
     }
 
     /// An opted-in child must repaint alongside a changing color spring.
@@ -147,12 +148,12 @@ impl WidgetTree {
             node.inner_ops.clear();
             let mut animating = false;
             if !node.clip.is_empty() {
-                self.theme.reset_consulted();
+                node.theme.reset_consulted();
                 let (style, radius_settled) = match node.transition.as_deref_mut() {
                     Some(transition) => {
                         let (moving, radius_settled) = transition.update_direction(
                             &node.resolved,
-                            &self.theme,
+                            &node.theme,
                             self.now,
                             self.reduced_motion,
                             node.resolved_direction,
@@ -187,7 +188,7 @@ impl WidgetTree {
                         style
                             .paint
                             .corner_radius
-                            .resolve(node.resolved_direction, &self.theme),
+                            .resolve(node.resolved_direction, &node.theme),
                         node.paint_rect,
                         inside,
                     )
@@ -215,7 +216,7 @@ impl WidgetTree {
                     style,
                     writing_direction: node.resolved_direction,
                     parent_text_color,
-                    theme: &self.theme,
+                    theme: &node.theme,
                     now: self
                         .now
                         .checked_duration_since(self.started)
@@ -232,7 +233,7 @@ impl WidgetTree {
                     let corners = style
                         .paint
                         .corner_radius
-                        .resolve(node.resolved_direction, &self.theme);
+                        .resolve(node.resolved_direction, &node.theme);
                     let radius = corners
                         .top_left
                         .max(corners.top_right)
@@ -257,7 +258,7 @@ impl WidgetTree {
                                 rect,
                                 radius: (radius + spread).max(0.0),
                                 blur: layer.blur,
-                                color: layer.color.resolve(&self.theme),
+                                color: layer.color.resolve(&node.theme),
                             });
                         }
                     }
@@ -265,7 +266,7 @@ impl WidgetTree {
                 node.widget.paint(&cx, &mut node.ops);
                 node.widget.paint_inside(&cx, &mut node.inner_ops);
                 animating = node.widget.animating(&cx);
-                node.uses_tokens = self.theme.consulted();
+                node.uses_tokens = node.theme.consulted();
             } else {
                 // A node that paints nothing shows no theme value, and one
                 // that fades out unseen is done fading.

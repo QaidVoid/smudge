@@ -13,7 +13,7 @@ use smudge_core::input::{InputEvent, Key, Modifiers};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode, SortDirection};
 use smudge_core::style::{Align, px};
-use smudge_core::theme::Theme;
+use smudge_core::theme::ColorScheme;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::{LabelExt, TextSystem, label};
@@ -531,7 +531,7 @@ fn a_sorted_table_with_a_selected_row_in_the_light_theme() {
     let rows = with_role(&mut harness, Role::Row);
     harness.click(middle(&rows[1]));
     harness.frame();
-    harness.app().set_theme(Theme::light());
+    harness.app().set_color_scheme(Some(ColorScheme::Light));
     harness.settle();
     harness.frame();
     insta::assert_binary_snapshot!(".png", harness.png());

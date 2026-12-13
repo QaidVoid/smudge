@@ -5,6 +5,7 @@
 //! link measures its text, so the layout never depends on the fonts
 //! installed on the machine running the tests.
 
+use smudge_core::theme::ColorScheme;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -12,7 +13,7 @@ use smudge_core::geometry::{Point, Rect, Size};
 use smudge_core::input::Key;
 use smudge_core::semantics::Role;
 use smudge_core::style::Align;
-use smudge_core::theme::{ColorToken, Theme};
+use smudge_core::theme::ColorToken;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::{TextSystem, label};
@@ -160,7 +161,7 @@ fn the_link_reports_its_role_named_by_its_text() {
 
 /// A window that shows a link the keyboard focuses, a link the pointer
 /// hovers, and a link at rest, in `theme`.
-fn states_window(theme: Theme) -> Harness {
+fn states_window(scheme: ColorScheme) -> Harness {
     TextSystem::bundled_only().install();
     let mut harness = Harness::new(200.0, 120.0, 1.0, || {
         panel().align_items(Align::Start).child(
@@ -174,7 +175,7 @@ fn states_window(theme: Theme) -> Harness {
                 .child(hyperlink("One more link", || {})),
         )
     });
-    harness.app().set_theme(theme);
+    harness.app().set_color_scheme(Some(scheme));
     harness.frame();
     harness.press_key(Key::Tab);
     let rects = node_rects(&mut harness);
@@ -187,10 +188,10 @@ fn states_window(theme: Theme) -> Harness {
 
 #[test]
 fn the_states_of_a_hyperlink_in_the_light_theme() {
-    insta::assert_binary_snapshot!(".png", states_window(Theme::light()).png());
+    insta::assert_binary_snapshot!(".png", states_window(ColorScheme::Light).png());
 }
 
 #[test]
 fn the_states_of_a_hyperlink_in_the_dark_theme() {
-    insta::assert_binary_snapshot!(".png", states_window(Theme::dark()).png());
+    insta::assert_binary_snapshot!(".png", states_window(ColorScheme::Dark).png());
 }

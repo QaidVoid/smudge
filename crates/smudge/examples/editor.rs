@@ -12,6 +12,7 @@
 //!   button for its tooltip;
 //! - with a screen reader, listen to the menus, the tabs and the controls.
 
+use smudge::core::theme::ColorScheme;
 use smudge::prelude::*;
 use smudge::widgets::{
     ContextMenuExt, TooltipExt, checkbox, dropdown, menu_bar, menu_check_item, menu_item,
@@ -36,7 +37,7 @@ fn main() -> Result<(), PlatformError> {
                 width: 900.0,
                 height: 600.0,
             },
-            clear_color: Color::rgb(16, 17, 21),
+            clear_color: Color::rgb(16, 17, 21).into(),
             ..WindowOptions::default()
         },
         move || {
@@ -221,6 +222,6 @@ fn main() -> Result<(), PlatformError> {
                         .text_color(ColorToken::TEXT_MUTED),
                 )
         },
-        |app| app.set_theme(Theme::dark()),
+        |app| app.set_color_scheme(Some(ColorScheme::Dark)),
     )
 }

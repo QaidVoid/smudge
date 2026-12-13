@@ -3,7 +3,7 @@
 use smudge_core::geometry::{Color, Point};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::px;
-use smudge_core::theme::{ColorToken, Theme};
+use smudge_core::theme::{ColorScheme, ColorToken, Theme};
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::{TextInputExt, TextSystem, text_input};
@@ -86,7 +86,7 @@ fn a_hovered_invalid_field_keeps_its_error_look_and_a_disabled_one_looks_disable
 }
 
 /// Draws a valid and an invalid field in `theme`.
-fn valid_and_invalid(theme: Theme) -> Harness {
+fn valid_and_invalid(scheme: ColorScheme) -> Harness {
     TextSystem::bundled_only().install();
     let mut harness = Harness::new(220.0, 90.0, 1.0, || {
         panel()
@@ -113,19 +113,19 @@ fn valid_and_invalid(theme: Theme) -> Harness {
                     .invalid(true),
             )
     });
-    harness.app().set_theme(theme);
+    harness.app().set_color_scheme(Some(scheme));
     harness.settle();
     harness
 }
 
 #[test]
 fn a_valid_and_an_invalid_field_in_the_light_theme() {
-    insta::assert_binary_snapshot!(".png", valid_and_invalid(Theme::light()).png());
+    insta::assert_binary_snapshot!(".png", valid_and_invalid(ColorScheme::Light).png());
 }
 
 #[test]
 fn a_valid_and_an_invalid_field_in_the_dark_theme() {
-    insta::assert_binary_snapshot!(".png", valid_and_invalid(Theme::dark()).png());
+    insta::assert_binary_snapshot!(".png", valid_and_invalid(ColorScheme::Dark).png());
 }
 
 /// The modifier of the copy, cut and paste shortcuts on this platform.

@@ -54,7 +54,7 @@ fn config() -> AppConfig {
             height: 60.0,
         },
         scale: 1.0,
-        clear_color: Color::WHITE,
+        clear_color: Color::WHITE.into(),
         repaint: RepaintMode::Damage,
     }
 }

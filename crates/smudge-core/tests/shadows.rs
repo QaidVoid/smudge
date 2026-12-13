@@ -1,5 +1,6 @@
 //! Outer shadows through the public frame pipeline, without a renderer.
 
+use smudge_core::stylesheet::Stylesheet;
 use std::rc::Rc;
 
 use smudge_core::app::{App, AppConfig, RepaintMode};
@@ -8,7 +9,7 @@ use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect, Size};
 use smudge_core::paint::{DisplayItem, PaintOp};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{Edges, Shadow, px};
-use smudge_core::theme::{ColorToken, Theme};
+use smudge_core::theme::ColorToken;
 use smudge_core::widget::{PaintCx, Widget, panel};
 
 /// A viewport large enough to keep every tested shadow away from its edges.
@@ -19,7 +20,7 @@ fn config() -> AppConfig {
             height: 180.0,
         },
         scale: 1.0,
-        clear_color: Color::WHITE,
+        clear_color: Color::WHITE.into(),
         repaint: RepaintMode::Damage,
     }
 }
@@ -209,9 +210,9 @@ fn changing_a_shadow_theme_token_repaints_without_layout() {
     });
     operations(&mut app);
     let expected = Color::rgb(170, 30, 90);
-    let mut theme = Theme::light();
-    theme.colors.insert(ColorToken::ACCENT.0, expected);
-    app.set_theme(theme);
+    app.add_stylesheet(Stylesheet::new().tokens(|t| {
+        t.color(ColorToken::ACCENT, expected);
+    }));
     assert_eq!(
         operations(&mut app),
         vec![PaintOp::Shadow {

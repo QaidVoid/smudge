@@ -1,6 +1,7 @@
 //! Modal dialogs: over the whole window, holding the pointer and the keys,
 //! and giving the focus back.
 
+use smudge_core::theme::ColorScheme;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -10,7 +11,7 @@ use smudge_core::input::{Handled, Key, Modifiers};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::style::px;
-use smudge_core::theme::{ColorToken, Theme};
+use smudge_core::theme::ColorToken;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::{TextSystem, label, text_input};
@@ -307,7 +308,7 @@ fn an_autofocused_field_in_a_dialog_keeps_the_focus_over_the_first_button() {
 }
 
 /// Draws a small form under an open dialog in `theme`.
-fn dialog_over_form(theme: Theme) -> Harness {
+fn dialog_over_form(scheme: ColorScheme) -> Harness {
     TextSystem::bundled_only().install();
     let mut harness = Harness::new(240.0, 160.0, 1.0, || {
         let open = RwSignal::new(true);
@@ -328,19 +329,19 @@ fn dialog_over_form(theme: Theme) -> Harness {
                     .child(button("Close"))
             }))
     });
-    harness.app().set_theme(theme);
+    harness.app().set_color_scheme(Some(scheme));
     harness.settle();
     harness
 }
 
 #[test]
 fn a_dialog_over_a_form_in_the_light_theme() {
-    insta::assert_binary_snapshot!(".png", dialog_over_form(Theme::light()).png());
+    insta::assert_binary_snapshot!(".png", dialog_over_form(ColorScheme::Light).png());
 }
 
 #[test]
 fn a_dialog_over_a_form_in_the_dark_theme() {
-    insta::assert_binary_snapshot!(".png", dialog_over_form(Theme::dark()).png());
+    insta::assert_binary_snapshot!(".png", dialog_over_form(ColorScheme::Dark).png());
 }
 
 #[test]

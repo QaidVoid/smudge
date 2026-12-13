@@ -21,9 +21,16 @@ use std::rc::Rc;
 
 pub(crate) mod cascade;
 mod color;
-mod media;
+pub(crate) mod media;
 mod property;
 mod selector;
+mod token_builder;
+mod tokens;
+mod value;
+mod variables;
+
+pub use token_builder::Tokens;
+pub(crate) use tokens::{default_palette, default_sheet, token_color, token_length};
 
 use media::{Media, parse_media};
 use property::{CssValue, Property, parse_css_string, parse_property};
@@ -78,12 +85,13 @@ pub(crate) struct Declaration {
     pub(crate) property: Property,
     pub(crate) value: CssValue,
     pub(crate) important: bool,
+    pub(crate) token_kind: Option<tokens::TokenKind>,
     pub(crate) source: Rc<str>,
     pub(crate) line: u32,
     pub(crate) column: u32,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Parsed {
     source_order: Vec<(Rc<str>, Rc<str>)>,
     source: Rc<str>,
@@ -628,6 +636,7 @@ impl<'a> Parser<'a> {
                     property,
                     value,
                     important,
+                    token_kind: None,
                     source: source.name.clone(),
                     line,
                     column,

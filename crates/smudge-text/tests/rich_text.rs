@@ -1,6 +1,8 @@
 //! Whole-frame behavior of the rich text paragraph, driven through the
 //! headless harness with the bundled fonts.
 
+use smudge_core::stylesheet::Stylesheet;
+use smudge_core::theme::ColorScheme;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -12,7 +14,6 @@ use smudge_core::input::{Key, Modifiers};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::style::{Align, px};
-use smudge_core::theme::Theme;
 use smudge_core::widget::panel;
 use smudge_core::window::Cursor;
 use smudge_test::Harness;
@@ -533,7 +534,7 @@ fn a_theme_switch_repaints_a_link_in_the_new_link_color_without_layout() {
     let mut harness = harness(move || Rc::from([plain("Read the "), link("guide", &shared)]));
     harness.frame();
 
-    harness.app().set_theme(Theme::dark());
+    harness.app().set_color_scheme(Some(ColorScheme::Dark));
     let report = harness.frame();
 
     assert!(
@@ -892,17 +893,17 @@ fn token_background_and_small_radius_changes_repaint_without_layout() {
     use smudge_core::theme::{ColorToken, RadiusToken};
     let spans = || decorated_spans(Some(ColorToken::SURFACE_SELECTED.into()), false);
     let mut changed = harness(spans);
-    let mut theme = Theme::light();
-    changed.app().set_theme(theme.clone());
     changed.frame();
     for (color, radius) in [
         (Color::rgb(180, 225, 245), 2.0),
         (Color::rgb(180, 225, 245), 8.0),
     ] {
         let before = changed.png();
-        theme.colors.insert(ColorToken::SURFACE_SELECTED.0, color);
-        theme.radii.insert(RadiusToken::SMALL.0, radius);
-        changed.app().set_theme(theme.clone());
+        let sheet = Stylesheet::new().tokens(|t| {
+            t.color(ColorToken::SURFACE_SELECTED, color);
+            t.radius(RadiusToken::SMALL, radius);
+        });
+        changed.app().add_stylesheet(sheet.clone());
         let report = changed.frame();
         assert!(!report.layout_ran, "background theme values only repaint");
         assert!(!report.damage.is_empty());
@@ -924,7 +925,7 @@ fn token_background_and_small_radius_changes_repaint_without_layout() {
             .collect::<Vec<_>>();
         assert_eq!(fills, [Corners::all(radius)]);
         let mut fresh = harness(spans);
-        fresh.app().set_theme(theme.clone());
+        fresh.app().add_stylesheet(sheet);
         fresh.frame();
         changed.assert_matches(&fresh);
         changed.assert_matches_full_repaint();
@@ -1274,9 +1275,9 @@ fn keyboard_focus_moves_between_link_stops_and_paints_only_their_ring() {
             .child(rich_text(move || Rc::from([link("Third", &c)])))
     });
     let ring = Color::rgb(209, 29, 177);
-    let mut theme = Theme::light();
-    theme.colors.insert("focus_ring", ring);
-    harness.app().set_theme(theme);
+    harness.app().add_stylesheet(Stylesheet::new().tokens(|t| {
+        t.color(smudge_core::theme::ColorToken::FOCUS_RING, ring);
+    }));
     harness.settle();
 
     let nodes = harness.app().semantics_nodes();

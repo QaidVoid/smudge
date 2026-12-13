@@ -1,5 +1,6 @@
 //! Headless tests for keys offered to an application before field editing.
 
+use smudge_core::theme::ColorScheme;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -484,9 +485,13 @@ fn highlights_partition_glyphs_and_theme_changes_only_repaint() {
         .iter()
         .flat_map(|run| run.glyphs.iter())
         .collect::<Vec<_>>();
-    for theme in [Theme::light(), Theme::dark(), Theme::light()] {
+    for (scheme, theme) in [
+        (ColorScheme::Light, Theme::light()),
+        (ColorScheme::Dark, Theme::dark()),
+        (ColorScheme::Light, Theme::light()),
+    ] {
         let accent = theme.color(ColorToken::ACCENT);
-        highlighted.app().set_theme(theme);
+        highlighted.app().set_color_scheme(Some(scheme));
         highlighted.frame();
         assert!(!highlighted.app().stats().layout_ran);
         let runs = area_glyphs(&mut highlighted);
@@ -705,7 +710,7 @@ fn editing_one_highlighted_paragraph_reuses_other_paragraph_runs() {
                     .collect()
             })
     });
-    harness.app().set_theme(Theme::light());
+    harness.app().set_color_scheme(Some(ColorScheme::Light));
     harness.frame();
     let before = area_glyph_handles(&mut harness);
     assert_eq!(before.len(), 3);
@@ -720,7 +725,7 @@ fn editing_one_highlighted_paragraph_reuses_other_paragraph_runs() {
     }
     let dark = Theme::dark();
     let accent = dark.color(ColorToken::ACCENT);
-    harness.app().set_theme(dark);
+    harness.app().set_color_scheme(Some(ColorScheme::Dark));
     harness.frame();
     assert!(!harness.app().stats().layout_ran);
     let themed = area_glyph_handles(&mut harness);

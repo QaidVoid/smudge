@@ -2,6 +2,7 @@
 //! tick of either costs, how a control unmounts its clock, and how
 //! reduced motion stills them.
 
+use smudge_core::theme::ColorScheme;
 use std::time::Duration;
 
 use smudge_core::element::{IntoElement, show};
@@ -10,7 +11,6 @@ use smudge_core::geometry::Size;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode, ValueRange};
 use smudge_core::style::{Align, Length, px};
-use smudge_core::theme::Theme;
 use smudge_core::widget::panel;
 use smudge_test::{FrameReport, Harness};
 use smudge_text::{TextStyle, TextSystem, label, provide_text_style};
@@ -357,7 +357,7 @@ fn a_spinner_measures_a_line_of_the_text_around_it() {
 /// A window that shows the states a progress bar and a spinner take, in
 /// `theme`, with the clock run to a fixed moment so the moving states sit
 /// where the picture says.
-fn states_window(theme: Theme) -> Harness {
+fn states_window(scheme: ColorScheme) -> Harness {
     TextSystem::bundled_only().install();
     let mut harness = Harness::new(240.0, 220.0, 1.0, || {
         panel().child(
@@ -394,7 +394,7 @@ fn states_window(theme: Theme) -> Harness {
                 ),
         )
     });
-    harness.app().set_theme(theme);
+    harness.app().set_color_scheme(Some(scheme));
     harness.frame();
     // Nine ticks of 125 milliseconds land the clock at 1.125 seconds:
     // the stripe crosses mid-track and the arc sits mid-turn, moments a
@@ -408,18 +408,18 @@ fn states_window(theme: Theme) -> Harness {
 
 #[test]
 fn the_states_of_progress_bars_in_the_light_theme() {
-    insta::assert_binary_snapshot!(".png", states_window(Theme::light()).png());
+    insta::assert_binary_snapshot!(".png", states_window(ColorScheme::Light).png());
 }
 
 #[test]
 fn the_states_of_progress_bars_in_the_dark_theme() {
-    insta::assert_binary_snapshot!(".png", states_window(Theme::dark()).png());
+    insta::assert_binary_snapshot!(".png", states_window(ColorScheme::Dark).png());
 }
 
 /// A window that shows what reduced motion leaves of a busy bar and a
 /// spinner, in `theme`, past the first flip of the pulse so the picture
 /// holds the dim phase.
-fn still_window(theme: Theme) -> Harness {
+fn still_window(scheme: ColorScheme) -> Harness {
     TextSystem::bundled_only().install();
     let mut harness = Harness::new(240.0, 80.0, 1.0, || {
         panel().child(
@@ -435,7 +435,7 @@ fn still_window(theme: Theme) -> Harness {
                 .child(spinner()),
         )
     });
-    harness.app().set_theme(theme);
+    harness.app().set_color_scheme(Some(scheme));
     harness.app().set_reduced_motion(true);
     harness.frame();
     for _ in 0..6 {
@@ -446,12 +446,12 @@ fn still_window(theme: Theme) -> Harness {
 
 #[test]
 fn reduced_motion_leaves_a_pulse_in_the_light_theme() {
-    insta::assert_binary_snapshot!(".png", still_window(Theme::light()).png());
+    insta::assert_binary_snapshot!(".png", still_window(ColorScheme::Light).png());
 }
 
 #[test]
 fn reduced_motion_leaves_a_pulse_in_the_dark_theme() {
-    insta::assert_binary_snapshot!(".png", still_window(Theme::dark()).png());
+    insta::assert_binary_snapshot!(".png", still_window(ColorScheme::Dark).png());
 }
 
 #[test]

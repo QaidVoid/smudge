@@ -71,58 +71,52 @@ fn tokens() {
 
 #[test]
 fn spacing_tokens() {
+    use smudge::core::stylesheet::Stylesheet;
+
     let form = column()
         .padding(SpaceToken::LARGE)
         .gap(SpaceToken::MEDIUM)
         .margin(SpaceToken::SMALL)
         .child(button("Save").padding_xy(Spacing::xy(SpaceToken::LARGE, px(6.0))));
 
-    let mut compact = Theme::light();
-    compact.space.insert(SpaceToken::LARGE.0, 8.0);
-    compact.space.insert(SpaceToken::MEDIUM.0, 4.0);
+    let compact = Stylesheet::new().tokens(|t| {
+        t.space(SpaceToken::LARGE, 8.0).space(SpaceToken::MEDIUM, 4.0);
+    });
 }
 
 fn theme_switch() -> Result<(), PlatformError> {
-    let options = WindowOptions::default();
     let dark = RwSignal::new(true);
     let toggle = dark.clone();
-    
     run_with(
-        options,
+        WindowOptions::default(),
         move || {
             column()
                 .background(ColorToken::SURFACE)
                 .child(button("Toggle theme").on_press(move || toggle.update(|d| *d = !*d)))
         },
         move |app| {
-            app.bind_theme(move || if dark.get() { Theme::dark() } else { Theme::light() });
+            app.bind_color_scheme(move || Some(if dark.get() {
+                ColorScheme::Dark
+            } else {
+                ColorScheme::Light
+            }));
         },
     )?;
     Ok(())
 }
 
-fn follow_preference() -> Result<(), PlatformError> {
-    let mut light = Theme::light();
-    light.colors.insert(ColorToken::ACCENT.0, Color::hsl(155.0, 0.63, 0.38));
-    let mut dark = Theme::dark();
-    dark.colors.insert(ColorToken::ACCENT.0, Color::hsl(155.0, 0.63, 0.52));
-    let options = WindowOptions::default();
+fn follow_preference(app: &mut smudge::core::app::App) {
+    use smudge::core::stylesheet::Stylesheet;
 
-    run_with(
-        options,
-        || {
-            panel()
-                .padding(px(12.0))
-                .border(2.0)
-                .border_color(ColorToken::ACCENT)
-                .child(label("Saved"))
-        },
-        move |app| {
-            app.set_color_scheme(ColorScheme::Dark);
-            app.follow_color_scheme(light, Color::WHITE, dark, Color::rgb(20, 22, 26));
-        },
-    )?;
-    Ok(())
+    let palette = Stylesheet::new()
+        .tokens(|t| {
+            t.color(ColorToken::ACCENT, Color::hsl(155.0, 0.63, 0.38));
+        })
+        .tokens_for(ColorScheme::Dark, |t| {
+            t.color(ColorToken::ACCENT, Color::hsl(155.0, 0.63, 0.52))
+                .color(ColorToken::WINDOW, Color::rgb(20, 22, 26));
+        });
+    app.add_stylesheet(palette);
 }
 
 #[test]

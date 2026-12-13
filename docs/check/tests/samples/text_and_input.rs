@@ -480,7 +480,7 @@ mod enter_in_a_dialog_stays_in_the_dialog {
             AppConfig {
                 viewport: Size { width: 240.0, height: 120.0 },
                 scale: 1.0,
-                clear_color: Color::WHITE,
+                clear_color: Color::WHITE.into(),
                 repaint: RepaintMode::Damage,
             },
             move || {

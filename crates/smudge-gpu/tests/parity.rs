@@ -358,7 +358,7 @@ fn both_renderers_draw_the_feature_subset_within_the_calibrated_tolerances() {
                 AppConfig {
                     viewport: VIEWPORT,
                     scale,
-                    clear_color: Color::WHITE,
+                    clear_color: Color::WHITE.into(),
                     repaint: RepaintMode::Full,
                 },
                 build,
@@ -672,7 +672,7 @@ fn an_evicted_image_uploads_again_and_renders_identically() {
     let config = || AppConfig {
         viewport: VIEWPORT,
         scale: 1.0,
-        clear_color: Color::WHITE,
+        clear_color: Color::WHITE.into(),
         repaint: RepaintMode::Full,
     };
     let (width, height) = (VIEWPORT.width as u32, VIEWPORT.height as u32);
@@ -853,7 +853,7 @@ fn an_image_wider_than_the_gpu_atlas_draws_downscaled() {
     let config = AppConfig {
         viewport: VIEWPORT,
         scale: 1.0,
-        clear_color: Color::WHITE,
+        clear_color: Color::WHITE.into(),
         repaint: RepaintMode::Full,
     };
     let mut app = App::new(config, move || {
@@ -987,7 +987,7 @@ fn assert_images_drawn<E: smudge_core::element::IntoElement + 'static>(
     let config = AppConfig {
         viewport: VIEWPORT,
         scale: 1.0,
-        clear_color: Color::WHITE,
+        clear_color: Color::WHITE.into(),
         repaint: RepaintMode::Full,
     };
     let mut app = App::new(config, scene);

@@ -64,6 +64,7 @@ use std::rc::{Rc, Weak};
 use crate::geometry::{Point, Size};
 use crate::reactive::{Owner, RwSignal, prelude::*, runtime};
 use crate::style::WritingDirection;
+use crate::theme::ColorScheme;
 
 /// The edge or corner of a window that an interactive resize pulls.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -395,6 +396,22 @@ pub fn reduced_motion() -> bool {
     book.reduced_motion.get()
 }
 
+/// Reads the effective color scheme and reruns bindings when it changes.
+/// With no live application it reads as light.
+pub fn color_scheme() -> ColorScheme {
+    running_book().map_or(ColorScheme::Light, |book| {
+        let signal = book.borrow().color_scheme.clone();
+        signal.get()
+    })
+}
+
+pub(crate) fn set_color_scheme(book: &Rc<RefCell<WindowBook>>, scheme: ColorScheme) {
+    let signal = book.borrow().color_scheme.clone();
+    if signal.read(|previous| *previous != scheme) {
+        signal.set(scheme);
+    }
+}
+
 /// Appends `command` to the command queue of the application the running
 /// code belongs to, or drops it when no live application is above the code.
 fn queue(command: WindowCommand) {
@@ -485,17 +502,19 @@ pub(crate) fn take_commands(book: &Rc<RefCell<WindowBook>>) -> Vec<WindowCommand
 
 /// Creates the book of a new application with signals that live under its root.
 pub(crate) fn new_book(root: &Owner, scale: f32) -> Rc<RefCell<WindowBook>> {
-    let (size, position, maximized, focused, reduced_motion, scale, direction) = root.with(|| {
-        (
-            RwSignal::new(Size::default()),
-            RwSignal::new(None),
-            RwSignal::new(false),
-            RwSignal::new(true),
-            RwSignal::new(false),
-            RwSignal::new(scale),
-            RwSignal::new(WritingDirection::default()),
-        )
-    });
+    let (size, position, maximized, focused, reduced_motion, color_scheme, scale, direction) = root
+        .with(|| {
+            (
+                RwSignal::new(Size::default()),
+                RwSignal::new(None),
+                RwSignal::new(false),
+                RwSignal::new(true),
+                RwSignal::new(false),
+                RwSignal::new(ColorScheme::Light),
+                RwSignal::new(scale),
+                RwSignal::new(WritingDirection::default()),
+            )
+        });
     Rc::new(RefCell::new(WindowBook {
         commands: Vec::new(),
         title: None,
@@ -505,6 +524,7 @@ pub(crate) fn new_book(root: &Owner, scale: f32) -> Rc<RefCell<WindowBook>> {
         maximized,
         focused,
         reduced_motion,
+        color_scheme,
         read_reduced_motion: Cell::new(false),
         scale,
         direction,
@@ -537,6 +557,7 @@ pub(crate) struct WindowBook {
     /// [`App::set_reduced_motion`](crate::app::App::set_reduced_motion)
     /// last set it. A binding that reads it runs again when it flips.
     reduced_motion: RwSignal<bool>,
+    color_scheme: RwSignal<ColorScheme>,
     /// Whether a widget has read the reduced-motion preference.
     pub(crate) read_reduced_motion: Cell<bool>,
     /// The physical pixels per logical pixel the window last reported.

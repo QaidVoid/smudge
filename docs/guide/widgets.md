@@ -479,7 +479,7 @@ Seeking before the end releases `follow_end`. Seeking to the end does not enable
 
 ## Canvas
 
-`canvas(draw)` draws whatever its closure paints: lines, curves and shapes, rectangles and text, in its own coordinates, with the origin at the top left of its content box. The closure runs again when a signal it read changes, or when the canvas moves or resizes, so a selection box, a grid or a gizmo follows its state. `painter.theme()` gives the window's theme, so a canvas can draw in its tokens' colors, and a canvas that asked for it draws again when the theme changes:
+`canvas(draw)` draws whatever its closure paints: lines, curves and shapes, rectangles and text, in its own coordinates, with the origin at the top left of its content box. The closure runs again when a signal it read changes, or when the canvas moves or resizes, so a selection box, a grid or a gizmo follows its state. `painter.theme()` gives the canvas's token scope, so a canvas can draw in its local colors and draw again when that scope changes:
 
 ```rust
 use smudge::core::path::{Dash, LineCap};

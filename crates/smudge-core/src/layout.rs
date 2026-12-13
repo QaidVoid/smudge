@@ -802,7 +802,7 @@ impl WidgetTree {
                     current
                         .paint
                         .corner_radius
-                        .resolve(node.resolved_direction, &self.theme),
+                        .resolve(node.resolved_direction, &node.theme),
                     paint_rect,
                     inset(paint_rect, layout.border),
                 )

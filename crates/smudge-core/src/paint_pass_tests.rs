@@ -563,7 +563,7 @@ fn an_overlay_root_does_not_read_its_hosts_text_color() {
 #[test]
 fn clipped_nodes_do_not_resolve_parent_colors_before_they_paint() {
     use crate::animation::Spring;
-    use crate::theme::{ColorToken, Theme};
+    use crate::theme::ColorToken;
 
     let custom = ColorToken("baseline-hidden-parent-text");
     let red = Color::rgb(180, 30, 55);
@@ -583,9 +583,13 @@ fn clipped_nodes_do_not_resolve_parent_colors_before_they_paint() {
         "the hidden subtree never paints"
     );
 
-    let mut theme = Theme::light();
-    theme.colors.insert(custom.0, red);
-    tree.set_theme(theme);
+    let slot = tree.reserve_app_stylesheet();
+    tree.replace_app_stylesheet(
+        slot,
+        crate::stylesheet::Stylesheet::new().tokens(|t| {
+            t.color(custom, red);
+        }),
+    );
     tree.apply_layout(parent, |layout| layout.hidden = false);
     tree.layout(VIEWPORT);
     paint_frame(&mut tree, &mut damage);

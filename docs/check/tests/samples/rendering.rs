@@ -19,19 +19,19 @@ use smudge::prelude::*;
 fn main() -> Result<(), PlatformError> {
     run_with(
         WindowOptions {
-            clear_color: Color::rgb(16, 17, 21),
+            clear_color: Color::rgb(16, 17, 21).into(),
             ..WindowOptions::new("Notes", Size::new(640.0, 480.0))
         },
         || label("Hello"),
-        |app| app.set_theme(Theme::dark()),
+        |app| app.set_color_scheme(Some(ColorScheme::Dark)),
     )
 }
 
-fn bind_theme() -> Result<(), PlatformError> {
+fn override_color_scheme() -> Result<(), PlatformError> {
     let options = WindowOptions::default();
     let build = || label("Hello");
     run_with(options, build, |app| {
-        app.bind_theme(|| Theme::dark());
+        app.set_color_scheme(Some(ColorScheme::Dark));
     })?;
     Ok(())
 }
@@ -396,7 +396,7 @@ mod app_state {
         let snapshot = Rc::new(RefCell::new(None));
         let observed = Rc::clone(&snapshot);
         let mut app = App::new(
-            AppConfig { viewport: options.size, scale: 1.0, clear_color: Color::WHITE, repaint: RepaintMode::Damage },
+            AppConfig { viewport: options.size, scale: 1.0, clear_color: Color::WHITE.into(), repaint: RepaintMode::Damage },
             move || workspace(loaded, move |value| *observed.borrow_mut() = Some(value)),
         );
         let reported = WindowState::default().with_size(options.size).with_position(options.position).with_maximized(true);

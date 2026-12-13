@@ -548,7 +548,7 @@ fn text_lands_where_the_cpu_renderer_draws_it() {
                 height: 40.0,
             },
             scale: 2.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Full,
         },
         || label("Smudge"),
@@ -632,7 +632,7 @@ fn mono_on_both(
                 height: 40.0,
             },
             scale: 2.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Full,
         },
         move || {
@@ -710,7 +710,7 @@ fn an_italic_slant_axis_matches_the_cpu() {
                 height: 90.0,
             },
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Full,
         },
         || {

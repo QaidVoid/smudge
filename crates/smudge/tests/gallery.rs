@@ -10,6 +10,7 @@
 #[path = "../examples/gallery/view.rs"]
 mod view;
 
+use smudge_core::theme::ColorScheme;
 use std::time::Duration;
 
 use insta::assert_binary_snapshot;
@@ -29,7 +30,7 @@ const SECTION_WIDTH: f32 = 560.0;
 /// with two more frames, which lazy rows need to mount.
 fn mount(
     state: &Gallery,
-    theme: Theme,
+    theme: ColorScheme,
     width: f32,
     height: f32,
     content: impl Fn(&Gallery) -> Element<Panel>,
@@ -42,7 +43,7 @@ fn mount(
             .background(ColorToken::SURFACE)
             .child(content(state))
     });
-    harness.app().set_theme(theme);
+    harness.app().set_color_scheme(Some(theme));
     harness.frame();
     harness.press_key(Key::Tab);
     harness.frame();
@@ -53,7 +54,7 @@ fn mount(
 /// Renders one section of `state` under `theme` and returns its PNG.
 fn section_png(
     state: &Gallery,
-    theme: Theme,
+    theme: ColorScheme,
     height: f32,
     content: impl Fn(&Gallery) -> Element<Panel>,
 ) -> Vec<u8> {
@@ -64,13 +65,13 @@ fn section_png(
 /// theme, so the center of its ink is the thing a proof presses.
 fn specimen_harness(
     state: &Gallery,
-    theme: Theme,
+    theme: ColorScheme,
     width: f32,
     height: f32,
     content: impl Fn(&Gallery) -> Element<Panel>,
 ) -> Harness {
     TextSystem::bundled_only().install();
-    let clear = if theme == Theme::dark() {
+    let clear = if theme == ColorScheme::Dark {
         Color::rgb(30, 30, 30)
     } else {
         Color::rgb(255, 255, 255)
@@ -82,14 +83,14 @@ fn specimen_harness(
             .background(ColorToken::SURFACE)
             .child(column().padding(px(16.0)).child(content(state)))
     });
-    harness.app().set_theme(theme);
+    harness.app().set_color_scheme(Some(theme));
     harness.frame();
     harness
 }
 
 /// The premultiplied surface color a theme paints behind everything.
-fn surface_color(theme: Theme) -> [u8; 4] {
-    if theme == Theme::dark() {
+fn surface_color(theme: ColorScheme) -> [u8; 4] {
+    if theme == ColorScheme::Dark {
         [30, 30, 30, 255]
     } else {
         [255, 255, 255, 255]
@@ -98,7 +99,7 @@ fn surface_color(theme: Theme) -> [u8; 4] {
 
 /// Asserts that ink covers pixels outside `anchor`, which an open popup
 /// or a shown tooltip leaves over the themed surface.
-fn assert_overlay_outside(harness: &Harness, anchor: Rect, theme: Theme) {
+fn assert_overlay_outside(harness: &Harness, anchor: Rect, theme: ColorScheme) {
     let surface = surface_color(theme);
     let mut outside = 0;
     for y in 0..800_u32 {
@@ -151,7 +152,7 @@ fn the_text_section_in_the_light_theme() {
     let state = Gallery::new();
     assert_binary_snapshot!(
         ".png",
-        section_png(&state, Theme::light(), 580.0, view::text_section)
+        section_png(&state, ColorScheme::Light, 580.0, view::text_section)
     );
 }
 
@@ -160,7 +161,7 @@ fn the_text_section_in_the_dark_theme() {
     let state = Gallery::new();
     assert_binary_snapshot!(
         ".png",
-        section_png(&state, Theme::dark(), 580.0, view::text_section)
+        section_png(&state, ColorScheme::Dark, 580.0, view::text_section)
     );
 }
 
@@ -169,7 +170,7 @@ fn the_buttons_section_in_the_light_theme() {
     let state = Gallery::new();
     assert_binary_snapshot!(
         ".png",
-        section_png(&state, Theme::light(), 180.0, view::buttons_section)
+        section_png(&state, ColorScheme::Light, 180.0, view::buttons_section)
     );
 }
 
@@ -178,7 +179,7 @@ fn the_buttons_section_in_the_dark_theme() {
     let state = Gallery::new();
     assert_binary_snapshot!(
         ".png",
-        section_png(&state, Theme::dark(), 180.0, view::buttons_section)
+        section_png(&state, ColorScheme::Dark, 180.0, view::buttons_section)
     );
 }
 
@@ -187,7 +188,7 @@ fn the_toggles_section_in_the_light_theme() {
     let state = Gallery::new();
     assert_binary_snapshot!(
         ".png",
-        section_png(&state, Theme::light(), 440.0, view::toggles_section)
+        section_png(&state, ColorScheme::Light, 440.0, view::toggles_section)
     );
 }
 
@@ -196,7 +197,7 @@ fn the_toggles_section_in_the_dark_theme() {
     let state = Gallery::new();
     assert_binary_snapshot!(
         ".png",
-        section_png(&state, Theme::dark(), 440.0, view::toggles_section)
+        section_png(&state, ColorScheme::Dark, 440.0, view::toggles_section)
     );
 }
 
@@ -205,7 +206,7 @@ fn the_values_section_in_the_light_theme() {
     let state = Gallery::new();
     let mut harness = mount(
         &state,
-        Theme::light(),
+        ColorScheme::Light,
         SECTION_WIDTH,
         390.0,
         view::values_section,
@@ -219,7 +220,7 @@ fn the_values_section_in_the_dark_theme() {
     let state = Gallery::new();
     let mut harness = mount(
         &state,
-        Theme::dark(),
+        ColorScheme::Dark,
         SECTION_WIDTH,
         390.0,
         view::values_section,
@@ -240,7 +241,7 @@ fn the_choosers_section_in_the_light_theme() {
     let state = Gallery::new();
     assert_binary_snapshot!(
         ".png",
-        section_png(&state, Theme::light(), 190.0, view::choosers_section)
+        section_png(&state, ColorScheme::Light, 190.0, view::choosers_section)
     );
 }
 
@@ -249,7 +250,7 @@ fn the_choosers_section_in_the_dark_theme() {
     let state = Gallery::new();
     assert_binary_snapshot!(
         ".png",
-        section_png(&state, Theme::dark(), 190.0, view::choosers_section)
+        section_png(&state, ColorScheme::Dark, 190.0, view::choosers_section)
     );
 }
 
@@ -259,7 +260,7 @@ fn the_overlays_section_in_the_light_theme() {
     seed_toasts(&state);
     assert_binary_snapshot!(
         ".png",
-        section_png(&state, Theme::light(), 465.0, view::overlays_section)
+        section_png(&state, ColorScheme::Light, 465.0, view::overlays_section)
     );
 }
 
@@ -269,7 +270,7 @@ fn the_overlays_section_in_the_dark_theme() {
     seed_toasts(&state);
     assert_binary_snapshot!(
         ".png",
-        section_png(&state, Theme::dark(), 465.0, view::overlays_section)
+        section_png(&state, ColorScheme::Dark, 465.0, view::overlays_section)
     );
 }
 
@@ -278,7 +279,7 @@ fn the_lists_section_in_the_light_theme() {
     let state = Gallery::new();
     assert_binary_snapshot!(
         ".png",
-        section_png(&state, Theme::light(), 815.0, view::lists_section)
+        section_png(&state, ColorScheme::Light, 815.0, view::lists_section)
     );
 }
 
@@ -287,7 +288,7 @@ fn the_lists_section_in_the_dark_theme() {
     let state = Gallery::new();
     assert_binary_snapshot!(
         ".png",
-        section_png(&state, Theme::dark(), 815.0, view::lists_section)
+        section_png(&state, ColorScheme::Dark, 815.0, view::lists_section)
     );
 }
 
@@ -296,7 +297,7 @@ fn the_layout_section_in_the_light_theme() {
     let state = Gallery::new();
     assert_binary_snapshot!(
         ".png",
-        section_png(&state, Theme::light(), 595.0, view::layout_section)
+        section_png(&state, ColorScheme::Light, 595.0, view::layout_section)
     );
 }
 
@@ -305,7 +306,7 @@ fn the_layout_section_in_the_dark_theme() {
     let state = Gallery::new();
     assert_binary_snapshot!(
         ".png",
-        section_png(&state, Theme::dark(), 595.0, view::layout_section)
+        section_png(&state, ColorScheme::Dark, 595.0, view::layout_section)
     );
 }
 
@@ -314,7 +315,7 @@ fn the_images_section_in_the_light_theme() {
     let state = Gallery::new();
     assert_binary_snapshot!(
         ".png",
-        section_png(&state, Theme::light(), 185.0, view::images_section)
+        section_png(&state, ColorScheme::Light, 185.0, view::images_section)
     );
 }
 
@@ -323,7 +324,7 @@ fn the_images_section_in_the_dark_theme() {
     let state = Gallery::new();
     assert_binary_snapshot!(
         ".png",
-        section_png(&state, Theme::dark(), 185.0, view::images_section)
+        section_png(&state, ColorScheme::Dark, 185.0, view::images_section)
     );
 }
 
@@ -332,7 +333,7 @@ fn the_text_section_in_the_right_to_left_light_theme() {
     let state = Gallery::new();
     let mut harness = mount(
         &state,
-        Theme::light(),
+        ColorScheme::Light,
         SECTION_WIDTH,
         580.0,
         view::text_section,
@@ -349,7 +350,7 @@ fn the_text_section_in_the_right_to_left_dark_theme() {
     let state = Gallery::new();
     let mut harness = mount(
         &state,
-        Theme::dark(),
+        ColorScheme::Dark,
         SECTION_WIDTH,
         580.0,
         view::text_section,
@@ -364,18 +365,25 @@ fn the_text_section_in_the_right_to_left_dark_theme() {
 #[test]
 fn an_open_menu_in_the_light_theme() {
     let state = Gallery::new();
-    let mut harness = specimen_harness(&state, Theme::light(), 320.0, 205.0, view::menu_specimen);
+    let mut harness = specimen_harness(
+        &state,
+        ColorScheme::Light,
+        320.0,
+        205.0,
+        view::menu_specimen,
+    );
     let anchor = press_center(&mut harness);
-    assert_overlay_outside(&harness, anchor, Theme::light());
+    assert_overlay_outside(&harness, anchor, ColorScheme::Light);
     assert_binary_snapshot!(".png", harness.png());
 }
 
 #[test]
 fn an_open_menu_in_the_dark_theme() {
     let state = Gallery::new();
-    let mut harness = specimen_harness(&state, Theme::dark(), 320.0, 205.0, view::menu_specimen);
+    let mut harness =
+        specimen_harness(&state, ColorScheme::Dark, 320.0, 205.0, view::menu_specimen);
     let anchor = press_center(&mut harness);
-    assert_overlay_outside(&harness, anchor, Theme::dark());
+    assert_overlay_outside(&harness, anchor, ColorScheme::Dark);
     assert_binary_snapshot!(".png", harness.png());
 }
 
@@ -384,60 +392,88 @@ fn an_open_dropdown_in_the_light_theme() {
     let state = Gallery::new();
     let mut harness = specimen_harness(
         &state,
-        Theme::light(),
+        ColorScheme::Light,
         320.0,
         165.0,
         view::dropdown_specimen,
     );
     let anchor = press_center(&mut harness);
-    assert_overlay_outside(&harness, anchor, Theme::light());
+    assert_overlay_outside(&harness, anchor, ColorScheme::Light);
     assert_binary_snapshot!(".png", harness.png());
 }
 
 #[test]
 fn an_open_dropdown_in_the_dark_theme() {
     let state = Gallery::new();
-    let mut harness =
-        specimen_harness(&state, Theme::dark(), 320.0, 165.0, view::dropdown_specimen);
+    let mut harness = specimen_harness(
+        &state,
+        ColorScheme::Dark,
+        320.0,
+        165.0,
+        view::dropdown_specimen,
+    );
     let anchor = press_center(&mut harness);
-    assert_overlay_outside(&harness, anchor, Theme::dark());
+    assert_overlay_outside(&harness, anchor, ColorScheme::Dark);
     assert_binary_snapshot!(".png", harness.png());
 }
 
 #[test]
 fn an_open_color_picker_in_the_light_theme() {
     let state = Gallery::new();
-    let mut harness = specimen_harness(&state, Theme::light(), 340.0, 420.0, view::color_specimen);
+    let mut harness = specimen_harness(
+        &state,
+        ColorScheme::Light,
+        340.0,
+        420.0,
+        view::color_specimen,
+    );
     let anchor = press_center(&mut harness);
-    assert_overlay_outside(&harness, anchor, Theme::light());
+    assert_overlay_outside(&harness, anchor, ColorScheme::Light);
     assert_binary_snapshot!(".png", harness.png());
 }
 
 #[test]
 fn an_open_color_picker_in_the_dark_theme() {
     let state = Gallery::new();
-    let mut harness = specimen_harness(&state, Theme::dark(), 340.0, 420.0, view::color_specimen);
+    let mut harness = specimen_harness(
+        &state,
+        ColorScheme::Dark,
+        340.0,
+        420.0,
+        view::color_specimen,
+    );
     let anchor = press_center(&mut harness);
-    assert_overlay_outside(&harness, anchor, Theme::dark());
+    assert_overlay_outside(&harness, anchor, ColorScheme::Dark);
     assert_binary_snapshot!(".png", harness.png());
 }
 
 #[test]
 fn a_shown_tooltip_in_the_light_theme() {
     let state = Gallery::new();
-    let mut harness =
-        specimen_harness(&state, Theme::light(), 420.0, 105.0, view::tooltip_specimen);
+    let mut harness = specimen_harness(
+        &state,
+        ColorScheme::Light,
+        420.0,
+        105.0,
+        view::tooltip_specimen,
+    );
     let anchor = show_tooltip(&mut harness);
-    assert_overlay_outside(&harness, anchor, Theme::light());
+    assert_overlay_outside(&harness, anchor, ColorScheme::Light);
     assert_binary_snapshot!(".png", harness.png());
 }
 
 #[test]
 fn a_shown_tooltip_in_the_dark_theme() {
     let state = Gallery::new();
-    let mut harness = specimen_harness(&state, Theme::dark(), 420.0, 105.0, view::tooltip_specimen);
+    let mut harness = specimen_harness(
+        &state,
+        ColorScheme::Dark,
+        420.0,
+        105.0,
+        view::tooltip_specimen,
+    );
     let anchor = show_tooltip(&mut harness);
-    assert_overlay_outside(&harness, anchor, Theme::dark());
+    assert_overlay_outside(&harness, anchor, ColorScheme::Dark);
     assert_binary_snapshot!(".png", harness.png());
 }
 
@@ -458,18 +494,30 @@ fn show_tooltip(harness: &mut Harness) -> Rect {
 #[test]
 fn an_open_dialog_in_the_light_theme() {
     let state = Gallery::new();
-    let mut harness = specimen_harness(&state, Theme::light(), 480.0, 280.0, view::dialog_specimen);
+    let mut harness = specimen_harness(
+        &state,
+        ColorScheme::Light,
+        480.0,
+        280.0,
+        view::dialog_specimen,
+    );
     let anchor = press_center(&mut harness);
-    assert_overlay_outside(&harness, anchor, Theme::light());
+    assert_overlay_outside(&harness, anchor, ColorScheme::Light);
     assert_binary_snapshot!(".png", harness.png());
 }
 
 #[test]
 fn an_open_dialog_in_the_dark_theme() {
     let state = Gallery::new();
-    let mut harness = specimen_harness(&state, Theme::dark(), 480.0, 280.0, view::dialog_specimen);
+    let mut harness = specimen_harness(
+        &state,
+        ColorScheme::Dark,
+        480.0,
+        280.0,
+        view::dialog_specimen,
+    );
     let anchor = press_center(&mut harness);
-    assert_overlay_outside(&harness, anchor, Theme::dark());
+    assert_overlay_outside(&harness, anchor, ColorScheme::Dark);
     assert_binary_snapshot!(".png", harness.png());
 }
 
@@ -479,10 +527,10 @@ const PAGE_HEIGHT: f32 = 4200.0;
 
 /// Mounts the whole gallery page under one theme and lets its lazy rows
 /// and views settle.
-fn page_mount(state: &Gallery, theme: Theme) -> Harness {
+fn page_mount(state: &Gallery, theme: ColorScheme) -> Harness {
     TextSystem::bundled_only().install();
     let mut harness = Harness::new(PAGE_WIDTH, PAGE_HEIGHT, 1.0, || view::gallery_page(state));
-    harness.app().set_theme(theme);
+    harness.app().set_color_scheme(Some(theme));
     harness.frame();
     harness.frame();
     harness
@@ -494,12 +542,12 @@ fn switching_the_theme_repaints_exactly_what_a_fresh_mount_paints() {
     TextSystem::bundled_only().install();
     let dark = state.dark.clone();
     let mut harness = Harness::new(PAGE_WIDTH, PAGE_HEIGHT, 1.0, || view::gallery_page(&state));
-    harness.app().bind_theme(move || {
-        if dark.get() {
-            Theme::dark()
+    harness.app().bind_color_scheme(move || {
+        Some(if dark.get() {
+            ColorScheme::Dark
         } else {
-            Theme::light()
-        }
+            ColorScheme::Light
+        })
     });
     harness.frame();
 
@@ -511,7 +559,7 @@ fn switching_the_theme_repaints_exactly_what_a_fresh_mount_paints() {
         "a theme switch damages something"
     );
     harness.assert_matches_full_repaint();
-    harness.assert_matches(&page_mount(&state, Theme::dark()));
+    harness.assert_matches(&page_mount(&state, ColorScheme::Dark));
 
     state.dark.set(false);
     let back = harness.frame();
@@ -521,7 +569,7 @@ fn switching_the_theme_repaints_exactly_what_a_fresh_mount_paints() {
         "a theme switch back damages something"
     );
     harness.assert_matches_full_repaint();
-    harness.assert_matches(&page_mount(&state, Theme::light()));
+    harness.assert_matches(&page_mount(&state, ColorScheme::Light));
 }
 
 #[test]
@@ -529,7 +577,7 @@ fn switching_the_direction_repaints_exactly_what_a_fresh_mount_paints() {
     let state = Gallery::new();
     TextSystem::bundled_only().install();
     let mut harness = Harness::new(PAGE_WIDTH, PAGE_HEIGHT, 1.0, || view::gallery_page(&state));
-    harness.app().set_theme(Theme::light());
+    harness.app().set_color_scheme(Some(ColorScheme::Light));
     harness.frame();
     harness.frame();
 
@@ -542,7 +590,7 @@ fn switching_the_direction_repaints_exactly_what_a_fresh_mount_paints() {
     );
     harness.assert_matches_full_repaint();
 
-    harness.assert_matches(&page_mount(&state, Theme::light()));
+    harness.assert_matches(&page_mount(&state, ColorScheme::Light));
 }
 
 #[test]
@@ -550,7 +598,7 @@ fn clicking_a_gallery_toggle_leaves_the_other_toggles_unchanged() {
     let state = Gallery::new();
     let mut harness = mount(
         &state,
-        Theme::light(),
+        ColorScheme::Light,
         SECTION_WIDTH,
         440.0,
         view::toggles_section,
@@ -600,7 +648,7 @@ fn bound_mutations_repaint_exactly_what_a_full_repaint_paints() {
     let state = Gallery::new();
     let mut harness = mount(
         &state,
-        Theme::light(),
+        ColorScheme::Light,
         SECTION_WIDTH,
         440.0,
         view::toggles_section,
@@ -638,7 +686,7 @@ fn folding_a_section_relays_out_and_matches_a_full_repaint() {
     let state = Gallery::new();
     let mut harness = mount(
         &state,
-        Theme::light(),
+        ColorScheme::Light,
         SECTION_WIDTH,
         815.0,
         view::lists_section,
@@ -658,7 +706,7 @@ fn the_values_section_paints_the_same_pixels_on_two_mounts() {
     let first = Gallery::new();
     let one = mount(
         &first,
-        Theme::light(),
+        ColorScheme::Light,
         SECTION_WIDTH,
         390.0,
         view::values_section,
@@ -666,7 +714,7 @@ fn the_values_section_paints_the_same_pixels_on_two_mounts() {
     let second = Gallery::new();
     let two = mount(
         &second,
-        Theme::light(),
+        ColorScheme::Light,
         SECTION_WIDTH,
         390.0,
         view::values_section,
@@ -679,7 +727,7 @@ fn the_spinner_rides_the_harness_clock() {
     let state = Gallery::new();
     let mut harness = mount(
         &state,
-        Theme::light(),
+        ColorScheme::Light,
         SECTION_WIDTH,
         390.0,
         view::values_section,
@@ -698,7 +746,7 @@ fn the_text_sections_first_tab_stops_at_its_link_then_the_name_field() {
     let state = Gallery::new();
     let mut harness = mount(
         &state,
-        Theme::light(),
+        ColorScheme::Light,
         SECTION_WIDTH,
         580.0,
         view::text_section,
@@ -730,7 +778,7 @@ fn the_asymmetric_values_in_the_right_to_left_light_theme() {
     let state = Gallery::new();
     let mut harness = mount(
         &state,
-        Theme::light(),
+        ColorScheme::Light,
         SECTION_WIDTH,
         390.0,
         view::values_section,
@@ -746,13 +794,14 @@ fn the_asymmetric_values_in_the_right_to_left_light_theme() {
 #[test]
 fn a_start_aligned_menu_in_the_right_to_left_dark_theme() {
     let state = Gallery::new();
-    let mut harness = specimen_harness(&state, Theme::dark(), 320.0, 205.0, view::menu_specimen);
+    let mut harness =
+        specimen_harness(&state, ColorScheme::Dark, 320.0, 205.0, view::menu_specimen);
     harness
         .app()
         .set_writing_direction(WritingDirection::RightToLeft);
     harness.frame();
     let anchor = press_center(&mut harness);
-    assert_overlay_outside(&harness, anchor, Theme::dark());
+    assert_overlay_outside(&harness, anchor, ColorScheme::Dark);
     harness.assert_matches_full_repaint();
     assert_binary_snapshot!(".png", harness.png());
 }

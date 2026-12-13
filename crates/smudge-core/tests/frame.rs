@@ -26,7 +26,7 @@ fn config(repaint: RepaintMode) -> AppConfig {
     AppConfig {
         viewport: VIEWPORT,
         scale: 1.0,
-        clear_color: Color::WHITE,
+        clear_color: Color::WHITE.into(),
         repaint,
     }
 }

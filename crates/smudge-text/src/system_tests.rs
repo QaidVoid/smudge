@@ -560,7 +560,7 @@ fn font_diagnostic_subprocess_probe() {
                     height: 36.0,
                 },
                 scale: 1.0,
-                clear_color: Color::WHITE,
+                clear_color: Color::WHITE.into(),
                 repaint: RepaintMode::Damage,
             },
             || label("explicit family").family(FontFamily::named("Noto Sans")),

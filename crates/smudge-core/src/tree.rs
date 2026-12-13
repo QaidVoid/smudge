@@ -26,7 +26,7 @@ use crate::semantics::{
     A11yChanges, Checked, Role, Semantics, SemanticsNode, SortDirection, ValueRange,
 };
 use crate::style::{Display, LayoutProps, PaintProps, PropSet, Style, WritingDirection};
-use crate::theme::Theme;
+use crate::theme::{ColorScheme, ColorValue, Theme};
 use crate::variants::{Variants, resolve};
 use crate::widget::{AvailableSpace, MeasureInput, Widget};
 
@@ -195,6 +195,7 @@ struct Node {
     /// Whether the widget's last paint resolved a value from the theme, so a
     /// theme switch repaints the node.
     uses_tokens: bool,
+    theme: Theme,
     /// The node's id in the layout engine's tree.
     taffy: taffy::NodeId,
     /// The sizes the widget answered measure calls with since the node was
@@ -639,6 +640,9 @@ pub(crate) struct WidgetTree {
     pinned: Vec<WidgetId>,
     /// The theme that paint-time token resolution reads.
     theme: Theme,
+    scheme: ColorScheme,
+    scheme_override: Option<ColorScheme>,
+    scheme_system: Option<ColorScheme>,
     /// The nodes whose projected accessibility state may have changed, in the
     /// order the changes arrived.
     ///
@@ -686,7 +690,7 @@ pub(crate) struct WidgetTree {
 impl WidgetTree {
     /// Creates an empty tree.
     pub(crate) fn new() -> WidgetTree {
-        WidgetTree {
+        let mut tree = WidgetTree {
             nodes: SlotMap::with_key(),
             taffy: taffy::TaffyTree::new(),
             root: None,
@@ -737,6 +741,9 @@ impl WidgetTree {
             following: Vec::new(),
             pinned: Vec::new(),
             theme: Theme::light(),
+            scheme: ColorScheme::Light,
+            scheme_override: None,
+            scheme_system: None,
             a11y_dirty: Vec::new(),
             a11y_reset: false,
             a11y_tops: Vec::new(),
@@ -750,7 +757,9 @@ impl WidgetTree {
             subtree_changed: Vec::new(),
             walk: Vec::new(),
             exited: Vec::new(),
-        }
+        };
+        tree.register_default_stylesheet(crate::stylesheet::default_sheet());
+        tree
     }
 
     /// Returns the content associated with external operations in the list.
@@ -836,9 +845,13 @@ impl WidgetTree {
         style: Style,
     ) -> WidgetId {
         let direction = self.inherited_direction(parent);
+        let theme = parent
+            .and_then(|id| self.nodes.get(id))
+            .map_or(&self.theme, |node| &node.theme)
+            .clone();
         let taffy = self
             .taffy
-            .new_leaf(self.taffy_style(&style.layout, direction, parent))
+            .new_leaf(self.taffy_style(&style.layout, direction, parent, &theme))
             .expect("the layout engine accepts a new leaf node");
         let owner = match (owner, parent) {
             (Some(owner), _) => owner.child(),
@@ -867,6 +880,7 @@ impl WidgetTree {
             inline_fields: PropSet::default(),
             variants: None,
             uses_tokens: false,
+            theme,
             taffy,
             measures: Vec::new(),
             owner,
@@ -1440,6 +1454,7 @@ impl WidgetTree {
             return;
         }
         self.reduced_motion = reduced;
+        self.set_style_environment();
         let ids: Vec<WidgetId> = self.nodes.keys().collect();
         for id in ids {
             self.mark(id, Dirty::Paint);
@@ -1740,7 +1755,12 @@ impl WidgetTree {
     /// layout properties and its parent.
     fn node_taffy_style(&self, id: WidgetId) -> taffy::Style {
         let node = &self.nodes[id];
-        self.taffy_style(&node.resolved.layout, node.resolved_direction, node.parent)
+        self.taffy_style(
+            &node.resolved.layout,
+            node.resolved_direction,
+            node.parent,
+            &node.theme,
+        )
     }
 
     /// The layout engine's style for `layout` under `parent`.
@@ -1754,8 +1774,9 @@ impl WidgetTree {
         layout: &LayoutProps,
         direction: WritingDirection,
         parent: Option<WidgetId>,
+        theme: &Theme,
     ) -> taffy::Style {
-        let mut style = layout.to_taffy(direction, &self.theme);
+        let mut style = layout.to_taffy(direction, theme);
         if parent
             .and_then(|parent| self.nodes.get(parent))
             .is_some_and(|parent| parent.resolved.layout.display == Display::Block)
@@ -1842,21 +1863,30 @@ impl WidgetTree {
     /// once, before the style can draw a focus ring on a hidden node. A stale
     /// id does nothing.
     pub(crate) fn re_resolve(&mut self, id: WidgetId) {
-        if self.re_resolve_one(id) != Dirty::Clean {
-            self.styles_changed(cascade::StyleChange::Resolved(id));
+        let (dirty, scope) = self.re_resolve_one(id);
+        if dirty != Dirty::Clean || scope {
+            self.restyle_inherits(id, scope);
         }
     }
 
-    fn re_resolve_one(&mut self, id: WidgetId) -> Dirty {
+    fn re_resolve_one(&mut self, id: WidgetId) -> (Dirty, bool) {
         let Some(node) = self.nodes.get(id) else {
-            return Dirty::Clean;
+            return (Dirty::Clean, false);
         };
         let empty = Variants::default();
         let variants = node.variants.as_deref().unwrap_or(&empty);
-        let mut resolved = self
+        let cascaded = self
             .style_hooks
-            .and_then(|hooks| (hooks.resolve)(self, id, variants))
-            .unwrap_or_else(|| resolve(&node.base, variants, node.interaction));
+            .and_then(|hooks| (hooks.resolve)(self, id, variants));
+        let (cascaded_style, next_theme) = cascaded.map_or((None, self.theme.clone()), |result| {
+            (result.style, result.theme)
+        });
+        let mut resolved =
+            cascaded_style.unwrap_or_else(|| resolve(&node.base, variants, node.interaction));
+        let scope_changed = next_theme != node.theme;
+        let scope_paint = scope_changed && node.uses_tokens;
+        let scope_layout =
+            scope_changed && resolved.layout.spacing_changed(&node.theme, &next_theme);
         // An overlay that covers the window takes the window's size, over
         // whatever size its base asks for, which comes back once it stops
         // covering.
@@ -1869,15 +1899,19 @@ impl WidgetTree {
             resolved.layout.width = crate::style::Length::px(viewport.width);
             resolved.layout.height = crate::style::Length::px(viewport.height);
         }
-        if resolved == node.resolved {
-            return Dirty::Clean;
+        if resolved == node.resolved && !scope_changed {
+            return (Dirty::Clean, false);
         }
         let became_hidden = resolved.layout.hidden && !node.resolved.layout.hidden;
         let became_visible = !resolved.layout.hidden && node.resolved.layout.hidden;
-        let layout_changed = resolved.layout != node.resolved.layout;
+        let layout_changed = scope_layout || resolved.layout != node.resolved.layout;
+        let paint_changed = scope_paint || resolved.paint != node.resolved.paint;
         let spring_changed = resolved.paint.transition != node.resolved.paint.transition;
         let text_color_changed = if resolved.paint.transition.is_none() {
-            spring_changed || resolved.paint.text_color != node.resolved.paint.text_color
+            spring_changed
+                || resolved.paint.text_color != node.resolved.paint.text_color
+                || (scope_changed
+                    && matches!(resolved.paint.text_color, Some(ColorValue::Token(_))))
         } else {
             false
         };
@@ -1888,12 +1922,13 @@ impl WidgetTree {
             self.transitions_mounted = true;
         }
         self.nodes[id].resolved = resolved;
+        self.nodes[id].theme = next_theme;
         if text_color_changed {
             self.mark_text_color_children(id);
         }
         if layout_changed {
             self.sync_layout_style(id);
-        } else {
+        } else if paint_changed {
             self.mark(id, Dirty::Paint);
         }
         if became_hidden {
@@ -1907,11 +1942,14 @@ impl WidgetTree {
         if became_visible {
             self.push_a11y_visible_subtree(id);
         }
-        if layout_changed {
+        let dirty = if layout_changed {
             Dirty::Layout
-        } else {
+        } else if paint_changed {
             Dirty::Paint
-        }
+        } else {
+            Dirty::Clean
+        };
+        (dirty, scope_changed)
     }
 
     /// Repaints only children that opt into the parent's text color.
@@ -1930,39 +1968,51 @@ impl WidgetTree {
         }
     }
 
-    /// Replaces the theme and marks every node whose last paint resolved a
-    /// value from the theme for repainting. A node whose active spacing
-    /// resolves differently is marked for layout.
-    ///
-    /// Nodes whose paint consults no token paint the same pixels under any
-    /// theme, so they are left alone. An equal theme marks nothing. Which
-    /// nodes consulted the theme is what the paint pass recorded.
-    pub(crate) fn set_theme(&mut self, theme: Theme) {
-        if theme == self.theme {
-            return;
+    pub(crate) fn root_theme(&self) -> &Theme {
+        self.root
+            .and_then(|id| self.nodes.get(id))
+            .map_or(&self.theme, |node| &node.theme)
+    }
+
+    pub(crate) fn set_color_scheme(&mut self, scheme: Option<ColorScheme>) -> ColorScheme {
+        self.scheme_override = scheme;
+        self.refresh_color_scheme()
+    }
+
+    pub(crate) fn set_system_color_scheme(&mut self, scheme: Option<ColorScheme>) -> ColorScheme {
+        self.scheme_system = scheme;
+        self.refresh_color_scheme()
+    }
+
+    fn refresh_color_scheme(&mut self) -> ColorScheme {
+        let scheme = self
+            .scheme_override
+            .or(self.scheme_system)
+            .unwrap_or(ColorScheme::Light);
+        if self.scheme != scheme {
+            self.scheme = scheme;
+            self.theme = crate::stylesheet::default_palette(scheme);
+            self.set_style_environment();
         }
-        let old = std::mem::replace(&mut self.theme, theme);
-        self.styles_changed(cascade::StyleChange::Theme);
-        if old.space != self.theme.space {
-            let changed: Vec<_> = self
-                .nodes
-                .iter()
-                .filter(|(_, node)| node.resolved.layout.spacing_changed(&old, &self.theme))
-                .map(|(id, _)| id)
-                .collect();
-            for id in changed {
-                self.sync_layout_style(id);
-            }
+        scheme
+    }
+
+    fn set_style_environment(&mut self) {
+        let env = crate::stylesheet::media::MediaEnvironment::new(self.scheme, self.reduced_motion);
+        if self
+            .cascade
+            .as_mut()
+            .is_some_and(|engine| engine.set_media_environment(env))
+        {
+            self.sheet_hover_dirty = true;
+            self.rematch_all();
         }
-        let marked: Vec<WidgetId> = self
-            .nodes
-            .iter()
-            .filter(|(_, node)| node.uses_tokens)
-            .map(|(id, _)| id)
-            .collect();
-        for id in marked {
-            self.mark(id, Dirty::Paint);
-        }
+    }
+
+    pub(crate) fn sheet_observes_motion(&self) -> bool {
+        self.cascade
+            .as_ref()
+            .is_some_and(|engine| engine.observes_motion())
     }
 
     /// Returns the node's widget as `W`, or `None` when the id is stale or the

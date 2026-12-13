@@ -19,7 +19,7 @@ use smudge_core::inspect::{A11yWarning, BoxModel, FocusInfo, NodeDetails, Pointe
 use smudge_core::paint::{DisplayItem, DisplayList};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::SemanticsNode;
-use smudge_core::theme::Theme;
+use smudge_core::theme::ColorScheme;
 use smudge_core::window::Cursor;
 use smudge_cpu::CpuRenderer;
 
@@ -176,12 +176,12 @@ impl Devtools {
             AppConfig {
                 viewport,
                 scale,
-                clear_color: Color::TRANSPARENT,
+                clear_color: Color::TRANSPARENT.into(),
                 repaint: RepaintMode::Damage,
             },
             move || smudge_devtools::overlay(&shown, move || read.get()),
         );
-        app.set_theme(Theme::dark());
+        app.set_color_scheme(Some(ColorScheme::Dark));
         // Keys start with the app, so the overlay starts unfocused.
         app.handle_event(InputEvent::WindowFocus(false));
         Devtools {
@@ -255,6 +255,10 @@ impl Devtools {
         let mut switches = self.tools.switches();
         switches.full_repaint = self.full_repaint;
         self.tools.set_switches(switches);
+    }
+
+    pub(crate) fn capture_app_theme(&self, app: &App) {
+        self.tools.set_app_theme(app.root_theme());
     }
 
     /// Makes `app` repaint as the full repaint switch says, once it changed.

@@ -1,3 +1,4 @@
+use smudge::core::theme::ColorScheme;
 use smudge::text::{FontFamily, GenericFamily};
 use smudge_test::Harness;
 
@@ -27,7 +28,7 @@ fn form_png(direction: WritingDirection) -> Vec<u8> {
                 RwSignal::new("noa@example.test".into()),
             )
         });
-    harness.app().set_theme(Theme::dark());
+    harness.app().set_color_scheme(Some(ColorScheme::Dark));
     harness.app().set_writing_direction(direction);
     harness.settle();
     harness.png()

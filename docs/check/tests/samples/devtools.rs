@@ -12,14 +12,14 @@
 #![allow(unused_mut)]
 #![allow(unused_imports)]
 
-mod theme_file {
+mod stylesheet_file {
+    use smudge::core::stylesheet::Stylesheet;
     use smudge::prelude::*;
-    use smudge::core::app::App;
 
-    fn configure(app: &mut App) {
-        let theme = RwSignal::new(Theme::dark());
-        let shown = theme.clone();
-        app.bind_theme(move || shown.get());
-        std::mem::forget(smudge::devtools::watch_theme("theme.txt", theme));
+    fn configure(app: &mut smudge::core::app::App) {
+        let sheet = RwSignal::new(Stylesheet::new());
+        let shown = sheet.clone();
+        app.bind_stylesheet(move || shown.get());
+        smudge::devtools::watch_stylesheet("theme.css", sheet).detach();
     }
 }

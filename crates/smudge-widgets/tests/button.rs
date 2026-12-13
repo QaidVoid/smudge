@@ -5,13 +5,15 @@
 //! measures its label, so the layout never depends on the fonts installed on
 //! the machine running the tests.
 
+use smudge_core::stylesheet::Stylesheet;
+use smudge_core::theme::ColorScheme;
 use std::cell::Cell;
 use std::rc::Rc;
 
 use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::input::Key;
 use smudge_core::style::Align;
-use smudge_core::theme::{ColorToken, SpaceToken, Theme};
+use smudge_core::theme::{ColorToken, SpaceToken};
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::TextSystem;
@@ -100,9 +102,9 @@ fn the_button_follows_theme_padding_on_its_horizontal_axis() {
     harness.frame();
     let before = node_rects(&mut harness)[1];
 
-    let mut theme = Theme::light();
-    theme.space.insert(SpaceToken::LARGE.0, 20.0);
-    harness.app().set_theme(theme);
+    harness.app().add_stylesheet(Stylesheet::new().tokens(|t| {
+        t.space(SpaceToken::LARGE, 20.0);
+    }));
     let report = harness.frame();
     let after = node_rects(&mut harness)[1];
 
@@ -168,7 +170,7 @@ fn a_focused_primary_button_rings_in_the_accent_text_color_in_the_dark_theme() {
         )
     });
     for harness in [&mut focused, &mut ringed] {
-        harness.app().set_theme(Theme::dark());
+        harness.app().set_color_scheme(Some(ColorScheme::Dark));
         harness.frame();
     }
 

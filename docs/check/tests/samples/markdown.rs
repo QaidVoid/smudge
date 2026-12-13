@@ -149,10 +149,9 @@ fn your_own_code_colors() {
 
     const PARAMETER: ColorToken = ColorToken("code_parameter");
 
-    let mut light = Theme::light();
-    light.colors.insert(PARAMETER.0, Color::rgb(140, 70, 0));
-    let mut dark = Theme::dark();
-    dark.colors.insert(PARAMETER.0, Color::rgb(240, 170, 90));
+    let palette = smudge::core::stylesheet::Stylesheet::new()
+        .tokens(|t| { t.color(PARAMETER, Color::rgb(140, 70, 0)); })
+        .tokens_for(ColorScheme::Dark, |t| { t.color(PARAMETER, Color::rgb(240, 170, 90)); });
 
     let build = || -> Result<_, InvalidSelector> {
         let theme = CodeTheme::bundled().rule(

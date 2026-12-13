@@ -3,9 +3,9 @@
 //! A style can name a theme token instead of a literal value. Colors and
 //! radii resolve when a node paints. Spacing resolves when a node's layout
 //! style is set and whenever a theme switch changes the spacing it uses.
-//! [`Theme`] holds the values the tokens resolve against; an application
-//! picks the built-in light or dark theme with [`Theme::light`] and
-//! [`Theme::dark`], or fills one of its own.
+//! [`Theme`] reads tokens from the computed stylesheet scope at one node.
+//! The application sets tokens through stylesheets and follows the platform's
+//! color scheme unless it chooses an override.
 //!
 //! ```
 //! use smudge_core::geometry::Color;
@@ -19,6 +19,7 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::geometry::{Color, Corners, Size};
 use crate::style::Length;
@@ -45,49 +46,88 @@ pub struct ColorToken(
 );
 
 impl ColorToken {
+    pub(crate) fn builtin(name: &str) -> bool {
+        matches!(
+            name,
+            "surface"
+                | "surface-hover"
+                | "surface-pressed"
+                | "surface-selected"
+                | "text"
+                | "text-muted"
+                | "code-keyword"
+                | "code-string"
+                | "code-comment"
+                | "code-function"
+                | "code-type"
+                | "code-number"
+                | "diff-added"
+                | "diff-removed"
+                | "accent"
+                | "accent-hover"
+                | "accent-pressed"
+                | "accent-text"
+                | "border"
+                | "link"
+                | "focus-ring"
+                | "backdrop"
+                | "error"
+                | "success"
+                | "info"
+                | "warning"
+                | "success-surface"
+                | "info-surface"
+                | "warning-surface"
+                | "error-surface"
+                | "window"
+        )
+    }
+
+    /// The opaque color behind the window's content.
+    pub const WINDOW: ColorToken = ColorToken("window");
     /// The color behind the content of a plain surface.
     pub const SURFACE: ColorToken = ColorToken("surface");
     /// The surface color while the pointer is over a control.
-    pub const SURFACE_HOVER: ColorToken = ColorToken("surface_hover");
+    pub const SURFACE_HOVER: ColorToken = ColorToken("surface-hover");
     /// The surface color while a press is held on a control.
-    pub const SURFACE_PRESSED: ColorToken = ColorToken("surface_pressed");
+    pub const SURFACE_PRESSED: ColorToken = ColorToken("surface-pressed");
     /// The surface color of a row or item the user has chosen, such as the
     /// picked row of a table.
-    pub const SURFACE_SELECTED: ColorToken = ColorToken("surface_selected");
+    pub const SURFACE_SELECTED: ColorToken = ColorToken("surface-selected");
     /// The color of primary text.
     pub const TEXT: ColorToken = ColorToken("text");
     /// The color of secondary text, such as captions and placeholders.
-    pub const TEXT_MUTED: ColorToken = ColorToken("text_muted");
+    pub const TEXT_MUTED: ColorToken = ColorToken("text-muted");
     /// A reserved word in highlighted code.
-    pub const CODE_KEYWORD: ColorToken = ColorToken("code_keyword");
+    pub const CODE_KEYWORD: ColorToken = ColorToken("code-keyword");
     /// A string or character literal in highlighted code.
-    pub const CODE_STRING: ColorToken = ColorToken("code_string");
+    pub const CODE_STRING: ColorToken = ColorToken("code-string");
     /// A comment in highlighted code.
-    pub const CODE_COMMENT: ColorToken = ColorToken("code_comment");
+    pub const CODE_COMMENT: ColorToken = ColorToken("code-comment");
     /// A function or method name in highlighted code.
-    pub const CODE_FUNCTION: ColorToken = ColorToken("code_function");
+    pub const CODE_FUNCTION: ColorToken = ColorToken("code-function");
     /// A type name in highlighted code.
-    pub const CODE_TYPE: ColorToken = ColorToken("code_type");
+    pub const CODE_TYPE: ColorToken = ColorToken("code-type");
     /// A numeric literal in highlighted code.
-    pub const CODE_NUMBER: ColorToken = ColorToken("code_number");
+    pub const CODE_NUMBER: ColorToken = ColorToken("code-number");
     /// The background of a source line added by a diff.
-    pub const DIFF_ADDED: ColorToken = ColorToken("diff_added");
+    pub const DIFF_ADDED: ColorToken = ColorToken("diff-added");
     /// The background of a source line removed by a diff.
-    pub const DIFF_REMOVED: ColorToken = ColorToken("diff_removed");
+    pub const DIFF_REMOVED: ColorToken = ColorToken("diff-removed");
     /// The color of interactive accents, such as a primary button.
     pub const ACCENT: ColorToken = ColorToken("accent");
     /// The accent color while the pointer is over a control that uses it.
-    pub const ACCENT_HOVER: ColorToken = ColorToken("accent_hover");
+    pub const ACCENT_HOVER: ColorToken = ColorToken("accent-hover");
     /// The accent color while a press is held on a control that uses it.
-    pub const ACCENT_PRESSED: ColorToken = ColorToken("accent_pressed");
+    pub const ACCENT_PRESSED: ColorToken = ColorToken("accent-pressed");
     /// The color of text painted over [`ColorToken::ACCENT`].
-    pub const ACCENT_TEXT: ColorToken = ColorToken("accent_text");
+    pub const ACCENT_TEXT: ColorToken = ColorToken("accent-text");
     /// The color of borders around controls.
     pub const BORDER: ColorToken = ColorToken("border");
     /// The color of the text and underline of a hyperlink.
     pub const LINK: ColorToken = ColorToken("link");
     /// The color of the ring around the keyboard-focused control.
-    pub const FOCUS_RING: ColorToken = ColorToken("focus_ring");
+    pub const FOCUS_RING: ColorToken = ColorToken("focus-ring");
     /// The translucent color that dims the window behind a modal dialog.
     pub const BACKDROP: ColorToken = ColorToken("backdrop");
     /// The color that marks a value the app rejects, as the border of an
@@ -101,22 +141,21 @@ impl ColorToken {
     pub const WARNING: ColorToken = ColorToken("warning");
     /// The background for content that reports a success, such as a toast of
     /// that kind. Text in the `TEXT` color keeps its contrast on it.
-    pub const SUCCESS_SURFACE: ColorToken = ColorToken("success_surface");
+    pub const SUCCESS_SURFACE: ColorToken = ColorToken("success-surface");
     /// The background for content that reports something to know, such as a
     /// toast of that kind. Text in the `TEXT` color keeps its contrast on it.
-    pub const INFO_SURFACE: ColorToken = ColorToken("info_surface");
+    pub const INFO_SURFACE: ColorToken = ColorToken("info-surface");
     /// The background for content that reports a risk, such as a toast of
     /// that kind. Text in the `TEXT` color keeps its contrast on it.
-    pub const WARNING_SURFACE: ColorToken = ColorToken("warning_surface");
+    pub const WARNING_SURFACE: ColorToken = ColorToken("warning-surface");
     /// The background for content that reports a failure, such as a toast of
     /// that kind. Text in the `TEXT` color keeps its contrast on it.
-    pub const ERROR_SURFACE: ColorToken = ColorToken("error_surface");
+    pub const ERROR_SURFACE: ColorToken = ColorToken("error-surface");
 }
 
 /// Whether the system would rather show light or dark colors.
 ///
-/// The desktop reports it; [`App::follow_color_scheme`](crate::app::App::follow_color_scheme)
-/// switches the app's theme when it changes.
+/// The application override takes precedence over the platform report.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ColorScheme {
     /// The system prefers light colors.
@@ -136,12 +175,16 @@ pub struct RadiusToken(
 );
 
 impl RadiusToken {
+    pub(crate) fn builtin(name: &str) -> bool {
+        matches!(name, "radius-small" | "radius-medium" | "radius-large")
+    }
+
     /// A small radius, for chips and small controls.
-    pub const SMALL: RadiusToken = RadiusToken("small");
+    pub const SMALL: RadiusToken = RadiusToken("radius-small");
     /// A medium radius, for buttons and input fields.
-    pub const MEDIUM: RadiusToken = RadiusToken("medium");
+    pub const MEDIUM: RadiusToken = RadiusToken("radius-medium");
     /// A large radius, for cards and dialogs.
-    pub const LARGE: RadiusToken = RadiusToken("large");
+    pub const LARGE: RadiusToken = RadiusToken("radius-large");
 }
 
 /// A color that is either a literal or a named theme token.
@@ -414,12 +457,16 @@ pub struct SpaceToken(
 );
 
 impl SpaceToken {
+    pub(crate) fn builtin(name: &str) -> bool {
+        matches!(name, "space-small" | "space-medium" | "space-large")
+    }
+
     /// A small space. The built-in themes use four logical pixels.
-    pub const SMALL: SpaceToken = SpaceToken("space_small");
+    pub const SMALL: SpaceToken = SpaceToken("space-small");
     /// A medium space. The built-in themes use eight logical pixels.
-    pub const MEDIUM: SpaceToken = SpaceToken("space_medium");
+    pub const MEDIUM: SpaceToken = SpaceToken("space-medium");
     /// A large space. The built-in themes use twelve logical pixels.
-    pub const LARGE: SpaceToken = SpaceToken("space_large");
+    pub const LARGE: SpaceToken = SpaceToken("space-large");
 }
 
 /// A literal length or a spacing token resolved against the current theme.
@@ -514,32 +561,29 @@ impl From<Length> for Spacing {
     }
 }
 
-/// The values that theme tokens resolve against.
-///
-/// The maps are keyed by the token names, so an application can add its own
-/// tokens by inserting under names of its own. Built-in themes come from
-/// [`Theme::light`] and [`Theme::dark`].
+/// A view of the computed stylesheet tokens at one node.
+#[derive(Debug)]
 pub struct Theme {
-    /// The colors, keyed by [`ColorToken`] name.
-    pub colors: HashMap<&'static str, Color>,
-    /// The corner radii in logical pixels, keyed by [`RadiusToken`] name.
-    pub radii: HashMap<&'static str, f32>,
-    /// The spacing values in logical pixels, keyed by [`SpaceToken`] name.
-    pub space: HashMap<&'static str, f32>,
-    /// Whether a token lookup ran since the flag was last cleared. The paint
-    /// pass clears it before a widget paints and reads it after, so a node is
-    /// repainted on a theme switch exactly when its paint consults the theme.
+    scope: Rc<Scope>,
+    current: Color,
     consulted: Cell<bool>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Scope {
+    pub(crate) raw: HashMap<Rc<str>, Option<Rc<str>>>,
+    pub(crate) raw_system_colors: (Color, Color),
+    pub(crate) contextual_raw: bool,
+    pub(crate) colors: HashMap<Rc<str>, Color>,
+    pub(crate) radii: HashMap<Rc<str>, f32>,
+    pub(crate) spaces: HashMap<Rc<str>, f32>,
+}
+
 impl Clone for Theme {
-    fn clone(&self) -> Theme {
-        // The clone has not been consulted; only the theme a widget paints
-        // with earns the flag.
-        Theme {
-            colors: self.colors.clone(),
-            radii: self.radii.clone(),
-            space: self.space.clone(),
+    fn clone(&self) -> Self {
+        Self {
+            scope: Rc::clone(&self.scope),
+            current: self.current,
             consulted: Cell::new(false),
         }
     }
@@ -547,141 +591,80 @@ impl Clone for Theme {
 
 impl PartialEq for Theme {
     fn eq(&self, other: &Theme) -> bool {
-        // Consultation says how the theme was used, not what it holds, so a
-        // theme switch ignores it.
-        self.colors == other.colors && self.radii == other.radii && self.space == other.space
-    }
-}
-
-impl std::fmt::Debug for Theme {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Theme")
-            .field("colors", &self.colors)
-            .field("radii", &self.radii)
-            .field("space", &self.space)
-            .finish()
+        self.current == other.current
+            && (Rc::ptr_eq(&self.scope, &other.scope) || self.scope == other.scope)
     }
 }
 
 impl Theme {
-    /// A light theme that defines every built-in token.
-    ///
-    /// ```
-    /// use smudge_core::theme::{ColorToken, Theme};
-    ///
-    /// let theme = Theme::light();
-    /// let surface = theme.color(ColorToken::SURFACE);
-    /// assert!(surface.is_opaque());
-    /// ```
-    pub fn light() -> Theme {
-        Theme::new(
-            [
-                (ColorToken::SURFACE, Color::WHITE),
-                (ColorToken::SURFACE_HOVER, Color::rgb(240, 240, 240)),
-                (ColorToken::SURFACE_PRESSED, Color::rgb(224, 224, 224)),
-                (ColorToken::SURFACE_SELECTED, Color::rgb(204, 229, 255)),
-                (ColorToken::TEXT, Color::rgb(26, 26, 26)),
-                (ColorToken::TEXT_MUTED, Color::rgb(102, 102, 102)),
-                (ColorToken::CODE_KEYWORD, Color::rgb(119, 29, 105)),
-                (ColorToken::CODE_STRING, Color::rgb(25, 92, 57)),
-                (ColorToken::CODE_COMMENT, Color::rgb(85, 96, 101)),
-                (ColorToken::CODE_FUNCTION, Color::rgb(9, 71, 145)),
-                (ColorToken::CODE_TYPE, Color::rgb(25, 84, 100)),
-                (ColorToken::CODE_NUMBER, Color::rgb(137, 55, 17)),
-                (ColorToken::DIFF_ADDED, Color::rgb(222, 244, 226)),
-                (ColorToken::DIFF_REMOVED, Color::rgb(252, 229, 230)),
-                (ColorToken::ACCENT, Color::rgb(0, 95, 204)),
-                (ColorToken::ACCENT_HOVER, Color::rgb(0, 84, 181)),
-                (ColorToken::ACCENT_PRESSED, Color::rgb(0, 71, 153)),
-                (ColorToken::ACCENT_TEXT, Color::WHITE),
-                (ColorToken::BORDER, Color::rgb(204, 204, 204)),
-                (ColorToken::LINK, Color::rgb(11, 87, 208)),
-                (ColorToken::FOCUS_RING, Color::rgb(0, 120, 215)),
-                (ColorToken::BACKDROP, Color::rgba(0, 0, 0, 100)),
-                (ColorToken::ERROR, Color::rgb(196, 30, 58)),
-                (ColorToken::SUCCESS, Color::rgb(22, 163, 74)),
-                (ColorToken::INFO, Color::rgb(2, 132, 199)),
-                (ColorToken::WARNING, Color::rgb(217, 119, 6)),
-                (ColorToken::SUCCESS_SURFACE, Color::rgb(227, 244, 233)),
-                (ColorToken::INFO_SURFACE, Color::rgb(225, 240, 248)),
-                (ColorToken::WARNING_SURFACE, Color::rgb(250, 239, 225)),
-                (ColorToken::ERROR_SURFACE, Color::rgb(248, 228, 231)),
-            ],
-            [
-                (RadiusToken::SMALL, 2.0),
-                (RadiusToken::MEDIUM, 4.0),
-                (RadiusToken::LARGE, 8.0),
-            ],
-        )
+    pub(crate) fn scope(&self) -> &Scope {
+        &self.scope
     }
 
-    /// A dark theme that defines every built-in token.
-    pub fn dark() -> Theme {
-        Theme::new(
-            [
-                (ColorToken::SURFACE, Color::rgb(30, 30, 30)),
-                (ColorToken::SURFACE_HOVER, Color::rgb(42, 42, 42)),
-                (ColorToken::SURFACE_PRESSED, Color::rgb(56, 56, 56)),
-                (ColorToken::SURFACE_SELECTED, Color::rgb(28, 60, 94)),
-                (ColorToken::TEXT, Color::rgb(240, 240, 240)),
-                (ColorToken::TEXT_MUTED, Color::rgb(153, 153, 153)),
-                (ColorToken::CODE_KEYWORD, Color::rgb(238, 145, 221)),
-                (ColorToken::CODE_STRING, Color::rgb(156, 215, 157)),
-                (ColorToken::CODE_COMMENT, Color::rgb(165, 183, 190)),
-                (ColorToken::CODE_FUNCTION, Color::rgb(143, 197, 251)),
-                (ColorToken::CODE_TYPE, Color::rgb(126, 215, 222)),
-                (ColorToken::CODE_NUMBER, Color::rgb(242, 179, 119)),
-                (ColorToken::DIFF_ADDED, Color::rgb(31, 57, 39)),
-                (ColorToken::DIFF_REMOVED, Color::rgb(64, 37, 42)),
-                (ColorToken::ACCENT, Color::rgb(77, 163, 255)),
-                (ColorToken::ACCENT_HOVER, Color::rgb(110, 180, 255)),
-                (ColorToken::ACCENT_PRESSED, Color::rgb(140, 196, 255)),
-                (ColorToken::ACCENT_TEXT, Color::rgb(11, 11, 11)),
-                (ColorToken::BORDER, Color::rgb(68, 68, 68)),
-                (ColorToken::LINK, Color::rgb(138, 180, 248)),
-                (ColorToken::FOCUS_RING, Color::rgb(77, 163, 255)),
-                (ColorToken::BACKDROP, Color::rgba(0, 0, 0, 150)),
-                (ColorToken::ERROR, Color::rgb(255, 107, 120)),
-                (ColorToken::SUCCESS, Color::rgb(74, 222, 128)),
-                (ColorToken::INFO, Color::rgb(56, 189, 248)),
-                (ColorToken::WARNING, Color::rgb(251, 191, 36)),
-                (ColorToken::SUCCESS_SURFACE, Color::rgb(37, 61, 46)),
-                (ColorToken::INFO_SURFACE, Color::rgb(34, 55, 65)),
-                (ColorToken::WARNING_SURFACE, Color::rgb(65, 56, 31)),
-                (ColorToken::ERROR_SURFACE, Color::rgb(66, 42, 44)),
-            ],
-            [
-                (RadiusToken::SMALL, 2.0),
-                (RadiusToken::MEDIUM, 4.0),
-                (RadiusToken::LARGE, 8.0),
-            ],
-        )
-    }
-
-    /// Builds a theme with the given colors and radii and the default spacing values.
-    fn new<const C: usize, const R: usize>(
-        colors: [(ColorToken, Color); C],
-        radii: [(RadiusToken, f32); R],
-    ) -> Theme {
-        Theme {
-            colors: colors
-                .into_iter()
-                .map(|(token, color)| (token.0, color))
-                .collect(),
-            radii: radii
-                .into_iter()
-                .map(|(token, radius)| (token.0, radius))
-                .collect(),
-            space: HashMap::from([
-                (SpaceToken::SMALL.0, 4.0),
-                (SpaceToken::MEDIUM.0, 8.0),
-                (SpaceToken::LARGE.0, 12.0),
-            ]),
+    pub(crate) fn from_scope(scope: Rc<Scope>) -> Self {
+        Self {
+            scope,
+            current: Color::BLACK,
             consulted: Cell::new(false),
         }
     }
 
-    /// Returns the color `token` resolves to.
+    pub(crate) fn set_current(&mut self, color: Color) {
+        if self.scope.contextual_raw {
+            self.current = color;
+        }
+    }
+
+    /// The default stylesheet's light palette.
+    pub fn light() -> Self {
+        crate::stylesheet::default_palette(ColorScheme::Light)
+    }
+
+    /// The default stylesheet's dark palette.
+    pub fn dark() -> Self {
+        crate::stylesheet::default_palette(ColorScheme::Dark)
+    }
+
+    /// Iterates the names and values of resolved color tokens.
+    pub fn colors(&self) -> impl Iterator<Item = (&str, Color)> {
+        self.consulted.set(true);
+        self.scope
+            .colors
+            .iter()
+            .map(|(name, &value)| (name.as_ref(), value))
+    }
+
+    /// Iterates the names and values of resolved corner-radius tokens.
+    pub fn radii(&self) -> impl Iterator<Item = (&str, f32)> {
+        self.consulted.set(true);
+        self.scope
+            .radii
+            .iter()
+            .map(|(name, &value)| (name.as_ref(), value))
+    }
+
+    /// Iterates the names and values of resolved spacing tokens.
+    pub fn spaces(&self) -> impl Iterator<Item = (&str, f32)> {
+        self.consulted.set(true);
+        self.scope
+            .spaces
+            .iter()
+            .map(|(name, &value)| (name.as_ref(), value))
+    }
+
+    /// Iterates computed CSS variables that have a value in this scope.
+    /// Names omit the leading `--`, as Rust token names do.
+    pub fn custom_properties(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.consulted.set(true);
+        self.scope
+            .raw
+            .iter()
+            .filter_map(|(name, value)| Some((name.strip_prefix("--")?, value.as_deref()?)))
+    }
+
+    /// Returns the color `token` resolves to. A CSS-only custom property
+    /// is interpreted as a color at this node, using its current text
+    /// color and the system colors, just as a CSS color property would.
     ///
     /// # Panics
     ///
@@ -693,18 +676,24 @@ impl Theme {
     }
 
     pub(crate) fn lookup_color(&self, token: ColorToken, required: bool) -> Color {
+        self.try_color(token).unwrap_or_else(|| {
+            debug_assert!(
+                !required,
+                "the theme defines no color token named {:?}",
+                token.0
+            );
+            MISSING_COLOR
+        })
+    }
+
+    pub(crate) fn try_color(&self, token: ColorToken) -> Option<Color> {
         self.consulted.set(true);
-        match self.colors.get(token.0) {
-            Some(color) => *color,
-            None => {
-                debug_assert!(
-                    !required,
-                    "the theme defines no color token named {:?}",
-                    token.0
-                );
-                MISSING_COLOR
-            }
+        if let Some(&color) = self.scope.colors.get(token.0) {
+            return Some(color);
         }
+        let (accent, accent_text) = self.scope.raw_system_colors;
+        crate::stylesheet::token_color(self.custom_raw(token.0)?, self.current, accent, accent_text)
+            .ok()
     }
 
     /// Returns the radius in logical pixels that `token` resolves to.
@@ -719,9 +708,15 @@ impl Theme {
 
     pub(crate) fn lookup_radius(&self, token: RadiusToken, required: bool) -> f32 {
         self.consulted.set(true);
-        match self.radii.get(token.0) {
+        match self.scope.radii.get(token.0) {
             Some(radius) => *radius,
             None => {
+                if let Some(radius) = self
+                    .custom_raw(token.0)
+                    .and_then(|raw| crate::stylesheet::token_length(raw).ok())
+                {
+                    return radius;
+                }
                 debug_assert!(
                     !required,
                     "the theme defines no radius token named {:?}",
@@ -739,7 +734,19 @@ impl Theme {
     /// node for repaint when the theme changes.
     pub fn space(&self, token: SpaceToken) -> f32 {
         self.consulted.set(true);
-        self.space.get(token.0).copied().unwrap_or(0.0)
+        self.scope
+            .spaces
+            .get(token.0)
+            .copied()
+            .or_else(|| {
+                self.custom_raw(token.0)
+                    .and_then(|raw| crate::stylesheet::token_length(raw).ok())
+            })
+            .unwrap_or(0.0)
+    }
+
+    fn custom_raw(&self, name: &str) -> Option<&str> {
+        self.scope.raw.get(format!("--{name}").as_str())?.as_deref()
     }
 
     /// Clears the consultation flag, before a widget paints.

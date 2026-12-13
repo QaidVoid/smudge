@@ -8,7 +8,7 @@ Choose a [canvas](/guide/widgets#canvas) when the drawing is local to one view. 
 
 ## A one-off meter
 
-The level is a signal and the closure reads it, so a write redraws this canvas and nothing else. A color taken from `painter.theme()` follows the window's theme, and the canvas draws again when the theme changes:
+The level is a signal and the closure reads it, so a write redraws this canvas and nothing else. A color taken from `painter.theme()` uses the canvas's token scope, and the canvas draws again when that scope changes:
 
 ```rust
 use smudge::prelude::*;

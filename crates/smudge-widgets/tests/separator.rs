@@ -8,7 +8,7 @@
 use smudge_core::element::IntoElement;
 use smudge_core::geometry::{Rect, Size};
 use smudge_core::style::{Align, pct, px};
-use smudge_core::theme::Theme;
+use smudge_core::theme::ColorScheme;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::{TextSystem, label};
@@ -147,7 +147,7 @@ fn a_separator_reaches_no_screen_reader() {
 
 /// A window that shows the separator between the sections of a form, in
 /// `theme`, with a second one across a row.
-fn states_window(theme: Theme) -> Harness {
+fn states_window(scheme: ColorScheme) -> Harness {
     TextSystem::bundled_only().install();
     let mut harness = Harness::new(200.0, 140.0, 1.0, || {
         panel().child(
@@ -176,17 +176,17 @@ fn states_window(theme: Theme) -> Harness {
                 ),
         )
     });
-    harness.app().set_theme(theme);
+    harness.app().set_color_scheme(Some(scheme));
     harness.frame();
     harness
 }
 
 #[test]
 fn the_states_of_a_separator_in_the_light_theme() {
-    insta::assert_binary_snapshot!(".png", states_window(Theme::light()).png());
+    insta::assert_binary_snapshot!(".png", states_window(ColorScheme::Light).png());
 }
 
 #[test]
 fn the_states_of_a_separator_in_the_dark_theme() {
-    insta::assert_binary_snapshot!(".png", states_window(Theme::dark()).png());
+    insta::assert_binary_snapshot!(".png", states_window(ColorScheme::Dark).png());
 }

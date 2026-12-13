@@ -631,7 +631,7 @@ fn config() -> AppConfig {
             height: 60.0,
         },
         scale: 1.0,
-        clear_color: Color::WHITE,
+        clear_color: Color::WHITE.into(),
         repaint: RepaintMode::Damage,
     }
 }
@@ -655,9 +655,9 @@ fn a_second_app_does_not_take_the_first_app_s_redraw_requests() {
     // The theme binding belongs to the first app's owner, so its wake reports
     // to the first app's callback. In the old runtime one callback per thread
     // served every app, so the second app took the first one's redraws.
-    first.bind_theme(move || {
+    first.bind_color_scheme(move || {
         dark.get();
-        smudge_core::theme::Theme::dark()
+        Some(smudge_core::theme::ColorScheme::Dark)
     });
     first.frame();
     second.frame();
@@ -725,15 +725,15 @@ fn two_apps_woken_in_one_frame_each_request_a_redraw() {
     let counter = Rc::clone(&second_redraws);
     second.set_wake_callback(move || counter.set(counter.get() + 1));
 
-    first.bind_theme(move || {
+    first.bind_color_scheme(move || {
         first_dark.get();
         shared.get();
-        smudge_core::theme::Theme::dark()
+        Some(smudge_core::theme::ColorScheme::Dark)
     });
-    second.bind_theme(move || {
+    second.bind_color_scheme(move || {
         second_dark.get();
         shared_second.get();
-        smudge_core::theme::Theme::dark()
+        Some(smudge_core::theme::ColorScheme::Dark)
     });
     first.frame();
     second.frame();

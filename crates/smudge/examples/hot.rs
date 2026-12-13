@@ -85,7 +85,7 @@ fn main() -> Result<(), PlatformError> {
                 width: 380.0,
                 height: 480.0,
             },
-            clear_color: Color::rgb(16, 17, 21),
+            clear_color: ColorToken::WINDOW.into(),
             ..WindowOptions::default()
         },
         State {
@@ -93,12 +93,12 @@ fn main() -> Result<(), PlatformError> {
         },
         view,
         |app| {
-            app.follow_color_scheme(
-                Theme::light(),
-                Color::WHITE,
-                Theme::dark(),
-                Color::rgb(16, 17, 21),
-            );
+            app.add_stylesheet(smudge::core::stylesheet::Stylesheet::new().tokens_for(
+                ColorScheme::Dark,
+                |tokens| {
+                    tokens.color(ColorToken::WINDOW, Color::rgb(16, 17, 21));
+                },
+            ));
         },
     )
 }

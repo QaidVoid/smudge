@@ -6,6 +6,7 @@ use smudge_core::geometry::Point;
 use smudge_core::input::{Key, Modifiers};
 use smudge_core::reactive::Owner;
 use smudge_core::style::{pct, px};
+use smudge_core::theme::ColorScheme;
 use smudge_markdown::{MarkdownOptions, MarkdownSource, markdown};
 use smudge_test::Harness;
 use smudge_text::TextSystem;
@@ -954,8 +955,11 @@ fn inline_chips_and_strikes_paint_in_both_themes_without_relayout() {
     source.push("`chip` and ~~old~~.\n\n```\nblock\n```\n");
     let (mut harness, _) = view_of(&source);
     let paragraph = shown_paragraphs(&mut harness)[0];
-    for theme in [Theme::light(), Theme::dark()] {
-        harness.app().set_theme(theme.clone());
+    for (scheme, theme) in [
+        (ColorScheme::Light, Theme::light()),
+        (ColorScheme::Dark, Theme::dark()),
+    ] {
+        harness.app().set_color_scheme(Some(scheme));
         let report = harness.frame();
         assert!(!report.layout_ran, "theme colors do not change text layout");
         harness.settle();

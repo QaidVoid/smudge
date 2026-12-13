@@ -28,7 +28,9 @@ fn panel_of(tools: &Tools) -> Harness {
     let mut harness = Harness::new(SIZE.width, SIZE.height, 1.0, move || {
         smudge_devtools::overlay(&shown, || SIZE)
     });
-    harness.app().set_theme(smudge_core::theme::Theme::dark());
+    harness
+        .app()
+        .set_color_scheme(Some(smudge_core::theme::ColorScheme::Dark));
     harness.frame();
     harness
 }
@@ -100,7 +102,7 @@ fn render_the_guide_images() {
                 height: 300.0,
             },
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         || {

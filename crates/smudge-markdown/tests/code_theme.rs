@@ -7,6 +7,7 @@ use smudge_core::geometry::Color;
 use smudge_core::paint::{DisplayItem, GlyphRun, PaintOp};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{pct, px};
+use smudge_core::stylesheet::Stylesheet;
 use smudge_core::theme::{ColorToken, Theme};
 use smudge_core::widget::panel;
 use smudge_markdown::{
@@ -41,17 +42,17 @@ fn custom() -> CodeTheme {
         .expect("the test selectors parse")
 }
 
-fn app_theme() -> Theme {
-    let mut theme = Theme::light();
-    theme.colors.insert(APP_KEYWORD.0, Color::rgb(0, 120, 0));
-    theme
+fn install_app_palette(harness: &mut Harness) -> Theme {
+    harness.app().add_stylesheet(Stylesheet::new().tokens(|t| {
+        t.color(APP_KEYWORD, Color::rgb(0, 120, 0));
+    }));
+    harness.app().root_theme().clone()
 }
 
 fn render(build: impl Fn() -> AnyElement + 'static) -> (Harness, Theme) {
     TextSystem::bundled_only().install();
     let mut harness = Harness::new(320.0, 160.0, 1.0, build);
-    let theme = app_theme();
-    harness.app().set_theme(theme.clone());
+    let theme = install_app_palette(&mut harness);
     harness.frame();
     harness.settle();
     (harness, theme)
@@ -192,12 +193,13 @@ fn an_app_token_in_a_rule_recolors_without_layout() {
             )
             .expect("the test selector parses")
     };
-    let (mut harness, mut theme) = render(with_theme(keywords, fence));
+    let (mut harness, theme) = render(with_theme(keywords, fence));
     let green = theme.color(APP_KEYWORD);
     assert!(!colored_with(&runs(&mut harness), green).is_empty());
     let blue = Color::rgb(0, 0, 255);
-    theme.colors.insert(APP_KEYWORD.0, blue);
-    harness.app().set_theme(theme);
+    harness.app().add_stylesheet(Stylesheet::new().tokens(|t| {
+        t.color(APP_KEYWORD, blue);
+    }));
     let report = harness.frame();
     assert!(!report.layout_ran);
     let runs = runs(&mut harness);
@@ -231,8 +233,7 @@ fn a_provided_theme_is_not_mixed_with_bundled_spans_of_the_same_source() {
                 },
             ))
     });
-    let theme = app_theme();
-    harness.app().set_theme(theme.clone());
+    let theme = install_app_palette(&mut harness);
     harness.frame();
     harness.settle();
     assert!(code_colored(&runs(&mut harness), &theme));
@@ -270,8 +271,7 @@ fn two_provided_themes_do_not_share_spans_of_the_same_source() {
                 },
             ))
     });
-    let theme = app_theme();
-    harness.app().set_theme(theme.clone());
+    let theme = install_app_palette(&mut harness);
     harness.frame();
     harness.settle();
     assert!(!colored_with(&runs(&mut harness), FUNCTION).is_empty());

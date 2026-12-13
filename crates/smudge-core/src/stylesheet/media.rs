@@ -12,6 +12,34 @@ pub(crate) enum MediaFeature {
 /// A comma list is a disjunction of conjunctions. The options stay unevaluated.
 pub(crate) type Media = Vec<Vec<MediaFeature>>;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MediaEnvironment(u8);
+
+impl MediaEnvironment {
+    pub(crate) fn new(scheme: ColorScheme, reduced_motion: bool) -> Self {
+        Self(u8::from(scheme == ColorScheme::Dark) | (u8::from(reduced_motion) << 1))
+    }
+
+    pub(super) fn matches(self, alternatives: &Media) -> bool {
+        alternatives.iter().any(|features| {
+            features.iter().all(|feature| match feature {
+                MediaFeature::ColorScheme(scheme) => {
+                    (*scheme == ColorScheme::Dark) == (self.0 & 1 != 0)
+                }
+                MediaFeature::ReducedMotion(reduce) => *reduce == (self.0 & 2 != 0),
+                MediaFeature::MoreContrast(more) => *more == (self.0 & 4 != 0),
+            })
+        })
+    }
+
+    pub(super) fn observes_motion(queries: &[std::rc::Rc<Media>]) -> bool {
+        let includes = |bits| queries.iter().all(|query| Self(bits).matches(query));
+        [0, 1, 4, 5]
+            .into_iter()
+            .any(|bits| includes(bits) != includes(bits | 2))
+    }
+}
+
 /// Parses a media rule's prelude without reading any platform state.
 pub(crate) fn parse_media(input: &str) -> Result<Media, String> {
     let mut cursor = Cursor::new(input);

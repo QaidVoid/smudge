@@ -180,7 +180,8 @@ and the scale. It keeps at most 16 answers and replaces the oldest first,
 and it allocates nothing until the layout engine first measures it. The
 answers are cleared when the node is marked for layout, which is how a
 widget reports that its content changed, and when the scale factor
-changes. A theme switch only repaints, and a remount builds fresh nodes.
+changes. A palette change that affects only colors repaints without layout.
+Changing a spacing token can require layout. A remount builds fresh nodes.
 
 The layout engine has a cache of its own, but it keys a leaf's final
 layout on the parent's size, which a growing column changes on every

@@ -22,13 +22,13 @@ pub(super) enum Separator {
 #[derive(Clone, Copy)]
 struct Group {
     end: char,
-    variable: bool,
+    variable: Option<usize>,
     start: usize,
 }
 
 const EMPTY_GROUP: Group = Group {
     end: '\0',
-    variable: false,
+    variable: None,
     start: 0,
 };
 
@@ -251,6 +251,14 @@ fn is_variable(name: &str) -> bool {
 }
 
 pub(super) fn scan(input: &str, separator: Separator) -> Result<(Vec<&str>, bool), &'static str> {
+    scan_values(input, separator, |_, _, _| {})
+}
+
+pub(super) fn scan_values(
+    input: &str,
+    separator: Separator,
+    mut visit: impl FnMut(usize, usize, &str),
+) -> Result<(Vec<&str>, bool), &'static str> {
     let mut rest = input;
     let mut quote = None;
     let mut groups = [EMPTY_GROUP; MAX_DEPTH];
@@ -305,12 +313,14 @@ pub(super) fn scan(input: &str, separator: Separator) -> Result<(Vec<&str>, bool
                 };
                 groups[depth] = Group {
                     end,
-                    variable: ch == '('
-                        && !matches!(separator, Separator::Raw)
-                        && preceding_word.is_some_and(|start| {
+                    variable: if ch == '(' && !matches!(separator, Separator::Raw) {
+                        preceding_word.filter(|&start| {
                             !input[..start].ends_with(['#', '@'])
                                 && is_variable(&input[start..offset])
-                        }),
+                        })
+                    } else {
+                        None
+                    },
                     start: offset + 1,
                 };
                 depth += 1;
@@ -321,8 +331,10 @@ pub(super) fn scan(input: &str, separator: Separator) -> Result<(Vec<&str>, bool
                 }
                 depth -= 1;
                 let group = groups[depth];
-                if group.variable {
-                    variable_arguments(&input[group.start..offset])?;
+                if let Some(start) = group.variable {
+                    let arguments = &input[group.start..offset];
+                    variable_arguments(arguments)?;
+                    visit(start, offset + 1, arguments);
                     variable = true;
                 }
             }

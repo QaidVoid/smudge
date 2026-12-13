@@ -115,7 +115,7 @@ fn main() -> Result<(), PlatformError> {
         WindowOptions {
             title: String::from("Export"),
             size: Size::new(320.0, 140.0),
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             ..WindowOptions::default()
         },
         || export_view(String::from("island.map")),

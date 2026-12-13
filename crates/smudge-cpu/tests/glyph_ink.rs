@@ -138,7 +138,7 @@ fn slanted_mono_runs(weight: Option<FontWeight>) -> Vec<GlyphRun> {
                 height: 40.0,
             },
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Full,
         },
         move || {
@@ -271,7 +271,7 @@ fn slanted_color_glyphs_draw_nothing_outside_their_claimed_ink_bounds() {
                     height: 40.0,
                 },
                 scale: 1.0,
-                clear_color: Color::WHITE,
+                clear_color: Color::WHITE.into(),
                 repaint: RepaintMode::Full,
             },
             move || {
@@ -332,7 +332,7 @@ fn an_italic_slant_axis_leans_the_stem_forward() {
                 height: 90.0,
             },
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Full,
         },
         || {

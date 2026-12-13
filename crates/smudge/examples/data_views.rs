@@ -17,6 +17,7 @@
 //! The guide's data views page walks through the same widgets in shorter
 //! steps.
 
+use smudge::core::theme::ColorScheme;
 use std::rc::Rc;
 
 use smudge::core::semantics::SortDirection;
@@ -186,7 +187,7 @@ fn main() -> Result<(), PlatformError> {
                 width: 760.0,
                 height: 480.0,
             },
-            clear_color: Color::rgb(16, 17, 21),
+            clear_color: Color::rgb(16, 17, 21).into(),
             ..WindowOptions::default()
         },
         move || {
@@ -302,6 +303,6 @@ fn main() -> Result<(), PlatformError> {
                         })),
                 )
         },
-        |app| app.set_theme(Theme::dark()),
+        |app| app.set_color_scheme(Some(ColorScheme::Dark)),
     )
 }

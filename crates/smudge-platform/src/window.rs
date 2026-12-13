@@ -8,8 +8,9 @@ use smudge_core::app::{App, AppConfig, FrameOutput, FrameStats, RepaintMode};
 #[cfg(not(target_arch = "wasm32"))]
 use smudge_core::clipboard::MemoryClipboard;
 use smudge_core::element::{AnyElement, IntoElement};
-use smudge_core::geometry::{Color, Point, Rect, Size};
+use smudge_core::geometry::{Point, Rect, Size};
 use smudge_core::input::InputEvent;
+use smudge_core::theme::{ColorToken, ColorValue};
 use smudge_core::window::{Cursor, WindowCommand, WindowState as Geometry};
 use softbuffer::{Context, Surface};
 use std::time::Duration;
@@ -167,13 +168,12 @@ pub struct WindowOptions {
     ///
     /// The window system can decline the request. The web ignores it.
     pub maximized: bool,
-    /// The color the renderer fills the surface with before it replays the
-    /// display list.
+    /// The color the renderer fills the surface with before replaying the display list.
     ///
-    /// Must be opaque, because presentation copies only the color channels of
-    /// the surface into the window. A run with a color that is not opaque
-    /// returns [`PlatformError::ClearColor`] before a window opens.
-    pub clear_color: Color,
+    /// A translucent literal is rejected before a window opens. Tokens resolve
+    /// in the app's root scope; a translucent token is reported and drawn
+    /// opaque. The default is `--window`, which follows the color scheme.
+    pub clear_color: ColorValue,
     /// How much of the surface each frame repaints.
     pub repaint: RepaintMode,
     /// Whether every present tints the pixels the frame repainted.
@@ -312,7 +312,7 @@ impl Default for WindowOptions {
             },
             position: None,
             maximized: false,
-            clear_color: Color::WHITE,
+            clear_color: ColorToken::WINDOW.into(),
             repaint: RepaintMode::Damage,
             show_damage: false,
             renderer: RendererChoice::default(),
@@ -373,7 +373,7 @@ impl std::fmt::Debug for WindowOptions {
 /// # Errors
 ///
 /// Returns [`PlatformError::ClearColor`] when [`WindowOptions::clear_color`]
-/// is not opaque, [`PlatformError::Renderer`] when the
+/// is a translucent literal, [`PlatformError::Renderer`] when the
 /// [`WindowOptions::renderer`] choice or its environment override cannot be
 /// used, [`PlatformError::EventLoop`] when the event loop cannot be
 /// created or run, [`PlatformError::Window`] when the window cannot be
@@ -395,7 +395,7 @@ impl std::fmt::Debug for WindowOptions {
 ///             width: 320.0,
 ///             height: 200.0,
 ///         },
-///         clear_color: Color::WHITE,
+///         clear_color: Color::WHITE.into(),
 ///         ..WindowOptions::default()
 ///     },
 ///     || panel().width(px(120.0)).height(px(40.0)).background(Color::BLACK),
@@ -427,14 +427,14 @@ pub fn run<E: IntoElement + 'static>(
 ///   page instead, at the size the page gives it. The loop runs
 ///   on the browser's own event loop, so this returns `Ok(())` as soon as
 ///   the loop is started, before the window opens. Only
-///   failures before that point, such as a clear color that is not opaque,
+///   failures before that point, such as a translucent literal clear color,
 ///   come back as an error; a failure later in the run stops the loop
 ///   without a way to report it.
 ///
 /// # Errors
 ///
 /// Returns [`PlatformError::ClearColor`] when [`WindowOptions::clear_color`]
-/// is not opaque, checked before the event loop is created,
+/// is a translucent literal, checked before the event loop is created,
 /// [`PlatformError::WebCanvas`] on the web when
 /// [`WindowOptions::web_canvas`] names no canvas of the page, also checked
 /// before then, [`PlatformError::Renderer`] when the [`WindowOptions::renderer`] choice
@@ -458,7 +458,7 @@ pub fn run<E: IntoElement + 'static>(
 ///             width: 320.0,
 ///             height: 200.0,
 ///         },
-///         clear_color: Color::WHITE,
+///         clear_color: Color::WHITE.into(),
 ///         ..WindowOptions::default()
 ///     },
 ///     move || panel().width(px(120.0)).background(move || color.get().into()),
@@ -713,7 +713,7 @@ where
     E: IntoElement + 'static,
     B: FnOnce() -> E + 'static,
 {
-    if !options.clear_color.is_opaque() {
+    if matches!(options.clear_color, ColorValue::Literal(color) if !color.is_opaque()) {
         return Err(PlatformError::ClearColor);
     }
     let renderer = options.renderer.with_env_override()?;
@@ -889,20 +889,6 @@ struct WindowState {
     /// a real event cannot arrive before the app has drawn once, and a hit
     /// test before the first layout has no rectangles to hit.
     rendered: bool,
-    /// Whether the color-scheme watcher was started for this window, so a
-    /// follow that begins after the window opened starts it once, at the
-    /// frame that follows.
-    #[cfg(all(
-        unix,
-        not(any(
-            target_os = "redox",
-            target_family = "wasm",
-            target_os = "android",
-            target_os = "ios",
-            target_os = "macos"
-        ))
-    ))]
-    scheme_watcher_started: bool,
     /// When the hold on the first frame ends, while the window waits for the
     /// desktop's first report of its color scheme, or `None` when nothing is
     /// held. A follower holds its first frame so that a dark desktop sees
@@ -1224,9 +1210,7 @@ where
                 target_os = "macos"
             ))
         ))]
-        let first_frame_hold = app
-            .follows_color_scheme()
-            .then(|| created + FIRST_FRAME_HOLD);
+        let first_frame_hold = Some(created + FIRST_FRAME_HOLD);
         #[cfg(all(
             unix,
             not(any(
@@ -1237,19 +1221,8 @@ where
                 target_os = "macos"
             ))
         ))]
-        let show_after_hold = match (x11, first_frame_hold) {
-            (true, Some(_)) => Some(maximize),
-            (true, None) => {
-                show_x11(&window, maximize);
-                None
-            }
-            (false, _) => None,
-        };
+        let show_after_hold = x11.then_some(maximize);
 
-        // An app that follows the system color scheme is the only one that
-        // wants the watcher, so an app that shows no interest holds no
-        // connection to the desktop. The watcher reports through the run
-        // loop's user events, which land on this thread.
         #[cfg(all(
             unix,
             not(any(
@@ -1260,37 +1233,20 @@ where
                 target_os = "macos"
             ))
         ))]
-        if app.follows_color_scheme() {
+        {
             let proxy = self.proxy.clone();
             crate::color_scheme::start(move |report| {
                 let _ = proxy.send_event(PlatformEvent::ColorSchemeChanged(report));
             });
         }
-        // The app moves into the window state below, and its answer to
-        // whether it follows decides when the watcher starts.
-        #[cfg(all(
-            unix,
-            not(any(
-                target_os = "redox",
-                target_family = "wasm",
-                target_os = "android",
-                target_os = "ios",
-                target_os = "macos"
-            ))
-        ))]
-        let scheme_watcher_started = app.follows_color_scheme();
 
         let motion_watcher_started = app.wants_system_reduced_motion();
         if motion_watcher_started {
             watch_reduced_motion(&mut app, &self.proxy);
         }
 
-        // Read the initial scheme before the first frame, even if the app
-        // only starts following later. Subsequent reports arrive as events.
         #[cfg(any(target_os = "macos", target_os = "windows", target_arch = "wasm32"))]
-        if let Some(theme) = window.theme() {
-            app.set_color_scheme(color_scheme(theme));
-        }
+        app.set_system_color_scheme(window.theme().map(color_scheme));
 
         // A message from another thread posts a wake through the proxy, so a
         // sending thread never polls and the window never does either.
@@ -1399,17 +1355,6 @@ where
             on_frame: self.options.on_frame.take(),
             on_event: self.options.on_event.take(),
             rendered: false,
-            #[cfg(all(
-                unix,
-                not(any(
-                    target_os = "redox",
-                    target_family = "wasm",
-                    target_os = "android",
-                    target_os = "ios",
-                    target_os = "macos"
-                ))
-            ))]
-            scheme_watcher_started,
             #[cfg(all(
                 unix,
                 not(any(
@@ -1540,26 +1485,6 @@ where
         if state.first_frame_hold.is_some() {
             return Ok(());
         }
-        // An app that begins following after the window opened starts the
-        // watcher at the first frame that follows, through the same
-        // reporting path a follower gets at creation.
-        #[cfg(all(
-            unix,
-            not(any(
-                target_os = "redox",
-                target_family = "wasm",
-                target_os = "android",
-                target_os = "ios",
-                target_os = "macos"
-            ))
-        ))]
-        if !state.scheme_watcher_started && state.app.follows_color_scheme() {
-            state.scheme_watcher_started = true;
-            let proxy = self.proxy.clone();
-            crate::color_scheme::start(move |report| {
-                let _ = proxy.send_event(PlatformEvent::ColorSchemeChanged(report));
-            });
-        }
         if !state.motion_watcher_started && state.app.wants_system_reduced_motion() {
             state.motion_watcher_started = true;
             watch_reduced_motion(&mut state.app, &self.proxy);
@@ -1613,6 +1538,7 @@ where
         }
         #[cfg(feature = "_devtools")]
         if state.devtools.is_open() {
+            state.devtools.capture_app_theme(&state.app);
             let paced = paced || state.is_animating();
             if app_wanted {
                 state.devtools.record(
@@ -1904,9 +1830,7 @@ where
             ))]
             PlatformEvent::ColorSchemeChanged(report) => {
                 if let Some(state) = self.state.as_mut() {
-                    if let Some(scheme) = report {
-                        state.app.set_color_scheme(scheme);
-                    }
+                    state.app.set_system_color_scheme(report);
                     if state.first_frame_hold.is_some() {
                         state.end_first_frame_hold();
                     } else if state.app.needs_frame() {
@@ -2003,7 +1927,7 @@ where
             #[cfg(any(target_os = "macos", target_os = "windows", target_arch = "wasm32"))]
             WindowEvent::ThemeChanged(theme) => {
                 if let Some(state) = self.state.as_mut() {
-                    state.app.set_color_scheme(color_scheme(theme));
+                    state.app.set_system_color_scheme(Some(color_scheme(theme)));
                     if state.app.needs_frame() {
                         state.window.request_redraw();
                     }

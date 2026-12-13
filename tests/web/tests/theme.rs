@@ -96,7 +96,19 @@ async fn browser_preference_sets_the_first_frame_and_updates_live() {
                     .background(ColorToken::SURFACE),
             )
         },
-        |app| app.follow_color_scheme(Theme::light(), LIGHT_CLEAR, Theme::dark(), DARK_CLEAR),
+        |app| {
+            use smudge::core::stylesheet::Stylesheet;
+            use smudge::core::theme::ColorScheme;
+            app.add_stylesheet(
+                Stylesheet::new()
+                    .tokens(|t| {
+                        t.color(ColorToken::WINDOW, LIGHT_CLEAR);
+                    })
+                    .tokens_for(ColorScheme::Dark, |t| {
+                        t.color(ColorToken::WINDOW, DARK_CLEAR);
+                    }),
+            );
+        },
     )
     .expect("spawn the theme fixture");
 

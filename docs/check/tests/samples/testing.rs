@@ -30,7 +30,7 @@ fn a_press_repaints_the_button_and_the_label_only() {
         AppConfig {
             viewport: Size::new(280.0, 140.0),
             scale: 1.0,
-            clear_color: Color::rgb(16, 17, 21),
+            clear_color: Color::rgb(16, 17, 21).into(),
             repaint: RepaintMode::Damage,
         },
         move || {
@@ -40,7 +40,7 @@ fn a_press_repaints_the_button_and_the_label_only() {
                 .child(label(move || format!("Clicked {} times", shown.get())))
         },
     );
-    app.set_theme(Theme::dark());
+    app.set_color_scheme(Some(ColorScheme::Dark));
     app.frame();
 
     let at = Point { x: 40.0, y: 36.0 };
@@ -74,7 +74,7 @@ mod space_toggles_the_focused_checkbox {
             AppConfig {
                 viewport: Size::new(240.0, 80.0),
                 scale: 1.0,
-                clear_color: Color::WHITE,
+                clear_color: Color::WHITE.into(),
                 repaint: RepaintMode::Damage,
             },
             move || column().padding(px(16.0)).child(checkbox("Wrap lines", toggled.clone())),
@@ -118,7 +118,7 @@ fn app_for_pixels() -> App {
         AppConfig {
             viewport: Size { width: 280.0, height: 140.0 },
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         || panel(),
@@ -148,7 +148,7 @@ fn the_close_button_asks_to_close_the_window() {
         AppConfig {
             viewport: Size::new(200.0, 100.0),
             scale: 1.0,
-            clear_color: Color::rgb(16, 17, 21),
+            clear_color: Color::rgb(16, 17, 21).into(),
             repaint: RepaintMode::Damage,
         },
         || column().padding(px(8.0)).child(button("Close").on_press(commands::close)),

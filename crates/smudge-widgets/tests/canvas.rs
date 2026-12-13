@@ -1,5 +1,6 @@
 //! The canvas: what it draws, where, and when it draws again.
 
+use smudge_core::theme::ColorScheme;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -264,7 +265,7 @@ fn a_canvas_draws_again_in_the_colors_of_a_new_theme() {
     };
     assert_eq!(harness.pixel(10, 10), Some(accent(&Theme::light())));
 
-    harness.app().set_theme(Theme::dark());
+    harness.app().set_color_scheme(Some(ColorScheme::Dark));
     harness.settle();
     assert_eq!(harness.pixel(10, 10), Some(accent(&Theme::dark())));
     harness.assert_matches_full_repaint();
@@ -290,7 +291,7 @@ fn a_canvas_that_asks_for_the_theme_only_later_draws_in_the_current_one() {
         )
     });
     harness.settle();
-    harness.app().set_theme(Theme::dark());
+    harness.app().set_color_scheme(Some(ColorScheme::Dark));
     harness.settle();
 
     fancy.set(true);
@@ -500,7 +501,7 @@ fn styled_text_in_a_theme_color_draws_again_under_a_new_theme() {
     });
     harness.settle();
     let before = harness.png();
-    harness.app().set_theme(Theme::dark());
+    harness.app().set_color_scheme(Some(ColorScheme::Dark));
     harness.settle();
     assert_ne!(before, harness.png(), "the text took the dark accent");
     harness.assert_matches_full_repaint();

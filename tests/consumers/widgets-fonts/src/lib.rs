@@ -15,7 +15,7 @@ fn a_label_lays_out_real_glyphs() {
                 height: 80.0,
             },
             scale: 1.0,
-            clear_color: Color::rgb(16, 17, 21),
+            clear_color: Color::rgb(16, 17, 21).into(),
             repaint: RepaintMode::Damage,
         },
         || label("Hello, Smudge"),

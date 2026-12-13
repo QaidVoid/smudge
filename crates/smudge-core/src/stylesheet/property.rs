@@ -9,8 +9,7 @@ use crate::style::{
 use super::color::{CssColor, color_hint, parse_color};
 use super::selector::unknown_name;
 
-#[path = "value.rs"]
-mod value;
+use super::value;
 
 pub(crate) use value::{CssLength, parse_css_string};
 use value::{
@@ -270,11 +269,21 @@ fn component_color(input: &str) -> Result<CssColor, String> {
     })
 }
 
+pub(super) fn invalid_at_computed_value(prop: &Property) -> Values {
+    match_global(prop, "unset").expect("unset is a global value")
+}
+
 fn match_global(prop: &Property, input: &str) -> Option<Values> {
     let value = if input.eq_ignore_ascii_case("initial") {
         CssValue::Initial
     } else if input.eq_ignore_ascii_case("inherit") {
         CssValue::Inherit
+    } else if input.eq_ignore_ascii_case("unset") {
+        if prop.inherits() {
+            CssValue::Inherit
+        } else {
+            CssValue::Initial
+        }
     } else {
         return None;
     };

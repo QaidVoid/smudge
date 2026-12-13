@@ -383,7 +383,7 @@ mod a_plain_struct_in_one_signal {
                 AppConfig {
                     viewport: Size { width: 240.0, height: 120.0 },
                     scale: 1.0,
-                    clear_color: Color::WHITE,
+                    clear_color: Color::WHITE.into(),
                     repaint: RepaintMode::Damage,
                 },
                 clock.clone().into(),
@@ -578,7 +578,7 @@ mod a_search_waits_for_the_last_keystroke {
             AppConfig {
                 viewport: Size { width: 240.0, height: 120.0 },
                 scale: 1.0,
-                clear_color: Color::WHITE,
+                clear_color: Color::WHITE.into(),
                 repaint: RepaintMode::Damage,
             },
             clock.clone().into(),

@@ -1,12 +1,13 @@
 //! CPU snapshots and damage equivalence for layered card shadows.
 
+use smudge_core::stylesheet::Stylesheet;
 use std::rc::Rc;
 
 use proptest::prelude::*;
 use smudge_core::geometry::{Color, Corners, Point};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{Edges, Shadow, px};
-use smudge_core::theme::{ColorToken, Theme};
+use smudge_core::theme::ColorToken;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 
@@ -90,9 +91,7 @@ proptest! {
             prop_assert!(!painted.full);
             harness.assert_matches_full_repaint();
 
-            let mut theme = Theme::light();
-            theme.colors.insert(ColorToken::ACCENT.0, Color::rgb(rgb[2], rgb[0], rgb[1]));
-            harness.app().set_theme(theme);
+            harness.app().add_stylesheet(Stylesheet::new().tokens(|t| { t.color(ColorToken::ACCENT, Color::rgb(rgb[2], rgb[0], rgb[1])); }));
             let themed = harness.frame();
             prop_assert!(!themed.layout_ran);
             harness.assert_matches_full_repaint();

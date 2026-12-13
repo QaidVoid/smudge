@@ -84,7 +84,13 @@ Layers paint in array order. The first layer is lowest, so the wide shadow above
 
 ## Theme tokens
 
-A token names a role instead of a fixed value. Colors and radii resolve against the current theme at paint time. Spacing tokens resolve at layout time. A spacing change invalidates layout where the active style uses a token whose value changed. Parents and siblings can still move to accommodate the new sizes.
+A token names a stylesheet custom property. `ColorToken::SURFACE` names
+`--surface`, `RadiusToken::MEDIUM` names `--radius-medium`, and
+`SpaceToken::LARGE` names `--space-large`. Rust token strings omit the
+leading `--`. The core stylesheet supplies the light and dark palettes,
+including `--window`, the default [window clear color](./rendering#windowoptions).
+If a clear-color token resolves to a translucent color, the app draws it
+opaque and reports a diagnostic once per distinct value.
 
 ```rust
 let surface = panel()
@@ -95,88 +101,104 @@ let surface = panel()
     .child(label("Theme-aware").text_color(ColorToken::TEXT));
 ```
 
-| Color tokens | Radius tokens |
-|---|---|
-| `SURFACE`, `SURFACE_HOVER`, `SURFACE_PRESSED`, `SURFACE_SELECTED` | `SMALL` |
-| `TEXT`, `TEXT_MUTED` | `MEDIUM` |
-| `ACCENT`, `ACCENT_HOVER`, `ACCENT_PRESSED`, `ACCENT_TEXT` | `LARGE` |
-| `BORDER`, `FOCUS_RING` | |
-| `LINK` | |
-| `ERROR`, `SUCCESS`, `INFO`, `WARNING` | |
-| `ERROR_SURFACE`, `SUCCESS_SURFACE`, `INFO_SURFACE`, `WARNING_SURFACE` | |
-| `BACKDROP` | |
+Each node inherits its parent's computed tokens. A widget reads its own
+scope through `PaintCx::theme`. The app can inspect the root scope with
+`app.root_theme()` and iterate its `colors()`, `radii()` and `spaces()`.
+To change the values, add a stylesheet rather than editing the theme.
 
-The four kind colors mark a success, something to know, a warning and a failure, and each `*_SURFACE` is the background for content of that kind, a tint of its color mixed over the surface color that text in the `TEXT` color reads on. A toast of a kind uses them for its border and background.
+A property that uses `var()` takes its value where it is declared:
 
-The built-in widgets use tokens throughout, so they follow the theme with no extra code. `Theme::light()` and `Theme::dark()` are the two built-in themes. A theme of your own sets each color with `Color::rgb`, `Color::rgba`, `Color::hsl` or `Color::hsla`, so a palette written as hue, saturation and lightness goes in as it is.
+```css
+:root { --accent: blue; --badge: var(--accent); }
+.sidebar { --accent: red; }
+```
+
+Inside the sidebar, `var(--accent)` is red but `var(--badge)` is still blue.
+To make the badge red too, repeat `--badge: var(--accent)` on `.sidebar`.
+The built-in palettes set `--accent-hover`, `--accent-pressed` and
+`--accent-text` separately, so changing `--accent` alone does not change them.
+
+Use `var(--badge, blue)` to supply a fallback for a missing or cyclic custom
+property. Without a fallback, the declaration using that property is invalid.
+Built-in tokens have a type. An invalid color, radius or spacing token reports
+a diagnostic and keeps the parent's value, or the current scheme's default at
+the root. This applies both to `var()` and to Rust token lookups.
 
 ### Spacing tokens
 
-`SpaceToken::SMALL`, `MEDIUM`, and `LARGE` are 4, 8, and 12 logical pixels in both built-in themes. Use them for `padding`, `margin`, or `gap` to give the app a consistent spacing scale. Fixed values still work. Use `Spacing::xy` when the horizontal and vertical values differ:
+Padding, margin and gaps accept `SpaceToken::SMALL`, `MEDIUM` and `LARGE`,
+which default to 4, 8 and 12 logical pixels. Changing a spacing token
+triggers layout for the nodes that use it. Override values with custom
+properties or use a typed root stylesheet:
 
 ```rust
+use smudge::core::stylesheet::Stylesheet;
+
 let form = column()
     .padding(SpaceToken::LARGE)
     .gap(SpaceToken::MEDIUM)
     .margin(SpaceToken::SMALL)
     .child(button("Save").padding_xy(Spacing::xy(SpaceToken::LARGE, px(6.0))));
 
-let mut compact = Theme::light();
-compact.space.insert(SpaceToken::LARGE.0, 8.0);
-compact.space.insert(SpaceToken::MEDIUM.0, 4.0);
+let compact = Stylesheet::new().tokens(|t| {
+    t.space(SpaceToken::LARGE, 8.0).space(SpaceToken::MEDIUM, 4.0);
+});
 ```
 
-Pass `compact` to `App::set_theme` or return it from a theme binding. The form's padding and gap get smaller, as does the button's horizontal padding. Its fixed vertical padding stays at 6 logical pixels. A custom spacing token uses zero until the app installs a theme that defines it.
+Install `compact` with `app.add_stylesheet(compact)`. The form's padding
+and gap get smaller, as does the button's horizontal padding. Its fixed
+vertical padding stays at 6 logical pixels.
 
-### Switching the theme
+### Switching the color scheme
 
-`run_with` gives you the `App` once before the first frame. Bind the theme to a signal there:
+`app.set_color_scheme(Some(ColorScheme::Dark))` sets an override.
+`app.set_color_scheme(None)` resumes following the platform. Bind a user
+toggle with `app.bind_color_scheme`. Views can read the effective scheme
+reactively with `smudge::core::window::color_scheme()`.
 
 ```rust
 let dark = RwSignal::new(true);
 let toggle = dark.clone();
-
 run_with(
-    options,
+    WindowOptions::default(),
     move || {
         column()
             .background(ColorToken::SURFACE)
             .child(button("Toggle theme").on_press(move || toggle.update(|d| *d = !*d)))
     },
     move |app| {
-        app.bind_theme(move || if dark.get() { Theme::dark() } else { Theme::light() });
+        app.bind_color_scheme(move || Some(if dark.get() {
+            ColorScheme::Dark
+        } else {
+            ColorScheme::Light
+        }));
     },
 )?;
 ```
 
 ### Following the desktop's preference
 
-`App::follow_color_scheme` takes a theme for each side, so an app with a palette of its own follows the desktop's light or dark preference with that palette. Pass both in the configure step of `run_with`:
+By default the app follows the platform. If it has no preference, the app
+uses light. On Linux the window waits up to one second for the desktop's
+initial report before drawing its first frame.
+
+Use `tokens` for both schemes and `tokens_for` for just one. Like
+`@media (prefers-color-scheme: dark)` in CSS, `tokens_for` follows the
+effective scheme, including any app override:
 
 ```rust
-let mut light = Theme::light();
-light.colors.insert(ColorToken::ACCENT.0, Color::hsl(155.0, 0.63, 0.38));
-let mut dark = Theme::dark();
-dark.colors.insert(ColorToken::ACCENT.0, Color::hsl(155.0, 0.63, 0.52));
-let options = WindowOptions::default();
+use smudge::core::stylesheet::Stylesheet;
 
-run_with(
-    options,
-    || {
-        panel()
-            .padding(px(12.0))
-            .border(2.0)
-            .border_color(ColorToken::ACCENT)
-            .child(label("Saved"))
-    },
-    move |app| {
-        app.set_color_scheme(ColorScheme::Dark);
-        app.follow_color_scheme(light, Color::WHITE, dark, Color::rgb(20, 22, 26));
-    },
-)?;
+let palette = Stylesheet::new()
+    .tokens(|t| {
+        t.color(ColorToken::ACCENT, Color::hsl(155.0, 0.63, 0.38));
+    })
+    .tokens_for(ColorScheme::Dark, |t| {
+        t.color(ColorToken::ACCENT, Color::hsl(155.0, 0.63, 0.52))
+            .color(ColorToken::WINDOW, Color::rgb(20, 22, 26));
+    });
+app.add_stylesheet(palette);
 ```
-
-Following replaces whatever `set_theme` or `bind_theme` installed, since its effect sets the theme on every change of the scheme. A platform that reports nothing keeps the light side, and `app.set_color_scheme(ColorScheme::Dark)` before the follow makes dark the side the app starts on, until the desktop reports a scheme. On Linux the window holds its first frame up to 1 s for the desktop's first answer, then paints on the side it has.
 
 ## Interaction states
 

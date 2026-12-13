@@ -93,13 +93,8 @@ fn event(
 /// skipped.
 fn theme(tools: &Tools) -> Element<Panel> {
     let watching = theme_file::watched().map_or_else(
-        || {
-            String::from(
-                "Call smudge::devtools::watch_theme in the app to watch a file. Each line \
-                 sets a token, such as accent = #e07a3a.",
-            )
-        },
-        |(path, _)| {
+        || String::from("Call smudge::devtools::watch_stylesheet in the app to watch a CSS file."),
+        |path| {
             format!(
                 "Watching {}. Saving it updates the app's theme.",
                 path.display()
@@ -108,13 +103,14 @@ fn theme(tools: &Tools) -> Element<Panel> {
     );
     let written = tools.theme_written.clone();
     let shown = tools.theme_written.clone();
+    let root_theme = tools.app_theme.clone();
     let (count, skipped, any) = (
         tools.theme_skipped.clone(),
         tools.theme_skipped.clone(),
         tools.theme_skipped.clone(),
     );
     section(
-        "Theme file",
+        "Stylesheet",
         "Tune the theme's colors, radii and spacing from a text file while the app runs.",
     )
     .child(note(watching))
@@ -122,9 +118,11 @@ fn theme(tools: &Tools) -> Element<Panel> {
         row()
             .gap(gap(10.0))
             .align_items(Align::Center)
-            .child(action("Write theme").on_press(move || written.set(Some(crate::write_theme()))))
+            .child(action("Write stylesheet").on_press(move || {
+                written.set(Some(crate::write_stylesheet(root_theme.borrow().as_ref())));
+            }))
             .child(
-                note("Saves the theme to target/smudge-devtools/theme.txt as a start.")
+                note("Saves the theme to target/smudge-devtools/theme.css as a start.")
                     .shrink(1.0)
                     .min_width(px(0.0)),
             ),
@@ -132,7 +130,7 @@ fn theme(tools: &Tools) -> Element<Panel> {
     .child(mono(move || shown.get().unwrap_or_default()).text_color(look::MUTED))
     .child(look::when(
         move || any.with(|skipped| !skipped.is_empty()),
-        || label("Lines the last read skipped").text_color(look::WARN),
+        || label("Diagnostics from the last read").text_color(look::WARN),
     ))
     .child(column().child(rows(
         move || count.with(Vec::len),

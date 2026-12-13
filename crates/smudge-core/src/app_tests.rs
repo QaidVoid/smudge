@@ -5,6 +5,7 @@ use crate::geometry::Corners;
 use crate::paint::PaintOp;
 #[cfg(feature = "devtools")]
 use crate::paint::{DisplayItem, External, ExternalId};
+use crate::reactive::{RwSignal, prelude::*};
 use crate::widget::{MeasureInput, PaintCx, Widget, panel};
 use std::cell::Cell;
 
@@ -15,7 +16,7 @@ fn config(scale: f32) -> AppConfig {
             height: 24.0,
         },
         scale,
-        clear_color: Color::WHITE,
+        clear_color: Color::WHITE.into(),
         repaint: RepaintMode::Damage,
     }
 }

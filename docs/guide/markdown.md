@@ -209,7 +209,8 @@ Call `provide_code_theme` while building a view. Fenced code, `code_view`
 and `diff_view` built under that owner then use the theme, and views built
 elsewhere keep the bundled one. A color may be a code token, a token the
 app defines, or a literal color. A token follows theme switches without
-layout, but the app's themes must define every token its rules name.
+layout, but the app stylesheet must define every token its rules name.
+Install the palette shown below with `app.add_stylesheet(palette)`.
 
 ```rust
 use smudge::markdown::{CodeStyle, CodeTheme, InvalidSelector, code_view, provide_code_theme};
@@ -217,10 +218,9 @@ use smudge::prelude::*;
 
 const PARAMETER: ColorToken = ColorToken("code_parameter");
 
-let mut light = Theme::light();
-light.colors.insert(PARAMETER.0, Color::rgb(140, 70, 0));
-let mut dark = Theme::dark();
-dark.colors.insert(PARAMETER.0, Color::rgb(240, 170, 90));
+let palette = smudge::core::stylesheet::Stylesheet::new()
+    .tokens(|t| { t.color(PARAMETER, Color::rgb(140, 70, 0)); })
+    .tokens_for(ColorScheme::Dark, |t| { t.color(PARAMETER, Color::rgb(240, 170, 90)); });
 
 let build = || -> Result<_, InvalidSelector> {
     let theme = CodeTheme::bundled().rule(

@@ -103,7 +103,7 @@ fn the_view_and_the_window_build() {
             WindowOptions {
                 title: String::from("Export"),
                 size: Size::new(320.0, 140.0),
-                clear_color: Color::WHITE,
+                clear_color: Color::WHITE.into(),
                 ..WindowOptions::default()
             },
             || export_view(String::from("island.map")),
@@ -128,7 +128,7 @@ mod a_job_reports_and_cancels {
             AppConfig {
                 viewport: Size::new(240.0, 120.0),
                 scale: 1.0,
-                clear_color: Color::WHITE,
+                clear_color: Color::WHITE.into(),
                 repaint: RepaintMode::Damage,
             },
             panel,

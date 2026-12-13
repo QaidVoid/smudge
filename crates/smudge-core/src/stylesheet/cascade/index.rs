@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 
 use crate::diagnostics::warn;
+use crate::stylesheet::media::MediaEnvironment;
 use crate::stylesheet::selector::{Compound, Part, Selector};
 use crate::stylesheet::{Declaration, Parsed, Stylesheet};
 use crate::tree::WidgetId;
@@ -10,6 +11,7 @@ use super::matcher::{self, Subject};
 
 #[derive(Default)]
 pub(super) struct Index {
+    media_environment: MediaEnvironment,
     defaults: Vec<Stylesheet>,
     default_order: Vec<usize>,
     desktop: Vec<Stylesheet>,
@@ -71,6 +73,10 @@ impl IndexedRule {
 
     pub(super) fn declarations(&self) -> &[Declaration] {
         &self.sheet.0.rules[self.rule].declarations
+    }
+
+    pub(super) fn core_default(&self) -> bool {
+        self.sheet.0.core_default
     }
 
     pub(super) fn origin(&self) -> u8 {
@@ -276,6 +282,29 @@ impl Index {
         }
     }
 
+    pub(super) fn set_media_environment(&mut self, env: MediaEnvironment) -> bool {
+        if self.media_environment == env {
+            return false;
+        }
+        self.media_environment = env;
+        self.rebuild();
+        true
+    }
+
+    pub(super) fn observes_motion(&self) -> bool {
+        self.defaults
+            .iter()
+            .chain(&self.desktop)
+            .chain(self.app.iter().flatten())
+            .any(|sheet| {
+                sheet
+                    .0
+                    .rules
+                    .iter()
+                    .any(|rule| MediaEnvironment::observes_motion(&rule.media))
+            })
+    }
+
     fn push(
         &mut self,
         sheet: &Stylesheet,
@@ -290,7 +319,34 @@ impl Index {
         let Some((subject, ancestors)) = selection.compounds.split_last() else {
             return;
         };
-        if subject.impossible || !entry.media.is_empty() {
+        if subject.impossible {
+            return;
+        }
+        if subject.part.is_none()
+            && entry.declarations.iter().any(|decl| {
+                (origin != 0 || !decl.important)
+                    && decl.property == super::Property::Transition
+                    && matches!(
+                        decl.value,
+                        super::CssValue::Spring(Some(_))
+                            | super::CssValue::Inherit
+                            | super::CssValue::Deferred(_)
+                    )
+            })
+        {
+            self.possible_transitions.push(Dependency {
+                name: subject.name.clone(),
+                classes: subject.classes.clone(),
+                root: subject.root,
+                states: 0,
+                conditions: 0,
+            });
+        }
+        if !entry
+            .media
+            .iter()
+            .all(|query| self.media_environment.matches(query))
+        {
             return;
         }
         let states = subject.interactions;
@@ -313,22 +369,6 @@ impl Index {
             }]
             .push(row);
             return;
-        }
-        if entry.declarations.iter().any(|decl| {
-            (origin != 0 || !decl.important)
-                && decl.property == super::Property::Transition
-                && matches!(
-                    decl.value,
-                    super::CssValue::Spring(Some(_)) | super::CssValue::Inherit
-                )
-        }) {
-            self.possible_transitions.push(Dependency {
-                name: subject.name.clone(),
-                classes: subject.classes.clone(),
-                root: subject.root,
-                states: 0,
-                conditions: 0,
-            });
         }
         for ancestor in ancestors {
             self.record_ancestor(ancestor);

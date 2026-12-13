@@ -21,6 +21,7 @@ use smudge_core::element::IntoElement;
 use smudge_core::geometry::{Color, PixelRect, Point, Rect, Size};
 use smudge_core::input::{InputEvent, Key, KeyEvent, Modifiers, PointerButton};
 use smudge_core::paint::{DisplayList, ExternalTable};
+use smudge_core::theme::ColorValue;
 use smudge_core::timer::VirtualClock;
 use smudge_cpu::{CpuRenderer, XrgbRenderer};
 
@@ -312,7 +313,9 @@ impl Harness {
     }
 
     /// Creates a harness like [`Harness::new`], whose app starts from `clear`
-    /// instead of the plain white.
+    /// instead of plain white. A token resolves at the first frame, so a
+    /// test can install the stylesheet that defines it through [`Harness::app`]
+    /// after constructing the harness.
     ///
     /// A test that switches the color the surface starts from compares its
     /// frames against a harness that starts from the switched color.
@@ -320,9 +323,10 @@ impl Harness {
         width: f32,
         height: f32,
         scale: f32,
-        clear: Color,
+        clear: impl Into<ColorValue>,
         build: impl FnOnce() -> E,
     ) -> Harness {
+        let clear = clear.into();
         let clock = VirtualClock::new(Instant::now());
         let app = App::with_clock(
             AppConfig {
@@ -340,6 +344,10 @@ impl Harness {
             move || woken.set(true)
         });
         let (surface_width, surface_height) = app.surface_size();
+        let initial_clear = match clear {
+            ColorValue::Literal(color) => color,
+            ColorValue::Token(_) => Color::TRANSPARENT,
+        };
         Harness {
             renderer: CpuRenderer::new(surface_width, surface_height),
             direct: XrgbRenderer::new(surface_width, surface_height),
@@ -350,7 +358,7 @@ impl Harness {
             externals: ExternalTable::default(),
             damage: Vec::new(),
             scale,
-            clear_color: clear,
+            clear_color: initial_clear,
             woken,
             clock,
         }
@@ -366,7 +374,8 @@ impl Harness {
     /// # Panics
     ///
     /// Panics in debug builds when the update queue does not settle, or when a
-    /// binding keeps waking itself. See [`App::frame`].
+    /// binding keeps waking itself. A clear token must be defined by this
+    /// frame or the lookup also panics in debug builds. See [`App::frame`].
     pub fn frame(&mut self) -> FrameReport {
         let Harness {
             app,

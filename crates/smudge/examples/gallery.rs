@@ -28,17 +28,17 @@ fn main() -> Result<(), PlatformError> {
                 width: 900.0,
                 height: 1000.0,
             },
-            clear_color: Color::rgb(16, 17, 21),
+            clear_color: Color::rgb(16, 17, 21).into(),
             ..WindowOptions::default()
         },
         move || view::gallery_page(&gallery),
         move |app| {
-            app.bind_theme(move || {
-                if dark.get() {
-                    Theme::dark()
+            app.bind_color_scheme(move || {
+                Some(if dark.get() {
+                    ColorScheme::Dark
                 } else {
-                    Theme::light()
-                }
+                    ColorScheme::Light
+                })
             })
         },
     )

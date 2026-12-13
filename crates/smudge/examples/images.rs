@@ -5,6 +5,7 @@
 //! Move the window between displays with different scales to see the compass
 //! rasterize again. The missing file is intentional.
 
+use smudge::core::theme::ColorScheme;
 use std::path::{Path, PathBuf};
 
 use smudge::image::{ImageSource, LoadState, load_image, load_image_bytes, load_svg_bytes};
@@ -45,11 +46,11 @@ fn main() -> Result<(), PlatformError> {
         WindowOptions {
             title: String::from("Smudge images"),
             size: WINDOW_SIZE,
-            clear_color: CLEAR,
+            clear_color: CLEAR.into(),
             ..WindowOptions::default()
         },
         gallery,
-        |app| app.set_theme(Theme::dark()),
+        |app| app.set_color_scheme(Some(ColorScheme::Dark)),
     )
 }
 

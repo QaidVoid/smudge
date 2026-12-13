@@ -9,6 +9,7 @@
 //!   through its cells to see each one brought into view.
 //! - Scroll the long line sideways.
 
+use smudge::core::theme::ColorScheme;
 use smudge::prelude::*;
 use smudge::text::{FontFamily, GenericFamily};
 use smudge::widgets::{ScrollAxis, ScrollExt};
@@ -62,7 +63,7 @@ fn main() -> Result<(), PlatformError> {
                 width: 720.0,
                 height: 560.0,
             },
-            clear_color: Color::rgb(16, 17, 21),
+            clear_color: Color::rgb(16, 17, 21).into(),
             ..WindowOptions::default()
         },
         || {
@@ -109,6 +110,6 @@ fn main() -> Result<(), PlatformError> {
                 }));
             scroll(page)
         },
-        |app| app.set_theme(Theme::dark()),
+        |app| app.set_color_scheme(Some(ColorScheme::Dark)),
     )
 }

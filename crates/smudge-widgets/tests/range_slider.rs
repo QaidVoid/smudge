@@ -7,7 +7,7 @@ use smudge_core::input::{Key, Modifiers};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::style::{Align, px};
-use smudge_core::theme::Theme;
+use smudge_core::theme::ColorScheme;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::TextSystem;
@@ -962,7 +962,7 @@ fn a_thumb_move_repaints_only_the_control() {
 
 /// A window with a range slider whose low thumb holds the keyboard focus,
 /// above an enabled untouched one and a disabled one.
-fn states_window(theme: Theme) -> Harness {
+fn states_window(scheme: ColorScheme) -> Harness {
     TextSystem::bundled_only().install();
     let (low, high, idle_low, idle_high, busy_low, busy_high) = (
         RwSignal::new(20.0),
@@ -1025,7 +1025,7 @@ fn states_window(theme: Theme) -> Harness {
                     ),
             )
     });
-    harness.app().set_theme(theme);
+    harness.app().set_color_scheme(Some(scheme));
     harness.settle();
     harness.press_key(Key::Tab);
     harness.frame();
@@ -1034,12 +1034,12 @@ fn states_window(theme: Theme) -> Harness {
 
 #[test]
 fn the_states_of_a_range_slider_in_the_light_theme() {
-    insta::assert_binary_snapshot!(".png", states_window(Theme::light()).png());
+    insta::assert_binary_snapshot!(".png", states_window(ColorScheme::Light).png());
 }
 
 #[test]
 fn the_states_of_a_range_slider_in_the_dark_theme() {
-    insta::assert_binary_snapshot!(".png", states_window(Theme::dark()).png());
+    insta::assert_binary_snapshot!(".png", states_window(ColorScheme::Dark).png());
 }
 
 #[test]

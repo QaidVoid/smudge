@@ -14,6 +14,7 @@
 //! - with `--features markdown`, Tab to the footnote link under the
 //!   paragraphs and press Enter, or focus and activate it using a reader.
 
+use smudge::core::theme::ColorScheme;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -88,7 +89,7 @@ fn main() -> Result<(), PlatformError> {
                 width: 980.0,
                 height: 640.0,
             },
-            clear_color: Color::rgb(16, 17, 21),
+            clear_color: Color::rgb(16, 17, 21).into(),
             ..WindowOptions::default()
         },
         || {
@@ -98,7 +99,7 @@ fn main() -> Result<(), PlatformError> {
                 .width(pct(100.0))
                 .height(pct(100.0))
         },
-        |app| app.set_theme(Theme::dark()),
+        |app| app.set_color_scheme(Some(ColorScheme::Dark)),
     )
 }
 

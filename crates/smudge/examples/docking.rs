@@ -5,6 +5,7 @@
 //! directory, or in the path you pass after `--`. Close the window normally
 //! and run it again to restore the layout. Document text is not saved.
 
+use smudge::core::theme::ColorScheme;
 use std::error::Error;
 use std::fs;
 use std::io;
@@ -164,11 +165,11 @@ fn main() -> Result<(), Box<dyn Error>> {
                 width: 1000.0,
                 height: 680.0,
             },
-            clear_color: Color::rgb(16, 17, 21),
+            clear_color: Color::rgb(16, 17, 21).into(),
             ..WindowOptions::default()
         },
         move || workspace(mounted, default),
-        |app| app.set_theme(Theme::dark()),
+        |app| app.set_color_scheme(Some(ColorScheme::Dark)),
     )?;
     fs::write(&path, layout_json(layout.get())?).map_err(|error| {
         io::Error::other(format!("Could not save {}: {error}", path.display())).into()

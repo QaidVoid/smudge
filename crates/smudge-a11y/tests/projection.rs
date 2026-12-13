@@ -49,7 +49,7 @@ fn app_with(build: impl FnOnce() -> Element<Panel>) -> App {
                 height: 100.0,
             },
             scale: 2.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         build,

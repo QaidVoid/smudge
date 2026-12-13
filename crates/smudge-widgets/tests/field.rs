@@ -1,5 +1,6 @@
 //! Headless layout, accessibility and paint checks for form fields.
 
+use smudge_core::theme::ColorScheme;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -7,7 +8,7 @@ use smudge_core::geometry::{Rect, Size};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::style::{Align, px};
-use smudge_core::theme::{ColorToken, Theme};
+use smudge_core::theme::ColorToken;
 use smudge_test::Harness;
 use smudge_text::{TextStyle, TextSystem, label, provide_text_style, text_input};
 use smudge_widgets::{FieldExt, column, field, row};
@@ -227,7 +228,7 @@ fn a_start_aligned_field_still_paints_its_hint() {
     );
 }
 
-fn examples(theme: Theme) -> Vec<u8> {
+fn examples(scheme: ColorScheme) -> Vec<u8> {
     TextSystem::bundled_only().install();
     let mut harness = Harness::new(260.0, 206.0, 1.0, || {
         column()
@@ -258,17 +259,17 @@ fn examples(theme: Theme) -> Vec<u8> {
                 .error("Enter digits only"),
             )
     });
-    harness.app().set_theme(theme);
+    harness.app().set_color_scheme(Some(scheme));
     harness.settle();
     harness.png()
 }
 
 #[test]
 fn a_hint_and_an_error_in_the_dark_theme() {
-    insta::assert_binary_snapshot!(".png", examples(Theme::dark()));
+    insta::assert_binary_snapshot!(".png", examples(ColorScheme::Dark));
 }
 
 #[test]
 fn a_hint_and_an_error_in_the_light_theme() {
-    insta::assert_binary_snapshot!(".png", examples(Theme::light()));
+    insta::assert_binary_snapshot!(".png", examples(ColorScheme::Light));
 }

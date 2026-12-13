@@ -4,6 +4,7 @@ use smudge_core::geometry::{Color, Corners, PixelRect};
 use smudge_core::image::Image;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{Align, px};
+use smudge_core::theme::ColorScheme;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_widgets::image;
@@ -353,9 +354,13 @@ fn a_theme_switch_recolors_the_same_image_without_layout_or_reloading() {
     harness.frame();
     let initial_reads = reads.get();
     assert_eq!(initial_reads, 1);
-    for theme in [Theme::light(), Theme::dark(), Theme::light()] {
+    for (scheme, theme) in [
+        (ColorScheme::Light, Theme::light()),
+        (ColorScheme::Dark, Theme::dark()),
+        (ColorScheme::Light, Theme::light()),
+    ] {
         let color = theme.color(ColorToken::ACCENT);
-        harness.app().set_theme(theme);
+        harness.app().set_color_scheme(Some(scheme));
         let frame = harness.frame();
         assert!(!frame.layout_ran);
         assert_eq!(harness.pixel(4, 4), Some([color.r, color.g, color.b, 255]));

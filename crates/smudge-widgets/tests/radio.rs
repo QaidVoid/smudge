@@ -6,7 +6,7 @@ use smudge_core::input::{Key, Modifiers};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Checked, Role, SemanticsNode};
 use smudge_core::style::{Align, px};
-use smudge_core::theme::Theme;
+use smudge_core::theme::ColorScheme;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::TextSystem;
@@ -523,7 +523,7 @@ fn a_choice_change_repaints_only_the_two_choices_it_touches() {
 /// A window with a column group of three flavors, one disabled, a second
 /// group with no choice matching its signal, and a horizontal group whose
 /// second choice the pointer rests on.
-fn states_window(theme: Theme) -> Harness {
+fn states_window(scheme: ColorScheme) -> Harness {
     TextSystem::bundled_only().install();
     let (flavor, served, side) = (
         RwSignal::new(Flavor::Vanilla),
@@ -561,7 +561,7 @@ fn states_window(theme: Theme) -> Harness {
                     .accessible_label("Where"),
             )
     });
-    harness.app().set_theme(theme);
+    harness.app().set_color_scheme(Some(scheme));
     harness.settle();
     harness.press_key(Key::Tab);
     let to_go = named(&mut harness, "To go");
@@ -572,12 +572,12 @@ fn states_window(theme: Theme) -> Harness {
 
 #[test]
 fn the_states_of_a_radio_group_in_the_light_theme() {
-    insta::assert_binary_snapshot!(".png", states_window(Theme::light()).png());
+    insta::assert_binary_snapshot!(".png", states_window(ColorScheme::Light).png());
 }
 
 #[test]
 fn the_states_of_a_radio_group_in_the_dark_theme() {
-    insta::assert_binary_snapshot!(".png", states_window(Theme::dark()).png());
+    insta::assert_binary_snapshot!(".png", states_window(ColorScheme::Dark).png());
 }
 
 #[test]

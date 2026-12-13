@@ -6,7 +6,7 @@ use smudge_core::input::Key;
 use smudge_core::reactive::RwSignal;
 use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::style::{Align, px};
-use smudge_core::theme::Theme;
+use smudge_core::theme::ColorScheme;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::{TextSystem, label};
@@ -183,7 +183,7 @@ fn a_section_that_starts_open_shows_its_content_until_it_closes() {
 }
 
 /// A window of 300 by 160 with a closed and an open section, themed.
-fn sections_window(theme: Theme) -> Harness {
+fn sections_window(scheme: ColorScheme) -> Harness {
     TextSystem::bundled_only().install();
     let closed = RwSignal::new(false);
     let open = RwSignal::new(true);
@@ -205,7 +205,7 @@ fn sections_window(theme: Theme) -> Harness {
                 label("Scale the interface")
             }))
     });
-    harness.app().set_theme(theme);
+    harness.app().set_color_scheme(Some(scheme));
     harness.settle();
     harness.frame();
     harness
@@ -213,12 +213,12 @@ fn sections_window(theme: Theme) -> Harness {
 
 #[test]
 fn a_closed_and_an_open_section_in_the_light_theme() {
-    insta::assert_binary_snapshot!(".png", sections_window(Theme::light()).png());
+    insta::assert_binary_snapshot!(".png", sections_window(ColorScheme::Light).png());
 }
 
 #[test]
 fn a_closed_and_an_open_section_in_the_dark_theme() {
-    insta::assert_binary_snapshot!(".png", sections_window(Theme::dark()).png());
+    insta::assert_binary_snapshot!(".png", sections_window(ColorScheme::Dark).png());
 }
 
 #[test]

@@ -19,6 +19,7 @@ use smudge::commands;
 use smudge::core::image::Image;
 use smudge::core::input::{ButtonEvent, Handled, PointerButton};
 use smudge::core::reactive::RenderEffect;
+use smudge::core::theme::ColorScheme;
 use smudge::prelude::*;
 
 /// Draws the window's icon: a square that fades from blue to orange.
@@ -72,7 +73,7 @@ fn main() -> Result<(), PlatformError> {
                 width: 520.0,
                 height: 360.0,
             },
-            clear_color: Color::rgb(16, 17, 21),
+            clear_color: Color::rgb(16, 17, 21).into(),
             icon: icon(),
             ..WindowOptions::default()
         },
@@ -160,6 +161,6 @@ fn main() -> Result<(), PlatformError> {
                     "Shift+right-click skips flying, so the context menu opens.",
                 ))
         },
-        |app| app.set_theme(Theme::dark()),
+        |app| app.set_color_scheme(Some(ColorScheme::Dark)),
     )
 }

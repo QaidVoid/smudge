@@ -44,7 +44,7 @@ fn reset_restores_the_workspace_after_floating_a_tab() -> Result<(), DockError> 
                 height: 680.0,
             },
             scale: 1.0,
-            clear_color: Color::BLACK,
+            clear_color: Color::BLACK.into(),
             repaint: RepaintMode::Damage,
         },
         move || workspace(mounted, reset),

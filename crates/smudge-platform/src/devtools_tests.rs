@@ -62,7 +62,7 @@ fn apps(open: bool) -> (App, Devtools, Rc<Heard>) {
         AppConfig {
             viewport: VIEWPORT,
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         move || {
@@ -208,7 +208,7 @@ fn the_two_trees_never_wake_each_other() {
         AppConfig {
             viewport: VIEWPORT,
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         move || Element::new(Panel).width(move || pct(read.get() as f32)),
@@ -284,7 +284,7 @@ fn watched() -> (App, Devtools, Watched) {
         AppConfig {
             viewport: VIEWPORT,
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         move || {
@@ -493,7 +493,7 @@ fn the_input_method_follows_the_keys() {
         AppConfig {
             viewport: VIEWPORT,
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         || smudge_text::text_input(RwSignal::new(String::new())).autofocus(),
@@ -882,7 +882,7 @@ fn layout_bounds_outline_every_node_and_follow_a_layout_change() {
         AppConfig {
             viewport: VIEWPORT,
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         move || {
@@ -962,7 +962,7 @@ fn a_node_with_an_unbounded_size_lets_layout_bounds_go_idle() {
         AppConfig {
             viewport: VIEWPORT,
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         || {
@@ -1030,7 +1030,7 @@ fn picking_a_button_selects_it_and_names_where_it_was_built() {
         AppConfig {
             viewport: VIEWPORT,
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         move || {
@@ -1139,7 +1139,7 @@ fn copy_as_test_writes_what_a_harness_of_the_node_draws() {
         AppConfig {
             viewport: VIEWPORT,
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         || beside_panel(smudge_widgets::button("Save")),
@@ -1197,7 +1197,7 @@ fn the_reactive_tab_counts_runs_a_second_where_each_effect_was_created() {
         AppConfig {
             viewport: VIEWPORT,
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         || {
@@ -1268,7 +1268,7 @@ fn the_focus_overlay_numbers_tab_stops_and_the_access_tab_warns() {
         AppConfig {
             viewport: VIEWPORT,
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         move || {
@@ -1377,7 +1377,7 @@ fn a_selected_node_with_a_nan_size_lets_the_window_go_idle() {
         AppConfig {
             viewport: VIEWPORT,
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         || Element::new(Panel).child(Element::new(Panel).width(px(f32::NAN)).height(px(10.0))),
@@ -1475,7 +1475,7 @@ fn reading_the_app_for_every_tab_never_wakes_it() {
         AppConfig {
             viewport: VIEWPORT,
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         || {
@@ -1525,7 +1525,7 @@ fn a_middle_drag_that_began_on_the_app_stays_with_it_over_the_panel() {
         AppConfig {
             viewport: VIEWPORT,
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         move || {

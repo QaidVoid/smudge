@@ -1,6 +1,7 @@
 //! Whole-frame behavior of a panel rounded by a radius of its own at each
 //! corner, drawn through the headless harness with the CPU renderer.
 
+use smudge_core::stylesheet::Stylesheet;
 use std::time::Duration;
 
 use insta::assert_binary_snapshot;
@@ -8,7 +9,7 @@ use smudge_core::animation::Spring;
 use smudge_core::geometry::{Color, Corners};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{Align, px};
-use smudge_core::theme::{CornerRadii, RadiusToken, Theme};
+use smudge_core::theme::{CornerRadii, RadiusToken};
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 
@@ -91,9 +92,9 @@ fn a_token_at_one_corner_follows_the_theme() {
                 }),
         )
     });
-    let mut square = Theme::light();
-    square.radii.insert(RadiusToken::MEDIUM.0, 0.0);
-    harness.app().set_theme(square);
+    harness.app().add_stylesheet(Stylesheet::new().tokens(|t| {
+        t.radius(RadiusToken::MEDIUM, 0.0);
+    }));
     harness.frame();
     assert_eq!(
         rgb(&harness, 1, 1),
@@ -101,9 +102,9 @@ fn a_token_at_one_corner_follows_the_theme() {
         "a token of zero leaves the corner square"
     );
 
-    let mut round = Theme::light();
-    round.radii.insert(RadiusToken::MEDIUM.0, 16.0);
-    harness.app().set_theme(round);
+    harness.app().add_stylesheet(Stylesheet::new().tokens(|t| {
+        t.radius(RadiusToken::MEDIUM, 16.0);
+    }));
     harness.frame();
     assert_eq!(
         rgb(&harness, 1, 1),

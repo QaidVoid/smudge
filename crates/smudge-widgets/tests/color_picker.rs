@@ -10,6 +10,7 @@ use smudge_core::input::{Key, Modifiers};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::style::{Align, px};
+use smudge_core::theme::ColorScheme;
 use smudge_core::theme::{ColorToken, Theme};
 use smudge_core::widget::panel;
 use smudge_test::Harness;
@@ -61,7 +62,7 @@ fn open_picker(harness: &mut Harness) {
 
 /// A window of 260 by 400 whose root panel shows one picker bound to
 /// `color` at its top left, in `theme`.
-fn picker_window(color: RwSignal<Color>, theme: Theme) -> Harness {
+fn picker_window(color: RwSignal<Color>, scheme: ColorScheme) -> Harness {
     TextSystem::bundled_only().install();
     let mut harness = Harness::new(260.0, 400.0, 1.0, move || {
         panel()
@@ -69,7 +70,7 @@ fn picker_window(color: RwSignal<Color>, theme: Theme) -> Harness {
             .align_items(Align::Start)
             .child(color_picker(color.clone()).accessible_label("Brush color"))
     });
-    harness.app().set_theme(theme);
+    harness.app().set_color_scheme(Some(scheme));
     harness.settle();
     harness
 }
@@ -78,7 +79,7 @@ fn picker_window(color: RwSignal<Color>, theme: Theme) -> Harness {
 fn light_window() -> (Harness, RwSignal<Color>) {
     let color = RwSignal::new(ORANGE);
     let picker = color.clone();
-    (picker_window(picker, Theme::light()), color)
+    (picker_window(picker, ColorScheme::Light), color)
 }
 
 /// Selects all of the hex field's text.
@@ -665,7 +666,7 @@ fn a_marker_move_repaints_within_the_picker_and_the_swatch() {
 fn the_open_picker_in_the_light_theme() {
     let color = RwSignal::new(Color::rgba(230, 150, 60, 128));
     let picker = color.clone();
-    let mut harness = picker_window(picker, Theme::light());
+    let mut harness = picker_window(picker, ColorScheme::Light);
     open_picker(&mut harness);
     insta::assert_binary_snapshot!(".png", harness.png());
 }
@@ -674,7 +675,7 @@ fn the_open_picker_in_the_light_theme() {
 fn the_open_picker_in_the_dark_theme() {
     let color = RwSignal::new(Color::rgba(230, 150, 60, 128));
     let picker = color.clone();
-    let mut harness = picker_window(picker, Theme::dark());
+    let mut harness = picker_window(picker, ColorScheme::Dark);
     open_picker(&mut harness);
     insta::assert_binary_snapshot!(".png", harness.png());
 }

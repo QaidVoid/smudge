@@ -1,6 +1,7 @@
 //! Dock workspaces, retained content, tab interaction, split resizing and
 //! panel dragging.
 
+use smudge_core::theme::ColorScheme;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -845,7 +846,7 @@ fn manually_scrolling_a_strip_does_not_keep_snapping_back_to_the_active_tab() {
         delta: Point { x: -60.0, y: 0.0 },
     });
     harness.settle();
-    harness.app().set_theme(Theme::dark());
+    harness.app().set_color_scheme(Some(ColorScheme::Dark));
     harness.frame();
     harness.settle();
     let after = named(&mut harness, Role::Tab, "Five").bounds.x1;
@@ -856,21 +857,21 @@ fn manually_scrolling_a_strip_does_not_keep_snapping_back_to_the_active_tab() {
     harness.assert_matches_full_repaint();
 }
 
-fn themed(theme: Theme) -> Harness {
+fn themed(scheme: ColorScheme) -> Harness {
     let mut harness = window(RwSignal::new(nested_layout()), Builds::default());
-    harness.app().set_theme(theme);
+    harness.app().set_color_scheme(Some(scheme));
     harness.settle();
     harness
 }
 
 #[test]
 fn a_nested_workspace_in_the_light_theme() {
-    insta::assert_binary_snapshot!(".png", themed(Theme::light()).png());
+    insta::assert_binary_snapshot!(".png", themed(ColorScheme::Light).png());
 }
 
 #[test]
 fn a_nested_workspace_in_the_dark_theme() {
-    insta::assert_binary_snapshot!(".png", themed(Theme::dark()).png());
+    insta::assert_binary_snapshot!(".png", themed(ColorScheme::Dark).png());
 }
 
 fn hold(harness: &mut Harness, from: Point, to: Point) {
@@ -1333,7 +1334,7 @@ fn a_hovering_drag_shows_a_translucent_accent_rectangle_for_each_zone() {
     let model = RwSignal::new(initial.clone());
     let builds = Builds::default();
     let mut harness = window(model.clone(), builds.clone());
-    harness.app().set_theme(Theme::light());
+    harness.app().set_color_scheme(Some(ColorScheme::Light));
     harness.frame();
     harness.settle();
     let bounds = named(&mut harness, Role::Group, "Two").bounds;
@@ -1465,7 +1466,7 @@ fn a_drag_whose_panel_is_removed_mid_drag_lights_no_zone_and_drops_nothing() {
     let model = RwSignal::new(layout(&["One", "Two"], "One"));
     let builds = Builds::default();
     let mut harness = window(model.clone(), builds.clone());
-    harness.app().set_theme(Theme::light());
+    harness.app().set_color_scheme(Some(ColorScheme::Light));
     harness.frame();
     harness.settle();
     let surface = Theme::light().color(ColorToken::SURFACE);
@@ -1515,7 +1516,7 @@ fn a_sole_tab_dragged_over_its_own_edge_shows_no_split_and_drops_nothing() {
     let model = RwSignal::new(layout(&["One"], "One"));
     let builds = Builds::default();
     let mut harness = window(model.clone(), builds.clone());
-    harness.app().set_theme(Theme::light());
+    harness.app().set_color_scheme(Some(ColorScheme::Light));
     harness.frame();
     harness.settle();
     let surface = Theme::light().color(ColorToken::SURFACE);
@@ -1552,7 +1553,7 @@ fn a_drag_over_a_strips_empty_tail_shows_no_rectangle() {
     let model = RwSignal::new(initial.clone());
     let builds = Builds::default();
     let mut harness = window(model.clone(), builds.clone());
-    harness.app().set_theme(Theme::light());
+    harness.app().set_color_scheme(Some(ColorScheme::Light));
     harness.frame();
     harness.settle();
     let surface = Theme::light().color(ColorToken::SURFACE);
@@ -2249,7 +2250,7 @@ fn rtl_edge_drops_place_the_group_on_the_highlighted_physical_side() {
     for left in [true, false] {
         let mut harness = window(RwSignal::new(split_layout()), Builds::default());
         harness.app().set_writing_direction(RightToLeft);
-        harness.app().set_theme(Theme::light());
+        harness.app().set_color_scheme(Some(ColorScheme::Light));
         harness.frame();
         harness.settle();
         let from = tab_center(&mut harness, "One");

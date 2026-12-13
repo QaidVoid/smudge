@@ -3,7 +3,7 @@ use std::rc::Rc;
 use crate::geometry::{Color as Rgba, Point};
 use crate::path::Dash;
 use crate::style::{EdgeValues, Edges, Length, Shadow, Style, WritingDirection};
-use crate::theme::{ColorValue, CornerRadii, RadiusValue};
+use crate::theme::{ColorValue, CornerRadii, LengthValue, RadiusValue, Theme};
 
 use super::{CssLength, CssValue, Declaration, Property};
 use Property::*;
@@ -99,9 +99,11 @@ pub(super) fn apply(
     initial: &Style,
     parent: &Style,
     parent_direction: WritingDirection,
+    parent_theme: &Theme,
     cx: Context,
 ) {
     let property = &decl.property;
+    let inherited_length = |value: LengthValue| LengthValue::Literal(value.resolve(parent_theme));
     let value = &decl.value;
     let from = match value {
         CssValue::Initial => Some((initial, cx.direction)),
@@ -126,7 +128,7 @@ pub(super) fn apply(
     macro_rules! spacing {
         ($side:ident) => {
             if let Some((source, _)) = from {
-                style.layout.gap.$side = source.layout.gap.$side;
+                style.layout.gap.$side = inherited_length(source.layout.gap.$side);
             } else if let CssValue::Length(value) = value
                 && let Some(value) = length(*value)
             {
@@ -137,7 +139,10 @@ pub(super) fn apply(
     macro_rules! color {
         ($field:ident) => {
             if let Some((source, _)) = from {
-                style.paint.$field = source.paint.$field;
+                style.paint.$field = source
+                    .paint
+                    .$field
+                    .map(|value| ColorValue::Literal(super::cascade_color(value, parent_theme)));
             } else if let CssValue::Color(value) = value {
                 style.paint.$field = Some(ColorValue::Literal(cx.color(value)));
             }
@@ -162,10 +167,16 @@ pub(super) fn apply(
         | BorderBottomRightRadius
         | BorderBottomLeftRadius => {
             let next = if let Some((source, direction)) = from {
-                Some(*corner_slot(
+                let radius = *corner_slot(
                     &mut source.paint.corner_radius.physical(direction),
                     property,
-                ))
+                );
+                Some(match radius {
+                    RadiusValue::Token(token) => {
+                        RadiusValue::Literal(parent_theme.lookup_radius(token, false))
+                    }
+                    RadiusValue::Literal(_) => radius,
+                })
             } else {
                 css_len.and_then(pixels).map(RadiusValue::Literal)
             };
@@ -193,7 +204,24 @@ pub(super) fn apply(
         }
         BoxShadow => {
             if let Some((source, _)) = from {
-                style.paint.shadows.clone_from(&source.paint.shadows);
+                style.paint.shadows = source.paint.shadows.as_ref().map(|layers| {
+                    if layers
+                        .iter()
+                        .all(|layer| matches!(layer.color, ColorValue::Literal(_)))
+                    {
+                        return layers.clone();
+                    }
+                    layers
+                        .iter()
+                        .map(|layer| Shadow {
+                            color: ColorValue::Literal(super::cascade_color(
+                                layer.color,
+                                parent_theme,
+                            )),
+                            ..*layer
+                        })
+                        .collect()
+                });
             } else if let CssValue::Shadows(shadows) = value {
                 let layers = shadows
                     .iter()
@@ -216,14 +244,38 @@ pub(super) fn apply(
         }
         PaddingTop | PaddingRight | PaddingBottom | PaddingLeft => set_edge(
             &mut style.layout.padding,
-            from.map(|(style, d)| (style.layout.padding, d)),
+            from.map(|(style, d)| {
+                let edges = style.layout.padding.resolve(d);
+                (
+                    Edges {
+                        top: inherited_length(edges.top),
+                        right: inherited_length(edges.right),
+                        bottom: inherited_length(edges.bottom),
+                        left: inherited_length(edges.left),
+                    }
+                    .into(),
+                    d,
+                )
+            }),
             cx.direction,
             Side::of(property),
             css_len.and_then(length).map(Into::into),
         ),
         MarginTop | MarginRight | MarginBottom | MarginLeft => set_edge(
             &mut style.layout.margin,
-            from.map(|(style, d)| (style.layout.margin, d)),
+            from.map(|(style, d)| {
+                let edges = style.layout.margin.resolve(d);
+                (
+                    Edges {
+                        top: inherited_length(edges.top),
+                        right: inherited_length(edges.right),
+                        bottom: inherited_length(edges.bottom),
+                        left: inherited_length(edges.left),
+                    }
+                    .into(),
+                    d,
+                )
+            }),
             cx.direction,
             Side::of(property),
             css_len.and_then(length).map(Into::into),

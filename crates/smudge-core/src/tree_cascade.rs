@@ -1,7 +1,8 @@
 use crate::animation::{Spring, Transition};
 use crate::stylesheet::Stylesheet;
 use crate::stylesheet::cascade::{
-    Cascade, Inline, StyleEngine, StyleMetadata, StyleNodes, Subject, condition_bits, state_bits,
+    Cascade, CascadeResult, Inline, Parent, StyleEngine, StyleMetadata, StyleNodes, Subject,
+    condition_bits, state_bits,
 };
 
 use super::interaction::Interaction;
@@ -17,8 +18,6 @@ pub(super) enum StyleChange {
     Interaction(WidgetId, u16),
     Ancestry(WidgetId),
     Direction(WidgetId),
-    Resolved(WidgetId),
-    Theme,
 }
 
 pub(super) struct StyleHooks {
@@ -26,7 +25,7 @@ pub(super) struct StyleHooks {
     wants: fn(&WidgetTree, WidgetId, u16) -> bool,
     conditions: fn(&WidgetTree, WidgetId) -> u8,
     hover_geometry: fn(&WidgetTree, WidgetId) -> bool,
-    pub(super) resolve: fn(&WidgetTree, WidgetId, &Variants) -> Option<Style>,
+    pub(super) resolve: fn(&WidgetTree, WidgetId, &Variants) -> Option<CascadeResult>,
 }
 
 static STYLES: StyleHooks = StyleHooks {
@@ -37,12 +36,16 @@ static STYLES: StyleHooks = StyleHooks {
     resolve,
 };
 
-fn resolve(tree: &WidgetTree, id: WidgetId, variants: &Variants) -> Option<Style> {
+fn resolve(tree: &WidgetTree, id: WidgetId, variants: &Variants) -> Option<CascadeResult> {
     let node = tree.nodes.get(id)?;
     let parent = node
         .parent
         .and_then(|id| tree.nodes.get(id))
-        .map(|parent| (&parent.resolved, parent.resolved_direction));
+        .map(|parent| Parent {
+            style: &parent.resolved,
+            direction: parent.resolved_direction,
+            theme: &parent.theme,
+        });
     let mut resolved = tree.cascade.as_deref()?.resolve(
         id,
         Inline {
@@ -54,12 +57,13 @@ fn resolve(tree: &WidgetTree, id: WidgetId, variants: &Variants) -> Option<Style
         },
         parent,
         &tree.theme,
-    )?;
+    );
     if tree.root == Some(id)
         && let Some(viewport) = tree.viewport
+        && let Some(style) = resolved.style.as_mut()
     {
-        resolved.layout.width = crate::style::Length::px(viewport.width);
-        resolved.layout.height = crate::style::Length::px(viewport.height);
+        style.layout.width = crate::style::Length::px(viewport.width);
+        style.layout.height = crate::style::Length::px(viewport.height);
     }
     Some(resolved)
 }
@@ -79,18 +83,8 @@ fn apply_change(tree: &mut WidgetTree, change: StyleChange) -> bool {
         }
         StyleChange::Direction(id) => {
             if tree.cascade_active() {
-                tree.re_resolve_one(id);
-                tree.restyle_inherits(id);
-            }
-        }
-        StyleChange::Resolved(id) => {
-            if tree.cascade_active() {
-                tree.restyle_inherits(id);
-            }
-        }
-        StyleChange::Theme => {
-            if tree.cascade_active() {
-                tree.rematch_all();
+                let (_, scope) = tree.re_resolve_one(id);
+                tree.restyle_inherits(id, scope);
             }
         }
     }
@@ -252,10 +246,9 @@ impl WidgetTree {
         let layout = if follows_ancestor {
             self.restyle_branch(id)
         } else {
-            match self.re_resolve_one(id) {
-                Dirty::Clean => false,
-                dirty => self.restyle_inherits(id) || dirty == Dirty::Layout,
-            }
+            let (dirty, scope) = self.re_resolve_one(id);
+            (dirty != Dirty::Clean || scope)
+                && (self.restyle_inherits(id, scope) || dirty == Dirty::Layout)
         };
         if bit == Interaction::HOVERED && hovered && layout {
             self.sheet_hover_pins.push(id);
@@ -361,6 +354,7 @@ impl WidgetTree {
         };
         let no_variants = Variants::default();
         let mut pending = vec![anchor];
+        let mut hypothetical = std::collections::HashMap::new();
         while let Some(id) = pending.pop() {
             let Some(node) = self.nodes.get(id) else {
                 continue;
@@ -369,30 +363,43 @@ impl WidgetTree {
             if id == anchor {
                 state.set(Interaction::HOVERED, false);
             }
-            let parent = node
-                .parent
-                .and_then(|id| self.nodes.get(id))
-                .map(|parent| (&parent.resolved, parent.resolved_direction));
+            let parent = node.parent.and_then(|id| {
+                let node = self.nodes.get(id)?;
+                let (style, theme) = hypothetical
+                    .get(&id)
+                    .map_or((&node.resolved, &node.theme), |(style, theme)| {
+                        (style, theme)
+                    });
+                Some(Parent {
+                    style,
+                    direction: node.resolved_direction,
+                    theme,
+                })
+            });
             let variants = node.variants.as_deref().unwrap_or(&no_variants);
-            let mut alternate = cascade
-                .resolve_with_lookup(
-                    id,
-                    Inline {
-                        style: &node.base,
-                        fields: node.inline_fields,
-                        variants,
-                        state,
-                        direction: node.resolved_direction,
-                    },
-                    parent,
-                    &self.theme,
-                    &lookup,
-                )
+            let result = cascade.resolve_with_lookup(
+                id,
+                Inline {
+                    style: &node.base,
+                    fields: node.inline_fields,
+                    variants,
+                    state,
+                    direction: node.resolved_direction,
+                },
+                parent,
+                &self.theme,
+                &lookup,
+            );
+            let mut alternate = result
+                .style
                 .unwrap_or_else(|| crate::variants::resolve(&node.base, variants, state));
             self.constrain_sheet_viewport(id, &mut alternate);
-            if alternate.layout != node.resolved.layout {
+            if alternate.layout != node.resolved.layout
+                || alternate.layout.spacing_changed(&node.theme, &result.theme)
+            {
                 return true;
             }
+            hypothetical.insert(id, (alternate, result.theme));
             self.style_children_of(id, &mut pending);
         }
         false
@@ -443,29 +450,32 @@ impl WidgetTree {
         let mut layout = false;
         while let Some(id) = stack.pop() {
             self.rematch_one(id);
-            layout |= self.re_resolve_one(id) == Dirty::Layout;
+            layout |= self.re_resolve_one(id).0 == Dirty::Layout;
             self.style_children_of(id, &mut stack);
         }
         layout
     }
 
-    pub(super) fn restyle_inherits(&mut self, parent: WidgetId) -> bool {
+    pub(super) fn restyle_inherits(&mut self, parent: WidgetId, scope_changed: bool) -> bool {
         if self.cascade.is_none() {
             return false;
         }
-        let mut stack = Vec::new();
+        let mut children = Vec::new();
+        self.style_children_of(parent, &mut children);
+        let mut stack: Vec<_> = children.drain(..).map(|id| (id, scope_changed)).collect();
         let mut layout = false;
-        self.style_children_of(parent, &mut stack);
-        while let Some(id) = stack.pop() {
-            if self
-                .cascade
-                .as_deref()
-                .is_some_and(|cascade| cascade.inherits(id))
+        while let Some((id, parent_scope)) = stack.pop() {
+            if parent_scope
+                || self
+                    .cascade
+                    .as_deref()
+                    .is_some_and(|cascade| cascade.inherits(id))
             {
-                let dirty = self.re_resolve_one(id);
+                let (dirty, scope) = self.re_resolve_one(id);
                 layout |= dirty == Dirty::Layout;
-                if dirty != Dirty::Clean {
-                    self.style_children_of(id, &mut stack);
+                if dirty != Dirty::Clean || scope {
+                    self.style_children_of(id, &mut children);
+                    stack.extend(children.drain(..).map(|id| (id, scope)));
                 }
             }
         }

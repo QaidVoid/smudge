@@ -39,7 +39,7 @@ fn layout_changes_move_the_mounted_editor_to_another_group() -> Result<(), DockE
                 height: 480.0,
             },
             scale: 1.0,
-            clear_color: Color::WHITE,
+            clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
         move || column().child(workspace(mounted)),

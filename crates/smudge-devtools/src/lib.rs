@@ -22,7 +22,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use marks::Marks;
-pub use theme_file::{apply_theme_file, theme_file, watch_theme};
+pub use theme_file::watch_stylesheet;
 pub use timeline::FrameRecord;
 use timeline::Timeline;
 
@@ -162,8 +162,9 @@ pub struct Tools {
     hot: RwSignal<Rc<VecDeque<HotEvent>>>,
     /// The lines the last read of the watched theme file skipped.
     theme_skipped: RwSignal<Vec<String>>,
-    /// What the last "Write theme" press wrote, or why it could not.
+    /// What the last "Write stylesheet" press wrote, or why it could not.
     theme_written: RwSignal<Option<String>>,
+    app_theme: Rc<std::cell::RefCell<Option<smudge_core::theme::Theme>>>,
     /// Where the app's focus is and where Tab takes it, while the focus
     /// overlay is on.
     focus: RwSignal<Option<Rc<FocusInfo>>>,
@@ -226,9 +227,14 @@ impl Default for Tools {
 }
 
 impl Tools {
+    /// Supplies the inspected application's effective root token scope.
+    pub fn set_app_theme(&self, theme: &smudge_core::theme::Theme) {
+        *self.app_theme.borrow_mut() = Some(theme.clone());
+    }
+
     /// Creates the devtools state with no frames recorded.
     ///
-    /// The lines that a read of the file [`watch_theme`] watches skips go to
+    /// The lines that a read of the file [`watch_stylesheet`] watches skips go to
     /// the panel of the newest `Tools` of the thread.
     pub fn new() -> Tools {
         let theme_skipped = RwSignal::new(Vec::new());
@@ -236,6 +242,7 @@ impl Tools {
         Tools {
             theme_skipped,
             theme_written: RwSignal::new(None),
+            app_theme: Rc::new(std::cell::RefCell::new(None)),
             timeline: RwSignal::new(Rc::new(Timeline::default())),
             switches: RwSignal::new(Switches::default()),
             damage: RwSignal::new(Rc::new(Vec::new())),
@@ -678,20 +685,12 @@ pub fn overlay(tools: &Tools, viewport: impl Fn() -> Size + 'static) -> AnyEleme
         .into_any()
 }
 
-/// Writes the theme [`watch_theme`] watches, in the theme file format, to
-/// `target/smudge-devtools/theme.txt`, and says where, or why it could not.
-fn write_theme() -> String {
-    let Some((_, theme)) = theme_file::watched() else {
-        return String::from("Call watch_theme to tune the theme from a file.");
+fn write_stylesheet(theme: Option<&smudge_core::theme::Theme>) -> String {
+    let Some(theme) = theme else {
+        return String::from("The inspected app has not drawn a frame yet.");
     };
     let dir = std::path::Path::new("target").join("smudge-devtools");
-    let path = dir.join("theme.txt");
-    let written = std::fs::create_dir_all(&dir)
-        .and_then(|()| std::fs::write(&path, theme.with(theme_file::theme_file)));
-    match written {
-        Ok(()) => format!("Wrote the theme to {}", path.display()),
-        Err(error) => format!("Could not write the theme: {error}"),
-    }
+    theme_file::write_stylesheet(&dir, theme)
 }
 
 /// The marker of the damage the root tints, which [`Element::bind`] keys on.

@@ -2,6 +2,7 @@
 
 #![cfg(target_arch = "wasm32")]
 
+use smudge::core::theme::ColorScheme;
 use std::{cell::Cell, rc::Rc};
 
 use js_sys::{Object, Reflect};
@@ -114,12 +115,12 @@ async fn form_draws_edits_and_uses_browser_clipboard_events() {
     run_with(
         WindowOptions {
             size: view::WINDOW_SIZE,
-            clear_color: view::CLEAR,
+            clear_color: view::CLEAR.into(),
             on_frame: Some(Rc::new(move |_, _| presented.set(presented.get() + 1))),
             ..WindowOptions::default()
         },
         move || view::form(bound_name, RwSignal::new(String::new())),
-        |app| app.set_theme(Theme::dark()),
+        |app| app.set_color_scheme(Some(ColorScheme::Dark)),
     )
     .expect("spawn the form");
 

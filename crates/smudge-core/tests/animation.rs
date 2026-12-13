@@ -1,6 +1,8 @@
 //! Whole-frame behavior of springs on paint props, driven through the
 //! headless harness on its virtual clock.
 
+use smudge_core::stylesheet::Stylesheet;
+use smudge_core::theme::ColorScheme;
 use std::time::Duration;
 
 use smudge_core::animation::Spring;
@@ -11,7 +13,7 @@ use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::Role;
 use smudge_core::style::px;
-use smudge_core::theme::{ColorToken, ColorValue, Theme};
+use smudge_core::theme::{ColorToken, ColorValue};
 use smudge_core::widget::{PaintCx, Widget, panel};
 use smudge_test::Harness;
 
@@ -329,12 +331,12 @@ fn variant_transition_remembers_the_painted_value_of_a_removed_theme_token() {
                 .hover(|patch| patch.background(HOVERED).transition(Spring::SMOOTH)),
         )
     });
-    let mut theme = Theme::light();
-    theme.colors.insert(token.0, RESTING);
-    harness.app().set_theme(theme);
+    harness.app().add_stylesheet(Stylesheet::new().tokens(|t| {
+        t.color(token, RESTING);
+    }));
     harness.frame();
     assert_eq!(shown(&harness), rgba(RESTING));
-    harness.app().set_theme(Theme::light());
+    harness.app().set_color_scheme(Some(ColorScheme::Light));
     harness.move_to(INSIDE);
     harness.frame();
     assert_eq!(shown(&harness), rgba(RESTING));
@@ -391,13 +393,14 @@ fn variant_transition_remembers_a_new_theme_color_painted_only_by_a_child() {
                 ),
         )
     });
-    let mut theme = Theme::light();
-    theme.colors.insert(token.0, RESTING);
-    harness.app().set_theme(theme.clone());
+    harness.app().add_stylesheet(Stylesheet::new().tokens(|t| {
+        t.color(token, RESTING);
+    }));
     harness.frame();
     assert_eq!(shown(&harness), rgba(RESTING));
-    theme.colors.insert(token.0, HOVERED);
-    harness.app().set_theme(theme);
+    harness.app().add_stylesheet(Stylesheet::new().tokens(|t| {
+        t.color(token, HOVERED);
+    }));
     harness.frame();
     assert_eq!(shown(&harness), rgba(HOVERED));
     harness.move_to(INSIDE);

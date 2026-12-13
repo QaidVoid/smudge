@@ -1,5 +1,6 @@
 //! Toasts, driven by the harness clock.
 
+use smudge_core::theme::ColorScheme;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -228,9 +229,12 @@ fn read(harness: &Harness, pixels: &[(Point, Point); 4]) -> Vec<[Option<[u8; 4]>
 
 #[test]
 fn a_toast_of_a_kind_draws_in_the_kind_colors() {
-    for theme in [Theme::light(), Theme::dark()] {
+    for (scheme, theme) in [
+        (ColorScheme::Light, Theme::light()),
+        (ColorScheme::Dark, Theme::dark()),
+    ] {
         let (mut harness, toasts) = scene();
-        harness.app().set_theme(theme.clone());
+        harness.app().set_color_scheme(Some(scheme));
         harness.settle();
         let pixels = kind_pixels(&mut harness, &toasts);
         let read = read(&harness, &pixels);
@@ -281,9 +285,12 @@ fn a_toast_of_a_kind_draws_in_the_kind_colors() {
 
 #[test]
 fn a_toast_with_no_kind_keeps_its_look() {
-    for theme in [Theme::light(), Theme::dark()] {
+    for (scheme, theme) in [
+        (ColorScheme::Light, Theme::light()),
+        (ColorScheme::Dark, Theme::dark()),
+    ] {
         let (mut harness, toasts) = scene();
-        harness.app().set_theme(theme.clone());
+        harness.app().set_color_scheme(Some(scheme));
         harness.settle();
         toasts.show("Toast plain");
         harness.settle();
@@ -316,7 +323,7 @@ fn a_kinds_colors_follow_a_theme_switch() {
         rgba(Theme::light().color(ColorToken::SUCCESS))
     );
 
-    harness.app().set_theme(Theme::dark());
+    harness.app().set_color_scheme(Some(ColorScheme::Dark));
     harness.settle();
 
     let read = read(&harness, &pixels);

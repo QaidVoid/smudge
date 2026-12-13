@@ -43,7 +43,7 @@
 //!             height: 60.0,
 //!         },
 //!         scale: 1.0,
-//!         clear_color: Color::WHITE,
+//!         clear_color: Color::WHITE.into(),
 //!         repaint: RepaintMode::Damage,
 //!     },
 //!     move || {
@@ -127,7 +127,7 @@ const WAKER_POISONED: &str = "a channel waker lock is poisoned, although it \
 ///             height: 60.0,
 ///         },
 ///         scale: 1.0,
-///         clear_color: Color::WHITE,
+///         clear_color: Color::WHITE.into(),
 ///         repaint: RepaintMode::Damage,
 ///     },
 ///     move || {

@@ -32,7 +32,7 @@ fn main() -> Result<(), PlatformError> {
 
     run_with(
         WindowOptions {
-            clear_color: Color::rgb(16, 17, 21),
+            clear_color: Color::rgb(16, 17, 21).into(),
             ..WindowOptions::new("Counter", Size::new(280.0, 140.0))
         },
         move || {
@@ -43,7 +43,7 @@ fn main() -> Result<(), PlatformError> {
                 .child(button("Count up").primary().on_press(increment))
                 .child(label(move || format!("Clicked {} times", shown.get())))
         },
-        |app| app.set_theme(Theme::dark()),
+        |app| app.set_color_scheme(Some(ColorScheme::Dark)),
     )
 }
 ```
@@ -76,7 +76,7 @@ Use `WindowOptions::new(title, size)` to set the title and size and leave the ot
 |---|---|
 | `title` | The title bar text. |
 | `size` | The content area in logical pixels. |
-| `clear_color` | The background behind everything. Must be opaque. |
+| `clear_color` | The background behind everything. Use an opaque color or a token. The default, `ColorToken::WINDOW`, follows the color scheme. |
 | `renderer` | `RendererChoice::Cpu` by default. With the `gpu` feature, `Auto` asks for the GPU on a real adapter and the CPU otherwise. |
 | `show_damage` | Tints what each frame repainted. |
 

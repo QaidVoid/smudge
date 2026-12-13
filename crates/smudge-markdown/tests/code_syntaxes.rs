@@ -26,7 +26,9 @@ fn colored(provided: bool, build: impl Fn() -> AnyElement + 'static) -> bool {
         build()
     });
     let theme = Theme::light();
-    harness.app().set_theme(theme.clone());
+    harness
+        .app()
+        .set_color_scheme(Some(smudge_core::theme::ColorScheme::Light));
     harness.frame();
     harness.settle();
     code_colored(&mut harness, &theme)
@@ -145,7 +147,9 @@ fn a_provided_set_is_not_mixed_with_bundled_spans_of_the_same_source() {
             ))
     });
     let theme = Theme::light();
-    harness.app().set_theme(theme.clone());
+    harness
+        .app()
+        .set_color_scheme(Some(smudge_core::theme::ColorScheme::Light));
     harness.frame();
     harness.settle();
     assert!(code_colored(&mut harness, &theme));

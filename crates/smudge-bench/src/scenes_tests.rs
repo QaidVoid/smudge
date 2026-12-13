@@ -5,6 +5,7 @@ use smudge_core::geometry::{Color, Rect};
 use smudge_core::paint::{DisplayItem, PaintOp};
 use smudge_core::reactive::{Read, Set};
 use smudge_core::semantics::{Role, SemanticsNode};
+use smudge_core::theme::ColorScheme;
 use smudge_core::theme::{ColorToken, Theme};
 
 use super::{App, LABELS, Scene, Shared};
@@ -20,12 +21,12 @@ fn mount_with_warmup(key: &str, warmup: u32) -> (&'static Scene, Shared, App) {
         AppConfig {
             viewport: scene.viewport,
             scale: 1.0,
-            clear_color: crate::CLEAR_COLOR,
+            clear_color: crate::CLEAR_COLOR.into(),
             repaint: RepaintMode::Damage,
         },
         build,
     );
-    app.set_theme(Theme::dark());
+    app.set_color_scheme(Some(ColorScheme::Dark));
     app.frame();
     (scene, driver, app)
 }
@@ -484,12 +485,12 @@ fn banded_raster_matches_serial_pixels_in_every_scene() {
                 AppConfig {
                     viewport: scene.viewport,
                     scale,
-                    clear_color: crate::CLEAR_COLOR,
+                    clear_color: crate::CLEAR_COLOR.into(),
                     repaint: RepaintMode::Damage,
                 },
                 build,
             );
-            app.set_theme(Theme::dark());
+            app.set_color_scheme(Some(ColorScheme::Dark));
             let (width, height) = app.surface_size();
             let mut serial = smudge_cpu::CpuRenderer::new(width, height);
             let mut banded = smudge_cpu::CpuRenderer::new(width, height);
