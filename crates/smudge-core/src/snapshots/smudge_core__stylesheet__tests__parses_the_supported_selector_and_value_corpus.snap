@@ -1,0 +1,138 @@
+---
+source: crates/smudge-core/src/stylesheet_tests.rs
+assertion_line: 150
+expression: tree
+---
+Selector { compounds: [Compound { name: None, classes: [], root: true, interactions: 0, conditions: 0, part: None, additional_ancestors: [], impossible: false }], combinators: [], specificity: (1, 0) }
+Selector { compounds: [Compound { name: None, classes: [], root: false, interactions: 0, conditions: 0, part: None, additional_ancestors: [], impossible: false }], combinators: [], specificity: (0, 0) }
+  Custom("--accent"): Raw("var(--brand, #145896)")
+  Custom("--blob"): Raw("{ one: [alpha]; two: \"not !important\"; }")
+  Color: Deferred("var(--accent)")
+  Opacity: Number(0.65)
+  BorderDash: Dash([Px(2.0), Px(3.0)])
+Selector { compounds: [Compound { name: Some("button"), classes: ["primary"], root: false, interactions: 17, conditions: 0, part: None, additional_ancestors: [], impossible: false }], combinators: [], specificity: (3, 1) }
+Selector { compounds: [Compound { name: Some("panel"), classes: [], root: false, interactions: 0, conditions: 0, part: None, additional_ancestors: [], impossible: false }, Compound { name: None, classes: ["target"], root: false, interactions: 2, conditions: 0, part: None, additional_ancestors: [], impossible: false }], combinators: [Descendant], specificity: (2, 1) }
+  BackgroundColor: Color(Literal(Color { r: 51, g: 102, b: 153, a: 170 }))
+  BorderTopWidth: Length(Px(2.0))
+  BorderRightWidth: Length(Px(2.0))
+  BorderBottomWidth: Length(Px(2.0))
+  BorderLeftWidth: Length(Px(2.0))
+  BorderDash: Dash([])
+  BorderColor: Color(Literal(Color { r: 17, g: 68, b: 153, a: 255 }))
+  BorderTopWidth: Length(Px(1.0))
+  BorderRightWidth: Length(Px(2.0))
+  BorderBottomWidth: Length(Px(3.0))
+  BorderLeftWidth: Length(Px(4.0))
+  BorderColor: Color(Literal(Color { r: 0, g: 128, b: 220, a: 128 }))
+  BorderDash: Dash([])
+  BorderDash: Dash([])
+  BorderTopWidth: Length(Px(1.0))
+  BorderRightWidth: Length(Px(2.0))
+  BorderBottomWidth: Length(Px(3.0))
+  BorderLeftWidth: Length(Px(4.0))
+  BorderTopLeftRadius: Length(Px(1.0))
+  BorderTopRightRadius: Length(Px(2.0))
+  BorderBottomRightRadius: Length(Px(3.0))
+  BorderBottomLeftRadius: Length(Px(4.0))
+  BorderTopLeftRadius: Length(Px(5.0))
+  BorderTopRightRadius: Length(Px(6.0))
+  BorderBottomRightRadius: Length(Px(7.0))
+  BorderBottomLeftRadius: Length(Px(8.0))
+  BoxShadow: Shadows([CssShadow { x: Px(1.0), y: Px(2.0), blur: Px(4.0), spread: Px(0.0), color: Literal(Color { r: 0, g: 0, b: 0, a: 136 }) }])
+  PaddingTop: Length(Px(1.0))
+  PaddingRight: Length(Px(2.0))
+  PaddingBottom: Length(Px(3.0))
+  PaddingLeft: Length(Px(4.0))
+  PaddingTop: Length(Em(1.0))
+  PaddingRight: Length(Percent(3.0))
+  PaddingBottom: Length(Px(0.0))
+  PaddingLeft: Length(Px(10.0))
+  MarginTop: Length(Px(2.0))
+  MarginRight: Length(Px(4.0))
+  MarginBottom: Length(Px(2.0))
+  MarginLeft: Length(Px(4.0))
+  MarginTop: Length(Px(1.0))
+  MarginRight: Length(Px(2.0))
+  MarginBottom: Length(Px(3.0))
+  MarginLeft: Length(Px(4.0))
+  RowGap: Length(Px(6.0))
+  ColumnGap: Length(Px(7.0))
+  RowGap: Length(Px(8.0))
+  ColumnGap: Length(Px(9.0))
+  MinWidth: Length(Px(10.0))
+  MinHeight: Length(Em(4.0))
+  FontFamily: FontFamilies([Named("Open Sans"), Serif, Named("Noto Sans")])
+  FontSize: Length(Em(1.2))
+  FontWeight: FontWeight(800)
+  FontStyle: Bool(true)
+  LineHeight: Number(1.3)
+  TextDecorationLine: Bool(true)
+  TextDecorationLine: Bool(false)
+  Transition: Spring(Some(Spring { stiffness: 300.0, damping: 24.0, mass: 1.0 }))
+Selector { compounds: [Compound { name: Some("button"), classes: ["quiet", "primary"], root: false, interactions: 61, conditions: 0, part: None, additional_ancestors: [], impossible: false }], combinators: [], specificity: (7, 1) }
+Selector { compounds: [Compound { name: Some("panel"), classes: [], root: false, interactions: 0, conditions: 0, part: None, additional_ancestors: [], impossible: false }, Compound { name: None, classes: ["quiet", "target"], root: false, interactions: 46, conditions: 0, part: None, additional_ancestors: [], impossible: false }], combinators: [Descendant], specificity: (7, 1) }
+  Color: Color(Literal(Color { r: 43, g: 123, b: 227, a: 230 }))
+  Transition: Spring(Some(Spring { stiffness: 400.0, damping: 30.0, mass: 1.0 }))
+Selector { compounds: [Compound { name: Some("button"), classes: ["primary"], root: false, interactions: 17, conditions: 0, part: None, additional_ancestors: [], impossible: false }, Compound { name: Some("card"), classes: [], root: false, interactions: 0, conditions: 0, part: None, additional_ancestors: [], impossible: false }, Compound { name: Some("label"), classes: [], root: false, interactions: 0, conditions: 0, part: Some(Link), additional_ancestors: [], impossible: false }], combinators: [Descendant, Child], specificity: (3, 4) }
+Selector { compounds: [Compound { name: Some("panel"), classes: [], root: false, interactions: 0, conditions: 0, part: None, additional_ancestors: [], impossible: false }, Compound { name: None, classes: ["target"], root: false, interactions: 2, conditions: 0, part: None, additional_ancestors: [], impossible: false }, Compound { name: Some("card"), classes: [], root: false, interactions: 0, conditions: 0, part: None, additional_ancestors: [], impossible: false }, Compound { name: Some("label"), classes: [], root: false, interactions: 0, conditions: 0, part: Some(Link), additional_ancestors: [], impossible: false }], combinators: [Descendant, Descendant, Child], specificity: (3, 4) }
+  Color: Color(AccentColor)
+Selector { compounds: [Compound { name: Some("button"), classes: ["primary"], root: false, interactions: 17, conditions: 0, part: Some(Selection), additional_ancestors: [], impossible: false }], combinators: [], specificity: (3, 2) }
+Selector { compounds: [Compound { name: Some("panel"), classes: [], root: false, interactions: 0, conditions: 0, part: None, additional_ancestors: [], impossible: false }, Compound { name: None, classes: ["target"], root: false, interactions: 2, conditions: 0, part: Some(Selection), additional_ancestors: [], impossible: false }], combinators: [Descendant], specificity: (3, 2) }
+  BackgroundColor: Color(Deferred(ColorExpr(Mix { space: Oklab, first: ColorExpr(Sample(Sample { rgb: [0.06666666666666667, 0.13333333333333333, 0.2], alpha: 0.26666666666666666 })), second: ColorExpr(Current), second_weight: 0.8, opacity: 1.0 })))
+Selector { compounds: [Compound { name: Some("button"), classes: ["primary"], root: false, interactions: 17, conditions: 0, part: Some(Placeholder), additional_ancestors: [], impossible: false }], combinators: [], specificity: (3, 2) }
+Selector { compounds: [Compound { name: Some("panel"), classes: [], root: false, interactions: 0, conditions: 0, part: None, additional_ancestors: [], impossible: false }, Compound { name: None, classes: ["target"], root: false, interactions: 2, conditions: 0, part: Some(Placeholder), additional_ancestors: [], impossible: false }], combinators: [Descendant], specificity: (3, 2) }
+  Color: Initial
+Selector { compounds: [Compound { name: None, classes: ["check"], root: false, interactions: 0, conditions: 1, part: None, additional_ancestors: [], impossible: false }], combinators: [], specificity: (2, 0) }
+Selector { compounds: [Compound { name: None, classes: ["check"], root: false, interactions: 0, conditions: 2, part: None, additional_ancestors: [], impossible: false }], combinators: [], specificity: (2, 0) }
+Selector { compounds: [Compound { name: Some("tab"), classes: [], root: false, interactions: 0, conditions: 4, part: None, additional_ancestors: [], impossible: false }], combinators: [], specificity: (1, 1) }
+Selector { compounds: [Compound { name: Some("menu"), classes: [], root: false, interactions: 0, conditions: 8, part: None, additional_ancestors: [], impossible: false }], combinators: [], specificity: (1, 1) }
+  Display: Display(Flex)
+  FlexDirection: Direction(Row)
+  FlexWrap: Bool(true)
+  FlexGrow: Number(2.0)
+  FlexShrink: Number(0.0)
+  FlexBasis: Length(Percent(20.0))
+  AlignItems: Align(Some(Center))
+  AlignSelf: Align(Some(Stretch))
+  JustifyContent: Justify(Some(SpaceBetween))
+  Position: Position(Absolute)
+  Top: Length(Px(0.0))
+  Right: Length(Px(2.0))
+  Bottom: Length(Px(3.0))
+  Left: Length(Px(4.0))
+  Top: Length(Px(5.0))
+  Right: Length(Percent(6.0))
+  Bottom: Length(Px(7.0))
+  Left: Length(Px(8.0))
+  Width: Length(Px(3.0))
+  Height: Length(Auto)
+  MaxWidth: Length(Percent(100.0))
+  MaxHeight: Length(Px(100.0))
+  Overflow: Overflow(Clip)
+  FontStyle: Bool(false)
+Selector { compounds: [Compound { name: Some("grid"), classes: [], root: false, interactions: 0, conditions: 0, part: None, additional_ancestors: [], impossible: false }], combinators: [], specificity: (0, 1) }
+  media: [[[ColorScheme(Dark), ReducedMotion(false)], [MoreContrast(true)]]]
+  Display: Display(Grid)
+  GridTemplateColumns: Tracks([Px(14.0), Fr(1.0), Auto, MinMax(MinContent, Fr(2.0))])
+  GridTemplateRows: Tracks([MaxContent, Auto])
+  GridColumn: Span(2)
+  GridRow: Span(3)
+  Color: Color(Deferred(ColorExpr(Contrast(ColorExpr(Accent)))))
+  BackgroundColor: Color(Literal(Color { r: 137, g: 114, b: 181, a: 255 }))
+Selector { compounds: [Compound { name: Some("panel"), classes: [], root: false, interactions: 0, conditions: 0, part: None, additional_ancestors: [], impossible: false }], combinators: [], specificity: (0, 1) }
+  media: [[[ColorScheme(Dark), ReducedMotion(false)], [MoreContrast(true)]]]
+  Display: Display(Block)
+  Color: Color(Literal(Color { r: 47, g: 138, b: 220, a: 204 })) !important
+Selector { compounds: [Compound { name: Some("text"), classes: [], root: false, interactions: 0, conditions: 0, part: None, additional_ancestors: [], impossible: false }], combinators: [], specificity: (0, 1) }
+  media: [[[ColorScheme(Dark), ReducedMotion(false)], [MoreContrast(true)]]]
+  Color: Color(Deferred(ColorExpr(Mix { space: Linear, first: ColorExpr(Sample(Sample { rgb: [0.0, 0.0, 0.0], alpha: 0.0 })), second: ColorExpr(AccentText), second_weight: 0.6, opacity: 1.0 })))
+Selector { compounds: [Compound { name: Some("named"), classes: [], root: false, interactions: 0, conditions: 0, part: None, additional_ancestors: [], impossible: false }], combinators: [], specificity: (0, 1) }
+  media: [[[ColorScheme(Dark), ReducedMotion(false)], [MoreContrast(true)]]]
+  Color: Color(Deferred(ColorExpr(Mix { space: Srgb, first: ColorExpr(Sample(Sample { rgb: [0.4, 0.2, 0.6], alpha: 1.0 })), second: ColorExpr(Current), second_weight: 0.5, opacity: 1.0 })))
+Selector { compounds: [Compound { name: Some("another"), classes: [], root: false, interactions: 0, conditions: 0, part: None, additional_ancestors: [], impossible: false }], combinators: [], specificity: (0, 1) }
+  media: [[[ColorScheme(Dark), ReducedMotion(false)], [MoreContrast(true)]]]
+  Color: Color(Literal(Color { r: 25, g: 148, b: 230, a: 51 }))
+  BorderTopWidth: Length(Px(0.0))
+  BorderRightWidth: Length(Px(0.0))
+  BorderBottomWidth: Length(Px(0.0))
+  BorderLeftWidth: Length(Px(0.0))

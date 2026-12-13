@@ -1,0 +1,306 @@
+use crate::geometry::Color;
+
+use super::{CssColor, CssFamily, CssLength, CssValue, Property, Track, TrackSize, parse_property};
+
+#[test]
+fn edge_shorthands_expand_in_their_physical_order() {
+    assert_eq!(
+        parse_property("padding", "2px 5% 3em").unwrap(),
+        [
+            (Property::PaddingTop, CssValue::Length(CssLength::Px(2.0))),
+            (
+                Property::PaddingRight,
+                CssValue::Length(CssLength::Percent(5.0))
+            ),
+            (
+                Property::PaddingBottom,
+                CssValue::Length(CssLength::Em(3.0))
+            ),
+            (
+                Property::PaddingLeft,
+                CssValue::Length(CssLength::Percent(5.0))
+            ),
+        ]
+    );
+    assert_eq!(
+        parse_property("inset", "0 -2px auto 20%").unwrap()[1],
+        (Property::Right, CssValue::Length(CssLength::Px(-2.0)))
+    );
+    assert_eq!(
+        parse_property("BoRdEr-RaDiUs", "3px 5px").unwrap()[2],
+        (
+            Property::BorderBottomRightRadius,
+            CssValue::Length(CssLength::Px(3.0))
+        )
+    );
+    assert!(parse_property("border-radius", "25%").is_err());
+    assert!(parse_property("padding", "-1px").is_err());
+}
+
+#[test]
+fn a_deferred_shorthand_retains_the_property_and_expands_after_substitution() {
+    let deferred = parse_property("padding", "1px var(--spaces, 3px 4px)").unwrap();
+    assert_eq!(
+        deferred,
+        [(
+            Property::Padding,
+            CssValue::Deferred("1px var(--spaces, 3px 4px)".into())
+        )]
+    );
+    assert_eq!(
+        parse_property(deferred[0].0.name(), "1px 3px 4px").unwrap()[3],
+        (Property::PaddingLeft, CssValue::Length(CssLength::Px(3.0)))
+    );
+    assert!(parse_property("width", "var(no-custom-name, 2px)").is_err());
+    assert!(parse_property("width", "var(--a 2px)").is_err());
+    assert!(parse_property("width", "my-var(--a)").is_err());
+    assert!(parse_property("width", r"my\2d var(--a)").is_err());
+    assert_eq!(
+        parse_property("width", r"v\61r(--a)").unwrap(),
+        [(Property::Width, CssValue::Deferred(r"v\61r(--a)".into()))]
+    );
+    assert!(parse_property("width", "var(--a,)").is_ok());
+    assert_eq!(
+        parse_property("--Icon-Name", "var(--other) [[opaque]]").unwrap(),
+        [(
+            Property::Custom("--Icon-Name".into()),
+            CssValue::Raw("var(--other) [[opaque]]".into()),
+        )]
+    );
+}
+
+#[test]
+fn the_calc_parser_keeps_units_and_operator_precedence() {
+    assert_eq!(
+        parse_property("width", "calc(12px + (2 * 4px) / 2)").unwrap(),
+        [(Property::Width, CssValue::Length(CssLength::Px(16.0)))]
+    );
+    assert_eq!(
+        parse_property("line-height", "calc(1 + 3 / 2)").unwrap(),
+        [(Property::LineHeight, CssValue::Number(2.5))]
+    );
+    assert!(
+        parse_property("width", "calc(50% + 4px)")
+            .unwrap_err()
+            .contains("percentages")
+    );
+    assert!(parse_property("width", "calc(3px+2px)").is_err());
+    assert!(parse_property("width", "calc(2px * 2px)").is_err());
+    assert!(parse_property("width", "calc(2px / 0)").is_err());
+    assert!(parse_property("width", "calc(2px + 1)").is_err());
+    assert!(parse_property("width", "calc(1e40px)").is_err());
+}
+
+#[test]
+fn arbitrary_css_spellings_get_diagnostics_instead_of_silent_fallbacks() {
+    assert!(
+        parse_property("display", "none")
+            .unwrap_err()
+            .contains("Element::hidden")
+    );
+    assert!(
+        parse_property("direction", "rtl")
+            .unwrap_err()
+            .contains("Element::writing_direction")
+    );
+    assert!(
+        parse_property("bordr-color", "black")
+            .unwrap_err()
+            .contains("border-color")
+    );
+    assert!(
+        parse_property("border-style", "dashed")
+            .unwrap_err()
+            .contains("border-dash")
+    );
+    assert!(
+        parse_property("box-shadow", "inset 1px 2px")
+            .unwrap_err()
+            .contains("inset")
+    );
+    assert!(parse_property("font-weight", "900.5").is_err());
+    assert!(parse_property("flex-direction", "row-reverse").is_err());
+}
+
+#[test]
+fn global_keywords_write_every_longhand_but_do_not_parse_a_custom_property() {
+    let result = parse_property("gap", "initial").unwrap();
+    assert_eq!(
+        result,
+        [
+            (Property::RowGap, CssValue::Initial),
+            (Property::ColumnGap, CssValue::Initial)
+        ]
+    );
+    assert_eq!(
+        parse_property("border", "inherit").unwrap(),
+        [
+            (Property::BorderTopWidth, CssValue::Inherit),
+            (Property::BorderRightWidth, CssValue::Inherit),
+            (Property::BorderBottomWidth, CssValue::Inherit),
+            (Property::BorderLeftWidth, CssValue::Inherit),
+            (Property::BorderDash, CssValue::Inherit),
+            (Property::BorderColor, CssValue::Inherit),
+        ]
+    );
+    let result = parse_property("--Literal", "inherit").unwrap();
+    assert!(result[0].0.inherits());
+    assert_eq!(result[0].1, CssValue::Raw("inherit".into()));
+}
+
+#[test]
+fn font_families_decode_escapes_and_distinguish_named_families_from_generics() {
+    assert_eq!(
+        parse_property(
+            "font-family",
+            r#""M\fc nchen \"Sans\"", "var(--literal)", "serif", Family\20 Name, MONOSPACE"#
+        )
+        .unwrap(),
+        [(
+            Property::FontFamily,
+            CssValue::FontFamilies(
+                [
+                    CssFamily::Named("München \"Sans\"".into()),
+                    CssFamily::Named("var(--literal)".into()),
+                    CssFamily::Named("serif".into()),
+                    CssFamily::Named("Family Name".into()),
+                    CssFamily::Monospace,
+                ]
+                .into(),
+            )
+        )],
+    );
+    assert!(parse_property("font-family", "\"a\" garbage").is_err());
+    assert!(parse_property("font-family", "Foo,").is_err());
+}
+
+#[test]
+fn shadow_lists_keep_inner_commas_and_default_to_current_color() {
+    let result = parse_property("box-shadow", "rgb(250, 20, 30) 1px -2px 3px 4px, 0 2em").unwrap();
+    let CssValue::Shadows(shadows) = &result[0].1 else {
+        panic!("expected shadows");
+    };
+    assert_eq!(shadows.len(), 2);
+    assert_eq!(shadows[0].y, CssLength::Px(-2.0));
+    assert_eq!(shadows[0].spread, CssLength::Px(4.0));
+    assert_eq!(shadows[0].color, CssColor::Literal(Color::rgb(250, 20, 30)));
+    assert_eq!(shadows[1].color, CssColor::CurrentColor);
+    assert!(parse_property("box-shadow", "1px black 2px").is_err());
+    assert!(parse_property("box-shadow", "1px 2px -2px").is_err());
+}
+
+#[test]
+fn grid_tracks_and_spans_keep_their_distinct_layout_types() {
+    let result = parse_property(
+        "grid-template-columns",
+        "minmax(10px, 2fr) auto min-content",
+    )
+    .unwrap();
+    assert_eq!(result[0].0, Property::GridTemplateColumns);
+    assert!(!result[0].0.is_appearance());
+    assert_eq!(
+        result[0].1,
+        CssValue::Tracks(
+            [
+                Track::MinMax(TrackSize::Px(10.0), TrackSize::Fr(2.0)),
+                Track::Auto,
+                Track::MinContent
+            ]
+            .into(),
+        )
+    );
+    assert_eq!(
+        parse_property("grid-row", "span 12").unwrap(),
+        [(Property::GridRow, CssValue::Span(12))]
+    );
+    assert!(parse_property("grid-row", "span 0").is_err());
+    assert!(parse_property("grid-template-columns", "minmax(2fr, 10px)").is_err());
+}
+
+#[test]
+fn comments_never_supply_calc_addition_or_subtraction_whitespace() {
+    for input in [
+        "calc(1px/**/+/**/2px)",
+        "calc(1px /**/+/**/2px)",
+        "calc(3px/**/- 2px)",
+        "calc(1px +/**/2px)",
+    ] {
+        assert!(parse_property("width", input).is_err(), "{input}");
+    }
+    for input in [
+        "calc(1px /*a*/ + /*b*/ 2px)",
+        "calc(1px/**/ +/**/ 2px)",
+        "calc(5px /*a*/ - /*b*/ 2px)",
+        "calc(6px/**/ / /**/2)",
+        "calc(1.5px/**/*/**/2)",
+    ] {
+        assert_eq!(
+            parse_property("width", input).unwrap(),
+            [(Property::Width, CssValue::Length(CssLength::Px(3.0)))],
+            "{input}"
+        );
+    }
+}
+
+#[test]
+fn comments_keep_tokens_apart_and_stay_opaque_inside_strings() {
+    assert!(parse_property("color", "r/**/ed").is_err());
+    assert!(parse_property("color", "rgb/**/(2 3 4)").is_err());
+    assert!(parse_property("width", "1/**/px").is_err());
+    assert!(parse_property("width", "var/**/(--unit)").is_err());
+    assert_eq!(
+        parse_property(
+            "color",
+            "/* first /* inside */ rgb(8, /*alpha?*/ 9, 10) /**/"
+        )
+        .unwrap(),
+        [(
+            Property::Color,
+            CssValue::Color(CssColor::Literal(Color::rgb(8, 9, 10)))
+        )]
+    );
+    assert_eq!(
+        parse_property("font-family", r#""A/**/ B" /**/, Unquoted/**/Family"#).unwrap(),
+        [(
+            Property::FontFamily,
+            CssValue::FontFamilies(
+                [
+                    CssFamily::Named("A/**/ B".into()),
+                    CssFamily::Named("Unquoted Family".into()),
+                ]
+                .into(),
+            ),
+        )]
+    );
+
+    let raw = "/**/[/*unclosed(*/ var(/*x*/--name, 1/**/px)]/**/";
+    assert_eq!(
+        parse_property("--raw", raw).unwrap(),
+        [(Property::Custom("--raw".into()), CssValue::Raw(raw.into()))]
+    );
+    let input = "/**/var(/*x*/--w/*y*/, calc(1px/**/+/**/2px))/**/";
+    assert_eq!(
+        parse_property("width", input).unwrap(),
+        [(Property::Width, CssValue::Deferred(input.into()))]
+    );
+}
+
+#[test]
+fn close_keyword_spellings_suggest_a_supported_value() {
+    assert!(
+        parse_property("display", "flexx")
+            .unwrap_err()
+            .contains("did you mean 'flex'?")
+    );
+    assert!(
+        parse_property("background-color", "redd")
+            .unwrap_err()
+            .contains("did you mean 'red'?")
+    );
+    assert!(parse_property("border-color", "rebeccapurple").is_ok());
+    assert!(
+        !parse_property("background-color", "rgb(nan 0 0)")
+            .unwrap_err()
+            .contains("did you mean")
+    );
+}

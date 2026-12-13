@@ -56,3 +56,10 @@ path = "fuzz_targets/unified_diff.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "stylesheet"
+path = "fuzz_targets/stylesheet.rs"
+test = false
+doc = false
+bench = false

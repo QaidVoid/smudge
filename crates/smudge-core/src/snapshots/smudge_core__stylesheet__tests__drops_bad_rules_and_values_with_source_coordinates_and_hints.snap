@@ -1,0 +1,19 @@
+---
+source: crates/smudge-core/src/stylesheet_tests.rs
+assertion_line: 190
+expression: notes
+---
+theme.css:1:1: an import requires a stylesheet loader
+theme.css:2:1: unsupported selector token starting with '['
+theme.css:3:1: unsupported at-rule: @unknown
+theme.css:5:3: unknown property 'backgound-color'; did you mean 'background-color'?
+theme.css:7:10: invalid value for 'color': expected exactly three color components
+theme.css:8:12: invalid value for 'display': display: none is unsupported; use Element::hidden
+theme.css:9:3: the 'direction' property is unsupported; use Element::writing_direction
+theme.css:10:15: invalid value for 'box-shadow': inset shadows are not supported
+theme.css:11:17: invalid value for 'border-style': dashed borders need explicit lengths; use 'border-dash'
+theme.css:12:10: invalid value for 'inset': percentages are not supported in calc()
+theme.css:13:12: expected !important at the end of the declaration
+theme.css:14:3: unclosed value or selector delimiter
+theme.css:17:1: a pseudo-element is allowed only on the rightmost compound
+theme.css:18:1: unknown color scheme 'sepia'

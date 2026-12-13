@@ -1,0 +1,815 @@
+use std::rc::Rc;
+
+use crate::animation::Spring;
+use crate::style::{
+    Align, Direction, Display as LayoutDisplay, Justify, Overflow as LayoutOverflow,
+    Position as LayoutPosition, Track, TrackSize,
+};
+
+use super::color::{CssColor, color_hint, parse_color};
+use super::selector::unknown_name;
+
+#[path = "value.rs"]
+mod value;
+
+pub(crate) use value::{CssLength, parse_css_string};
+use value::{
+    Separator, comma_values, comment_boundaries, function, identifier, length, number,
+    numeric_prefix, scan, skip_trivia, space_values, trim, trim_trivia,
+};
+
+macro_rules! properties {
+    ($($variant:ident => ($name:literal, $appearance:literal, $inherited:literal)),+ $(,)?) => {
+        #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+        pub(crate) enum Property {
+            $($variant,)+
+            Custom(Rc<str>),
+        }
+
+        pub(crate) const PROPERTY_NAMES: &[&str] = &[$($name,)+];
+
+        impl Property {
+            pub(crate) fn name(&self) -> &str {
+                match self {
+                    $(Self::$variant => $name,)+
+                    Self::Custom(name) => name,
+                }
+            }
+
+            #[allow(dead_code, reason = "The desktop origin uses the appearance flag when it applies a sheet.")]
+            pub(crate) fn is_appearance(&self) -> bool {
+                match self {
+                    $(Self::$variant => $appearance,)+
+                    Self::Custom(_) => true,
+                }
+            }
+
+            #[allow(dead_code, reason = "The cascade uses this metadata when it computes values.")]
+            pub(crate) fn inherits(&self) -> bool {
+                match self {
+                    $(Self::$variant => $inherited,)+
+                    Self::Custom(_) => true,
+                }
+            }
+
+            fn by_name(name: &str) -> Option<Self> {
+                $(if name.eq_ignore_ascii_case($name) {
+                    return Some(Self::$variant);
+                })+
+                None
+            }
+        }
+    };
+}
+
+properties! {
+    BackgroundColor => ("background-color", true, false),
+    Background => ("background", true, false),
+    BorderColor => ("border-color", true, false),
+    BorderWidth => ("border-width", true, false),
+    BorderTopWidth => ("border-top-width", true, false),
+    BorderRightWidth => ("border-right-width", true, false),
+    BorderBottomWidth => ("border-bottom-width", true, false),
+    BorderLeftWidth => ("border-left-width", true, false),
+    BorderStyle => ("border-style", true, false),
+    BorderDash => ("border-dash", true, false),
+    Border => ("border", true, false),
+    BorderRadius => ("border-radius", true, false),
+    BorderTopLeftRadius => ("border-top-left-radius", true, false),
+    BorderTopRightRadius => ("border-top-right-radius", true, false),
+    BorderBottomRightRadius => ("border-bottom-right-radius", true, false),
+    BorderBottomLeftRadius => ("border-bottom-left-radius", true, false),
+    BoxShadow => ("box-shadow", true, false),
+    Opacity => ("opacity", true, false),
+    Color => ("color", true, true),
+    TextDecoration => ("text-decoration", true, false),
+    TextDecorationLine => ("text-decoration-line", true, false),
+    Padding => ("padding", true, false),
+    PaddingTop => ("padding-top", true, false),
+    PaddingRight => ("padding-right", true, false),
+    PaddingBottom => ("padding-bottom", true, false),
+    PaddingLeft => ("padding-left", true, false),
+    Margin => ("margin", true, false),
+    MarginTop => ("margin-top", true, false),
+    MarginRight => ("margin-right", true, false),
+    MarginBottom => ("margin-bottom", true, false),
+    MarginLeft => ("margin-left", true, false),
+    Gap => ("gap", true, false),
+    RowGap => ("row-gap", true, false),
+    ColumnGap => ("column-gap", true, false),
+    MinWidth => ("min-width", true, false),
+    MinHeight => ("min-height", true, false),
+    FontFamily => ("font-family", true, true),
+    FontSize => ("font-size", true, true),
+    FontWeight => ("font-weight", true, true),
+    FontStyle => ("font-style", true, true),
+    LineHeight => ("line-height", true, true),
+    Transition => ("transition", true, false),
+    Display => ("display", false, false),
+    FlexDirection => ("flex-direction", false, false),
+    FlexWrap => ("flex-wrap", false, false),
+    FlexGrow => ("flex-grow", false, false),
+    FlexShrink => ("flex-shrink", false, false),
+    FlexBasis => ("flex-basis", false, false),
+    AlignItems => ("align-items", false, false),
+    AlignSelf => ("align-self", false, false),
+    JustifyContent => ("justify-content", false, false),
+    Position => ("position", false, false),
+    Inset => ("inset", false, false),
+    Top => ("top", false, false),
+    Right => ("right", false, false),
+    Bottom => ("bottom", false, false),
+    Left => ("left", false, false),
+    Width => ("width", false, false),
+    Height => ("height", false, false),
+    MaxWidth => ("max-width", false, false),
+    MaxHeight => ("max-height", false, false),
+    Overflow => ("overflow", false, false),
+    GridTemplateColumns => ("grid-template-columns", false, false),
+    GridTemplateRows => ("grid-template-rows", false, false),
+    GridColumn => ("grid-column", false, false),
+    GridRow => ("grid-row", false, false),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum CssFamily {
+    Named(Rc<str>),
+    Serif,
+    SansSerif,
+    Monospace,
+    SystemUi,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CssShadow {
+    pub(crate) x: CssLength,
+    pub(crate) y: CssLength,
+    pub(crate) blur: CssLength,
+    pub(crate) spread: CssLength,
+    pub(crate) color: CssColor,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum CssValue {
+    Initial,
+    Inherit,
+    Raw(Rc<str>),
+    Deferred(Rc<str>),
+    Color(CssColor),
+    Length(CssLength),
+    Number(f32),
+    Bool(bool),
+    FontWeight(u16),
+    FontFamilies(Rc<[CssFamily]>),
+    Dash(Rc<[CssLength]>),
+    Shadows(Rc<[CssShadow]>),
+    Spring(Option<Spring>),
+    Display(LayoutDisplay),
+    Direction(Direction),
+    Align(Option<Align>),
+    Justify(Option<Justify>),
+    Position(LayoutPosition),
+    Overflow(LayoutOverflow),
+    Tracks(Rc<[Track]>),
+    Span(u16),
+}
+
+type Values = Vec<(Property, CssValue)>;
+
+use Property::*;
+
+const BORDER_EDGES: &[Property; 4] = &[
+    BorderTopWidth,
+    BorderRightWidth,
+    BorderBottomWidth,
+    BorderLeftWidth,
+];
+const CORNERS: &[Property; 4] = &[
+    BorderTopLeftRadius,
+    BorderTopRightRadius,
+    BorderBottomRightRadius,
+    BorderBottomLeftRadius,
+];
+const PADDING_EDGES: &[Property; 4] = &[PaddingTop, PaddingRight, PaddingBottom, PaddingLeft];
+const MARGIN_EDGES: &[Property; 4] = &[MarginTop, MarginRight, MarginBottom, MarginLeft];
+const INSET_EDGES: &[Property; 4] = &[Top, Right, Bottom, Left];
+const ALL_BORDER: &[Property] = &[
+    BorderTopWidth,
+    BorderRightWidth,
+    BorderBottomWidth,
+    BorderLeftWidth,
+    BorderDash,
+    BorderColor,
+];
+const BORDER_STYLE: &[Property] = &[
+    BorderTopWidth,
+    BorderRightWidth,
+    BorderBottomWidth,
+    BorderLeftWidth,
+    BorderDash,
+];
+
+pub(crate) fn parse_property(name: &str, input: &str) -> Result<Values, String> {
+    let name = trim(name);
+    let raw = trim(input);
+    let (decoded, remainder) =
+        identifier(name).map_err(|_| format!("invalid property name '{name}'"))?;
+    if !remainder.is_empty() {
+        return Err(format!("invalid property name '{name}'"));
+    }
+
+    if decoded.starts_with("--") {
+        if decoded.len() == 2 {
+            return Err("a custom property needs a name after '--'".into());
+        }
+        scan(raw, Separator::Raw).map_err(|e| format!("invalid custom property '{name}': {e}"))?;
+        return Ok(vec![(Custom(decoded.into()), CssValue::Raw(raw.into()))]);
+    }
+
+    if decoded.eq_ignore_ascii_case("direction") {
+        return Err(
+            "the 'direction' property is unsupported; use Element::writing_direction".into(),
+        );
+    }
+    let prop = Property::by_name(&decoded)
+        .ok_or_else(|| unknown_name("property", &decoded, PROPERTY_NAMES))?;
+    let invalid = |reason: &str| format!("invalid value for '{}': {reason}", prop.name());
+    let input = trim_trivia(raw).map_err(invalid)?;
+    if input.is_empty() {
+        return Err(invalid("expected a value"));
+    }
+    let (_, variable) = scan(input, Separator::None).map_err(invalid)?;
+    if variable {
+        return Ok(vec![(prop, CssValue::Deferred(raw.into()))]);
+    }
+
+    match_global(&prop, input)
+        .map(Ok)
+        .unwrap_or_else(|| parse_non_global(&prop, input))
+        .map_err(|reason| invalid(&reason))
+}
+
+fn component_color(input: &str) -> Result<CssColor, String> {
+    let input = comment_boundaries(input)?;
+    parse_color(&input).map_err(|message| {
+        color_hint(&input).map_or_else(
+            || message.to_owned(),
+            |name| format!("{message}; did you mean '{name}'?"),
+        )
+    })
+}
+
+fn match_global(prop: &Property, input: &str) -> Option<Values> {
+    let value = if input.eq_ignore_ascii_case("initial") {
+        CssValue::Initial
+    } else if input.eq_ignore_ascii_case("inherit") {
+        CssValue::Inherit
+    } else {
+        return None;
+    };
+    let props = match prop {
+        Background => &[BackgroundColor][..],
+        TextDecoration => &[TextDecorationLine][..],
+        BorderWidth => BORDER_EDGES,
+        BorderRadius => CORNERS,
+        Border => ALL_BORDER,
+        BorderStyle => BORDER_STYLE,
+        Padding => PADDING_EDGES,
+        Margin => MARGIN_EDGES,
+        Inset => INSET_EDGES,
+        Gap => &[RowGap, ColumnGap][..],
+        _ => std::slice::from_ref(prop),
+    };
+    Some(
+        props
+            .iter()
+            .map(|prop| (prop.clone(), value.clone()))
+            .collect(),
+    )
+}
+
+fn expand_edges(
+    props: &[Property; 4],
+    input: &str,
+    percent: bool,
+    auto: bool,
+    negative: bool,
+) -> Result<Values, &'static str> {
+    let values = space_values(input)?
+        .into_iter()
+        .map(|value| length(value, percent, auto, negative))
+        .collect::<Result<Vec<_>, _>>()?;
+    let sides = match *values.as_slice() {
+        [all] => [all, all, all, all],
+        [top, right] => [top, right, top, right],
+        [top, right, bottom] => [top, right, bottom, right],
+        [top, right, bottom, left] => [top, right, bottom, left],
+        _ => return Err("expected one to four lengths"),
+    };
+    Ok(props
+        .iter()
+        .cloned()
+        .zip(sides.map(CssValue::Length))
+        .collect())
+}
+
+fn border_style(input: &str) -> Result<Values, &'static str> {
+    if input.eq_ignore_ascii_case("solid") {
+        return Ok(vec![(BorderDash, CssValue::Dash(Rc::from([])))]);
+    }
+    if input.eq_ignore_ascii_case("none") {
+        return expand_edges(BORDER_EDGES, "0", false, false, false);
+    }
+    if input.eq_ignore_ascii_case("dashed") {
+        return Err("dashed borders need explicit lengths; use 'border-dash'");
+    }
+    Err("expected solid or none")
+}
+
+fn border(input: &str) -> Result<Values, String> {
+    if input.eq_ignore_ascii_case("none") {
+        let mut values = border_style(input)?;
+        values.extend([
+            (BorderDash, CssValue::Initial),
+            (BorderColor, CssValue::Initial),
+        ]);
+        return Ok(values);
+    }
+
+    let items = space_values(input)?;
+    if items.len() != 3 {
+        return Err("expected a width, a style (solid or none) and a color".into());
+    }
+    let mut style = None;
+    let mut width = None;
+    let mut color = None;
+    for item in items {
+        if item.eq_ignore_ascii_case("solid") || item.eq_ignore_ascii_case("none") {
+            if style.replace(item).is_some() {
+                return Err("duplicate border style".into());
+            }
+        } else if item.eq_ignore_ascii_case("dashed") {
+            return Err("dashed borders need explicit lengths; use 'border-dash'".into());
+        } else if let Ok(value) = length(item, false, false, false) {
+            if width.replace(value).is_some() {
+                return Err("duplicate border width".into());
+            }
+        } else if color.replace(component_color(item)?).is_some() {
+            return Err("duplicate border color".into());
+        }
+    }
+    let style = style.ok_or("missing border style")?;
+    let width = width.ok_or("missing border width")?;
+    let color = color.ok_or("missing border color")?;
+    let width = if style.eq_ignore_ascii_case("none") {
+        CssLength::Px(0.0)
+    } else {
+        width
+    };
+    let mut values: Values = BORDER_EDGES
+        .iter()
+        .cloned()
+        .map(|prop| (prop, CssValue::Length(width)))
+        .collect();
+    values.extend([
+        (BorderDash, CssValue::Dash(Rc::from([]))),
+        (BorderColor, CssValue::Color(color)),
+    ]);
+    Ok(values)
+}
+
+fn dash(input: &str) -> Result<CssValue, &'static str> {
+    if input.eq_ignore_ascii_case("none") {
+        return Ok(CssValue::Dash(Rc::from([])));
+    }
+    let mut values = Vec::new();
+    for group in comma_values(input)? {
+        let items = space_values(group)?;
+        if items.is_empty() {
+            return Err("expected a dash length after the comma");
+        }
+        for item in items {
+            values.push(length(item, false, false, false)?);
+        }
+    }
+    if !values
+        .iter()
+        .any(|length| matches!(length, CssLength::Px(n) | CssLength::Em(n) if *n > 0.0))
+    {
+        return Err("a dash needs at least one positive length");
+    }
+    Ok(CssValue::Dash(values.into()))
+}
+
+fn shadows(input: &str) -> Result<CssValue, String> {
+    if input.eq_ignore_ascii_case("none") {
+        return Ok(CssValue::Shadows(Rc::from([])));
+    }
+    let shadows = comma_values(input)?
+        .into_iter()
+        .map(|part| {
+            let mut lengths = Vec::new();
+            let mut color = None;
+            let mut trailing_color = false;
+            for item in space_values(part)? {
+                if item.eq_ignore_ascii_case("inset") {
+                    return Err("inset shadows are not supported".into());
+                }
+                if numeric_prefix(item).is_some()
+                    || function(item).is_some_and(|(name, _)| name.eq_ignore_ascii_case("calc"))
+                {
+                    if trailing_color {
+                        return Err("place the shadow color before or after all the lengths".into());
+                    }
+                    lengths.push(length(item, false, false, lengths.len() != 2)?);
+                } else {
+                    if color.replace(component_color(item)?).is_some() {
+                        return Err("duplicate shadow color".into());
+                    }
+                    trailing_color = !lengths.is_empty();
+                }
+            }
+            let zero = CssLength::Px(0.0);
+            let (x, y, blur, spread) = match *lengths.as_slice() {
+                [x, y] => (x, y, zero, zero),
+                [x, y, blur] => (x, y, blur, zero),
+                [x, y, blur, spread] => (x, y, blur, spread),
+                _ => return Err("a shadow needs two offsets and optional blur and spread".into()),
+            };
+            Ok(CssShadow {
+                x,
+                y,
+                blur,
+                spread,
+                color: match color {
+                    Some(color) => color,
+                    None => CssColor::CurrentColor,
+                },
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(CssValue::Shadows(shadows.into()))
+}
+
+fn families(input: &str) -> Result<CssValue, &'static str> {
+    let families = comma_values(input)?
+        .into_iter()
+        .map(|mut part| {
+            if part.starts_with(['\'', '"']) {
+                let name = parse_css_string(part)?;
+                if name.is_empty() {
+                    return Err("font family names cannot be empty");
+                }
+                return Ok(CssFamily::Named(name.into()));
+            }
+            let mut name = String::new();
+            let mut count = 0;
+            while !part.is_empty() {
+                let (word, remaining) = identifier(part)?;
+                let next = skip_trivia(remaining)?.0;
+                if !remaining.is_empty() && next.len() == remaining.len() {
+                    return Err("expected a family name or comma");
+                }
+                if [
+                    "initial",
+                    "inherit",
+                    "unset",
+                    "revert",
+                    "revert-layer",
+                    "default",
+                ]
+                .iter()
+                .any(|keyword| word.eq_ignore_ascii_case(keyword))
+                {
+                    return Err("quote reserved words in a family name");
+                }
+                if count != 0 {
+                    name.push(' ');
+                }
+                name.push_str(&word);
+                part = next;
+                count += 1;
+            }
+            if name.is_empty() {
+                return Err("expected a family name");
+            }
+            if count == 1 {
+                if name.eq_ignore_ascii_case("serif") {
+                    return Ok(CssFamily::Serif);
+                }
+                if name.eq_ignore_ascii_case("sans-serif") {
+                    return Ok(CssFamily::SansSerif);
+                }
+                if name.eq_ignore_ascii_case("monospace") {
+                    return Ok(CssFamily::Monospace);
+                }
+                if name.eq_ignore_ascii_case("system-ui") {
+                    return Ok(CssFamily::SystemUi);
+                }
+            }
+            Ok(CssFamily::Named(name.into()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(CssValue::FontFamilies(families.into()))
+}
+
+fn spring(input: &str) -> Result<CssValue, &'static str> {
+    if input.eq_ignore_ascii_case("none") {
+        return Ok(CssValue::Spring(None));
+    }
+    let Some((_, contents)) =
+        function(input).filter(|(name, _)| name.eq_ignore_ascii_case("spring"))
+    else {
+        return Err("expected none or spring(...)");
+    };
+    let contents = trim(contents);
+    let value = if contents.eq_ignore_ascii_case("snappy") {
+        Spring::SNAPPY
+    } else if contents.eq_ignore_ascii_case("smooth") {
+        Spring::SMOOTH
+    } else if contents.eq_ignore_ascii_case("bouncy") {
+        Spring::BOUNCY
+    } else {
+        let values = space_values(contents)?;
+        let &[stiffness, damping, mass] = values.as_slice() else {
+            return Err("spring() needs a preset or stiffness, damping and mass");
+        };
+        let stiffness = number(stiffness)?;
+        let damping = number(damping)?;
+        let mass = number(mass)?;
+        if stiffness <= 0.0 || damping <= 0.0 || mass <= 0.0 {
+            return Err("spring stiffness, damping and mass must be positive");
+        }
+        Spring {
+            stiffness,
+            damping,
+            mass,
+        }
+    };
+    Ok(CssValue::Spring(Some(value)))
+}
+
+fn track_size(input: &str) -> Result<TrackSize, &'static str> {
+    if input.eq_ignore_ascii_case("auto") {
+        return Ok(TrackSize::Auto);
+    }
+    if input.eq_ignore_ascii_case("min-content") {
+        return Ok(TrackSize::MinContent);
+    }
+    if input.eq_ignore_ascii_case("max-content") {
+        return Ok(TrackSize::MaxContent);
+    }
+    if let Some((value, unit)) = numeric_prefix(input)
+        && unit.eq_ignore_ascii_case("fr")
+        && value >= 0.0
+        && (value as f32).is_finite()
+    {
+        return Ok(TrackSize::Fr(value as f32));
+    }
+    match length(input, false, false, false) {
+        Ok(CssLength::Px(value)) => Ok(TrackSize::Px(value)),
+        _ => Err("expected a grid track in px or fr, auto, min-content or max-content"),
+    }
+}
+
+fn tracks(input: &str) -> Result<CssValue, &'static str> {
+    let tracks = space_values(input)?
+        .into_iter()
+        .map(|part| {
+            if let Some((_, inner)) =
+                function(part).filter(|(name, _)| name.eq_ignore_ascii_case("minmax"))
+            {
+                let sides = comma_values(inner)?;
+                let &[min, max] = sides.as_slice() else {
+                    return Err("minmax() needs a minimum and maximum separated by a comma");
+                };
+                let min = track_size(min)?;
+                if matches!(min, TrackSize::Fr(_)) {
+                    return Err("the minimum of minmax() cannot be a fraction");
+                }
+                return Ok(Track::MinMax(min, track_size(max)?));
+            }
+            Ok(match track_size(part)? {
+                TrackSize::Auto => Track::Auto,
+                TrackSize::Px(n) => Track::Px(n),
+                TrackSize::Fr(n) => Track::Fr(n),
+                TrackSize::MinContent => Track::MinContent,
+                TrackSize::MaxContent => Track::MaxContent,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(CssValue::Tracks(tracks.into()))
+}
+
+fn keyword<T: Copy>(input: &str, choices: &[(&str, T)], error: &str) -> Result<T, String> {
+    choices
+        .iter()
+        .find_map(|(word, value)| input.eq_ignore_ascii_case(word).then_some(*value))
+        .ok_or_else(|| {
+            let names: Vec<_> = choices.iter().map(|&(name, _)| name).collect();
+            keyword_error(input, &names, error)
+        })
+}
+
+fn has_keyword_hint(message: &str, input: &str) -> bool {
+    message.len() > input.len() + "unknown value ''".len()
+}
+
+fn keyword_error(input: &str, choices: &[&str], fallback: &str) -> String {
+    let hint = unknown_name("value", input, choices);
+    if has_keyword_hint(&hint, input) || fallback.is_empty() {
+        hint
+    } else {
+        fallback.to_owned()
+    }
+}
+
+fn parse_non_global(prop: &Property, input: &str) -> Result<Values, String> {
+    use CssValue as V;
+    let canonical = match prop {
+        Background => &BackgroundColor,
+        TextDecoration => &TextDecorationLine,
+        other => other,
+    };
+    let value = match canonical {
+        BackgroundColor | Color | BorderColor => V::Color(component_color(input)?),
+        BorderStyle => {
+            return border_style(input)
+                .map_err(|error| keyword_error(input, &["solid", "none"], error));
+        }
+        Border => return border(input),
+        BorderDash => dash(input)?,
+        BorderWidth => {
+            return expand_edges(BORDER_EDGES, input, false, false, false).map_err(str::to_owned);
+        }
+        BorderRadius => {
+            return expand_edges(CORNERS, input, false, false, false).map_err(str::to_owned);
+        }
+        BorderTopWidth
+        | BorderRightWidth
+        | BorderBottomWidth
+        | BorderLeftWidth
+        | BorderTopLeftRadius
+        | BorderTopRightRadius
+        | BorderBottomLeftRadius
+        | BorderBottomRightRadius => V::Length(length(input, false, false, false)?),
+        BoxShadow => shadows(input)?,
+        Opacity => V::Number(number(input)?.clamp(0.0, 1.0)),
+        TextDecorationLine => V::Bool(keyword(
+            input,
+            &[("underline", true), ("none", false)],
+            "expected underline or none",
+        )?),
+        FontStyle => V::Bool(keyword(
+            input,
+            &[("normal", false), ("italic", true)],
+            "expected normal or italic",
+        )?),
+        Padding => {
+            return expand_edges(PADDING_EDGES, input, true, false, false).map_err(str::to_owned);
+        }
+        Margin => {
+            return expand_edges(MARGIN_EDGES, input, true, true, true).map_err(str::to_owned);
+        }
+        Inset => return expand_edges(INSET_EDGES, input, true, true, true).map_err(str::to_owned),
+        MarginTop | MarginRight | MarginBottom | MarginLeft | Top | Right | Bottom | Left => {
+            V::Length(length(input, true, true, true)?)
+        }
+        PaddingTop | PaddingRight | PaddingBottom | PaddingLeft | RowGap | ColumnGap => {
+            V::Length(length(input, true, false, false)?)
+        }
+        Gap => {
+            let parts = space_values(input)?;
+            let (row, column) = match *parts.as_slice() {
+                [both] => (both, both),
+                [row, column] => (row, column),
+                _ => return Err("gap needs one length or a row and column length".into()),
+            };
+            return Ok(vec![
+                (RowGap, V::Length(length(row, true, false, false)?)),
+                (ColumnGap, V::Length(length(column, true, false, false)?)),
+            ]);
+        }
+        FontSize => V::Length(length(input, false, false, false)?),
+        MaxWidth | MaxHeight if input.eq_ignore_ascii_case("none") => V::Length(CssLength::Auto),
+        Width | Height | MinWidth | MinHeight | MaxWidth | MaxHeight | FlexBasis => {
+            V::Length(length(input, true, true, false)?)
+        }
+        FontFamily => families(input)?,
+        FontWeight => {
+            let value = match keyword(input, &[("normal", 400.0), ("bold", 700.0)], "") {
+                Ok(value) => value,
+                Err(hint) => number(input).map_err(|error| {
+                    if has_keyword_hint(&hint, input) {
+                        hint
+                    } else {
+                        error.into()
+                    }
+                })?,
+            };
+            if !(100.0..=900.0).contains(&value) || value.fract() != 0.0 {
+                return Err("expected a whole font weight from 100 to 900, normal or bold".into());
+            }
+            V::FontWeight(value as u16)
+        }
+        LineHeight | FlexGrow | FlexShrink => {
+            let value = number(input)?;
+            if value < 0.0 {
+                return Err("expected a nonnegative number".into());
+            }
+            V::Number(value)
+        }
+        Transition => spring(input)?,
+        Display => {
+            if input.eq_ignore_ascii_case("none") {
+                return Err("display: none is unsupported; use Element::hidden".into());
+            }
+            V::Display(keyword(
+                input,
+                &[
+                    ("flex", LayoutDisplay::Flex),
+                    ("grid", LayoutDisplay::Grid),
+                    ("block", LayoutDisplay::Block),
+                ],
+                "expected flex, grid or block",
+            )?)
+        }
+        FlexDirection => V::Direction(keyword(
+            input,
+            &[("row", Direction::Row), ("column", Direction::Column)],
+            "expected row or column",
+        )?),
+        FlexWrap => V::Bool(keyword(
+            input,
+            &[("nowrap", false), ("wrap", true)],
+            "expected nowrap or wrap",
+        )?),
+        AlignSelf if input.eq_ignore_ascii_case("auto") => V::Align(None),
+        AlignItems | AlignSelf => V::Align(keyword(
+            input,
+            &[
+                ("start", Some(Align::Start)),
+                ("flex-start", Some(Align::Start)),
+                ("end", Some(Align::End)),
+                ("flex-end", Some(Align::End)),
+                ("center", Some(Align::Center)),
+                ("stretch", Some(Align::Stretch)),
+                ("normal", None),
+            ],
+            "expected start, end, center or stretch",
+        )?),
+        JustifyContent => V::Justify(keyword(
+            input,
+            &[
+                ("start", Some(Justify::Start)),
+                ("flex-start", Some(Justify::Start)),
+                ("end", Some(Justify::End)),
+                ("flex-end", Some(Justify::End)),
+                ("center", Some(Justify::Center)),
+                ("space-between", Some(Justify::SpaceBetween)),
+                ("normal", None),
+            ],
+            "expected start, end, center or space-between",
+        )?),
+        Position => V::Position(keyword(
+            input,
+            &[
+                ("relative", LayoutPosition::Relative),
+                ("absolute", LayoutPosition::Absolute),
+            ],
+            "expected relative or absolute",
+        )?),
+        Overflow => V::Overflow(keyword(
+            input,
+            &[
+                ("visible", LayoutOverflow::Visible),
+                ("clip", LayoutOverflow::Clip),
+                ("scroll", LayoutOverflow::Scroll),
+            ],
+            "expected visible, clip or scroll",
+        )?),
+        GridTemplateColumns | GridTemplateRows => tracks(input)?,
+        GridColumn | GridRow => {
+            let parts = space_values(input)?;
+            let &[span, value] = parts.as_slice() else {
+                return Err("expected span and a positive whole count".into());
+            };
+            if !span.eq_ignore_ascii_case("span") {
+                return Err("expected span".into());
+            }
+            let value = value
+                .parse::<u16>()
+                .map_err(|_| "expected a grid span from 1 to 65535")?;
+            if value == 0 {
+                return Err("expected a grid span from 1 to 65535".into());
+            }
+            V::Span(value)
+        }
+        Background | TextDecoration | Custom(_) => return Err("unsupported property form".into()),
+    };
+    Ok(vec![(canonical.clone(), value)])
+}
+
+#[cfg(test)]
+#[path = "property_tests.rs"]
+mod tests;
