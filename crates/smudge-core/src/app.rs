@@ -882,8 +882,8 @@ impl App {
             .unwrap_or(self.reduced_motion_system)
     }
 
-    /// Whether a node of the app has ever mounted with a
-    /// [`transition`](crate::element::Element::transition).
+    /// Whether a node of the app has ever mounted with a transition,
+    /// variant spring, or animated presence.
     pub fn has_transitions(&self) -> bool {
         self.tree.transitions_mounted()
     }

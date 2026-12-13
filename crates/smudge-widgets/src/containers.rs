@@ -5,7 +5,7 @@
 //! flow, and for the stack, how its children are placed.
 
 use smudge_core::element::Element;
-use smudge_core::style::{Display, Edges, Length, Position, Style, Track};
+use smudge_core::style::{Display, Edges, Length, Track};
 use smudge_core::widget::{Panel, panel};
 
 /// Creates a container that lays its children out horizontally in writing order.
@@ -91,10 +91,7 @@ pub fn grid(columns: impl IntoIterator<Item = Track>) -> Element<Panel> {
 /// ```
 #[track_caller]
 pub fn stack() -> Element<Panel> {
-    panel().style_children(|style: &mut Style| {
-        style.layout.position = Position::Absolute;
-        style.layout.inset = Edges::all(Length::px(0.0)).into();
-    })
+    panel().style_children(|_, patch| patch.absolute().inset(Edges::all(Length::px(0.0))))
 }
 
 /// Creates an empty box that takes the leftover space on the main axis.

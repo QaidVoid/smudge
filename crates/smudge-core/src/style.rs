@@ -349,6 +349,68 @@ impl Overflow {
     }
 }
 
+/// One authored field of the layout or paint style. A logical or physical
+/// spelling of an edge writes the same field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum StyleField {
+    Display,
+    Hidden,
+    Direction,
+    Wrap,
+    Grow,
+    Shrink,
+    Basis,
+    Width,
+    Height,
+    MinWidth,
+    MinHeight,
+    MaxWidth,
+    MaxHeight,
+    Padding,
+    Margin,
+    Gap,
+    AlignItems,
+    AlignSelf,
+    JustifyContent,
+    Position,
+    Inset,
+    BorderWidth,
+    Overflow,
+    GridColumns,
+    GridRows,
+    ColumnSpan,
+    RowSpan,
+    Shadows,
+    Background,
+    BorderColor,
+    BorderDash,
+    TextColor,
+    CornerRadius,
+    Underline,
+    Opacity,
+    Transition,
+}
+
+/// Fields explicitly set by builders or by a patch, independent of value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PropSet(u64);
+
+impl PropSet {
+    pub(crate) fn insert(&mut self, field: StyleField) {
+        self.0 |= 1 << field as u8;
+    }
+
+    pub(crate) fn union(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn contains(self, field: StyleField) -> bool {
+        self.0 & (1 << field as u8) != 0
+    }
+}
+
 /// The properties that take part in layout.
 ///
 /// Every field here reaches the layout engine, so a change to any of them
@@ -729,6 +791,9 @@ pub struct PaintProps {
     /// nor hit testing. A value outside that range draws at the nearest end
     /// of it, and one that is not a number draws as usual.
     pub opacity: f32,
+    /// The spring used for changes to animated paint values. None applies
+    /// changes immediately.
+    pub transition: Option<crate::animation::Spring>,
 }
 
 /// The opacity a node's subtree draws at for the prop `opacity`: clamped to
@@ -753,6 +818,7 @@ impl Default for PaintProps {
             corner_radius: CornerValues::default(),
             underline: false,
             opacity: 1.0,
+            transition: None,
         }
     }
 }

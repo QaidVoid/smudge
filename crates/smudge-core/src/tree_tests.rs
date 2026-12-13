@@ -708,7 +708,7 @@ fn a_tree_node_keeps_its_size() {
         0
     };
     let size = std::mem::size_of::<super::Node>();
-    assert!(size <= 1920 + devtools, "a node takes {size} bytes");
+    assert!(size <= 1960 + devtools, "a node takes {size} bytes");
 }
 
 #[test]
@@ -737,4 +737,37 @@ fn removing_a_nested_absolute_child_in_a_hidden_block_keeps_layout_sound() {
     tree.apply_layout(block, |layout| layout.hidden = false);
     assert!(tree.layout(viewport));
     assert_eq!(tree.rect(outer).map(|rect| rect.width()), Some(10.0));
+}
+
+#[test]
+fn overlay_mount_retains_authored_fields_without_recording_cover_dimensions() {
+    use crate::element::{IntoElement, Placement, UpdateQueue, mount};
+    use crate::style::StyleField;
+    use crate::widget::panel;
+
+    reactive::init();
+    let open = reactive::RwSignal::new(true);
+    let mut tree = WidgetTree::new();
+    let queue = UpdateQueue::default();
+    mount(
+        panel()
+            .overlay(open, Placement::Cover, || panel().opacity(1.0))
+            .into_any(),
+        &mut tree,
+        &queue,
+        None,
+    );
+    for _ in 0..8 {
+        reactive::flush();
+        queue.apply(&mut tree);
+    }
+    let id = tree.overlays[0].root;
+    tree.layout(Size {
+        width: 250.0,
+        height: 120.0,
+    });
+    let fields = tree.inline_fields(id).unwrap();
+    assert!(fields.contains(StyleField::Opacity));
+    assert!(!fields.contains(StyleField::Width));
+    assert!(!fields.contains(StyleField::Height));
 }

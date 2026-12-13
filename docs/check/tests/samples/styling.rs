@@ -157,12 +157,12 @@ fn transitions() {
 
 #[test]
 fn tags() {
-    use smudge::core::style::Edges;
     let tags = row()
         .gap(6.0)
-        .style_children(|style| {
-            style.layout.padding = Edges::all(SpaceToken::SMALL.into()).into();
-            style.paint.background = Some(ColorToken::SURFACE_HOVER.into());
+        .style_children(|_, patch| {
+            patch
+                .padding(SpaceToken::SMALL)
+                .background(ColorToken::SURFACE_HOVER)
         })
         .children(["rust", "gui", "cpu"].map(label));
 }

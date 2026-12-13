@@ -339,10 +339,12 @@ impl State {
             .on_unhandled_key(move |event| keyboard::close_key(&close_state, &close_key, event))
             .role(Role::TabPanel)
             .accessible_label(title)
-            .style_children(|style| {
-                style.layout.grow = 1.0;
+            .style_children(|style, patch| {
+                let patch = patch.grow(1.0);
                 if style.layout.min_height == Length::Auto {
-                    style.layout.min_height = Length::Px(0.0);
+                    patch.min_height(Length::Px(0.0))
+                } else {
+                    patch
                 }
             })
             .child((definition.content)())

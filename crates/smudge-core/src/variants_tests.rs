@@ -5,8 +5,9 @@
 //! patches apply in and the fields each one overrides.
 
 use super::{PatchBuilder, StylePatch, Variants, resolve};
-use crate::geometry::Color;
-use crate::style::{Length, Style};
+use crate::animation::Spring;
+use crate::geometry::{Color, Size};
+use crate::style::{Length, PropSet, Style, StyleField};
 use crate::tree::interaction::Interaction;
 
 /// A base style whose background tells the patches apart.
@@ -178,4 +179,34 @@ fn a_state_without_a_patch_keeps_the_base_style() {
         Some(Color::BLACK.into()),
         "hovered and disabled have no patch, so the base background stands"
     );
+}
+
+#[test]
+fn a_patch_records_exactly_the_fields_it_writes_including_defaults() {
+    let patch = PatchBuilder::default()
+        .size(Size {
+            width: 10.0,
+            height: 20.0,
+        })
+        .opacity(1.0)
+        .transition(None)
+        .patch();
+    let mut expected = PropSet::default();
+    for field in [
+        StyleField::Width,
+        StyleField::Height,
+        StyleField::Opacity,
+        StyleField::Transition,
+    ] {
+        expected.insert(field);
+    }
+    assert_eq!(patch.fields(), expected);
+
+    let mut style = base();
+    style.paint.transition = Some(Spring::SNAPPY);
+    patch.apply(&mut style);
+    assert_eq!(style.layout.width, Length::px(10.0));
+    assert_eq!(style.layout.height, Length::px(20.0));
+    assert_eq!(style.paint.transition, None);
+    assert_eq!(style.paint.background, Some(Color::BLACK.into()));
 }

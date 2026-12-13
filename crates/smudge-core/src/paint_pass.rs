@@ -33,11 +33,15 @@ impl WidgetTree {
     fn sampled_text_color(&self, id: WidgetId) -> Option<ColorValue> {
         let node = self.nodes.get(id)?;
         let color = node.resolved.paint.text_color;
-        match &node.transition {
-            Some(transition) => {
-                transition.sample_text_color(color, &self.theme, self.now, self.reduced_motion)
-            }
-            None => color,
+        match (&node.transition, node.resolved.paint.transition) {
+            (Some(transition), Some(spring)) => transition.sample_text_color(
+                color,
+                &self.theme,
+                self.now,
+                self.reduced_motion,
+                spring,
+            ),
+            _ => color,
         }
     }
 
@@ -50,6 +54,7 @@ impl WidgetTree {
             let id = self.paint_queue[i];
             if let Some(node) = self.nodes.get(id)
                 && !node.clip.is_empty()
+                && node.resolved.paint.transition.is_some()
                 && let Some(transition) = node.transition.as_ref()
                 && (node.resolved.paint.text_color.is_some()
                     || transition.animated().paint.text_color.is_some())
@@ -155,7 +160,11 @@ impl WidgetTree {
                         if moving {
                             self.animating.push(id);
                         }
-                        (transition.animated(), radius_settled)
+                        if node.resolved.paint.transition.is_some() {
+                            (transition.animated(), radius_settled)
+                        } else {
+                            (&node.resolved, true)
+                        }
                     }
                     None => (&node.resolved, true),
                 };

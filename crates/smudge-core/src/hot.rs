@@ -100,10 +100,8 @@ pub fn wrap_mut<R, F: FnMut() -> R + 'static>(f: F) -> impl FnMut() -> R + 'stat
 /// `Rc<dyn Fn(A)>`, so a hot patch replaces its body.
 ///
 /// The argument may be a value or a reference, whichever the closure takes.
-/// This is the form of
-/// [`style_children`](crate::element::Element::style_children) and of the
-/// keyed lists' keys and rows. With the `hot-reload` feature off, the
-/// closure comes back unchanged.
+/// This is the form of the keyed lists' keys and rows. With the
+/// `hot-reload` feature off, the closure comes back unchanged.
 #[inline(always)]
 pub fn wrap1<A, R, F: Fn(A) -> R + 'static>(f: F) -> impl Fn(A) -> R + 'static {
     #[cfg(all(feature = "hot-reload", target_os = "linux"))]
@@ -202,9 +200,7 @@ pub fn wrap1_ref_mut<A: ?Sized, R, F: for<'a> FnMut(&'a A) -> R + 'static>(
 /// Wraps a closure with one argument by mutable reference that the tree
 /// stores behind `Rc<dyn Fn(&mut A)>`, so a hot patch replaces its body.
 ///
-/// This is the form of
-/// [`style_children`](crate::element::Element::style_children). With the
-/// `hot-reload` feature off, the closure comes back unchanged.
+/// With the `hot-reload` feature off, the closure comes back unchanged.
 #[inline(always)]
 pub fn wrap1_mut_ref<A: ?Sized, R, F: for<'a> Fn(&'a mut A) -> R + 'static>(
     f: F,
@@ -212,6 +208,27 @@ pub fn wrap1_mut_ref<A: ?Sized, R, F: for<'a> Fn(&'a mut A) -> R + 'static>(
     #[cfg(all(feature = "hot-reload", target_os = "linux"))]
     {
         move |arg: &mut A| imp::call1_shared(imp::published(), &f, arg)
+    }
+
+    #[cfg(not(all(feature = "hot-reload", target_os = "linux")))]
+    {
+        f
+    }
+}
+
+/// Wraps a closure with a first argument by reference and a second by value
+/// that the tree stores behind `Rc<dyn Fn(&A, B)>`, so a hot patch
+/// replaces its body.
+///
+/// This is the form of [`style_children`](crate::element::Element::style_children).
+/// With the `hot-reload` feature off, the closure comes back unchanged.
+#[inline(always)]
+pub fn wrap2_ref<A: ?Sized, B, R, F: for<'a> Fn(&'a A, B) -> R + 'static>(
+    f: F,
+) -> impl for<'a> Fn(&'a A, B) -> R + 'static {
+    #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+    {
+        move |first: &A, second| imp::call2_ref_shared(imp::published(), &f, first, second)
     }
 
     #[cfg(not(all(feature = "hot-reload", target_os = "linux")))]
@@ -500,6 +517,7 @@ mod imp {
     /// was compiled, and the two arguments, which the shim hands back when
     /// its guard fails.
     type Shim2<A, B, R> = fn(*mut (), TypeId, A, B) -> Result<R, (A, B)>;
+    type Shim2Ref<A, B, R> = for<'a> fn(*const (), TypeId, &'a A, B) -> Result<R, B>;
 
     use super::{HotPatchBook, HotPatchEntry};
     use crate::reactive::runtime::{CurrentOwnerGuard, OwnerData};
@@ -713,6 +731,37 @@ mod imp {
         }
     }
 
+    /// Runs a shared, two-argument closure through the published table.
+    pub(super) fn call2_ref_shared<A: ?Sized, B, R, F: for<'a> Fn(&'a A, B) -> R + 'static>(
+        table: Option<&JumpTable>,
+        env: &F,
+        first: &A,
+        second: B,
+    ) -> R {
+        let shim: Shim2Ref<A, B, R> = shim2_ref_shared::<A, B, R, F>;
+        match find(table, shim as usize) {
+            Some(mapped) => {
+                // SAFETY: the argument in `call_shared` applies here too.
+                // The caller keeps the shared first argument, and the shim
+                // returns the owned second argument if the guard fails.
+                let run = unsafe {
+                    let patched: Shim2Ref<A, B, R> = transmute_copy(&mapped);
+                    patched(
+                        std::ptr::from_ref(env).cast(),
+                        TypeId::of::<F>(),
+                        first,
+                        second,
+                    )
+                };
+                match run {
+                    Ok(result) => result,
+                    Err(second) => env(first, second),
+                }
+            }
+            None => env(first, second),
+        }
+    }
+
     /// Runs a mutating, two-argument closure through the published table.
     pub(super) fn call2_mut<A, B, R, F: FnMut(A, B) -> R + 'static>(
         table: Option<&JumpTable>,
@@ -816,6 +865,25 @@ mod imp {
         }
     }
 
+    /// The shared, two-argument shim a wrapper looks up.
+    #[inline(never)]
+    fn shim2_ref_shared<A: ?Sized, B, R, F: for<'a> Fn(&'a A, B) -> R + 'static>(
+        env: *const (),
+        id: TypeId,
+        first: &A,
+        second: B,
+    ) -> Result<R, B> {
+        if TypeId::of::<F>() == id {
+            // SAFETY: the guard passed, and the pointer came from the
+            // wrapper's shared reference to a live closure of the type
+            // whose layout the patch builder checked.
+            let env = unsafe { &*env.cast::<F>() };
+            Ok(env(first, second))
+        } else {
+            Err(second)
+        }
+    }
+
     /// The mutating, two-argument shim a wrapper looks up.
     #[inline(never)]
     fn shim2_mut<A, B, R, F: FnMut(A, B) -> R + 'static>(
@@ -847,6 +915,24 @@ mod imp {
     pub(super) fn shim_key1_mut<A, R, F: FnMut(A) -> R + 'static>(_f: &F) -> usize {
         let shim: fn(*mut (), TypeId, A) -> Result<R, A> = shim1_mut::<A, R, F>;
         shim as usize
+    }
+
+    #[cfg(test)]
+    pub(super) fn shim_key2_ref<A: ?Sized, B, R, F: for<'a> Fn(&'a A, B) -> R + 'static>(
+        _f: &F,
+    ) -> usize {
+        let shim: Shim2Ref<A, B, R> = shim2_ref_shared::<A, B, R, F>;
+        shim as usize
+    }
+
+    #[cfg(test)]
+    pub(super) fn guard2_ref<A: ?Sized, B, R, F: for<'a> Fn(&'a A, B) -> R + 'static>(
+        env: &F,
+        id: TypeId,
+        first: &A,
+        second: B,
+    ) -> Result<R, B> {
+        shim2_ref_shared::<A, B, R, F>(std::ptr::from_ref(env).cast(), id, first, second)
     }
 
     /// Runs the real no-argument shim of `env`'s type with the type id the

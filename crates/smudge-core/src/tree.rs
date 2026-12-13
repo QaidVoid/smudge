@@ -25,7 +25,7 @@ use crate::reactive::{Owner, RwSignal};
 use crate::semantics::{
     A11yChanges, Checked, Role, Semantics, SemanticsNode, SortDirection, ValueRange,
 };
-use crate::style::{Display, LayoutProps, PaintProps, Style, WritingDirection};
+use crate::style::{Display, LayoutProps, PaintProps, PropSet, Style, WritingDirection};
 use crate::theme::Theme;
 use crate::variants::{Variants, resolve};
 use crate::widget::{AvailableSpace, MeasureInput, Widget};
@@ -178,6 +178,8 @@ struct Node {
     /// The node's base style, written by the element's builders and their
     /// bindings.
     base: Style,
+    /// Which base style fields are actually set inline.
+    inline_fields: PropSet,
     /// The style layout and paint read, with the patches of the active
     /// interaction states applied over the base style.
     resolved: Style,
@@ -837,6 +839,11 @@ impl WidgetTree {
             (None, None) => Owner::new(),
         };
         widget.writing_direction_changed(direction);
+        let transition = style
+            .paint
+            .transition
+            .map(|spring| Box::new(Transition::new(spring)));
+        self.transitions_mounted |= transition.is_some();
         let node = Node {
             widget,
             parent,
@@ -845,6 +852,7 @@ impl WidgetTree {
             writing_direction: None,
             resolved_direction: direction,
             base: style,
+            inline_fields: PropSet::default(),
             variants: None,
             uses_tokens: false,
             taffy,
@@ -879,7 +887,7 @@ impl WidgetTree {
             direction_clip: DirectionClip::Idle,
             painted: None,
             stalled: false,
-            transition: None,
+            transition,
             opacity: 1.0,
             presence: None,
             exit: None,
@@ -1369,13 +1377,21 @@ impl WidgetTree {
         }
     }
 
-    /// Moves the paint props of the node `id` under `spring` whenever their
-    /// resolved values change. A stale id does nothing.
-    pub(crate) fn set_transition(&mut self, id: WidgetId, spring: Spring) {
+    /// Records which fields of a mounted node's base style were authored.
+    pub(crate) fn set_inline_fields(&mut self, id: WidgetId, fields: PropSet) {
         if let Some(node) = self.nodes.get_mut(id) {
-            node.transition = Some(Box::new(Transition::new(spring)));
-            self.transitions_mounted = true;
+            node.inline_fields = fields;
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inline_fields(&self, id: WidgetId) -> Option<PropSet> {
+        self.nodes.get(id).map(|node| node.inline_fields)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_transition(&mut self, id: WidgetId, spring: Spring) {
+        self.apply_paint(id, |paint| paint.transition = Some(spring));
     }
 
     /// Whether a node has ever mounted with a transition.
@@ -1741,6 +1757,13 @@ impl WidgetTree {
     /// bits are set. A stale id does nothing.
     pub(crate) fn set_variants(&mut self, id: WidgetId, variants: Option<Rc<Variants>>) {
         if let Some(node) = self.nodes.get_mut(id) {
+            if let Some(variants) = &variants
+                && node.transition.is_none()
+                && variants.has_spring()
+            {
+                node.transition = Some(Box::new(Transition::new(Spring::SMOOTH)));
+                self.transitions_mounted = true;
+            }
             node.variants = variants;
         }
         self.re_resolve(id);
@@ -1822,8 +1845,18 @@ impl WidgetTree {
         let became_hidden = resolved.layout.hidden && !node.resolved.layout.hidden;
         let became_visible = !resolved.layout.hidden && node.resolved.layout.hidden;
         let layout_changed = resolved.layout != node.resolved.layout;
-        let text_color_changed = node.transition.is_none()
-            && resolved.paint.text_color != node.resolved.paint.text_color;
+        let spring_changed = resolved.paint.transition != node.resolved.paint.transition;
+        let text_color_changed = if resolved.paint.transition.is_none() {
+            spring_changed || resolved.paint.text_color != node.resolved.paint.text_color
+        } else {
+            false
+        };
+        if let Some(spring) = resolved.paint.transition
+            && node.transition.is_none()
+        {
+            self.nodes[id].transition = Some(Box::new(Transition::new(spring)));
+            self.transitions_mounted = true;
+        }
         self.nodes[id].resolved = resolved;
         if text_color_changed {
             self.mark_text_color_children(id);

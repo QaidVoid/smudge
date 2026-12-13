@@ -39,9 +39,12 @@
 
 use std::rc::Rc;
 
+use crate::animation::Spring;
 use crate::geometry::Size;
+use crate::path::Dash;
 use crate::style::{
-    Align, Direction, EdgeValues, Edges, Justify, Length, Overflow, Position, Style,
+    Align, Direction, Display, EdgeValues, Edges, Justify, Length, Overflow, Position, PropSet,
+    Shadow, Style, StyleField, Track,
 };
 use crate::theme::{ColorValue, CornerValues, LengthValue, RadiusValue, Spacing};
 
@@ -60,9 +63,16 @@ type Setter = Rc<dyn Fn(&mut Style)>;
 pub struct StylePatch {
     /// The setters, run in the order they were recorded.
     setters: Vec<Setter>,
+    fields: PropSet,
+    has_spring: bool,
 }
 
 impl StylePatch {
+    /// Returns the style fields this patch sets.
+    pub(crate) fn fields(&self) -> PropSet {
+        self.fields
+    }
+
     /// Applies every setter of the patch to `style`, in the order they were
     /// recorded.
     pub(crate) fn apply(&self, style: &mut Style) {
@@ -83,29 +93,35 @@ impl StylePatch {
 pub struct PatchBuilder {
     /// The setters, in the order they were recorded.
     setters: Vec<Setter>,
+    fields: PropSet,
+    has_spring: bool,
 }
 
 impl PatchBuilder {
-    /// Records a setter that writes one field of the style.
-    fn push(mut self, set: impl Fn(&mut Style) + 'static) -> Self {
+    /// Records a setter and marks its style field.
+    fn push(mut self, field: StyleField, set: impl Fn(&mut Style) + 'static) -> Self {
+        self.fields.insert(field);
         self.setters.push(Rc::new(set));
         self
     }
 
     /// Sets the width. This takes part in layout.
     pub fn width(self, width: Length) -> Self {
-        self.push(move |style| style.layout.width = width)
+        self.push(StyleField::Width, move |style| style.layout.width = width)
     }
 
     /// Sets the height. This takes part in layout.
     pub fn height(self, height: Length) -> Self {
-        self.push(move |style| style.layout.height = height)
+        self.push(StyleField::Height, move |style| {
+            style.layout.height = height
+        })
     }
 
     /// Sets the width and the height, in logical pixels. This takes part in
     /// layout.
-    pub fn size(self, size: Size) -> Self {
-        self.push(move |style| {
+    pub fn size(mut self, size: Size) -> Self {
+        self.fields.insert(StyleField::Height);
+        self.push(StyleField::Width, move |style| {
             style.layout.width = Length::px(size.width);
             style.layout.height = Length::px(size.height);
         })
@@ -113,35 +129,45 @@ impl PatchBuilder {
 
     /// Sets the lower bound of the width. This takes part in layout.
     pub fn min_width(self, width: Length) -> Self {
-        self.push(move |style| style.layout.min_width = width)
+        self.push(StyleField::MinWidth, move |style| {
+            style.layout.min_width = width
+        })
     }
 
     /// Sets the lower bound of the height. This takes part in layout.
     pub fn min_height(self, height: Length) -> Self {
-        self.push(move |style| style.layout.min_height = height)
+        self.push(StyleField::MinHeight, move |style| {
+            style.layout.min_height = height
+        })
     }
 
     /// Sets the upper bound of the width. This takes part in layout.
     pub fn max_width(self, width: Length) -> Self {
-        self.push(move |style| style.layout.max_width = width)
+        self.push(StyleField::MaxWidth, move |style| {
+            style.layout.max_width = width
+        })
     }
 
     /// Sets the upper bound of the height. This takes part in layout.
     pub fn max_height(self, height: Length) -> Self {
-        self.push(move |style| style.layout.max_height = height)
+        self.push(StyleField::MaxHeight, move |style| {
+            style.layout.max_height = height
+        })
     }
 
     /// Sets the same padding on all four sides from a length or a theme token.
     pub fn padding(self, padding: impl Into<LengthValue>) -> Self {
         let padding = padding.into();
-        self.push(move |style| style.layout.padding = Edges::all(padding).into())
+        self.push(StyleField::Padding, move |style| {
+            style.layout.padding = Edges::all(padding).into()
+        })
     }
 
     /// Sets the horizontal padding from `width` and the vertical padding from
     /// `height`. Each axis can have a length or a theme token.
     pub fn padding_xy(self, padding: impl Into<Spacing>) -> Self {
         let padding = padding.into();
-        self.push(move |style| {
+        self.push(StyleField::Padding, move |style| {
             style.layout.padding = Edges::xy(padding.width, padding.height).into();
         })
     }
@@ -149,125 +175,202 @@ impl PatchBuilder {
     /// Sets the same margin on all four sides from a length or a theme token.
     pub fn margin(self, margin: impl Into<LengthValue>) -> Self {
         let margin = margin.into();
-        self.push(move |style| style.layout.margin = Edges::all(margin).into())
+        self.push(StyleField::Margin, move |style| {
+            style.layout.margin = Edges::all(margin).into()
+        })
     }
 
     /// Sets physical or logical per-side padding in logical pixels.
     pub fn padding_edges(self, padding: impl Into<EdgeValues<f32>>) -> Self {
         let padding = padding.into().map(|value| Length::px(value).into());
-        self.push(move |style| style.layout.padding = padding)
+        self.push(StyleField::Padding, move |style| {
+            style.layout.padding = padding
+        })
     }
 
     /// Sets physical or logical per-side margins in logical pixels.
     pub fn margin_edges(self, margin: impl Into<EdgeValues<f32>>) -> Self {
         let margin = margin.into().map(|value| Length::px(value).into());
-        self.push(move |style| style.layout.margin = margin)
+        self.push(StyleField::Margin, move |style| {
+            style.layout.margin = margin
+        })
     }
 
     /// Sets the space between adjacent children using lengths or theme tokens.
     pub fn gap(self, gap: impl Into<Spacing>) -> Self {
         let gap = gap.into();
-        self.push(move |style| style.layout.gap = gap)
+        self.push(StyleField::Gap, move |style| style.layout.gap = gap)
     }
 
     /// Sets the main axis of the children's layout. This takes part in layout.
     pub fn direction(self, direction: Direction) -> Self {
-        self.push(move |style| style.layout.direction = direction)
+        self.push(StyleField::Direction, move |style| {
+            style.layout.direction = direction
+        })
     }
 
     /// Lays the children out in writing order. This takes part in layout.
     pub fn row(self) -> Self {
-        self.push(|style| style.layout.direction = Direction::Row)
+        self.push(StyleField::Direction, |style| {
+            style.layout.direction = Direction::Row
+        })
     }
 
     /// Lays the children out top to bottom. This takes part in layout.
     pub fn column(self) -> Self {
-        self.push(|style| style.layout.direction = Direction::Column)
+        self.push(StyleField::Direction, |style| {
+            style.layout.direction = Direction::Column
+        })
     }
 
     /// Lets children that do not fit move to a new line instead of shrinking.
     /// This takes part in layout.
     pub fn wrap(self, wrap: bool) -> Self {
-        self.push(move |style| style.layout.wrap = wrap)
+        self.push(StyleField::Wrap, move |style| style.layout.wrap = wrap)
     }
 
     /// Sets the share of the leftover space on the main axis this node takes.
     /// This takes part in layout.
     pub fn grow(self, grow: f32) -> Self {
-        self.push(move |style| style.layout.grow = grow)
+        self.push(StyleField::Grow, move |style| style.layout.grow = grow)
     }
 
     /// Sets how readily this node gives up space when its siblings overflow.
     /// This takes part in layout.
     pub fn shrink(self, shrink: f32) -> Self {
-        self.push(move |style| style.layout.shrink = shrink)
+        self.push(StyleField::Shrink, move |style| {
+            style.layout.shrink = shrink
+        })
     }
 
     /// Sets the main axis size the node starts from before growing or
     /// shrinking. This takes part in layout.
     pub fn basis(self, basis: Length) -> Self {
-        self.push(move |style| style.layout.basis = basis)
+        self.push(StyleField::Basis, move |style| style.layout.basis = basis)
     }
 
     /// Sets how the children line up across the main axis. This takes part in
     /// layout.
     pub fn align_items(self, align: Align) -> Self {
-        self.push(move |style| style.layout.align_items = Some(align))
+        self.push(StyleField::AlignItems, move |style| {
+            style.layout.align_items = Some(align)
+        })
     }
 
     /// Sets how this node lines up across the cross axis of its parent,
     /// overriding the parent's alignment for this node alone. This takes part
     /// in layout.
     pub fn align_self(self, align: Align) -> Self {
-        self.push(move |style| style.layout.align_self = Some(align))
+        self.push(StyleField::AlignSelf, move |style| {
+            style.layout.align_self = Some(align)
+        })
     }
 
     /// Sets how the children are spread along the main axis. This takes part
     /// in layout.
     pub fn justify_content(self, justify: Justify) -> Self {
-        self.push(move |style| style.layout.justify_content = Some(justify))
+        self.push(StyleField::JustifyContent, move |style| {
+            style.layout.justify_content = Some(justify)
+        })
+    }
+
+    /// Chooses which layout algorithm arranges the children.
+    pub fn display(self, display: Display) -> Self {
+        self.push(StyleField::Display, move |style| {
+            style.layout.display = display
+        })
+    }
+
+    /// Names the column tracks of a grid.
+    pub fn grid_columns(self, tracks: Vec<Track>) -> Self {
+        self.push(StyleField::GridColumns, move |style| {
+            style.layout.grid_columns.clone_from(&tracks);
+        })
+    }
+
+    /// Names the row tracks of a grid.
+    pub fn grid_rows(self, tracks: Vec<Track>) -> Self {
+        self.push(StyleField::GridRows, move |style| {
+            style.layout.grid_rows.clone_from(&tracks);
+        })
+    }
+
+    /// Lets this grid child span multiple columns. Zero is treated as one.
+    pub fn column_span(self, span: u16) -> Self {
+        self.push(StyleField::ColumnSpan, move |style| {
+            style.layout.column_span = span
+        })
+    }
+
+    /// Lets this grid child span multiple rows. Zero is treated as one.
+    pub fn row_span(self, span: u16) -> Self {
+        self.push(StyleField::RowSpan, move |style| {
+            style.layout.row_span = span
+        })
     }
 
     /// Takes the node out of normal flow, so its insets place it against its
     /// containing block. This takes part in layout.
     pub fn absolute(self) -> Self {
-        self.push(|style| style.layout.position = Position::Absolute)
+        self.push(StyleField::Position, |style| {
+            style.layout.position = Position::Absolute
+        })
     }
 
     /// Sets the offsets from the containing block's edges. This takes part in
     /// layout.
     pub fn inset(self, inset: impl Into<EdgeValues<Length>>) -> Self {
         let inset = inset.into();
-        self.push(move |style| style.layout.inset = inset)
+        self.push(StyleField::Inset, move |style| style.layout.inset = inset)
     }
 
     /// Sets the border width, the same on all four sides. This takes part in
     /// layout, because the border takes space away from the content.
     pub fn border(self, width: f32) -> Self {
-        self.push(move |style| style.layout.border_width = Edges::all(width).into())
+        self.push(StyleField::BorderWidth, move |style| {
+            style.layout.border_width = Edges::all(width).into()
+        })
     }
 
     /// Sets a physical or logical border thickness for each side.
     pub fn border_edges(self, widths: impl Into<EdgeValues<f32>>) -> Self {
         let widths = widths.into();
-        self.push(move |style| style.layout.border_width = widths)
+        self.push(StyleField::BorderWidth, move |style| {
+            style.layout.border_width = widths
+        })
     }
 
     /// Clips the children to the node's bounds. This takes part in layout.
     pub fn clip(self, clip: bool) -> Self {
-        self.push(move |style| {
-            style.layout.overflow = if clip {
-                Overflow::Clip
-            } else {
-                Overflow::Visible
-            };
+        self.overflow(if clip {
+            Overflow::Clip
+        } else {
+            Overflow::Visible
+        })
+    }
+
+    /// Sets what happens to children that do not fit inside the node.
+    pub fn overflow(self, overflow: Overflow) -> Self {
+        self.push(StyleField::Overflow, move |style| {
+            style.layout.overflow = overflow;
         })
     }
 
     /// Hides the node and its subtree, or shows them again. This takes part
     /// in layout.
     pub fn hidden(self, hidden: bool) -> Self {
-        self.push(move |style| style.layout.hidden = hidden)
+        self.push(StyleField::Hidden, move |style| {
+            style.layout.hidden = hidden
+        })
+    }
+
+    /// Sets the outer shadow layers in paint order. An empty slice removes
+    /// the shadows.
+    pub fn shadows(self, layers: Rc<[Shadow]>) -> Self {
+        let layers = (!layers.is_empty()).then_some(layers);
+        self.push(StyleField::Shadows, move |style| {
+            style.paint.shadows.clone_from(&layers);
+        })
     }
 
     /// Sets the fill painted behind the node.
@@ -277,7 +380,9 @@ impl PatchBuilder {
     /// theme that is current when the node paints.
     pub fn background(self, color: impl Into<ColorValue>) -> Self {
         let color = color.into();
-        self.push(move |style| style.paint.background = Some(color))
+        self.push(StyleField::Background, move |style| {
+            style.paint.background = Some(color)
+        })
     }
 
     /// Sets the color of the border whose width [`PatchBuilder::border`]
@@ -288,7 +393,17 @@ impl PatchBuilder {
     /// theme that is current when the node paints.
     pub fn border_color(self, color: impl Into<ColorValue>) -> Self {
         let color = color.into();
-        self.push(move |style| style.paint.border_color = Some(color))
+        self.push(StyleField::BorderColor, move |style| {
+            style.paint.border_color = Some(color)
+        })
+    }
+
+    /// Sets the border's dash pattern. Pass `None` for a solid border.
+    pub fn border_dash(self, dash: impl Into<Option<Dash>>) -> Self {
+        let dash = dash.into().map(Rc::new);
+        self.push(StyleField::BorderDash, move |style| {
+            style.paint.border_dash.clone_from(&dash);
+        })
     }
 
     /// Sets the color a widget's text paints with.
@@ -299,7 +414,9 @@ impl PatchBuilder {
     /// theme that is current when the node paints.
     pub fn text_color(self, color: impl Into<ColorValue>) -> Self {
         let color = color.into();
-        self.push(move |style| style.paint.text_color = Some(color))
+        self.push(StyleField::TextColor, move |style| {
+            style.paint.text_color = Some(color)
+        })
     }
 
     /// Sets the corner radius of the background and the border, the same on
@@ -310,30 +427,50 @@ impl PatchBuilder {
     /// the theme that is current when the node paints.
     pub fn corner_radius(self, radius: impl Into<RadiusValue>) -> Self {
         let radius = radius.into();
-        self.push(move |style| style.paint.corner_radius = CornerValues::all(radius))
+        self.push(StyleField::CornerRadius, move |style| {
+            style.paint.corner_radius = CornerValues::all(radius)
+        })
     }
 
     /// Sets each radius with physical or logical corner names.
     pub fn corner_radii(self, radii: impl Into<CornerValues>) -> Self {
         let radii = radii.into();
-        self.push(move |style| style.paint.corner_radius = radii)
+        self.push(StyleField::CornerRadius, move |style| {
+            style.paint.corner_radius = radii
+        })
     }
 
     /// Sets how opaque the node and everything under it draw, from 0.0 to
     /// 1.0.
     pub fn opacity(self, opacity: f32) -> Self {
-        self.push(move |style| style.paint.opacity = opacity)
+        self.push(StyleField::Opacity, move |style| {
+            style.paint.opacity = opacity
+        })
     }
 
     /// Sets whether the node's text draws an underline.
     pub fn underline(self, underline: bool) -> Self {
-        self.push(move |style| style.paint.underline = underline)
+        self.push(StyleField::Underline, move |style| {
+            style.paint.underline = underline
+        })
+    }
+
+    /// Sets the spring for appearance changes. Pass `None` to disable the
+    /// transition while this patch applies.
+    pub fn transition(mut self, spring: impl Into<Option<Spring>>) -> Self {
+        let spring = spring.into();
+        self.has_spring = spring.is_some();
+        self.push(StyleField::Transition, move |style| {
+            style.paint.transition = spring;
+        })
     }
 
     /// Consumes the builder into the patch it recorded.
     pub(crate) fn patch(self) -> StylePatch {
         StylePatch {
             setters: self.setters,
+            fields: self.fields,
+            has_spring: self.has_spring,
         }
     }
 }
@@ -381,6 +518,20 @@ impl Default for Variants {
 }
 
 impl Variants {
+    pub(crate) fn has_spring(&self) -> bool {
+        [
+            &self.hovered,
+            &self.drop,
+            &self.focused,
+            &self.pressed,
+            &self.invalid,
+            &self.disabled,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|patch| patch.has_spring)
+    }
+
     /// Returns whether no state carries a patch.
     pub(crate) fn is_empty(&self) -> bool {
         self.hovered.is_none()

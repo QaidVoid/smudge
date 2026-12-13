@@ -689,12 +689,16 @@ impl Theme {
     /// release build falls back to magenta, which shows the mistake on
     /// screen.
     pub fn color(&self, token: ColorToken) -> Color {
+        self.lookup_color(token, true)
+    }
+
+    pub(crate) fn lookup_color(&self, token: ColorToken, required: bool) -> Color {
         self.consulted.set(true);
         match self.colors.get(token.0) {
             Some(color) => *color,
             None => {
                 debug_assert!(
-                    false,
+                    !required,
                     "the theme defines no color token named {:?}",
                     token.0
                 );
@@ -710,12 +714,16 @@ impl Theme {
     /// Panics in debug builds when the theme does not define the token. A
     /// release build falls back to zero, which gives square corners.
     pub fn radius(&self, token: RadiusToken) -> f32 {
+        self.lookup_radius(token, true)
+    }
+
+    pub(crate) fn lookup_radius(&self, token: RadiusToken, required: bool) -> f32 {
         self.consulted.set(true);
         match self.radii.get(token.0) {
             Some(radius) => *radius,
             None => {
                 debug_assert!(
-                    false,
+                    !required,
                     "the theme defines no radius token named {:?}",
                     token.0
                 );

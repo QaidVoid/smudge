@@ -89,8 +89,6 @@ impl ButtonExt for Element<Panel> {
             .hover(|p| p.background(ColorToken::ACCENT_HOVER))
             .pressed(|p| p.background(ColorToken::ACCENT_PRESSED))
             .focused(|p| p.border_color(ColorToken::ACCENT_TEXT))
-            .style_children(|style| {
-                style.paint.text_color = Some(ColorToken::ACCENT_TEXT.into());
-            })
+            .style_children(|_, patch| patch.text_color(ColorToken::ACCENT_TEXT))
     }
 }

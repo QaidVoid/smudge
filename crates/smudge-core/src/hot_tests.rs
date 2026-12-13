@@ -17,8 +17,8 @@ mod hot {
     use subsecond::JumpTable;
 
     use super::super::imp::{
-        call_shared, call_synced, call1_mut, find, guard_runs, guard1_mut_runs, shim_key_shared,
-        shim_key1_mut,
+        call_shared, call_synced, call1_mut, call2_ref_shared, find, guard_runs, guard1_mut_runs,
+        guard2_ref, shim_key_shared, shim_key1_mut, shim_key2_ref,
     };
     use super::super::{HotPatchBook, on_hot_patch, run_hot_patch_hooks};
     use crate::reactive::Owner;
@@ -62,6 +62,16 @@ mod hot {
     /// hands the argument back, which is what the fallback runs on.
     fn never1_patched(_env: *mut (), _id: TypeId, arg: u32) -> Result<u32, u32> {
         Err(arg)
+    }
+
+    fn always2_ref_patched(
+        _env: *const (),
+        _id: TypeId,
+        first: &str,
+        mut second: String,
+    ) -> Result<String, String> {
+        second.push_str(first);
+        Ok(second)
     }
 
     /// The type id of `f`'s closure type, which a caller passes its shim.
@@ -151,6 +161,49 @@ mod hot {
 
         assert!(!ran, "the guard rejected the other closure type");
         assert_eq!(runs.get(), 0, "the mismatched shim ran nothing");
+    }
+
+    #[test]
+    fn a_mapped_shared_handler_receives_the_borrowed_and_owned_arguments() {
+        let closure = |first: &str, second: String| format!("{first}{second}");
+        let from = shim_key2_ref(&closure);
+        let mapped = table(&[(from, always2_ref_patched as *const () as usize)]);
+        let first = String::from("first");
+
+        assert_eq!(
+            call2_ref_shared(Some(&mapped), &closure, first.as_str(), "second".into()),
+            "secondfirst"
+        );
+    }
+
+    #[test]
+    fn a_mismatched_shared_handler_falls_back_with_the_owned_argument() {
+        let closure = |first: &str, second: String| format!("{first}{second}");
+        let changed = |_: &str, _: String| -> String { panic!("mismatched closure ran") };
+        let mapped = table(&[(shim_key2_ref(&closure), shim_key2_ref(&changed))]);
+        let first = String::from("first");
+
+        assert_eq!(
+            call2_ref_shared(Some(&mapped), &closure, first.as_str(), "second".into()),
+            "firstsecond"
+        );
+    }
+
+    #[test]
+    fn the_shared_two_argument_guard_runs_a_closure_of_its_own_type() {
+        let separator = String::from(" ");
+        let closure = move |first: &str, second: String| format!("{first}{separator}{second}");
+        let first = String::from("first");
+
+        assert_eq!(
+            guard2_ref(
+                &closure,
+                type_id_of(&closure),
+                first.as_str(),
+                "second".into()
+            ),
+            Ok(String::from("first second"))
+        );
     }
 
     #[test]

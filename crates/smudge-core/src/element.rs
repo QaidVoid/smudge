@@ -55,7 +55,7 @@ use crate::reactive::{
 use crate::semantics::{Announcer, Checked, Role, SortDirection, ValueRange};
 use crate::style::{
     Align, Direction, Display, EdgeValues, Edges, Justify, LayoutProps, Length, Overflow,
-    PaintProps, Position, Shadow, Style, Track, WritingDirection,
+    PaintProps, Position, PropSet, Shadow, Style, StyleField, Track, WritingDirection,
 };
 use crate::theme::{
     ColorToken, ColorValue, CornerRadii, CornerValues, LengthValue, RadiusToken, RadiusValue,
@@ -80,7 +80,7 @@ pub(crate) use keep_alive::{KeptContent, KeptPlacement};
 pub(crate) type Update = Box<dyn FnOnce(&mut WidgetTree)>;
 
 /// The style that an element applies to every child as it is added.
-type ChildStyling = Rc<dyn Fn(&mut Style)>;
+type ChildStyling = Rc<dyn Fn(&Style, PatchBuilder) -> PatchBuilder>;
 
 /// The updates that are waiting to be applied.
 ///
@@ -421,6 +421,54 @@ enum Prop {
     Cursor,
     Pin,
     Reveal,
+}
+
+impl Prop {
+    fn field(self) -> Option<StyleField> {
+        Some(match self {
+            Self::Display => StyleField::Display,
+            Self::Hidden => StyleField::Hidden,
+            Self::Direction => StyleField::Direction,
+            Self::Wrap => StyleField::Wrap,
+            Self::Grow => StyleField::Grow,
+            Self::Shrink => StyleField::Shrink,
+            Self::Basis => StyleField::Basis,
+            Self::Width => StyleField::Width,
+            Self::Height => StyleField::Height,
+            Self::MinWidth => StyleField::MinWidth,
+            Self::MinHeight => StyleField::MinHeight,
+            Self::MaxWidth => StyleField::MaxWidth,
+            Self::MaxHeight => StyleField::MaxHeight,
+            Self::Padding => StyleField::Padding,
+            Self::Margin => StyleField::Margin,
+            Self::Gap => StyleField::Gap,
+            Self::AlignItems => StyleField::AlignItems,
+            Self::AlignSelf => StyleField::AlignSelf,
+            Self::JustifyContent => StyleField::JustifyContent,
+            Self::Inset => StyleField::Inset,
+            Self::BorderWidth => StyleField::BorderWidth,
+            Self::Overflow => StyleField::Overflow,
+            Self::GridColumns => StyleField::GridColumns,
+            Self::GridRows => StyleField::GridRows,
+            Self::ColumnSpan => StyleField::ColumnSpan,
+            Self::RowSpan => StyleField::RowSpan,
+            Self::Shadows => StyleField::Shadows,
+            Self::Background => StyleField::Background,
+            Self::BorderColor => StyleField::BorderColor,
+            Self::BorderDash => StyleField::BorderDash,
+            Self::TextColor => StyleField::TextColor,
+            Self::Underline => StyleField::Underline,
+            Self::Opacity => StyleField::Opacity,
+            Self::Radius => StyleField::CornerRadius,
+            Self::WritingDirection
+            | Self::ScrollOffset
+            | Self::Disabled
+            | Self::Invalid
+            | Self::Cursor
+            | Self::Pin
+            | Self::Reveal => return None,
+        })
+    }
 }
 
 impl Binding {
@@ -952,6 +1000,8 @@ pub struct Element<W: Widget> {
     widget: W,
     /// The style the node starts with.
     style: Style,
+    /// Fields explicitly authored on the element.
+    inline_fields: PropSet,
     /// Bindings installed when the node mounts.
     bindings: Vec<Binding>,
     /// The style patches per interaction state, when a variant builder ran.
@@ -985,9 +1035,6 @@ pub struct Element<W: Widget> {
     follow_end: Option<RwSignal<bool>>,
     /// The signal that locks the pointer to the node while it reads `true`.
     pointer_lock: Option<RwSignal<bool>>,
-    /// The spring the node's paint props move under, when the element asked
-    /// for a transition.
-    transition: Option<Spring>,
     /// The spring the node fades in under when it mounts, when the element
     /// asked for one.
     enter: Option<Spring>,
@@ -1060,6 +1107,7 @@ impl<W: Widget> Element<W> {
         Element {
             widget,
             style: Style::default(),
+            inline_fields: PropSet::default(),
             bindings: Vec::new(),
             variants: None,
             handlers: Handlers::default(),
@@ -1074,7 +1122,6 @@ impl<W: Widget> Element<W> {
             trap_focus: false,
             follow_end: None,
             pointer_lock: None,
-            transition: None,
             enter: None,
             exit: None,
             a11y_role: None,
@@ -1110,7 +1157,7 @@ impl<W: Widget> Element<W> {
     pub fn child(mut self, child: impl IntoElement) -> Self {
         let mut child = child.into_any();
         if let Some(style) = &self.child_styling {
-            style(&mut child.style);
+            child.apply_child_style(style.as_ref());
         }
         self.children.push(child);
         self
@@ -1124,16 +1171,16 @@ impl<W: Widget> Element<W> {
         self.children.extend(children.into_iter().map(|child| {
             let mut child = child.into_any();
             if let Some(style) = &self.child_styling {
-                style(&mut child.style);
+                child.apply_child_style(style.as_ref());
             }
             child
         }));
         self
     }
 
-    /// Applies `style` to every direct child of this element: to the children
-    /// added so far, at once, and to every child added afterwards as it is
-    /// added.
+    /// Applies a patch to every direct child of this element, including
+    /// children added before or after this call. The closure reads the
+    /// child's inline style and returns a patch for the fields it sets.
     ///
     /// The children of a child keep their own style, and a child that mounts
     /// later through [`show`] mounts under a slot, so it is styled only
@@ -1147,14 +1194,15 @@ impl<W: Widget> Element<W> {
     /// use smudge_core::element::Element;
     /// use smudge_core::widget::Panel;
     ///
-    /// let layers = Element::new(Panel).style_children(|style| {
-    ///     style.paint.corner_radius = 4.0.into();
-    /// });
+    /// let layers = Element::new(Panel).style_children(|_, patch| patch.corner_radius(4.0));
     /// ```
-    pub fn style_children(mut self, style: impl Fn(&mut Style) + 'static) -> Self {
-        let style = Rc::new(crate::hot::wrap1_mut_ref(style));
+    pub fn style_children(
+        mut self,
+        style: impl Fn(&Style, PatchBuilder) -> PatchBuilder + 'static,
+    ) -> Self {
+        let style: ChildStyling = Rc::new(crate::hot::wrap2_ref(style));
         for child in &mut self.children {
-            style(&mut child.style);
+            child.apply_child_style(style.as_ref());
         }
         self.child_styling = Some(style);
         self
@@ -1177,9 +1225,14 @@ impl<W: Widget> Element<W> {
 
     /// Drops the bindings recorded for `prop` so far, because a later write
     /// of the same property, fixed or bound, replaces them: the last builder
-    /// call for a property wins, as it does between two fixed values.
+    /// call for a property wins, as it does between two fixed values. Also
+    /// records style fields for the cascade; non-style keys only replace.
+    #[inline(never)]
     fn replace_binding(&mut self, prop: Prop) {
         self.drop_bindings(Key::Style(prop));
+        if let Some(field) = prop.field() {
+            self.inline_fields.insert(field);
+        }
     }
 
     /// Drops the bindings recorded for `key` so far.
@@ -1474,6 +1527,7 @@ impl<W: Widget> Element<W> {
     /// containing block and its siblings are laid out as if it were not there.
     /// This takes part in layout.
     pub fn absolute(mut self) -> Self {
+        self.inline_fields.insert(StyleField::Position);
         self.style.layout.position = Position::Absolute;
         self
     }
@@ -2775,7 +2829,8 @@ impl<W: Widget> Element<W> {
     ///     .transition(Spring::SNAPPY);
     /// ```
     pub fn transition(mut self, spring: Spring) -> Self {
-        self.transition = Some(spring);
+        self.inline_fields.insert(StyleField::Transition);
+        self.style.paint.transition = Some(spring);
         self
     }
 
@@ -4127,6 +4182,8 @@ pub struct AnyElement {
     widget: Box<dyn Widget>,
     /// The style the node starts with.
     style: Style,
+    /// Fields explicitly authored on the element.
+    inline_fields: PropSet,
     /// Bindings installed when the node mounts.
     bindings: Vec<Binding>,
     /// The style patches per interaction state, when a variant builder ran.
@@ -4160,9 +4217,6 @@ pub struct AnyElement {
     follow_end: Option<RwSignal<bool>>,
     /// The signal that locks the pointer to the node while it reads `true`.
     pointer_lock: Option<RwSignal<bool>>,
-    /// The spring the node's paint props move under, when the element asked
-    /// for a transition.
-    transition: Option<Spring>,
     /// The spring the node fades in under when it mounts, when the element
     /// asked for one.
     enter: Option<Spring>,
@@ -4216,11 +4270,18 @@ pub struct AnyElement {
 }
 
 impl AnyElement {
+    fn apply_child_style(&mut self, style: &dyn Fn(&Style, PatchBuilder) -> PatchBuilder) {
+        let patch = style(&self.style, PatchBuilder::default()).patch();
+        patch.apply(&mut self.style);
+        self.inline_fields.union(patch.fields());
+    }
+
     /// Erases the widget type of `element`.
     fn new<W: Widget>(element: Element<W>) -> AnyElement {
         AnyElement {
             widget: Box::new(element.widget),
             style: element.style,
+            inline_fields: element.inline_fields,
             bindings: element.bindings,
             variants: element.variants,
             handlers: element.handlers,
@@ -4235,7 +4296,6 @@ impl AnyElement {
             trap_focus: element.trap_focus,
             follow_end: element.follow_end,
             pointer_lock: element.pointer_lock,
-            transition: element.transition,
             enter: element.enter,
             exit: element.exit,
             a11y_role: element.a11y_role,
@@ -4369,6 +4429,7 @@ fn mount_named(
     let AnyElement {
         widget,
         style,
+        inline_fields,
         mut bindings,
         variants,
         handlers,
@@ -4383,7 +4444,6 @@ fn mount_named(
         trap_focus,
         follow_end,
         pointer_lock,
-        transition,
         enter,
         exit,
         a11y_role,
@@ -4425,6 +4485,7 @@ fn mount_named(
     }
     #[cfg(not(all(feature = "hot-reload", target_os = "linux")))]
     let _ = row;
+    tree.set_inline_fields(id, inline_fields);
     tree.set_variants(id, variants.map(Rc::new));
     tree.set_disabled(id, disabled);
     tree.set_invalid(id, invalid.unwrap_or(false));
@@ -4448,9 +4509,6 @@ fn mount_named(
     }
     if let Some(signal) = pointer_lock {
         tree.add_pointer_lock(id, signal);
-    }
-    if let Some(spring) = transition {
-        tree.set_transition(id, spring);
     }
     if enter.is_some() || exit.is_some() {
         tree.set_presence(id, enter, exit);

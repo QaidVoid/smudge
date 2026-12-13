@@ -231,14 +231,15 @@ A moving node repaints alone, with no layout. The window keeps drawing frames wh
 
 ## Styling children
 
-`style_children` applies one style function to every direct child, which keeps repeated styling in one place:
+`style_children` applies a patch to every direct child. The closure receives the child's inline style and a fresh patch builder. Return the builder with just the properties you want to set. The patch applies to children already added and to children added later.
 
 ```rust
 let tags = row()
     .gap(6.0)
-    .style_children(|style| {
-        style.layout.padding = Edges::all(SpaceToken::SMALL.into()).into();
-        style.paint.background = Some(ColorToken::SURFACE_HOVER.into());
+    .style_children(|_, patch| {
+        patch
+            .padding(SpaceToken::SMALL)
+            .background(ColorToken::SURFACE_HOVER)
     })
     .children(["rust", "gui", "cpu"].map(label));
 ```

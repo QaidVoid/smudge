@@ -192,21 +192,6 @@ impl<const N: usize> Motion<N> {
         }
     }
 
-    /// Moves the values under `spring` from `now` on, from where they are
-    /// and at the speed they have then.
-    fn respring(&mut self, spring: Spring, now: Instant) {
-        if spring == self.spring {
-            return;
-        }
-        let (value, velocity) = self.at(now);
-        self.spring = spring;
-        self.origin = now;
-        self.velocity = velocity;
-        for index in 0..N {
-            self.distance[index] = value[index] - self.target[index];
-        }
-    }
-
     /// The values and their velocities at `now`.
     fn at(&self, now: Instant) -> ([f64; N], [f64; N]) {
         if self.settled || !self.spring.moves() {
@@ -227,8 +212,8 @@ impl<const N: usize> Motion<N> {
     /// Moves the values toward `target` and returns them and their
     /// velocities at `now`, and whether they have arrived.
     ///
-    /// A target that differs from the last one is taken from `now`, with the
-    /// values and velocities they have then, so the motion stays
+    /// A new target or spring takes effect from `now`, with the values
+    /// and velocities they have then, so the motion stays
     /// continuous. Values that arrive snap to the target and stop. With
     /// `jump` set, the values are at the target at once, as they are when
     /// the new target or the old one is not finite, which no motion
@@ -238,17 +223,19 @@ impl<const N: usize> Motion<N> {
         target: [f64; N],
         now: Instant,
         jump: bool,
+        spring: Spring,
     ) -> ([f64; N], [f64; N], bool) {
         let unreachable = target
             .iter()
             .chain(self.target.iter())
             .any(|value| !value.is_finite());
-        if jump || unreachable || !self.spring.moves() {
-            *self = Motion::rest(self.spring, target, now, self.tolerance);
+        if jump || unreachable || !spring.moves() {
+            *self = Motion::rest(spring, target, now, self.tolerance);
             return (target, [0.0; N], true);
         }
-        if target != self.target {
+        if target != self.target || spring != self.spring {
             let (value, velocity) = self.at(now);
+            self.spring = spring;
             self.origin = now;
             self.target = target;
             self.velocity = velocity;
@@ -302,7 +289,9 @@ impl SpringState {
     /// A spring whose parameters are not finite and positive arrives at
     /// once.
     pub fn step(&mut self, target: f32, now: Instant) -> (f32, f32, bool) {
-        let ([value], [velocity], settled) = self.motion.step([f64::from(target)], now, false);
+        let ([value], [velocity], settled) =
+            self.motion
+                .step([f64::from(target)], now, false, self.motion.spring);
         (narrow(value), narrow(velocity), settled)
     }
 }
@@ -318,7 +307,9 @@ fn narrow(value: f64) -> f32 {
 /// paints with meanwhile.
 ///
 /// A node whose element called
-/// [`Element::transition`](crate::element::Element::transition) owns one.
+/// [`Element::transition`](crate::element::Element::transition) or has a
+/// variant that sets a spring owns one. While no spring applies the track
+/// remembers the last paint, including its theme and group opacity.
 /// Each paint resolves the node's props against the theme, so tokens and a
 /// theme switch move too, and the props it hands the widget hold the
 /// values the springs have reached.
@@ -371,8 +362,10 @@ impl Transition {
         now: Instant,
         jump: bool,
     ) -> bool {
+        let mut resolved = resolved.clone();
+        resolved.paint.transition = Some(self.spring);
         self.update_direction(
-            resolved,
+            &resolved,
             theme,
             now,
             jump,
@@ -391,36 +384,52 @@ impl Transition {
         direction: crate::style::WritingDirection,
     ) -> (bool, bool) {
         let paint = &resolved.paint;
-        let target = |value: &Option<ColorValue>| value.as_ref().map(|value| value.resolve(theme));
-        let spring = self.spring;
+        let active = paint.transition.is_some();
+        let spring = paint.transition.unwrap_or(self.spring);
+        self.spring = spring;
+        let jump = jump || !active;
+        let target = |value: Option<ColorValue>| {
+            value.map(|value| match value {
+                ColorValue::Literal(color) => color,
+                ColorValue::Token(token) => theme.lookup_color(token, active),
+            })
+        };
         let (background, moving_background) =
             self.background
-                .update(target(&paint.background), spring, now, jump);
+                .update(target(paint.background), spring, now, jump);
         let (border, moving_border) =
             self.border
-                .update(target(&paint.border_color), spring, now, jump);
+                .update(target(paint.border_color), spring, now, jump);
         let (text, moving_text) = self
             .text
-            .update(target(&paint.text_color), spring, now, jump);
-        let corners = paint.corner_radius.resolve(direction, theme);
+            .update(target(paint.text_color), spring, now, jump);
+        let corners = paint.corner_radius.physical(direction);
         let radius_target = [
-            f64::from(corners.top_left),
-            f64::from(corners.top_right),
-            f64::from(corners.bottom_right),
-            f64::from(corners.bottom_left),
-        ];
+            corners.top_left,
+            corners.top_right,
+            corners.bottom_right,
+            corners.bottom_left,
+        ]
+        .map(|radius| {
+            f64::from(match radius {
+                RadiusValue::Literal(radius) => radius,
+                RadiusValue::Token(token) => theme.lookup_radius(token, active),
+            })
+        });
         let radius = self
             .radius
             .get_or_insert_with(|| Motion::rest(spring, radius_target, now, VALUE));
         let ([top_left, top_right, bottom_right, bottom_left], _, radius_settled) =
-            radius.step(radius_target, now, jump);
+            radius.step(radius_target, now, jump, spring);
         let opacity_target = [f64::from(crate::style::shown_opacity(paint.opacity))];
         let opacity = self
             .opacity
             .get_or_insert_with(|| Motion::rest(spring, opacity_target, now, VALUE));
-        let ([shown_opacity], _, opacity_settled) = opacity.step(opacity_target, now, jump);
+        let ([shown_opacity], _, opacity_settled) = opacity.step(opacity_target, now, jump, spring);
 
-        self.animated.clone_from(resolved);
+        if active {
+            self.animated.clone_from(resolved);
+        }
         let animated = &mut self.animated.paint;
         animated.background = background.map(ColorValue::Literal);
         animated.border_color = border.map(ColorValue::Literal);
@@ -451,10 +460,11 @@ impl Transition {
         theme: &Theme,
         now: Instant,
         jump: bool,
+        spring: Spring,
     ) -> Option<ColorValue> {
         let mut text = self.text;
         let target = text_color.map(|color| color.resolve(theme));
-        text.update(target, self.spring, now, jump)
+        text.update(target, spring, now, jump)
             .0
             .map(ColorValue::Literal)
     }
@@ -527,8 +537,7 @@ impl Presence {
         let motion = self
             .factor
             .get_or_insert_with(|| Motion::rest(spring, [start], now, VALUE));
-        motion.respring(spring, now);
-        let ([factor], _, settled) = motion.step([target], now, jump);
+        let ([factor], _, settled) = motion.step([target], now, jump, spring);
         (factor.clamp(0.0, 1.0) as f32, !settled)
     }
 }
@@ -582,7 +591,7 @@ impl ColorTrack {
             let start = if first { goal } else { [0.0; 4] };
             Motion::rest(spring, start, now, COLOR)
         });
-        let (value, _, settled) = motion.step(goal, now, jump);
+        let (value, _, settled) = motion.step(goal, now, jump, spring);
         let shown = match target {
             None if settled => None,
             _ => Some(straight(value)),

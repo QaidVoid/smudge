@@ -152,7 +152,7 @@ pub(crate) fn action(text: impl Into<smudge_core::element::Value<String>>) -> El
         .hover(|p| p.background(HOVER))
         .pressed(|p| p.background(PRESSED))
         .focused(|p| p.border_color(ACCENT))
-        .style_children(|style| style.paint.text_color = Some(TEXT.into()))
+        .style_children(|_, patch| patch.text_color(TEXT))
 }
 
 /// Builds a small dot of `color`.

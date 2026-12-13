@@ -350,7 +350,7 @@ fn style_children_restyles_the_children_added_before_it() {
     let element = panel()
         .child(panel().background(Color::WHITE))
         .child(panel().background(Color::BLACK))
-        .style_children(|style| style.paint.background = Some(Color::rgb(128, 128, 128).into()));
+        .style_children(|_, patch| patch.background(Color::rgb(128, 128, 128)));
 
     assert_eq!(
         element.children.len(),
@@ -369,7 +369,7 @@ fn style_children_restyles_the_children_added_before_it() {
 #[test]
 fn style_children_styles_the_children_added_after_it() {
     let element = panel()
-        .style_children(|style| style.paint.background = Some(Color::rgb(128, 128, 128).into()))
+        .style_children(|_, patch| patch.background(Color::rgb(128, 128, 128)))
         .child(panel().child(panel().background(Color::WHITE)));
 
     let [child, ..] = element.children.as_slice() else {
@@ -394,7 +394,7 @@ fn style_children_styles_the_children_added_after_it() {
 fn style_children_styles_the_children_added_through_children() {
     let gray = Color::rgb(128, 128, 128);
     let element = panel()
-        .style_children(move |style| style.paint.background = Some(gray.into()))
+        .style_children(move |_, patch| patch.background(gray))
         .children([panel(), panel()]);
 
     assert_eq!(element.children.len(), 2);
@@ -643,4 +643,87 @@ fn a_widget_binding_after_a_binding_of_the_same_key_replaces_it() {
         tree.widget_mut::<Pair>(root).map(|pair| pair.first),
         Some(5)
     );
+}
+
+#[test]
+fn explicit_default_values_and_equal_bindings_remain_authored_without_extra_fields() {
+    use crate::geometry::Size;
+    use crate::style::{PropSet, StyleField};
+
+    let (width, set_width) = signal_local(Length::Auto);
+    let (mut tree, _queue, root) = mount_root(panel());
+    tree.layout(Size {
+        width: 200.0,
+        height: 100.0,
+    });
+    assert_eq!(tree.inline_fields(root), Some(PropSet::default()));
+
+    let mut column = PropSet::default();
+    column.insert(StyleField::Direction);
+    let (tree, _queue, root) = mount_root(panel().column());
+    assert_eq!(tree.inline_fields(root), Some(column));
+
+    let (mut tree, queue, root) = mount_root(
+        panel().child(
+            panel()
+                .row()
+                .absolute()
+                .width(move || width.get())
+                .opacity(1.0),
+        ),
+    );
+    let child = tree.children(root).unwrap()[0];
+    let mut expected = PropSet::default();
+    for field in [
+        StyleField::Direction,
+        StyleField::Position,
+        StyleField::Width,
+        StyleField::Opacity,
+    ] {
+        expected.insert(field);
+    }
+    assert_eq!(tree.inline_fields(child), Some(expected));
+    settle(&mut tree, &queue);
+    set_width.set(Length::px(30.0));
+    settle(&mut tree, &queue);
+    set_width.set(Length::Auto);
+    settle(&mut tree, &queue);
+    assert_eq!(tree.inline_fields(child), Some(expected));
+    assert_eq!(tree.style(child).unwrap().layout.width, Length::Auto);
+}
+
+#[test]
+fn child_patches_keep_explicit_fields_and_later_mounted_bindings() {
+    use crate::style::StyleField;
+
+    let (height, _) = signal_local(Length::px(26.0));
+    let layout = panel()
+        .child(panel().height(move || height.get()))
+        .style_children(|style, patch| {
+            if style.layout.width == Length::Auto {
+                patch.width(Length::px(12.0)).height(Length::px(18.0))
+            } else {
+                patch
+            }
+        })
+        .child(panel().width(Length::px(33.0)));
+    let (mut tree, queue, root) = mount_root(layout);
+    let existing = tree.children(root).unwrap()[0];
+    let later = tree.children(root).unwrap()[1];
+    let fields = tree.inline_fields(existing).unwrap();
+    assert!(fields.contains(StyleField::Width));
+    assert!(fields.contains(StyleField::Height));
+    assert!(
+        !tree
+            .inline_fields(later)
+            .unwrap()
+            .contains(StyleField::Height)
+    );
+    settle(&mut tree, &queue);
+    assert_eq!(tree.style(existing).unwrap().layout.width, Length::px(12.0));
+    assert_eq!(
+        tree.style(existing).unwrap().layout.height,
+        Length::px(26.0)
+    );
+    assert_eq!(tree.style(later).unwrap().layout.width, Length::px(33.0));
 }

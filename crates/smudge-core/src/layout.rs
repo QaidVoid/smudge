@@ -780,7 +780,7 @@ impl WidgetTree {
         node.paint_rect = paint_rect;
         node.paint_content = paint_content;
         if node.direction_clip != DirectionClip::Idle && !clip.is_empty() {
-            let current = if self.reduced_motion {
+            let current = if self.reduced_motion || node.resolved.paint.transition.is_none() {
                 &node.resolved
             } else {
                 node.transition
