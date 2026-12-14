@@ -338,6 +338,10 @@ for font choices and defaults.
 
 ## Stylesheets
 
+[Writing themes](./themes) walks through a full cascade and shows how a
+library supplies default rules. To share a palette across apps, see
+[Desktop themes](./desktop-themes).
+
 Use a stylesheet when the same look applies to several elements. Add
 classes with `class` or `class_if`; widget libraries can also give elements a
 type name with `style_name`. Register app styles during setup:

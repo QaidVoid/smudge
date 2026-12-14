@@ -586,7 +586,9 @@ const PAGE_HEIGHT: f32 = 4200.0;
 /// and views settle.
 fn page_mount(state: &Gallery, theme: ColorScheme) -> Harness {
     TextSystem::bundled_only().install();
-    let mut harness = Harness::new(PAGE_WIDTH, PAGE_HEIGHT, 1.0, || view::gallery_page(state));
+    let mut harness = Harness::new(PAGE_WIDTH, PAGE_HEIGHT, 1.0, || {
+        view::gallery_page(state, None)
+    });
     harness.app().set_color_scheme(Some(theme));
     harness.frame();
     harness.frame();
@@ -598,7 +600,9 @@ fn switching_the_theme_repaints_exactly_what_a_fresh_mount_paints() {
     let state = Gallery::new();
     TextSystem::bundled_only().install();
     let dark = state.dark.clone();
-    let mut harness = Harness::new(PAGE_WIDTH, PAGE_HEIGHT, 1.0, || view::gallery_page(&state));
+    let mut harness = Harness::new(PAGE_WIDTH, PAGE_HEIGHT, 1.0, || {
+        view::gallery_page(&state, None)
+    });
     harness.app().bind_color_scheme(move || {
         Some(if dark.get() {
             ColorScheme::Dark
@@ -633,7 +637,9 @@ fn switching_the_theme_repaints_exactly_what_a_fresh_mount_paints() {
 fn switching_the_direction_repaints_exactly_what_a_fresh_mount_paints() {
     let state = Gallery::new();
     TextSystem::bundled_only().install();
-    let mut harness = Harness::new(PAGE_WIDTH, PAGE_HEIGHT, 1.0, || view::gallery_page(&state));
+    let mut harness = Harness::new(PAGE_WIDTH, PAGE_HEIGHT, 1.0, || {
+        view::gallery_page(&state, None)
+    });
     harness.app().set_color_scheme(Some(ColorScheme::Light));
     harness.frame();
     harness.frame();

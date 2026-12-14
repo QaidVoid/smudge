@@ -40,3 +40,21 @@ pub mod widget;
 pub mod window;
 
 pub use app::{App, AppConfig, FrameOutput, FrameStats, RepaintMode};
+
+/// Returns the built-in palette, root text and painted part rules.
+///
+/// Each app already has this sheet. Calls on the same thread share the parsed
+/// rules. Adding tokens to a copy makes it an ordinary sheet without the
+/// special permission to define root rules in a widget library's defaults.
+///
+/// # Panics
+///
+/// Panics during thread shutdown if the thread's sheet is being destroyed.
+///
+/// ```
+/// let sheet = smudge_core::default_stylesheet();
+/// assert!(sheet.diagnostics().is_empty());
+/// ```
+pub fn default_stylesheet() -> stylesheet::Stylesheet {
+    stylesheet::default_sheet()
+}

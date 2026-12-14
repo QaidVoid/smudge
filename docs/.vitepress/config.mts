@@ -55,6 +55,8 @@ export default defineConfig({
             { text: 'Signals', link: '/guide/signals' },
             { text: 'Elements and layout', link: '/guide/layout' },
             { text: 'Styling and themes', link: '/guide/styling' },
+            { text: 'Writing themes', link: '/guide/themes' },
+            { text: 'Desktop themes', link: '/guide/desktop-themes' },
             { text: 'Widgets', link: '/guide/widgets' },
             { text: 'Data views', link: '/guide/data-views' },
             { text: 'Text and input', link: '/guide/text-and-input' },
@@ -91,6 +93,8 @@ export default defineConfig({
           items: [
             { text: 'Crates', link: '/reference/crates' },
             { text: 'Cargo features', link: '/reference/features' },
+            { text: 'Stylesheet language', link: '/reference/stylesheets' },
+            { text: 'Style names', link: '/reference/style-names' },
             { text: 'Known limits', link: '/reference/limits' },
           ],
         },

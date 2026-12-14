@@ -1,0 +1,196 @@
+# Writing themes
+
+Use an app sheet to style a family of controls. Use a default sheet when
+you ship a widget and its callers should be able to change its look.
+To change several apps at once, install a [desktop theme](./desktop-themes).
+
+## Mark the controls you want
+
+Give a button a class for its job in the app. Add a second class for the
+part of its appearance that depends on a signal:
+
+```rust
+use smudge::core::{App, stylesheet::Stylesheet};
+use smudge::prelude::*;
+
+fn inbox(unread: RwSignal<bool>) -> Element<Panel> {
+    button("Inbox").class("inbox").class_if("unread", move || unread.get())
+}
+
+fn configure(app: &mut App) {
+    let sheet = Stylesheet::parse(
+        "mail.css",
+        "button.inbox { background: var(--surface); }
+         button.inbox.unread { background: #23558e; color: white; }
+         button.inbox.unread:hover { background: #2a67ad; }
+         button.inbox.unread:active { background: #173b66; }",
+    );
+    app.add_stylesheet(sheet);
+}
+```
+
+Mount `inbox` in the view and pass `configure` as the setup callback to
+`run_with`. When the signal changes, the same button picks up or loses
+the unread style. The caption inherits the button's color. The hover
+and press rules keep the white caption readable when the button changes
+state. Use an accessible name or visible text to convey the unread count
+too.
+
+`Stylesheet::parse` takes a name for diagnostics and the CSS text. A bad
+declaration leaves the valid ones usable. Check `sheet.diagnostics()`
+when you want to show errors yourself. Pass `include_str!("mail.css")`
+instead of the string to keep the sheet in a file beside your source.
+
+Call `add_stylesheet` again to add another set of rules. To **replace**
+a sheet, use `app.bind_stylesheet(move || choice.get())` with a signal
+holding a `Stylesheet`. It keeps its place in the order as the choice
+changes. Parse each choice once and clone the cheap handle when switching.
+
+## Follow the cascade
+
+Consider the ordinary button above, with the pointer away. A declaration
+competes only with other declarations of the same property on the same
+node. Add each row to the previous ones:
+
+| Source | Background declaration or builder | Result |
+| --- | --- | --- |
+| Widget default | `button { background: var(--surface); }` | The surface color |
+| Desktop | `button { background: ivory; }` | Ivory |
+| App | `button.inbox { background: skyblue; }` | Sky blue |
+| Inline | `.background(Color::rgb(255, 215, 0))` | Gold |
+
+Move the pointer over the button now. The default `button:hover` sets
+`background-color: var(--surface-hover)`, so the gold disappears. If the
+desktop adds `button:hover { background: teal; }` the button turns teal.
+An app hover rule can beat that desktop hover, and an inline
+`.hover(|p| p.background(ColorToken::ACCENT))` can beat both.
+
+Now insist on one color:
+
+| Source | Rule | Result, even on hover |
+| --- | --- | --- |
+| App important | `button.inbox { background: navy !important; }` | Navy |
+| Desktop important | `button { background: white !important; }` | White |
+
+Normal rules stack **by state first**, then by origin. Important rules come
+after all normal states, app first and desktop last. Use them sparingly and
+check the foreground and focus indicator on every affected background.
+See the [complete ordering](/reference/stylesheets#cascade) or inspect the
+actual winners in [Styles](./devtools#styles).
+
+## Scope a palette
+
+The root supplies tokens to the whole tree. A closer declaration replaces
+a token for that branch, including overlays opened from it.
+
+```css
+:root {
+    --accent: #23558e;
+    --badge: var(--accent);
+}
+.sidebar {
+    --accent: #913527;
+    --accent-text: contrast-color(var(--accent));
+    --accent-hover: #792918;
+    --accent-pressed: #622115;
+}
+.sidebar .counter { background: var(--badge); color: white; }
+```
+
+The counter stays blue. A custom property takes its value where it is
+declared, so `--badge` has already read the root accent. Repeat
+`--badge: var(--accent)` in `.sidebar` for a red counter instead. The same
+principle applies to the built-in derived accent colors and `--selection`.
+Set `color: var(--text)` where you change `--text` locally if you want
+inherited text to change too. [Styling and themes](./styling) also shows
+the typed Rust token builders.
+
+## Match state and parts
+
+A condition tests a value the control already exposes. For example,
+`:checked` follows the checked value, while `:hover` follows interaction.
+A class such as `.billing` is a name your app chooses.
+
+```css
+.billing checkbox:checked > checkbox-box {
+    border-color: var(--success);
+}
+.billing text-input::placeholder { color: var(--text-muted); }
+.billing text-input:focus-visible::selection {
+    background: var(--surface-selected);
+}
+```
+
+The box is a child element. The placeholder and selection are parts the
+input paints itself. Each part starts with the input's computed text,
+then gets its own rules. Look up [names, conditions and painted
+parts](/reference/style-names) before choosing a selector.
+
+## Follow the color scheme
+
+```css
+.mailbox { background: #fff8ed; color: #271e16; }
+@media (prefers-color-scheme: dark) {
+    .mailbox { background: #18202a; color: #e8f0fc; }
+}
+```
+
+The app follows the platform by default, falling back to light. Use
+`app.set_color_scheme(Some(ColorScheme::Dark))` to choose dark,
+`app.bind_color_scheme` for a reactive choice, or
+`app.set_color_scheme(None)` to follow the platform again. The override
+also controls the media query. It does not replace an explicit palette
+that sets the same tokens in both schemes. For the system accent and
+higher contrast, see [Accent and contrast](./styling#accent-and-contrast).
+
+## Ship defaults with a widget
+
+Give the widget a distinct, prefixed name and attach the **same parsed
+sheet** to every instance. Here the badge also styles the label it contains:
+
+```rust
+use smudge::core::stylesheet::Stylesheet;
+use smudge::prelude::*;
+
+fn badge() -> Element<Panel> {
+    thread_local! {
+        static SHEET: Stylesheet = Stylesheet::parse_default(
+            "mail/badge.css",
+            "mail-badge { padding: 4px; background: #23558e; color: white; }
+             mail-badge label { font-weight: bold; }",
+        );
+    }
+    panel()
+        .style_name("mail-badge")
+        .default_stylesheet(SHEET.with(Clone::clone))
+        .child(label("New"))
+}
+```
+
+For a larger library, put the CSS in one embedded file, use one
+thread-local handle and expose a `default_stylesheet()` function that
+returns a clone. Mounting any instance registers that handle once for
+the lifetime of the app. Unmounting the last badge leaves its rules
+available. A builder value set in the constructor would count as inline
+style, so keep the appearance in the sheet.
+
+A default sheet owns names it selects in a single compound such as
+`mail-badge` or `mail-badge.alert`. It must name the target element.
+To target another library's element, require an ancestor you own, as in
+`mail-badge label`. A bare `label` rule would claim the name for your
+library too. Conflicting owners produce a diagnostic. Only the built-in
+core sheet can target `:root` or use a selector without a target name.
+Default sheets cannot use `!important`. The parser checks syntax, and
+registration checks these restrictions.
+
+With `devtools`, call `sheet.style_names()` to list type names in the
+parsed selectors, including ancestor tests and inactive media queries.
+Use the [language reference](/reference/stylesheets) for the full syntax.
+
+## Try the example
+
+Run `cargo run -p smudge --example themes` from the workspace. The Theme
+picker switches among Slate, Paper and High contrast as app sheets.
+Type into a field, change the theme, then check the same field again.
+To try a file as a desktop sheet without an app palette overriding it,
+[run the gallery instead](./desktop-themes#try-one-file).

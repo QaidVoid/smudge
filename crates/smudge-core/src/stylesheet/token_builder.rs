@@ -138,6 +138,7 @@ impl Stylesheet {
         if declarations.is_empty() {
             return;
         }
+        parsed.core_default = false;
         parsed.default_rules.take();
         parsed.rules.push(Rule {
             selectors,

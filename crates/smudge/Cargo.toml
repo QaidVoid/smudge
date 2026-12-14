@@ -141,6 +141,11 @@ name = "gallery"
 required-features = ["window"]
 
 [[example]]
+name = "themes"
+required-features = ["window"]
+test = true
+
+[[example]]
 name = "window_state"
 required-features = ["window"]
 

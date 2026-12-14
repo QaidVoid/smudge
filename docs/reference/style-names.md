@@ -1,0 +1,138 @@
+# Style names
+
+Use the names in the first column as type selectors. The other columns
+describe **where** they occur and which classes or conditions to add.
+A named child may have unnamed layout nodes above it. Use a space for a
+descendant and `>` only for a direct child. A popup matches through the
+control that opened it. Reused elements keep their names unless a widget
+replaces one.
+
+```css
+button.primary > label.caption { font-weight: bold; }
+tree-item:selected { background: var(--surface-selected); }
+color-popup slider.hue slider-track { border-radius: 2px; }
+```
+
+The [interaction states](/reference/stylesheets#selectors) are available
+where a node has the corresponding behavior. For example, a disabled
+slider matches `slider:disabled`. Select a child with
+`slider:disabled slider-thumb`. The states on the parent and child are
+separate. The tables call out **conditions** tied to control values.
+A dot always indicates a class.
+
+## Buttons, fields and feedback
+
+| Name | Role | Classes and conditions |
+| --- | --- | --- |
+| `button` | Action, with a direct `label.caption` for its text | `.primary` |
+| `hyperlink` | A label with its own name, activated as a link | `.own-ink` keeps link color at the root |
+| `separator` | Divider | |
+| `field` | A named control and its supporting text | `.error` while invalid. The labels use `.name` and `.message` |
+| `mark` | Painted glyph, for example a check or arrow | Paints with `color` |
+| `progress` | Track and painted fill | `.own-ink` and `.indeterminate` when the share is unknown |
+| `spinner` | Painted arc | `.own-ink` keeps accent ink at the root |
+| `toast-host`, `toast` | Notification stack and individual card, with a label and optional button | `.success`, `.info`, `.warning` or `.error` on the card when a kind is set |
+
+`.own-ink` gives the default color rule enough specificity to apply at
+the app root. Use `.indeterminate` for an unknown progress value.
+`:indeterminate` tests a mixed checked value instead.
+
+## Choosing and adjusting values
+
+| Name | Role | Classes and conditions |
+| --- | --- | --- |
+| `checkbox`, `checkbox-box` | Check control and its box containing a `mark`, beside a label | `:checked` on the control |
+| `switch`, `switch-track`, `switch-thumb` | Switch, track and moving thumb, with a label | `:checked` on the switch |
+| `radio-group` | Group of choices | `.horizontal` for a row |
+| `radio`, `radio-circle`, `radio-dot` | Choice, ring and dot, with a label | `:checked` and `:selected` on the chosen radio |
+| `slider`, `range-slider` | Single value or pair of values | `.hue` and `.alpha` on the color picker's sliders |
+| `slider-track`, `slider-fill`, `slider-thumb` | Shared rail, fill and thumb names | `.low` and `.high` on the two range thumbs |
+| `number-field`, `number-editor` | Numeric field and editor region containing a `text-input` | |
+| `number-divider`, `number-steppers`, `number-stepper` | Separator, stepper pair and each button with a mark | `.up` and `.down` on the buttons |
+| `dropdown` | Current option label and a mark | `:expanded` when open |
+| `listbox`, `option` | Dropdown popup and option rows | `:selected` on the chosen option |
+| `color-picker`, `color-swatch` | Color control and swatch | `:expanded` on the open control |
+| `color-popup` | Editor with a color square, sliders and a text input | `slider.hue`, `slider.alpha` and `text-input.hex` |
+| `color-square`, `color-gradient`, `color-marker` | Picking area, gradient and marker | |
+
+The checkerboard and the marker's black and white rings use fixed colors
+so the picked value stays legible. The sliders use the same track name
+as other sliders. Scope their rules under `color-popup`.
+
+## Panels, menus and tabs
+
+| Name | Role | Classes and conditions |
+| --- | --- | --- |
+| `collapsible`, `collapsible-header`, `disclosure`, `collapsible-content` | Foldable group, header, triangle and body | `:expanded` on the header |
+| `backdrop`, `dialog` | Modal cover and dialog content | `dialog` is a slot on the supplied content itself. Its own name still matches |
+| `menu-bar`, `menu-title` | Menu bar and top-level trigger | `:expanded` on the open trigger |
+| `menu`, `menu-item`, `menu-separator` | Popup, individual row and divider | `:checked` on a checked item and `:expanded` on an open submenu item |
+| `menu-check-space`, `menu-shortcut`, `menu-arrow` | Reserved check space, shortcut and submenu arrow | A check uses `mark` |
+| `tabs`, `tab-list`, `tab`, `tab-panel` | Container, tab strip, choice and content | `:selected` on the chosen tab |
+
+## Scrolling, data and docking
+
+| Name | Role | Classes and conditions |
+| --- | --- | --- |
+| `scroll-view`, `scrollbar`, `scrollbar-thumb` | Scroller, bar and draggable thumb | `.horizontal` or `.vertical` on the bar |
+| `drop-indicator` | Insertion line in a reorderable list | Row contents keep the names their builder gives them |
+| `split`, `split-divider` | Split panes and their divider | |
+| `table`, `table-header`, `table-header-cell` | Data view, header and header cell | |
+| `table-heading`, `table-sort-arrow`, `table-resize-handle` | Heading text, sort indication and resize grip | The arrow uses `color` |
+| `table-row`, `table-cell` | Body row and cell | `:selected` on a selected row |
+| `tree`, `tree-item` | Tree and visible entries | `:selected` and `:expanded` on the item |
+| `dock`, `dock-strip`, `dock-panel` | Dock layout, tab strip and panel | |
+| `dock-tab`, `dock-close` | Panel selector and its close button | `:selected` on the chosen tab |
+| `dock-drag-preview`, `dock-drop-zone` | Dragged title preview and destination | |
+| `dock-floating`, `dock-grip` | Floating panel and drag handle | |
+
+Scrollbar thickness (8 logical pixels) and thumb inset (2 logical
+pixels per side) are structural constants. Theme their colors rather
+than trying to change those dimensions.
+
+## Text and painted parts
+
+| Name | Role | Classes and conditions |
+| --- | --- | --- |
+| `label` | Plain text and captions | `.caption` on button text, `.name` and `.message` in a field |
+| `rich-text` | Paragraph of styled spans | See Markdown below for heading and code classes |
+| `text-input`, `text-area` | Single-line and multiline editors | `:invalid` changes the border color. These controls have no border width by default. The picker uses `text-input.hex` |
+| `text-caret` | Editor insertion bar | Follows text ink until given a background |
+| `tooltip` | Hint containing a label | |
+
+Use these pseudo-elements at the **end** of a selector. They have no
+separate child box.
+
+- `::selection` reads `background-color` in both editors and on selectable
+  labels and rich text in a selection scope.
+- `::placeholder` reads `color` in empty editors.
+- `::link` on rich text reads `color` and `text-decoration`. The keyboard
+  outline uses `border-color`, `border-width` and `border-radius`.
+- `::code` on rich text styles monospace spans with `font-family`,
+  `font-size`, `background-color` and `border-radius`. An explicit span
+  value can override a part value.
+
+## Markdown, code and diffs
+
+| Name | Role | Classes and conditions |
+| --- | --- | --- |
+| `markdown`, `markdown-block` | Document and block | `.top-level` on top-level blocks |
+| `markdown-list`, `markdown-list-item` | List and ordinary item | |
+| `task-item`, `task-box`, `task-check` | Task row, painted box and check | `:checked` on the task row. An unnamed wrapper surrounds the box |
+| `code-block`, `code-header` | Fenced code and header with its label and copy button | |
+| `thematic-break` | Horizontal rule | |
+| `blockquote`, `blockquote-bar` | Quote and vertical rule | |
+| `markdown-table`, `markdown-cell` | Table grid and cell | `.header` on the first row's cells |
+| `footnotes`, `footnote-list`, `footnote` | Notes section, list and entry | |
+| `code-view` | Code viewer | |
+| `diff-view`, `diff-line`, `diff-line-number` | Diff, line and number | `.added`, `.removed`, `.context`, `.hunk` or `.file` on the line |
+
+Headings use `rich-text.heading` with one of `.h1`, `.h2`, `.h3`, `.h4`,
+`.h5` and `.h6`. The `.code-chips` class marks rich text that draws inline
+code chips. A fenced code line does not get this class.
+
+```css
+markdown rich-text.h2::code { background: var(--surface-selected); }
+task-item:checked task-box { border-color: var(--success); }
+diff-line.added { background: var(--diff-added); }
+```

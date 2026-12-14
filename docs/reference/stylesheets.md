@@ -1,0 +1,320 @@
+# Stylesheet language
+
+Smudge accepts a strict subset of CSS. The most important difference is
+the **state-major cascade**. In normal rules, a hover color from a widget
+default can beat a base color set inline by the app.
+
+## Cascade
+
+Resolve each property separately on the element or painted part.
+
+1. Apply normal declarations in active layer order: base, `:hover`,
+   `:drop-target`, `:invalid`, `:focus-visible`, `:active`, `:disabled`.
+   Within each layer use default, desktop, app, then explicit inline
+   values, including bindings and variant patches.
+2. Apply app `!important` declarations across those layers.
+3. Apply desktop `!important` declarations across those layers. Defaults
+   cannot use `!important`.
+
+The layer is the **last in that fixed order** of the interaction tests on
+the rightmost compound. All tests must match. Thus `button:active:hover`
+needs both states and uses the active layer. In `button:hover label` the
+hover is an ancestor test and the label rule is in the base layer.
+Condition tests such as `:checked` never lift a declaration into a higher
+layer.
+
+Within a sheet origin and layer, greater specificity wins. Compare the
+count of classes and pseudo-classes first, then the count of type names
+and pseudo-elements. Repeated tests count. The universal selector and
+combinators add nothing. Later declarations win ties. App sheets use
+registration order, desktop files use [load order](/guide/desktop-themes).
+At equal specificity in the default origin, the target's owner's rule
+runs before another sheet's scoped override. Default sheets use source
+names for stable ordering, then source contents for ties. See
+[default sheet ownership](/guide/themes#ship-defaults-with-a-widget).
+
+Inline values count only for properties the builder sets, even if the
+value equals the initial one. A later inline patch for the same state
+replaces the earlier patch. Other fields still come from the cascade.
+
+## Selectors
+
+| Syntax | Matches |
+| --- | --- |
+| `button`, `*` | Element with this style name or slot name, or any element including unnamed ones |
+| `.primary`, `button.primary.compact` | A class, or a named element with both classes |
+| `:root` | App root |
+| `:hover` | Pointer hover, including over a descendant in the hover chain |
+| `:drop-target` | Active drop target for the current drag |
+| `:invalid` | Value flagged invalid |
+| `:focus-visible` | Keyboard-visible focus |
+| `:active` | Pressed state |
+| `:disabled` | Disabled state |
+| `:checked`, `:indeterminate` | Checked or mixed value respectively |
+| `:selected`, `:expanded` | Selected or expanded value respectively |
+| `.pane button`, `.pane > button` | Descendant or direct child. Overlay ancestry passes through the host |
+| `a, b` | Either selector |
+| `::selection`, `::placeholder`, `::link`, `::code` | One painted part at the end of the rightmost compound |
+
+See [Style names](./style-names) for the elements and the properties
+each part reads. The part starts with the element's computed text and an
+otherwise empty style. It does not change the element's layout box.
+
+A type selector matches a name set by `style_name` or a slot assigned by
+`style_slot` to the same box. Classes and names are case sensitive. Names
+can include non-ASCII characters and CSS escapes. A valid name or class
+need not exist in the current tree. Pseudo-class and pseudo-element
+keywords are ASCII case insensitive.
+
+## Rules and nesting
+
+Use `selector { property: value; }`. Separate declarations with semicolons.
+The last semicolon before a closing brace is optional. Use `/* ... */` for
+comments. Append `!important` to one declaration to change its priority.
+Nested rules may follow or precede declarations:
+
+```css
+.toolbar, .side .tools {
+    gap: 6px;
+    button { padding: 4px 8px; }
+    > .group { margin: 0; }
+    &:hover { background: var(--surface-hover); }
+    .dense & { gap: 2px; }
+}
+```
+
+A bare nested selector means a descendant. Leading `>` requires a direct
+child. An explicit `&` refers to the parent selector list and can appear
+more than once. Each reference, including an implicit one, contributes
+the largest specificity of any parent selector in that list.
+
+## Values
+
+- **Global keywords:** `initial` uses the initial style value, `inherit`
+  takes the parent's computed value and `unset` inherits for inheriting
+  properties and resets the others. An invalid value after variable
+  substitution also behaves as `unset`. It does not uncover a weaker rule.
+- **Lengths:** `px` is a logical pixel, `0` needs no unit, and `em` uses
+  the element's computed font size. In `font-size` itself, `em` uses the
+  inherited size. Percentages are allowed only where listed below.
+- **Numbers:** finite decimal values, including signed, fractional and
+  exponent forms. Respect the sign and range of the property.
+- **Arithmetic:** `calc()` accepts numbers and `px`, parentheses, nested
+  calculations and `+`, `-`, `*`, `/`. Put spaces around `+` and `-`.
+  Add or subtract like units. Multiply by a number. Divide by a nonzero
+  number or divide two lengths to get a number. No percentages or `em`
+  inside `calc()`. The result must have the expected type.
+- **Strings:** single or double quotes with CSS escapes for family names
+  and import paths. Property and keyword matching is ASCII case insensitive.
+- **Custom properties:** declare `--name: value`, read `var(--name)` or
+  `var(--name, fallback)`. The name is case sensitive. These declarations
+  are inheriting appearance values, including in desktop sheets. They
+  keep component values until substitution at the declaring node. An
+  ordinary missing or cyclic variable uses the fallback if supplied.
+  A present variable of the wrong type does not trigger a fallback.
+  Built-in color tokens require colors. Spacing and radius tokens require
+  nonnegative pixel lengths or zero. An invalid built-in token reports a
+  diagnostic and keeps its parent's value or the root palette default.
+  See [scopes](/guide/themes#scope-a-palette).
+
+```css
+.panel {
+    --inset: 8px;
+    padding: calc(2 * var(--inset));
+    margin: 0 auto;
+    min-width: 12em;
+    font-family: "Studio Sans", sans-serif;
+}
+```
+
+### Colors
+
+- CSS named colors, `transparent`, `#rgb`, `#rgba`, `#rrggbb` and
+  `#rrggbbaa`. Alpha comes last.
+- `rgb()` and `rgba()` take three 0 to 255 channels or percentages.
+  Use spaces and an optional slash alpha, or commas and an optional
+  fourth alpha. The comma form requires all channels to use the same unit.
+  Alpha is a 0 to 1 number or percentage.
+- `hsl()` and `hsla()` take hue, saturation and lightness, with the same
+  separator and alpha options. Use percentages for saturation and
+  lightness. The space form also accepts numbers on a 0 to 100 scale.
+  Hue uses degrees by default or `deg`, `rad`, `grad` or `turn`.
+- `oklab(L a b / alpha)` and `oklch(L C h / alpha)` use spaces. The slash
+  and alpha are optional. Lightness is 0 to 1 or a percentage. For the
+  other axes and chroma, 100% means 0.4. Hue uses the angle units above.
+- `currentColor` follows the computed text color. In `color` it uses the
+  inherited color. `AccentColor` uses the reported system accent or the
+  scheme fallback. `AccentColorText` picks black or white against that
+  system color. To follow an app accent use `var(--accent-text)`.
+- `contrast-color(color)` picks whichever of white and black contrasts
+  more with the color. `color-mix(in space, first, second)` mixes two
+  colors in `srgb`, `srgb-linear` or `oklab` with premultiplied alpha.
+  Each stop can end with a percentage from 0% to 100%. Omit both for
+  equal weights or one for the complement. Two explicit weights are
+  normalized. If their sum is below 100% it also scales the alpha. They
+  cannot both be zero.
+
+```css
+.notice {
+    color: oklch(35% 0.08 230);
+    background: color-mix(in srgb, #76beff 18%, white);
+    border: 1px solid currentColor;
+    box-shadow: 0 2px 6px rgb(0 0 0 / 20%);
+}
+```
+
+## Properties
+
+In the tables, **length** means a nonnegative length unless explicitly
+marked signed. **Size** means a length, percentage or `auto`. For four
+edges write top, right, bottom, left. Two values set vertical then
+horizontal. Three set top, both sides, bottom. One applies everywhere.
+For radii start at the top left and move clockwise. Omitted corners repeat
+as for edges. Shorthands set their longhands together.
+
+### Appearance
+
+Default, desktop and app sheets can set these properties.
+
+| Property | Values | Inherits |
+| --- | --- | --- |
+| `background-color`, `background` | One color | No |
+| `border-color` | One color for all edges | No |
+| `border-width` | One to four lengths | No |
+| `border-top-width`, `border-right-width`, `border-bottom-width`, `border-left-width` | Length | No |
+| `border-style` | `solid` clears the dash pattern. `none` sets widths to zero | No |
+| `border-dash` | `none` or lengths separated by spaces or commas, at least one positive | No |
+| `border` | Width, `solid` or `none`, and color in any order. Also `none` alone | No |
+| `border-radius` | One to four lengths | No |
+| `border-top-left-radius`, `border-top-right-radius`, `border-bottom-right-radius`, `border-bottom-left-radius` | Length | No |
+| `box-shadow` | `none` or comma-separated outer shadows. Each has signed x and y offsets, optional blur length, then optional signed spread. A color may precede or follow all lengths and defaults to `currentColor` | No |
+| `opacity` | Number clamped to 0 through 1 for the subtree | No |
+| `color` | Color | Yes |
+| `text-decoration`, `text-decoration-line` | `underline`, `none` | No |
+| `padding` | One to four lengths or percentages | No |
+| `padding-top`, `padding-right`, `padding-bottom`, `padding-left` | Length or percentage | No |
+| `margin` | One to four signed lengths, signed percentages or `auto` | No |
+| `margin-top`, `margin-right`, `margin-bottom`, `margin-left` | Signed length, signed percentage or `auto` | No |
+| `gap` | One length or percentage for both axes, or row then column | No |
+| `row-gap`, `column-gap` | Length or percentage | No |
+| `min-width`, `min-height` | Size | No |
+| `font-family` | Comma-separated names, quoted or words. Generic families: `serif`, `sans-serif`, `monospace`, `system-ui` | Yes |
+| `font-size` | Length | Yes |
+| `font-weight` | Whole number 100 through 900, `normal` (400), `bold` (700) | Yes |
+| `font-style` | `normal`, `italic` | Yes |
+| `line-height` | Nonnegative number multiplying the font size | Yes |
+| `transition` | `none`, `spring(snappy)`, `spring(smooth)`, `spring(bouncy)` or `spring(stiffness damping mass)` with three positive numbers | No |
+| `--name` | Custom component values as above | Yes |
+
+The spring animates background, border and text colors, radii and opacity.
+Layout and text metrics change immediately. Reduced motion skips the
+transition.
+
+### Structural
+
+Default and app sheets only. A desktop declaration of any of these is
+diagnosed and removed before matching, including in inactive media rules.
+None inherit by default.
+
+| Property | Values |
+| --- | --- |
+| `display` | `flex`, `grid`, `block` |
+| `flex-direction` | `row`, `column` |
+| `flex-wrap` | `nowrap`, `wrap` |
+| `flex-grow`, `flex-shrink` | Nonnegative number |
+| `flex-basis` | Size |
+| `align-items` | `start`, `flex-start`, `end`, `flex-end`, `center`, `stretch`, `normal` |
+| `align-self` | The `align-items` values or `auto` |
+| `justify-content` | `start`, `flex-start`, `end`, `flex-end`, `center`, `space-between`, `normal` |
+| `position` | `relative`, `absolute` |
+| `inset` | One to four signed lengths, signed percentages or `auto` |
+| `top`, `right`, `bottom`, `left` | Signed length, signed percentage or `auto` |
+| `width`, `height` | Size |
+| `max-width`, `max-height` | Size or `none` |
+| `overflow` | `visible`, `clip`, `scroll` |
+| `grid-template-columns`, `grid-template-rows` | Space-separated track sizes or `minmax(min, max)` tracks |
+| `grid-column`, `grid-row` | `span n` with a whole count from 1 to 65535 |
+
+A track size is a nonnegative pixel length, zero, a nonnegative fraction
+such as `1fr`, `auto`, `min-content` or `max-content`. The minimum of a
+`minmax()` track cannot be a fraction.
+
+```css
+.cards {
+    display: grid;
+    grid-template-columns: minmax(120px, 1fr) 2fr;
+    gap: 8px 12px;
+}
+.cards > .wide { grid-column: span 2; }
+```
+
+## Media and imports
+
+`@media` accepts these parenthesized tests:
+
+| Feature | Values |
+| --- | --- |
+| `prefers-color-scheme` | `light`, `dark` |
+| `prefers-reduced-motion` | `reduce`, `no-preference` |
+| `prefers-contrast` | `more`, `no-preference` |
+
+Use `and` for tests that must all match and commas for alternatives.
+Nested media rules require every enclosing query to match. Changes to
+the effective preferences re-evaluate the rules.
+
+```css
+@media (prefers-color-scheme: dark) and (prefers-contrast: more) {
+    .panel { border: 2px solid white; }
+}
+@media (prefers-reduced-motion: reduce), (prefers-contrast: more) {
+    button { transition: none; }
+}
+```
+
+`@import "path.css";` requires a quoted path, a terminating semicolon
+and a loader. Put imports first at the top level. The desktop
+[resolves files](/guide/desktop-themes#import-and-reload). In code use
+`Stylesheet::parse_with_imports` and supply a loader returning a stable
+source name and text. `Stylesheet::parse` and `parse_default` reject
+imports. Neither opens a file.
+
+## Diagnostics and limits
+
+An error carries the source, one-based line and column and a message,
+sometimes with a nearby spelling. A malformed selector drops the rule.
+A bad declaration drops just that declaration. For example this misspelling
+is intentional. The padding still applies:
+
+```css mistake
+button { backgroun-color: red; padding: 4px; }
+```
+
+- One sheet including imports: 1 MiB of text. Import nesting: 8 levels.
+  A cycle is diagnosed. Rule blocks and value groups each nest up to 32.
+- Selector expansion: at most 4,096 selectors and 65,536 components per
+  expanded list, with a 262,144-component budget for the sheet. Expansion
+  also has work budgets of 131,072 units per relative selector and 1,048,576 per sheet.
+  Rejected expansions can consume work. The parser keeps already accepted
+  rules when a limit stops parsing.
+- Variable substitution: up to 1 MiB per expanded value and 8 MiB of
+  expansion work per scope. Use short aliases rather than repeatedly
+  doubling the same value.
+- Desktop warning and reload limits are in [Desktop themes](/guide/desktop-themes)
+  and [Known limits](./limits).
+
+## Differences from CSS
+
+- Interaction state takes priority over normal origin. The desktop has
+  final priority only for important declarations. Inline styling is
+  per property. Desktop sheets are limited to appearance.
+- Selectors see the widget tree and overlay hosts. No IDs, attributes,
+  siblings, structural pseudo-classes, `:is()`, `:where()`, `:not()`,
+  `:focus` or `:focus-within`. Painted parts are not generated content.
+- Only the listed values, properties and at-rules are supported. For
+  visibility use `Element::hidden` in app code. For writing direction use
+  `Element::writing_direction`. Neither `display: none` nor `direction`
+  belongs in a sheet.
+- No `rem`, viewport units, percentage arithmetic, width media features,
+  gradients, inset shadows, `@font-face`, `@supports` or `@layer`. Use
+  `border-dash` rather than `border-style: dashed`. Transitions use
+  springs rather than property and duration lists.

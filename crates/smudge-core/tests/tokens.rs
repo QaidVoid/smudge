@@ -20,7 +20,7 @@ fn sheet(css: &str) -> Stylesheet {
     sheet
 }
 
-fn clear_app() -> App {
+fn clear_app_with(build: impl FnOnce() -> Element<Panel>) -> App {
     App::new(
         AppConfig {
             viewport: Size {
@@ -31,8 +31,12 @@ fn clear_app() -> App {
             clear_color: ColorToken::WINDOW.into(),
             repaint: RepaintMode::Damage,
         },
-        panel,
+        build,
     )
+}
+
+fn clear_app() -> App {
+    clear_app_with(panel)
 }
 
 #[test]
@@ -1181,4 +1185,35 @@ fn an_invalid_custom_variable_shadows_an_inherited_builder_for_rust_and_css() {
     );
     assert_eq!(h.pixel(62, 10), Some([255, 255, 255, 255]));
     assert_eq!(h.pixel(69, 10), Some([0, 0, 0, 255]));
+}
+
+#[test]
+fn customizing_a_core_sheet_creates_an_ordinary_sheet_and_preserves_the_defaults() {
+    let shared = smudge_core::default_stylesheet();
+    let branded = shared.clone().tokens(|tokens| {
+        tokens.color(ColorToken::WINDOW, Color::rgb(12, 34, 56));
+    });
+    let mut app = clear_app();
+    let original = app.frame().clear_color;
+    app.add_stylesheet(branded.clone());
+    assert_eq!(app.frame().clear_color, Color::rgb(12, 34, 56));
+    let mut other = clear_app_with(|| panel().default_stylesheet(branded));
+    assert_eq!(other.frame().clear_color, original);
+    other.add_stylesheet(shared);
+    assert_eq!(other.frame().clear_color, original);
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn stylesheet_inventory_reads_type_names_across_ancestors_and_media() {
+    let sheet = sheet(
+        r"Page > .a, tool .b { &&.c { color: blue; } }
+          @media (prefers-color-scheme: dark) {
+              Card l\61 bel::selection, label:hover, .row { color: green; }
+          }",
+    );
+    assert_eq!(
+        sheet.style_names().collect::<Vec<_>>(),
+        ["Card", "Page", "label", "tool"]
+    );
 }

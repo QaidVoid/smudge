@@ -1,0 +1,107 @@
+//! Working examples from the theming guide.
+
+use smudge::core::input::{InputEvent, PointerButton};
+use smudge::core::{AppConfig, RepaintMode};
+
+fn config() -> AppConfig {
+    AppConfig {
+        viewport: smudge::prelude::Size { width: 120.0, height: 48.0 },
+        scale: 1.0,
+        clear_color: smudge::prelude::ColorToken::WINDOW.into(),
+        repaint: RepaintMode::Damage,
+    }
+}
+
+fn background(app: &smudge::core::App) -> smudge::prelude::Color {
+    let mut root = None;
+    app.visit_tree(|node| {
+        if node.depth == 0 {
+            root = Some(node.id);
+        }
+    });
+    app.node_details(root.expect("the sample mounted its root"))
+        .expect("the sample root remains mounted")
+        .resolved
+        .paint
+        .background
+        .expect("the sheet gives the root a background")
+        .resolve(app.root_theme())
+}
+
+#[test]
+fn the_inbox_reacts_to_its_unread_class() {
+    use smudge::core::{App, stylesheet::Stylesheet};
+    use smudge::prelude::*;
+
+    fn inbox(unread: RwSignal<bool>) -> Element<Panel> {
+        button("Inbox").class("inbox").class_if("unread", move || unread.get())
+    }
+
+    fn configure(app: &mut App) {
+        let sheet = Stylesheet::parse(
+            "mail.css",
+            "button.inbox { background: var(--surface); }
+             button.inbox.unread { background: #23558e; color: white; }
+             button.inbox.unread:hover { background: #2a67ad; }
+             button.inbox.unread:active { background: #173b66; }",
+        );
+        app.add_stylesheet(sheet);
+    }
+
+    TextSystem::bundled_only().install();
+    let unread = RwSignal::new(false);
+    let mut app = App::new(config(), || inbox(unread.clone()));
+    configure(&mut app);
+    app.frame();
+    assert_eq!(background(&app), app.root_theme().color(ColorToken::SURFACE));
+    let check_unread = |app: &App, fill| {
+        assert_eq!(background(app), fill);
+        let mut caption = None;
+        app.visit_tree(|node| {
+            let styles = app.node_details(node.id).expect("the node is mounted").styles;
+            if styles.name == Some("label") && styles.classes.contains(&"caption") {
+                caption = Some(styles.text.color);
+            }
+        });
+        assert_eq!(caption, Some(Color::WHITE));
+    };
+    unread.set(true);
+    app.frame();
+    check_unread(&app, Color::rgb(35, 85, 142));
+
+    let position = Point { x: 60.0, y: 24.0 };
+    app.handle_event(InputEvent::PointerMoved { position });
+    app.frame();
+    check_unread(&app, Color::rgb(42, 103, 173));
+    app.handle_event(InputEvent::PointerDown { position, button: PointerButton::Primary });
+    app.frame();
+    check_unread(&app, Color::rgb(23, 59, 102));
+}
+
+#[test]
+fn the_badge_registers_a_default_that_the_app_can_override() {
+    use smudge::core::stylesheet::Stylesheet;
+    use smudge::prelude::*;
+
+    fn badge() -> Element<Panel> {
+        thread_local! {
+            static SHEET: Stylesheet = Stylesheet::parse_default(
+                "mail/badge.css",
+                "mail-badge { padding: 4px; background: #23558e; color: white; }
+                 mail-badge label { font-weight: bold; }",
+            );
+        }
+        panel()
+            .style_name("mail-badge")
+            .default_stylesheet(SHEET.with(Clone::clone))
+            .child(label("New"))
+    }
+
+    TextSystem::bundled_only().install();
+    let mut app = smudge::core::App::new(config(), badge);
+    app.frame();
+    assert_eq!(background(&app), Color::rgb(35, 85, 142));
+    app.add_stylesheet(Stylesheet::parse("change.css", "mail-badge { background: red; }"));
+    app.frame();
+    assert_eq!(background(&app), Color::rgb(255, 0, 0));
+}

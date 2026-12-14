@@ -31,7 +31,7 @@ fn main() -> Result<(), PlatformError> {
             clear_color: Color::rgb(16, 17, 21).into(),
             ..WindowOptions::default()
         },
-        move || view::gallery_page(&gallery),
+        move || view::gallery_page(&gallery, None),
         move |app| {
             app.bind_color_scheme(move || {
                 Some(if dark.get() {

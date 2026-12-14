@@ -127,6 +127,11 @@ const PAGES: &[(&str, &str, &str)] = &[
         include_str!("text_and_input.rs"),
     ),
     (
+        "docs/guide/themes.md",
+        include_str!("../../../guide/themes.md"),
+        include_str!("themes.rs"),
+    ),
+    (
         "docs/guide/web.md",
         include_str!("../../../guide/web.md"),
         include_str!("web.rs"),
@@ -278,4 +283,157 @@ fn the_small_binary_forwarding_sample_matches_the_built_consumer() {
         smudge_dependency(consumer),
         "the guide's smudge dependency differs from tests/consumers/guide-app, which check.sh builds"
     );
+}
+
+/// Verifies all live CSS fences, including intentional diagnostic examples.
+#[test]
+fn css_fences_match_the_documented_diagnostics() {
+    use smudge::core::stylesheet::Stylesheet;
+
+    let root = repository_root();
+    let mut pages = Vec::new();
+    for dir in ["docs/guide", "docs/reference"] {
+        markdown_pages(&root, dir, &mut pages);
+    }
+    let mut examples = [0, 0];
+    for path in pages {
+        let text = std::fs::read_to_string(root.join(&path)).expect("the page is readable");
+        let mut lines = text.lines().enumerate();
+        while let Some((index, line)) = lines.next() {
+            let mut info = line.split_whitespace();
+            if info.next() != Some("```css") {
+                continue;
+            }
+            let mistake = info.any(|item| item == "mistake");
+            let mut css = String::new();
+            loop {
+                let (_, line) = lines
+                    .next()
+                    .unwrap_or_else(|| panic!("{path}: unclosed CSS block"));
+                if line.trim() == "```" {
+                    break;
+                }
+                css.push_str(line);
+                css.push('\n');
+            }
+            let source = format!("{path}:{}", index + 1);
+            let sheet = Stylesheet::parse(&source, &css);
+            assert_eq!(
+                sheet.diagnostics().is_empty(),
+                !mistake,
+                "{source}: {css}\n{:?}",
+                sheet.diagnostics()
+            );
+            examples[usize::from(mistake)] += 1;
+        }
+    }
+    assert!(examples.into_iter().all(|n| n > 0));
+}
+
+#[test]
+fn the_style_name_tables_and_all_default_selectors_agree() {
+    use std::collections::BTreeSet;
+
+    let sheets = [
+        smudge::core::default_stylesheet(),
+        smudge::widgets::default_stylesheet(),
+        smudge::text::default_stylesheet(),
+        smudge::markdown::default_stylesheet(),
+    ];
+    let mut selected = BTreeSet::new();
+    for sheet in &sheets {
+        assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+        selected.extend(sheet.style_names());
+    }
+    let mut listed = BTreeSet::new();
+    for line in include_str!("../../../reference/style-names.md").lines() {
+        if let Some(row) = line.trim().strip_prefix('|') {
+            let cell = row.split('|').next().unwrap_or_default().trim();
+            if cell.starts_with('`') {
+                for name in cell.split(',') {
+                    let name = name.trim().trim_matches('`');
+                    assert!(listed.insert(name), "duplicate style name: {name}");
+                }
+            }
+        }
+    }
+    assert_eq!(
+        listed,
+        selected,
+        "missing: {:?}, unselected: {:?}",
+        selected.difference(&listed).collect::<Vec<_>>(),
+        listed.difference(&selected).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn the_example_themes_supply_complete_desktop_palettes() {
+    use smudge::core::{App, AppConfig, RepaintMode, stylesheet::Stylesheet};
+    use smudge::prelude::*;
+    use std::collections::BTreeSet;
+
+    let dir = repository_root().join("crates/smudge/examples/themes");
+    let mut checked = BTreeSet::new();
+    for file in std::fs::read_dir(dir).expect("the sample directory is readable") {
+        let path = file.expect("the directory lists its entries").path();
+        if path.extension().is_none_or(|ext| ext != "css") {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .expect("a sample theme has a UTF-8 name");
+        let css = std::fs::read_to_string(&path).expect("the sample theme is readable");
+        let sheet = Stylesheet::parse(name, &css);
+        assert!(
+            sheet.diagnostics().is_empty(),
+            "{name}: {:?}",
+            sheet.diagnostics()
+        );
+        if name == "paper.css" {
+            assert!(include_str!("../../../guide/desktop-themes.md").contains(&css));
+        }
+        checked.insert(name.to_owned());
+        let mut app = App::new(
+            AppConfig {
+                viewport: Size {
+                    width: 64.0,
+                    height: 48.0,
+                },
+                scale: 1.0,
+                clear_color: ColorToken::WINDOW.into(),
+                repaint: RepaintMode::Damage,
+            },
+            panel,
+        );
+        app.set_desktop_stylesheets(vec![sheet]);
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            app.set_color_scheme(Some(scheme));
+            app.frame();
+            let diagnostics = app.desktop_theme_status().diagnostics;
+            assert!(diagnostics.is_empty(), "{name}: {diagnostics:?}");
+            let mut root = None;
+            app.visit_tree(|node| root = Some(node.id));
+            let styles = app
+                .node_details(root.expect("the test panel is mounted"))
+                .expect("the test panel has details")
+                .styles;
+            let supplied: BTreeSet<_> = styles
+                .rules
+                .iter()
+                .filter(|r| r.origin == "desktop")
+                .flat_map(|rule| rule.declarations.iter())
+                .map(|declaration| declaration.property.as_str())
+                .collect();
+            for token in Theme::light().custom_properties().map(|(key, _)| key) {
+                assert!(
+                    supplied.contains(format!("--{token}").as_str()),
+                    "{name}: missing --{token}"
+                );
+            }
+        }
+    }
+    for required in ["paper.css", "slate.css", "high-contrast.css"] {
+        assert!(checked.contains(required), "missing theme: {required}");
+    }
 }

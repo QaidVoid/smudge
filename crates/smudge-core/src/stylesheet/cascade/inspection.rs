@@ -1,14 +1,15 @@
 //! Replays the active match lists on demand without collecting warnings,
 //! sampling animations or mutating the tree's paint and matching caches.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
 use crate::inspect::{CustomProperty, NodeStyles, StyleDeclaration, StyleRule, StyleSource};
 use crate::style::{Length, PropSet, Style, StyleField};
 use crate::stylesheet::property::{PROPERTY_NAMES, invalid_at_computed_value};
-use crate::stylesheet::{CssValue, Declaration, Property, is_css_space, tokens};
+use crate::stylesheet::selector::Compound;
+use crate::stylesheet::{CssValue, Declaration, Property, Stylesheet, is_css_space, tokens};
 use crate::theme::ColorValue;
 use crate::tree::WidgetId;
 use crate::tree::interaction::Interaction;
@@ -25,6 +26,33 @@ const LAYERS: [&str; 7] = [
     "disabled",
 ];
 const ORIGINS: [&str; 3] = ["default", "desktop", "app"];
+
+impl Stylesheet {
+    /// Lists the distinct type names in the parsed selectors in sorted order.
+    ///
+    /// Includes ancestor tests, nested rules and inactive media queries. Names
+    /// retain their case after CSS escape decoding. Classes, pseudo-classes
+    /// and painted parts are separate tests and contribute no names.
+    pub fn style_names(&self) -> impl Iterator<Item = &str> {
+        fn collect<'a>(compounds: &'a [Compound], names: &mut BTreeSet<&'a str>) {
+            for compound in compounds {
+                if let Some(name) = &compound.name {
+                    names.insert(name);
+                }
+                for chain in &*compound.additional_ancestors {
+                    collect(&chain.compounds, names);
+                }
+            }
+        }
+        let mut names = BTreeSet::new();
+        for rule in &self.0.rules {
+            for selector in &*rule.selectors {
+                collect(&selector.compounds, &mut names);
+            }
+        }
+        names.into_iter()
+    }
+}
 
 impl Cascade {
     /// Cached rows already have the layer, origin, specificity and source

@@ -1178,7 +1178,7 @@ fn sample_image() -> Image {
 }
 
 /// The top bar with the page's own switches.
-fn top_bar(g: &Gallery) -> Element<Panel> {
+fn top_bar(g: &Gallery, theme: Option<Element<Panel>>) -> Element<Panel> {
     panel().width(pct(100.0)).child(
         column()
             .width(pct(100.0))
@@ -1195,7 +1195,7 @@ fn top_bar(g: &Gallery) -> Element<Panel> {
                         height: 8.0,
                     })
                     .align_items(Align::Center)
-                    .child(switch("Dark theme", g.dark.clone()))
+                    .child(theme.unwrap_or_else(|| switch("Dark theme", g.dark.clone())))
                     .child(switch("Right to left", g.rtl.clone()))
                     .child(checkbox("Lock controls", g.locked.clone()))
                     .child(checkbox("Mark invalid", g.rejected.clone())),
@@ -1204,9 +1204,9 @@ fn top_bar(g: &Gallery) -> Element<Panel> {
     )
 }
 
-/// The page the example shows: every section under the top bar, which
-/// stays pinned while the sections scroll.
-pub(crate) fn gallery_page(g: &Gallery) -> Element<Panel> {
+/// Every section under a pinned top bar. Supply a theme picker to replace
+/// the built-in color scheme switch without changing the gallery controls.
+pub(crate) fn gallery_page(g: &Gallery, theme: Option<Element<Panel>>) -> Element<Panel> {
     let direction = g.rtl.clone();
     panel()
         .width(pct(100.0))
@@ -1223,7 +1223,7 @@ pub(crate) fn gallery_page(g: &Gallery) -> Element<Panel> {
             column()
                 .width(pct(100.0))
                 .height(pct(100.0))
-                .child(top_bar(g))
+                .child(top_bar(g, theme))
                 .child(
                     scroll(
                         column()
