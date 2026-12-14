@@ -262,14 +262,21 @@ impl Source {
 }
 
 impl Index {
-    fn announce(&mut self, sheet: &Stylesheet) {
+    pub(super) fn first_announcement(&mut self, sheet: &Stylesheet) -> bool {
         self.seen.retain(|entry| entry.strong_count() != 0);
         let weak = Rc::downgrade(&sheet.0);
-        if !self.seen.iter().any(|entry| entry.ptr_eq(&weak)) {
+        if self.seen.iter().any(|entry| entry.ptr_eq(&weak)) {
+            return false;
+        }
+        self.seen.push(weak);
+        true
+    }
+
+    fn announce(&mut self, sheet: &Stylesheet) {
+        if self.first_announcement(sheet) {
             for diagnostic in sheet.diagnostics() {
                 warn(&diagnostic.to_string());
             }
-            self.seen.push(weak);
         }
     }
 
@@ -341,9 +348,6 @@ impl Index {
                 .all(|(a, b)| Rc::ptr_eq(&a.0, &b.0))
         {
             return false;
-        }
-        for sheet in &sheets {
-            self.announce(sheet);
         }
         self.desktop = sheets;
         self.rebuild();

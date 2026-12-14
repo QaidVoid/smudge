@@ -177,6 +177,8 @@ pub struct App {
     /// The last list's registrations if a remount replaced its tree.
     #[cfg(feature = "devtools")]
     remounted_externals: Option<ExternalTable>,
+    #[cfg(feature = "devtools")]
+    desktop_theme: Option<crate::stylesheet::cascade::DesktopLoad>,
     /// The settings the frame uses.
     config: AppConfig,
     /// The pointer position the last pointer event reported, in logical
@@ -303,6 +305,8 @@ impl App {
             list: DisplayList::new(),
             #[cfg(feature = "devtools")]
             remounted_externals: None,
+            #[cfg(feature = "devtools")]
+            desktop_theme: None,
             config,
             pointer: Point::default(),
             modifiers: Modifiers::default(),
@@ -600,10 +604,71 @@ impl App {
 
     /// Replaces the desktop's stylesheets in the order supplied.
     ///
+    /// A desktop rule may change appearance, including spacing, minimum
+    /// sizes and fonts. Structural declarations are reported and ignored,
+    /// even with `!important`. A normal app rule beats a normal desktop
+    /// rule in the same interaction layer. An important desktop declaration
+    /// outranks an important app declaration. Passing an empty list removes
+    /// the previous desktop theme without affecting app or default sheets.
+    /// If a desktop custom property cannot supply the color or length
+    /// requested by a Rust token, the lookup tries the app value instead.
+    /// CSS `var()` still sees the desktop value. The typed stylesheet
+    /// builders also make a mismatch known at load time for diagnostics.
+    ///
     /// This entry point is for the windowing platform. Applications should
     /// register their own sheets with [`App::add_stylesheet`] instead.
+    /// On the web there is no desktop theme loader. Use app sheets there.
     pub fn set_desktop_stylesheets(&mut self, sheets: Vec<crate::stylesheet::Stylesheet>) {
-        self.tree.set_desktop_stylesheets(sheets);
+        self.set_desktop_theme_files(Vec::new(), sheets.into_iter().map(Ok).collect());
+    }
+
+    /// Replaces the desktop origin from a platform's file load.
+    ///
+    /// Supply the paths read, including imports, and one result per root
+    /// file in cascade order. Omit missing optional files. A failed read
+    /// contributes a diagnostic rather than keeping stale rules. The first
+    /// twenty warnings share one budget across all files, imports and the
+    /// immediate restyle. A count reports the rest at the end of the load.
+    /// Later state changes use any remaining slots, then report suppression
+    /// once if the load did not already overflow. Devtools retain the full
+    /// report. Reusing a parsed sheet across origins or loads keeps its
+    /// parse errors in the report without repeating their warnings. A new
+    /// parse has its own warnings. See [`Self::set_desktop_stylesheets`] for the
+    /// desktop rules and [`Self::add_stylesheet`] for application styles.
+    ///
+    /// ```
+    /// use smudge_core::{App, stylesheet::Stylesheet};
+    ///
+    /// fn replace_theme(app: &mut App, text: &str) {
+    ///     let sheet = Stylesheet::parse("theme.css", text);
+    ///     app.set_desktop_theme_files(vec!["theme.css".into()], vec![Ok(sheet)]);
+    /// }
+    /// ```
+    pub fn set_desktop_theme_files(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        files: Vec<Result<crate::stylesheet::Stylesheet, crate::stylesheet::Diagnostic>>,
+    ) {
+        let (sheets, load) =
+            crate::stylesheet::cascade::DesktopLoad::prepare(paths, files, |sheet| {
+                self.tree.first_sheet_announcement(sheet)
+            });
+        self.tree.set_desktop_stylesheets(sheets, load.clone());
+        load.finish();
+        #[cfg(feature = "devtools")]
+        {
+            self.desktop_theme = Some(load);
+        }
+    }
+
+    /// Returns the file paths and all diagnostics of the last desktop theme
+    /// load. An app that has not loaded a desktop theme returns an empty report.
+    #[cfg(feature = "devtools")]
+    pub fn desktop_theme_status(&self) -> crate::inspect::DesktopThemeStatus {
+        self.desktop_theme
+            .as_ref()
+            .map(|load| load.status())
+            .unwrap_or_default()
     }
 
     /// Overrides the effective color scheme. Passing `None` follows the

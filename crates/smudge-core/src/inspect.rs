@@ -38,6 +38,19 @@ use crate::semantics::SemanticsNode;
 use crate::style::Style;
 use crate::tree::{Dirty, WidgetId};
 
+/// A snapshot of the latest replacement of the desktop theme.
+///
+/// Later declarations can produce additional diagnostics when, for example,
+/// the user first hovers a control.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DesktopThemeStatus {
+    /// Files read in load order, including imports. In-memory sheets have no paths.
+    pub paths: Vec<std::path::PathBuf>,
+    /// Read, parse and cascade problems, including those beyond the warning limit.
+    pub diagnostics: Vec<crate::stylesheet::Diagnostic>,
+}
+
 /// One node of the tree, as [`App::visit_tree`](crate::app::App::visit_tree)
 /// reports it.
 #[derive(Copy, Clone, Debug, PartialEq)]

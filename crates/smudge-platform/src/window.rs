@@ -33,6 +33,8 @@ use winit::raw_window_handle::{
 use winit::window::WindowAttributes;
 use winit::window::{CursorGrabMode, CursorIcon, ResizeDirection, Window, WindowId};
 
+#[cfg(not(target_family = "wasm"))]
+use crate::desktop_theme::{Locations, watch::DesktopTheme};
 use crate::error::PlatformError;
 use crate::events::EventTranslator;
 use crate::present::{CpuFrames, PresentStats, PresentStatsHandle};
@@ -61,6 +63,9 @@ pub(crate) enum PlatformEvent {
     /// A message waits for the app: ask for a frame when the app has work
     /// only a frame can finish.
     Wake,
+    /// Theme files have been quiet for 50 ms after an edit.
+    #[cfg(target_os = "linux")]
+    DesktopThemeChanged,
     /// Selection or drag events are ready on the window's Wayland queue,
     /// so run the loop's about-to-wait even if winit's queue heard nothing.
     #[cfg(all(
@@ -717,6 +722,8 @@ where
         return Err(PlatformError::ClearColor);
     }
     let renderer = options.renderer.with_env_override()?;
+    #[cfg(not(target_family = "wasm"))]
+    let desktop_theme = Locations::from_env(|key| std::env::var_os(key));
     #[cfg(target_arch = "wasm32")]
     let canvas = options.web_canvas.as_deref().map(web_canvas).transpose()?;
 
@@ -726,6 +733,8 @@ where
     let proxy = event_loop.create_proxy();
     let platform = Platform {
         renderer,
+        #[cfg(not(target_family = "wasm"))]
+        desktop_theme: Some(desktop_theme),
         options,
         build: Some(build),
         configure: Some(configure),
@@ -791,6 +800,9 @@ where
 {
     /// The renderer the window presents with, after the environment override.
     renderer: RendererChoice,
+    /// Theme locations resolved before the app can change its working directory.
+    #[cfg(not(target_family = "wasm"))]
+    desktop_theme: Option<Locations>,
     /// The settings the window opens with.
     options: WindowOptions,
     /// The element to mount, until the window first appears.
@@ -859,6 +871,9 @@ struct WindowState {
     window: Arc<Window>,
     /// The app whose frames the window runs.
     app: App,
+    /// Follows desktop sheets for the user's app, never for the devtools panel.
+    #[cfg(not(target_family = "wasm"))]
+    desktop_theme: DesktopTheme,
     /// The last reported geometry, including the size before maximization.
     geometry: Geometry,
     /// The translator that turns window events into input events.
@@ -1147,6 +1162,20 @@ where
             },
             build,
         );
+        #[cfg(not(target_family = "wasm"))]
+        let desktop_theme = DesktopTheme::start(
+            self.desktop_theme
+                .take()
+                .expect("the window takes its theme locations only once"),
+            &mut app,
+            #[cfg(target_os = "linux")]
+            {
+                let proxy = self.proxy.clone();
+                move || {
+                    let _ = proxy.send_event(PlatformEvent::DesktopThemeChanged);
+                }
+            },
+        );
         app.set_window_state(geometry);
         #[cfg(all(
             unix,
@@ -1334,6 +1363,8 @@ where
         Ok(WindowState {
             window,
             app,
+            #[cfg(not(target_family = "wasm"))]
+            desktop_theme,
             #[cfg(target_arch = "wasm32")]
             browser_clipboard,
             geometry,
@@ -1794,6 +1825,14 @@ where
         event: UserEvent,
     ) {
         match event {
+            #[cfg(target_os = "linux")]
+            PlatformEvent::DesktopThemeChanged => {
+                if let Some(state) = self.state.as_mut()
+                    && state.desktop_theme.reload(&mut state.app)
+                {
+                    state.window.request_redraw();
+                }
+            }
             PlatformEvent::Wake => {
                 if let Some(state) = self.state.as_mut()
                     && state.app.needs_frame()
@@ -1873,6 +1912,13 @@ where
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         if let Some(state) = self.state.as_mut() {
             state.adapter.process_event(&state.window, &event);
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if let WindowEvent::Focused(true) = &event
+            && let Some(state) = self.state.as_mut()
+            && state.desktop_theme.focused(&mut state.app)
+        {
+            state.window.request_redraw();
         }
         // Windows and macOS announce no change of the reduced-motion setting
         // to the window, so a window that comes back to the front reads it

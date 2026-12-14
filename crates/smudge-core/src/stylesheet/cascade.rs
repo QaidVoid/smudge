@@ -1,3 +1,5 @@
+#[path = "cascade/desktop.rs"]
+mod desktop;
 #[path = "cascade/index.rs"]
 mod index;
 #[path = "cascade/matcher.rs"]
@@ -29,6 +31,7 @@ use super::property::{CssLength, CssValue, Property, invalid_at_computed_value, 
 use super::{Declaration, Stylesheet};
 use super::{tokens, variables};
 
+pub(crate) use desktop::DesktopLoad;
 pub(super) use index::DefaultRules;
 pub(crate) use matcher::Subject;
 pub(crate) use matcher::condition_bits;
@@ -43,6 +46,7 @@ pub(crate) struct Cascade {
     /// without a transition of their own.
     ink: RefCell<HashMap<WidgetId, Rc<TextPaint>>>,
     warned: RefCell<HashSet<u64>>,
+    desktop: Option<DesktopLoad>,
 }
 
 #[derive(Default)]
@@ -226,7 +230,8 @@ pub(crate) trait StyleEngine {
     fn register_default(&mut self, sheet: Stylesheet) -> bool;
     fn reserve_app(&mut self) -> usize;
     fn replace_app(&mut self, slot: usize, sheet: Stylesheet) -> bool;
-    fn replace_desktop(&mut self, sheets: Vec<Stylesheet>) -> bool;
+    fn first_announcement(&mut self, sheet: &Stylesheet) -> bool;
+    fn replace_desktop(&mut self, sheets: Vec<Stylesheet>, load: DesktopLoad) -> bool;
     fn forget(&mut self, id: WidgetId);
     fn active(&self) -> bool;
     fn ancestor_class_changed(&self, node: &Subject<'_>, class: &str) -> bool;
@@ -301,7 +306,12 @@ impl StyleEngine for Cascade {
         changed
     }
 
-    fn replace_desktop(&mut self, sheets: Vec<Stylesheet>) -> bool {
+    fn first_announcement(&mut self, sheet: &Stylesheet) -> bool {
+        self.index.first_announcement(sheet)
+    }
+
+    fn replace_desktop(&mut self, sheets: Vec<Stylesheet>, load: DesktopLoad) -> bool {
+        self.desktop = (!sheets.is_empty()).then_some(load);
         let changed = self.index.replace_desktop(sheets);
         if changed {
             self.reset_matches();
@@ -537,6 +547,13 @@ impl Cascade {
     }
 
     fn warn_once(&self, decl: &Declaration, reason: &'static str) {
+        if self
+            .desktop
+            .as_ref()
+            .is_some_and(|load| load.warn(decl, reason))
+        {
+            return;
+        }
         let mut key = DefaultHasher::new();
         (&decl.source, decl.line, decl.column, &decl.property).hash(&mut key);
         if let CssValue::Raw(raw) | CssValue::Deferred(raw) = &decl.value {
@@ -625,8 +642,16 @@ impl Cascade {
         let mut winners = tokens::Winners::default();
         let mut deferred = Vec::new();
         let mut captures = matches!(inline.style.text.color, Some(ColorValue::Token(_)));
-        let mut accept = |decl: &'a Declaration| match &decl.property {
-            Property::Custom(name) if !palette_only => winners.record(name, decl),
+        let mut app = None;
+        let mut accept = |decl: &'a Declaration, origin: u8| match &decl.property {
+            Property::Custom(name) if !palette_only => {
+                if origin == 1 {
+                    app.get_or_insert_with(|| Box::new(winners.clone()));
+                } else if let Some(app) = &mut app {
+                    app.record(name, decl);
+                }
+                winners.record(name, decl);
+            }
             Property::Color if matches!(decl.value, CssValue::ColorToken(_)) => captures = true,
             _ if matches!(decl.value, CssValue::Deferred(_)) => {
                 captures |= decl.property == Property::Color;
@@ -640,7 +665,7 @@ impl Cascade {
                 row.declarations()
                     .iter()
                     .filter(|decl| !decl.important)
-                    .for_each(&mut accept);
+                    .for_each(|decl| accept(decl, row.origin()));
             }
         }
         for origin in [2, 1] {
@@ -650,7 +675,7 @@ impl Cascade {
                     row.declarations()
                         .iter()
                         .filter(|decl| decl.important)
-                        .for_each(&mut accept);
+                        .for_each(|decl| accept(decl, row.origin()));
                 }
             }
         }
@@ -668,6 +693,14 @@ impl Cascade {
                 });
         }
         let provisional = if captures { incoming } else { owner };
+        let fallback = self.desktop.as_ref().and_then(|_| {
+            winners.app_fallback(
+                app.as_deref_mut(),
+                inherited,
+                system,
+                (inherited_color, provisional, inline.previous),
+            )
+        });
         let build_scope = |rows: &mut [_], local: Option<(Color, &[bool], &Theme)>| {
             let sample = |i: usize| match local {
                 None => (inherited_color, provisional, inline.previous),
@@ -676,11 +709,18 @@ impl Cascade {
                 }
                 Some((color, ..)) => (color, owner, inline.previous),
             };
-            tokens::apply(inherited, system, sample, rows, |decl, reason| {
-                if diagnostics {
-                    self.warn_once(decl, reason);
-                }
-            })
+            tokens::apply(
+                inherited,
+                system,
+                sample,
+                rows,
+                fallback.as_ref(),
+                |decl, reason| {
+                    if diagnostics {
+                        self.warn_once(decl, reason);
+                    }
+                },
+            )
         };
         let (mut theme, contextual) = build_scope(&mut winners.rows, None);
         theme.set_current(inherited_color);

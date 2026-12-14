@@ -70,6 +70,7 @@ fn palette(scheme: ColorScheme) -> Theme {
             &blank,
             |_| (Color::BLACK, WidgetId::default(), &blank),
             &mut winners.rows,
+            None,
             |decl, reason| {
                 crate::diagnostics::warn(&format!(
                     "{}:{}:{}: {reason}",
@@ -81,12 +82,13 @@ fn palette(scheme: ColorScheme) -> Theme {
     })
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Winners<'a> {
     indexes: HashMap<&'a str, usize>,
     pub(super) rows: Vec<Winner<'a>>,
 }
 
+#[derive(Clone)]
 pub(super) struct Winner<'a> {
     name: &'a Rc<str>,
     declaration: &'a Declaration,
@@ -134,6 +136,55 @@ impl<'a> Winners<'a> {
             }
         }
         seen
+    }
+
+    /// Resolve the displaced app values without typing a CSS variable
+    /// from a declaration that lost. Only a desktop shadow or a descendant
+    /// changing its scope needs this parallel set of computed variables.
+    pub(super) fn app_fallback(
+        &self,
+        app: Option<&mut Self>,
+        inherited: &Theme,
+        system: &Theme,
+        sample: (Color, WidgetId, &Theme),
+    ) -> Option<Rc<Scope>> {
+        if self.rows.is_empty() {
+            return None;
+        }
+        let parent = inherited
+            .scope()
+            .app
+            .as_ref()
+            .map(|scope| Theme::from_scope(scope.clone()));
+        let mut local;
+        let app = match app {
+            Some(app) => app,
+            None if parent.is_some() => {
+                local = self.clone();
+                &mut local
+            }
+            None => return None,
+        };
+        if parent.is_none()
+            && self.rows.iter().all(|row| {
+                builtin_kind(&row.name[2..]).is_some()
+                    || app
+                        .indexes
+                        .get(row.name.as_ref())
+                        .is_some_and(|&i| std::ptr::eq(app.rows[i].declaration, row.declaration))
+            })
+        {
+            return None;
+        }
+        let (theme, _) = apply(
+            parent.as_ref().unwrap_or(inherited),
+            system,
+            |_| sample,
+            &mut app.rows,
+            None,
+            |_, _| {},
+        );
+        Some(theme.into_scope())
     }
 
     pub(super) fn record(&mut self, name: &'a Rc<str>, declaration: &'a Declaration) {
@@ -203,7 +254,7 @@ pub(crate) fn token_length(text: &str) -> Result<f32, &'static str> {
 
 pub(super) fn token_ink(theme: &Theme, token: ColorToken, owner: WidgetId) -> Ink {
     let scope = theme.scope();
-    let raw_color = || parse_token_color(theme.custom_raw(token.0)?).ok();
+    let raw_color = || theme.typed_raw(token.0, |raw| parse_token_color(raw).ok());
     let (accent, text) = scope.raw_system_colors;
     if !scope.text_tokens.is_empty()
         && let Some(ink) = scope.text_tokens.get(token.0)
@@ -229,6 +280,7 @@ pub(super) fn apply<'a>(
     system: &Theme,
     sample: impl Fn(usize) -> (Color, WidgetId, &'a Theme),
     winners: &mut [Winner<'_>],
+    app: Option<&Rc<Scope>>,
     mut invalid: impl FnMut(&Declaration, &'static str),
 ) -> (Theme, bool) {
     if winners.is_empty() {
@@ -334,7 +386,25 @@ pub(super) fn apply<'a>(
             next.colors.remove(name);
             next.radii.remove(name);
             next.spaces.remove(name);
+            if let Some(app) = app {
+                let value = raw.get(winner.name).and_then(Option::as_deref);
+                let wrong_color = app.colors.contains_key(name)
+                    && value.is_none_or(|v| parse_token_color(v).is_err());
+                let wrong_length = (app.radii.contains_key(name) || app.spaces.contains_key(name))
+                    && value.is_none_or(|v| token_length(v).is_err());
+                if wrong_color || wrong_length {
+                    invalid(
+                        winner.declaration,
+                        "desktop value is incompatible with a typed app token, keeping the app value for Rust",
+                    );
+                }
+            }
         }
+    }
+    if let Some(app) = app {
+        next.contextual_raw |= app.contextual_raw;
+        next.raw_system_colors = (accent, accent_text);
+        next.app = Some(app.clone());
     }
     next.raw.extend(raw);
     for (i, ink, context) in text_order {

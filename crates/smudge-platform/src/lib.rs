@@ -4,6 +4,10 @@
 //! This crate is the only place that talks to the operating system's windowing
 //! layer. It owns the run loop and hands each frame to the chosen renderer.
 //!
+//! Native windows read desktop styles before the first frame. Linux watches
+//! the theme files. Other desktop systems check for changes on focus.
+//! Web apps have no desktop origin and style themselves with app sheets.
+//!
 //! Its only unsafe code is the hot reload receiver, compiled with the
 //! `hot-reload` feature on Linux, which loads the patch libraries a patch
 //! builder sends, the one system call that reads the reduced-motion
@@ -61,6 +65,8 @@ mod clipboard;
 ))]
 mod color_scheme;
 mod cover;
+#[cfg(not(target_family = "wasm"))]
+mod desktop_theme;
 #[cfg(feature = "_devtools")]
 mod devtools;
 mod error;

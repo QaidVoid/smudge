@@ -1,8 +1,8 @@
 use crate::animation::{Spring, Transition};
 use crate::stylesheet::Stylesheet;
 use crate::stylesheet::cascade::{
-    Cascade, CascadeResult, Inline, Parent, StyleEngine, StyleMetadata, StyleNodes, Subject,
-    condition_bits, state_bits,
+    Cascade, CascadeResult, DesktopLoad, Inline, Parent, StyleEngine, StyleMetadata, StyleNodes,
+    Subject, condition_bits, state_bits,
 };
 
 use super::interaction::Interaction;
@@ -173,8 +173,15 @@ impl WidgetTree {
         }
     }
 
-    pub(crate) fn set_desktop_stylesheets(&mut self, sheets: Vec<Stylesheet>) {
-        if self.enable_styles().replace_desktop(sheets) {
+    pub(crate) fn first_sheet_announcement(&mut self, sheet: &Stylesheet) -> bool {
+        self.enable_styles().first_announcement(sheet)
+    }
+
+    pub(crate) fn set_desktop_stylesheets(&mut self, sheets: Vec<Stylesheet>, load: DesktopLoad) {
+        if sheets.is_empty() && self.cascade.is_none() {
+            return;
+        }
+        if self.enable_styles().replace_desktop(sheets, load) {
             self.sheet_registrations_changed();
         }
     }

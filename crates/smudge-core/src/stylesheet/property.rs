@@ -39,7 +39,6 @@ macro_rules! properties {
                 }
             }
 
-            #[allow(dead_code, reason = "The desktop origin uses the appearance flag when it applies a sheet.")]
             pub(crate) fn is_appearance(&self) -> bool {
                 match self {
                     $(Self::$variant => $appearance,)+

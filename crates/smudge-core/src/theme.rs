@@ -587,6 +587,9 @@ pub struct Theme {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Scope {
+    /// The same scope without desktop overrides. Rust lookups consult it
+    /// only after a failed interpretation. CSS keeps its ordinary winners.
+    pub(crate) app: Option<Rc<Scope>>,
     pub(crate) raw: HashMap<Rc<str>, Option<Rc<str>>>,
     pub(crate) raw_system_colors: (Color, Color),
     pub(crate) contextual_raw: bool,
@@ -618,6 +621,10 @@ impl PartialEq for Theme {
 impl Theme {
     pub(crate) fn scope(&self) -> &Scope {
         &self.scope
+    }
+
+    pub(crate) fn into_scope(self) -> Rc<Scope> {
+        self.scope
     }
 
     pub(crate) fn from_scope(scope: Rc<Scope>) -> Self {
@@ -711,8 +718,9 @@ impl Theme {
             return Some(color);
         }
         let (accent, accent_text) = self.scope.raw_system_colors;
-        crate::stylesheet::token_color(self.custom_raw(token.0)?, self.current, accent, accent_text)
-            .ok()
+        self.typed_raw(token.0, |raw| {
+            crate::stylesheet::token_color(raw, self.current, accent, accent_text).ok()
+        })
     }
 
     /// Returns the radius in logical pixels that `token` resolves to.
@@ -730,9 +738,8 @@ impl Theme {
         match self.scope.radii.get(token.0) {
             Some(radius) => *radius,
             None => {
-                if let Some(radius) = self
-                    .custom_raw(token.0)
-                    .and_then(|raw| crate::stylesheet::token_length(raw).ok())
+                if let Some(radius) =
+                    self.typed_raw(token.0, |raw| crate::stylesheet::token_length(raw).ok())
                 {
                     return radius;
                 }
@@ -757,15 +764,14 @@ impl Theme {
             .spaces
             .get(token.0)
             .copied()
-            .or_else(|| {
-                self.custom_raw(token.0)
-                    .and_then(|raw| crate::stylesheet::token_length(raw).ok())
-            })
+            .or_else(|| self.typed_raw(token.0, |raw| crate::stylesheet::token_length(raw).ok()))
             .unwrap_or(0.0)
     }
 
-    pub(crate) fn custom_raw(&self, name: &str) -> Option<&str> {
-        self.scope.raw.get(format!("--{name}").as_str())?.as_deref()
+    pub(crate) fn typed_raw<T>(&self, name: &str, parse: impl Fn(&str) -> Option<T>) -> Option<T> {
+        let key = format!("--{name}");
+        let read = |scope: &Scope| parse(scope.raw.get(key.as_str())?.as_deref()?);
+        read(&self.scope).or_else(|| read(self.scope.app.as_deref()?))
     }
 
     /// Clears the consultation flag, before a widget paints.
