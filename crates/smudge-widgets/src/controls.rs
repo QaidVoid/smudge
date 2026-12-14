@@ -79,6 +79,8 @@ pub fn checkbox(text: impl Into<String>, checked: RwSignal<bool>) -> Element<Pan
 ///
 /// The `switch` contains a `switch-track` with a `switch-thumb`, and a `label`.
 /// The row matches `:checked` while on and `:disabled` when disabled.
+/// The thumb uses `--accent-text` on the checked track and `--surface`
+/// on the unchecked track.
 ///
 /// ```
 /// use smudge_core::reactive::RwSignal;

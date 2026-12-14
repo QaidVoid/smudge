@@ -6,6 +6,7 @@ use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::Role;
 use smudge_core::style::{Direction, WritingDirection, px};
 use smudge_core::stylesheet::Stylesheet;
+use smudge_core::theme::{ColorScheme, ColorToken};
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_widgets::{ScrollExt, SplitExt, column, scroll, split};
@@ -335,6 +336,106 @@ fn the_divider_is_a_focusable_splitter_named_resize() {
         .expect("the divider reaches the accessibility tree");
     assert_eq!(divider.label.as_deref(), Some("Resize"));
     assert!(divider.focusable, "the keyboard reaches it");
+}
+
+#[test]
+fn divider_focus_keeps_the_accent_and_a_visible_edge_even_on_a_matching_border() {
+    let mut missing = Vec::new();
+    for direction in [Direction::Row, Direction::Column] {
+        let horizontal = direction == Direction::Row;
+        let axis = usize::from(!horizontal);
+        for (scheme, more, edge) in [
+            (ColorScheme::Light, false, 0),
+            (ColorScheme::Light, true, 255),
+            (ColorScheme::Dark, false, 255),
+            (ColorScheme::Dark, true, 0),
+        ] {
+            let ratio = RwSignal::new(0.5);
+            let mut h = Harness::with_clear_color(200.0, 200.0, 1.0, ColorToken::SURFACE, || {
+                split(direction, panel(), panel()).ratio(ratio.clone())
+            });
+            h.app().set_color_scheme(Some(scheme));
+            h.app().set_system_contrast(more);
+            h.settle();
+            let border = h.app().root_theme().color(ColorToken::BORDER);
+            let fill = [border.r, border.g, border.b, 255];
+            let rail = [edge, edge, edge, 255];
+            let strip = |view: &Harness| {
+                std::array::from_fn::<_, 6, _>(|i| {
+                    let n = 100 + i as u32;
+                    let pixel = if horizontal {
+                        view.pixel(n, 50)
+                    } else {
+                        view.pixel(50, n)
+                    };
+                    pixel.expect("the divider is in the middle of the viewport")
+                })
+            };
+            assert_eq!(strip(&h), [fill; 6]);
+            let before = parts(&h);
+            assert_eq!(before[1][axis], 100.0);
+            assert_eq!(before[1][axis + 2], 106.0);
+            h.app().set_system_accent(Some(border));
+            h.frame();
+            assert_eq!(strip(&h), [fill; 6]);
+            h.press_key(Key::Tab);
+            assert!(!h.frame().layout_ran);
+            assert_eq!(parts(&h), before);
+            let focused = strip(&h);
+            if focused != [rail, fill, fill, fill, fill, rail] {
+                missing.push((direction, scheme, more, focused));
+            }
+            h.assert_matches_full_repaint();
+            h.press_key(if horizontal {
+                Key::ArrowRight
+            } else {
+                Key::ArrowDown
+            });
+            h.frame();
+            assert_eq!(parts(&h)[1][axis], 116.0);
+            let point = |at| {
+                if horizontal {
+                    Point { x: at, y: 50.0 }
+                } else {
+                    Point { x: 50.0, y: at }
+                }
+            };
+            let grab = if more { 121.5 } else { 116.5 };
+            h.button_down(point(grab));
+            h.move_to(point(grab + 8.0));
+            h.button_up(point(grab + 8.0));
+            h.frame();
+            assert_eq!(parts(&h)[1][axis], 124.0);
+            assert_eq!(ratio.get(), 0.62);
+            h.app().set_viewport(Size::new(150.0, 150.0), 1.0);
+            h.frame();
+            let resized = parts(&h);
+            assert_eq!(resized[1][axis], 93.0);
+            assert_eq!(resized[1][axis + 2], 99.0);
+            h.assert_matches_full_repaint();
+        }
+    }
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+#[test]
+fn authored_divider_edges_paint_inside_the_fixed_width() {
+    let mut h = row_split(RwSignal::new(0.5), 0.0, 0.0);
+    let original = parts(&h);
+    h.app().add_stylesheet(Stylesheet::parse(
+        "split.css",
+        "split-divider { border-color: blue; }
+         split-divider:focus-visible { border-color: red; }",
+    ));
+    assert!(!h.frame().layout_ran);
+    assert_eq!(h.pixel(200, 50), Some([0, 0, 255, 255]));
+    h.press_key(Key::Tab);
+    assert!(!h.frame().layout_ran);
+    assert_eq!(h.pixel(200, 50), Some([255, 0, 0, 255]));
+    assert_eq!(h.pixel(205, 50), Some([255, 0, 0, 255]));
+    assert_eq!(h.pixel(203, 50), Some([0, 95, 204, 255]));
+    assert_eq!(parts(&h), original);
+    h.assert_matches_full_repaint();
 }
 
 #[test]

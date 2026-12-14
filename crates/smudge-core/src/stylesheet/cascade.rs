@@ -19,7 +19,7 @@ use crate::geometry::Color;
 use crate::style::{
     ComputedPart, ComputedText, Part, PropSet, Style, StyleField, TextProps, WritingDirection,
 };
-use crate::theme::{ColorToken, ColorValue, Theme};
+use crate::theme::{ColorValue, Theme};
 use crate::tree::WidgetId;
 use crate::tree::interaction::Interaction;
 use crate::variants::{StylePatch, Variants};
@@ -697,7 +697,6 @@ impl Cascade {
             winners.app_fallback(
                 app.as_deref_mut(),
                 inherited,
-                system,
                 (inherited_color, provisional, inline.previous),
             )
         });
@@ -711,7 +710,6 @@ impl Cascade {
             };
             tokens::apply(
                 inherited,
-                system,
                 sample,
                 rows,
                 fallback.as_ref(),
@@ -725,6 +723,7 @@ impl Cascade {
         let (mut theme, contextual) = build_scope(&mut winners.rows, None);
         theme.set_current(inherited_color);
         let resolved_variables = self.resolve_variables(&deferred, &theme, diagnostics);
+        let (accent, accent_text) = system.scope().system_colors;
         let mut computed = Computed {
             initial: &initial,
             resolved_variables: &resolved_variables,
@@ -736,8 +735,8 @@ impl Cascade {
                 current: inherited_color,
                 initial_color: initial_text.color,
                 em: parent_text.size,
-                accent: system.lookup_color(ColorToken::ACCENT, false),
-                accent_text: system.lookup_color(ColorToken::ACCENT_TEXT, false),
+                accent,
+                accent_text,
             },
         };
         let mut colors = inline.style.clone();

@@ -1,15 +1,20 @@
-//! A small D-Bus client, just enough to watch one setting of the session
-//! bus.
+//! A small D-Bus client, just enough to watch desktop settings on
+//! the session bus.
 //!
 //! The client speaks the wire protocol by hand, because the crates that
 //! speak all of D-Bus pull in an async runtime, which this crate keeps out.
 //! It knows one side of the protocol: it names itself over the SASL
 //! external handshake, sends method calls whose bodies hold strings and
-//! unsigned 32-bit integers, and reads back replies and signals of the same
-//! few types, which is all the settings portal needs.
+//! reads back integers and RGB triples from the settings portal.
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
+
+mod body;
+
+use body::APPEARANCE;
+pub(super) use body::{ACCENT_COLOR, COLOR_SCHEME, CONTRAST, REDUCED_MOTION, Setting};
 
 /// The message that asks a peer to run one of its methods.
 const METHOD_CALL: u8 = 1;
@@ -55,12 +60,9 @@ pub(crate) struct Connection {
     /// The serial of the last message this client sent, which its next one
     /// follows.
     serial: u32,
-    /// The setting [`Connection::read_settled`] reads, whose changes a call
-    /// notes while it waits for its reply.
-    watched: Option<(String, String)>,
-    /// The last change of the watched setting announced while a call
-    /// waited.
-    raced: Option<u32>,
+    /// Only the last signal for each of the four known settings is needed
+    /// while the initial calls wait for their replies.
+    pending: HashMap<&'static str, Setting>,
 }
 
 /// How many times [`Connection::read_settled`] reads again after a change
@@ -96,8 +98,7 @@ impl Connection {
         let mut connection = Connection {
             stream,
             serial: 0,
-            watched: None,
-            raced: None,
+            pending: HashMap::new(),
         };
         connection.authenticate(uid)?;
         Some(connection)
@@ -141,11 +142,9 @@ impl Connection {
         }
     }
 
-    /// Sends one method call and waits for what answers it. A change of the
-    /// watched setting announced meanwhile is noted, the last one, for
-    /// [`Connection::read_settled`] to learn that a change raced its read.
-    /// Anything else that arrives is skipped. An error reply answers `None`,
-    /// like a bus that breaks.
+    /// Waits for the reply to one call, keeping the latest change of
+    /// each appearance key. An error reply answers None, like a bus that
+    /// breaks.
     fn call(
         &mut self,
         path: &str,
@@ -177,10 +176,8 @@ impl Connection {
                 }
                 ERROR if message.fields.reply_serial == Some(self.serial) => return None,
                 _ => {
-                    if let Some((namespace, key, value)) = message.setting_change()
-                        && self.watched.as_ref() == Some(&(namespace, key))
-                    {
-                        self.raced = Some(value);
+                    if let Some(change) = message.setting_change() {
+                        self.pending.insert(change.key(), change);
                     }
                 }
             }
@@ -195,30 +192,29 @@ impl Connection {
     /// the bus orders only each sender's own messages. A read that follows
     /// goes to whoever owns the portal then, so its answer settles the race.
     /// When a read fails, or every read raced a change, the last change seen
-    /// during any of the reads is the value to go by: from the portal that answered, it equals what
-    /// that portal's reply held, since a portal announces a change before
-    /// it serves a read of it, and from a portal that replaced it, it is
-    /// newer. With no change seen, the answer of an earlier read stands.
-    pub(crate) fn read_settled(&mut self, namespace: &str, key: &str) -> Option<u32> {
-        self.watched = Some((String::from(namespace), String::from(key)));
-        let mut answer = None;
-        let mut last_change = None;
-        let mut settled = None;
+    /// during any of the reads is the value to go by. From the portal that
+    /// answered, it equals what that portal's reply held, since a portal
+    /// announces a change before it serves a read of it. From a portal
+    /// that replaced it, the change is newer.
+    pub(super) fn read_settled(&mut self, key: &str) -> Option<Setting> {
+        let mut last_change = self.pending.remove(key);
         for _ in 0..SETTLE_READS {
-            let read = self.read_setting(namespace, key);
-            let changed = self.raced.take();
+            let read = self.read_setting(key);
+            let changed = self.pending.remove(key);
             last_change = changed.or(last_change);
             match (read, changed) {
-                (Some(value), None) => {
-                    settled = Some(value);
-                    break;
-                }
-                (Some(value), Some(_)) => answer = Some(value),
+                (Some(value), None) => return Some(value),
+                (Some(_), Some(_)) => {}
                 (None, _) => break,
             }
         }
-        self.watched = None;
-        settled.or(last_change).or(answer)
+        last_change
+    }
+
+    /// Returns the changes to previously read keys that arrived during
+    /// the remaining initial calls.
+    pub(super) fn pending_changes(&mut self) -> impl Iterator<Item = Setting> {
+        self.pending.drain().map(|(_, value)| value)
     }
 
     /// Names this client to the bus, which every conversation starts with.
@@ -255,21 +251,19 @@ impl Connection {
     /// value's own variant. A version-one portal has no `ReadOne`, and its
     /// `Read` answers the value wrapped in another variant, which names
     /// it; the older form is tried when the newer names no method.
-    fn read_setting(&mut self, namespace: &str, key: &str) -> Option<u32> {
+    fn read_setting(&mut self, key: &str) -> Option<Setting> {
         let mut body = Body::default();
-        body.string(namespace);
+        body.string(APPEARANCE);
         body.string(key);
-        if let Some(reply) = self.call(PORTAL_PATH, PORTAL, SETTINGS, "ReadOne", &body.0, "ss")
-            && let Some(value) = Cursor::over(&reply.body, reply.big_endian).variant_u32()
-        {
-            return Some(value);
+        for (method, wrapped) in [("ReadOne", false), ("Read", true)] {
+            if let Some(reply) = self.call(PORTAL_PATH, PORTAL, SETTINGS, method, &body.0, "ss")
+                && reply.fields.body_signature.as_deref() == Some("v")
+                && let Some(value) = body::reply(&reply.body, reply.big_endian, key, wrapped)
+            {
+                return Some(value);
+            }
         }
-        let reply = self.call(PORTAL_PATH, PORTAL, SETTINGS, "Read", &body.0, "ss")?;
-        let mut cursor = Cursor::over(&reply.body, reply.big_endian);
-        if cursor.signature().as_deref() != Some("v") {
-            return None;
-        }
-        cursor.variant_u32()
+        None
     }
 
     /// Waits for the next change the portal announces, answering the
@@ -281,7 +275,7 @@ impl Connection {
     /// a signal addressed to this connection is not the portal's and is
     /// skipped like a message of any other shape. Only a stream that breaks
     /// ends the wait.
-    pub(crate) fn wait_for_changed(&mut self) -> Option<(String, String, u32)> {
+    pub(super) fn wait_for_changed(&mut self) -> Option<Setting> {
         loop {
             let message = read_message(&mut self.stream)?;
             if let Some(change) = message.setting_change() {
@@ -352,7 +346,7 @@ fn percent_decode(text: &str) -> Option<std::path::PathBuf> {
 struct Message {
     /// Why the bus sent it: a reply, an error or a signal.
     kind: u8,
-    /// Whether the body's integers are big-endian, which each message
+    /// Whether the body's numbers are big-endian, which each message
     /// declares for itself.
     big_endian: bool,
     /// The header fields this client reads, among those the message
@@ -388,7 +382,7 @@ impl Message {
     /// The match rule limits broadcasts to the portal's owner, but a signal
     /// sent to this connection by name reaches it whatever the rule says,
     /// and the portal only ever broadcasts, so an addressed one is not its.
-    fn setting_change(&self) -> Option<(String, String, u32)> {
+    fn setting_change(&self) -> Option<Setting> {
         if self.kind != SIGNAL || self.fields.addressed {
             return None;
         }
@@ -399,11 +393,7 @@ impl Message {
         if !named {
             return None;
         }
-        let mut cursor = Cursor::over(&self.body, self.big_endian);
-        let namespace = cursor.string()?;
-        let key = cursor.string()?;
-        let value = cursor.variant_u32()?;
-        Some((namespace, key, value))
+        body::change(&self.body, self.big_endian)
     }
 }
 
@@ -659,96 +649,6 @@ fn push_signature(out: &mut Vec<u8>, value: &str) {
     out.push(value.len() as u8);
     out.extend_from_slice(value.as_bytes());
     out.push(0);
-}
-
-/// Reads the arguments of one message body out of the bytes the message
-/// carried, keeping to the alignments the protocol fixes per type.
-struct Cursor<'a> {
-    bytes: &'a [u8],
-    at: usize,
-    big_endian: bool,
-}
-
-impl<'a> Cursor<'a> {
-    /// Starts a cursor over one body, whose offsets begin at zero however
-    /// the message's header sat.
-    fn over(bytes: &'a [u8], big_endian: bool) -> Cursor<'a> {
-        Cursor {
-            bytes,
-            at: 0,
-            big_endian,
-        }
-    }
-
-    fn align(&mut self, to: usize) {
-        self.at += (to - self.at % to) % to;
-    }
-
-    fn u8(&mut self) -> Option<u8> {
-        let byte = self.bytes.get(self.at).copied()?;
-        self.at += 1;
-        Some(byte)
-    }
-
-    fn u32(&mut self) -> Option<u32> {
-        self.align(4);
-        let chunk = self.bytes.get(self.at..self.at + 4)?;
-        self.at += 4;
-        let chunk: [u8; 4] = chunk.try_into().expect("the slice holds the integer");
-        Some(if self.big_endian {
-            u32::from_be_bytes(chunk)
-        } else {
-            u32::from_le_bytes(chunk)
-        })
-    }
-
-    /// Reads one string, whose length leads and which ends in a nul byte.
-    /// A nul inside the text is not part of any string the protocol
-    /// carries, and a length that overflows the body names no string.
-    fn string(&mut self) -> Option<String> {
-        let length = self.u32()? as usize;
-        let end = self.at.checked_add(length)?;
-        let text = self.bytes.get(self.at..end)?;
-        self.at = end;
-        if self.u8()? != 0 {
-            return None;
-        }
-        let text = String::from_utf8(text.to_vec()).ok()?;
-        if text.contains('\0') {
-            return None;
-        }
-        Some(text)
-    }
-
-    /// Reads one type name, which leads every variant.
-    fn signature(&mut self) -> Option<String> {
-        let length = self.u8()? as usize;
-        let end = self.at.checked_add(length)?;
-        let text = self.bytes.get(self.at..end)?;
-        self.at = end;
-        if self.u8()? != 0 {
-            return None;
-        }
-        let text = String::from_utf8(text.to_vec()).ok()?;
-        if text.contains('\0') {
-            return None;
-        }
-        Some(text)
-    }
-
-    /// Reads one variant, whose only form this client answers for is an
-    /// unsigned 32-bit integer.
-    ///
-    /// A variant in the D-Bus format starts right where the last byte
-    /// ended; its integer value still keeps the four-byte alignment the
-    /// type carries everywhere.
-    fn variant_u32(&mut self) -> Option<u32> {
-        let signature = self.signature()?;
-        if signature != "u" {
-            return None;
-        }
-        self.u32()
-    }
 }
 
 #[cfg(test)]

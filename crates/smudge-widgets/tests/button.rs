@@ -206,6 +206,33 @@ fn a_hovered_primary_button_paints_the_accent_hover_color() {
 }
 
 #[test]
+fn a_live_system_accent_recolors_the_primary_caption_and_each_button_state() {
+    TextSystem::bundled_only().install();
+    let build = || panel().child(button("Save").primary());
+    let mut h = Harness::new(200.0, 100.0, 1.0, build);
+    let mut expected = Harness::new(200.0, 100.0, 1.0, build);
+    expected.app().add_stylesheet(Stylesheet::parse(
+        "brand.css",
+        "button { background: #228800; } button > label { color: black; }",
+    ));
+    expected.frame();
+    h.frame();
+    h.app().set_system_accent(Some(Color::rgb(34, 136, 0)));
+    assert!(!h.frame().layout_ran);
+    h.assert_matches(&expected);
+    h.assert_matches_full_repaint();
+
+    let position = center(node_rects(&mut h)[1]);
+    h.move_to(position);
+    h.frame();
+    assert_eq!(h.pixel(6, 10), Some([68, 151, 52, 255]));
+    h.button_down(position);
+    h.frame();
+    assert_eq!(h.pixel(6, 10), Some([96, 165, 83, 255]));
+    h.assert_matches_full_repaint();
+}
+
+#[test]
 fn a_primary_button_renders_differently_from_the_default_button() {
     TextSystem::bundled_only().install();
     let mut default = Harness::new(200.0, 100.0, 1.0, || panel().child(button("Save")));

@@ -92,9 +92,7 @@ pub(crate) enum PlatformEvent {
     /// platform stopped reading the tree.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
     A11y(accesskit_winit::Event),
-    /// The desktop's color scheme changed, or the watcher learned the one it
-    /// holds, or learned that it holds none: hand it to the app that follows
-    /// it.
+    /// The portal reported its initial appearance or a later change.
     #[cfg(all(
         unix,
         not(any(
@@ -105,7 +103,13 @@ pub(crate) enum PlatformEvent {
             target_os = "macos"
         ))
     ))]
-    ColorSchemeChanged(Option<smudge_core::theme::ColorScheme>),
+    AppearanceChanged(crate::color_scheme::Appearance),
+    /// The browser can have a different accent after focus or visibility returns.
+    #[cfg(target_arch = "wasm32")]
+    RefreshAccent,
+    /// The page's contrast media query changed.
+    #[cfg(target_arch = "wasm32")]
+    ContrastChanged(bool),
     /// The system's reduced-motion setting changed, or the watcher learned
     /// the one it holds: hand it to the app.
     #[cfg(any(
@@ -137,6 +141,9 @@ type UserEvent = PlatformEvent;
 #[cfg(target_arch = "wasm32")]
 #[path = "window_web.rs"]
 mod web;
+#[cfg(any(test, target_arch = "wasm32"))]
+#[path = "web_appearance.rs"]
+mod web_appearance;
 
 /// The measurement hook that receives one pair of statistics per presented
 /// frame.
@@ -835,8 +842,7 @@ type Configure = Box<dyn FnOnce(&mut App)>;
 #[cfg(all(feature = "hot-reload", target_os = "linux"))]
 type Remount = Box<dyn FnMut(&mut App) -> Result<smudge_core::app::Remounted, String>>;
 
-/// How long a window that follows the color scheme holds its first frame for
-/// the desktop's first answer.
+/// How long a window holds its first frame for the desktop's first appearance report.
 ///
 /// Only Linux and the other free desktops need this, where the scheme comes
 /// from a watcher thread and arrives after the first frame would. The run
@@ -864,6 +870,9 @@ struct WindowState {
     /// The browser clipboard shared with the canvas listeners.
     #[cfg(target_arch = "wasm32")]
     browser_clipboard: crate::web_clipboard::BrowserClipboard,
+    /// The page and media query callbacks live only as long as this window.
+    #[cfg(target_arch = "wasm32")]
+    _appearance_listeners: Vec<crate::web_clipboard::Listener>,
     /// The window the surface presents to.
     ///
     /// The shared handle is an `Arc` because the wgpu surface target must be
@@ -905,7 +914,7 @@ struct WindowState {
     /// test before the first layout has no rectangles to hit.
     rendered: bool,
     /// When the hold on the first frame ends, while the window waits for the
-    /// desktop's first report of its color scheme, or `None` when nothing is
+    /// desktop's first appearance report, or `None` when nothing is
     /// held. A follower holds its first frame so that a dark desktop sees
     /// no light frame first.
     #[cfg(all(
@@ -1265,7 +1274,7 @@ where
         {
             let proxy = self.proxy.clone();
             crate::color_scheme::start(move |report| {
-                let _ = proxy.send_event(PlatformEvent::ColorSchemeChanged(report));
+                let _ = proxy.send_event(PlatformEvent::AppearanceChanged(report));
             });
         }
 
@@ -1276,6 +1285,8 @@ where
 
         #[cfg(any(target_os = "macos", target_os = "windows", target_arch = "wasm32"))]
         app.set_system_color_scheme(window.theme().map(color_scheme));
+        #[cfg(target_arch = "wasm32")]
+        let appearance_listeners = web_appearance::watch(&mut app, &self.proxy);
 
         // A message from another thread posts a wake through the proxy, so a
         // sending thread never polls and the window never does either.
@@ -1367,6 +1378,8 @@ where
             desktop_theme,
             #[cfg(target_arch = "wasm32")]
             browser_clipboard,
+            #[cfg(target_arch = "wasm32")]
+            _appearance_listeners: appearance_listeners,
             geometry,
             translator: EventTranslator::new(),
             #[cfg(all(
@@ -1867,12 +1880,30 @@ where
                     target_os = "macos"
                 ))
             ))]
-            PlatformEvent::ColorSchemeChanged(report) => {
+            PlatformEvent::AppearanceChanged(report) => {
                 if let Some(state) = self.state.as_mut() {
-                    state.app.set_system_color_scheme(report);
+                    apply_appearance(&mut state.app, report);
                     if state.first_frame_hold.is_some() {
                         state.end_first_frame_hold();
                     } else if state.app.needs_frame() {
+                        state.window.request_redraw();
+                    }
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            PlatformEvent::RefreshAccent => {
+                if let Some(state) = self.state.as_mut() {
+                    state.app.set_system_accent(web_appearance::accent());
+                    if state.app.needs_frame() {
+                        state.window.request_redraw();
+                    }
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            PlatformEvent::ContrastChanged(more) => {
+                if let Some(state) = self.state.as_mut() {
+                    state.app.set_system_contrast(more);
+                    if state.app.needs_frame() {
                         state.window.request_redraw();
                     }
                 }
@@ -1974,6 +2005,8 @@ where
             WindowEvent::ThemeChanged(theme) => {
                 if let Some(state) = self.state.as_mut() {
                     state.app.set_system_color_scheme(Some(color_scheme(theme)));
+                    #[cfg(target_arch = "wasm32")]
+                    state.app.set_system_accent(web_appearance::accent());
                     if state.app.needs_frame() {
                         state.window.request_redraw();
                     }
@@ -2636,6 +2669,23 @@ impl CpuPresenter {
         };
         Ok(Some((stats, drawn.overlay)))
     }
+}
+
+/// Installs the whole report before the first frame is released or a new one requested.
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "redox",
+        target_family = "wasm",
+        target_os = "android",
+        target_os = "ios",
+        target_os = "macos"
+    ))
+))]
+fn apply_appearance(app: &mut App, report: crate::color_scheme::Appearance) {
+    app.set_system_color_scheme(report.scheme);
+    app.set_system_accent(report.accent);
+    app.set_system_contrast(report.contrast);
 }
 
 /// Starts reporting the system's reduced-motion setting to `app`, now and

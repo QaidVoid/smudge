@@ -40,6 +40,64 @@ fn options(clear_color: Color) -> WindowOptions {
     }
 }
 
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "redox",
+        target_family = "wasm",
+        target_os = "android",
+        target_os = "ios",
+        target_os = "macos"
+    ))
+))]
+#[test]
+fn portal_appearance_reaches_the_first_frame_and_clears_on_a_later_report() {
+    use crate::color_scheme::Appearance;
+    use smudge_core::app::{App, AppConfig, RepaintMode};
+    use smudge_core::stylesheet::Stylesheet;
+    use smudge_core::theme::{ColorScheme, ColorToken, Theme};
+
+    let mut app = App::new(
+        AppConfig {
+            viewport: Size {
+                width: 20.0,
+                height: 20.0,
+            },
+            scale: 1.0,
+            clear_color: ColorToken::WINDOW.into(),
+            repaint: RepaintMode::Damage,
+        },
+        panel,
+    );
+    app.add_stylesheet(Stylesheet::parse(
+        "window.css",
+        "@media (prefers-color-scheme: dark) { :root { --window: AccentColor; } }
+         @media (prefers-contrast: more) { :root { --border: #010203; } }",
+    ));
+    let accent = Color::rgb(34, 136, 0);
+    super::apply_appearance(
+        &mut app,
+        Appearance {
+            scheme: Some(ColorScheme::Dark),
+            accent: Some(accent),
+            contrast: true,
+        },
+    );
+    assert_eq!(app.frame().clear_color, accent);
+    assert_eq!(
+        app.root_theme().color(ColorToken::BORDER),
+        Color::rgb(1, 2, 3)
+    );
+
+    super::apply_appearance(&mut app, Appearance::default());
+    assert!(app.needs_frame());
+    let light = Theme::light();
+    assert_eq!(app.frame().clear_color, light.color(ColorToken::WINDOW));
+    for token in [ColorToken::ACCENT, ColorToken::BORDER] {
+        assert_eq!(app.root_theme().color(token), light.color(token));
+    }
+}
+
 #[test]
 fn a_translucent_clear_color_fails_before_any_window_opens() {
     let error = run_with(options(Color::rgba(20, 24, 30, 128)), panel, |_| {})

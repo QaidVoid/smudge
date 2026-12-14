@@ -159,6 +159,10 @@ switch-thumb {
     background-color: var(--surface);
 }
 
+switch:checked > switch-track > switch-thumb {
+    background-color: var(--accent-text);
+}
+
 radio-group {
     row-gap: 4px;
 }
@@ -410,7 +414,10 @@ drop-indicator {
 }
 
 split-divider { background-color: var(--border); }
-split-divider:focus-visible { background-color: var(--accent); }
+split-divider:focus-visible {
+    background-color: var(--accent);
+    border-color: contrast-color(var(--accent));
+}
 
 table-header-cell, table-cell {
     padding: 0 var(--space-medium);

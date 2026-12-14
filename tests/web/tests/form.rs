@@ -120,7 +120,14 @@ async fn form_draws_edits_and_uses_browser_clipboard_events() {
             ..WindowOptions::default()
         },
         move || view::form(bound_name, RwSignal::new(String::new())),
-        |app| app.set_color_scheme(Some(ColorScheme::Dark)),
+        |app| {
+            use smudge::core::stylesheet::Stylesheet;
+
+            app.set_color_scheme(Some(ColorScheme::Dark));
+            app.add_stylesheet(Stylesheet::new().tokens(|tokens| {
+                tokens.color(ColorToken::ACCENT, Color::rgb(77, 163, 255));
+            }));
+        },
     )
     .expect("spawn the form");
 

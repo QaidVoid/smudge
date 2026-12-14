@@ -591,7 +591,7 @@ pub(crate) struct Scope {
     /// only after a failed interpretation. CSS keeps its ordinary winners.
     pub(crate) app: Option<Rc<Scope>>,
     pub(crate) raw: HashMap<Rc<str>, Option<Rc<str>>>,
-    pub(crate) raw_system_colors: (Color, Color),
+    pub(crate) system_colors: (Color, Color),
     pub(crate) contextual_raw: bool,
     /// Canonicalizing a typed color erases its `currentColor` expression.
     /// Keep that dependency through substitutions and inherited scopes.
@@ -643,12 +643,12 @@ impl Theme {
 
     /// The default stylesheet's light palette.
     pub fn light() -> Self {
-        crate::stylesheet::default_palette(ColorScheme::Light)
+        crate::stylesheet::default_palette(ColorScheme::Light, None, false)
     }
 
     /// The default stylesheet's dark palette.
     pub fn dark() -> Self {
-        crate::stylesheet::default_palette(ColorScheme::Dark)
+        crate::stylesheet::default_palette(ColorScheme::Dark, None, false)
     }
 
     /// Iterates the names and values of resolved color tokens.
@@ -717,7 +717,7 @@ impl Theme {
         if let Some(&color) = self.scope.colors.get(token.0) {
             return Some(color);
         }
-        let (accent, accent_text) = self.scope.raw_system_colors;
+        let (accent, accent_text) = self.scope.system_colors;
         self.typed_raw(token.0, |raw| {
             crate::stylesheet::token_color(raw, self.current, accent, accent_text).ok()
         })

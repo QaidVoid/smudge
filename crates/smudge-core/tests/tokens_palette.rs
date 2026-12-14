@@ -1,4 +1,4 @@
-//! The complete bundled palette, independently captured before scope migration.
+//! The complete bundled palette, including the contrast-derived accent states.
 
 use std::fmt::Write as _;
 

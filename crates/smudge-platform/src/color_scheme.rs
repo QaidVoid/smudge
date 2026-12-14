@@ -1,32 +1,40 @@
-//! The color scheme and the reduced-motion preference the desktop holds,
-//! watched over the settings portal.
+//! Desktop appearance and reduced motion, watched over the settings portal.
 //!
-//! Modern desktops keep the user's light or dark preference as the
-//! `color-scheme` value of `org.freedesktop.appearance`, and the wish for
-//! less motion as its `reduced-motion` value, which the settings portal
-//! serves over the session bus. A watcher reads one value once when it
-//! starts and again whenever the portal announces a change, and hands each
-//! one to the window through the run loop's user events. The color scheme's
-//! first report always arrives, since a window that follows the scheme
-//! waits for it before its first frame: where there is no bus to ask, for
-//! example on a headless display, or the bus refuses the watcher, or a
-//! portal too old to know the value, the report says so, and the app keeps
-//! what it set itself.
+//! One watcher settles the scheme, accent and contrast before the window's
+//! first frame. A separate watcher follows reduced motion only on request.
 
 use std::thread;
 
+use smudge_core::geometry::Color;
 use smudge_core::theme::ColorScheme;
 
 mod dbus;
 
-/// The namespace that holds the appearance settings.
-const APPEARANCE: &str = "org.freedesktop.appearance";
+use dbus::{ACCENT_COLOR, COLOR_SCHEME, CONTRAST, REDUCED_MOTION, Setting};
 
-/// The value of the namespace that names the user's color preference.
-const COLOR_SCHEME: &str = "color-scheme";
+/// The desktop preferences that determine the window's palette together.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Appearance {
+    /// The preferred scheme, if the portal has one.
+    pub(crate) scheme: Option<ColorScheme>,
+    /// The desktop's opaque accent, or none for the built-in palette.
+    pub(crate) accent: Option<Color>,
+    /// Whether the desktop requests more contrast.
+    pub(crate) contrast: bool,
+}
 
-/// The value of the namespace that names the user's motion preference.
-const REDUCED_MOTION: &str = "reduced-motion";
+impl Appearance {
+    /// Applies a palette change without resetting the other settings.
+    fn update(&mut self, setting: Setting) -> bool {
+        match setting {
+            Setting::Scheme(value) => self.scheme = Some(scheme_of(value)),
+            Setting::Accent(accent) => self.accent = accent,
+            Setting::Contrast(contrast) => self.contrast = contrast,
+            Setting::Motion(_) => return false,
+        }
+        true
+    }
+}
 
 /// The match rule that forwards the portal's settings changes. It names the
 /// portal as sender, and the bus forwards a broadcast that names a
@@ -35,71 +43,76 @@ const REDUCED_MOTION: &str = "reduced-motion";
 const MATCH_RULE: &str = "type='signal',interface='org.freedesktop.portal.Settings',\
      member='SettingChanged',sender='org.freedesktop.portal.Desktop'";
 
-/// Starts the watcher that reports the desktop's color scheme through
-/// `deliver`, on a thread of its own.
-///
-/// The first report always arrives: `Some` of the scheme the portal holds,
-/// or `None` when there is no bus to ask, the bus refuses the watcher or
-/// the portal holds no value, which leaves the app on the scheme it has.
-/// Every change the portal announces after that is a `Some` too. The thread
-/// ends when the bus goes away or the process does, so a failure here only
-/// costs the following.
-pub(crate) fn start(deliver: impl Fn(Option<ColorScheme>) + Send + 'static) {
-    spawn("smudge-color-scheme", COLOR_SCHEME, move |report| {
-        deliver(report.map(scheme_of));
+/// Reports the initial palette together, then each change on the same
+/// thread. A desktop with no bus reports the defaults to release the
+/// window's first frame.
+pub(crate) fn start(deliver: impl Fn(Appearance) + Send + 'static) {
+    spawn("smudge-color-scheme", move |connection| {
+        run(connection, deliver)
     });
 }
 
 /// Starts the watcher that reports whether the desktop asks for reduced
-/// motion through `deliver`, on a thread of its own, as [`start`] does for
-/// the color scheme. A desktop with no answer reports nothing here.
+/// motion. A desktop with no answer reports nothing here.
 pub(crate) fn start_reduced_motion(deliver: impl Fn(bool) + Send + 'static) {
-    spawn("smudge-reduced-motion", REDUCED_MOTION, move |report| {
-        if let Some(value) = report {
-            deliver(reduced_of(value));
-        }
+    spawn("smudge-reduced-motion", move |connection| {
+        run_motion(connection, deliver)
     });
 }
 
-/// Starts a thread named `name` that reports the appearance value `key`
-/// through `deliver`.
-fn spawn(name: &str, key: &'static str, deliver: impl Fn(Option<u32>) + Send + 'static) {
+fn spawn(name: &str, watch: impl FnOnce(Option<dbus::Connection>) + Send + 'static) {
     let spawned = thread::Builder::new()
         .name(String::from(name))
         // The bus went away, or the desktop serves no portal. The app keeps
         // what it holds, which is the honest answer on a machine with none.
-        .spawn(move || run(key, dbus::Connection::connect(), deliver));
+        .spawn(move || watch(dbus::Connection::connect()));
     if let Err(error) = spawned {
         smudge_core::diagnostics::warn(&format!("the {name} watcher could not start: {error}"));
     }
 }
 
-/// Reads the value `key` once over `connection`, which is `None` when there
-/// is no bus to speak to, and reports every change until the connection
-/// breaks.
-///
-/// The first report is `None` when the connection is missing, the bus
-/// refuses the hello or the match rule, or the portal holds no value, so a
-/// window that waits for the first report before its first frame never
-/// waits for one that cannot come. A missing connection, a refused hello
-/// and a refused rule end the watcher there. After a value, or the lack of
-/// one, it keeps listening for the changes the portal announces.
-fn run(key: &str, connection: Option<dbus::Connection>, deliver: impl Fn(Option<u32>)) {
-    let Some(mut connection) = connection else {
-        deliver(None);
+fn subscribe(connection: Option<dbus::Connection>) -> Option<dbus::Connection> {
+    let mut connection = connection?;
+    connection.hello()?;
+    connection.add_match(MATCH_RULE)?;
+    Some(connection)
+}
+
+/// Settles each read, including signals for a key already read while
+/// another was in flight. Even a portal with missing keys can announce
+/// a value later.
+fn run(connection: Option<dbus::Connection>, mut deliver: impl FnMut(Appearance)) {
+    let mut appearance = Appearance::default();
+    let Some(mut connection) = subscribe(connection) else {
+        deliver(appearance);
         return;
     };
-    if connection.hello().is_none() || connection.add_match(MATCH_RULE).is_none() {
-        deliver(None);
-        return;
+    for key in [COLOR_SCHEME, ACCENT_COLOR, CONTRAST] {
+        if let Some(setting) = connection.read_settled(key) {
+            appearance.update(setting);
+        }
     }
-    deliver(connection.read_settled(APPEARANCE, key));
-    loop {
-        let Some((namespace, changed, value)) = connection.wait_for_changed() else {
-            return;
-        };
-        if namespace == APPEARANCE && changed == key {
-            deliver(Some(value));
+    for change in connection.pending_changes() {
+        appearance.update(change);
+    }
+    deliver(appearance);
+    while let Some(change) = connection.wait_for_changed() {
+        if appearance.update(change) {
+            deliver(appearance);
+        }
+    }
+}
+
+fn run_motion(connection: Option<dbus::Connection>, mut deliver: impl FnMut(bool)) {
+    let Some(mut connection) = subscribe(connection) else {
+        return;
+    };
+    if let Some(Setting::Motion(value)) = connection.read_settled(REDUCED_MOTION) {
+        deliver(reduced_of(value));
+    }
+    while let Some(change) = connection.wait_for_changed() {
+        if let Setting::Motion(value) = change {
+            deliver(reduced_of(value));
         }
     }
 }

@@ -685,6 +685,61 @@ impl App {
         crate::window::set_color_scheme(&self.window, effective);
     }
 
+    /// Reports the platform's accent. It is an opaque RGB color, so any
+    /// alpha channel is ignored. Passing `None` uses the built-in accent
+    /// of the effective color scheme, including after a scheme change.
+    ///
+    /// Stylesheets can read this color as `AccentColor` and its more
+    /// contrasting black or white as `AccentColorText`. To use a brand
+    /// accent instead, set `--accent` on `:root` in an app stylesheet.
+    /// The default text, hover, pressed and selection colors follow the
+    /// token without changing either system color.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the reported accent changes during thread shutdown
+    /// after the thread has begun destroying the default stylesheet
+    /// or palette needed for the update.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use smudge_core::{App, geometry::Color};
+    ///
+    /// fn report_accent(app: &mut App, rgb: Option<[u8; 3]>) {
+    ///     app.set_system_accent(rgb.map(|[r, g, b]| Color::rgb(r, g, b)));
+    /// }
+    /// ```
+    pub fn set_system_accent(&mut self, accent: Option<Color>) {
+        self.tree.set_system_accent(accent);
+    }
+
+    /// Reports whether the platform requests higher contrast.
+    ///
+    /// Passing `true` activates the built-in high contrast palette and
+    /// matches `(prefers-contrast: more)`. Passing `false` restores the
+    /// ordinary palette and matches `(prefers-contrast: no-preference)`.
+    /// Desktop and app rules still cascade over the defaults.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the reported contrast changes during thread shutdown
+    /// after the thread has begun destroying the default stylesheet
+    /// or palette needed for the update.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use smudge_core::App;
+    ///
+    /// fn enable_high_contrast(app: &mut App) {
+    ///     app.set_system_contrast(true);
+    /// }
+    /// ```
+    pub fn set_system_contrast(&mut self, more: bool) {
+        self.tree.set_system_contrast(more);
+    }
+
     /// Sets the application's scheme override from a reactive closure.
     /// The binding follows the application across remounts.
     pub fn bind_color_scheme(&mut self, get: impl Fn() -> Option<ColorScheme> + 'static) {

@@ -1055,7 +1055,7 @@ fn follows_border(h: &mut Harness, before: [u8; 4], after: [u8; 4]) {
 fn rust_ink_alias_tracks_the_palette_sampled_at_the_use_site() {
     for (channel, light, dark) in [
         ("AccentColor", [0, 48, 102, 255], [39, 82, 128, 255]),
-        ("AccentColorText", [128, 128, 128, 255], [6, 6, 6, 255]),
+        ("AccentColorText", [128, 128, 128, 255], [0, 0, 0, 255]),
     ] {
         let mut h = rust_ink_alias(&format!(
             ":root {{ --blend:black; }}
@@ -1125,7 +1125,7 @@ fn a_new_selected_fallback_changes_the_rust_alias_channels() {
          .fill:hover { --option:AccentColorText; }",
     );
     let light = [128, 128, 128, 255];
-    let dark = [6, 6, 6, 255];
+    let dark = [0, 0, 0, 255];
     h.move_to(Point { x: 15.0, y: 15.0 });
     follows_border(&mut h, [0, 0, 0, 255], light);
     h.app().set_color_scheme(Some(ColorScheme::Dark));
@@ -1593,10 +1593,10 @@ fn referenced_system_colors_in_direct_and_deferred_mixes_animate() {
         assert_eq!(h.pixel(1, 20), Some([128, 128, 128, 255]));
         h.advance(Duration::from_millis(48));
         assert!((1..39).contains(&h.pixel(70, 20).expect("fill")[0]));
-        assert!((7..128).contains(&h.pixel(1, 20).expect("edge")[0]));
+        assert!((1..128).contains(&h.pixel(1, 20).expect("edge")[0]));
         h.advance(Duration::from_secs(2));
         assert_eq!(h.pixel(70, 20), Some([39, 82, 128, 255]));
-        assert_eq!(h.pixel(1, 20), Some([6, 6, 6, 255]));
+        assert_eq!(h.pixel(1, 20), Some([0, 0, 0, 255]));
     }
 }
 

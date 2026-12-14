@@ -165,6 +165,264 @@ fn media_reads_system_override_and_motion_and_clear_color_follows_root() {
     assert!(!app.needs_frame());
 }
 
+/// The relative luminance of an opaque sRGB color, as the Web Content
+/// Accessibility Guidelines define it.
+fn luminance(color: Color) -> f64 {
+    let channel = |value: u8| {
+        let value = f64::from(value) / 255.0;
+        if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b)
+}
+
+/// The contrast ratio of two opaque colors, never below 1.
+fn contrast(first: Color, second: Color) -> f64 {
+    let (first, second) = (luminance(first), luminance(second));
+    let (lighter, darker) = (first.max(second), first.min(second));
+    (lighter + 0.05) / (darker + 0.05)
+}
+
+const STATUS_COLORS: [(ColorToken, ColorToken); 4] = [
+    (ColorToken::SUCCESS, ColorToken::SUCCESS_SURFACE),
+    (ColorToken::INFO, ColorToken::INFO_SURFACE),
+    (ColorToken::WARNING, ColorToken::WARNING_SURFACE),
+    (ColorToken::ERROR, ColorToken::ERROR_SURFACE),
+];
+
+#[test]
+fn the_kind_colors_keep_their_contrast_in_both_themes() {
+    for theme in [Theme::light(), Theme::dark()] {
+        let surface = theme.color(ColorToken::SURFACE);
+        let text = theme.color(ColorToken::TEXT);
+        for (border, background) in STATUS_COLORS {
+            let (border, background) = (theme.color(border), theme.color(background));
+            assert!(
+                contrast(border, surface) >= 3.0,
+                "the border {border:?} stands out from {surface:?}"
+            );
+            assert!(
+                contrast(text, background) >= 4.5,
+                "the text {text:?} reads on {background:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_system_accent_repaints_live_tokens_and_resets_to_the_effective_scheme() {
+    let mut h = Harness::new(80.0, 20.0, 1.0, || {
+        panel()
+            .row()
+            .child(tile().background(ColorToken::ACCENT))
+            .child(tile().class("hover"))
+            .child(tile().background(ColorToken::ACCENT_PRESSED))
+            .child(tile().class("ink"))
+    });
+    h.app().add_stylesheet(sheet(
+        ".hover { background: var(--accent-hover); } .ink { background: AccentColorText; }",
+    ));
+    h.frame();
+    h.app().set_system_accent(Some(Color::rgba(34, 136, 0, 0)));
+    assert!(h.app().needs_frame());
+    assert!(!h.frame().layout_ran);
+    for (x, rgb) in [
+        (10, [34, 136, 0, 255]),
+        (30, [68, 151, 52, 255]),
+        (50, [96, 165, 83, 255]),
+        (70, [0, 0, 0, 255]),
+    ] {
+        assert_eq!(h.pixel(x, 10), Some(rgb));
+    }
+    assert_eq!(
+        h.app().root_theme().color(ColorToken::SELECTION),
+        Color::rgba(34, 136, 0, 96)
+    );
+    h.assert_matches_full_repaint();
+    h.app().set_system_accent(Some(Color::rgb(34, 136, 0)));
+    assert!(!h.app().needs_frame());
+    h.app().set_system_color_scheme(Some(ColorScheme::Dark));
+    h.frame();
+    assert_eq!(h.pixel(10, 10), Some([34, 136, 0, 255]));
+    h.app().set_color_scheme(Some(ColorScheme::Light));
+    h.app().set_system_accent(None);
+    h.frame();
+    assert_eq!(h.pixel(10, 10), Some([0, 95, 204, 255]));
+    assert_eq!(h.pixel(70, 10), Some([255; 4]));
+    h.app().set_color_scheme(None);
+    h.frame();
+    assert_eq!(h.pixel(10, 10), Some([77, 163, 255, 255]));
+    assert_eq!(h.pixel(70, 10), Some([0, 0, 0, 255]));
+    h.assert_matches_full_repaint();
+}
+
+#[test]
+fn a_root_brand_derives_its_own_states_without_masking_system_colors() {
+    let mut h = Harness::new(60.0, 20.0, 1.0, || {
+        panel()
+            .row()
+            .child(tile().background(ColorToken::ACCENT))
+            .child(tile().class("system"))
+            .child(tile().background(ColorToken("system-ink")))
+    });
+    h.app().add_stylesheet(sheet(
+        ":root { --accent: #228800; --system-ink: AccentColorText; }
+         .system { background: AccentColor; }",
+    ));
+    for (accent, ink) in [(Color::BLACK, Color::WHITE), (Color::WHITE, Color::BLACK)] {
+        h.app().set_system_accent(Some(accent));
+        h.frame();
+        assert_eq!(h.pixel(10, 10), Some([34, 136, 0, 255]));
+        assert_eq!(h.pixel(30, 10), Some([accent.r, accent.g, accent.b, 255]));
+        assert_eq!(h.pixel(50, 10), Some([ink.r, ink.g, ink.b, 255]));
+        let theme = h.app().root_theme();
+        assert_eq!(theme.color(ColorToken::ACCENT_TEXT), Color::BLACK);
+        assert_eq!(
+            theme.color(ColorToken::ACCENT_HOVER),
+            Color::rgb(68, 151, 52)
+        );
+        assert_eq!(
+            theme.color(ColorToken::ACCENT_PRESSED),
+            Color::rgb(96, 165, 83)
+        );
+        assert_eq!(
+            theme.color(ColorToken::SELECTION),
+            Color::rgba(34, 136, 0, 96)
+        );
+        h.assert_matches_full_repaint();
+    }
+}
+
+#[test]
+fn changing_contrast_switches_media_in_both_directions_and_restores_the_palette() {
+    let mut h = Harness::new(40.0, 20.0, 1.0, || {
+        panel()
+            .row()
+            .child(tile())
+            .child(tile().background(ColorToken::BORDER))
+    });
+    h.app().add_stylesheet(sheet(
+        "@media (prefers-contrast: no-preference) { tile { background: blue; } }
+         @media (prefers-contrast: more) { tile { background: red; } }
+         @media (prefers-contrast: more) and (prefers-color-scheme: dark) {
+             tile { background: lime; }
+         }",
+    ));
+    h.frame();
+    assert_eq!(h.pixel(10, 10), Some([0, 0, 255, 255]));
+    h.app().set_system_contrast(true);
+    assert!(h.app().needs_frame());
+    assert!(!h.frame().layout_ran);
+    assert_eq!(h.pixel(10, 10), Some([255, 0, 0, 255]));
+    assert_ne!(h.pixel(30, 10), Some([204, 204, 204, 255]));
+    h.app().set_system_contrast(true);
+    assert!(!h.app().needs_frame());
+    h.app().set_color_scheme(Some(ColorScheme::Dark));
+    h.frame();
+    assert_eq!(h.pixel(10, 10), Some([0, 255, 0, 255]));
+    assert_ne!(h.pixel(30, 10), Some([68, 68, 68, 255]));
+    h.app().set_system_contrast(false);
+    h.frame();
+    assert_eq!(h.pixel(10, 10), Some([0, 0, 255, 255]));
+    assert_eq!(h.pixel(30, 10), Some([68, 68, 68, 255]));
+    h.assert_matches_full_repaint();
+}
+
+fn assert_contrast(theme: &Theme, foreground: ColorToken, background: ColorToken, minimum: f64) {
+    let fg = theme.color(foreground);
+    let bg = theme.color(background);
+    assert_eq!((fg.a, bg.a), (255, 255));
+    let ratio = contrast(fg, bg);
+    assert!(
+        ratio >= minimum,
+        "{foreground:?} {fg:?} on {background:?} {bg:?} gives {ratio:.4}, below {minimum}"
+    );
+}
+
+#[test]
+fn high_contrast_palettes_cover_all_text_controls_and_status_surfaces() {
+    let mut app = clear_app();
+    app.set_system_contrast(true);
+    for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+        app.set_color_scheme(Some(scheme));
+        app.frame();
+        let theme = app.root_theme();
+        for surface in [
+            ColorToken::SURFACE,
+            ColorToken::SURFACE_HOVER,
+            ColorToken::SURFACE_SELECTED,
+        ] {
+            for foreground in [
+                ColorToken::TEXT,
+                ColorToken::TEXT_MUTED,
+                ColorToken::LINK,
+                ColorToken::ERROR,
+                ColorToken::SUCCESS,
+                ColorToken::INFO,
+                ColorToken::WARNING,
+                ColorToken::CODE_KEYWORD,
+                ColorToken::CODE_STRING,
+                ColorToken::CODE_COMMENT,
+                ColorToken::CODE_FUNCTION,
+                ColorToken::CODE_TYPE,
+                ColorToken::CODE_NUMBER,
+            ] {
+                assert_contrast(theme, foreground, surface, 7.0);
+            }
+            for foreground in [ColorToken::BORDER, ColorToken::FOCUS_RING] {
+                assert_contrast(theme, foreground, surface, 4.5);
+            }
+        }
+        for (foreground, surface) in STATUS_COLORS {
+            assert_contrast(theme, foreground, surface, 7.0);
+        }
+    }
+}
+
+#[test]
+fn accent_text_stays_readable_in_all_states_across_hues_and_lightnesses() {
+    let mut app = clear_app();
+    for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+        app.set_color_scheme(Some(scheme));
+        let samples = (0..360).step_by(10).flat_map(|hue| {
+            [0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9]
+                .map(move |lightness| Some(Color::hsl(hue as f32, 1.0, lightness)))
+        });
+        for accent in [
+            None,
+            Some(Color::rgb(34, 136, 0)),
+            Some(Color::BLACK),
+            Some(Color::WHITE),
+        ]
+        .into_iter()
+        .chain(samples)
+        {
+            app.set_system_accent(accent);
+            let theme = app.root_theme();
+            let fill = theme.color(ColorToken::ACCENT);
+            if let Some(accent) = accent {
+                assert_eq!(fill, accent);
+            }
+            let ink = if contrast(fill, Color::WHITE) >= contrast(fill, Color::BLACK) {
+                Color::WHITE
+            } else {
+                Color::BLACK
+            };
+            assert_eq!(theme.color(ColorToken::ACCENT_TEXT), ink);
+            for token in [
+                ColorToken::ACCENT,
+                ColorToken::ACCENT_HOVER,
+                ColorToken::ACCENT_PRESSED,
+            ] {
+                assert_contrast(theme, ColorToken::ACCENT_TEXT, token, 4.5);
+            }
+        }
+    }
+}
+
 #[test]
 fn broken_builtin_tokens_keep_palette_and_report_one_warning_each() {
     const CHILD: &str = "SMUDGE_TOKENS_DIAGNOSTIC_CHILD";

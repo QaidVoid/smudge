@@ -107,6 +107,10 @@ struct Sample {
     alpha: f64,
 }
 
+pub(super) fn contrast_color(color: Color) -> Color {
+    Sample::from_color(color).contrast().to_color()
+}
+
 impl Sample {
     fn from_color(color: Color) -> Self {
         Self {

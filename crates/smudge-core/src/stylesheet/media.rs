@@ -16,8 +16,12 @@ pub(crate) type Media = Vec<Vec<MediaFeature>>;
 pub(crate) struct MediaEnvironment(u8);
 
 impl MediaEnvironment {
-    pub(crate) fn new(scheme: ColorScheme, reduced_motion: bool) -> Self {
-        Self(u8::from(scheme == ColorScheme::Dark) | (u8::from(reduced_motion) << 1))
+    pub(crate) fn new(scheme: ColorScheme, reduced_motion: bool, more_contrast: bool) -> Self {
+        Self(
+            u8::from(scheme == ColorScheme::Dark)
+                | (u8::from(reduced_motion) << 1)
+                | (u8::from(more_contrast) << 2),
+        )
     }
 
     pub(super) fn matches(self, alternatives: &Media) -> bool {

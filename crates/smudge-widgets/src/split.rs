@@ -184,7 +184,9 @@ impl Widget for Split {
 ///
 /// The `split` contains a `split-divider` that matches `:focus-visible`
 /// on keyboard focus. The split reserves six logical pixels for the
-/// divider with no gaps between it and the panes. Theme its paint,
+/// divider with no gaps between it and the panes. A one-pixel border
+/// inside each long edge contrasts with the accent on keyboard focus.
+/// A theme can set `border-color` for either state. Theme its paint,
 /// not its geometry. State rules and `!important` can override the
 /// inline dimensions that the drag and the minimum sizes rely on.
 ///
@@ -272,9 +274,9 @@ pub fn split(
         let second = state.collapsed_second.clone();
         move || first.get() || second.get()
     };
-    let (width, height) = match direction {
-        Direction::Row => (px(DIVIDER), Length::Auto),
-        Direction::Column => (Length::Auto, px(DIVIDER)),
+    let (width, height, edges) = match direction {
+        Direction::Row => (px(DIVIDER), Length::Auto, Edges::xy(1.0, 0.0)),
+        Direction::Column => (Length::Auto, px(DIVIDER), Edges::xy(0.0, 1.0)),
     };
     let divider = panel()
         .style_name("split-divider")
@@ -287,7 +289,7 @@ pub fn split(
         .inset(Edges::all(Length::Auto))
         .padding(px(0.0))
         .margin(px(0.0))
-        .border(0.0)
+        .border_edges(edges)
         .shrink(0.0)
         .hidden(divider_hidden)
         .cursor(match direction {

@@ -120,6 +120,31 @@ fn follow_preference(app: &mut smudge::core::app::App) {
 }
 
 #[test]
+fn brand_accent_keeps_its_contrasting_text_when_the_system_accent_changes() {
+    use smudge::core::app::{App, AppConfig, RepaintMode};
+
+    let mut app = App::new(
+        AppConfig {
+            viewport: Size { width: 32.0, height: 32.0 },
+            scale: 1.0,
+            clear_color: ColorToken::ACCENT.into(),
+            repaint: RepaintMode::Damage,
+        },
+        panel,
+    );
+
+    use smudge::core::stylesheet::Stylesheet;
+
+    app.add_stylesheet(Stylesheet::parse("brand.css", ":root { --accent: #228800; }"));
+
+    for accent in [None, Some(Color::BLACK)] {
+        app.set_system_accent(accent);
+        assert_eq!(app.frame().clear_color, Color::rgb(34, 136, 0));
+        assert_eq!(app.root_theme().color(ColorToken::ACCENT_TEXT), Color::BLACK);
+    }
+}
+
+#[test]
 fn states() {
     let row_item = panel()
         .padding(px(8.0))

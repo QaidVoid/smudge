@@ -15,7 +15,7 @@ fn only_unconditional_default_buckets_are_shared_until_the_last_sheet_is_release
     let shared = Rc::downgrade(&first.sources[0].buckets);
     first.register_default(other.clone());
     let light = Rc::downgrade(&first.sources[0].buckets);
-    first.set_media_environment(MediaEnvironment::new(ColorScheme::Dark, false));
+    first.set_media_environment(MediaEnvironment::new(ColorScheme::Dark, false, false));
     assert!(light.upgrade().is_none());
     assert!(shared.ptr_eq(&Rc::downgrade(&first.sources[1].buckets)));
     first.replace_desktop(vec![sheet.clone()]);

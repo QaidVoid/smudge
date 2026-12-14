@@ -653,6 +653,8 @@ pub(crate) struct WidgetTree {
     inherited_walk: Vec<WidgetId>,
     scheme_override: Option<ColorScheme>,
     scheme_system: Option<ColorScheme>,
+    accent_system: Option<Color>,
+    more_contrast: bool,
     /// The nodes whose projected accessibility state may have changed, in the
     /// order the changes arrived.
     ///
@@ -756,6 +758,8 @@ impl WidgetTree {
             inherited_walk: Vec::new(),
             scheme_override: None,
             scheme_system: None,
+            accent_system: None,
+            more_contrast: false,
             a11y_dirty: Vec::new(),
             a11y_reset: false,
             a11y_tops: Vec::new(),
@@ -2094,14 +2098,40 @@ impl WidgetTree {
             .unwrap_or(ColorScheme::Light);
         if self.scheme != scheme {
             self.scheme = scheme;
-            self.theme = crate::stylesheet::default_palette(scheme);
+            self.refresh_palette();
             self.set_style_environment();
         }
         scheme
     }
 
+    pub(crate) fn set_system_accent(&mut self, accent: Option<Color>) {
+        let accent = accent.map(|color| Color { a: 255, ..color });
+        if self.accent_system != accent {
+            self.accent_system = accent;
+            self.refresh_palette();
+            self.rematch_all();
+        }
+    }
+
+    pub(crate) fn set_system_contrast(&mut self, more: bool) {
+        if self.more_contrast != more {
+            self.more_contrast = more;
+            self.refresh_palette();
+            self.set_style_environment();
+        }
+    }
+
+    fn refresh_palette(&mut self) {
+        self.theme =
+            crate::stylesheet::default_palette(self.scheme, self.accent_system, self.more_contrast);
+    }
+
     fn set_style_environment(&mut self) {
-        let env = crate::stylesheet::media::MediaEnvironment::new(self.scheme, self.reduced_motion);
+        let env = crate::stylesheet::media::MediaEnvironment::new(
+            self.scheme,
+            self.reduced_motion,
+            self.more_contrast,
+        );
         if self
             .cascade
             .as_mut()

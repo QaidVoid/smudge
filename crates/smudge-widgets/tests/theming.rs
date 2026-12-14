@@ -231,6 +231,48 @@ fn checked_controls_expose_their_boxes_marks_and_labels() {
 }
 
 #[test]
+fn checked_switch_thumb_stands_out_when_the_accent_matches_the_surface() {
+    TextSystem::bundled_only().install();
+    let mut thumbs = Vec::new();
+    for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+        let on = RwSignal::new(false);
+        let mut h = Harness::with_clear_color(120.0, 40.0, 1.0, ColorToken::SURFACE, || {
+            panel()
+                .align_items(Align::Start)
+                .child(switch("Grid", on.clone()))
+        });
+        h.app().set_color_scheme(Some(scheme));
+        h.frame();
+        let off = h.png();
+        let surface = h.app().root_theme().color(ColorToken::SURFACE);
+        h.app().set_system_accent(Some(surface));
+        assert!(!h.frame().layout_ran);
+        assert!(h.png() == off);
+        h.click(Point { x: 10.0, y: 13.0 });
+        h.frame();
+        assert!(on.get());
+        assert_eq!(
+            h.pixel(10, 13),
+            Some([surface.r, surface.g, surface.b, 255])
+        );
+        thumbs.push(h.pixel(26, 13));
+        h.assert_matches_full_repaint();
+        let geometry = h.layout_dump();
+        h.app().set_system_accent(None);
+        assert!(!h.frame().layout_ran);
+        h.app().add_stylesheet(Stylesheet::parse(
+            "app.css",
+            "switch-thumb { background: #ff00ff; }",
+        ));
+        h.frame();
+        assert_eq!(h.pixel(26, 13), Some([255, 0, 255, 255]));
+        assert_eq!(h.layout_dump(), geometry);
+        h.assert_matches_full_repaint();
+    }
+    assert_eq!(thumbs, [Some([0, 0, 0, 255]), Some([255; 4])]);
+}
+
+#[test]
 fn sliders_share_track_and_thumb_names_but_keep_their_own_states() {
     let disabled = RwSignal::new(true);
     let bound = disabled.clone();

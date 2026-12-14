@@ -1,6 +1,6 @@
 ---
 source: crates/smudge-widgets/tests/radio.rs
-expression: "states_window(Theme::dark()).png()"
+expression: "states_window(ColorScheme::Dark).png()"
 extension: png
 snapshot_kind: binary
 ---

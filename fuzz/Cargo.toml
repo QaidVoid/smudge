@@ -63,3 +63,10 @@ path = "fuzz_targets/stylesheet.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "portal_settings"
+path = "fuzz_targets/portal_settings.rs"
+test = false
+doc = false
+bench = false

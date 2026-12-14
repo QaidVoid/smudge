@@ -115,11 +115,11 @@ A property that uses `var()` takes its value where it is declared:
 
 Inside the sidebar, `var(--accent)` is red but `var(--badge)` is still blue.
 To make the badge red too, repeat `--badge: var(--accent)` on `.sidebar`.
-The built-in palettes set `--accent-hover`, `--accent-pressed` and
-`--accent-text` separately, so changing `--accent` alone does not change them.
-The default `--selection` uses the accent at `:root`, so to change the
-sidebar's selection highlight, redeclare `--selection` on `.sidebar` or
-style [`::selection`](#parts) directly.
+The default `--accent-hover`, `--accent-pressed`, `--accent-text` and
+`--selection` all use the accent at `:root`. A sidebar that changes
+`--accent` locally inherits those already computed colors. To change just
+its selection highlight, redeclare `--selection` on `.sidebar` or style
+[`::selection`](#parts) directly.
 
 Use `var(--badge, blue)` to supply a fallback for a missing or cyclic custom
 property. Without a fallback, the declaration using that property is invalid.
@@ -202,6 +202,43 @@ let palette = Stylesheet::new()
     });
 app.add_stylesheet(palette);
 ```
+
+### Accent and contrast
+
+By default, `--accent` follows the system color `AccentColor`. Without a
+system accent, it uses the built-in accent of the effective light or dark
+scheme. `AccentColorText` is whichever of black and white contrasts more
+with that system color.
+
+To keep your brand color even when the system accent changes, set
+`--accent` at the root of an app stylesheet:
+
+```rust
+use smudge::core::stylesheet::Stylesheet;
+
+app.add_stylesheet(Stylesheet::parse("brand.css", ":root { --accent: #228800; }"));
+```
+
+The default `--accent-text` uses `contrast-color(var(--accent))`, so this
+green gets black text. The hover and pressed colors lighten for black
+text and darken for white text. Use `var(--accent-text)` on your brand
+color, not `AccentColorText`, which still follows the system.
+
+When the system asks for more contrast, the default palette strengthens
+text, borders and focus rings in both schemes. Use
+`@media (prefers-contrast: more)` to adapt your own colors too. Your
+styles still override the defaults. See [platform limits](/reference/limits)
+for which systems report these preferences.
+
+Readable text on an accent does not mean the accent stands out against
+its surroundings. Check your brand color against both light and dark
+surfaces. To keep the system accent elsewhere, try `var(--focus-ring)`
+for the spinner's `color` and the `border-color` of `slider-thumb`. Give
+`slider-fill` a background that contrasts with `slider-track`. On
+`progress`, choose a `color` that contrasts with its background. For a
+selection highlight independent of the accent, set `--selection` to
+`var(--surface-selected)` on `:root` and check it against both the text
+and its background.
 
 ## Interaction states
 

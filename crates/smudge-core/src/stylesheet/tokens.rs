@@ -6,7 +6,7 @@ use crate::theme::{ColorScheme, ColorToken, ColorValue, RadiusToken, Scope, Spac
 use crate::tree::WidgetId;
 
 use super::Ink;
-use super::color::{CssColor, parse_color};
+use super::color::{CssColor, contrast_color, parse_color};
 use super::media::MediaEnvironment;
 use super::property::{CssValue, Property};
 use super::value::{CssLength, comment_boundaries, length, trim_trivia};
@@ -36,24 +36,31 @@ thread_local! {
         parsed.defaults();
         sheet
     };
-    static LIGHT: Theme = palette(ColorScheme::Light);
-    static DARK: Theme = palette(ColorScheme::Dark);
+    static LIGHT: Theme = palette(ColorScheme::Light, None, false);
+    static DARK: Theme = palette(ColorScheme::Dark, None, false);
 }
 
 pub(crate) fn default_sheet() -> Stylesheet {
     DEFAULTS.with(Clone::clone)
 }
 
-pub(crate) fn default_palette(scheme: ColorScheme) -> Theme {
+pub(crate) fn default_palette(
+    scheme: ColorScheme,
+    accent: Option<Color>,
+    more_contrast: bool,
+) -> Theme {
+    if accent.is_some() || more_contrast {
+        return palette(scheme, accent, more_contrast);
+    }
     match scheme {
         ColorScheme::Light => LIGHT.with(Clone::clone),
         ColorScheme::Dark => DARK.with(Clone::clone),
     }
 }
 
-fn palette(scheme: ColorScheme) -> Theme {
+fn palette(scheme: ColorScheme, accent: Option<Color>, more_contrast: bool) -> Theme {
     DEFAULTS.with(|sheet| {
-        let env = MediaEnvironment::new(scheme, false);
+        let env = MediaEnvironment::new(scheme, false, more_contrast);
         let mut winners = Winners::default();
         for rule in &sheet.0.rules {
             if rule.media.iter().all(|media| env.matches(media)) {
@@ -64,9 +71,15 @@ fn palette(scheme: ColorScheme) -> Theme {
                 }
             }
         }
-        let blank = Theme::from_scope(Rc::new(Scope::default()));
+        let accent = accent.unwrap_or(match scheme {
+            ColorScheme::Light => Color::rgb(0, 95, 204),
+            ColorScheme::Dark => Color::rgb(77, 163, 255),
+        });
+        let blank = Theme::from_scope(Rc::new(Scope {
+            system_colors: (accent, contrast_color(accent)),
+            ..Scope::default()
+        }));
         apply(
-            &blank,
             &blank,
             |_| (Color::BLACK, WidgetId::default(), &blank),
             &mut winners.rows,
@@ -145,7 +158,6 @@ impl<'a> Winners<'a> {
         &self,
         app: Option<&mut Self>,
         inherited: &Theme,
-        system: &Theme,
         sample: (Color, WidgetId, &Theme),
     ) -> Option<Rc<Scope>> {
         if self.rows.is_empty() {
@@ -178,7 +190,6 @@ impl<'a> Winners<'a> {
         }
         let (theme, _) = apply(
             parent.as_ref().unwrap_or(inherited),
-            system,
             |_| sample,
             &mut app.rows,
             None,
@@ -255,7 +266,7 @@ pub(crate) fn token_length(text: &str) -> Result<f32, &'static str> {
 pub(super) fn token_ink(theme: &Theme, token: ColorToken, owner: WidgetId) -> Ink {
     let scope = theme.scope();
     let raw_color = || theme.typed_raw(token.0, |raw| parse_token_color(raw).ok());
-    let (accent, text) = scope.raw_system_colors;
+    let (accent, text) = scope.system_colors;
     if !scope.text_tokens.is_empty()
         && let Some(ink) = scope.text_tokens.get(token.0)
     {
@@ -277,7 +288,6 @@ pub(super) fn token_ink(theme: &Theme, token: ColorToken, owner: WidgetId) -> In
 
 pub(super) fn apply<'a>(
     inherited: &Theme,
-    system: &Theme,
     sample: impl Fn(usize) -> (Color, WidgetId, &'a Theme),
     winners: &mut [Winner<'_>],
     app: Option<&Rc<Scope>>,
@@ -298,18 +308,7 @@ pub(super) fn apply<'a>(
         .collect();
     let mut next = inherited.scope().clone();
     let mut contextual = false;
-    let accent = system
-        .scope()
-        .colors
-        .get("accent")
-        .copied()
-        .unwrap_or(Color::BLACK);
-    let accent_text = system
-        .scope()
-        .colors
-        .get("accent-text")
-        .copied()
-        .unwrap_or(Color::WHITE);
+    let (accent, accent_text) = next.system_colors;
     let mut errors = Vec::new();
     let mut text_order = Vec::new();
     let raw = variables::resolve(
@@ -354,7 +353,6 @@ pub(super) fn apply<'a>(
                     format!("{value}px")
                 }
                 Typed::Raw => {
-                    next.raw_system_colors = (accent, accent_text);
                     next.contextual_raw |= value
                         .as_bytes()
                         .windows(b"currentcolor".len())
@@ -403,7 +401,6 @@ pub(super) fn apply<'a>(
     }
     if let Some(app) = app {
         next.contextual_raw |= app.contextual_raw;
-        next.raw_system_colors = (accent, accent_text);
         next.app = Some(app.clone());
     }
     next.raw.extend(raw);

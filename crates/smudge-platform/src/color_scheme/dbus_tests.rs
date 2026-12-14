@@ -11,8 +11,12 @@ use std::os::unix::net::UnixStream;
 use std::thread;
 use std::time::Duration;
 
-use super::{Body, Connection, Cursor, candidate_path, session_addresses};
-use crate::color_scheme::MATCH_RULE;
+use smudge_core::geometry::Color;
+use smudge_core::theme::ColorScheme;
+
+use super::body::{self, Cursor, Setting};
+use super::{Body, Connection, candidate_path, session_addresses};
+use crate::color_scheme::{Appearance, MATCH_RULE};
 
 /// Opens the socket pair a test's client and fake bus speak over, with a
 /// read timeout on both ends so a regression fails instead of hanging.
@@ -31,11 +35,8 @@ fn a_body_holds_its_strings_and_a_variant_reads_back() {
     body.string("org.freedesktop.appearance");
     body.string("color-scheme");
     let mut cursor = Cursor::over(&body.0, false);
-    assert_eq!(
-        cursor.string().as_deref(),
-        Some("org.freedesktop.appearance")
-    );
-    assert_eq!(cursor.string().as_deref(), Some("color-scheme"));
+    assert_eq!(cursor.string(), Some("org.freedesktop.appearance"));
+    assert_eq!(cursor.string(), Some("color-scheme"));
     assert_eq!(cursor.string(), None, "the body holds exactly two strings");
 }
 
@@ -47,7 +48,7 @@ fn a_variant_of_another_type_is_refused() {
     bytes.extend_from_slice(b"\x01s\0");
     bytes.extend_from_slice(&5_u32.to_le_bytes());
     bytes.extend_from_slice(b"light\0");
-    assert_eq!(Cursor::over(&bytes, false).variant_u32(), None);
+    assert_eq!(Cursor::over(&bytes, false).setting("color-scheme"), None);
 }
 
 #[test]
@@ -66,7 +67,7 @@ fn a_variant_u32_reads_through_strings_that_misalign_it() {
     let mut cursor = Cursor::over(&bytes, false);
     cursor.string();
     cursor.string();
-    assert_eq!(cursor.variant_u32(), Some(2));
+    assert_eq!(cursor.setting("color-scheme"), Some(Setting::Scheme(2)));
 }
 
 #[test]
@@ -190,17 +191,13 @@ fn a_client_exchanges_the_portal_round_trip_with_a_bus() {
         .add_match(MATCH_RULE)
         .expect("the rule is accepted");
     assert_eq!(
-        connection.read_setting("org.freedesktop.appearance", "color-scheme"),
-        Some(2),
+        connection.read_setting("color-scheme"),
+        Some(Setting::Scheme(2)),
         "the portal answers the scheme it holds"
     );
     assert_eq!(
         connection.wait_for_changed(),
-        Some((
-            String::from("org.freedesktop.appearance"),
-            String::from("color-scheme"),
-            1
-        )),
+        Some(Setting::Scheme(1)),
         "the change the bus forwards arrives"
     );
     bus.join().expect("the fake bus ends");
@@ -252,8 +249,8 @@ fn a_return_that_answers_another_call_does_not_answer_this_one() {
         .add_match("type='signal'")
         .expect("the rule is accepted");
     assert_eq!(
-        connection.read_setting("org.freedesktop.appearance", "color-scheme"),
-        Some(2),
+        connection.read_setting("color-scheme"),
+        Some(Setting::Scheme(2)),
         "a return for another serial does not answer this call"
     );
     bus.join().expect("the fake bus ends");
@@ -284,8 +281,8 @@ fn a_change_seen_during_a_failed_read_is_the_start() {
         .add_match("type='signal'")
         .expect("the rule is accepted");
     assert_eq!(
-        connection.read_settled("org.freedesktop.appearance", "color-scheme"),
-        Some(1),
+        connection.read_settled("color-scheme"),
+        Some(Setting::Scheme(1)),
         "the change the failed read waited past is the value to start from"
     );
     bus.join().expect("the fake bus ends");
@@ -319,17 +316,13 @@ fn a_newer_change_than_the_reply_is_read_again() {
         .add_match("type='signal'")
         .expect("the rule is accepted");
     assert_eq!(
-        connection.read_settled("org.freedesktop.appearance", "color-scheme"),
-        Some(1),
+        connection.read_settled("color-scheme"),
+        Some(Setting::Scheme(1)),
         "the value the current portal holds is the start"
     );
     assert_eq!(
         connection.wait_for_changed(),
-        Some((
-            String::from("org.freedesktop.appearance"),
-            String::from("color-scheme"),
-            0
-        )),
+        Some(Setting::Scheme(0)),
         "a change after the read still arrives"
     );
     bus.join().expect("the fake bus ends");
@@ -361,8 +354,8 @@ fn an_older_change_than_the_reply_is_read_again() {
         .add_match("type='signal'")
         .expect("the rule is accepted");
     assert_eq!(
-        connection.read_settled("org.freedesktop.appearance", "color-scheme"),
-        Some(2),
+        connection.read_settled("color-scheme"),
+        Some(Setting::Scheme(2)),
         "the stale change does not override the current portal's value"
     );
     bus.join().expect("the fake bus ends");
@@ -396,8 +389,8 @@ fn a_failed_read_again_starts_from_the_change_that_prompted_it() {
         .add_match("type='signal'")
         .expect("the rule is accepted");
     assert_eq!(
-        connection.read_settled("org.freedesktop.appearance", "color-scheme"),
-        Some(1),
+        connection.read_settled("color-scheme"),
+        Some(Setting::Scheme(1)),
         "the change, not the reply it raced, is the start"
     );
     bus.join().expect("the fake bus ends");
@@ -429,8 +422,8 @@ fn reads_that_all_race_a_change_start_from_the_last_change() {
         .add_match("type='signal'")
         .expect("the rule is accepted");
     assert_eq!(
-        connection.read_settled("org.freedesktop.appearance", "color-scheme"),
-        Some(1),
+        connection.read_settled("color-scheme"),
+        Some(Setting::Scheme(1)),
         "the last change, not the reply it raced, is the start"
     );
     bus.join().expect("the fake bus ends");
@@ -465,8 +458,8 @@ fn changes_of_other_settings_leave_the_read_settings_change() {
         .add_match("type='signal'")
         .expect("the rule is accepted");
     assert_eq!(
-        connection.read_settled("org.freedesktop.appearance", "color-scheme"),
-        Some(1),
+        connection.read_settled("color-scheme"),
+        Some(Setting::Scheme(1)),
         "the other settings pushed the read setting's change out"
     );
     bus.join().expect("the fake bus ends");
@@ -491,11 +484,7 @@ fn a_change_addressed_to_the_client_is_skipped() {
     connection.hello().expect("the bus names the client");
     assert_eq!(
         connection.wait_for_changed(),
-        Some((
-            String::from("org.freedesktop.appearance"),
-            String::from("color-scheme"),
-            0
-        )),
+        Some(Setting::Scheme(0)),
         "the addressed change was taken for the portal's"
     );
     bus.join().expect("the fake bus ends");
@@ -530,8 +519,8 @@ fn a_version_one_portal_answers_the_older_read() {
         .add_match("type='signal'")
         .expect("the rule is accepted");
     assert_eq!(
-        connection.read_setting("org.freedesktop.appearance", "color-scheme"),
-        Some(2),
+        connection.read_setting("color-scheme"),
+        Some(Setting::Scheme(2)),
         "the older portal's wrapped answer still names the scheme"
     );
     bus.join().expect("the fake bus ends");
@@ -561,8 +550,8 @@ fn a_reply_serial_after_a_signature_field_is_still_found() {
         .add_match("type='signal'")
         .expect("the rule is accepted");
     assert_eq!(
-        connection.read_setting("org.freedesktop.appearance", "color-scheme"),
-        Some(2),
+        connection.read_setting("color-scheme"),
+        Some(Setting::Scheme(2)),
         "the serial is read wherever the fields sit"
     );
     bus.join().expect("the fake bus ends");
@@ -590,8 +579,8 @@ fn a_reply_serial_after_a_signature_field_is_found_in_either_order() {
         .add_match("type='signal'")
         .expect("the rule is accepted");
     assert_eq!(
-        connection.read_setting("org.freedesktop.appearance", "color-scheme"),
-        Some(2),
+        connection.read_setting("color-scheme"),
+        Some(Setting::Scheme(2)),
         "the big-endian reply is read by its own order"
     );
     bus.join().expect("the fake bus ends");
@@ -631,8 +620,8 @@ fn an_unknown_header_field_is_skipped_by_its_type() {
         .add_match("type='signal'")
         .expect("the rule is accepted");
     assert_eq!(
-        connection.read_setting("org.freedesktop.appearance", "color-scheme"),
-        Some(2),
+        connection.read_setting("color-scheme"),
+        Some(Setting::Scheme(2)),
         "the unknown fields are skipped and the serial behind them is found"
     );
     bus.join().expect("the fake bus ends");
@@ -663,8 +652,8 @@ fn a_field_read_from_its_padding_does_not_answer_a_call() {
         .add_match("type='signal'")
         .expect("the rule is accepted");
     assert_eq!(
-        connection.read_setting("org.freedesktop.appearance", "color-scheme"),
-        Some(2),
+        connection.read_setting("color-scheme"),
+        Some(Setting::Scheme(2)),
         "only the declared field block answers the call"
     );
     bus.join().expect("the fake bus ends");
@@ -698,11 +687,7 @@ fn a_change_to_another_setting_is_skipped_not_fatal() {
         .expect("the rule is accepted");
     assert_eq!(
         connection.wait_for_changed(),
-        Some((
-            String::from("org.freedesktop.appearance"),
-            String::from("color-scheme"),
-            0
-        )),
+        Some(Setting::Scheme(0)),
         "the unrelated change is skipped and the watch continues"
     );
     bus.join().expect("the fake bus ends");
@@ -755,11 +740,7 @@ fn a_signal_that_is_not_the_portal_s_shape_is_skipped() {
         .expect("the rule is accepted");
     assert_eq!(
         connection.wait_for_changed(),
-        Some((
-            String::from("org.freedesktop.appearance"),
-            String::from("color-scheme"),
-            1
-        )),
+        Some(Setting::Scheme(1)),
         "only the signal the portal's shape names delivers"
     );
     bus.join().expect("the fake bus ends");
@@ -786,8 +767,8 @@ fn a_reply_in_the_other_byte_order_is_read_by_its_own_order() {
         .add_match("type='signal'")
         .expect("the rule is accepted");
     assert_eq!(
-        connection.read_setting("org.freedesktop.appearance", "color-scheme"),
-        Some(2),
+        connection.read_setting("color-scheme"),
+        Some(Setting::Scheme(2)),
         "a big-endian reply's integer reads as what it carries"
     );
     bus.join().expect("the fake bus ends");
@@ -851,7 +832,7 @@ fn a_client_that_the_bus_rejects_connects_to_nothing() {
 
 #[test]
 fn a_watcher_with_no_bus_reports_no_answer_once() {
-    assert_eq!(watcher_reports(None), vec![None]);
+    assert_eq!(watcher_reports(None), [Appearance::default()]);
 }
 
 #[test]
@@ -862,7 +843,7 @@ fn a_watcher_whose_hello_the_bus_refuses_reports_no_answer_once_and_ends() {
         bus.reply_error(hello.serial);
         bus.assert_the_client_closes();
     });
-    assert_eq!(reports, vec![None]);
+    assert_eq!(reports, [Appearance::default()]);
 }
 
 #[test]
@@ -875,7 +856,11 @@ fn a_watcher_whose_match_rule_the_bus_refuses_reports_no_answer_once_and_ends() 
         bus.reply_error(add_match.serial);
         bus.assert_the_client_closes();
     });
-    assert_eq!(reports, vec![None], "no read follows a refused rule");
+    assert_eq!(
+        reports,
+        [Appearance::default()],
+        "no read follows a refused rule"
+    );
 }
 
 #[test]
@@ -893,11 +878,19 @@ fn a_watcher_over_a_portal_without_the_value_reports_no_answer_once() {
         bus.reply_error(read_one.serial);
         let read = bus.read_call();
         bus.reply_error(read.serial);
+        bus.missing_key("accent-color");
+        bus.missing_key("contrast");
         bus.signal_changed("org.freedesktop.appearance", "color-scheme", 1);
     });
     assert_eq!(
         reports,
-        vec![None, Some(1)],
+        [
+            Appearance::default(),
+            Appearance {
+                scheme: Some(ColorScheme::Dark),
+                ..Appearance::default()
+            }
+        ],
         "one report of no answer, then the change as for any portal"
     );
 }
@@ -912,18 +905,182 @@ fn a_watcher_over_a_portal_that_answers_reports_the_value_and_the_next_change() 
         bus.reply_empty(add_match.serial);
         let read_one = bus.read_call();
         bus.reply_variant(false, read_one.serial, 1);
+        bus.missing_key("accent-color");
+        bus.missing_key("contrast");
         bus.signal_changed("org.freedesktop.appearance", "color-scheme", 0);
     });
     assert_eq!(
         reports,
-        vec![Some(1), Some(0)],
+        [
+            Appearance {
+                scheme: Some(ColorScheme::Dark),
+                ..Appearance::default()
+            },
+            Appearance {
+                scheme: Some(ColorScheme::Light),
+                ..Appearance::default()
+            }
+        ],
         "the value the portal holds comes first, then the change it announced"
     );
 }
 
-/// Runs the watcher's loop for the color scheme while a fake bus that
+#[test]
+fn accent_replies_handle_both_encodings_and_reject_partial_or_mistyped_values() {
+    for big_endian in [false, true] {
+        for wrapped in [false, true] {
+            let mut body = Vec::new();
+            if wrapped {
+                body.extend_from_slice(b"\x01v\0");
+            }
+            variant_accent_after(&mut body, [0.0, 0.5, 1.0], big_endian);
+            let decode = |bytes: &[u8]| body::reply(bytes, big_endian, "accent-color", wrapped);
+            assert_eq!(
+                decode(&body),
+                Some(Setting::Accent(Some(Color::rgb(0, 128, 255))))
+            );
+            for end in 0..body.len() {
+                assert_eq!(decode(&body[..end]), None, "cut at byte {end}");
+            }
+            assert_eq!(body::reply(&body, big_endian, "contrast", wrapped), None);
+            body.push(0);
+            assert_eq!(decode(&body), None);
+        }
+    }
+}
+
+#[test]
+fn every_out_of_range_or_nonfinite_accent_channel_clears_the_preference() {
+    for invalid in [-0.01, 1.01, f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+        for index in 0..3 {
+            let mut rgb = [0.5; 3];
+            rgb[index] = invalid;
+            let mut body = Vec::new();
+            variant_accent_after(&mut body, rgb, false);
+            assert_eq!(
+                body::reply(&body, false, "accent-color", false),
+                Some(Setting::Accent(None)),
+                "channel {index} was {invalid}"
+            );
+        }
+    }
+}
+
+#[test]
+fn palette_starts_together_and_tracks_only_the_reported_preference() {
+    let reports = watched_reports(|bus| {
+        bus.accept_subscription();
+        let scheme = bus.expect_read("ReadOne", "color-scheme");
+        bus.reply_variant(false, scheme, 1);
+        let accent = bus.expect_read("ReadOne", "accent-color");
+        bus.reply_error(accent);
+        let accent = bus.expect_read("Read", "accent-color");
+        let mut body = b"\x01v\0".to_vec();
+        variant_accent_after(&mut body, [0.0, 0.5, 1.0], true);
+        bus.reply_message(true, accent, body, Some("v"));
+        let contrast = bus.expect_read("ReadOne", "contrast");
+        bus.reply_variant(true, contrast, 1);
+
+        bus.signal_changed("org.freedesktop.appearance", "accent-color", 7);
+        bus.signal_changed_string("org.freedesktop.appearance", "contrast", "more");
+        bus.signal_changed("org.example", "contrast", 0);
+        bus.signal_changed("org.freedesktop.appearance", "reduced-motion", 1);
+        bus.signal_accent([1.0, 0.25, 0.0]);
+        bus.signal_changed("org.freedesktop.appearance", "contrast", 2);
+        bus.signal_changed("org.freedesktop.appearance", "color-scheme", 2);
+        bus.signal_accent([0.0, -1.0, 0.0]);
+        bus.signal_changed("org.freedesktop.appearance", "contrast", 1);
+        bus.signal_changed("org.freedesktop.appearance", "contrast", 0);
+    });
+    let first = Appearance {
+        scheme: Some(ColorScheme::Dark),
+        accent: Some(Color::rgb(0, 128, 255)),
+        contrast: true,
+    };
+    let orange = Appearance {
+        accent: Some(Color::rgb(255, 64, 0)),
+        ..first
+    };
+    let normal = Appearance {
+        contrast: false,
+        ..orange
+    };
+    let light = Appearance {
+        scheme: Some(ColorScheme::Light),
+        ..normal
+    };
+    let cleared = Appearance {
+        accent: None,
+        ..light
+    };
+    assert_eq!(
+        reports,
+        [
+            first,
+            orange,
+            normal,
+            light,
+            cleared,
+            Appearance {
+                contrast: true,
+                ..cleared
+            },
+            cleared
+        ]
+    );
+}
+
+#[test]
+fn initial_palette_keeps_changes_while_other_keys_are_read() {
+    let reports = watched_reports(|bus| {
+        bus.accept_subscription();
+        let scheme = bus.expect_read("ReadOne", "color-scheme");
+        bus.signal_changed("org.freedesktop.appearance", "contrast", 1);
+        bus.reply_variant(false, scheme, 2);
+        let accent = bus.expect_read("ReadOne", "accent-color");
+        bus.signal_changed("org.freedesktop.appearance", "color-scheme", 1);
+        let mut body = Vec::new();
+        variant_accent_after(&mut body, [1.0; 3], false);
+        bus.reply_message(false, accent, body, Some("v"));
+        let contrast = bus.expect_read("ReadOne", "contrast");
+        bus.signal_accent([0.0; 3]);
+        bus.signal_accent([0.1, 0.2, 0.3]);
+        bus.reply_error(contrast);
+        let fallback = bus.expect_read("Read", "contrast");
+        bus.reply_error(fallback);
+    });
+    assert_eq!(
+        reports,
+        [Appearance {
+            scheme: Some(ColorScheme::Dark),
+            accent: Some(Color::rgb(26, 51, 77)),
+            contrast: true,
+        }]
+    );
+}
+
+#[test]
+fn a_motion_watcher_ignores_palette_changes() {
+    let (client_side, bus_side) = socket_pair();
+    let bus = thread::spawn(move || {
+        let mut bus = FakeBus::over(bus_side);
+        bus.accept_subscription();
+        let motion = bus.expect_read("ReadOne", "reduced-motion");
+        bus.reply_variant(false, motion, 1);
+        bus.signal_accent([0.0; 3]);
+        bus.signal_changed("org.freedesktop.appearance", "contrast", 1);
+        bus.signal_changed("org.freedesktop.appearance", "reduced-motion", 0);
+    });
+    let connection = Connection::authenticated(client_side, 1000);
+    let mut reports = Vec::new();
+    crate::color_scheme::run_motion(connection, |report| reports.push(report));
+    bus.join().expect("the fake bus ends");
+    assert_eq!(reports, [true, false]);
+}
+
+/// Runs the watcher's loop for the palette while a fake bus that
 /// `script` drives answers, and returns every report the loop made.
-fn watched_reports(script: impl FnOnce(&mut FakeBus) + Send + 'static) -> Vec<Option<u32>> {
+fn watched_reports(script: impl FnOnce(&mut FakeBus) + Send + 'static) -> Vec<Appearance> {
     let (client_side, bus_side) = socket_pair();
     let bus = thread::spawn(move || {
         let mut bus = FakeBus::over(bus_side);
@@ -934,17 +1091,15 @@ fn watched_reports(script: impl FnOnce(&mut FakeBus) + Send + 'static) -> Vec<Op
     reports
 }
 
-/// Runs the watcher's loop for the color scheme over `client_side`, a
+/// Runs the watcher's loop for the palette over `client_side`, a
 /// socket the fake bus answers on or `None` for a machine with no bus, and
 /// returns every report the loop made.
-fn watcher_reports(client_side: Option<UnixStream>) -> Vec<Option<u32>> {
+fn watcher_reports(client_side: Option<UnixStream>) -> Vec<Appearance> {
     let connection = client_side
         .map(|stream| Connection::authenticated(stream, 1000).expect("the handshake answers"));
-    let reports = std::cell::RefCell::new(Vec::new());
-    crate::color_scheme::run(crate::color_scheme::COLOR_SCHEME, connection, |report| {
-        reports.borrow_mut().push(report)
-    });
-    reports.into_inner()
+    let mut reports = Vec::new();
+    crate::color_scheme::run(connection, |report| reports.push(report));
+    reports
 }
 
 /// Builds the body of one `SettingChanged`: the namespace, the key and
@@ -966,6 +1121,21 @@ fn variant_u32_after(bytes: &mut Vec<u8>, value: u32) {
         bytes.push(0);
     }
     bytes.extend_from_slice(&value.to_le_bytes());
+}
+
+fn variant_accent_after(bytes: &mut Vec<u8>, rgb: [f64; 3], big_endian: bool) {
+    bytes.extend_from_slice(b"\x05(ddd)\0");
+    while !bytes.len().is_multiple_of(8) {
+        bytes.push(0);
+    }
+    for channel in rgb {
+        let value = if big_endian {
+            channel.to_be_bytes()
+        } else {
+            channel.to_le_bytes()
+        };
+        bytes.extend_from_slice(&value);
+    }
 }
 
 /// Appends one string in the byte order `big_endian` names, apart from the
@@ -1142,6 +1312,45 @@ struct FakeBus {
 impl FakeBus {
     fn over(stream: UnixStream) -> FakeBus {
         FakeBus { stream }
+    }
+
+    fn accept_subscription(&mut self) {
+        self.accept_handshake();
+        let hello = self.read_call();
+        assert_eq!(hello.member, "Hello");
+        self.reply_string(hello.serial, ":1.42");
+        let add_match = self.read_call();
+        assert_eq!(add_match.member, "AddMatch");
+        self.reply_empty(add_match.serial);
+    }
+
+    fn expect_read(&mut self, method: &str, key: &str) -> u32 {
+        let call = self.read_call();
+        assert_eq!(call.member, method);
+        assert_eq!(call.body_strings(), ["org.freedesktop.appearance", key]);
+        call.serial
+    }
+
+    fn missing_key(&mut self, key: &str) {
+        for method in ["ReadOne", "Read"] {
+            let serial = self.expect_read(method, key);
+            self.reply_error(serial);
+        }
+    }
+
+    fn signal_accent(&mut self, color: [f64; 3]) {
+        let mut body = Vec::new();
+        put_string(&mut body, "org.freedesktop.appearance", false);
+        put_string(&mut body, "accent-color", false);
+        variant_accent_after(&mut body, color, false);
+        self.send_signal(
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Settings",
+            "SettingChanged",
+            ":1.42",
+            "ssv",
+            &body,
+        );
     }
 
     /// Reads the handshake up to and including `BEGIN`, checking the

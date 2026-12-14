@@ -128,7 +128,7 @@ fn last_unmount_and_sheet_or_media_changes_release_even_empty_lists() {
     cascade.match_node(replacement, &lookup);
     cascade.forget(a);
     assert!(empty.ptr_eq(&snapshot(&cascade, replacement)));
-    cascade.set_media_environment(MediaEnvironment::new(ColorScheme::Dark, false));
+    cascade.set_media_environment(MediaEnvironment::new(ColorScheme::Dark, false, false));
     assert!(empty.upgrade().is_none());
     cascade.match_node(b, &lookup);
     assert!(cascade.matches.node(b).is_some());
