@@ -86,6 +86,11 @@ impl DesktopLoad {
     pub(crate) fn status(&self) -> crate::inspect::DesktopThemeStatus {
         self.0.borrow().status.clone()
     }
+
+    #[cfg(feature = "devtools")]
+    pub(crate) fn diagnostic_count(&self) -> u64 {
+        self.0.borrow().status.diagnostics.len() as u64
+    }
 }
 
 impl Report {

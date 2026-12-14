@@ -49,6 +49,10 @@
 - **Web apps cannot watch the accent continuously.** The browser reports changes to `prefers-contrast: more` directly, but has no accent change event. The app reads the browser's computed `AccentColor` at startup, on a color scheme change, when the page becomes visible and when the window regains focus. A browser can supply a generic color instead of the desktop accent. The app uses its built-in accent if the browser rejects the color or returns a fully transparent color or a format other than sRGB `rgb()` or `rgba()`.
 - **Reduced motion follows Windows and macOS at focus.** The window reads the reduced-motion setting from the settings portal on Linux, which xdg-desktop-portal serves from version 1.21, and from the `prefers-reduced-motion` media query on the web, and follows their changes at once. Windows and macOS announce no change to the window, so there it reads the setting when it starts and again whenever it regains the focus, and a change made while the app stays in front takes effect at the next focus.
 
+## Devtools
+
+- **The [inspector](/guide/devtools#styles) displays up to 64 KiB per Styles or Desktop theme text block.** A shortened block ends with a notice and the full count. With the `devtools` feature, `App::node_details` and `App::desktop_theme_status` return complete records.
+
 ## Hot reload
 
 - **x86-64 Linux only.** `cargo smudge dev` patches a running app on x86-64 Linux. Elsewhere `cargo smudge new` and `cargo smudge init` work, and `dev` refuses.

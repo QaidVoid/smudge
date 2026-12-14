@@ -32,10 +32,11 @@
 //! ```
 
 use std::panic::Location;
+use std::rc::Rc;
 
 use crate::geometry::Rect;
 use crate::semantics::SemanticsNode;
-use crate::style::Style;
+use crate::style::{ComputedText, Style};
 use crate::tree::{Dirty, WidgetId};
 
 /// A snapshot of the latest replacement of the desktop theme.
@@ -106,6 +107,85 @@ pub struct BoxModel {
     pub content: Rect,
 }
 
+/// A node's active style inputs and computed text, copied on inspection.
+/// Painted parts have separate cascades and do not style the node itself.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct NodeStyles {
+    /// The name type selectors match, if the element supplied one.
+    pub name: Option<&'static str>,
+    /// Another name a containing widget supplied for this node.
+    pub slot: Option<&'static str>,
+    /// The classes currently present, including those controlled by bindings.
+    pub classes: Vec<&'static str>,
+    /// Active rules from weakest to strongest, including inline values.
+    pub rules: Vec<StyleRule>,
+    /// The text used in this frame, including the sampled color of a transition.
+    pub text: ComputedText,
+    /// Computed CSS custom properties in name order.
+    pub custom: Vec<CustomProperty>,
+}
+
+/// One step of the cascade. Normal and important declarations of the same
+/// rule appear separately, at their respective positions in the cascade.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StyleRule {
+    /// The interaction layer, named after its pseudo-class or `base`.
+    pub layer: &'static str,
+    /// The rule's origin: `default`, `desktop`, `app` or `inline`.
+    pub origin: &'static str,
+    /// Whether this step applies only important declarations.
+    pub important: bool,
+    /// The rule's selector list as written, or an empty string for inline values.
+    pub selector: Rc<str>,
+    /// Where the selector starts. Inline values and typed builders have no CSS source.
+    pub source: Option<StyleSource>,
+    /// The declarations of this step, in order.
+    pub declarations: Vec<StyleDeclaration>,
+}
+
+/// The location of a rule in a stylesheet or one of its imports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StyleSource {
+    /// The source name as supplied to the parser.
+    pub source: Rc<str>,
+    /// One-based source line.
+    pub line: u32,
+    /// One-based column in Unicode scalar values.
+    pub column: u32,
+}
+
+/// A declaration and the effect of the declarations that follow it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StyleDeclaration {
+    /// The authored property name, including shorthand names.
+    pub property: String,
+    /// The value before substitution, or a description of a builder value.
+    pub value: String,
+    /// Whether later declarations replaced every field set here.
+    pub overridden: bool,
+    /// For a partially replaced shorthand, just the longhands replaced later.
+    /// Empty when the declaration was entirely replaced or entirely retained.
+    pub overridden_longhands: Vec<&'static str>,
+}
+
+/// A custom property available to CSS substitution at the selected node.
+/// When a desktop value cannot be used by a typed Rust token, this still
+/// shows the CSS value, not the Rust lookup's fallback.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CustomProperty {
+    /// The decoded name, including its leading `--`.
+    pub name: String,
+    /// The computed CSS value, after substitution at the declaring node.
+    pub value: String,
+    /// The node that supplied the value, following inheritance and recovery.
+    pub node: WidgetId,
+}
+
 /// What the inspector shows of one node, copied when asked.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -121,10 +201,11 @@ pub struct NodeDetails {
     pub created_at: Option<&'static Location<'static>>,
     /// The style the element's builders and bindings wrote.
     pub base: Style,
-    /// The style layout and paint read: the base style with the variants of
-    /// the active states applied, and the window's size for the top node of
-    /// an overlay that covers the window.
+    /// The style layout and paint read after applying matching rules, inline
+    /// values, active variants and window sizing.
     pub resolved: Style,
+    /// The style inputs that explain this node's appearance.
+    pub styles: NodeStyles,
     /// The interaction states the node is in.
     pub states: States,
     /// How much of the node is out of date.

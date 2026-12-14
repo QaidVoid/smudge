@@ -1,8 +1,206 @@
-//! A node's style written as the inspector lists it: one line for each
-//! property that differs from the default, in a short form.
+//! The inspector's account of the cascade and its short style summary.
 
-use smudge_core::style::{EdgeValues, Edges, Length, Style};
+use std::collections::HashMap;
+use std::fmt::{self, Write};
+
+use smudge_core::inspect::{CustomProperty, DesktopThemeStatus, NodeStyles, StyleRule, TreeEntry};
+use smudge_core::style::{ComputedText, EdgeValues, Edges, FontFamily, Length, Style};
 use smudge_core::theme::{ColorValue, CornerValues, LengthValue, RadiusValue, Spacing};
+
+/// The UI shapes a single paragraph per report. A shared selector or source
+/// may occur thousands of times, so limit the rendered text while writing,
+/// without shortening the underlying inspection records.
+const REPORT_BYTES: usize = 64 * 1024;
+const NOTICE_BYTES: usize = 128;
+
+struct Report(String);
+
+impl Write for Report {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let mut room = REPORT_BYTES - NOTICE_BYTES - self.0.len();
+        if text.len() <= room {
+            self.0.push_str(text);
+            return Ok(());
+        }
+        while !text.is_char_boundary(room) {
+            room -= 1;
+        }
+        self.0.push_str(&text[..room]);
+        Err(fmt::Error)
+    }
+}
+
+fn report(total: fmt::Arguments<'_>, render: impl FnOnce(&mut Report) -> fmt::Result) -> String {
+    let mut out = Report(String::new());
+    if render(&mut out).is_err() {
+        let _ = write!(
+            out.0,
+            "\n[Display limited to {} KiB. {total} in full report.]",
+            REPORT_BYTES / 1024
+        );
+    }
+    out.0
+}
+
+/// Shows both names a type selector can match and the active classes.
+pub(crate) fn identity(styles: &NodeStyles) -> String {
+    report(format_args!("{} classes", styles.classes.len()), |out| {
+        write!(out, "Name: {}", styles.name.unwrap_or("(unnamed)"))?;
+        if let Some(slot) = styles.slot {
+            write!(out, "\nSlot: {slot}")?;
+        }
+        out.write_str("\nClasses:")?;
+        if styles.classes.is_empty() {
+            out.write_str(" (none)")?;
+        }
+        for class in &styles.classes {
+            write!(out, " .{class}")?;
+        }
+        Ok(())
+    })
+}
+
+/// Shows consecutive groups in the order in which core applied them.
+/// A selector can appear in both the normal and the important group.
+pub(crate) fn cascade(rules: &[StyleRule]) -> String {
+    if rules.is_empty() {
+        return String::from("No matching rules or inline values.");
+    }
+    report(format_args!("{} cascade steps", rules.len()), |out| {
+        let mut previous = None;
+        for rule in rules {
+            let group = (rule.layer, rule.origin, rule.important);
+            if previous != Some(group) {
+                if previous.is_some() {
+                    out.write_str("\n\n")?;
+                }
+                write!(out, "{} / {}", rule.layer, rule.origin)?;
+                if rule.important {
+                    out.write_str(" !important")?;
+                }
+                previous = Some(group);
+            }
+            if let Some(source) = &rule.source {
+                let name = if source.source.is_empty() {
+                    "(unnamed sheet)"
+                } else {
+                    source.source.as_ref()
+                };
+                write!(
+                    out,
+                    "\n{}  {name}:{}:{}",
+                    rule.selector, source.line, source.column
+                )?;
+            } else if rule.origin != "inline" {
+                write!(out, "\n{}  (token builder)", rule.selector)?;
+            }
+            for value in &rule.declarations {
+                write!(out, "\n  {}: {}", value.property, value.value)?;
+                if value.overridden {
+                    out.write_str(" (overridden)")?;
+                } else if !value.overridden_longhands.is_empty() {
+                    out.write_str(" (partly overridden: ")?;
+                    for (index, name) in value.overridden_longhands.iter().enumerate() {
+                        if index != 0 {
+                            out.write_str(", ")?;
+                        }
+                        out.write_str(name)?;
+                    }
+                    out.write_char(')')?;
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Writes the inherited text properties as read by the widget.
+pub(crate) fn computed(text: &ComputedText) -> String {
+    let families = text.family.as_deref().unwrap_or_default();
+    report(format_args!("{} font families", families.len()), |out| {
+        write!(out, "color: {}\nfont-family: ", color(text.color.into()))?;
+        if families.is_empty() {
+            out.write_str("(renderer default)")?;
+        }
+        for (index, family) in families.iter().enumerate() {
+            if index != 0 {
+                out.write_str(", ")?;
+            }
+            match family {
+                FontFamily::Named(name) => write!(out, "{name:?}"),
+                FontFamily::Serif => out.write_str("serif"),
+                FontFamily::SansSerif => out.write_str("sans-serif"),
+                FontFamily::Monospace => out.write_str("monospace"),
+                FontFamily::SystemUi => out.write_str("system-ui"),
+            }?;
+        }
+        write!(
+            out,
+            "\nfont-size: {}px\nfont-weight: {}\nfont-style: {}\nline-height: {}",
+            text.size,
+            text.weight,
+            if text.italic { "italic" } else { "normal" },
+            text.line_height,
+        )
+    })
+}
+
+/// Uses the numbers shown in the tree. A host feeding details without a
+/// tree still gets an unambiguous node id for each property.
+pub(crate) fn custom(properties: &[CustomProperty], tree: &[TreeEntry]) -> String {
+    if properties.is_empty() {
+        return String::from("No custom properties in scope.");
+    }
+    report(
+        format_args!("{} custom properties", properties.len()),
+        |out| {
+            let mut owners = HashMap::new();
+            for (index, property) in properties.iter().enumerate() {
+                let owner = owners.entry(property.node).or_insert_with(|| {
+                    tree.iter()
+                        .position(|entry| entry.id == property.node)
+                        .map_or_else(
+                            || format!("node {}", property.node.as_u64()),
+                            |index| format!("row #{}", index + 1),
+                        )
+                });
+                if index != 0 {
+                    out.write_char('\n')?;
+                }
+                write!(out, "{}: {} ({owner})", property.name, property.value)?;
+            }
+            Ok(())
+        },
+    )
+}
+
+/// Keeps read and parse failures visible even if no file was loaded.
+pub(crate) fn desktop(status: &DesktopThemeStatus) -> String {
+    report(
+        format_args!(
+            "{} files, {} diagnostics",
+            status.paths.len(),
+            status.diagnostics.len()
+        ),
+        |out| {
+            for path in &status.paths {
+                writeln!(out, "{}", path.display())?;
+            }
+            if status.paths.is_empty() {
+                out.write_str("No desktop files loaded.\n")?;
+            }
+            if status.diagnostics.is_empty() {
+                out.write_str("No diagnostics.")?;
+            } else {
+                out.write_str("Diagnostics")?;
+                for diagnostic in &status.diagnostics {
+                    write!(out, "\n{diagnostic}")?;
+                }
+            }
+            Ok(())
+        },
+    )
+}
 
 /// Returns a line for each property of `style` that differs from the
 /// default style's: its name and its value.

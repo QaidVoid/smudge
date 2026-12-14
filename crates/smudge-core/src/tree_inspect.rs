@@ -5,15 +5,44 @@ use std::panic::Location;
 
 use crate::geometry::{Point, Rect};
 use crate::inspect::{
-    A11yWarning, A11yWarningKind, BoxModel, FocusInfo, NodeDetails, PointerInfo, States, TreeEntry,
+    A11yWarning, A11yWarningKind, BoxModel, FocusInfo, NodeDetails, NodeStyles, PointerInfo,
+    States, TreeEntry,
 };
 use crate::semantics::Role;
-use crate::style::bounded_or;
+use crate::style::{Style, StyleField, bounded_or};
+use crate::stylesheet::cascade::{Inline, Parent};
+use crate::variants::Variants;
 
 use super::interaction::Interaction;
 use super::{WidgetId, WidgetTree};
 
 impl WidgetTree {
+    /// Only the dimension written by this binding is authored. The other
+    /// may be the viewport, and even a write equal to the viewport can
+    /// change the declaration without changing layout.
+    pub(crate) fn record_root_binding(
+        &mut self,
+        id: WidgetId,
+        field: Option<StyleField>,
+        before: u64,
+    ) {
+        if self.root != Some(id) {
+            return;
+        }
+        let layout = &self.nodes[id].base.layout;
+        let (saved, value) = match field {
+            Some(StyleField::Width) => (&mut self.root_dimensions.0, layout.width),
+            Some(StyleField::Height) => (&mut self.root_dimensions.1, layout.height),
+            _ => return,
+        };
+        if *saved != value {
+            *saved = value;
+            if self.style_revision == before {
+                self.style_revision = before.wrapping_add(1);
+            }
+        }
+    }
+
     /// Records where the element of `id` was created. A stale id does
     /// nothing.
     pub(crate) fn set_created_at(&mut self, id: WidgetId, at: &'static Location<'static>) {
@@ -108,11 +137,16 @@ impl WidgetTree {
                 (false, false) => bounds.union(inner),
             }
         });
+        let mut base = node.base.clone();
+        if self.root == Some(id) {
+            (base.layout.width, base.layout.height) = self.root_dimensions;
+        }
         Some(NodeDetails {
             id,
             type_name: node.widget.type_name(),
             created_at: node.created_at,
-            base: node.base.clone(),
+            styles: self.node_styles(id, &base),
+            base,
             resolved: node.resolved.clone(),
             states: States {
                 hovered: node.interaction.has(Interaction::HOVERED),
@@ -135,6 +169,52 @@ impl WidgetTree {
             bindings: crate::reactive::runtime::bindings_of(&node.owner),
             hidden,
         })
+    }
+
+    fn node_styles(&self, id: WidgetId, base: &Style) -> NodeStyles {
+        let node = &self.nodes[id];
+        let (name, slot, classes) = self
+            .style_nodes
+            .as_deref()
+            .map_or((None, None, &[][..]), |tags| tags.tags(id));
+        let mut details = NodeStyles {
+            name,
+            slot,
+            classes: classes.to_vec(),
+            rules: Vec::new(),
+            text: node.text.clone(),
+            custom: Vec::new(),
+        };
+        if let Some(engine) = &self.cascade {
+            engine.inspect(
+                id,
+                Inline {
+                    sample: &|style, target, ink| self.sample_text(id, style, target, ink),
+                    previous: &node.theme,
+                    style: base,
+                    fields: node.inline_fields,
+                    variants: node.variants.as_deref().unwrap_or(&Variants::default()),
+                    state: node.interaction,
+                    direction: node.resolved_direction,
+                },
+                &mut details,
+                &|child| {
+                    let id = self.nodes.get(child)?.parent?;
+                    let node = self.nodes.get(id)?;
+                    Some((
+                        Parent {
+                            id,
+                            text: &node.text,
+                            style: &node.resolved,
+                            direction: node.resolved_direction,
+                            theme: &node.theme,
+                        },
+                        node.interaction,
+                    ))
+                },
+            );
+        }
+        details
     }
 
     /// Returns where the focus is and the order Tab visits nodes in, which

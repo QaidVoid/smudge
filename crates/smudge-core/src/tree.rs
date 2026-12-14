@@ -25,6 +25,8 @@ use crate::reactive::{Owner, RwSignal};
 use crate::semantics::{
     A11yChanges, Checked, Role, Semantics, SemanticsNode, SortDirection, ValueRange,
 };
+#[cfg(feature = "devtools")]
+use crate::style::Length;
 use crate::style::{
     ComputedText, Display, LayoutProps, PaintProps, PropSet, Style, WritingDirection,
 };
@@ -521,8 +523,14 @@ pub(crate) struct WidgetTree {
     taffy: taffy::TaffyTree<WidgetId>,
     /// The root node, when the tree has one.
     root: Option<WidgetId>,
+    /// Layout writes the viewport into the root's base. Keep the two
+    /// builder values separately so inspection can distinguish them.
+    #[cfg(feature = "devtools")]
+    root_dimensions: (Length, Length),
     part_styles: HashMap<WidgetId, crate::widget::PartStyles>,
     style_nodes: Option<Box<dyn crate::stylesheet::cascade::StyleMetadata>>,
+    #[cfg(feature = "devtools")]
+    pub(crate) style_revision: u64,
     style_hooks: Option<&'static cascade::StyleHooks>,
     sheet_hover_dirty: bool,
     sheet_hover_pins: Vec<WidgetId>,
@@ -706,8 +714,12 @@ impl WidgetTree {
             nodes: SlotMap::with_key(),
             taffy: taffy::TaffyTree::new(),
             root: None,
+            #[cfg(feature = "devtools")]
+            root_dimensions: (Length::Auto, Length::Auto),
             part_styles: HashMap::new(),
             style_nodes: None,
+            #[cfg(feature = "devtools")]
+            style_revision: 0,
             style_hooks: None,
             sheet_hover_dirty: false,
             sheet_hover_pins: Vec::new(),
@@ -840,7 +852,14 @@ impl WidgetTree {
                     .add_child(parent_taffy, taffy)
                     .expect("both layout nodes are live");
             }
-            None => self.root = Some(id),
+            None => {
+                self.root = Some(id);
+                #[cfg(feature = "devtools")]
+                {
+                    let layout = &self.nodes[id].base.layout;
+                    self.root_dimensions = (layout.width, layout.height);
+                }
+            }
         }
 
         self.mark(id, Dirty::Layout);
@@ -1940,6 +1959,10 @@ impl WidgetTree {
         let Some(node) = self.nodes.get(id) else {
             return (Dirty::Clean, false);
         };
+        #[cfg(feature = "devtools")]
+        {
+            self.style_revision = self.style_revision.wrapping_add(1);
+        }
         let empty = Variants::default();
         let variants = node.variants.as_deref().unwrap_or(&empty);
         let cascaded = self

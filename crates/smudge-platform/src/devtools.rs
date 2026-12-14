@@ -94,6 +94,10 @@ pub(crate) struct Devtools {
     found_entries: Vec<TreeEntry>,
     /// The details of the selected node last handed to the inspector.
     details: Option<NodeDetails>,
+    /// The last inspected style inputs, including matches that lost the cascade.
+    style_revision: u64,
+    /// The last desktop report handed to the inspector, including late diagnostics.
+    desktop_theme_revision: u64,
     /// The boxes last handed to the overlay to highlight.
     highlighted: Option<BoxModel>,
     /// What the panel showed at the last refresh: the tab, the selection
@@ -196,6 +200,8 @@ impl Devtools {
             entries: Vec::new(),
             found_entries: Vec::new(),
             details: None,
+            style_revision: 0,
+            desktop_theme_revision: 0,
             highlighted: None,
             view: None,
             pick_held: false,
@@ -257,6 +263,8 @@ impl Devtools {
         self.tools.set_switches(switches);
     }
 
+    /// The app's tokens are data for export. The panel itself keeps only
+    /// its widgets' defaults so a broken stylesheet cannot hide the tools.
     pub(crate) fn capture_app_theme(&self, app: &App) {
         self.tools.set_app_theme(app.root_theme());
     }
@@ -413,15 +421,27 @@ impl Devtools {
         true
     }
 
+    /// A changed desktop report or a newly matched rule can leave the
+    /// app's pixels untouched and still need a frame in the inspector.
+    pub(crate) fn needs_frame(&self, app: &App) -> bool {
+        self.open
+            && (self.app.needs_frame() || self.tools.is_inspecting() && self.styles_changed(app))
+    }
+
+    fn styles_changed(&self, app: &App) -> bool {
+        self.desktop_theme_revision != app.desktop_theme_revision()
+            || self.tools.selected().is_some() && self.style_revision != app.style_revision()
+    }
+
     /// Hands the inspector the app's tree and the selected node's details,
     /// and the overlay the selected node's boxes, while the inspector tab
     /// shows, each only when it changed.
     ///
     /// Like [`Devtools::show_bounds`], it runs after every present, and with
-    /// `paced` its writes request no redraw. It looks at the app only with
-    /// `refresh`, after a frame the app wanted or a change of what the panel
-    /// shows: values that hold a NaN never compare equal, so comparing on
-    /// every redraw would write, and wake the overlay, on every redraw.
+    /// `paced` its writes request no redraw. It refreshes only when the
+    /// app wanted a frame, the panel changed or the inspected style inputs
+    /// changed. Comparing on every redraw would keep the overlay awake
+    /// forever when a value holds a NaN.
     pub(crate) fn inspect(&mut self, app: &App, paced: bool, refresh: bool) {
         if !self.tools.is_inspecting() {
             self.entries.clear();
@@ -435,13 +455,19 @@ impl Devtools {
             self.quiet.set(false);
             return;
         }
-        if !refresh {
+        if !refresh && !self.styles_changed(app) {
             if self.tools.take_copy_request() {
                 self.copy(app);
             }
             return;
         }
         self.quiet.set(paced);
+        self.style_revision = app.style_revision();
+        let desktop = app.desktop_theme_revision();
+        if desktop != self.desktop_theme_revision {
+            self.desktop_theme_revision = desktop;
+            self.tools.show_desktop_theme(app.desktop_theme_status());
+        }
         self.found_entries.clear();
         app.visit_tree(|entry| self.found_entries.push(entry));
         if self.found_entries != self.entries {
@@ -475,10 +501,9 @@ impl Devtools {
         self.tools.show_copied(message);
     }
 
-    /// Returns whether the tab, the selection or a switch the panel's views
-    /// follow changed since the last call, so they must refresh even when
-    /// the app ran no frame.
-    pub(crate) fn view_changed(&mut self) -> bool {
+    /// Samples the view even when the app already needs a refresh. A
+    /// selection made in that frame can change back on the next one.
+    pub(crate) fn refresh_needed(&mut self, app_wanted: bool) -> bool {
         let switches = self.tools.switches();
         let view = View {
             inspecting: self.tools.is_inspecting(),
@@ -488,7 +513,7 @@ impl Devtools {
             focus: switches.focus,
             hit_testing: switches.hit_testing,
         };
-        self.view.replace(view) != Some(view)
+        self.view.replace(view) != Some(view) || app_wanted
     }
 
     /// Writes the selected node's subtree as a test's expectations, into

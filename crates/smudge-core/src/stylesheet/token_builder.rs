@@ -53,6 +53,8 @@ impl Tokens<'_> {
             source: self.source.clone(),
             line: self.line,
             column,
+            #[cfg(feature = "devtools")]
+            site: Default::default(),
         });
     }
 }
@@ -139,6 +141,8 @@ impl Stylesheet {
         parsed.default_rules.take();
         parsed.rules.push(Rule {
             selectors,
+            #[cfg(feature = "devtools")]
+            site: None,
             media: scheme.map_or_else(
                 || Rc::from([]),
                 |scheme| Rc::from([Rc::new(vec![vec![MediaFeature::ColorScheme(scheme)]])]),

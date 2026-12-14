@@ -179,6 +179,8 @@ pub struct App {
     remounted_externals: Option<ExternalTable>,
     #[cfg(feature = "devtools")]
     desktop_theme: Option<crate::stylesheet::cascade::DesktopLoad>,
+    #[cfg(feature = "devtools")]
+    desktop_load_revision: u64,
     /// The settings the frame uses.
     config: AppConfig,
     /// The pointer position the last pointer event reported, in logical
@@ -307,6 +309,8 @@ impl App {
             remounted_externals: None,
             #[cfg(feature = "devtools")]
             desktop_theme: None,
+            #[cfg(feature = "devtools")]
+            desktop_load_revision: 0,
             config,
             pointer: Point::default(),
             modifiers: Modifiers::default(),
@@ -657,8 +661,29 @@ impl App {
         load.finish();
         #[cfg(feature = "devtools")]
         {
+            self.desktop_load_revision = self.desktop_theme_revision().wrapping_add(1);
             self.desktop_theme = Some(load);
         }
+    }
+
+    /// Returns a change token for [`Self::desktop_theme_status`]. Compare it
+    /// only for equality, on the same app. Each replacement, even an empty
+    /// load, and each later diagnostic changes the token. It can wrap.
+    #[cfg(feature = "devtools")]
+    pub fn desktop_theme_revision(&self) -> u64 {
+        self.desktop_load_revision.wrapping_add(
+            self.desktop_theme
+                .as_ref()
+                .map_or(0, |load| load.diagnostic_count()),
+        )
+    }
+
+    /// Returns a change token for the inspector's style information. Compare
+    /// it only for equality on the same app. It advances on style resolution
+    /// even if an overridden rule changes without causing damage. It can wrap.
+    #[cfg(feature = "devtools")]
+    pub fn style_revision(&self) -> u64 {
+        self.tree.style_revision
     }
 
     /// Returns the file paths and all diagnostics of the last desktop theme

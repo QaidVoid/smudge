@@ -109,6 +109,31 @@ pub(super) struct Winner<'a> {
 }
 
 impl<'a> Winners<'a> {
+    /// A scope can be shared with its parent even when a local declaration
+    /// set the same value. Replay validation only on inspection so inheritance
+    /// and rejected built-in tokens keep their original owner without storing
+    /// node identities in shared scopes.
+    #[cfg(feature = "devtools")]
+    pub(super) fn local_names(
+        &mut self,
+        inherited: &Theme,
+        here: &Theme,
+        color: Color,
+        id: WidgetId,
+    ) -> impl Iterator<Item = &'a str> + '_ {
+        apply(
+            inherited,
+            |_| (color, id, here),
+            &mut self.rows,
+            None,
+            |_, _| {},
+        );
+        self.rows
+            .iter()
+            .filter(|row| row.computed_locally)
+            .map(|row| row.name.as_ref())
+    }
+
     /// Custom properties used to compute the node's own color must sample
     /// inherited color rather than feed that computed color back into itself.
     /// Recovered tokens satisfy substitutions, but their rejected local

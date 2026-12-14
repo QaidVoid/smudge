@@ -1,8 +1,12 @@
 //! The devtools panel, driven through the headless harness.
 
 use smudge_core::geometry::{Point, Rect, Size};
+use smudge_core::input::{Key, Modifiers};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Checked, Role};
+use smudge_core::stylesheet::Stylesheet;
+use smudge_core::widget::panel;
+use smudge_devtools::Tools;
 use smudge_test::Harness;
 use smudge_text::TextSystem;
 
@@ -339,7 +343,6 @@ fn the_live_tab_shows_a_build_failure_and_a_patch_outcome() {
 #[test]
 fn a_watched_stylesheet_applies_edits_and_shows_diagnostics() {
     use smudge_core::geometry::Color;
-    use smudge_core::stylesheet::Stylesheet;
     use smudge_core::theme::ColorToken;
 
     TextSystem::bundled_only().install();
@@ -518,4 +521,272 @@ fn the_inspector_lists_fonts_and_updates_after_a_registration() {
         !shown(&mut harness, &registered[0]),
         "no longer shows fonts from the replaced system"
     );
+}
+
+fn inspector() -> (Tools, Harness) {
+    TextSystem::bundled_only().install();
+    let tools = Tools::new();
+    let shown = tools.clone();
+    let mut inspector = Harness::new(800.0, 600.0, 1.0, move || {
+        smudge_devtools::overlay(&shown, || Size {
+            width: 800.0,
+            height: 600.0,
+        })
+    });
+    inspector.frame();
+    press(&mut inspector, "Inspector");
+    (tools, inspector)
+}
+
+fn shown(inspector: &mut Harness) -> String {
+    inspector
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .filter_map(|node| node.value)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn the_inspector_explains_the_cascade_and_inherited_values_of_the_selected_row() {
+    use smudge_core::style::px;
+
+    let (tools, mut inspector) = inspector();
+    let mut app = Harness::new(120.0, 120.0, 1.0, || {
+        panel().child(
+            panel()
+                .style_name("tile")
+                .style_slot("card")
+                .class("chosen")
+                .default_stylesheet(Stylesheet::parse(
+                    "library.css",
+                    "tile { font-size: 12px; padding: 4px 8px; }",
+                ))
+                .width(px(80.0))
+                .height(px(80.0))
+                .font_size(14.0),
+        )
+    });
+    app.app().set_desktop_stylesheets(vec![Stylesheet::parse(
+        "desktop.css",
+        "card { font-size: 13px; font-size: 19px !important; }\n\
+         tile:hover { font-size: 17px; }",
+    )]);
+    app.app().add_stylesheet(Stylesheet::parse(
+        "app.css",
+        ":root { --gap: 9px; color: #123456; font-family: serif; }\n  \
+         tile.chosen { font-size: 16px; font-weight: 700; font-style: italic; \
+         line-height: 1.5; padding-left: 5px; --local: 7px; font-size: 18px !important; }",
+    ));
+    app.frame();
+    app.move_to(Point { x: 20.0, y: 20.0 });
+    app.frame();
+    let mut tree = Vec::new();
+    app.app().visit_tree(|entry| tree.push(entry));
+    let child = tree[1].id;
+    tools.show_tree(tree);
+    inspector.frame();
+    inspector.settle();
+    let row = inspector
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.role == Role::ListItem && node.label.as_deref() == Some("Row 2: Panel"))
+        .expect("the child is in the numbered tree");
+    assert!(inspector.app().request_focus(row.id));
+    inspector.press_key(Key::Enter);
+    assert_eq!(tools.selected(), Some(child));
+    tools.show_details(app.app().node_details(child));
+    inspector.frame();
+    let text = shown(&mut inspector);
+    assert!(text.contains("Styles\n"), "{text}");
+    assert!(
+        text.contains("Name: tile\nSlot: card\nClasses: .chosen"),
+        "{text}"
+    );
+    let groups: Vec<_> = text.lines().filter(|line| line.contains(" / ")).collect();
+    assert_eq!(
+        groups,
+        [
+            "base / default",
+            "base / desktop",
+            "base / app",
+            "base / inline",
+            "hover / desktop",
+            "base / app !important",
+            "base / desktop !important",
+        ],
+        "{text}"
+    );
+    for expected in [
+        "tile  library.css:1:1",
+        "tile.chosen  app.css:2:3",
+        "tile:hover  desktop.css:2:1",
+        "font-size: 14px (overridden)",
+        "font-size: 18px (overridden)",
+        "padding: 4px 8px (partly overridden: padding-left)",
+        "Computed text\ncolor: #123456\nfont-family: serif\nfont-size: 19px\nfont-weight: 700\nfont-style: italic\nline-height: 1.5",
+        "--gap: 9px (row #1)",
+        "--local: 7px (row #2)",
+    ] {
+        assert!(text.contains(expected), "missing {expected}: {text}");
+    }
+    assert!(
+        text.lines().any(|line| line == "  font-size: 19px"),
+        "{text}"
+    );
+    app.move_to(Point { x: 110.0, y: 110.0 });
+    app.frame();
+    tools.show_details(app.app().node_details(child));
+    inspector.frame();
+    assert!(!shown(&mut inspector).contains("hover / desktop"));
+    inspector.assert_matches_full_repaint();
+}
+
+#[test]
+fn desktop_files_and_diagnostics_follow_reloads_even_without_a_selection() {
+    let (tools, mut inspector) = inspector();
+    let mut app = Harness::new(90.0, 90.0, 1.0, panel);
+    let long_name = format!("{}.css", "x".repeat(180));
+    app.app().set_desktop_theme_files(
+        vec!["desktop.css".into(), long_name.clone().into()],
+        vec![Ok(Stylesheet::parse("desktop.css", "* { bogus: 2px; }"))],
+    );
+    app.frame();
+    let status = app.app().desktop_theme_status();
+    let diagnostic = status.diagnostics[0].to_string();
+    tools.show_desktop_theme(status.clone());
+    inspector.frame();
+    inspector.settle();
+    let expected = format!("desktop.css\n{long_name}\nDiagnostics\n{diagnostic}");
+    let report = inspector
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.value.as_deref() == Some(&expected))
+        .expect("the full status is readable before a pick");
+    assert!(report.text_runs.len() > 4);
+    assert!(
+        report
+            .text_runs
+            .iter()
+            .all(|run| run.bounds.width() <= report.bounds.width() + 1.0)
+    );
+    tools.show_desktop_theme(status);
+    assert!(!inspector.woken(), "no redraw for identical status");
+    app.app().set_desktop_stylesheets(Vec::new());
+    app.frame();
+    tools.show_desktop_theme(app.app().desktop_theme_status());
+    inspector.frame();
+    let text = shown(&mut inspector);
+    assert!(text.contains("No desktop files loaded.\nNo diagnostics."));
+    assert!(!text.contains("desktop.css") && !text.contains("bogus"));
+    inspector.assert_matches_full_repaint();
+}
+
+#[test]
+fn the_inspector_details_scroll_by_keyboard_only_while_focused() {
+    let (tools, mut inspector) = inspector();
+    let mut app = Harness::new(90.0, 90.0, 1.0, panel);
+    app.frame();
+    let root = app.app().node_at(Point { x: 1.0, y: 1.0 }).expect("root");
+    tools.show_details(app.app().node_details(root));
+    inspector.frame();
+    inspector.settle();
+    let scroll = inspector
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| {
+            node.role == Role::ScrollView && node.label.as_deref() == Some("Inspector details")
+        })
+        .expect("the details pane is named");
+    assert!(scroll.description.is_some());
+    let position = |h: &mut Harness| text_at(h, "Styles").expect("the Styles section").y;
+    let step = |h: &mut Harness, key| {
+        h.press_key(key);
+        h.frame();
+        h.settle();
+        position(h)
+    };
+    let top = position(&mut inspector);
+    assert_eq!(step(&mut inspector, Key::End), top, "the tab holds focus");
+    let copy = inspector
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.role == Role::Button && node.label.as_deref() == Some("Copy as test"))
+        .expect("the copy button");
+    assert!(inspector.app().request_focus(copy.id));
+    inspector.press_key(Key::Tab);
+    inspector.frame();
+    assert_eq!(focused(&mut inspector).map(|node| node.id), Some(scroll.id));
+    inspector.press_key_with(
+        Key::End,
+        Modifiers {
+            control: true,
+            ..Modifiers::default()
+        },
+    );
+    assert_eq!(step(&mut inspector, Key::ArrowUp), top);
+    let line = step(&mut inspector, Key::ArrowDown);
+    assert!(line < top);
+    assert_eq!(step(&mut inspector, Key::ArrowUp), top);
+    let page = step(&mut inspector, Key::PageDown);
+    assert!(page < line && top - page <= scroll.bounds.height());
+    assert_eq!(step(&mut inspector, Key::PageUp), top);
+    let end = step(&mut inspector, Key::End);
+    assert!(end < page);
+    assert_eq!(step(&mut inspector, Key::PageDown), end);
+    assert_eq!(step(&mut inspector, Key::Home), top);
+    assert_eq!(step(&mut inspector, Key::Escape), top);
+    inspector.press_key(Key::Tab);
+    inspector.frame();
+    assert_ne!(focused(&mut inspector).map(|node| node.id), Some(scroll.id));
+    inspector.assert_matches_full_repaint();
+}
+
+#[test]
+fn embedding_the_panel_in_an_app_applies_that_apps_sheets() {
+    let mut harness = overlay();
+    assert!(harness.ink_bounds().is_some());
+    harness
+        .app()
+        .add_stylesheet(Stylesheet::parse("app.css", "* { opacity: 0 !important; }"));
+    harness.frame();
+    assert!(harness.ink_bounds().is_none());
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn the_inspector_marks_long_reports_without_expanding_every_shared_selector() {
+    let (tools, mut inspector) = inspector();
+    let mut app = Harness::new(90.0, 90.0, 1.0, panel);
+    app.app()
+        .add_stylesheet(Stylesheet::parse("shared.css", "* { color: red; }"));
+    app.frame();
+    let root = app.app().node_at(Point { x: 1.0, y: 1.0 }).expect("root");
+    let mut details = app.app().node_details(root).expect("the root is live");
+    let mut rule = details
+        .styles
+        .rules
+        .iter()
+        .find(|rule| rule.origin == "app")
+        .expect("the app rule matches")
+        .clone();
+    rule.selector = "é".repeat(1024).into();
+    details.styles.rules = vec![rule; 40];
+    tools.show_details(Some(details));
+    inspector.frame();
+    let report = inspector
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .filter_map(|node| node.value)
+        .find(|text| text.starts_with("base / app\né"))
+        .expect("a prefix is displayed");
+    assert!(report.len() <= 64 * 1024);
+    assert!(report.matches("shared.css:1:1").count() >= 2);
+    assert!(report.ends_with("[Display limited to 64 KiB. 40 cascade steps in full report.]"));
 }

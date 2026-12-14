@@ -428,6 +428,21 @@ impl Index {
         }
     }
 
+    #[cfg(feature = "devtools")]
+    pub(super) fn authored(&self, id: RowId) -> (usize, &crate::stylesheet::Rule, &str) {
+        use crate::stylesheet::SourceOrder;
+
+        let source = &self.sources[id.source];
+        let parsed = &source.sheet.0;
+        let rule = &parsed.rules[source.buckets.rows[id.row].rule];
+        let text = match (&parsed.source_order, &rule.site) {
+            (SourceOrder::Loaded(order), Some(site)) => &*order[site.file].1,
+            (SourceOrder::Embedded(text), _) => *text,
+            (_, None) => "",
+        };
+        (id.source, rule, text)
+    }
+
     pub(super) fn sort(&self, rows: &mut [RowId]) {
         rows.sort_unstable_by_key(|&id| self.get(id).order_key(id.source));
     }

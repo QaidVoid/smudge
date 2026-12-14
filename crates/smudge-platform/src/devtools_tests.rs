@@ -9,6 +9,7 @@ use smudge_core::input::{Handled, InputEvent, Key, KeyEvent, Modifiers, PointerB
 use smudge_core::paint::{DisplayItem, DisplayList, ExternalTable, PaintOp};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{pct, px};
+use smudge_core::stylesheet::{Diagnostic, Stylesheet};
 use smudge_core::widget::Panel;
 use smudge_text::TextSystem;
 
@@ -1019,6 +1020,215 @@ fn overlay_text(devtools: &Devtools, text: &str) -> Point {
 }
 
 #[test]
+fn app_and_desktop_styles_change_the_window_but_not_the_standalone_panel() {
+    let (mut app, mut devtools, _) = apps(true);
+    let tab = overlay_text(&devtools, "Inspector");
+    let (width, height) = app.surface_size();
+    let mut frames = CpuFrames::new(width, height, false);
+    frames.set_overlay(true);
+    let mut buffer = vec![0; (width * height) as usize];
+    let mut panel = smudge_cpu::CpuRenderer::new(width, height);
+    let whole = [PixelRect {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    }];
+    let mut draw = |app: &mut App, position, expected| {
+        devtools.dispatch(app, InputEvent::PointerMoved { position });
+        devtools.capture_app_theme(app);
+        let frame = app.frame();
+        let over = devtools.app.frame();
+        frames.draw(&frame, Some(&over), 0, &mut buffer);
+        frames.presented(&frame);
+        let pixel = |at: Point| buffer[(at.y as u32 * width + at.x as u32) as usize];
+        assert_eq!(pixel(OFF_PANEL), expected, "user app at {position:?}");
+        assert_ne!(pixel(ON_PANEL), expected, "panel composites over the app");
+        panel.render(&FrameOutput {
+            damage: &whole,
+            ..over
+        });
+        panel.pixels().to_vec()
+    };
+
+    let white = 0x00ff_ffff;
+    let blue = 0x0000_00ff;
+    let red = 0x00ff_0000;
+    let idle = draw(&mut app, OFF_PANEL, white);
+    let hovered = draw(&mut app, tab, white);
+    assert!(idle != hovered, "the pointer actually changes the panel");
+    app.add_stylesheet(Stylesheet::parse(
+        "app.css",
+        "* { background-color: blue !important }",
+    ));
+    assert!(draw(&mut app, OFF_PANEL, blue) == idle);
+    assert!(draw(&mut app, tab, blue) == hovered);
+
+    let hover = "*:hover { background-color: red !important }";
+    let desktop = Stylesheet::parse(
+        "desktop.css",
+        &format!("* {{ opacity: 0 !important }} {hover}"),
+    );
+    app.set_desktop_stylesheets(vec![desktop]);
+    assert!(draw(&mut app, OFF_PANEL, white) == idle);
+    assert!(draw(&mut app, tab, white) == hovered);
+    app.set_desktop_stylesheets(vec![Stylesheet::parse("desktop.css", hover)]);
+    assert!(draw(&mut app, OFF_PANEL, red) == idle);
+    assert!(draw(&mut app, tab, blue) == hovered);
+}
+
+fn inspecting() -> (App, Devtools) {
+    let (mut app, mut devtools, _) = apps(true);
+    let at = overlay_text(&devtools, "Inspector");
+    click(&mut devtools, &mut app, at);
+    devtools.dispatch(&mut app, InputEvent::PointerLeft);
+    app.frame();
+    devtools.app.frame();
+    devtools.inspect(&app, false, true);
+    devtools.app.frame();
+    (app, devtools)
+}
+
+fn inspector_shows(devtools: &Devtools, text: &str) -> bool {
+    devtools.app.semantics_nodes().iter().any(|node| {
+        node.value
+            .as_deref()
+            .is_some_and(|value| value.contains(text))
+    })
+}
+
+fn refresh_without_damage(app: &mut App, devtools: &mut Devtools) {
+    assert!(!app.needs_frame(), "the user's app is idle");
+    assert!(devtools.needs_frame(app), "inspection alone needs a frame");
+    assert!(app.frame().damage.is_empty());
+    let woke = Rc::new(Cell::new(false));
+    let signal = Rc::clone(&woke);
+    devtools.set_wake(move || signal.set(true));
+    devtools.inspect(app, false, false);
+    assert!(woke.get(), "the panel asks to present the new information");
+    devtools.app.frame();
+    assert!(!devtools.needs_frame(app), "the inspector settles");
+    woke.set(false);
+    app.frame();
+    devtools.inspect(app, false, false);
+    assert!(!woke.get(), "an idle refresh requests no further frame");
+}
+
+#[test]
+fn desktop_status_tracks_reloads_and_late_diagnostics_without_a_selection() {
+    let (mut app, mut devtools) = inspecting();
+    let sheet = Stylesheet::parse("active.css", "*:hover { background: var(--absent) }");
+    app.set_desktop_theme_files(vec!["active.css".into()], vec![Ok(sheet)]);
+    refresh_without_damage(&mut app, &mut devtools);
+    assert!(inspector_shows(&devtools, "active.css"));
+    assert!(!inspector_shows(&devtools, "active.css:1:"));
+
+    devtools.dispatch(
+        &mut app,
+        InputEvent::PointerMoved {
+            position: OFF_PANEL,
+        },
+    );
+    refresh_without_damage(&mut app, &mut devtools);
+    assert!(inspector_shows(&devtools, "active.css:1:"));
+    assert!(inspector_shows(
+        &devtools,
+        "custom property has no fallback"
+    ));
+
+    devtools.dispatch(&mut app, InputEvent::PointerLeft);
+    app.set_desktop_theme_files(
+        Vec::new(),
+        vec![Err(Diagnostic {
+            source: "unreadable.css".into(),
+            line: 1,
+            column: 1,
+            message: "read error".into(),
+        })],
+    );
+    refresh_without_damage(&mut app, &mut devtools);
+    assert!(inspector_shows(&devtools, "unreadable.css:1:1: read error"));
+    assert!(!inspector_shows(&devtools, "active.css"));
+    assert!(!inspector_shows(
+        &devtools,
+        "custom property has no fallback"
+    ));
+
+    app.set_desktop_stylesheets(Vec::new());
+    refresh_without_damage(&mut app, &mut devtools);
+    assert!(!inspector_shows(&devtools, "unreadable.css"));
+}
+
+#[test]
+fn an_overridden_hover_match_updates_the_inspector_without_repainting_the_app() {
+    let (mut app, mut devtools) = inspecting();
+    app.add_stylesheet(Stylesheet::parse(
+        "app.css",
+        ":root { background: blue !important }",
+    ));
+    app.add_stylesheet(Stylesheet::parse(
+        "hover.css",
+        ":root:hover { background: red }",
+    ));
+    app.frame();
+    devtools.tools.select(app.node_at(OFF_PANEL));
+    devtools.inspect(&app, false, true);
+    devtools.app.frame();
+    assert!(inspector_shows(&devtools, "app.css:1:"));
+    assert!(!inspector_shows(&devtools, "hover.css:1:"));
+
+    devtools.dispatch(
+        &mut app,
+        InputEvent::PointerMoved {
+            position: OFF_PANEL,
+        },
+    );
+    refresh_without_damage(&mut app, &mut devtools);
+    assert!(inspector_shows(&devtools, "hover.css:1:"));
+
+    devtools.dispatch(&mut app, InputEvent::PointerLeft);
+    refresh_without_damage(&mut app, &mut devtools);
+    assert!(!inspector_shows(&devtools, "hover.css:1:"));
+}
+
+#[test]
+fn selection_tracks_a_return_to_the_same_row_across_an_app_repaint() {
+    let (mut app, mut devtools) = inspecting();
+    app.remount(|| {
+        Element::new(Panel)
+            .style_name("outer")
+            .child(Element::new(Panel).style_name("inner").height(px(20.0)))
+    });
+    app.frame();
+    devtools.inspect(&app, false, true);
+    devtools.app.frame();
+    for (row, name, repaint) in [
+        ("#1", "outer", false),
+        ("#2", "inner", true),
+        ("#1", "outer", false),
+    ] {
+        let at = overlay_text(&devtools, row);
+        click(&mut devtools, &mut app, at);
+        if repaint {
+            app.set_repaint_mode(RepaintMode::Damage);
+        }
+        let wanted = app.needs_frame();
+        assert_eq!(wanted, repaint);
+        app.frame();
+        devtools.app.frame();
+        let refresh = devtools.refresh_needed(wanted);
+        devtools.inspect(&app, false, refresh);
+        devtools.app.frame();
+        assert!(
+            inspector_shows(&devtools, &format!("Name: {name}")),
+            "{row}"
+        );
+    }
+    assert!(!devtools.refresh_needed(false));
+    assert!(!devtools.needs_frame(&app));
+}
+
+#[test]
 fn picking_a_button_selects_it_and_names_where_it_was_built() {
     TextSystem::bundled_only().install();
     let pressed = Rc::new(Cell::new(0u32));
@@ -1394,13 +1604,13 @@ fn a_selected_node_with_a_nan_size_lets_the_window_go_idle() {
     let mut entries = Vec::new();
     app.visit_tree(|entry| entries.push(entry.id));
     devtools.tools.select(entries.get(1).copied());
-    let refresh = devtools.view_changed();
+    let refresh = devtools.refresh_needed(false);
     devtools.inspect(&app, false, refresh);
     devtools.app.frame();
     wakes.set(0);
 
     for _ in 0..3 {
-        let refresh = devtools.view_changed();
+        let refresh = devtools.refresh_needed(false);
         assert!(!refresh, "nothing the panel shows changed");
         devtools.inspect(&app, false, refresh);
         devtools.observe(&app, false, refresh);

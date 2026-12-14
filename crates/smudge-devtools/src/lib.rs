@@ -31,7 +31,8 @@ use smudge_core::element::{AnyElement, Element, IntoElement, Slot, for_each, sho
 use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::input::{Drag, Handled};
 use smudge_core::inspect::{
-    A11yWarning, BoxModel, CycleInfo, FocusInfo, NodeDetails, OwnerEntry, PointerInfo, TreeEntry,
+    A11yWarning, BoxModel, CycleInfo, DesktopThemeStatus, FocusInfo, NodeDetails, OwnerEntry,
+    PointerInfo, TreeEntry,
 };
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
@@ -174,6 +175,8 @@ pub struct Tools {
     picking: RwSignal<bool>,
     /// Every node of the app's tree, hidden ones included.
     tree: RwSignal<Rc<Vec<TreeEntry>>>,
+    /// The inspected app's desktop files and diagnostics, independent of selection.
+    desktop: RwSignal<DesktopThemeStatus>,
     /// The node the inspector shows.
     selected: RwSignal<Option<WidgetId>>,
     /// The details of the selected node.
@@ -259,6 +262,7 @@ impl Tools {
             tree: RwSignal::new(Rc::new(Vec::new())),
             selected: RwSignal::new(None),
             details: RwSignal::new(None),
+            desktop: RwSignal::new(DesktopThemeStatus::default()),
             highlight: RwSignal::new(None),
             copy: RwSignal::new(false),
             copied: RwSignal::new(None),
@@ -429,6 +433,17 @@ impl Tools {
         self.details.set(details.map(Rc::new));
     }
 
+    /// Shows the inspected app's last desktop theme load in the inspector,
+    /// even when no node is selected. Pass a fresh
+    /// [status](smudge_core::app::App::desktop_theme_status) after a reload
+    /// and when later style changes produce new diagnostics. Reporting an
+    /// unchanged status does not wake the panel.
+    pub fn show_desktop_theme(&self, status: DesktopThemeStatus) {
+        if self.desktop.read(|shown| *shown != status) {
+            self.desktop.set(status);
+        }
+    }
+
     /// Returns whether "Copy as test" was pressed since the last call, and
     /// clears the request, so the window copies the selected node's subtree
     /// once.
@@ -502,8 +517,18 @@ impl Tools {
 /// again. It stays inside the window, across a drag and a resize, as far as
 /// the window is wide and tall enough to hold its title bar.
 ///
-/// The panel paints in colors of its own, the same over every app. Its tabs
-/// each start with a line that says what the tab is for:
+/// The window runs the panel as a separate app, with its own colors and
+/// the widget libraries' default sheets. Neither the inspected app's sheets
+/// nor the desktop theme reach that panel. Mounting this element directly
+/// in an app's tree instead makes it subject to that app's stylesheets,
+/// including any desktop sheets.
+///
+/// Very long style or desktop theme reports show a prefix and a count
+/// within 64 KiB per text block. The [node](smudge_core::app::App::node_details)
+/// and [desktop](smudge_core::app::App::desktop_theme_status) APIs return
+/// the full records.
+///
+/// Each tab starts with a line that says what it is for:
 ///
 /// - Frames sums up what the app's frames cost, shows the last ones as a
 ///   timeline of stacked bars, one color per stage, with a dashed line at
@@ -512,8 +537,9 @@ impl Tools {
 /// - Overlays turns the overlay's [`Switches`] on and off, each with a line
 ///   on what it draws and in which color. The root draws what they show over the
 ///   app, under the panel.
-/// - Inspector picks a node, lists the tree, and shows the selected node's
-///   source, box model, state, bindings and style.
+/// - Inspector lists the tree and desktop theme status. Pick a node to see
+///   its source, box model, state, bindings, matched rules, computed text and
+///   custom properties.
 /// - Reactive lists the busiest effects, the cycles and the owner tree.
 /// - Access lists the accessibility warnings and tree, and a press on
 ///   either shows its node in the inspector.

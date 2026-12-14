@@ -561,7 +561,11 @@ impl Binding {
                     let value = get();
                     let queue = queue.clone();
                     queue.push(Box::new(move |tree| {
+                        #[cfg(feature = "devtools")]
+                        let before = tree.style_revision;
                         tree.apply_layout(id, move |layout| write(layout, value));
+                        #[cfg(feature = "devtools")]
+                        tree.record_root_binding(id, prop.field(), before);
                     }));
                 })
             }),

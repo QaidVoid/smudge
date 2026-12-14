@@ -76,6 +76,28 @@ pub(crate) struct Rule {
     pub(crate) selectors: Rc<[Selector]>,
     pub(crate) media: Rc<[Rc<Media>]>,
     pub(crate) declarations: Vec<Declaration>,
+    #[cfg(feature = "devtools")]
+    site: Option<RuleSite>,
+}
+
+/// A nested block can split a rule into several runs of declarations.
+/// Its selector and position belong to the enclosing rule across those runs.
+#[cfg(feature = "devtools")]
+#[derive(Clone, Debug, PartialEq)]
+struct RuleSite {
+    file: usize,
+    selector: Rc<str>,
+    line: u32,
+    column: u32,
+}
+
+/// Byte offsets into the retained source preserve shorthand spellings.
+/// The parser's whole input limit fits in a u32.
+#[cfg(feature = "devtools")]
+#[derive(Clone, Debug, Default, PartialEq)]
+struct DeclarationSite {
+    name: Range<u32>,
+    value: Range<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -91,6 +113,8 @@ pub(crate) struct Declaration {
     pub(crate) source: Rc<str>,
     pub(crate) line: u32,
     pub(crate) column: u32,
+    #[cfg(feature = "devtools")]
+    site: DeclarationSite,
 }
 
 #[derive(Clone, Debug)]
@@ -395,6 +419,10 @@ struct Context {
     selectors: Option<Rc<[Selector]>>,
     media: Rc<[Rc<Media>]>,
     depth: u8,
+    #[cfg(feature = "devtools")]
+    file: usize,
+    #[cfg(feature = "devtools")]
+    site: Option<RuleSite>,
 }
 
 impl<'a> Parser<'a> {
@@ -437,7 +465,15 @@ impl<'a> Parser<'a> {
             SourceOrder::Embedded(original) => *original = &(*original)[..cap],
         }
         let (mut source, unfinished_comment) = Source::new(name, &text[..cap]);
-        self.block(&mut source, Context::default());
+        let context = Context {
+            #[cfg(feature = "devtools")]
+            file: match &self.source_order {
+                SourceOrder::Loaded(order) => order.len() - 1,
+                SourceOrder::Embedded(_) => 0,
+            },
+            ..Context::default()
+        };
+        self.block(&mut source, context);
         if !self.stopped {
             if truncated {
                 self.stop(
@@ -475,6 +511,8 @@ impl<'a> Parser<'a> {
                 selectors: selectors.clone(),
                 media: context.media.clone(),
                 declarations: std::mem::take(declarations),
+                #[cfg(feature = "devtools")]
+                site: context.site.clone(),
             });
         }
     }
@@ -595,6 +633,16 @@ impl<'a> Parser<'a> {
                     };
                     self.compounds = remaining;
                     child.selectors = Some(selectors.into());
+                    #[cfg(feature = "devtools")]
+                    {
+                        let (line, column) = source.location(at);
+                        child.site = Some(RuleSite {
+                            file: parent.file,
+                            selector: selector.trim_end_matches(is_css_space).into(),
+                            line,
+                            column,
+                        });
+                    }
                 }
                 Err(message) if message == selector::EXPANSION_LIMIT => {
                     self.stop(source, at, &message);
@@ -691,6 +739,11 @@ impl<'a> Parser<'a> {
                     source: source.name.clone(),
                     line,
                     column,
+                    #[cfg(feature = "devtools")]
+                    site: DeclarationSite {
+                        name: at as u32..colon as u32,
+                        value: value_at as u32..(value_at + raw_value.len()) as u32,
+                    },
                 }));
             }
             Err(message) => {

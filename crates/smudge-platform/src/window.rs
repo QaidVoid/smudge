@@ -1591,7 +1591,7 @@ where
                 );
             }
             state.devtools.show_bounds(&state.app, paced);
-            let refresh = app_wanted || state.devtools.view_changed();
+            let refresh = state.devtools.refresh_needed(app_wanted);
             state.devtools.inspect(&state.app, paced, refresh);
             state.devtools.observe(&state.app, paced, refresh);
             state.devtools.trace(&state.app, Instant::now(), paced);
@@ -1801,7 +1801,7 @@ where
             }
             accesskit_winit::WindowEvent::ActionRequested(request) => {
                 crate::a11y_actions::dispatch(&mut state.app, &state.a11y, request);
-                if state.app.needs_frame() {
+                if state.needs_frame() {
                     state.window.request_redraw();
                 }
             }
@@ -1885,7 +1885,7 @@ where
                     apply_appearance(&mut state.app, report);
                     if state.first_frame_hold.is_some() {
                         state.end_first_frame_hold();
-                    } else if state.app.needs_frame() {
+                    } else if state.needs_frame() {
                         state.window.request_redraw();
                     }
                 }
@@ -1894,7 +1894,7 @@ where
             PlatformEvent::RefreshAccent => {
                 if let Some(state) = self.state.as_mut() {
                     state.app.set_system_accent(web_appearance::accent());
-                    if state.app.needs_frame() {
+                    if state.needs_frame() {
                         state.window.request_redraw();
                     }
                 }
@@ -1903,7 +1903,7 @@ where
             PlatformEvent::ContrastChanged(more) => {
                 if let Some(state) = self.state.as_mut() {
                     state.app.set_system_contrast(more);
-                    if state.app.needs_frame() {
+                    if state.needs_frame() {
                         state.window.request_redraw();
                     }
                 }
@@ -1924,7 +1924,7 @@ where
             PlatformEvent::ReducedMotionChanged(reduced) => {
                 if let Some(state) = self.state.as_mut() {
                     state.app.set_system_reduced_motion(reduced);
-                    if state.app.needs_frame() {
+                    if state.needs_frame() {
                         state.window.request_redraw();
                     }
                 }
@@ -2007,7 +2007,7 @@ where
                     state.app.set_system_color_scheme(Some(color_scheme(theme)));
                     #[cfg(target_arch = "wasm32")]
                     state.app.set_system_accent(web_appearance::accent());
-                    if state.app.needs_frame() {
+                    if state.needs_frame() {
                         state.window.request_redraw();
                     }
                 }
@@ -2156,7 +2156,7 @@ impl WindowState {
     /// has work that needs a frame.
     fn needs_frame(&self) -> bool {
         #[cfg(feature = "_devtools")]
-        if self.devtools.is_open() && self.devtools.app.needs_frame() {
+        if self.devtools.needs_frame(&self.app) {
             return true;
         }
         self.app.needs_frame()

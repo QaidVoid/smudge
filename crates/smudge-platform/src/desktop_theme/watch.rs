@@ -31,7 +31,8 @@ pub(crate) struct DesktopTheme {
 
 impl DesktopTheme {
     /// Register every path before the first read so an edit during startup
-    /// reaches the event loop too.
+    /// reaches the event loop too. Only the user's app receives these
+    /// sheets, never the standalone devtools app.
     pub(crate) fn start(
         locations: Locations,
         app: &mut App,

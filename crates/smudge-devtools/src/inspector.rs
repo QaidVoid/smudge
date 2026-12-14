@@ -1,18 +1,20 @@
 //! The inspector tab: a pick button, the app's tree and the details of the
 //! selected node.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use smudge_core::element::Element;
 use smudge_core::geometry::{Color, Rect, Size};
-use smudge_core::inspect::{BindingInfo, BoxModel, NodeDetails, SourceKind};
+use smudge_core::input::{Handled, Key};
+use smudge_core::inspect::{BindingInfo, BoxModel, NodeDetails, SourceKind, TreeEntry};
 use smudge_core::reactive::{Memo, RwSignal, prelude::*};
 use smudge_core::semantics::Role;
-use smudge_core::style::{Align, Direction, Justify, px};
+use smudge_core::style::{Align, Direction, FontFamily, Justify, px};
 use smudge_core::theme::ColorValue;
 use smudge_core::widget::Panel;
-use smudge_text::{TextSystem, label};
-use smudge_widgets::{column, row, scroll, spacer, virtual_list};
+use smudge_text::{RichText, RichTextWrapExt, Span, SpanStyle, TextSystem, label, rich_text};
+use smudge_widgets::{ScrollExt, ScrollView, column, row, scroll, spacer, virtual_list};
 
 use crate::look::{self, action, chip, fact, gap, heading, mono, note, number, rows, section};
 use crate::marks::BOXES;
@@ -59,21 +61,66 @@ pub(crate) fn inspector(tools: &Tools) -> Element<Panel> {
                 .min_height(px(3.0 * ROW + 8.0))
                 .child(tree),
         )
-        .child(
-            scroll(
-                column()
-                    .padding_xy(Size {
-                        width: 0.0,
-                        height: 4.0,
-                    })
-                    .gap(gap(12.0))
-                    .child(details(&tools.details))
-                    .child(text_families()),
+        .child(detail_pane(tools))
+}
+
+/// Provides one keyboard stop for the read-only content, not one per
+/// declaration. The same offset drives keys, wheel and scrollbar.
+fn detail_pane(tools: &Tools) -> Element<ScrollView> {
+    let offset = RwSignal::new(0.0);
+    let page = Rc::new(Cell::new(ROW));
+    let height = Rc::clone(&page);
+    let desktop = tools.desktop.clone();
+    scroll(
+        column()
+            .padding(px(4.0))
+            .gap(gap(12.0))
+            .child(details(tools))
+            .child(
+                section(
+                    "Desktop theme",
+                    "Files in load order, including imports, and diagnostics from the last load.",
+                )
+                .child(report(move || desktop.with(styles::desktop))),
             )
-            .grow(1.0)
-            .basis(px(0.0))
-            .min_height(px(3.0 * ROW)),
-        )
+            .child(text_families()),
+    )
+    .grow(1.0)
+    .basis(px(0.0))
+    .min_height(px(3.0 * ROW))
+    .border(1.0)
+    .border_color(Color::TRANSPARENT)
+    .focused(|p| p.border_color(look::ACCENT))
+    .accessible_label("Inspector details")
+    .accessible_description("Scroll with Up, Down, Page Up, Page Down, Home or End.")
+    .offset(offset.clone())
+    .on_layout(move |rect| height.set((rect.height() - ROW).max(ROW)))
+    .on_key(move |event| {
+        if !event.pressed || event.modifiers != Default::default() {
+            return Handled::No;
+        }
+        let next = match event.key {
+            Key::ArrowUp => offset.get() - ROW,
+            Key::ArrowDown => offset.get() + ROW,
+            Key::PageUp => offset.get() - page.get(),
+            Key::PageDown => offset.get() + page.get(),
+            Key::Home => 0.0,
+            Key::End => f32::MAX,
+            _ => return Handled::No,
+        };
+        offset.set(next.max(0.0));
+        Handled::Yes
+    })
+}
+
+/// Allows an unbroken source path or CSS value to wrap without changing
+/// the text exposed to assistive technology.
+fn report(read: impl Fn() -> String + 'static) -> Element<RichText> {
+    rich_text(move || Rc::<[Span]>::from([Span::new(read(), SpanStyle::default())]))
+        .overflow_wrap_anywhere(true)
+        .font_family(FontFamily::Monospace)
+        .font_size(look::SMALL)
+        .min_width(px(0.0))
 }
 
 /// Lists the fonts visible to the app and the inspector on this thread.
@@ -224,7 +271,7 @@ fn tree_row(tools: &Tools, index: usize) -> Element<Panel> {
         .role(Role::ListItem)
         .accessible_label(move || {
             spoken().map_or_else(String::new, |entry| {
-                String::from(short_name(entry.type_name))
+                format!("Row {}: {}", index + 1, short_name(entry.type_name))
             })
         })
         .accessible_selected(move || marked().is_some_and(|entry| picked.get() == Some(entry.id)))
@@ -235,6 +282,7 @@ fn tree_row(tools: &Tools, index: usize) -> Element<Panel> {
                 select.set(Some(entry.id));
             }
         })
+        .child(mono(format!("#{}", index + 1)).text_color(look::MUTED))
         .child(look::indent(move || {
             indent().map_or(0, |entry| entry.depth)
         }))
@@ -270,7 +318,9 @@ pub(crate) fn site(at: &std::panic::Location<'_>) -> String {
 }
 
 /// Builds the details of the selected node, or what to do while none is.
-fn details(details: &Details) -> Element<Panel> {
+fn details(tools: &Tools) -> Element<Panel> {
+    let details = &tools.details;
+    let tree = tools.tree.clone();
     let (none, some) = (details.clone(), details.clone());
     let shown = details.clone();
     column()
@@ -306,6 +356,7 @@ fn details(details: &Details) -> Element<Panel> {
                     .child(state(&shown))
                     .child(bindings(&shown))
                     .child(style(&shown))
+                    .child(cascade(&shown, &tree))
             },
         ))
 }
@@ -654,8 +705,8 @@ fn style(details: &Details) -> Element<Panel> {
     }));
     let any_changed = changed.clone();
     section(
-        "Style",
-        "What the node was built with, where it differs from the default.",
+        "Style summary",
+        "Selected layout and paint properties where the built style differs from the default.",
     )
     .child(style_list(built))
     .child(look::when(
@@ -663,10 +714,36 @@ fn style(details: &Details) -> Element<Panel> {
         move || {
             column()
                 .gap(gap(4.0))
-                .child(heading("Changed by its state or placement"))
+                .child(heading("Changed by rules, state or placement"))
                 .child(style_list(changed.clone()))
         },
     ))
+}
+
+/// Lists the declarations in cascade order and the inherited values
+/// available at the selected node.
+fn cascade(details: &Details, tree: &RwSignal<Rc<Vec<TreeEntry>>>) -> Element<Panel> {
+    let tree = tree.clone();
+    section(
+        "Styles",
+        "Layer and origin in cascade order. Later declarations win over those marked overridden.",
+    )
+    .child(report(look::read(details, |node| {
+        styles::identity(&node.styles)
+    })))
+    .child(heading("Matched rules and inline values"))
+    .child(report(look::read(details, |node| {
+        styles::cascade(&node.styles.rules)
+    })))
+    .child(heading("Computed text"))
+    .child(report(look::read(details, |node| {
+        styles::computed(&node.styles.text)
+    })))
+    .child(heading("Custom properties"))
+    .child(note("Each value names the tree row that declared it."))
+    .child(report(look::read(details, move |node| {
+        tree.with(|entries| styles::custom(&node.styles.custom, entries))
+    })))
 }
 
 /// Builds the list of the style lines `lines` holds.

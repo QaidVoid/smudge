@@ -19,6 +19,12 @@ Run the app and press Ctrl+Shift+D, or Cmd+Shift+D on macOS, to show and hide th
 
 The panel moves with a drag on its title bar, and **Hide** folds it to the bar. It stays inside the window. Pointer input reaches the panel only over it, and keys reach it only after you click it, so the app underneath keeps its input. The title bar shows what the app's frames cost on average, in red once that is over the budget of 60 frames a second.
 
+The window draws the panel as a separate app. It keeps its own colors and
+the widget libraries' default stylesheets. Your app's sheets and the
+desktop theme cannot hide the panel you need to diagnose them. If you
+mount `smudge::devtools::overlay` in your own tree instead, that element
+takes your app's stylesheets, including its desktop theme.
+
 The panel has six tabs, and each starts with a line that says what it is for.
 
 ## Frames
@@ -56,9 +62,54 @@ The details of the selected node name its widget and its accessibility role, and
 - **Box model** draws the node's margin, border and padding as nested bands around its content, with the width of each side, in the colors the overlay outlines them in.
 - **State** gives where the node is, its size, what it last painted, its interaction states and what is out of date.
 - **Bindings** lists each binding with how often it ran, the signals it read and where they were created, and the write that woke it last.
-- **Style** lists the properties the node was built with that differ from the default, and those its state changes.
+- **Style summary** compares common layout and paint properties with their defaults.
+- **Styles** explains which rules and inline values won, including explicit values that happen to equal a default.
 
 **Copy as test** writes the selected node's subtree to `target/smudge-devtools/`: a text file in the format of `smudge-test`'s `layout_dump`, measured from the node's corner, and an image of the node's rectangle at a scale of 1. A harness as large as the node, built from the same element, dumps the same text, and draws the same image as long as nothing behind or over the node paints, such as a card's background, so a bug found by hand becomes a snapshot test.
+
+### Styles
+
+Select a numbered tree row with a click or Enter. Tab to **Inspector
+details** and scroll with the Up and Down arrows, Page Up and Page Down,
+Home or End. The details pane also takes the wheel.
+
+**Styles** starts with the node's style name, its slot name if a container
+supplies one, and its active classes. Both names can match a type selector.
+The inspector lists matches for the node itself, not its painted parts.
+
+**Matched rules and inline values** runs from weakest to strongest. Each
+group names the interaction layer and origin. Within a normal layer the
+order is default, desktop, app, then inline. A hover group can therefore
+override an inline base value. App `!important` declarations come after
+the normal groups, followed by desktop `!important` declarations. One
+rule can appear twice if only some declarations are important.
+
+Look for the selector and its source, line and column. Typed token builders
+and inline values have no CSS location. **Overridden** means a later
+declaration replaced the whole value. **Partly overridden** names the
+fields it replaced. For example, a later `padding-left` can replace one
+side of `padding` without disturbing the other three.
+
+**Computed text** shows the current color, font families, size, weight,
+style and line height after inheritance. **Custom properties** shows the
+CSS values in scope after substitution. Each names the tree row that
+supplied it. For a token with an invalid desktop type, a typed Rust lookup
+can fall back even though CSS still sees the desktop value.
+
+### Desktop theme
+
+The inspector shows **Desktop theme** even with no node selected. It
+lists files in load order, including imports, and the last load's read,
+parse and cascade diagnostics. It includes diagnostics past the console
+warning limit and can gain new ones as you interact with the app.
+Reloading replaces the report. The web has no desktop theme loader.
+This report is separate from the app stylesheet watched on the Live tab.
+
+To keep the panel responsive when many rules repeat a long selector or
+path, each Styles and Desktop theme text block has a 64 KiB display
+budget. A notice at the end of a shortened block gives the total count.
+The complete records remain available with the `devtools` feature through
+`App::node_details(id)` in its `styles` field and `App::desktop_theme_status()`.
 
 ## Reactive
 

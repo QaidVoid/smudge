@@ -2,6 +2,9 @@
 mod desktop;
 #[path = "cascade/index.rs"]
 mod index;
+#[cfg(feature = "devtools")]
+#[path = "cascade/inspection.rs"]
+mod inspection;
 #[path = "cascade/matcher.rs"]
 mod matcher;
 #[path = "cascade/sharing.rs"]
@@ -225,6 +228,14 @@ impl Inline<'_> {
 /// The tree can retain selector metadata without a registered stylesheet.
 /// An installed sheet supplies the engine that consumes it.
 pub(crate) trait StyleEngine {
+    #[cfg(feature = "devtools")]
+    fn inspect<'a>(
+        &self,
+        id: WidgetId,
+        inline: Inline<'_>,
+        details: &mut crate::inspect::NodeStyles,
+        parent: &dyn Fn(WidgetId) -> Option<(Parent<'a>, Interaction)>,
+    );
     fn set_media_environment(&mut self, env: MediaEnvironment) -> bool;
     fn observes_motion(&self) -> bool;
     fn register_default(&mut self, sheet: Stylesheet) -> bool;
@@ -274,6 +285,17 @@ pub(crate) trait StyleEngine {
 }
 
 impl StyleEngine for Cascade {
+    #[cfg(feature = "devtools")]
+    fn inspect<'a>(
+        &self,
+        id: WidgetId,
+        inline: Inline<'_>,
+        details: &mut crate::inspect::NodeStyles,
+        parent: &dyn Fn(WidgetId) -> Option<(Parent<'a>, Interaction)>,
+    ) {
+        self.inspect_styles(id, inline, details, parent);
+    }
+
     fn set_media_environment(&mut self, env: MediaEnvironment) -> bool {
         let changed = self.index.set_media_environment(env);
         if changed {
