@@ -15,15 +15,16 @@ use crate::signal;
 use crate::virtual_list_keyed::{ListScroll, keyed};
 
 use smudge_core::element::{AnyElement, Element, IntoElement, Value, show};
-use smudge_core::geometry::{Color, Point, Size};
+use smudge_core::geometry::{Point, Size};
 use smudge_core::hot;
 use smudge_core::input::{Drag, Handled, Key, PointerButton};
 use smudge_core::paint::PaintOp;
 use smudge_core::path::Path;
 use smudge_core::reactive::{Memo, RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SortDirection};
-use smudge_core::style::{Align, Direction, EdgeValues, Justify, Length, WritingDirection, px};
-use smudge_core::theme::{ColorToken, ColorValue, SpaceToken, Spacing};
+use smudge_core::style::{
+    Align, Direction, EdgeValues, Edges, Justify, Length, WritingDirection, pct, px,
+};
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use smudge_core::window::Cursor;
 use smudge_text::{LabelExt, label};
@@ -97,8 +98,11 @@ pub struct TableView<K: Eq + Hash + Clone> {
 }
 
 impl<K: Eq + Hash + Clone + 'static> TableView<K> {
-    /// Returns the signal holding how wide every column is, so the
-    /// application can widen a column itself or persist the widths.
+    /// Returns the requested column widths, so the application can
+    /// change or persist them. A column keeps at least 16 logical
+    /// pixels on screen for sorting and resizing. A smaller request,
+    /// including zero, stays in the signal and is the starting width
+    /// of the next drag.
     pub fn widths(&self) -> RwSignal<Vec<f32>> {
         self.widths.clone()
     }
@@ -175,6 +179,19 @@ impl<K: Eq + Hash + Clone + 'static> IntoElement for TableView<K> {
 /// focused row, and the view is one Tab stop. The view reveals a focused
 /// row that lies outside the viewport by moving the body to it.
 ///
+/// The `table` has a `table-header` with a `table-header-cell` per column.
+/// Each cell has a `table-resize-handle` and a `table-heading` containing
+/// a `label` and, while sorted, a `table-sort-arrow` drawn in its `color`.
+/// Each mounted `table-row` contains a `table-cell` per column and matches
+/// `:selected` while selected. The body uses the parts of [`scroll`].
+/// Both body scroll views keep their content flush with the header.
+/// The table sets the scroll insets, column widths, [`ROW_HEIGHT`] and
+/// six-pixel resize targets inline. Each named cell sits in a fixed
+/// slot that clips excess padding. Use descendant selectors such as
+/// `table-row table-cell` for the cell's background and padding.
+/// Avoid changing the geometry in state rules or with
+/// `!important`, which can override inline styles.
+///
 /// A screen reader hears a table: the table reports how many rows and
 /// columns it holds, the ones off screen included, each mounted row its
 /// row index, and each cell its row and column index, and each sorted
@@ -183,6 +200,14 @@ impl<K: Eq + Hash + Clone + 'static> IntoElement for TableView<K> {
 /// A row's index and a cell's indexes are read when the row mounts, so a
 /// row that stays mounted while an edit reorders the rows keeps the index
 /// it was built with until its key leaves the window.
+///
+/// # Panics
+///
+/// Panics if called during thread shutdown after this thread's
+/// [`default_stylesheet`](crate::default_stylesheet) begins to be destroyed.
+/// In debug builds, indexing rows with duplicate keys also panics.
+///
+/// # Examples
 ///
 /// ```
 /// use std::rc::Rc;
@@ -327,9 +352,8 @@ where
         let direction = signal(WritingDirection::LeftToRight);
         let offset_direction = direction.clone();
         let resize_direction = direction.clone();
-        Element::new(TableHeader(direction))
-            .row()
-            .shrink(0.0)
+        table_strip(Element::new(TableHeader(direction)))
+            .style_name("table-header")
             // The titles slide sideways under an offset scope, the way the
             // body's scroll view moves its content, so a scroll repaints
             // neither the header's cells nor the body's rows. The offset is
@@ -373,23 +397,16 @@ where
                 .iter()
                 .enumerate()
                 .map(|(column_index, column)| {
-                    let cell_widths = widths.clone();
                     let content: AnyElement = cell(item, column_index).into_any();
-                    panel()
+                    cell_slot(column_index, &widths)
                         .role(Role::Cell)
                         .accessible_row_index(row_index)
                         .accessible_column_index(column_index)
-                        .width(move || px(cell_widths.with(|all| all[column_index])))
-                        .height(px(ROW_HEIGHT))
-                        .shrink(0.0)
-                        .clip(true)
-                        // Every cell insets its content, so an end-aligned
-                        // column never butts its text against the one that
-                        // follows it.
-                        .padding_xy(Spacing::xy(SpaceToken::MEDIUM, px(0.0)))
-                        .justify_content(justify(column.alignment))
-                        .align_items(Align::Center)
-                        .child(content)
+                        .child(
+                            cell_box(column.alignment)
+                                .style_name("table-cell")
+                                .child(content),
+                        )
                 })
                 .collect::<Vec<_>>();
             table_row(&row_state, indexed, cells)
@@ -397,16 +414,17 @@ where
         false,
         Some(ListScroll::with_signals(offset.clone(), visible.clone())),
         None,
-    )
+    );
     // The body's list fills the view it sits in: the view stretches its
     // content box to its own height, so the list keeps the vertical scroll
     // and the view keeps the sideways one. A view that scrolled both ways
     // would lay its content out at the content's own height instead, and
     // the list inside it would have no height to keep.
-    .grow(1.0)
-    // A focus the framework moves, such as Tab, writes the offset the list
-    // scrolls with, so a focused row at the edge pulls the body to it.
-    .on_reveal(move |revealed| offset.set(revealed.y));
+    let list = table_origin(list)
+        .grow(1.0)
+        // A focus the framework moves, such as Tab, writes the offset the list
+        // scrolls with, so a focused row at the edge pulls the body to it.
+        .on_reveal(move |revealed| offset.set(revealed.y));
 
     TableView {
         widths,
@@ -415,6 +433,8 @@ where
         focused,
         multiple,
         content: panel()
+            .style_name("table")
+            .default_stylesheet(crate::default_stylesheet())
             .column()
             .role(Role::Table)
             // One Tab stop: the rows collapse into it, and Tab re-enters on
@@ -431,12 +451,69 @@ where
                     .child(header),
             )
             .child(
-                scroll(list)
+                table_origin(scroll(list))
                     .axis(ScrollAxis::Horizontal)
                     .horizontal_offset(horizontal)
                     .grow(1.0),
             ),
     }
+}
+
+/// The header follows the body's scroll offset, not any extra space
+/// around the rows or inside either of the body's scroll views.
+fn table_origin<W: Widget>(element: Element<W>) -> Element<W> {
+    element
+        .padding(px(0.0))
+        .margin(px(0.0))
+        .border(0.0)
+        .inset(Edges::all(Length::Auto))
+        .justify_content(Justify::Start)
+}
+
+/// Header and body measure each column from the same origin. Space between
+/// their cells would put the resize targets out of line with the rows.
+fn table_strip<W: Widget>(element: Element<W>) -> Element<W> {
+    table_origin(element)
+        .row()
+        .gap(Size::default())
+        .height(px(ROW_HEIGHT))
+        .min_height(px(ROW_HEIGHT))
+        .max_height(px(ROW_HEIGHT))
+        .shrink(0.0)
+}
+
+/// Reserve ten logical pixels beside the grip so a press can still
+/// sort the column when its requested width reaches zero.
+fn slot_width(requested: f32) -> f32 {
+    requested.max(RESIZE_ZONE + 10.0)
+}
+
+/// A padded box cannot shrink below its insets. Keep the accessible
+/// bounds and the column stride on a separate, unpadded slot.
+fn cell_slot(index: usize, widths: &RwSignal<Vec<f32>>) -> Element<Panel> {
+    let widths = widths.clone();
+    panel()
+        .width(move || px(widths.with(|all| slot_width(all[index]))))
+        .height(px(ROW_HEIGHT))
+        .shrink(0.0)
+        .clip(true)
+}
+
+fn cell_box(alignment: Align) -> Element<Panel> {
+    panel()
+        .width(pct(100.0))
+        .min_width(Length::Auto)
+        .max_width(Length::Auto)
+        .height(px(ROW_HEIGHT))
+        .min_height(px(ROW_HEIGHT))
+        .max_height(px(ROW_HEIGHT))
+        .basis(Length::Auto)
+        .grow(0.0)
+        .shrink(0.0)
+        .margin(px(0.0))
+        .border(0.0)
+        .inset(Edges::all(Length::Auto))
+        .justify_content(justify(alignment))
 }
 
 struct TableHeader(RwSignal<WritingDirection>);
@@ -489,8 +566,6 @@ where
     let index = indexed.index;
     let selected_key = indexed.key.clone();
     let selected_signal = state.selection.clone();
-    let fill_signal = selected_signal.clone();
-    let fill_key = selected_key.clone();
     let press_key = indexed.key.clone();
     let press_anchor = Rc::clone(&state.anchor);
     let press_signal = state.selection.clone();
@@ -511,19 +586,11 @@ where
     let count_rows = state.current_rows.clone();
     let page_visible = state.visible.clone();
 
-    row()
+    table_strip(panel())
+        .style_name("table-row")
         .role(Role::Row)
         .accessible_row_index(index)
         .accessible_selected(move || selected_signal.with(|set| set.contains(&selected_key)))
-        .background(move || {
-            if fill_signal.with(|set| set.contains(&fill_key)) {
-                ColorValue::Token(ColorToken::SURFACE_SELECTED)
-            } else {
-                ColorValue::Literal(Color::TRANSPARENT)
-            }
-        })
-        .height(px(ROW_HEIGHT))
-        .shrink(0.0)
         .focusable()
         .focus_when(move || when_signal.with(|held| held.as_ref() == Some(&when_key)))
         .on_focus(move |gained| {
@@ -635,12 +702,11 @@ fn header_cell(
     let sortable = column.sortable;
     let min_width = column.min_width;
     let title = column.title.clone();
-    let cell_widths = widths.clone();
     let press_sort = sort.clone();
     let shown_sort = sort.clone();
     let cell_sort = sort.clone();
     let arrow_sort = sort.clone();
-    panel()
+    let slot = cell_slot(index, widths)
         .role(Role::ColumnHeader)
         .accessible_column_index(index)
         .accessible_sort_direction(move || {
@@ -651,12 +717,6 @@ fn header_cell(
                     .map(|(_, way)| *way)
             })
         })
-        .width(move || px(cell_widths.with(|all| all[index])))
-        .height(px(ROW_HEIGHT))
-        .shrink(0.0)
-        .padding_xy(Spacing::xy(SpaceToken::MEDIUM, px(0.0)))
-        .justify_content(justify(column.alignment))
-        .align_items(Align::Center)
         .on_press(move || {
             if !sortable {
                 return;
@@ -673,14 +733,12 @@ fn header_cell(
                     Some((index, SortDirection::Ascending))
                 };
             });
-        })
+        });
+    let face = cell_box(column.alignment)
+        .style_name("table-header-cell")
         .child(
             row()
-                .gap(Size {
-                    width: 4.0,
-                    height: 0.0,
-                })
-                .align_items(Align::Center)
+                .style_name("table-heading")
                 .child(label(title).max_lines(Some(1)))
                 .child(show(
                     move || {
@@ -700,7 +758,8 @@ fn header_cell(
                     },
                 )),
         )
-        .child(resize_strip(index, widths, min_width, direction))
+        .child(resize_strip(index, widths, min_width, direction));
+    slot.child(face)
 }
 
 /// Draws the triangle that points the way the column sorts.
@@ -739,10 +798,7 @@ fn sort_arrow(direction: impl Fn() -> Option<SortDirection> + 'static) -> Elemen
         };
         painter.fill(&Path::polygon(points), painter.color());
     })
-    .text_color(ColorToken::TEXT)
-    .width(px(9.0))
-    .height(px(9.0))
-    .shrink(0.0)
+    .style_name("table-sort-arrow")
 }
 
 /// Builds the strip at a header cell's inline end edge that drags the column's
@@ -757,17 +813,26 @@ fn resize_strip(
     let down_start = Rc::clone(&start);
     let drag_widths = widths.clone();
     let down_widths = widths.clone();
+    let strip_widths = widths.clone();
     let direction = direction.clone();
     panel()
+        .style_name("table-resize-handle")
         .absolute()
-        .inset(EdgeValues::Logical {
-            start: Length::Auto,
-            end: px(0.0),
+        .inset(move || EdgeValues::Logical {
+            start: px(strip_widths.with(|all| slot_width(all[index]) - RESIZE_ZONE)),
+            end: Length::Auto,
             top: px(0.0),
             bottom: px(0.0),
         })
         .width(px(RESIZE_ZONE))
+        .min_width(px(RESIZE_ZONE))
+        .max_width(px(RESIZE_ZONE))
         .height(px(ROW_HEIGHT))
+        .min_height(px(ROW_HEIGHT))
+        .max_height(px(ROW_HEIGHT))
+        .margin(px(0.0))
+        .padding(px(0.0))
+        .border(0.0)
         .shrink(0.0)
         .cursor(Cursor::ColumnResize)
         // The strip takes the press so a release over it never runs the

@@ -8,13 +8,11 @@ use std::hash::Hash;
 use std::rc::Rc;
 
 use smudge_core::element::{AnyElement, Element, IntoElement, Value};
-use smudge_core::geometry::Color;
 use smudge_core::hot;
 use smudge_core::input::{Handled, Key};
 use smudge_core::reactive::{Memo, RwSignal, prelude::*};
 use smudge_core::semantics::Role;
 use smudge_core::style::{Direction, Length};
-use smudge_core::theme::{ColorToken, ColorValue};
 use smudge_core::widget::{Panel, panel};
 
 use crate::signal;
@@ -172,6 +170,10 @@ impl<K: Eq + Hash + Clone + 'static> IntoElement for TreeView<K> {
 /// The whole tree takes one Tab stop, which lands on the row with the
 /// roving focus, or the picked one, or the first.
 ///
+/// The `tree` uses the parts of [`scroll`](crate::scroll()). Each mounted
+/// `tree-item` matches `:selected` while picked and `:expanded` while open.
+/// The content that `row` supplies keeps its own style names.
+///
 /// A screen reader hears a tree of tree items: each mounted row reports
 /// its level from one, its place among its siblings and how many siblings
 /// it has, and the tree reports how many rows the tree shows, the ones
@@ -185,6 +187,14 @@ impl<K: Eq + Hash + Clone + 'static> IntoElement for TreeView<K> {
 /// row; its expanded and picked state follow their signals while it stays
 /// mounted. The node type must be [`Clone`], because a walk copies every
 /// node it visits out of the lists `roots` and `children` hand back.
+///
+/// # Panics
+///
+/// Panics if called during thread shutdown after this thread's
+/// [`default_stylesheet`](crate::default_stylesheet) begins to be destroyed.
+/// In debug builds, indexing rows with duplicate keys also panics.
+///
+/// # Examples
 ///
 /// ```
 /// use std::rc::Rc;
@@ -273,8 +283,6 @@ where
 
         let picked = rows_selected.clone();
         let pick_key = item_key.clone();
-        let fill_picked = rows_selected.clone();
-        let fill_key = item_key.clone();
         let open = rows_expanded.clone();
         let open_key = item_key.clone();
         let held = rows_focused.clone();
@@ -291,19 +299,13 @@ where
         let arrow_focused_2 = rows_focused.clone();
 
         panel()
+            .style_name("tree-item")
             .role(Role::TreeItem)
             .accessible_level(visible.depth + 1)
             .accessible_position(visible.sibling_index)
             .accessible_set_size(visible.siblings)
             .accessible_expanded(move || open.with(|set| set.contains(&open_key)))
             .accessible_selected(move || picked.with(|pick| pick.as_ref() == Some(&pick_key)))
-            .background(move || {
-                if fill_picked.with(|pick| pick.as_ref() == Some(&fill_key)) {
-                    ColorValue::Token(ColorToken::SURFACE_SELECTED)
-                } else {
-                    ColorValue::Literal(Color::TRANSPARENT)
-                }
-            })
             .focusable()
             .focus_when(move || held.with(|held| held.as_ref() == Some(&held_key)))
             .on_focus(move |gained| {
@@ -387,6 +389,8 @@ where
         expanded: expanded.clone(),
         selected: selected.clone(),
         content: panel()
+            .style_name("tree")
+            .default_stylesheet(crate::default_stylesheet())
             .column()
             .role(Role::Tree)
             .accessible_set_size(move || flat.with(|flat| flat.0.len()))

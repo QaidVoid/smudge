@@ -62,6 +62,13 @@ const OVERSCAN: usize = 4;
 /// `row_height` must be positive and finite. Anything else mounts no rows,
 /// and a list built that way shows an empty view.
 ///
+/// # Panics
+///
+/// Panics if called during thread shutdown after this thread's
+/// [`default_stylesheet`](crate::default_stylesheet) begins to be destroyed.
+///
+/// # Examples
+///
 /// ```
 /// use smudge_core::reactive::{RwSignal, prelude::*};
 /// use smudge_core::style::px;
@@ -93,6 +100,13 @@ pub fn virtual_list<E: IntoElement>(
 /// moves. Give the returned view a bounded width and height.
 ///
 /// Do not replace the axis or the vertical offset using [`ScrollExt`].
+///
+/// # Panics
+///
+/// Panics if called during thread shutdown after this thread's
+/// [`default_stylesheet`](crate::default_stylesheet) begins to be destroyed.
+///
+/// # Examples
 ///
 /// ```
 /// use smudge_core::style::px;
@@ -205,6 +219,13 @@ impl LineHeights {
 /// Build the list under a reactive owner. It owns its scroll axes and
 /// vertical offset. Each `row` gets its zero-based index and stays mounted
 /// until it leaves the window, so make changing row content reactive.
+///
+/// # Panics
+///
+/// Panics if called during thread shutdown after this thread's
+/// [`default_stylesheet`](crate::default_stylesheet) begins to be destroyed.
+///
+/// # Examples
 ///
 /// ```
 /// use smudge_core::reactive::{RwSignal, prelude::*};

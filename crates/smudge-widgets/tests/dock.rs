@@ -11,6 +11,7 @@ use smudge_core::input::{Handled, InputEvent, Key, Modifiers};
 use smudge_core::reactive::{Owner, RwSignal, prelude::*};
 use smudge_core::semantics::{Politeness, Role, SemanticsNode};
 use smudge_core::style::{Direction, WritingDirection, pct, px};
+use smudge_core::stylesheet::Stylesheet;
 use smudge_core::theme::{ColorToken, Theme};
 use smudge_core::widget::panel;
 use smudge_test::{FrameReport, Harness};
@@ -2688,4 +2689,178 @@ fn a_four_field_positional_legacy_split_keeps_its_wire_order() -> Result<(), ser
     assert!(!inline_order);
     assert_eq!(ratio, 0.3);
     Ok(())
+}
+
+#[test]
+fn dock_styles_follow_the_selected_tab_and_its_retained_panel() {
+    let (mut harness, model) = banded(480.0, 240.0);
+    model.set(layout(&["One", "Two"], "One"));
+    let sheet = Stylesheet::parse(
+        "tabs.css",
+        "
+        dock { border: 3px solid #113355; }
+        dock-strip { background: #224466; }
+        dock-tab { border-color: #335577; }
+        dock-tab:selected { border-color: #446688; }
+        dock-tab > label { color: #ff00ff; }
+        dock-close { background: #557799; }
+        dock-panel { background: #6688aa; }
+    ",
+    );
+    assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+    harness.app().add_stylesheet(sheet);
+    harness.settle();
+    assert_shade(&harness, (1, 100), [0x11, 0x33, 0x55, 255]);
+    assert_shade(&harness, (400, 16), [0x22, 0x44, 0x66, 255]);
+    for selected in ["One", "Two"] {
+        if selected == "Two" {
+            press_tab(&mut harness, selected);
+        }
+        for key in ["One", "Two"] {
+            let tab = named(&mut harness, Role::Tab, key).bounds;
+            let close = named(&mut harness, Role::Button, &format!("Close {key}")).bounds;
+            let border = if key == selected {
+                [0x44, 0x66, 0x88, 255]
+            } else {
+                [0x33, 0x55, 0x77, 255]
+            };
+            assert_shade(&harness, (tab.x0 as u32 + 4, tab.y1 as u32 - 1), border);
+            assert_shade(
+                &harness,
+                (close.x0 as u32 + 1, close.y0 as u32 + 1),
+                [0x55, 0x77, 0x99, 255],
+            );
+            assert!(
+                (tab.y0 as u32..tab.y1 as u32).any(|y| {
+                    (tab.x0 as u32..close.x0 as u32).any(|x| {
+                        harness
+                            .pixel(x, y)
+                            .is_some_and(|[r, g, b, _]| r.min(b).saturating_sub(g) > 100)
+                    })
+                }),
+                "the title of {key} uses the app's ink"
+            );
+        }
+        let panel = named(&mut harness, Role::TabPanel, selected);
+        let at = middle(&panel);
+        assert_shade(
+            &harness,
+            (at.x as u32, at.y as u32),
+            [0x66, 0x88, 0xaa, 255],
+        );
+        harness.assert_matches_full_repaint();
+    }
+}
+
+#[test]
+fn dock_drag_feedback_and_floating_chrome_take_their_own_app_colors() {
+    let (mut harness, model) = banded(480.0, 240.0);
+    let sheet = Stylesheet::parse(
+        "drag.css",
+        "
+        dock-drag-preview { background: #112299; }
+        dock-drop-zone { background: #224488; opacity: 1; }
+        dock-floating { border: 4px solid #336677; }
+        dock-grip { background: #448866; }
+    ",
+    );
+    assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+    harness.app().add_stylesheet(sheet);
+    harness.settle();
+    let from = tab_center(&mut harness, "One");
+    hold(&mut harness, from, Point { x: 330.0, y: 120.0 });
+    harness.settle();
+    let title = harness
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.role == Role::Label && node.value.as_deref() == Some("One"))
+        .expect("the preview shows its title");
+    assert_shade(
+        &harness,
+        (title.bounds.x0 as u32 - 4, middle(&title).y as u32),
+        [0x11, 0x22, 0x99, 255],
+    );
+    assert_shade(&harness, (420, 170), [0x22, 0x44, 0x88, 255]);
+    harness.assert_matches_full_repaint();
+    harness.press_key(Key::Escape);
+    harness.button_up(Point { x: 330.0, y: 120.0 });
+    harness.settle();
+    model.set(floating_at("One", Rect::new(70.0, 45.0, 298.0, 215.0)));
+    harness.settle();
+    let frame = named(&mut harness, Role::Group, "One").bounds;
+    let (x, y) = (frame.x0 as u32, frame.y0 as u32);
+    assert_shade(&harness, (x + 2, y + 60), [0x33, 0x66, 0x77, 255]);
+    assert_shade(&harness, (x + 11, y + 11), [0x44, 0x88, 0x66, 255]);
+    harness.assert_matches_full_repaint();
+}
+
+fn tall_strip(direction: WritingDirection) -> (Harness, RwSignal<DockLayout>) {
+    let model = RwSignal::new(layout(&["One", "Two"], "One"));
+    let mut harness = window(model.clone(), Builds::default());
+    harness.app().set_writing_direction(direction);
+    harness.app().set_color_scheme(Some(ColorScheme::Light));
+    let sheet = Stylesheet::parse(
+        "dock.css",
+        "
+        dock-strip { min-height: 60px; background: #113355; }
+        dock-drop-zone { background: #aaccee; opacity: 1; }
+    ",
+    );
+    assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+    harness.app().add_stylesheet(sheet);
+    harness.frame();
+    assert_eq!(named(&mut harness, Role::TabPanel, "One").bounds.y0, 60.0);
+    (harness, model)
+}
+
+#[test]
+fn a_drop_on_the_empty_tail_of_a_taller_strip_does_not_split_the_group() {
+    for direction in [WritingDirection::LeftToRight, WritingDirection::RightToLeft] {
+        let (mut harness, model) = tall_strip(direction);
+        let initial = model.get();
+        let from = tab_center(&mut harness, "One");
+        let tail = Point { x: 240.0, y: 50.0 };
+        assert_shade(&harness, (240, 50), [0x11, 0x33, 0x55, 255]);
+        hold(&mut harness, from, tail);
+        assert_shade(&harness, (200, 100), [255, 255, 255, 255]);
+        harness.button_up(tail);
+        harness.settle();
+        assert_eq!(model.get(), initial);
+        harness.assert_matches_full_repaint();
+    }
+}
+
+#[test]
+fn the_preview_and_drop_follow_the_panel_edge_when_the_strip_grows_during_a_drag() {
+    for direction in [WritingDirection::LeftToRight, WritingDirection::RightToLeft] {
+        let (mut harness, model) = tall_strip(direction);
+        let mut expected = model.get();
+        let from = tab_center(&mut harness, "One");
+        let at = Point { x: 240.0, y: 100.0 };
+        hold(&mut harness, from, at);
+        assert_shade(&harness, (200, 50), [0x11, 0x33, 0x55, 255]);
+        assert_shade(&harness, (200, 60), [0xaa, 0xcc, 0xee, 255]);
+        assert_shade(&harness, (200, 180), [0xaa, 0xcc, 0xee, 255]);
+        let sheet = Stylesheet::parse(
+            "taller.css",
+            "dock-strip { min-height: 72px; margin-bottom: 12px; }",
+        );
+        assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+        harness.app().add_stylesheet(sheet);
+        harness.frame();
+        assert_shade(&harness, (200, 71), [204, 204, 204, 255]);
+        assert_shade(&harness, (200, 78), [255, 255, 255, 255]);
+        assert_shade(&harness, (200, 84), [0xaa, 0xcc, 0xee, 255]);
+        assert_shade(&harness, (200, 180), [255, 255, 255, 255]);
+        harness.assert_matches_full_repaint();
+        harness.button_up(at);
+        harness.settle();
+        expected
+            .move_panel("One", &[], Zone::Top)
+            .expect("both panels exist");
+        assert_eq!(model.get(), expected);
+        assert!(!harness.app().needs_frame());
+        assert!(!harness.frame().layout_ran);
+    }
 }

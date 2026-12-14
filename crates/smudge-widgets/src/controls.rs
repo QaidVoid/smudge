@@ -250,7 +250,7 @@ pub fn slider(value: RwSignal<f64>, range: RangeInclusive<f64>, step: f64) -> El
         value,
         range,
         step,
-        Some(crate::signal(WritingDirection::LeftToRight)),
+        None,
         panel()
             .absolute()
             .inset(Edges {
@@ -269,20 +269,38 @@ pub fn slider(value: RwSignal<f64>, range: RangeInclusive<f64>, step: f64) -> El
     )
 }
 
-/// Creates a [`slider`] that paints `track` where the slider paints its
-/// track and fill.
-///
-/// The track lies where the slider's own would, between the thumb's two
-/// resting places, and it fills that rectangle. Everything else is the
-/// slider's: the thumb, the keys, the pointer and what a screen reader
-/// hears.
+/// The slider content box and the gradient painted inside it, in the
+/// same coordinates. The thumb's left edge trails its center by half a thumb.
+#[derive(Clone, Copy, Default)]
+struct GradientLane {
+    content: Rect,
+    image: Rect,
+}
+
+impl GradientLane {
+    fn start_shift(self) -> f32 {
+        self.image.x0 - self.content.x0 - TRACK_INSET
+    }
+}
+
+/// Creates a physical left-to-right slider for the color picker. The
+/// in-flow child measures the exact content box the image stretches over.
+/// The thumb remains a sibling of the track, clear of its clipping.
 pub(crate) fn slider_with_track(
     value: RwSignal<f64>,
     range: RangeInclusive<f64>,
     step: f64,
-    track: impl IntoElement,
+    track: Element<impl Widget>,
 ) -> Element<SliderArea> {
-    slider_on_track(value, range, step, None, track)
+    let gradient = crate::signal(GradientLane::default());
+    let measured = gradient.clone();
+    let track = track.child(
+        panel()
+            .width(pct(100.0))
+            .height(pct(100.0))
+            .on_layout(move |rect| measured.update(|g| g.image = rect)),
+    );
+    slider_on_track(value, range, step, Some(gradient), track)
 }
 
 /// Keeps the track and thumb lane out of flow so other children neither
@@ -290,18 +308,37 @@ pub(crate) fn slider_with_track(
 /// the content box, but percentage sizes would include the padding.
 fn slider_content(
     geometry: RwSignal<Track>,
+    gradient: Option<RwSignal<GradientLane>>,
     track: impl IntoElement,
     lane: Element<Panel>,
 ) -> Element<Panel> {
-    panel()
+    let frame = panel()
         .absolute()
         .size(move || geometry.get().size)
-        .child(track)
-        .child(lane.absolute().inset(EdgeValues::Logical {
-            start: px(0.0),
-            end: px(2.0 * TRACK_INSET),
-            top: px(0.0),
-            bottom: px(0.0),
+        .child(track);
+    let inset = EdgeValues::Logical {
+        start: px(0.0),
+        end: px(2.0 * TRACK_INSET),
+        top: px(0.0),
+        bottom: px(0.0),
+    };
+    let Some(gradient) = gradient else {
+        return frame.child(lane.absolute().inset(inset));
+    };
+    let measured = gradient.clone();
+    frame
+        .on_layout(move |rect| measured.update(|g| g.content = rect))
+        .child(lane.absolute().inset(move || {
+            let g = gradient.get();
+            if g.image.is_empty() {
+                return inset;
+            }
+            EdgeValues::Physical(Edges {
+                left: px(g.start_shift()),
+                right: px(g.content.x1 - g.image.x1 + TRACK_INSET),
+                top: px(g.image.y0 - g.content.y0 + g.image.height() / 2.0 - TRACK_INSET),
+                bottom: px(0.0),
+            })
         }))
 }
 
@@ -310,9 +347,12 @@ fn slider_on_track(
     value: RwSignal<f64>,
     range: RangeInclusive<f64>,
     step: f64,
-    direction: Option<RwSignal<WritingDirection>>,
+    gradient: Option<RwSignal<GradientLane>>,
     track_element: impl IntoElement,
 ) -> Element<SliderArea> {
+    let direction = gradient
+        .is_none()
+        .then(|| crate::signal(WritingDirection::LeftToRight));
     let step = step.abs();
     let track = crate::signal(Track::default());
     let (pointer_direction, key_direction, thumb_direction) =
@@ -322,13 +362,24 @@ fn slider_on_track(
 
     let set_at = {
         let (value, range, track) = (value.clone(), range.clone(), track.clone());
+        let gradient = gradient.clone();
         move |x: f32| {
             let track = track.get();
-            let across = track.length();
+            let (position, across) = if let Some(measured) = &gradient {
+                let g = measured.get();
+                if g.image.is_empty() {
+                    return;
+                }
+                (x - track.start - g.start_shift(), g.image.width())
+            } else {
+                (
+                    track.along(x, slider_direction(&pointer_direction)),
+                    track.length(),
+                )
+            };
             if across <= 0.0 {
                 return;
             }
-            let position = track.along(x, slider_direction(&pointer_direction));
             let fraction = f64::from((position / across).clamp(0.0, 1.0));
             let (min, max) = (*range.start(), *range.end());
             let next = snap(min + fraction * (max - min), &range, step);
@@ -393,6 +444,7 @@ fn slider_on_track(
         })
         .child(slider_content(
             geometry,
+            gradient,
             track_element,
             // The thumb moves along a lane as long as the track, so its middle sits
             // over the track's point for the value.
@@ -753,6 +805,7 @@ impl IntoElement for RangeSlider {
         })
         .child(slider_content(
             track,
+            None,
             panel()
                 .absolute()
                 .inset(Edges {

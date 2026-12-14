@@ -191,6 +191,22 @@ fn stylesheets() {
 }
 
 #[test]
+fn scoped_scrollbar() {
+    use smudge::core::stylesheet::Stylesheet;
+    use smudge::prelude::*;
+
+    let names = ["notes.md", "outline.md", "tasks.md"];
+    let files = scroll(column().children(names.map(label)))
+        .class("files")
+        .height(px(36.0));
+    let sheet = Stylesheet::parse(
+        "files.css",
+        "scroll-view.files > scrollbar.vertical > scrollbar-thumb { background-color: #1764b0; }",
+    );
+    assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+}
+
+#[test]
 fn parts() {
     use smudge::core::stylesheet::Stylesheet;
     use smudge::prelude::*;

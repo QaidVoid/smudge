@@ -917,3 +917,60 @@ fn groups_a_list_leaves_open_still_draw_their_inner_pixels() {
 #[cfg(not(target_family = "wasm"))]
 #[path = "band_tests.rs"]
 mod bands;
+
+#[test]
+fn fresh_and_resized_surfaces_are_isolated_before_and_after_partial_damage() {
+    let mut existing = CpuRenderer::new(4, 4);
+    render(&mut existing, &DisplayList::new(), &[surface(4)], 1.0);
+    let transparent_png = CpuRenderer::new(4, 4).encode_png();
+    let mut next = CpuRenderer::new(4, 4);
+    render(&mut next, &DisplayList::new(), &[surface(4)], 1.0);
+    drop(next);
+
+    let mut next = CpuRenderer::new(4, 4);
+    assert_eq!(next.encode_png(), transparent_png);
+    let list = DisplayList::new();
+    let externals = ExternalTable::default();
+    let partial = FrameOutput {
+        list: &list,
+        externals: &externals,
+        damage: &[PixelRect {
+            x: 1,
+            y: 2,
+            width: 1,
+            height: 1,
+        }],
+        full: true,
+        clear_color: Color::rgba(67, 77, 87, 128),
+        scale: 1.0,
+    };
+    next.render(&FrameOutput {
+        damage: &[],
+        ..partial
+    });
+    assert_eq!(next.pixels(), &[0; 64]);
+    next.render(&partial);
+    let mut expected = [0u8; 64];
+    expected[36..40].copy_from_slice(&[34, 39, 44, 128]);
+    assert_eq!(next.pixels(), expected);
+    next.render(&FrameOutput {
+        damage: &[surface(4)],
+        full: false,
+        clear_color: Color::TRANSPARENT,
+        ..partial
+    });
+    assert_eq!(next.pixels(), &[0; 64]);
+    for size in [2, 9, 4] {
+        next.resize(size, size);
+        assert_eq!(next.pixels(), vec![0; size as usize * size as usize * 4]);
+        render(&mut next, &list, &[surface(size)], 1.0);
+        assert!(next.pixels().iter().all(|&byte| byte == 255));
+    }
+    for (width, height) in [(0, 3), (3, 0), (u32::MAX, 1)] {
+        next.resize(width, height);
+        assert_eq!((next.width(), next.height()), (0, 0));
+        assert!(next.pixels().is_empty());
+        assert!(next.encode_png().is_empty());
+    }
+    assert_eq!(existing.pixels(), &[255; 64]);
+}

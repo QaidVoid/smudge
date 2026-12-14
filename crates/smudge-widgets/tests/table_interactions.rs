@@ -13,6 +13,7 @@ use smudge_core::input::{InputEvent, Key, Modifiers};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode, SortDirection};
 use smudge_core::style::{Align, px};
+use smudge_core::stylesheet::Stylesheet;
 use smudge_core::theme::ColorScheme;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
@@ -43,6 +44,10 @@ struct Signals {
 /// Name, 180 wide with a minimum of 80 and sortable, and Size, 80 wide
 /// with a minimum of 40.
 fn interactions_window() -> (Harness, Signals) {
+    window_with_size_column(Column::new("Size", 80.0, 40.0, Align::Start, false))
+}
+
+fn window_with_size_column(size: Column) -> (Harness, Signals) {
     TextSystem::bundled_only().install();
     let rows: RwSignal<Rc<[u64]>> = RwSignal::new(Rc::from((0..ROWS).collect::<Vec<_>>()));
     let stash: Rc<RefCell<Option<Signals>>> = Rc::new(RefCell::new(None));
@@ -51,10 +56,7 @@ fn interactions_window() -> (Harness, Signals) {
         let stash = Rc::clone(&stash);
         move || {
             let view = table(
-                [
-                    Column::new("Name", 180.0, 80.0, Align::Start, true),
-                    Column::new("Size", 80.0, 40.0, Align::Start, false),
-                ],
+                [Column::new("Name", 180.0, 80.0, Align::Start, true), size],
                 move || rows.get().clone(),
                 |row| *row,
                 |row, column_index| {
@@ -535,4 +537,137 @@ fn a_sorted_table_with_a_selected_row_in_the_light_theme() {
     harness.settle();
     harness.frame();
     insta::assert_binary_snapshot!(".png", harness.png());
+}
+
+#[test]
+fn table_constraints_keep_header_and_body_aligned_across_a_resize() {
+    let (mut view, state) = interactions_window();
+    let sheet = Stylesheet::parse(
+        "columns.css",
+        "
+        table-header-cell { min-width: 200px; padding: 0 20px; }
+        table-cell { max-width: 90px; padding: 0 12px; }
+        table-header { padding: 0 4px; }
+        table-row { min-height: 42px; gap: 10px; justify-content: end; }
+        scroll-view { padding: 0 8px; justify-content: end; }
+        ",
+    );
+    assert!(sheet.diagnostics().is_empty());
+    view.app().add_stylesheet(sheet);
+    view.settle();
+    for width in [180.0, 190.0] {
+        state.widths.update(|all| all[0] = width);
+        view.settle();
+        let header = with_role(&mut view, Role::ColumnHeader);
+        let body = with_role(&mut view, Role::Cell);
+        assert_eq!(header[1].bounds.x0, width);
+        assert_eq!(body[1].bounds.x0, width);
+        let rows = with_role(&mut view, Role::Row);
+        assert_eq!(rows[1].bounds.y0 - rows[0].bounds.y0, 28.0);
+        view.assert_matches_full_repaint();
+    }
+    state.widths.update(|all| all[1] = 180.0);
+    view.settle();
+    view.event(InputEvent::Wheel {
+        delta: Point { x: 45.0, y: 0.0 },
+    });
+    view.settle();
+    for role in [Role::ColumnHeader, Role::Cell] {
+        assert_eq!(with_role(&mut view, role)[1].bounds.x0, 145.0);
+    }
+    view.assert_matches_full_repaint();
+}
+
+#[test]
+fn a_themed_resize_handle_leaves_the_rest_of_the_header_clickable() {
+    let (mut view, state) = interactions_window();
+    let sheet = Stylesheet::parse(
+        "handle.css",
+        "table > scroll-view { padding-left: 8px; }
+         table-header-cell { border-width: 2px; }
+         table-resize-handle { min-width: 36px; margin: 2px; background: #ff00ff; }",
+    );
+    assert!(sheet.diagnostics().is_empty());
+    view.app().add_stylesheet(sheet);
+    view.settle();
+    view.click(Point { x: 160.0, y: 14.0 });
+    view.settle();
+    assert_eq!(state.sort.get(), Some((0, SortDirection::Ascending)));
+    assert_eq!(view.pixel(174, 14), Some([255, 0, 255, 255]));
+    assert_ne!(view.pixel(173, 14), Some([255, 0, 255, 255]));
+    view.button_down(Point { x: 175.0, y: 14.0 });
+    view.move_to(Point { x: 185.0, y: 14.0 });
+    view.button_up(Point { x: 185.0, y: 14.0 });
+    view.settle();
+    assert_eq!(state.widths.get()[0], 190.0);
+    assert_eq!(with_role(&mut view, Role::Cell)[1].bounds.x0, 190.0);
+    assert_eq!(state.sort.get(), Some((0, SortDirection::Ascending)));
+    view.assert_matches_full_repaint();
+}
+
+#[test]
+fn a_column_narrowed_to_zero_keeps_its_sort_and_resize_targets() {
+    use smudge_core::style::WritingDirection;
+
+    for rtl in [false, true] {
+        for minimum in [0.0, 3.0] {
+            let (mut view, state) =
+                window_with_size_column(Column::new("Size", 80.0, minimum, Align::Start, true));
+            if rtl {
+                view.app()
+                    .set_writing_direction(WritingDirection::RightToLeft);
+                view.settle();
+            }
+            let along = |dx: f32| if rtl { -dx } else { dx };
+            let edge = |view: &mut Harness| {
+                let header = with_role(view, Role::ColumnHeader)[1].bounds;
+                let end = if rtl { header.x0 } else { header.x1 };
+                Point {
+                    x: end - along(2.0),
+                    y: 14.0,
+                }
+            };
+            let start = edge(&mut view);
+            let closed = Point {
+                x: start.x - along(100.0),
+                ..start
+            };
+            view.button_down(start);
+            view.move_to(closed);
+            view.button_up(closed);
+            view.settle();
+            assert_eq!(state.widths.get(), [180.0, minimum]);
+            let header = with_role(&mut view, Role::ColumnHeader)[1].bounds;
+            let cell = with_role(&mut view, Role::Cell)[1].bounds;
+            let inside = if rtl {
+                header.x1 - 5.0
+            } else {
+                header.x0 + 5.0
+            };
+            view.click(Point { x: inside, y: 14.0 });
+            view.settle();
+            assert_eq!(state.sort.get(), Some((1, SortDirection::Ascending)));
+            assert_eq!(header.width(), 16.0);
+            assert_eq!((cell.x0, cell.x1), (header.x0, header.x1));
+            let grip = edge(&mut view);
+            view.button_down(grip);
+            view.frame();
+            assert_eq!(state.widths.get(), [180.0, minimum]);
+            assert_eq!(edge(&mut view), grip);
+            let wider = Point {
+                x: grip.x + along(40.0),
+                ..grip
+            };
+            view.move_to(wider);
+            view.button_up(wider);
+            view.settle();
+            assert_eq!(state.widths.get(), [180.0, minimum + 40.0]);
+            assert_eq!(state.sort.get(), Some((1, SortDirection::Ascending)));
+            assert_eq!(
+                with_role(&mut view, Role::Cell)[1].bounds.width(),
+                minimum + 40.0
+            );
+            view.assert_matches_full_repaint();
+        }
+    }
 }

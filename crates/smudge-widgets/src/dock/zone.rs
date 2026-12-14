@@ -1,11 +1,10 @@
 use std::rc::Rc;
 
 use smudge_core::element::{AnyElement, IntoElement};
-use smudge_core::geometry::{Point, Size};
+use smudge_core::geometry::{Point, Rect, Size};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{EdgeValues, Edges, Length};
-use smudge_core::theme::ColorToken;
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 
 use super::Zone;
@@ -20,34 +19,45 @@ const BAND_FLOOR: f32 = 24.0;
 /// group.
 const BAND_CAP: f32 = 0.45;
 
-/// A group's size, measured when the group paints, for the zone logic and
-/// the highlight that follow it.
+/// The group and the start of the panel below its tab strip, measured in
+/// the same paint coordinates. Both hit testing and the preview use the
+/// panel boundary, including any extra space reserved by the strip's style.
 pub(super) struct Frame {
-    size: RwSignal<Size>,
+    bounds: RwSignal<Rect>,
+    /// The first row of panel content in paint coordinates.
+    pub(super) panel_top: RwSignal<f32>,
 }
 
 impl Frame {
-    /// Creates a frame that measures zero until its group first paints.
+    /// Creates an empty frame until the first layout pass.
     pub(super) fn new() -> Self {
         Self {
-            size: signal(Size::default()),
+            bounds: signal(Rect::default()),
+            panel_top: signal(0.0),
         }
+    }
+
+    fn geometry(&self) -> (Size, f32) {
+        let bounds = self.bounds.get();
+        let strip = (self.panel_top.get() - bounds.y0).clamp(0.0, bounds.height().max(0.0));
+        (bounds.size(), strip)
     }
 }
 
-/// Paints as a [`Panel`] while reporting the size of the group that carries
-/// it into a shared [`Frame`].
+/// A panel that reports its laid-out content to the drop zones before paint.
 pub(super) struct GroupFrame {
-    /// Receives the size of the group this widget paints in.
+    /// Shared geometry for this group.
     pub(super) frame: Rc<Frame>,
 }
 
 impl Widget for GroupFrame {
-    fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
-        let size = cx.content.size();
-        if self.frame.size.read(|current| *current) != size {
-            self.frame.size.set(size);
+    fn laid_out(&mut self, _rect: Rect, content: Rect) {
+        if self.frame.bounds.read(|current| *current != content) {
+            self.frame.bounds.set(content);
         }
+    }
+
+    fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
         Panel.paint(cx, out);
     }
 }
@@ -59,8 +69,7 @@ impl Widget for GroupFrame {
 /// zone, where the panel joins the group. Below it, the middle third of
 /// each side's edge band picks that side, and the rest is the center.
 pub(super) fn zone_of(frame: &Frame, at: Point) -> Zone {
-    let strip = super::strip::STRIP;
-    let size = frame.size.read(|size| *size);
+    let (size, strip) = frame.geometry();
     let below = Point {
         x: at.x,
         y: at.y - strip,
@@ -121,25 +130,23 @@ pub(super) fn highlight(zone: RwSignal<Option<(Rc<Frame>, Zone)>>, frame: Rc<Fra
     let inset = {
         let frame = Rc::clone(&frame);
         move || {
-            let size = frame.size.get();
+            let (size, strip) = frame.geometry();
             let zone = zone
                 .get()
                 .filter(|(shown, _)| Rc::ptr_eq(shown, &frame))
                 .map(|(_, zone)| zone);
-            rect(size, zone.unwrap_or(Zone::Center))
+            rect(size, strip, zone.unwrap_or(Zone::Center))
         }
     };
     panel()
         .absolute()
         .inset(inset)
-        .background(ColorToken::ACCENT)
-        .opacity(0.25)
+        .style_name("dock-drop-zone")
         .hidden(hidden)
         .into_any()
 }
 
-fn rect(size: Size, zone: Zone) -> EdgeValues<Length> {
-    let strip = super::strip::STRIP;
+fn rect(size: Size, strip: f32, zone: Zone) -> EdgeValues<Length> {
     let (top, right, bottom, left) = match zone {
         Zone::Center => (strip, 0.0, 0.0, 0.0),
         Zone::Left => (strip, size.width / 2.0, 0.0, 0.0),

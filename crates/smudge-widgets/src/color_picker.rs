@@ -4,13 +4,12 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use smudge_core::element::{Element, Placement};
-use smudge_core::geometry::{Color, Point, Size};
+use smudge_core::geometry::{Color, Point, Rect};
 use smudge_core::image::Image;
 use smudge_core::input::{Drag, Handled, Key, KeyEvent};
 use smudge_core::reactive::{Memo, RwSignal, prelude::*};
 use smudge_core::semantics::Role;
 use smudge_core::style::{Edges, Length, pct, px};
-use smudge_core::theme::{ColorToken, RadiusToken, SpaceToken, Spacing};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{Panel, panel};
 use smudge_core::window::Cursor;
@@ -20,10 +19,10 @@ use crate::containers::column;
 use crate::controls::{RING, TRACK_INSET, slider_with_track};
 use crate::image::{ImageView, image};
 
-/// The side of the swatch, its ring included.
+/// The side the swatch image is sampled for, including the default ring.
 const SWATCH: f32 = 32.0;
 
-/// The side of the saturation and value square, its ring excluded.
+/// The resolution of the saturation and value image on each axis.
 const SQUARE: f32 = 200.0;
 
 /// The side of the square's marker, its outline included.
@@ -291,6 +290,33 @@ struct Parts {
 /// as a slider whose value names its saturation and brightness in percent.
 /// Give the swatch a name with [`accessible_label`](Element::accessible_label).
 ///
+/// Style the `color-picker` and its `color-swatch`, or the `color-popup`
+/// containing `color-square`, `slider.hue`, `slider.alpha` and `text-input.hex`.
+/// Each slider has a `slider-track` and `slider-thumb`. The thumb and pointer
+/// follow the gradient inside the track's border and padding. Both sliders
+/// increase to the right and ignore presses and drags on an empty gradient.
+///
+/// The pointer and `color-marker` follow the painted content of
+/// `color-gradient`, even when the square or the gradient has borders or
+/// padding. Pressing in the square or dragging beyond the gradient clamps
+/// the selection to its edges.
+/// An empty gradient ignores the pointer.
+/// Saturation always increases to the right. The checkerboard and the
+/// marker's black and white rings use literal colors so they remain
+/// legible against any picked color. The marker reserves a fixed 14-pixel
+/// footprint around its center. Theme its fill rather than its dimensions.
+/// State rules and `!important` can override the inline geometry.
+///
+/// The picker matches `:disabled`. The picker, square, sliders and hex field
+/// can match `:focus-visible`, and the hex field matches `:invalid` while
+/// the text does not name a color.
+///
+/// # Panics
+///
+/// Panics if the thread's default stylesheet is being destroyed at shutdown.
+///
+/// # Examples
+///
 /// ```
 /// use smudge_core::geometry::Color;
 /// use smudge_core::reactive::RwSignal;
@@ -331,13 +357,8 @@ pub fn color_picker(color: RwSignal<Color>) -> Element<Panel> {
         (parts.clone(), parts.clone(), parts.clone(), parts);
     let followed = Rc::clone(&written);
     panel()
-        .width(px(SWATCH))
-        .height(px(SWATCH))
-        .border(RING)
-        .border_color(Color::TRANSPARENT)
-        .corner_radius(RadiusToken::SMALL)
-        .focused(|p| p.border_color(ColorToken::FOCUS_RING))
-        .disabled_style(|p| p.opacity(0.5))
+        .style_name("color-picker")
+        .default_stylesheet(crate::default_stylesheet())
         .role(Role::ColorWell)
         .accessible_value(move || hex(named.get()))
         .accessible_expanded(move || expanded.get())
@@ -420,12 +441,7 @@ pub fn color_picker(color: RwSignal<Color>) -> Element<Panel> {
             },
             |_, ()| Dirty::Clean,
         )
-        .child(
-            image(move || Some(swatch.get()))
-                .corner_radius(RadiusToken::SMALL)
-                .border(1.0)
-                .border_color(ColorToken::BORDER),
-        )
+        .child(image(move || Some(swatch.get())).style_name("color-swatch"))
         .overlay(open, Placement::Below, picker)
 }
 
@@ -469,12 +485,22 @@ fn popup(parts: Parts) -> Element<Panel> {
             )
         })
     };
+    let origin = Rc::new(Cell::new(Point::default()));
+    let content = Rc::new(Cell::new(Rect::default()));
     let pick = {
         let (saturation, value) = (saturation.clone(), value.clone());
+        let origin = Rc::clone(&origin);
+        let content = Rc::clone(&content);
         Rc::new(move |at: Point| {
-            let share = |pixels: f32| f64::from(pixels / SQUARE).clamp(0.0, 1.0);
-            set_if_changed(&saturation, share(at.x - RING));
-            set_if_changed(&value, share(SQUARE - (at.y - RING)));
+            let rect = content.get();
+            if rect.is_empty() {
+                return;
+            }
+            let origin = origin.get();
+            let x = (at.x - (rect.x0 - origin.x)) / rect.width();
+            let y = (rect.y1 - origin.y - at.y) / rect.height();
+            set_if_changed(&saturation, f64::from(x.clamp(0.0, 1.0)));
+            set_if_changed(&value, f64::from(y.clamp(0.0, 1.0)));
         })
     };
     let keys = {
@@ -521,15 +547,22 @@ fn popup(parts: Parts) -> Element<Panel> {
     };
     let (across, down) = (saturation.clone(), value.clone());
     let marker = panel()
+        .style_name("color-marker")
         .absolute()
         .inset(move || Edges {
-            left: Length::px((across.get() as f32) * SQUARE - MARKER / 2.0),
-            top: Length::px((1.0 - down.get() as f32) * SQUARE - MARKER / 2.0),
+            left: pct(across.get() as f32 * 100.0),
+            top: pct((1.0 - down.get() as f32) * 100.0),
             right: Length::Auto,
             bottom: Length::Auto,
         })
+        .margin(px(-MARKER / 2.0))
         .width(px(MARKER))
+        .min_width(px(MARKER))
+        .max_width(px(MARKER))
         .height(px(MARKER))
+        .min_height(px(MARKER))
+        .max_height(px(MARKER))
+        .padding(px(0.0))
         .corner_radius(MARKER / 2.0)
         .border(1.0)
         .border_color(Color::rgb(0, 0, 0))
@@ -542,25 +575,12 @@ fn popup(parts: Parts) -> Element<Panel> {
                 .border_color(Color::WHITE),
         );
     column()
-        .gap(Size {
-            width: 0.0,
-            height: 10.0,
-        })
-        .padding(SpaceToken::LARGE)
-        .margin(px(2.0))
-        .background(ColorToken::SURFACE)
-        .border(1.0)
-        .border_color(ColorToken::BORDER)
-        .corner_radius(RadiusToken::MEDIUM)
+        .style_name("color-popup")
         .trap_focus()
         .child(
             panel()
-                .width(px(SQUARE + 2.0 * RING))
-                .height(px(SQUARE + 2.0 * RING))
-                .border(RING)
-                .border_color(Color::TRANSPARENT)
-                .corner_radius(RadiusToken::SMALL)
-                .focused(|p| p.border_color(ColorToken::FOCUS_RING))
+                .style_name("color-square")
+                .on_layout(move |rect| origin.set(rect.origin()))
                 // No one number says where the marker sits in two axes, so
                 // the value names both shares instead of reporting a range.
                 .role(Role::Slider)
@@ -577,8 +597,19 @@ fn popup(parts: Parts) -> Element<Panel> {
                     _ => Handled::No,
                 })
                 .on_key(keys)
-                .child(image(move || Some(square.get())).corner_radius(RadiusToken::SMALL))
-                .child(marker),
+                .child(
+                    image(move || Some(square.get()))
+                        .style_name("color-gradient")
+                        .width(pct(100.0))
+                        .height(pct(100.0))
+                        .child(
+                            panel()
+                                .width(pct(100.0))
+                                .height(pct(100.0))
+                                .on_layout(move |rect| content.set(rect))
+                                .child(marker),
+                        ),
+                ),
         )
         .child(
             slider_with_track(
@@ -587,6 +618,7 @@ fn popup(parts: Parts) -> Element<Panel> {
                 1.0,
                 track(image(move || Some(hue_image.clone()))),
             )
+            .class("hue")
             .accessible_label("Hue"),
         )
         .child(
@@ -596,17 +628,12 @@ fn popup(parts: Parts) -> Element<Panel> {
                 0.01,
                 track(image(move || Some(alpha_image.get()))),
             )
+            .class("alpha")
             .accessible_label("Alpha"),
         )
         .child(
             text_input(text)
-                .height(px(28.0))
-                .padding_xy(Spacing::xy(SpaceToken::MEDIUM, SpaceToken::SMALL))
-                .background(ColorToken::SURFACE)
-                .border(1.0)
-                .border_color(ColorToken::BORDER)
-                .corner_radius(RadiusToken::SMALL)
-                .focused(|p| p.border_color(ColorToken::FOCUS_RING))
+                .class("hex")
                 .invalid(move || invalid.get())
                 .role(Role::TextInput)
                 .accessible_label("Hex color")
@@ -618,16 +645,12 @@ fn popup(parts: Parts) -> Element<Panel> {
 /// A slider's track, which fills the rectangle the slider paints its own
 /// track in.
 fn track(paint: Element<ImageView>) -> Element<ImageView> {
-    paint
-        .absolute()
-        .inset(Edges {
-            left: Length::px(TRACK_INSET),
-            right: Length::px(TRACK_INSET),
-            top: Length::px(6.0),
-            bottom: Length::Auto,
-        })
-        .height(px(TRACK))
-        .corner_radius(TRACK / 2.0)
+    paint.style_name("slider-track").absolute().inset(Edges {
+        left: Length::px(TRACK_INSET),
+        right: Length::px(TRACK_INSET),
+        top: Length::px(6.0),
+        bottom: Length::Auto,
+    })
 }
 
 #[cfg(test)]

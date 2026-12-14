@@ -17,13 +17,12 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use smudge_core::element::{Element, IntoElement, Value};
-use smudge_core::geometry::Point;
+use smudge_core::geometry::{Point, Size};
 use smudge_core::input::{Drag, Handled, Key, KeyEvent};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, ValueRange};
-use smudge_core::style::{Direction, Length, Overflow, WritingDirection, pct, px};
-use smudge_core::theme::ColorToken;
+use smudge_core::style::{Direction, Edges, Length, Overflow, WritingDirection, pct, px};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use smudge_core::window::Cursor;
@@ -183,6 +182,12 @@ impl Widget for Split {
 /// Give the split a size, or put it where a parent sizes it, and set its
 /// ratio and minimums with [`SplitExt`]. The split clips its panes.
 ///
+/// The `split` contains a `split-divider` that matches `:focus-visible`
+/// on keyboard focus. The split reserves six logical pixels for the
+/// divider with no gaps between it and the panes. Theme its paint,
+/// not its geometry. State rules and `!important` can override the
+/// inline dimensions that the drag and the minimum sizes rely on.
+///
 /// Each pane stretches its content to fill it, overriding the height and the
 /// growth the content sets directly, so a split nested in a pane fills it.
 /// Wrap content that keeps its own size, such as a toolbar, in a
@@ -190,6 +195,13 @@ impl Widget for Split {
 /// pane's edge, so a scroll view below a toolbar in a column scrolls instead
 /// of running past the pane. Splits nest: either pane can be a split of its
 /// own.
+///
+/// # Panics
+///
+/// Panics if called during thread shutdown after this thread's
+/// [`default_stylesheet`](crate::default_stylesheet) begins to be destroyed.
+///
+/// # Examples
 ///
 /// ```
 /// use smudge_core::reactive::RwSignal;
@@ -260,11 +272,24 @@ pub fn split(
         let second = state.collapsed_second.clone();
         move || first.get() || second.get()
     };
+    let (width, height) = match direction {
+        Direction::Row => (px(DIVIDER), Length::Auto),
+        Direction::Column => (Length::Auto, px(DIVIDER)),
+    };
     let divider = panel()
+        .style_name("split-divider")
+        .width(width)
+        .min_width(width)
+        .max_width(width)
+        .height(height)
+        .min_height(height)
+        .max_height(height)
+        .inset(Edges::all(Length::Auto))
+        .padding(px(0.0))
+        .margin(px(0.0))
+        .border(0.0)
         .shrink(0.0)
         .hidden(divider_hidden)
-        .background(ColorToken::BORDER)
-        .focused(|patch| patch.background(ColorToken::ACCENT))
         .cursor(match direction {
             Direction::Row => Cursor::ColumnResize,
             Direction::Column => Cursor::RowResize,
@@ -302,10 +327,6 @@ pub fn split(
         })
         .on_pointer_up(move |_| up.grab.set(None))
         .on_key(move |event: &KeyEvent| divider_key(&keys, event));
-    let divider = match direction {
-        Direction::Row => divider.width(px(DIVIDER)),
-        Direction::Column => divider.height(px(DIVIDER)),
-    };
 
     let drag = Rc::clone(&state);
     // The split clips its panes, so minimums longer than the split never
@@ -313,6 +334,9 @@ pub fn split(
     let element = Element::new(Split {
         state: Rc::clone(&state),
     })
+    .style_name("split")
+    .default_stylesheet(crate::default_stylesheet())
+    .gap(Size::default())
     .overflow(Overflow::Clip)
     // A drag that began on the divider moves it, measured from the split's
     // own rectangle, which stays put while the divider moves. The split

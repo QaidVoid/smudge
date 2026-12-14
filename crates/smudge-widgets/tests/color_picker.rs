@@ -9,13 +9,14 @@ use smudge_core::geometry::{Color, PixelRect, Point, Rect};
 use smudge_core::input::{Key, Modifiers};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
-use smudge_core::style::{Align, px};
+use smudge_core::style::{Align, WritingDirection, px};
+use smudge_core::stylesheet::Stylesheet;
 use smudge_core::theme::ColorScheme;
 use smudge_core::theme::{ColorToken, Theme};
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::TextSystem;
-use smudge_widgets::color_picker;
+use smudge_widgets::{ScrollExt, color_picker, scroll};
 
 /// The color every window starts from: an orange that lets nothing
 /// through, a twelfth of the way around the wheel from red, with its marker
@@ -685,7 +686,7 @@ fn the_color_pickers_gradient_axes_stay_physical_in_rtl() {
     let (mut harness, _) = light_window();
     harness
         .app()
-        .set_writing_direction(smudge_core::style::WritingDirection::RightToLeft);
+        .set_writing_direction(WritingDirection::RightToLeft);
     harness.settle();
     open_picker(&mut harness);
     for (name, fraction, expected, stepped) in [
@@ -708,5 +709,438 @@ fn the_color_pickers_gradient_axes_stay_physical_in_rtl() {
             named(&mut harness, name).range.map(|value| value.value),
             Some(stepped)
         );
+    }
+}
+
+#[test]
+fn an_app_can_theme_the_swatch_popup_and_each_picker_part() {
+    let (mut harness, _) = light_window();
+    let sheet = Stylesheet::parse(
+        "picker.css",
+        "
+        color-picker { border-color: #901122; }
+        color-swatch { border-color: #902233; }
+        color-popup { background: #903344; }
+        color-square { background: #904455; border-color: #905566; }
+        color-gradient { border-radius: 36px; }
+        color-marker { background: #906677; }
+        slider.hue { border-color: #907788; }
+        slider.alpha { border-color: #908899; }
+        text-input.hex { border-color: #9099aa; }
+        color-popup slider-track { border: 1px solid #90aabb; }
+    ",
+    );
+    assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+    harness.app().add_stylesheet(sheet);
+    harness.settle();
+    let swatch = named(&mut harness, "Brush color").bounds;
+    let y = center(swatch).y as u32;
+    assert_eq!(
+        harness.pixel(swatch.x0 as u32, y),
+        Some([0x90, 0x11, 0x22, 255])
+    );
+    assert_eq!(
+        harness.pixel(swatch.x0 as u32 + 2, y),
+        Some([0x90, 0x22, 0x33, 255])
+    );
+    open_picker(&mut harness);
+    let square = named(&mut harness, "Saturation and brightness").bounds;
+    harness.click(center(square));
+    harness.settle();
+    let x = square.x0 as u32;
+    let y = center(square).y as u32;
+    assert_eq!(harness.pixel(x - 5, y), Some([0x90, 0x33, 0x44, 255]));
+    assert_eq!(
+        harness.pixel(x + 4, square.y0 as u32 + 4),
+        Some([0x90, 0x44, 0x55, 255])
+    );
+    assert_eq!(harness.pixel(x, y), Some([0x90, 0x55, 0x66, 255]));
+    assert_eq!(
+        harness.pixel(center(square).x as u32, y),
+        Some([0x90, 0x66, 0x77, 255])
+    );
+    for (part, color) in [
+        ("Hue", [0x90, 0x77, 0x88, 255]),
+        ("Alpha", [0x90, 0x88, 0x99, 255]),
+        ("Hex color", [0x90, 0x99, 0xaa, 255]),
+    ] {
+        let bounds = named(&mut harness, part).bounds;
+        assert_eq!(
+            harness.pixel(bounds.x0 as u32, center(bounds).y as u32),
+            Some(color),
+            "{part}"
+        );
+        if part != "Hex color" {
+            assert_eq!(
+                harness.pixel(center(bounds).x as u32, center(bounds).y as u32 - 2),
+                Some([0x90, 0xaa, 0xbb, 255]),
+                "{part} track"
+            );
+        }
+    }
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn picking_and_dragging_follow_the_gradient_when_the_sheet_moves_its_edges() {
+    for direction in [WritingDirection::LeftToRight, WritingDirection::RightToLeft] {
+        let color = RwSignal::new(Color::rgb(255, 0, 0));
+        let mut harness = picker_window(color.clone(), ColorScheme::Light);
+        harness.app().set_writing_direction(direction);
+        harness.settle();
+        open_picker(&mut harness);
+        let sheet = Stylesheet::parse(
+            "square.css",
+            "
+            color-square {
+                width: 192px;
+                height: 168px;
+                border-width: 8px 18px 10px 12px;
+                padding: 3px 6px 7px 4px;
+            }
+            color-marker { background: #00ff33; }
+        ",
+        );
+        assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+        harness.app().add_stylesheet(sheet);
+        harness.frame();
+        let square = named(&mut harness, "Saturation and brightness").bounds;
+        assert_eq!((square.width(), square.height()), (192.0, 168.0));
+        let at = |across: f32, down: f32| Point {
+            x: square.x0 + 16.0 + 152.0 * across,
+            y: square.y0 + 11.0 + 140.0 * down,
+        };
+        for (point, expected, value) in [
+            (
+                at(0.25, 0.60),
+                Color::rgb(102, 77, 77),
+                "Saturation 25%, brightness 40%",
+            ),
+            (
+                at(0.75, 0.25),
+                Color::rgb(191, 48, 48),
+                "Saturation 75%, brightness 75%",
+            ),
+        ] {
+            let x = point.x as u32;
+            let y = point.y as u32;
+            let [r, g, b, _] = harness.pixel(x, y).expect("a visible gradient");
+            assert!(
+                r.abs_diff(expected.r) <= 3
+                    && g.abs_diff(expected.g) <= 3
+                    && b.abs_diff(expected.b) <= 3,
+                "{direction:?} at {point:?}: {r}, {g}, {b}"
+            );
+            if point == at(0.25, 0.60) {
+                harness.button_down(point);
+            } else {
+                harness.move_to(point);
+            }
+            harness.frame();
+            assert_eq!(color.get(), expected, "{direction:?} at {point:?}");
+            assert_eq!(
+                named(&mut harness, "Saturation and brightness")
+                    .value
+                    .as_deref(),
+                Some(value)
+            );
+            assert_eq!(
+                harness.pixel(x, y),
+                Some([0, 255, 51, 255]),
+                "the marker follows the pointer"
+            );
+            harness.assert_matches_full_repaint();
+        }
+        harness.move_to(at(3.0, -1.0));
+        harness.frame();
+        assert_eq!(color.get(), Color::rgb(255, 0, 0), "clamp to the top right");
+        harness.button_up(at(3.0, -1.0));
+        harness.settle();
+    }
+}
+
+#[test]
+fn an_inset_gradient_keeps_the_marker_and_captured_pointer_on_the_painted_color() {
+    for direction in [WritingDirection::LeftToRight, WritingDirection::RightToLeft] {
+        TextSystem::bundled_only().install();
+        let color = RwSignal::new(Color::rgb(255, 0, 0));
+        let brush = color.clone();
+        let offset = RwSignal::new(40.0);
+        let mut harness = Harness::new(400.0, 480.0, 1.0, move || {
+            panel().padding(px(12.0)).child(
+                scroll(
+                    panel()
+                        .height(px(700.0))
+                        .padding(px(60.0))
+                        .align_items(Align::Start)
+                        .child(color_picker(brush).accessible_label("Brush color")),
+                )
+                .offset(offset)
+                .height(px(420.0)),
+            )
+        });
+        harness.app().set_writing_direction(direction);
+        harness.app().set_color_scheme(Some(ColorScheme::Light));
+        let apply = |harness: &mut Harness, css: &str| {
+            let sheet = Stylesheet::parse("gradient.css", css);
+            assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+            harness.app().add_stylesheet(sheet);
+        };
+        apply(
+            &mut harness,
+            "
+            color-gradient { border-left-width: 40px; }
+            color-marker { background: #00ff33; }
+        ",
+        );
+        harness.settle();
+        let swatch = named(&mut harness, "Brush color").bounds;
+        assert_eq!(swatch.y0, 32.0, "the host scrolled by 40 pixels");
+        harness.click(center(swatch));
+        harness.frame();
+        let square = named(&mut harness, "Saturation and brightness").bounds;
+        let point = |x: f32, y: f32| Point {
+            x: square.x0 + 2.0 + x,
+            y: square.y0 + 2.0 + y,
+        };
+        let start = point(80.0, 120.0);
+        let pixel = |harness: &Harness, at: Point| harness.pixel(at.x as u32, at.y as u32);
+        let [r, g, b, _] = pixel(&harness, start).expect("the gradient has painted");
+        assert!(
+            r.abs_diff(102) <= 3 && g.abs_diff(77) <= 3 && b.abs_diff(77) <= 3,
+            "{direction:?}: {r}, {g}, {b}"
+        );
+        harness.button_down(start);
+        harness.frame();
+        assert_eq!(
+            named(&mut harness, "Saturation and brightness")
+                .value
+                .as_deref(),
+            Some("Saturation 25%, brightness 40%")
+        );
+        assert_eq!(color.get(), Color::rgb(102, 77, 77));
+        assert_eq!(pixel(&harness, start), Some([0, 255, 51, 255]));
+        apply(
+            &mut harness,
+            "color-gradient { padding: 4px 12px 36px 4px; }",
+        );
+        harness.frame();
+        assert_eq!(
+            named(&mut harness, "Saturation and brightness").bounds,
+            square
+        );
+        assert_eq!(pixel(&harness, point(80.0, 100.0)), Some([0, 255, 51, 255]));
+        assert_ne!(pixel(&harness, start), Some([0, 255, 51, 255]));
+        let drag = point(152.0, 44.0);
+        harness.move_to(drag);
+        harness.frame();
+        assert_eq!(color.get(), Color::rgb(191, 48, 48));
+        assert_eq!(pixel(&harness, drag), Some([0, 255, 51, 255]));
+        harness.assert_matches_full_repaint();
+        let beyond = point(-30.0, -40.0);
+        harness.move_to(beyond);
+        harness.button_up(beyond);
+        harness.frame();
+        assert_eq!(color.get(), Color::WHITE);
+        apply(
+            &mut harness,
+            "color-gradient { border-left-width: 200px; padding: 0; }",
+        );
+        harness.frame();
+        harness.click(center(square));
+        harness.frame();
+        assert_eq!(
+            color.get(),
+            Color::WHITE,
+            "an empty gradient cannot pick a color"
+        );
+        assert!(!harness.frame().layout_ran);
+    }
+}
+
+#[test]
+fn marker_constraints_keep_the_contrast_rings_centered_on_the_picked_color() {
+    for direction in [WritingDirection::LeftToRight, WritingDirection::RightToLeft] {
+        let color = RwSignal::new(Color::rgb(255, 0, 0));
+        let mut harness = picker_window(color.clone(), ColorScheme::Light);
+        harness.app().set_writing_direction(direction);
+        harness.app().add_stylesheet(Stylesheet::parse(
+            "marker.css",
+            "color-marker { background: #00ff33; }",
+        ));
+        harness.settle();
+        open_picker(&mut harness);
+        let square = named(&mut harness, "Saturation and brightness").bounds;
+        let at = Point {
+            x: square.x0 + 52.0,
+            y: square.y0 + 122.0,
+        };
+        harness.button_down(center(square));
+        harness.move_to(at);
+        harness.button_up(at);
+        harness.settle();
+        assert_eq!(color.get(), Color::rgb(102, 77, 77));
+        let x = at.x as u32;
+        let y = at.y as u32;
+        assert_eq!(harness.pixel(x, y), Some([0, 255, 51, 255]));
+        for rule in [
+            "color-marker { min-width: 34px; min-height: 34px; }",
+            "color-marker { min-width: 0; min-height: 0; max-width: 8px; max-height: 8px; }",
+            "color-marker { padding: 0 5px 0 0; max-width: none; max-height: none; }",
+        ] {
+            let sheet = Stylesheet::parse("constraints.css", rule);
+            assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+            harness.app().add_stylesheet(sheet);
+            harness.frame();
+            for horizontal in [true, false] {
+                let sample = |d: i32| {
+                    if horizontal {
+                        harness.pixel(x.checked_add_signed(d).expect("in the square"), y)
+                    } else {
+                        harness.pixel(x, y.checked_add_signed(d).expect("in the square"))
+                    }
+                };
+                let center = (-30..=30)
+                    .filter(|d| sample(*d) == Some([0, 255, 51, 255]))
+                    .collect::<Vec<_>>();
+                assert_eq!(center, [-3, -2, -1, 0, 1, 2], "{rule}");
+                for d in [-7, 6] {
+                    assert!(sample(d).is_some_and(|[r, g, b, _]| r.max(g).max(b) < 10));
+                }
+                for d in [-5, 4] {
+                    assert_eq!(sample(d), rgba(Color::WHITE));
+                }
+            }
+            harness.assert_matches_full_repaint();
+        }
+    }
+}
+
+#[test]
+fn hue_selections_follow_the_inner_track_paint() {
+    check_gradient("Hue", 48.0, 120.0, 96.0, 240.0);
+}
+
+#[test]
+fn alpha_selections_follow_the_inner_track_paint() {
+    check_gradient("Alpha", 36.0, 0.25, 108.0, 0.75);
+}
+
+/// On a red swatch the alpha gradient's red minus green gives its opacity
+/// on either gray checker. The hue gradient goes through green and blue.
+fn check_gradient(name: &str, start: f32, first: f64, end: f32, last: f64) {
+    let apply = |harness: &mut Harness, css: &str| {
+        let sheet = Stylesheet::parse("tracks.css", css);
+        assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+        harness.app().add_stylesheet(sheet);
+    };
+    let paint = |harness: &Harness, at: Point, expected: f64| {
+        let rgb = harness.pixel(at.x as u32, at.y as u32).expect("track");
+        let [r, g, b, _] = rgb;
+        let matches = if name == "Alpha" {
+            r.saturating_sub(g)
+                .abs_diff((expected * 255.0).round() as u8)
+                <= 3
+                && b == g
+        } else if expected == 120.0 {
+            r <= 10 && g >= 250 && b <= 10
+        } else {
+            r <= 10 && g <= 10 && b >= 250
+        };
+        assert!(
+            matches,
+            "{name} at {at:?} paints {rgb:?}, expected {expected}"
+        );
+    };
+    let selected = |harness: &mut Harness, at: Point, expected| {
+        assert_eq!(named(harness, name).range.map(|r| r.value), Some(expected));
+        let thumb = Some([1, 2, 3, 255]);
+        let x = at.x as u32;
+        let y = at.y as u32;
+        assert_eq!(harness.pixel(x - 8, y), thumb);
+        assert_eq!(harness.pixel(x + 7, y), thumb);
+        assert_eq!(harness.pixel(x, y - 8), thumb);
+        assert_eq!(harness.pixel(x, y + 7), thumb);
+    };
+    for direction in [WritingDirection::LeftToRight, WritingDirection::RightToLeft] {
+        let color = RwSignal::new(Color::rgb(255, 0, 0));
+        let mut harness = picker_window(color, ColorScheme::Light);
+        harness.app().set_writing_direction(direction);
+        apply(
+            &mut harness,
+            "
+            color-popup slider-track { padding-left: 40px; }
+            color-popup slider-thumb { border-width: 0; background: #010203; border-radius: 0; }
+        ",
+        );
+        harness.settle();
+        let swatch = named(&mut harness, "Brush color").bounds;
+        harness.click(center(swatch));
+        harness.frame();
+        let bounds = named(&mut harness, name).bounds;
+        let point = |x, y| Point {
+            x: bounds.x0 + x,
+            y: bounds.y0 + y,
+        };
+        let down = point(50.0 + start, 10.0);
+        paint(&harness, down, first);
+        harness.button_down(down);
+        harness.frame();
+        selected(&mut harness, down, first);
+        apply(
+            &mut harness,
+            "
+            color-popup slider { border-width: 2px 4px 2px 6px; padding: 0 2px 0 4px; }
+            color-popup slider-track {
+                height: 8px;
+                margin: 0 6px 0 2px;
+                border-width: 1px 4px 1px 2px;
+                border-color: #aabbcc;
+                padding: 1px 4px 1px 10px;
+            }
+        ",
+        );
+        harness.frame();
+        selected(&mut harness, point(32.0 + start, 12.0), first);
+        let drag = point(32.0 + end, 12.0);
+        paint(&harness, drag, last);
+        harness.move_to(drag);
+        harness.frame();
+        selected(&mut harness, drag, last);
+        harness.assert_matches_full_repaint();
+        let beyond = point(-30.0, 12.0);
+        harness.move_to(beyond);
+        harness.button_up(beyond);
+        harness.frame();
+        selected(&mut harness, point(32.0, 12.0), 0.0);
+        harness.press_key(Key::End);
+        harness.frame();
+        let max = if name == "Hue" { 360.0 } else { 1.0 };
+        selected(&mut harness, point(176.0, 12.0), max);
+        for collapse in [
+            "color-popup slider-track { padding-left: 300px; }",
+            "color-popup slider-track { padding: 0; border-width: 0; width: 0; }",
+        ] {
+            apply(&mut harness, collapse);
+            harness.frame();
+            harness.click(center(bounds));
+            harness.frame();
+            assert_eq!(named(&mut harness, name).range.map(|r| r.value), Some(max));
+        }
+        apply(
+            &mut harness,
+            "color-popup slider-track { width: 120px; margin: 0; }",
+        );
+        harness.frame();
+        let left = if direction == WritingDirection::LeftToRight {
+            18.0
+        } else {
+            70.0
+        };
+        let again = point(left + start, 12.0);
+        harness.click(again);
+        harness.frame();
+        selected(&mut harness, again, if name == "Hue" { 144.0 } else { 0.3 });
+        assert!(!harness.frame().layout_ran);
     }
 }

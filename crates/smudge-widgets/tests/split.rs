@@ -5,6 +5,7 @@ use smudge_core::input::{Key, Modifiers};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::Role;
 use smudge_core::style::{Direction, WritingDirection, px};
+use smudge_core::stylesheet::Stylesheet;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_widgets::{ScrollExt, SplitExt, column, scroll, split};
@@ -590,4 +591,60 @@ fn a_collapsed_pane_keeps_its_content_and_scroll_position() {
         300.0,
         "the scroll view was not built again, so it kept its place"
     );
+}
+
+#[test]
+fn a_themed_divider_tracks_the_pointer_inside_padded_panes_on_both_axes() {
+    for (direction, rules) in [
+        (Direction::Row, "split-divider { min-width: 20px; }"),
+        (Direction::Column, "split-divider { max-height: 3px; }"),
+        (
+            Direction::Row,
+            "split-divider { padding: 10px; border-width: 5px; }",
+        ),
+        (Direction::Column, "split-divider { margin: 4px; }"),
+        (Direction::Row, "split { gap: 8px; }"),
+    ] {
+        let ratio = RwSignal::new(0.25);
+        let mut harness = Harness::new(WINDOW.width, WINDOW.height, 1.0, || {
+            split(direction, panel(), panel())
+                .writing_direction(WritingDirection::RightToLeft)
+                .ratio(ratio.clone())
+                .padding(px(20.0))
+        });
+        let sheet = Stylesheet::parse("split.css", rules);
+        assert!(sheet.diagnostics().is_empty());
+        harness.app().add_stylesheet(sheet);
+        harness.settle();
+        let axis = usize::from(direction == Direction::Column);
+        let before = parts(&harness)[1];
+        let start = Point {
+            x: before[0] + 1.0,
+            y: before[1] + 1.0,
+        };
+        let target = match direction {
+            Direction::Row => Point {
+                x: start.x + 8.0,
+                ..start
+            },
+            Direction::Column => Point {
+                y: start.y + 8.0,
+                ..start
+            },
+        };
+        harness.button_down(start);
+        harness.move_to(target);
+        harness.button_up(target);
+        harness.settle();
+        let after = parts(&harness)[1];
+        assert_eq!(after[axis] - before[axis], 8.0, "{rules}");
+        assert_eq!(after[axis + 2] - after[axis], 6.0, "{rules}");
+        let expected = if direction == Direction::Row {
+            82.0 / 360.0
+        } else {
+            48.0 / 160.0
+        };
+        assert!((ratio.get() - expected).abs() < 0.001, "{rules}");
+        harness.assert_matches_full_repaint();
+    }
 }

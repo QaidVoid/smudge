@@ -2,13 +2,12 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use smudge_core::element::{AnyElement, Element, IntoElement, for_each, show};
-use smudge_core::geometry::{Color, Point, Rect, Size};
+use smudge_core::geometry::{Point, Rect};
 use smudge_core::input::{Handled, Key};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{Memo, RwSignal, prelude::*};
 use smudge_core::semantics::Role;
-use smudge_core::style::{Align, Direction, Edges, Justify, WritingDirection, pct, px};
-use smudge_core::theme::{ColorToken, ColorValue, SpaceToken, Spacing};
+use smudge_core::style::{Direction, WritingDirection, pct, px};
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use smudge_text::label;
 
@@ -17,8 +16,8 @@ use super::{Branch, DockLayout, DockNode, GroupPath, floating, keyboard};
 use crate::scroll::scroll_with_layout_width;
 use crate::{ContextMenuExt, ScrollAxis, ScrollExt, signal};
 
-/// The height of a tab strip, in logical pixels.
-pub(super) const STRIP: f32 = 36.0;
+/// The default height of a tab strip, in logical pixels.
+const STRIP: f32 = 36.0;
 
 struct Tab {
     boxes: RwSignal<Option<(Rect, Rect)>>,
@@ -74,19 +73,12 @@ pub(super) fn strip(
     .navigate_with_arrows(Direction::Row)
     .height(pct(100.0));
     let mut strip = panel()
+        .style_name("dock-strip")
         .row()
         .height(px(STRIP))
         .min_width(px(0.0))
         .shrink(0.0)
-        .background(ColorToken::SURFACE)
-        .on_drag_over(move |_at| clear_state.clear_zone())
-        .border_edges(Edges {
-            top: 0.0,
-            right: 0.0,
-            bottom: 1.0,
-            left: 0.0,
-        })
-        .border_color(ColorToken::BORDER);
+        .on_drag_over(move |_at| clear_state.clear_zone());
     if let Some(floating) = floating {
         strip = strip.child(floating.grip());
     }
@@ -125,9 +117,6 @@ fn tab(
     });
     let reveal_selected = selected.clone();
     let reveal_direction = state.direction.clone();
-    let mark = selected.clone();
-    let accessible = selected.clone();
-    let color = selected.clone();
     let press = Rc::clone(&state);
     let press_key = key.clone();
     let focus = Rc::clone(&state);
@@ -165,18 +154,14 @@ fn tab(
             let title = Rc::clone(&close_state);
             let title_key = close_panel.clone();
             panel()
-                .width(px(20.0))
-                .height(px(20.0))
-                .align_items(Align::Center)
-                .justify_content(Justify::Center)
-                .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
+                .style_name("dock-close")
                 .role(Role::Button)
                 .accessible_label(move || format!("Close {}", title.title(&title_key)))
                 .keeps_focus()
                 .on_press(move || {
                     close.close(&close_key, false);
                 })
-                .child(label("×").text_color(ColorToken::TEXT_MUTED))
+                .child(label("×"))
         },
     );
     let width = Rc::new(Cell::new(0.0));
@@ -186,6 +171,7 @@ fn tab(
         boxes,
         width: Rc::clone(&width),
     })
+    .style_name("dock-tab")
     .reveal_in_nearest_view(move || {
         if !reveal_selected.get() {
             return None;
@@ -202,30 +188,9 @@ fn tab(
     .row()
     .height(pct(100.0))
     .shrink(0.0)
-    .align_items(Align::Center)
-    .padding_xy(Spacing::xy(SpaceToken::LARGE, px(6.0)))
-    .gap(Size {
-        width: 6.0,
-        height: 0.0,
-    })
-    .border_edges(Edges {
-        top: 0.0,
-        right: 0.0,
-        bottom: 2.0,
-        left: 0.0,
-    })
-    .border_color(move || {
-        if mark.get() {
-            ColorValue::Token(ColorToken::ACCENT)
-        } else {
-            ColorValue::Literal(Color::TRANSPARENT)
-        }
-    })
-    .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
-    .focused(|patch| patch.background(ColorToken::SURFACE_HOVER))
     .role(Role::Tab)
     .accessible_label(move || name.title(&name_key))
-    .accessible_selected(move || accessible.get())
+    .accessible_selected(move || selected.get())
     .focusable()
     .focus_target(&state.focus_for(&key).tab)
     .on_unhandled_key({
@@ -264,16 +229,8 @@ fn tab(
             let name_key = name_key.clone();
             panel()
                 .row()
-                .padding_xy(Spacing::xy(SpaceToken::LARGE, px(6.0)))
-                .background(ColorToken::SURFACE)
-                .border_edges(Edges {
-                    top: 0.0,
-                    right: 0.0,
-                    bottom: 1.0,
-                    left: 0.0,
-                })
-                .border_color(ColorToken::BORDER)
-                .child(label(move || name.title(&name_key)).text_color(ColorToken::TEXT))
+                .style_name("dock-drag-preview")
+                .child(label(move || name.title(&name_key)))
         }
     })
     .drop_target::<Payload>(
@@ -302,13 +259,7 @@ fn tab(
     .on_drag_miss(move |at: Point| miss.float(&miss_key, at))
     .on_drag_end(move |_taken| end.clear_zone())
     .on_drag_over(move |_at| over.clear_zone())
-    .child(label(move || text.title(&text_key)).text_color(move || {
-        ColorValue::Token(if color.get() {
-            ColorToken::TEXT
-        } else {
-            ColorToken::TEXT_MUTED
-        })
-    }))
+    .child(label(move || text.title(&text_key)))
     .child(close)
     .into_any()
 }

@@ -327,6 +327,30 @@ background. An app's important declaration beats normal inline styles; the
 desktop's important declarations have final priority. Use
 `App::bind_stylesheet` to keep an app sheet updated from a signal.
 
+### Scoping a scrollbar rule
+
+A scrollbar and its thumb are child elements. Use `>` to match the
+vertical thumb of the `files` view without also matching the thumbs of
+scroll views nested inside it.
+
+```rust
+use smudge::core::stylesheet::Stylesheet;
+use smudge::prelude::*;
+
+let names = ["notes.md", "outline.md", "tasks.md"];
+let files = scroll(column().children(names.map(label)))
+    .class("files")
+    .height(px(36.0));
+let sheet = Stylesheet::parse(
+    "files.css",
+    "scroll-view.files > scrollbar.vertical > scrollbar-thumb { background-color: #1764b0; }",
+);
+```
+
+Register `sheet` with `app.add_stylesheet(sheet)` during setup. The rule
+changes the thumb's resting color. The vertical track stays eight logical
+pixels wide, with the thumb inset two pixels on each side.
+
 ### Parts
 
 To change a field's placeholder without recoloring what the user types,

@@ -15,6 +15,10 @@ use crate::xrgb::to_xrgb;
 #[path = "parallel.rs"]
 mod parallel;
 
+#[cfg(not(target_family = "wasm"))]
+#[path = "spare.rs"]
+mod spare;
+
 /// A renderer that keeps a premultiplied RGBA surface between frames and
 /// repaints only the damaged rectangles of each frame.
 ///
@@ -23,6 +27,13 @@ mod parallel;
 /// pixel is left untouched. A pixel's value depends only on its position and
 /// the operations covering it, so redrawing a rectangle gives the same bytes a
 /// full repaint would.
+///
+/// On native targets, dropping a renderer can leave its pixel buffer in a
+/// single spare slot shared by all threads. The buffer can stay there until
+/// the next uncontended surface request or until the process exits. A request
+/// for the same dimensions zeroes every pixel to transparent black before
+/// reuse. A different size discards the spare. The 8 MiB limit applies only
+/// to the spare buffer's capacity, not to the process's resident memory.
 ///
 /// Glyphs are drawn from a cache of alpha masks that survives between frames
 /// with the surface, so a glyph is rasterized once no matter how often it is
@@ -287,6 +298,24 @@ fn serial_canvas<'a>(
     }
 }
 
+/// Acquires a transparent surface, discarding any idle buffer of a different size.
+fn surface(width: u32, height: u32) -> Option<Pixmap> {
+    #[cfg(not(target_family = "wasm"))]
+    if let Some(pixmap) = spare::SPARE.take(width, height) {
+        return Some(pixmap);
+    }
+    Pixmap::new(width, height)
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Drop for CpuRenderer {
+    fn drop(&mut self) {
+        if let Some(pixmap) = self.pixmap.take() {
+            spare::SPARE.offer(pixmap);
+        }
+    }
+}
+
 impl CpuRenderer {
     /// Creates a renderer for a surface of `width` by `height` physical pixels.
     ///
@@ -296,7 +325,7 @@ impl CpuRenderer {
     /// empty surface.
     pub fn new(width: u32, height: u32) -> CpuRenderer {
         CpuRenderer {
-            pixmap: Pixmap::new(width, height),
+            pixmap: surface(width, height),
             painter: Painter::new(),
         }
     }
@@ -308,7 +337,7 @@ impl CpuRenderer {
     /// The glyph cache survives a resize, because a mask depends on the glyph
     /// and its size but not on the surface.
     pub fn resize(&mut self, width: u32, height: u32) {
-        self.pixmap = Pixmap::new(width, height);
+        self.pixmap = surface(width, height);
     }
 
     /// Repaints the damaged rectangles of `frame` into the surface.

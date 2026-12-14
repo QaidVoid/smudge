@@ -414,3 +414,62 @@ fn wheel_before_a_frame_does_not_change_a_captured_resize_delta() {
         "only pointer travel sets the width"
     );
 }
+
+#[test]
+fn a_resized_column_keeps_its_bounds_when_cell_padding_no_longer_fits() {
+    use smudge_core::style::WritingDirection;
+    use smudge_core::stylesheet::Stylesheet;
+
+    for rtl in [false, true] {
+        let rows = RwSignal::new(Rc::from([0, 1, 2]));
+        let mut view = table_window(rows, 2);
+        if rtl {
+            view.app()
+                .set_writing_direction(WritingDirection::RightToLeft);
+        }
+        let sheet = Stylesheet::parse(
+            "cells.css",
+            "table-row:selected table-cell { padding: 16px 24px; background: #00ffff; }
+             table-header table-header-cell { padding: 0 30px; background: #ff00ff; }
+             table-header-cell > table-resize-handle { background: #00ff00; }",
+        );
+        assert!(sheet.diagnostics().is_empty());
+        view.app().add_stylesheet(sheet);
+        view.settle();
+        let x = |offset: f32| if rtl { 300.0 - offset } else { offset };
+        let drag = |view: &mut Harness, from, to| {
+            view.button_down(Point {
+                x: x(from),
+                y: 14.0,
+            });
+            view.move_to(Point { x: x(to), y: 14.0 });
+            view.button_up(Point { x: x(to), y: 14.0 });
+            view.settle();
+        };
+        view.click(Point {
+            x: x(16.0),
+            y: 42.0,
+        });
+        view.settle();
+        drag(&mut view, 178.0, 38.0);
+        for width in [40.0, 80.0] {
+            let headers = with_role(&mut view, Role::ColumnHeader);
+            let cells = with_role(&mut view, Role::Cell);
+            assert_eq!(headers[0].bounds.width(), width);
+            assert_eq!(cells[0].bounds.width(), width);
+            assert_eq!(cells[0].bounds.height(), 28.0);
+            assert_eq!(cells[1].bounds.x0, headers[1].bounds.x0);
+            assert_eq!(
+                view.pixel(x(width - 2.0) as u32, 14),
+                Some([0, 255, 0, 255])
+            );
+            assert_eq!(view.pixel(x(4.0) as u32, 14), Some([255, 0, 255, 255]));
+            assert_eq!(view.pixel(x(4.0) as u32, 42), Some([0, 255, 255, 255]));
+            assert_ne!(view.pixel(x(4.0) as u32, 57), Some([0, 255, 255, 255]));
+            view.assert_matches_full_repaint();
+            if width == 40.0 {
+                drag(&mut view, 38.0, 78.0);
+            }
+        }
+    }
+}

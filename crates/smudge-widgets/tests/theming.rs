@@ -13,8 +13,8 @@ use smudge_text::{TextSystem, label, text_input};
 use smudge_widgets::{
     ButtonExt, FieldExt, Toast, ToastKind, Toasts, button, checkbox, collapsible, column,
     default_stylesheet, dropdown, field, hyperlink, menu, menu_bar, menu_check_item, menu_item,
-    menu_separator, modal, number_field, progress, radio_group, range_slider, separator, slider,
-    spinner, submenu, switch, tabs, toast_host,
+    menu_separator, modal, number_field, progress, radio_group, range_slider, scroll, separator,
+    slider, spinner, submenu, switch, tabs, toast_host,
 };
 
 const NAMES: &str = "
@@ -26,7 +26,13 @@ const NAMES: &str = "
     progress spinner dropdown listbox option
     collapsible collapsible-header disclosure collapsible-content backdrop dialog
     menu-bar menu-title menu menu-item menu-shortcut menu-check-space menu-arrow menu-separator
-    tabs tab-list tab tab-panel toast-host toast";
+    tabs tab-list tab tab-panel toast-host toast
+    scroll-view scrollbar scrollbar-thumb drop-indicator split split-divider
+    table table-header table-header-cell table-heading table-sort-arrow table-resize-handle
+    table-row table-cell tree tree-item
+    color-picker color-swatch color-popup color-square color-gradient color-marker
+    dock dock-strip dock-tab dock-close dock-panel dock-drag-preview dock-drop-zone
+    dock-floating dock-grip";
 
 #[test]
 fn the_default_sheet_selects_every_control_and_part_without_diagnostics() {
@@ -128,6 +134,42 @@ fn the_public_sheet_gives_a_custom_button_the_registered_look() {
     let plain = scene(|| panel().child(label("Save")));
     assert!(real.window.png() != plain.window.png());
     assert!(real.window.png() == custom.window.png());
+}
+
+#[test]
+fn a_scoped_thumb_rule_leaves_nested_scrollbars_alone() {
+    let mut views = scene(|| {
+        scroll(
+            column()
+                .child(
+                    scroll(panel().height(px(300.0)))
+                        .width(px(80.0))
+                        .height(px(100.0)),
+                )
+                .child(panel().height(px(300.0))),
+        )
+        .class("files")
+        .width(px(120.0))
+        .height(px(150.0))
+    });
+    views
+        .window
+        .app()
+        .set_color_scheme(Some(ColorScheme::Light));
+    views.window.settle();
+    let border = Theme::light().color(ColorToken::BORDER);
+    let idle = Some([border.r, border.g, border.b, border.a]);
+    assert_eq!(views.window.pixel(116, 10), idle);
+    assert_eq!(views.window.pixel(76, 10), idle);
+
+    views.apply(
+        "scroll-view.files > scrollbar.vertical > scrollbar-thumb { background-color: #1764b0; }"
+            .into(),
+    );
+    assert_eq!(views.window.pixel(116, 10), Some([0x17, 0x64, 0xb0, 255]));
+    assert_eq!(views.window.pixel(76, 10), idle);
+    views.apply(String::new());
+    assert_eq!(views.window.pixel(116, 10), idle);
 }
 
 #[test]

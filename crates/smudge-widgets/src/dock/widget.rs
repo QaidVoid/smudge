@@ -331,12 +331,12 @@ impl State {
             });
         });
         panel()
-            .column()
             .grow(1.0)
             .min_height(px(0.0))
             .min_width(px(0.0))
             .focus_target(&targets.content)
             .on_unhandled_key(move |event| keyboard::close_key(&close_state, &close_key, event))
+            .style_name("dock-panel")
             .role(Role::TabPanel)
             .accessible_label(title)
             .style_children(|style, patch| {
@@ -406,6 +406,22 @@ impl Widget for Dock {
 /// [`DockExt::on_close`]. [`DockExt::empty`] supplies the dock's content
 /// while there are no docked panels.
 ///
+/// A `dock` has a `dock-strip` for each group. A `dock-tab` contains a
+/// `label` and an optional `dock-close`. The tab matches `:selected`,
+/// `:hover` and `:focus-visible`, and the close button matches `:hover`.
+/// Style retained content with `dock-panel`, drag feedback with
+/// `dock-drag-preview` and `dock-drop-zone`, and a floating panel and its
+/// handle with `dock-floating` and `dock-grip`. The strip defaults to 36
+/// logical pixels tall. Its laid-out height determines where the panel's
+/// split targets and highlights start. A drop on the strip itself never
+/// splits a group. The floating panel reserves its padding for resize handles.
+///
+/// # Panics
+///
+/// Panics if the thread's default stylesheet is being destroyed at shutdown.
+///
+/// # Examples
+///
 /// ```
 /// use smudge_core::reactive::RwSignal;
 /// use smudge_core::style::px;
@@ -468,7 +484,8 @@ pub fn dock(
         },
     );
     Element::new(Dock { options, direction })
-        .column()
+        .style_name("dock")
+        .default_stylesheet(crate::default_stylesheet())
         .min_width(px(0.0))
         .min_height(px(0.0))
         .child(fill(content))
@@ -606,6 +623,7 @@ fn group(path: GroupPath, state: Rc<State>, store: KeepAlive) -> AnyElement {
         },
     );
     let frame = Rc::new(zone::Frame::new());
+    let panel_top = frame.panel_top.clone();
     let over_state = Rc::clone(&state);
     let accepts_state = Rc::clone(&state);
     let accepts_frame = Rc::clone(&frame);
@@ -667,7 +685,11 @@ fn group(path: GroupPath, state: Rc<State>, store: KeepAlive) -> AnyElement {
         },
     )
     .child(strip)
-    .child(fill(content))
+    .child(fill(content).on_layout(move |rect| {
+        if panel_top.read(|current| *current != rect.y0) {
+            panel_top.set(rect.y0);
+        }
+    }))
     .child(zone::highlight(state.zone.clone(), frame))
     .into_any()
 }

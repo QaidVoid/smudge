@@ -56,6 +56,27 @@ impl<K: Eq + Hash + Clone> HeightIndex<K> {
         }
     }
 
+    /// Skips intermediate growth for the first batch without making a
+    /// later append double three exactly filled buffers. Reserve on the
+    /// usual doubling steps, including the tree's unused first slot.
+    /// If a reservation fails, pushes still grow the index as needed.
+    pub(crate) fn reserve_initial(&mut self, rows: usize) {
+        if rows == 0 || size_of::<K>() == 0 {
+            return;
+        }
+        let Some(tree_slots) = rows
+            .checked_add(1)
+            .and_then(usize::checked_next_power_of_two)
+        else {
+            return;
+        };
+        let slots = rows.next_power_of_two();
+        let _ = self.keys.try_reserve(slots);
+        let _ = self.heights.try_reserve(slots);
+        let _ = self.positions.try_reserve(rows);
+        let _ = self.tree.try_reserve(tree_slots - 1);
+    }
+
     /// Creates an index over `keys`, asking `height` for each row's height.
     ///
     /// This is the O(n) rebuild the keyed list runs when the item list

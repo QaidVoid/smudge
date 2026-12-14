@@ -7,8 +7,7 @@ use smudge_core::input::{Handled, Key, KeyEvent};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{Memo, RenderEffect, prelude::*};
 use smudge_core::semantics::Role;
-use smudge_core::style::{Align, Edges, Justify, Length, Overflow, px};
-use smudge_core::theme::ColorToken;
+use smudge_core::style::{Edges, Length, Overflow, px};
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use smudge_core::window::{Cursor, ResizeEdge};
 use smudge_text::label;
@@ -19,7 +18,6 @@ use super::{keyboard, strip};
 use crate::signal;
 
 const EDGE: f32 = 5.0;
-const GRIP: f32 = 25.0;
 const STEP: f32 = 8.0;
 
 pub(super) fn mount(state: Rc<State>, store: KeepAlive) -> Element<Slot> {
@@ -129,13 +127,7 @@ impl Window {
     }
 
     pub(super) fn grip(self: &Rc<Self>) -> Element<impl Widget> {
-        self.handle(None)
-            .width(px(GRIP))
-            .shrink(0.0)
-            .align_items(Align::Center)
-            .justify_content(Justify::Center)
-            .child(label("⋮").text_color(ColorToken::TEXT_MUTED))
-            .background(ColorToken::SURFACE_HOVER)
+        self.handle(None).style_name("dock-grip").child(label("⋮"))
     }
 
     fn handle(self: &Rc<Self>, edge: Option<ResizeEdge>) -> Element<Frame> {
@@ -225,10 +217,8 @@ fn shell(state: Rc<State>, store: &KeepAlive, key: String) -> Element<Frame> {
                 .height())
         })
         .overflow(Overflow::Clip)
-        .background(ColorToken::SURFACE)
+        .style_name("dock-floating")
         .padding(px(EDGE))
-        .border_color(ColorToken::BORDER)
-        .border(1.0)
         .role(Role::Group)
         .accessible_label(move || title.state.title(&title.key))
         .on_unhandled_key(move |event| {

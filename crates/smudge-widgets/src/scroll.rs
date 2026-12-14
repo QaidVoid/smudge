@@ -30,9 +30,8 @@ use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, Semantics};
 use smudge_core::style::{
-    Align, Direction, EdgeValues, Length, Overflow, WritingDirection, pct, px,
+    Align, Direction, EdgeValues, Edges, Justify, Length, Overflow, WritingDirection, pct, px,
 };
-use smudge_core::theme::ColorToken;
 use smudge_core::timer::{TimerHandle, every};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
@@ -358,6 +357,21 @@ fn clamp_offset(desired: f32, max: f32) -> f32 {
 /// top or horizontal reading start instead. Nested views each scroll. A
 /// pointer press that focuses a node scrolls nothing.
 ///
+/// The `scroll-view` has a `scrollbar.vertical` and a
+/// `scrollbar.horizontal`, each with a `scrollbar-thumb` that matches
+/// `:hover` and `:active`. Each track overlays [`SCROLLBAR_WIDTH`] of
+/// the content with a four-pixel thumb inset by two logical pixels on
+/// each side. Theme the colors and radii, not the geometry. The view
+/// sets these dimensions inline. State rules and `!important` can
+/// override inline styles and put hit testing out of sync.
+///
+/// # Panics
+///
+/// Panics if called during thread shutdown after this thread's
+/// [`default_stylesheet`](crate::default_stylesheet) begins to be destroyed.
+///
+/// # Examples
+///
 /// The offset can be controlled from outside through a signal, with
 /// [`ScrollExt::offset`]:
 ///
@@ -504,6 +518,8 @@ fn build_scroll(
     Element::new(ScrollView {
         chrome: Rc::clone(&chrome),
     })
+    .style_name("scroll-view")
+    .default_stylesheet(crate::default_stylesheet())
     // A view that scrolls sideways lays its content out in a row, at the
     // content's own width. One that scrolls both ways keeps the content's
     // own height too, rather than stretching it to the view's and spilling
@@ -1260,7 +1276,24 @@ fn thumb(chrome: Rc<ScrollChrome>, along: Along) -> Element<Panel> {
     let drag_chrome = chrome;
     let press_grab = Rc::clone(&grab);
     let thumb_grab = Rc::clone(&grab);
-    let track = panel().absolute().inset(move || {
+    let part = |name, thickness| {
+        let (width, height) = match along {
+            Along::Y => (px(thickness), Length::Auto),
+            Along::X => (Length::Auto, px(thickness)),
+        };
+        panel()
+            .style_name(name)
+            .width(width)
+            .min_width(width)
+            .max_width(width)
+            .height(height)
+            .min_height(height)
+            .max_height(height)
+            .margin(px(0.0))
+            .border(0.0)
+    };
+    let track = part("scrollbar", BAR);
+    let track = track.absolute().inset(move || {
         let corner = if corner(&corner_chrome, along) {
             BAR
         } else {
@@ -1288,27 +1321,27 @@ fn thumb(chrome: Rc<ScrollChrome>, along: Along) -> Element<Panel> {
     });
     let track = match along {
         Along::Y => track
-            .width(px(BAR))
+            .class("vertical")
             .padding_xy(Size {
                 width: THUMB_INSET,
                 height: 0.0,
             })
             .column(),
         Along::X => track
+            .class("horizontal")
             .writing_direction(WritingDirection::LeftToRight)
-            .height(px(BAR))
             .padding_xy(Size {
                 width: 0.0,
                 height: THUMB_INSET,
             })
             .row(),
     };
-    let bar = panel()
+    let bar = part("scrollbar-thumb", THUMB_WIDTH)
+        .padding(px(0.0))
+        .inset(Edges::all(Length::Auto))
+        .basis(Length::Auto)
+        .grow(0.0)
         .shrink(0.0)
-        .corner_radius(THUMB_WIDTH / 2.0)
-        .background(ColorToken::BORDER)
-        .hover(|patch| patch.background(ColorToken::TEXT_MUTED))
-        .pressed(|patch| patch.background(ColorToken::TEXT))
         .keeps_focus()
         .on_pointer_down(move |at| {
             if let Some(exact) = exact_top(&grab_chrome, along) {
@@ -1318,10 +1351,11 @@ fn thumb(chrome: Rc<ScrollChrome>, along: Along) -> Element<Panel> {
         });
     let length = move || Length::px(thumb_length(&length_chrome, along));
     let bar = match along {
-        Along::Y => bar.width(px(THUMB_WIDTH)).height(length),
-        Along::X => bar.height(px(THUMB_WIDTH)).width(length),
+        Along::Y => bar.height(length),
+        Along::X => bar.width(length),
     };
     track
+        .justify_content(Justify::Start)
         .keeps_focus()
         .hidden(move || thumb_track(&hidden_chrome, along).is_none())
         .scroll_offset(move || along.point(-thumb_top(&top_chrome, along)))

@@ -26,7 +26,6 @@ use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{Memo, Owner, RenderEffect, RwSignal, prelude::*};
 use smudge_core::semantics::{Announcer, Politeness, Role};
 use smudge_core::style::{Edges, Length, px};
-use smudge_core::theme::ColorToken;
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 
 use crate::height_index::HeightIndex;
@@ -36,9 +35,6 @@ use crate::virtual_list::valid_height;
 /// The rows mounted above and below the viewport, so a small scroll shows
 /// content in the frame before the mount follows it.
 const OVERSCAN: usize = 4;
-
-/// The thickness of the drop indicator line, in logical pixels.
-const DROP_INDICATOR: f32 = 2.0;
 
 /// The fewest rows the window cap allows, before the overscan.
 ///
@@ -205,6 +201,8 @@ impl Default for ListScroll {
 /// # Panics
 ///
 /// In a debug build, panics when two items share a key.
+/// Panics if called during thread shutdown after this thread's
+/// [`default_stylesheet`](crate::default_stylesheet) begins to be destroyed.
 ///
 /// ```
 /// use std::rc::Rc;
@@ -344,6 +342,8 @@ pub fn virtual_list_keyed_with_scroll<
 /// # Panics
 ///
 /// In a debug build, panics when two items share a key.
+/// Panics if called during thread shutdown after this thread's
+/// [`default_stylesheet`](crate::default_stylesheet) begins to be destroyed.
 ///
 /// ```
 /// use std::rc::Rc;
@@ -393,6 +393,8 @@ pub fn virtual_list_keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoEle
 /// # Panics
 ///
 /// In a debug build, panics when two items share a key.
+/// Panics if called during thread shutdown after this thread's
+/// [`default_stylesheet`](crate::default_stylesheet) begins to be destroyed.
 ///
 /// ```
 /// use std::rc::Rc;
@@ -437,6 +439,8 @@ pub fn virtual_list_keyed_revealing<T: 'static, K: Eq + Hash + Clone + 'static, 
 /// # Panics
 ///
 /// In a debug build, panics when two items share a key.
+/// Panics if called during thread shutdown after this thread's
+/// [`default_stylesheet`](crate::default_stylesheet) begins to be destroyed.
 ///
 /// ```
 /// use std::rc::Rc;
@@ -472,6 +476,8 @@ pub fn virtual_column_keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoE
 /// # Panics
 ///
 /// In a debug build, panics when two items share a key.
+/// Panics if called during thread shutdown after this thread's
+/// [`default_stylesheet`](crate::default_stylesheet) begins to be destroyed.
 ///
 /// ```
 /// use std::rc::Rc;
@@ -716,6 +722,9 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
                                 .zip(list.index.keys())
                                 .all(|(item, old)| key(item) == *old);
                         if appended {
+                            if old_len == 0 {
+                                list.index.reserve_initial(items.len());
+                            }
                             // Nothing above the old end moved, so the anchor
                             // needs no re-aiming.
                             for item in &items[old_len..] {
@@ -1148,15 +1157,17 @@ fn window_range<K: Eq + Hash + Clone>(
 /// order to `items` once and the rows are keyed, so the moved row changes
 /// place while every other row keeps its widget and its state.
 ///
-/// While a row drags, a line in the [`ColorToken::ACCENT`] token marks
-/// where it would land, between the row the pointer is over and its
-/// neighbour. Releasing the press moves the dragged item there; releasing
-/// anywhere else, or pressing Escape, cancels the move. With the focus on a
-/// row, Alt+Up and Alt+Down move it one place, and Alt+Home and Alt+End
-/// move it to the start and the end, the view following so the moved row
-/// stays mounted and keeps the focus. Every move announces where the row
-/// went, as "Moved to position 3 of 12", through an announcer this list
-/// attaches to itself.
+/// The list is a `scroll-view` with the parts of [`scroll`](crate::scroll()).
+/// While a row drags, a `drop-indicator` marks where it would land, between
+/// the row the pointer is over and its neighbour. The line overlays the row
+/// without changing its height. Releasing the press moves the dragged item
+/// there. Releasing anywhere else or pressing Escape cancels the move.
+///
+/// With the focus on a row, Alt+Up and Alt+Down move it one place, and
+/// Alt+Home and Alt+End move it to the start and the end. The view
+/// follows so the moved row stays mounted and keeps the focus.
+/// Every move announces where the row went, as "Moved to position 3 of
+/// 12", through an announcer this list attaches to itself.
 ///
 /// Each row is a drag source whose payload is the row's key tagged with an
 /// identity of this list, and a drop target that accepts only payloads of
@@ -1166,6 +1177,14 @@ fn window_range<K: Eq + Hash + Clone>(
 /// The items live in a `RwSignal<Vec<T>>`, so a move can write the new
 /// order back: every edit hands the list a fresh `Vec`, the way a plain
 /// `RwSignal<Vec<T>>` read does anyway.
+///
+/// # Panics
+///
+/// Panics if called during thread shutdown after this thread's
+/// [`default_stylesheet`](crate::default_stylesheet) begins to be destroyed.
+/// In debug builds, indexing rows with duplicate keys also panics.
+///
+/// # Examples
 ///
 /// ```
 /// use std::rc::Rc;
@@ -1441,8 +1460,7 @@ fn drop_line<K: Eq + Clone + 'static>(
     let slot = slot.clone();
     let key = key.clone();
     panel()
-        .height(px(DROP_INDICATOR))
-        .background(ColorToken::ACCENT)
+        .style_name("drop-indicator")
         .absolute()
         .inset(Edges {
             top: if after { Length::Auto } else { Length::px(0.0) },
