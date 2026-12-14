@@ -1,0 +1,443 @@
+//! Mounted controls and their parts, as a theme sees them.
+
+use smudge_core::element::IntoElement;
+use smudge_core::geometry::Point;
+use smudge_core::input::Key;
+use smudge_core::reactive::{RwSignal, prelude::*};
+use smudge_core::style::{Align, px};
+use smudge_core::stylesheet::Stylesheet;
+use smudge_core::theme::{ColorScheme, ColorToken, Theme};
+use smudge_core::widget::panel;
+use smudge_test::Harness;
+use smudge_text::{TextSystem, label, text_input};
+use smudge_widgets::{
+    ButtonExt, FieldExt, Toast, ToastKind, Toasts, button, checkbox, collapsible, column,
+    default_stylesheet, dropdown, field, hyperlink, menu, menu_bar, menu_check_item, menu_item,
+    menu_separator, modal, number_field, progress, radio_group, range_slider, separator, slider,
+    spinner, submenu, switch, tabs, toast_host,
+};
+
+const NAMES: &str = "
+    button label hyperlink separator field
+    checkbox checkbox-box mark switch switch-track switch-thumb
+    radio-group radio radio-circle radio-dot
+    slider slider-track slider-fill slider-thumb range-slider
+    number-field text-input number-editor number-divider number-steppers number-stepper
+    progress spinner dropdown listbox option
+    collapsible collapsible-header disclosure collapsible-content backdrop dialog
+    menu-bar menu-title menu menu-item menu-shortcut menu-check-space menu-arrow menu-separator
+    tabs tab-list tab tab-panel toast-host toast";
+
+#[test]
+fn the_default_sheet_selects_every_control_and_part_without_diagnostics() {
+    let sheet = default_stylesheet();
+    assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+    let css = include_str!("../src/default.css");
+    let plain: String = css
+        .split("/*")
+        .map(|part| part.split_once("*/").map_or(part, |(_, rest)| rest))
+        .collect();
+    let mut subjects = Vec::new();
+    for rule in plain.split_terminator('}') {
+        if rule.trim().is_empty() {
+            continue;
+        }
+        let (selectors, declarations) = rule.split_once('{').expect("a flat rule");
+        assert!(!declarations.trim().is_empty() && !declarations.contains('{'));
+        for selector in selectors.split(',') {
+            let target = selector
+                .split_ascii_whitespace()
+                .next_back()
+                .expect("a target");
+            let name = target.split(['.', ':']).next().expect("a name");
+            if matches!(name, "label" | "text-input") {
+                assert!(
+                    selector.split_ascii_whitespace().count() > 1,
+                    "{selector} needs a widget ancestor"
+                );
+            }
+            subjects.push(name);
+        }
+    }
+    for name in NAMES.split_ascii_whitespace() {
+        assert!(subjects.contains(&name), "no default selects {name}");
+    }
+}
+
+struct Scene {
+    window: Harness,
+    css: RwSignal<String>,
+}
+
+fn scene<E: IntoElement + 'static>(build: impl Fn() -> E + 'static) -> Scene {
+    TextSystem::bundled_only().install();
+    let mut window = Harness::new(320.0, 200.0, 1.0, move || {
+        panel().align_items(Align::Start).child(build())
+    });
+    window.app().set_reduced_motion(true);
+    let css = RwSignal::new(String::new());
+    let read = css.clone();
+    window.app().bind_stylesheet(move || {
+        let sheet = Stylesheet::parse("app.css", &read.get());
+        assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+        sheet
+    });
+    window.frame();
+    Scene { window, css }
+}
+
+impl Scene {
+    fn apply(&mut self, css: String) {
+        self.css.set(css);
+        self.window.frame();
+        self.window.assert_matches_full_repaint();
+    }
+
+    /// Detects magenta even where glyph coverage or disabled opacity blends it.
+    fn marked(&self, x: u32, y: u32) -> bool {
+        let [r, g, b, _] = self.window.pixel(x, y).expect("inside the test surface");
+        r.min(b).saturating_sub(g) > 48
+    }
+
+    #[track_caller]
+    fn background(&mut self, selector: &str, x: u32, y: u32) {
+        self.apply(format!("{selector} {{ background: #ff00ff; }}"));
+        assert!(self.marked(x, y), "{selector} at ({x}, {y})");
+    }
+
+    #[track_caller]
+    fn ink(&mut self, selector: &str, [left, top, right, bottom]: [u32; 4]) {
+        self.apply(format!("{selector} {{ color: #ff00ff; }}"));
+        assert!(
+            (top..bottom).any(|y| (left..right).any(|x| self.marked(x, y))),
+            "expected {selector} ink inside ({left}, {top}) to ({right}, {bottom})"
+        );
+    }
+}
+
+#[test]
+fn the_public_sheet_gives_a_custom_button_the_registered_look() {
+    let real = scene(|| button("Save").primary());
+    let custom = scene(|| {
+        panel()
+            .style_name("button")
+            .class("primary")
+            .default_stylesheet(default_stylesheet())
+            .child(label("Save").class("caption"))
+    });
+    let plain = scene(|| panel().child(label("Save")));
+    assert!(real.window.png() != plain.window.png());
+    assert!(real.window.png() == custom.window.png());
+}
+
+#[test]
+fn buttons_links_and_separators_take_app_rules() {
+    let mut primary = scene(|| {
+        column()
+            .child(button("Save").primary())
+            .child(button("Other"))
+    });
+    primary.background("button", 8, 48);
+    primary.background("button.primary", 8, 14);
+    assert!(!primary.marked(8, 48));
+    primary.ink("button.primary label", [10, 7, 56, 28]);
+    scene(|| hyperlink("Read more", || {})).ink("hyperlink", [0, 0, 82, 20]);
+    scene(separator).background("separator", 0, 15);
+}
+
+#[test]
+fn fields_expose_the_heading_and_message_only_under_their_owner() {
+    let mut form = scene(|| {
+        column()
+            .child(field("Email", text_input(RwSignal::new("wrong".to_owned()))).error("Try again"))
+            .child(label("Not in field").class("message"))
+    });
+    form.background("field", 2, 20);
+    form.ink("field.error label.name", [0, 0, 42, 18]);
+    form.ink("field.error label.message", [0, 43, 64, 64]);
+    assert!(!(65..84).any(|y| (0..88).any(|x| form.marked(x, y))));
+}
+
+#[test]
+fn checked_controls_expose_their_boxes_marks_and_labels() {
+    let mut check = scene(|| {
+        column()
+            .child(checkbox("On", RwSignal::new(true)))
+            .child(checkbox("Off", RwSignal::new(false)))
+    });
+    check.background("checkbox", 24, 14);
+    check.background("checkbox:checked checkbox-box", 8, 9);
+    assert!(!check.marked(8, 35));
+    check.ink("checkbox-box mark", [5, 5, 19, 21]);
+    check.ink("checkbox label", [28, 4, 55, 22]);
+    let mut toggle = scene(|| switch("Grid", RwSignal::new(true)));
+    toggle.background("switch", 40, 12);
+    toggle.background("switch:checked switch-track", 10, 13);
+    toggle.background("switch-track switch-thumb", 26, 13);
+    toggle.ink("switch label", [42, 2, 75, 24]);
+    let mut group = scene(|| {
+        radio_group(RwSignal::new(0))
+            .option(0, "One")
+            .option(1, "Two")
+            .horizontal()
+    });
+    group.background("radio-group.horizontal", 65, 13);
+    group.background("radio", 24, 13);
+    group.background("radio:checked radio-circle", 6, 12);
+    group.background("radio-circle radio-dot", 12, 13);
+    group.ink("radio label", [27, 3, 63, 22]);
+}
+
+#[test]
+fn sliders_share_track_and_thumb_names_but_keep_their_own_states() {
+    let disabled = RwSignal::new(true);
+    let bound = disabled.clone();
+    let mut single = scene(move || {
+        let state = bound.clone();
+        slider(RwSignal::new(0.5), 0.0..=1.0, 0.1)
+            .width(px(204.0))
+            .disabled(move || state.get())
+    });
+    single.background("slider", 7, 5);
+    single.background("slider slider-track", 150, 10);
+    single.background("slider-track slider-fill", 50, 10);
+    single.background("slider:disabled slider-thumb", 102, 10);
+    disabled.set(false);
+    single.window.frame();
+    assert!(!single.marked(102, 10));
+    let mut range = scene(|| {
+        column().width(px(204.0)).child(range_slider(
+            RwSignal::new(0.25),
+            RwSignal::new(0.75),
+            0.0..=1.0,
+        ))
+    });
+    range.background("range-slider", 7, 5);
+    range.background("range-slider slider-track", 32, 10);
+    range.background("range-slider slider-track slider-fill", 102, 10);
+    range.background("range-slider slider-thumb.low", 56, 10);
+    assert!(!range.marked(148, 10));
+    range.background("range-slider slider-thumb.high", 148, 10);
+    assert!(!range.marked(56, 10));
+}
+
+#[test]
+fn numbers_expose_the_editor_and_each_stepper() {
+    let mut number = scene(|| {
+        column()
+            .width(px(164.0))
+            .child(number_field("Width", RwSignal::new(12.0), 0.0..=20.0, 1.0))
+    });
+    number.background("number-field", 73, 3);
+    number.background("number-editor", 4, 12);
+    number.background("number-field text-input", 48, 12);
+    number.background("number-divider", 145, 12);
+    number.background("number-steppers", 148, 12);
+    number.background("number-stepper.up", 148, 5);
+    number.background("number-stepper.down", 148, 21);
+    number.ink("number-stepper mark", [150, 3, 161, 12]);
+}
+
+#[test]
+fn progress_and_spinner_paint_with_the_app_color() {
+    scene(|| progress(Some(0.5)).width(px(100.0))).ink("progress", [4, 0, 48, 4]);
+    scene(|| progress(None).width(px(100.0))).ink("progress.indeterminate", [0, 0, 25, 4]);
+    scene(spinner).ink("spinner", [0, 0, 20, 20]);
+}
+
+fn check_root_ink<E: IntoElement>(name: &str, token: ColorToken, build: impl FnOnce() -> E) {
+    TextSystem::bundled_only().install();
+    let mut window = Harness::new(120.0, 24.0, 1.0, build);
+    window.app().set_reduced_motion(true);
+    let check = |window: &mut Harness, ink: [u8; 4]| {
+        window.frame();
+        window.assert_matches_full_repaint();
+        assert!(
+            (0..24).any(|y| (0..120).any(|x| window.pixel(x, y) == Some(ink))),
+            "expected {name} at the root to paint with {ink:?}"
+        );
+    };
+    for (scheme, theme) in [
+        (ColorScheme::Light, Theme::light()),
+        (ColorScheme::Dark, Theme::dark()),
+    ] {
+        window.app().set_color_scheme(Some(scheme));
+        let ink = theme.color(token);
+        check(&mut window, [ink.r, ink.g, ink.b, ink.a]);
+    }
+    window.app().add_stylesheet(Stylesheet::parse(
+        "tokens.css",
+        &format!(":root {{ --{}: #123456; --text: #112233; }}", token.0),
+    ));
+    check(&mut window, [0x12, 0x34, 0x56, 255]);
+    window.app().set_desktop_stylesheets(vec![Stylesheet::parse(
+        "desktop.css",
+        &format!("{name} {{ color: #007733; }}"),
+    )]);
+    check(&mut window, [0, 0x77, 0x33, 255]);
+    window.app().add_stylesheet(Stylesheet::parse(
+        "app.css",
+        &format!("{name} {{ color: #ff00ff; }}"),
+    ));
+    check(&mut window, [255, 0, 255, 255]);
+}
+
+#[test]
+fn root_progress_uses_the_accent_until_overridden() {
+    check_root_ink("progress", ColorToken::ACCENT, || progress(0.5));
+    check_root_ink("progress", ColorToken::ACCENT, || progress(None));
+}
+
+#[test]
+fn root_spinner_uses_the_accent_until_overridden() {
+    check_root_ink("spinner", ColorToken::ACCENT, spinner);
+}
+
+#[test]
+fn root_hyperlink_uses_the_link_ink_until_overridden() {
+    check_root_ink("hyperlink", ColorToken::LINK, || hyperlink("Help", || {}));
+}
+
+#[test]
+fn dropdown_rows_and_the_popup_take_app_rules() {
+    let mut picker = scene(|| dropdown(|| vec!["One".into(), "Two".into()], RwSignal::new(0)));
+    picker.background("dropdown", 60, 12);
+    picker.ink("dropdown label", [8, 4, 50, 24]);
+    picker.ink("dropdown mark", [96, 6, 110, 24]);
+    picker.window.press_key(Key::Tab);
+    picker.window.frame();
+    picker.window.press_key(Key::Enter);
+    picker.window.frame();
+    picker.window.press_key(Key::ArrowDown);
+    picker.window.frame();
+    picker.background("dropdown:expanded", 61, 13);
+    picker.background("listbox", 4, 49);
+    picker.background("listbox option:selected", 90, 44);
+}
+
+#[test]
+fn collapsible_parts_include_the_label_supplied_by_the_caller() {
+    let mut fold = scene(|| collapsible(RwSignal::new(true), label("Header"), || label("Body")));
+    fold.background("collapsible", 50, 31);
+    fold.background("collapsible-header:expanded", 18, 11);
+    fold.ink("collapsible-header disclosure", [2, 2, 16, 21]);
+    fold.ink("collapsible-header label", [19, 1, 74, 21]);
+    fold.ink("collapsible-content", [0, 23, 40, 44]);
+}
+
+#[test]
+fn a_modal_keeps_the_backdrop_and_dialog_distinct() {
+    let mut dialog = scene(|| {
+        modal(RwSignal::new(true), || {
+            panel().width(px(120.0)).height(px(60.0))
+        })
+    });
+    dialog.background("backdrop", 20, 30);
+    dialog.background("dialog", 157, 92);
+}
+
+#[test]
+fn dialog_ink_keeps_the_progress_fill_distinct_from_its_track() {
+    let mut bar = scene(|| modal(RwSignal::new(true), || progress(0.5).width(px(100.0))));
+    bar.apply("backdrop { color: #172839; --accent: #ff00ff; }".into());
+    assert!(bar.marked(135, 100));
+    assert!(!bar.marked(185, 100));
+}
+
+#[test]
+fn dialog_ink_keeps_the_spinner_arc_in_the_accent_color() {
+    let mut arc = scene(|| modal(RwSignal::new(true), spinner));
+    arc.apply("backdrop { color: #172839; --accent: #ff00ff; }".into());
+    assert!((90..110).any(|y| (150..170).any(|x| arc.marked(x, y))));
+    assert!(!arc.marked(160, 100));
+}
+
+#[test]
+fn dialog_ink_keeps_the_link_color_for_a_hyperlink() {
+    let mut link = scene(|| modal(RwSignal::new(true), || hyperlink("Help", || {})));
+    link.apply("backdrop { color: #172839; --link: #ff00ff; }".into());
+    assert!((92..108).any(|y| (145..175).any(|x| link.marked(x, y))));
+    assert!(!link.marked(130, 100));
+}
+
+#[test]
+fn dialog_ink_inherits_from_the_backdrop_for_a_plain_label() {
+    scene(|| modal(RwSignal::new(true), || label("Help"))).ink("backdrop", [145, 92, 175, 108]);
+}
+
+#[test]
+fn the_menu_bar_and_popup_expose_their_parts() {
+    scene(|| menu("Edit", Vec::new)).background("menu-title", 4, 12);
+    let mut bar = scene(|| {
+        menu_bar().menu("Edit", || {
+            vec![
+                menu_item("Cut", || {}).shortcut("Ctrl+X"),
+                menu_separator(),
+                menu_check_item("Wrap", RwSignal::new(true)),
+                submenu("More", || vec![menu_item("Paste", || {})]),
+            ]
+        })
+    });
+    bar.background("menu-bar", 1, 15);
+    bar.background("menu-title", 8, 13);
+    bar.ink("menu-title label", [8, 3, 42, 28]);
+    bar.window.click(Point { x: 12.0, y: 12.0 });
+    bar.window.move_to(Point { x: 300.0, y: 180.0 });
+    bar.window.frame();
+    bar.background("menu-title:expanded", 8, 13);
+    bar.background("menu", 4, 58);
+    bar.background("menu-item", 82, 87);
+    bar.ink("menu-item:checked mark", [10, 77, 28, 97]);
+    bar.ink("menu-item label", [32, 39, 80, 64]);
+    bar.ink("menu-shortcut", [90, 36, 153, 60]);
+    bar.apply("menu-check-space { height: 10px; background: #ff00ff; }".into());
+    assert!(bar.marked(17, 49));
+    bar.ink("menu-arrow", [140, 103, 160, 126]);
+    bar.background("menu-separator", 80, 67);
+}
+
+#[test]
+fn tabs_expose_the_list_selection_label_and_visible_panel() {
+    let mut group = scene(|| {
+        column().width(px(200.0)).height(px(100.0)).child(
+            tabs(RwSignal::new(0))
+                .tab("One", || label("First"))
+                .tab("Two", || label("Second")),
+        )
+    });
+    group.background("tabs", 150, 42);
+    group.background("tab-list", 132, 20);
+    group.background("tab:selected", 8, 18);
+    assert!(!group.marked(60, 18));
+    group.ink("tab:selected label", [9, 4, 45, 26]);
+    group.background("tab-panel", 125, 43);
+}
+
+#[test]
+fn toast_rules_reach_the_host_error_card_message_and_action() {
+    let toasts = Toasts::new();
+    let host = toasts.clone();
+    let mut alerts = scene(move || toast_host(&host));
+    toasts.show_toast(
+        Toast::new("Problem")
+            .kind(ToastKind::Error)
+            .action("Undo", || {}),
+    );
+    alerts.window.settle();
+    alerts.ink("toast-host", [149, 144, 220, 166]);
+    alerts.background("toast.error", 159, 137);
+    alerts.ink("toast.error label", [149, 144, 220, 166]);
+    alerts.background("toast button", 230, 150);
+    let notices = Toasts::new();
+    let host = notices.clone();
+    let mut plain = scene(move || toast_host(&host));
+    notices.show_toast(
+        Toast::new("Notice")
+            .kind(ToastKind::Info)
+            .action("Undo", || {}),
+    );
+    plain.window.settle();
+    plain.background("toast", 159, 137);
+    plain.apply("toast.error { background: #ff00ff; }".into());
+    assert!(!plain.marked(159, 137));
+}

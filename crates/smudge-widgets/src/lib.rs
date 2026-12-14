@@ -24,6 +24,8 @@
 //!     .child(scroll(column()).height(px(120.0)));
 //! ```
 
+use smudge_core::stylesheet::Stylesheet;
+
 mod button;
 mod canvas;
 mod collapsible;
@@ -83,6 +85,31 @@ pub use virtual_list_keyed::{
     ListScroll, reorderable_list, virtual_column_keyed, virtual_column_keyed_revealing,
     virtual_list_keyed, virtual_list_keyed_revealing, virtual_list_keyed_with_scroll,
 };
+
+/// Returns the default sheet that the controls register when they mount.
+///
+/// The sheet is parsed once per thread. Each call shares the same rules.
+/// An app can override the controls' appearance with its own stylesheet.
+///
+/// # Panics
+///
+/// Panics if called during thread shutdown after that thread's sheet
+/// has started being destroyed.
+///
+/// # Examples
+///
+/// ```
+/// let defaults = smudge_widgets::default_stylesheet();
+/// assert!(defaults.diagnostics().is_empty());
+/// ```
+#[inline(never)]
+pub fn default_stylesheet() -> Stylesheet {
+    thread_local! {
+        static DEFAULTS: Stylesheet =
+            Stylesheet::parse_default("smudge-widgets/default.css", include_str!("default.css"));
+    }
+    DEFAULTS.with(Clone::clone)
+}
 
 /// Creates a signal the library keeps for itself, such as a widget's own
 /// state.

@@ -458,7 +458,7 @@ impl Label {
     }
 }
 
-/// Creates a label that shows `text`.
+/// Creates a label that shows `text`. Its style name is `label`.
 ///
 /// The text can be fixed or read from signals:
 ///
@@ -473,6 +473,7 @@ impl Label {
 #[track_caller]
 pub fn label(text: impl Into<Value<String>>) -> Element<Label> {
     Element::new(Label::new(String::new()))
+        .style_name("label")
         .bind(
             FontGenerationKey,
             TextSystem::font_generation,

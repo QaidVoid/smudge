@@ -22,10 +22,17 @@ pub(crate) fn condition_bits(checked: Option<Checked>, selected: bool, expanded:
 pub(crate) struct Subject<'a> {
     pub(crate) parent: Option<WidgetId>,
     pub(crate) name: Option<&'static str>,
+    pub(crate) slot: Option<&'static str>,
     pub(crate) classes: &'a [&'static str],
     pub(crate) root: bool,
     pub(crate) states: u8,
     pub(crate) conditions: u8,
+}
+
+impl Subject<'_> {
+    pub(super) fn has_name(&self, name: &str) -> bool {
+        self.name == Some(name) || self.slot == Some(name)
+    }
 }
 
 pub(super) fn matches<'a>(
@@ -50,10 +57,7 @@ fn compound<'a>(
 ) -> bool {
     !rule.impossible
         && (!rule.root || node.root)
-        && rule
-            .name
-            .as_deref()
-            .is_none_or(|name| node.name == Some(name))
+        && rule.name.as_deref().is_none_or(|name| node.has_name(name))
         && rule
             .classes
             .iter()

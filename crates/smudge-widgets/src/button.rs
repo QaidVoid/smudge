@@ -3,17 +3,8 @@
 
 use smudge_core::element::{Element, Value};
 use smudge_core::semantics::Role;
-use smudge_core::style::px;
-use smudge_core::theme::{ColorToken, RadiusToken, SpaceToken, Spacing};
 use smudge_core::widget::{Panel, panel};
 use smudge_text::label;
-
-/// The width of the focus ring.
-///
-/// The button always lays out with a border this wide and paints it only
-/// while focused, so taking the focus repaints the button without moving it
-/// or its neighbors.
-const FOCUS_BORDER: f32 = 2.0;
 
 /// Creates a push button that shows `label_text`.
 ///
@@ -25,12 +16,15 @@ const FOCUS_BORDER: f32 = 2.0;
 /// fires nothing. The focus ring draws only while the focus last moved by
 /// keyboard navigation, so a press on the button draws none.
 ///
-/// The colors come from the theme: [`ColorToken::SURFACE`] at rest,
-/// [`ColorToken::SURFACE_HOVER`] under the pointer,
-/// [`ColorToken::SURFACE_PRESSED`] while a press is held, and a
-/// [`ColorToken::FOCUS_RING`] border of two logical pixels while the focus
-/// came from the keyboard. The border's space is reserved in every state, so
-/// the ring appears without a layout change.
+/// A `button` contains a `label.caption`. The default sheet uses surface
+/// colors at rest, on `:hover` and while `:active`. A two-pixel
+/// border reserves room for the `:focus-visible` ring without moving the
+/// label. [`ButtonExt::primary`] adds the `.primary` class.
+///
+/// A plain caption inherits the button's text color. For a primary button
+/// the sheet colors the caption itself, so a popup on the button does not
+/// take the accent text color. Target `button.primary > label.caption` to
+/// change the primary caption without recoloring a popup.
 ///
 /// ```
 /// use smudge_core::reactive::{prelude::*, signal_local};
@@ -45,18 +39,13 @@ const FOCUS_BORDER: f32 = 2.0;
 pub fn button(label_text: impl Into<Value<String>>) -> Element<Panel> {
     let label_text = label_text.into();
     panel()
-        .padding_xy(Spacing::xy(SpaceToken::LARGE, px(6.0)))
-        .corner_radius(RadiusToken::MEDIUM)
-        .background(ColorToken::SURFACE)
-        .hover(|p| p.background(ColorToken::SURFACE_HOVER))
-        .pressed(|p| p.background(ColorToken::SURFACE_PRESSED))
-        .border(FOCUS_BORDER)
-        .focused(|p| p.border_color(ColorToken::FOCUS_RING))
+        .style_name("button")
+        .default_stylesheet(crate::default_stylesheet())
         .focusable()
         .activate_on_keys()
         .role(Role::Button)
         .accessible_label(label_text.clone())
-        .child(label(label_text))
+        .child(label(label_text).class("caption"))
 }
 
 /// The appearance variants of a [`button`].
@@ -72,23 +61,16 @@ pub fn button(label_text: impl Into<Value<String>>) -> Element<Panel> {
 pub trait ButtonExt: Sized {
     /// Styles the button as the primary action of its context.
     ///
-    /// The background becomes [`ColorToken::ACCENT`], with
-    /// [`ColorToken::ACCENT_HOVER`] under the pointer and
-    /// [`ColorToken::ACCENT_PRESSED`] while a press is held, and the label
-    /// paints in [`ColorToken::ACCENT_TEXT`]. The focus ring paints in
-    /// [`ColorToken::ACCENT_TEXT`] too, because a ring in the focus color
-    /// could match the accent it is drawn over. The hovered, pressed and
-    /// focused patches replace the ones the button had, so call it before
-    /// setting patches of your own.
+    /// Adds the `.primary` class. By default `button.primary` uses the
+    /// accent colors at rest and on hover or press. Its `label.caption`
+    /// and keyboard focus ring use the contrasting accent text color.
+    /// Give an extra direct label `.class("caption")` to match. Other
+    /// children inherit the button's text color as usual.
     fn primary(self) -> Self;
 }
 
 impl ButtonExt for Element<Panel> {
     fn primary(self) -> Self {
-        self.background(ColorToken::ACCENT)
-            .hover(|p| p.background(ColorToken::ACCENT_HOVER))
-            .pressed(|p| p.background(ColorToken::ACCENT_PRESSED))
-            .focused(|p| p.border_color(ColorToken::ACCENT_TEXT))
-            .style_children(|_, patch| patch.text_color(ColorToken::ACCENT_TEXT))
+        self.class("primary")
     }
 }

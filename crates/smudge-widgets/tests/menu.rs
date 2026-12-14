@@ -8,6 +8,7 @@ use smudge_core::input::{InputEvent, Key, Modifiers, PointerButton};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Checked, Role, SemanticsNode};
 use smudge_core::style::{Align, px};
+use smudge_core::stylesheet::Stylesheet;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::TextSystem;
@@ -515,4 +516,87 @@ fn rtl_menu_arrows_open_and_close_submenus_and_move_between_titles() {
     harness.press_key(Key::ArrowRight);
     harness.settle();
     assert!(focused(&mut harness, "Two"));
+}
+
+#[test]
+fn scoped_menu_rules_follow_checked_and_expanded_popup_hosts() {
+    let checked = RwSignal::new(false);
+    let mut harness = edit_menu(Log::default(), checked.clone());
+    let sheet = Stylesheet::parse(
+        "edit.css",
+        "menu-title:expanded menu menu-item:checked { background: #183456; }
+         menu-item:expanded menu menu-item { background: #267801 !important; }",
+    );
+    assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+    harness.app().add_stylesheet(sheet);
+    click_on(&mut harness, "Edit");
+    harness.settle();
+    let sample = |h: &mut Harness, name| {
+        let row = node(h, name).expect("the menu item shows").bounds;
+        h.pixel(row.x0 as u32 + 3, row.y0 as u32 + 6)
+    };
+    let before = sample(&mut harness, "Wrap");
+    assert_ne!(before, Some([24, 52, 86, 255]));
+    checked.set(true);
+    harness.settle();
+    assert_eq!(sample(&mut harness, "Wrap"), Some([24, 52, 86, 255]));
+    checked.set(false);
+    harness.settle();
+    assert_eq!(sample(&mut harness, "Wrap"), before);
+    hover_on(&mut harness, "More");
+    harness.settle();
+    assert_eq!(sample(&mut harness, "Paste"), Some([38, 120, 1, 255]));
+    assert_ne!(sample(&mut harness, "More"), Some([38, 120, 1, 255]));
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn a_context_menu_mark_keeps_its_own_check_and_ink_on_different_hosts() {
+    TextSystem::bundled_only().install();
+    for on_checkbox in [true, false] {
+        let checked = RwSignal::new(false);
+        let wrap = checked.clone();
+        let mut harness = Harness::new(240.0, 140.0, 1.0, move || {
+            let host = if on_checkbox {
+                smudge_widgets::checkbox("Grid", RwSignal::new(true))
+            } else {
+                smudge_widgets::dropdown(|| vec![String::from("Grid")], RwSignal::new(0))
+            };
+            panel().align_items(Align::Start).child(
+                host.class("source")
+                    .context_menu(move || vec![menu_check_item("Wrap", wrap.clone())]),
+            )
+        });
+        let sheet = Stylesheet::parse("context.css", ".source menu { color: #122436; }");
+        assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+        harness.app().add_stylesheet(sheet);
+        harness.settle();
+        harness.press_key(Key::Tab);
+        harness.press_key_with(
+            Key::Function(10),
+            Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+        );
+        harness.settle();
+        let row = node(&mut harness, "Wrap").expect("the menu opens").bounds;
+        let y = ((row.y0 + row.y1) / 2.0) as u32;
+        let x = row.x0 as u32;
+        let mark_is = |h: &Harness, color| {
+            (x + 5..x + 19).any(|x| (y - 7..y + 7).any(|y| h.pixel(x, y) == color))
+        };
+        let row_color = harness.pixel(x + 3, y);
+        assert!(
+            (x + 5..x + 19).all(|x| (y - 7..y + 7).all(|y| harness.pixel(x, y) == row_color)),
+            "unchecked on checkbox={on_checkbox}"
+        );
+        checked.set(true);
+        harness.settle();
+        assert!(
+            mark_is(&harness, Some([18, 36, 54, 255])),
+            "checked on checkbox={on_checkbox}"
+        );
+        harness.assert_matches_full_repaint();
+    }
 }

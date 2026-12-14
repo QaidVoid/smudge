@@ -5,7 +5,6 @@ use smudge_core::geometry::Size;
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{Memo, RwSignal, prelude::*};
 use smudge_core::style::{Align, ComputedText, Edges, Overflow, px};
-use smudge_core::theme::ColorToken;
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{MeasureInput, PaintCx, Panel, Widget, panel};
 use smudge_text::{LabelExt, label};
@@ -87,6 +86,10 @@ impl Messages {
 
 /// Creates a field with `name` above `control` and a message below it.
 ///
+/// Its style name is `field`. The headings and messages are `label.name`
+/// and `label.message`. A nonempty error adds `.error` to the field, even
+/// if the control sets its own invalid state.
+///
 /// The control keeps its own accessible name, if it has one. Otherwise it
 /// takes `name`. The field's message area reserves one line even while empty.
 /// Longer messages are truncated visually, but their accessible text is not.
@@ -108,11 +111,10 @@ pub fn field<W: Widget>(name: impl Into<String>, control: Element<W>) -> Element
     let text = message.clone();
     field
         .column()
-        .gap(Size {
-            width: 0.0,
-            height: 4.0,
-        })
-        .child(label(name.clone()).text_color(ColorToken::TEXT))
+        .style_name("field")
+        .default_stylesheet(crate::default_stylesheet())
+        .class_if("error", move || message.with(|message| message.invalid))
+        .child(label(name.clone()).class("name"))
         .child(
             control
                 .default_accessible_label(name)
@@ -132,16 +134,7 @@ pub fn field<W: Widget>(name: impl Into<String>, control: Element<W>) -> Element
                         .absolute()
                         .inset(Edges::all(px(0.0)))
                         .max_lines(Some(1))
-                        .text_color(move || {
-                            message.with(|message| {
-                                if message.invalid {
-                                    ColorToken::ERROR
-                                } else {
-                                    ColorToken::TEXT_MUTED
-                                }
-                                .into()
-                            })
-                        }),
+                        .class("message"),
                 ),
         )
 }

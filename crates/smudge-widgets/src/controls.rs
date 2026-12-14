@@ -8,16 +8,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use smudge_core::element::{AnyElement, Element, IntoElement, Value};
-use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
+use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::input::{ButtonEvent, Drag, Handled, Key, PointerButton};
 use smudge_core::paint::PaintOp;
 use smudge_core::path::{LineCap, LineJoin, Path, PathPaint, Stroke};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Checked, Role, Semantics, ValueRange};
-use smudge_core::style::{
-    Align, ComputedText, EdgeValues, Edges, Justify, Length, WritingDirection, pct, px,
-};
-use smudge_core::theme::{ColorToken, ColorValue, RadiusToken, SpaceToken, Spacing};
+use smudge_core::style::{ComputedText, EdgeValues, Edges, Length, WritingDirection, pct, px};
 use smudge_core::timer::{self, TimerHandle};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{MeasureInput, PaintCx, Panel, Widget, panel};
@@ -27,14 +24,14 @@ use smudge_text::{PressHold, TextInputExt, label, text_input};
 use crate::containers::{column, row};
 use crate::marks::{Shape, mark};
 
-/// The width of the focus ring around a control, which every control keeps
-/// room for so the ring appears without moving it.
+/// The focus ring the color picker's swatch and square reserve, in logical pixels.
 pub(crate) const RING: f32 = 2.0;
 
 /// Builds the row a labeled toggle lays out in: `indicator`, then the
 /// label, with room for the focus ring, focusable and pressed by Enter and
 /// Space.
 fn toggle_row(
+    name: &'static str,
     text: String,
     role: Role,
     on: RwSignal<bool>,
@@ -42,17 +39,8 @@ fn toggle_row(
 ) -> Element<Panel> {
     let (state, flip) = (on.clone(), on);
     row()
-        .gap(Size {
-            width: 8.0,
-            height: 0.0,
-        })
-        .align_items(Align::Center)
-        .padding(px(2.0))
-        .border(RING)
-        .border_color(Color::TRANSPARENT)
-        .corner_radius(RadiusToken::SMALL)
-        .focused(|p| p.border_color(ColorToken::FOCUS_RING))
-        .disabled_style(|p| p.opacity(0.5))
+        .style_name(name)
+        .default_stylesheet(crate::default_stylesheet())
         .role(role)
         .accessible_label(text.clone())
         .accessible_checked(move || Checked::from(state.get()))
@@ -68,6 +56,9 @@ fn toggle_row(
 /// A press, Enter or Space toggles it, and a screen reader hears a checkbox
 /// that is checked or not.
 ///
+/// The `checkbox` contains a `checkbox-box` with a `mark`, and a `label`.
+/// The row matches `:checked` while selected and `:disabled` when disabled.
+///
 /// ```
 /// use smudge_core::reactive::RwSignal;
 /// use smudge_widgets::checkbox;
@@ -77,37 +68,17 @@ fn toggle_row(
 /// ```
 #[track_caller]
 pub fn checkbox(text: impl Into<String>, checked: RwSignal<bool>) -> Element<Panel> {
-    let (fill, border, tick) = (checked.clone(), checked.clone(), checked.clone());
-    let indicator = row()
-        .width(px(16.0))
-        .height(px(16.0))
-        .shrink(0.0)
-        .justify_content(Justify::Center)
-        .align_items(Align::Center)
-        .border(1.5)
-        .corner_radius(RadiusToken::SMALL)
-        .background(move || {
-            ColorValue::from(if fill.get() {
-                ColorToken::ACCENT
-            } else {
-                ColorToken::SURFACE
-            })
-        })
-        .border_color(move || {
-            ColorValue::from(if border.get() {
-                ColorToken::ACCENT
-            } else {
-                ColorToken::BORDER
-            })
-        })
-        .child(mark(Shape::Check, 12.0, move || tick.get()).text_color(ColorToken::ACCENT_TEXT));
-    toggle_row(text.into(), Role::CheckBox, checked, indicator)
+    let indicator = row().style_name("checkbox-box").child(mark(Shape::Check));
+    toggle_row("checkbox", text.into(), Role::CheckBox, checked, indicator)
 }
 
 /// Creates a switch labeled `text` that shows and toggles `on`.
 ///
 /// A press, Enter or Space toggles it, and a screen reader hears a switch
 /// that is on or off.
+///
+/// The `switch` contains a `switch-track` with a `switch-thumb`, and a `label`.
+/// The row matches `:checked` while on and `:disabled` when disabled.
 ///
 /// ```
 /// use smudge_core::reactive::RwSignal;
@@ -118,36 +89,10 @@ pub fn checkbox(text: impl Into<String>, checked: RwSignal<bool>) -> Element<Pan
 /// ```
 #[track_caller]
 pub fn switch(text: impl Into<String>, on: RwSignal<bool>) -> Element<Panel> {
-    let (track, side) = (on.clone(), on.clone());
     let indicator = row()
-        .width(px(32.0))
-        .height(px(18.0))
-        .shrink(0.0)
-        .padding(px(2.0))
-        .corner_radius(9.0)
-        .align_items(Align::Center)
-        .justify_content(move || {
-            if side.get() {
-                Justify::End
-            } else {
-                Justify::Start
-            }
-        })
-        .background(move || {
-            ColorValue::from(if track.get() {
-                ColorToken::ACCENT
-            } else {
-                ColorToken::BORDER
-            })
-        })
-        .child(
-            panel()
-                .width(px(14.0))
-                .height(px(14.0))
-                .corner_radius(7.0)
-                .background(ColorToken::SURFACE),
-        );
-    toggle_row(text.into(), Role::Switch, on, indicator)
+        .style_name("switch-track")
+        .child(panel().style_name("switch-thumb"));
+    toggle_row("switch", text.into(), Role::Switch, on, indicator)
 }
 
 /// Returns `value` moved onto the nearest step of `step` that lies in
@@ -209,11 +154,33 @@ const WHEEL_LINE: f32 = 40.0;
 /// the thumb stays inside at both ends, in logical pixels.
 pub(crate) const TRACK_INSET: f32 = 8.0;
 
-/// The part of a slider that measures its own width, so a drag along it
-/// knows where the pointer is as a share of the track.
+/// A slider's track in the control's local coordinates.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Track {
+    start: f32,
+    size: Size,
+}
+
+impl Track {
+    /// The distance between the thumb's two resting places.
+    fn length(self) -> f32 {
+        self.size.width - 2.0 * TRACK_INSET
+    }
+
+    /// Returns the distance from the reading start to the pointer.
+    fn along(self, x: f32, direction: WritingDirection) -> f32 {
+        let offset = x - self.start;
+        if direction == WritingDirection::RightToLeft {
+            self.length() - offset
+        } else {
+            offset
+        }
+    }
+}
+
+/// The part of a slider that measures its own track for pointer input.
 pub struct SliderArea {
-    /// The length of the track, as the last paint found it.
-    track: Rc<Cell<f32>>,
+    track: RwSignal<Track>,
     direction: Option<RwSignal<WritingDirection>>,
 }
 
@@ -226,9 +193,17 @@ impl Widget for SliderArea {
         }
     }
 
-    /// Records the length of the track, and draws nothing of its own.
+    fn laid_out(&mut self, rect: Rect, content: Rect) {
+        let track = Track {
+            start: content.x0 - rect.x0 + TRACK_INSET,
+            size: content.size(),
+        };
+        if self.track.read(|current| *current != track) {
+            self.track.set(track);
+        }
+    }
+
     fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
-        self.track.set(cx.content.width() - 2.0 * TRACK_INSET);
         Panel.paint(cx, out);
     }
 }
@@ -258,6 +233,9 @@ fn value_share(value: &RwSignal<f64>, range: &RangeInclusive<f64>) -> f32 {
 /// screen reader hears a slider with its number and range. Give it a name
 /// with [`accessible_label`](Element::accessible_label).
 ///
+/// The `slider` contains a `slider-track` with a `slider-fill`, and a
+/// `slider-thumb`. It matches `:disabled` when disabled.
+///
 /// ```
 /// use smudge_core::reactive::RwSignal;
 /// use smudge_widgets::slider;
@@ -281,15 +259,12 @@ pub fn slider(value: RwSignal<f64>, range: RangeInclusive<f64>, step: f64) -> El
                 top: Length::px(6.0),
                 bottom: Length::Auto,
             })
-            .height(px(4.0))
-            .corner_radius(2.0)
-            .background(ColorToken::BORDER)
+            .style_name("slider-track")
             .child(
                 panel()
                     .height(pct(100.0))
                     .width(move || pct(value_share(&filled, &spanned)))
-                    .corner_radius(2.0)
-                    .background(ColorToken::ACCENT),
+                    .style_name("slider-fill"),
             ),
     )
 }
@@ -310,32 +285,50 @@ pub(crate) fn slider_with_track(
     slider_on_track(value, range, step, None, track)
 }
 
+/// Keeps the track and thumb lane out of flow so other children neither
+/// move them nor have to fit beside them. Auto insets anchor the lane in
+/// the content box, but percentage sizes would include the padding.
+fn slider_content(
+    geometry: RwSignal<Track>,
+    track: impl IntoElement,
+    lane: Element<Panel>,
+) -> Element<Panel> {
+    panel()
+        .absolute()
+        .size(move || geometry.get().size)
+        .child(track)
+        .child(lane.absolute().inset(EdgeValues::Logical {
+            start: px(0.0),
+            end: px(2.0 * TRACK_INSET),
+            top: px(0.0),
+            bottom: px(0.0),
+        }))
+}
+
 #[track_caller]
 fn slider_on_track(
     value: RwSignal<f64>,
     range: RangeInclusive<f64>,
     step: f64,
     direction: Option<RwSignal<WritingDirection>>,
-    track: impl IntoElement,
+    track_element: impl IntoElement,
 ) -> Element<SliderArea> {
     let step = step.abs();
-    let width = Rc::new(Cell::new(0.0_f32));
+    let track = crate::signal(Track::default());
     let (pointer_direction, key_direction, thumb_direction) =
         (direction.clone(), direction.clone(), direction.clone());
-    // The pointer's offset from the start of the track, from its offset
-    // from the node's corner.
-    let along = |x: f32| x - RING - TRACK_INSET;
     let (sized, spanned) = (value.clone(), range.clone());
     let thumb_share = move || value_share(&sized, &spanned);
 
     let set_at = {
-        let (value, range, width) = (value.clone(), range.clone(), Rc::clone(&width));
+        let (value, range, track) = (value.clone(), range.clone(), track.clone());
         move |x: f32| {
-            let across = width.get();
+            let track = track.get();
+            let across = track.length();
             if across <= 0.0 {
                 return;
             }
-            let position = horizontal_position(x, across, slider_direction(&pointer_direction));
+            let position = track.along(x, slider_direction(&pointer_direction));
             let fraction = f64::from((position / across).clamp(0.0, 1.0));
             let (min, max) = (*range.start(), *range.end());
             let next = snap(min + fraction * (max - min), &range, step);
@@ -362,100 +355,69 @@ fn slider_on_track(
     };
     let (announced, key_value, key_range) = (value.clone(), value.clone(), range.clone());
     let reported = range.clone();
-    Element::new(SliderArea {
-        track: Rc::clone(&width),
-        direction,
-    })
-    .height(px(20.0))
-    .min_width(px(80.0))
-    .border(RING)
-    .border_color(Color::TRANSPARENT)
-    .corner_radius(RadiusToken::SMALL)
-    .focused(|p| p.border_color(ColorToken::FOCUS_RING))
-    .disabled_style(|p| p.opacity(0.5))
-    .role(Role::Slider)
-    .accessible_range(move || ValueRange {
-        value: announced.get(),
-        min: *reported.start(),
-        max: *reported.end(),
-    })
-    .focusable()
-    .on_pointer_down(move |at| press_at(along(at.x)))
-    .on_drag(move |step| match step {
-        Drag::Moved(at) => {
-            drag_at(along(at.x));
+    let geometry = track.clone();
+    Element::new(SliderArea { track, direction })
+        .style_name("slider")
+        .default_stylesheet(crate::default_stylesheet())
+        .role(Role::Slider)
+        .accessible_range(move || ValueRange {
+            value: announced.get(),
+            min: *reported.start(),
+            max: *reported.end(),
+        })
+        .focusable()
+        .on_pointer_down(move |at| press_at(at.x))
+        .on_drag(move |step| match step {
+            Drag::Moved(at) => {
+                drag_at(at.x);
+                Handled::Yes
+            }
+            _ => Handled::No,
+        })
+        .on_key(move |event| {
+            if !event.pressed {
+                return Handled::No;
+            }
+            let Some((next, exact)) = keys(&event.key) else {
+                return Handled::No;
+            };
+            let next = if exact {
+                next
+            } else {
+                snap(next, &key_range, step)
+            };
+            if next.is_finite() && key_value.get() != next {
+                key_value.set(next);
+            }
             Handled::Yes
-        }
-        _ => Handled::No,
-    })
-    .on_key(move |event| {
-        if !event.pressed {
-            return Handled::No;
-        }
-        let Some((next, exact)) = keys(&event.key) else {
-            return Handled::No;
-        };
-        let next = if exact {
-            next
-        } else {
-            snap(next, &key_range, step)
-        };
-        if next.is_finite() && key_value.get() != next {
-            key_value.set(next);
-        }
-        Handled::Yes
-    })
-    .child(track)
-    // The thumb moves along a lane as long as the track, so its middle sits
-    // over the track's point for the value.
-    .child(
-        panel()
-            .absolute()
-            .writing_direction(move || slider_direction(&thumb_direction))
-            .inset(EdgeValues::Logical {
-                start: Length::px(0.0),
-                end: Length::px(2.0 * TRACK_INSET),
-                top: Length::px(0.0),
-                bottom: Length::px(0.0),
-            })
-            .child(
-                panel()
-                    .absolute()
-                    .inset(move || EdgeValues::Logical {
-                        start: Length::Percent(thumb_share()),
-                        top: Length::px(0.0),
-                        end: Length::Auto,
-                        bottom: Length::Auto,
-                    })
-                    .width(px(2.0 * TRACK_INSET))
-                    .height(px(16.0))
-                    .corner_radius(TRACK_INSET)
-                    .background(ColorToken::SURFACE)
-                    .border(1.5)
-                    .border_color(ColorToken::ACCENT),
-            ),
-    )
+        })
+        .child(slider_content(
+            geometry,
+            track_element,
+            // The thumb moves along a lane as long as the track, so its middle sits
+            // over the track's point for the value.
+            panel()
+                .writing_direction(move || slider_direction(&thumb_direction))
+                .child(
+                    panel()
+                        .absolute()
+                        .inset(move || EdgeValues::Logical {
+                            start: Length::Percent(thumb_share()),
+                            top: Length::px(0.0),
+                            end: Length::Auto,
+                            bottom: Length::Auto,
+                        })
+                        .width(px(2.0 * TRACK_INSET))
+                        .height(px(2.0 * TRACK_INSET))
+                        .style_name("slider-thumb"),
+                ),
+        ))
 }
 
 fn slider_direction(direction: &Option<RwSignal<WritingDirection>>) -> WritingDirection {
     direction
         .as_ref()
         .map_or(WritingDirection::LeftToRight, Get::get)
-}
-
-fn horizontal_position(position: f32, length: f32, direction: WritingDirection) -> f32 {
-    if direction == WritingDirection::RightToLeft {
-        length - position
-    } else {
-        position
-    }
-}
-
-/// The pointer's offset from the left edge of a range slider's track, from its
-/// offset from the node's corner. The surface keeps a transparent ring
-/// reserve like every control, so its content starts one ring in.
-fn along_track(x: f32) -> f32 {
-    x - RING - TRACK_INSET
 }
 
 /// Builds one thumb of a [`RangeSlider`] at `share` percent of the way
@@ -477,13 +439,8 @@ fn range_thumb(
             bottom: Length::Auto,
         })
         .width(px(2.0 * TRACK_INSET))
-        .height(px(16.0))
-        .corner_radius(TRACK_INSET)
-        .background(ColorToken::SURFACE)
-        .border(1.5)
-        .border_color(ColorToken::ACCENT)
-        .focused(|p| p.border_color(ColorToken::FOCUS_RING))
-        .disabled_style(|p| p.opacity(0.5))
+        .height(px(2.0 * TRACK_INSET))
+        .style_name("slider-thumb")
         .role(Role::Slider)
         .accessible_label(label)
         .accessible_range(announced)
@@ -583,7 +540,7 @@ impl IntoElement for RangeSlider {
                 Value::Static(String::from("maximum")),
             )
         });
-        let width = Rc::new(Cell::new(0.0_f32));
+        let track = crate::signal(Track::default());
         let direction = crate::signal(WritingDirection::LeftToRight);
         let grabbed: Rc<Cell<Option<bool>>> = Rc::new(Cell::new(None));
         let grab_offset: Rc<Cell<f32>> = Rc::new(Cell::new(0.0));
@@ -618,10 +575,10 @@ impl IntoElement for RangeSlider {
         let low_lane = low_share.clone();
         let high_lane = high_share.clone();
         let place = {
-            let (low, high, range, width) =
-                (low.clone(), high.clone(), range.clone(), Rc::clone(&width));
+            let (low, high, range, track) =
+                (low.clone(), high.clone(), range.clone(), track.clone());
             move |high_side: bool, along: f32| {
-                let across = width.get();
+                let across = track.get().length();
                 if across <= 0.0 {
                     return;
                 }
@@ -641,10 +598,10 @@ impl IntoElement for RangeSlider {
         };
         let (press_place, drag_place) = (place.clone(), place);
         let nearer_high = {
-            let (low, high, range, width) =
-                (low.clone(), high.clone(), range.clone(), Rc::clone(&width));
+            let (low, high, range, track) =
+                (low.clone(), high.clone(), range.clone(), track.clone());
             move |along: f32| -> bool {
-                let across = width.get();
+                let across = track.get().length();
                 if across <= 0.0 {
                     return false;
                 }
@@ -739,20 +696,17 @@ impl IntoElement for RangeSlider {
         // The ring shows around the focused thumb, so the reserve stays
         // transparent.
         let along = {
-            let (direction, width) = (direction.clone(), Rc::clone(&width));
-            move |x| horizontal_position(along_track(x), width.get(), direction.get())
+            let (direction, track) = (direction.clone(), track.clone());
+            move |x| track.get().along(x, direction.get())
         };
         let press_along = along.clone();
         let mut area = Element::new(SliderArea {
-            track: Rc::clone(&width),
+            track: track.clone(),
             direction: Some(direction.clone()),
         })
-        .height(px(20.0))
-        .min_width(px(80.0))
-        .border(RING)
-        .border_color(Color::TRANSPARENT)
+        .style_name("range-slider")
+        .default_stylesheet(crate::default_stylesheet())
         .disabled(disabled.clone())
-        .disabled_style(|p| p.opacity(0.5))
         .role(Role::Group);
         if let Some(name) = name {
             area = area.accessible_label(name);
@@ -797,7 +751,8 @@ impl IntoElement for RangeSlider {
                 Handled::No
             }
         })
-        .child(
+        .child(slider_content(
+            track,
             panel()
                 .absolute()
                 .inset(Edges {
@@ -806,9 +761,7 @@ impl IntoElement for RangeSlider {
                     top: px(6.0),
                     bottom: Length::Auto,
                 })
-                .height(px(4.0))
-                .corner_radius(2.0)
-                .background(ColorToken::BORDER)
+                .style_name("slider-track")
                 .child(
                     panel()
                         .absolute()
@@ -818,45 +771,41 @@ impl IntoElement for RangeSlider {
                             top: px(0.0),
                             bottom: px(0.0),
                         })
-                        .corner_radius(2.0)
-                        .background(ColorToken::ACCENT),
+                        .style_name("slider-fill"),
                 ),
-        )
-        .child(
             panel()
-                .absolute()
-                .inset(EdgeValues::Logical {
-                    start: px(0.0),
-                    end: px(2.0 * TRACK_INSET),
-                    top: px(0.0),
-                    bottom: px(0.0),
-                })
                 // One lane for both circles, so a press lands on the circle under the pointer.
-                .child(range_thumb(
-                    low_lane,
-                    low_label,
-                    move || ValueRange {
-                        value: low_report.get(),
-                        min: *low_span.start(),
-                        max: high_bound.get(),
-                    },
-                    low_steps,
-                    low_grab,
-                    disabled.clone(),
-                ))
-                .child(range_thumb(
-                    high_lane,
-                    high_label,
-                    move || ValueRange {
-                        value: high_report.get(),
-                        min: low_bound.get(),
-                        max: *high_span.end(),
-                    },
-                    high_steps,
-                    high_grab,
-                    disabled,
-                )),
-        )
+                .child(
+                    range_thumb(
+                        low_lane,
+                        low_label,
+                        move || ValueRange {
+                            value: low_report.get(),
+                            min: *low_span.start(),
+                            max: high_bound.get(),
+                        },
+                        low_steps,
+                        low_grab,
+                        disabled.clone(),
+                    )
+                    .class("low"),
+                )
+                .child(
+                    range_thumb(
+                        high_lane,
+                        high_label,
+                        move || ValueRange {
+                            value: high_report.get(),
+                            min: low_bound.get(),
+                            max: *high_span.end(),
+                        },
+                        high_steps,
+                        high_grab,
+                        disabled,
+                    )
+                    .class("high"),
+                ),
+        ))
         .into_any()
     }
 }
@@ -884,8 +833,11 @@ impl IntoElement for RangeSlider {
 /// thumbs, each a slider with its value and the stretch it can still move
 /// in, bounded by the other thumb, named "minimum" and "maximum" unless
 /// the app names them with [`RangeSlider::accessible_labels`]. Name the
-/// group itself with [`RangeSlider::accessible_label`]. The builder sets
-/// no style of its own, so the parent that holds it gives it its size.
+/// group itself with [`RangeSlider::accessible_label`].
+///
+/// The `range-slider` contains a `slider-track` with a `slider-fill`,
+/// plus `slider-thumb.low` and `slider-thumb.high`. The group and both
+/// thumbs match `:disabled` when disabled.
 ///
 /// ```
 /// use smudge_core::reactive::RwSignal;
@@ -1141,8 +1093,7 @@ impl IntoElement for NumberField {
                 min: *reported.start(),
                 max: *reported.end(),
             })
-            .grow(1.0)
-            .min_width(px(48.0));
+            .grow(1.0);
         let drag =
             drag_speed.map(|speed| Rc::new(FieldDrag::new(speed, value.clone(), range, step)));
         if let Some(drag) = &drag {
@@ -1157,25 +1108,18 @@ impl IntoElement for NumberField {
             let nudge = Rc::clone(&nudge);
             row()
                 .grow(1.0)
-                .padding_xy(Size {
-                    width: 4.0,
-                    height: 0.0,
-                })
-                .align_items(Align::Center)
-                .hover(|p| p.background(ColorToken::SURFACE_HOVER))
-                .pressed(|p| p.background(ColorToken::SURFACE_PRESSED))
+                .style_name("number-stepper")
+                .class(if shape == Shape::Up { "up" } else { "down" })
                 .keeps_focus()
                 .on_press(move || nudge(steps))
-                .child(mark(shape, 10.0, true).text_color(ColorToken::TEXT_MUTED))
+                .child(mark(shape))
         };
         let (key_nudge, wheel_nudge, blur) =
             (Rc::clone(&nudge), Rc::clone(&nudge), Rc::clone(&commit));
         let (track_focus, wheel_focus) = (focused.clone(), focused);
         // The wheel's distance not yet turned into a step.
         let turned = Rc::new(Cell::new(0.0_f32));
-        let mut surface = row()
-            .grow(1.0)
-            .padding_xy(Spacing::xy(SpaceToken::MEDIUM, SpaceToken::SMALL));
+        let mut surface = row().style_name("number-editor").grow(1.0);
         if let Some(drag) = drag {
             let (press_drag, move_drag, up_drag, ended_drag) = (
                 Rc::clone(&drag),
@@ -1198,11 +1142,8 @@ impl IntoElement for NumberField {
                 });
         }
         row()
-            .align_items(Align::Stretch)
-            .background(ColorToken::SURFACE)
-            .border(1.0)
-            .border_color(ColorToken::BORDER)
-            .corner_radius(RadiusToken::MEDIUM)
+            .style_name("number-field")
+            .default_stylesheet(crate::default_stylesheet())
             // An outside write to the number shows in the text, unless the
             // text already reads that number.
             .bind(
@@ -1262,16 +1203,10 @@ impl IntoElement for NumberField {
                 Handled::Yes
             })
             .child(surface.child(input.placeholder("0")))
+            .child(panel().style_name("number-divider"))
             .child(
                 column()
-                    .width(px(18.0))
-                    .border_edges(EdgeValues::Logical {
-                        top: 0.0,
-                        bottom: 0.0,
-                        start: 1.0,
-                        end: 0.0,
-                    })
-                    .border_color(ColorToken::BORDER)
+                    .style_name("number-steppers")
                     .child(stepper(Shape::Up, 1.0))
                     .child(stepper(Shape::Down, -1.0)),
             )
@@ -1291,6 +1226,10 @@ impl IntoElement for NumberField {
 /// reader hears a spin button called `name` with its number and range.
 /// The field does not drag until [`NumberField::drag_speed`] says how
 /// fast.
+///
+/// The `number-field` contains a `number-editor` with a `text-input`,
+/// a `number-divider` and a `number-steppers` column. Each of
+/// `number-stepper.up` and `number-stepper.down` contains a `mark`.
 ///
 /// ```
 /// use smudge_core::reactive::RwSignal;
@@ -1397,17 +1336,13 @@ impl<T: PartialEq + Clone + 'static> IntoElement for RadioGroup<T> {
         } = self;
         let count = choices.len();
         let mut group = if horizontal {
-            row().gap(Size {
-                width: 16.0,
-                height: 0.0,
-            })
+            row().class("horizontal")
         } else {
-            column().gap(Size {
-                width: 0.0,
-                height: 4.0,
-            })
+            column()
         };
         group = group
+            .style_name("radio-group")
+            .default_stylesheet(crate::default_stylesheet())
             .role(Role::Group)
             .accessible_set_size(count)
             .navigate_with_all_arrows();
@@ -1433,72 +1368,13 @@ fn radio_option<T: PartialEq + Clone + 'static>(
         label: text,
         disabled,
     } = choice;
-    let (fill, stroke, dot, checked, picked, press) = (
-        selected.clone(),
-        selected.clone(),
-        selected.clone(),
-        selected.clone(),
-        selected.clone(),
-        selected.clone(),
-    );
-    let (fill_value, stroke_value, dot_value, checked_value, picked_value) = (
-        value.clone(),
-        value.clone(),
-        value.clone(),
-        value.clone(),
-        value.clone(),
-    );
-    let (press_value, chosen) = (value.clone(), value);
+    let (checked, picked, press) = (selected.clone(), selected.clone(), selected.clone());
+    let (checked_value, picked_value, press_value) = (value.clone(), value.clone(), value.clone());
     let indicator = row()
-        .width(px(16.0))
-        .height(px(16.0))
-        .shrink(0.0)
-        .justify_content(Justify::Center)
-        .align_items(Align::Center)
-        .corner_radius(8.0)
-        .border(1.5)
-        .background(move || {
-            ColorValue::from(if fill.get() == fill_value {
-                ColorToken::ACCENT
-            } else {
-                ColorToken::SURFACE
-            })
-        })
-        .border_color(move || {
-            ColorValue::from(if stroke.get() == stroke_value {
-                ColorToken::ACCENT
-            } else {
-                ColorToken::BORDER
-            })
-        })
-        .child(
-            panel()
-                .width(px(8.0))
-                .height(px(8.0))
-                .shrink(0.0)
-                .corner_radius(4.0)
-                .background(move || {
-                    if dot.get() == dot_value {
-                        ColorValue::from(ColorToken::ACCENT_TEXT)
-                    } else {
-                        ColorValue::Literal(Color::TRANSPARENT)
-                    }
-                }),
-        );
+        .style_name("radio-circle")
+        .child(panel().style_name("radio-dot"));
     row()
-        .gap(Size {
-            width: 8.0,
-            height: 0.0,
-        })
-        .align_items(Align::Center)
-        .padding(px(2.0))
-        .border(RING)
-        .border_color(Color::TRANSPARENT)
-        .corner_radius(RadiusToken::SMALL)
-        .hover(|p| p.background(ColorToken::SURFACE_HOVER))
-        .pressed(|p| p.background(ColorToken::SURFACE_PRESSED))
-        .focused(|p| p.border_color(ColorToken::FOCUS_RING))
-        .disabled_style(|p| p.opacity(0.5))
+        .style_name("radio")
         .role(Role::RadioButton)
         .accessible_label(text.clone())
         .accessible_checked(move || Checked::from(checked.get() == checked_value))
@@ -1508,7 +1384,7 @@ fn radio_option<T: PartialEq + Clone + 'static>(
         .focusable()
         .activate_on_keys()
         .on_press(move || press.set(press_value.clone()))
-        .on_arrow_focus(move || selected.set(chosen.clone()))
+        .on_arrow_focus(move || selected.set(value.clone()))
         .child(indicator)
         .child(label(text))
 }
@@ -1527,6 +1403,10 @@ fn radio_option<T: PartialEq + Clone + 'static>(
 /// disabled while focused. A screen reader hears a group, named by
 /// [`RadioGroup::accessible_label`], of radio buttons, the chosen one
 /// checked, each with its place in the set of choices.
+///
+/// The `radio-group` has class `horizontal` in a row. Each `radio`
+/// contains a `radio-circle` with a `radio-dot`, and a `label`. The selected
+/// option matches `:checked`. Disabled options match `:disabled`.
 ///
 /// ```
 /// use smudge_core::reactive::RwSignal;
@@ -1557,9 +1437,6 @@ const STRIPE_PERIOD: f64 = 2.0;
 /// The share of the track a stripe is long.
 const STRIPE_SHARE: f32 = 0.25;
 
-/// The height of a progress bar's track, in logical pixels.
-const TRACK_HEIGHT: f32 = 4.0;
-
 /// The share of a spinner's size its arc strokes with.
 const ARC_OF_SIZE: f32 = 8.0;
 
@@ -1574,7 +1451,7 @@ const MIN_SPINNER: f32 = 12.0;
 /// The seconds one phase of a reduced-motion pulse takes, bright or dim.
 const PULSE_HALF: f64 = 0.6;
 
-/// The alpha a reduced-motion pulse's dim phase draws at.
+/// The dim phase's share of the ink's alpha, in 255ths.
 const PULSE_DIM: u8 = 90;
 
 /// The wake an animated control keeps for its pulse: a timer that fires
@@ -1637,14 +1514,13 @@ fn pulse_phase(elapsed: f64) -> u64 {
     (elapsed / PULSE_HALF) as u64 % 2
 }
 
-/// Returns the alpha a still animation draws at, full through the bright
-/// half of the pulse and dim through the dark half.
-fn pulse_dim(elapsed: f64) -> u8 {
-    if pulse_phase(elapsed) == 0 {
-        u8::MAX
-    } else {
-        PULSE_DIM
+/// Dims a still animation in the dark half of its pulse, retaining the
+/// opacity the sheet assigned to the ink.
+fn pulsed(mut color: Color, elapsed: f64) -> Color {
+    if pulse_phase(elapsed) != 0 {
+        color.a = ((u16::from(color.a) * u16::from(PULSE_DIM) + 127) / 255) as u8;
     }
+    color
 }
 
 /// The key of a progress bar's share binding.
@@ -1710,8 +1586,8 @@ impl Widget for Progress {
     fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
         Panel.paint(cx, out);
         let track = cx.rect;
-        let radius = Corners::all(cx.theme.radius(RadiusToken::SMALL));
-        let accent = cx.theme.color(ColorToken::ACCENT);
+        let radius = cx.corner_radii();
+        let accent = cx.text().color;
         let fill = match self.fraction {
             Some(share) => Some((
                 Rect::new(
@@ -1725,13 +1601,7 @@ impl Widget for Progress {
             None => {
                 let stripe = track.width() * STRIPE_SHARE;
                 let (start, color) = if cx.reduced_motion {
-                    (
-                        track.x0,
-                        Color {
-                            a: pulse_dim(cx.now),
-                            ..accent
-                        },
-                    )
+                    (track.x0, pulsed(accent, cx.now))
                 } else {
                     let traveled = (cx.now % STRIPE_PERIOD) / STRIPE_PERIOD;
                     (
@@ -1788,6 +1658,11 @@ impl Widget for Progress {
 /// The bound value is either a share in hand or a closure that reads
 /// signals, so a bar whose task moves shows the move.
 ///
+/// The `progress` bar paints its fill in `color`. Its `own-ink` class keeps
+/// the accent color even at the app root. The bar has the class
+/// `indeterminate` while the share is unknown and matches `:disabled`
+/// when disabled.
+///
 /// ```
 /// use smudge_core::reactive::{RwSignal, prelude::*};
 /// use smudge_widgets::{column, progress};
@@ -1800,12 +1675,16 @@ pub fn progress(fraction: impl Into<Value<Option<f32>>>) -> Element<Progress> {
     let pulse = Pulse::new();
     let arm = Rc::clone(&pulse);
     let read = Rc::clone(&pulse);
-    let arms = fraction.clone();
+    let observed = fraction.clone();
+    let unknown = move || match &observed {
+        Value::Static(share) => share.is_none(),
+        Value::Dynamic(get) => get().is_none(),
+    };
     Element::new(Progress { fraction: None })
-        .height(px(TRACK_HEIGHT))
-        .background(ColorToken::BORDER)
-        .corner_radius(RadiusToken::SMALL)
-        .disabled_style(|p| p.opacity(0.5))
+        .style_name("progress")
+        .class("own-ink")
+        .default_stylesheet(crate::default_stylesheet())
+        .class_if("indeterminate", unknown.clone())
         .bind(FractionKey, fraction, apply_fraction)
         // A known share pulses nothing, and with motion at full the
         // window paces the control, so the pulse arms only while the
@@ -1813,11 +1692,7 @@ pub fn progress(fraction: impl Into<Value<Option<f32>>>) -> Element<Progress> {
         .bind(
             PulseKey,
             move || {
-                let unknown = match &arms {
-                    Value::Static(share) => share.is_none(),
-                    Value::Dynamic(get) => get().is_none(),
-                };
-                if unknown && window::reduced_motion() {
+                if unknown() && window::reduced_motion() {
                     arm.arm();
                 } else {
                     arm.disarm();
@@ -1867,9 +1742,9 @@ impl Widget for Spinner {
         };
         let width = (size / ARC_OF_SIZE).max(1.0);
         let radius = (size - width) / 2.0;
-        let mut color = cx.theme.color(ColorToken::ACCENT);
+        let mut color = cx.text().color;
         let start = if cx.reduced_motion {
-            color.a = pulse_dim(cx.now);
+            color = pulsed(color, cx.now);
             0.0
         } else {
             (cx.now.fract() * std::f64::consts::TAU) as f32
@@ -1913,6 +1788,9 @@ impl Widget for Spinner {
 /// a progress bar with no range, which reads as busy. Give it a name with
 /// [`accessible_label`](Element::accessible_label).
 ///
+/// The `spinner` paints its arc in `color`. Its `own-ink` class keeps the
+/// accent color even at the app root.
+///
 /// ```
 /// use smudge_widgets::{button, row, spinner};
 ///
@@ -1923,6 +1801,9 @@ pub fn spinner() -> Element<Spinner> {
     let arm = Rc::clone(&pulse);
     let read = Rc::clone(&pulse);
     Element::new(Spinner { size: 0.0 })
+        .style_name("spinner")
+        .class("own-ink")
+        .default_stylesheet(crate::default_stylesheet())
         // With motion at full the window paces the arc, so the pulse runs
         // only while motion is reduced.
         .bind(

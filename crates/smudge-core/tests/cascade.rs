@@ -136,6 +136,35 @@ fn duplicate_default_owners_use_source_names_not_mount_order() {
 }
 
 #[test]
+fn same_source_defaults_order_by_text_not_storage_or_registration() {
+    const SOURCE: &str = "tie.css";
+    const COOL: &str = "tile { background: blue; }";
+    const WARM: &str = "tile { background: red; }";
+    let cool = sheet(SOURCE, COOL);
+    let warm = sheet(SOURCE, WARM);
+    let embedded_cool = Stylesheet::parse_default(SOURCE, COOL);
+    let embedded_warm = Stylesheet::parse_default(SOURCE, WARM);
+    for (a, b) in [
+        (&cool, &warm),
+        (&embedded_cool, &warm),
+        (&cool, &embedded_warm),
+        (&embedded_cool, &embedded_warm),
+    ] {
+        for (first, second) in [(a, b), (b, a)] {
+            let first = first.clone();
+            let second = second.clone();
+            let mut h = Harness::new(80.0, 80.0, 1.0, move || {
+                square()
+                    .default_stylesheet(first)
+                    .default_stylesheet(second)
+            });
+            h.frame();
+            assert_eq!(pixel(&h, INSIDE), RED);
+        }
+    }
+}
+
+#[test]
 fn specificity_then_source_order_and_unset_inline_fields() {
     let mut harness = Harness::new(120.0, 120.0, 1.0, || {
         panel().child(
@@ -153,6 +182,25 @@ fn specificity_then_source_order_and_unset_inline_fields() {
         .add_stylesheet(sheet("tie.css", "tile.special { background: green; }"));
     harness.frame();
     assert_eq!(pixel(&harness, INSIDE), GREEN);
+}
+
+#[test]
+fn name_and_class_rules_keep_source_order_and_skip_nonmatching_neighbors() {
+    let mut h = Harness::new(100.0, 50.0, 1.0, || {
+        panel().row().child(square()).child(square().class("hot"))
+    });
+    h.app().add_stylesheet(sheet(
+        "order.css",
+        "tile { background: red; }
+         tile { background: green; }
+         tile.cold { background: white; }
+         .hot { background: white; }
+         .hot { background: blue; }
+         .hot.cold { background: red; }",
+    ));
+    h.frame();
+    assert_eq!(pixel(&h, INSIDE), GREEN);
+    assert_eq!(pixel(&h, Point { x: 56.0, y: 16.0 }), BLUE);
 }
 
 #[test]
@@ -500,48 +548,112 @@ fn a_stylesheet_active_decoration_does_not_steal_the_parents_click() {
 #[test]
 fn duplicate_default_diagnostics_are_once_and_important_defaults_are_ignored() {
     const CHILD: &str = "SMUDGE_CASCADE_DIAGNOSTIC_CHILD";
-    if std::env::var_os(CHILD).is_some() {
-        let a = sheet("diagnostic-a.css", "tile { background: red; }");
-        let b = sheet(
-            "diagnostic-b.css",
-            "tile { background: red; background: green !important; }",
+    if let Ok(mode) = std::env::var(CHILD) {
+        let a = sheet(
+            "diagnostic-a.css",
+            "tile { background: red; } badge { background: green; }",
         );
-        let mut harness = Harness::new(120.0, 120.0, 1.0, move || {
-            panel()
-                .child(
-                    square()
-                        .default_stylesheet(a.clone())
-                        .default_stylesheet(b.clone()),
-                )
-                .child(square().default_stylesheet(a).default_stylesheet(b))
-        });
-        harness.frame();
-        assert_eq!(pixel(&harness, INSIDE), RED);
+        const CSS: &str = "@import 'unused.css';
+             tile { background: red; background: green !important; }
+             wrapper badge { background: blue; }
+             @media (prefers-color-scheme: dark) { tile { background: white; } }";
+        let b = if mode == "embedded" {
+            Stylesheet::parse_default("diagnostic-b.css", CSS)
+        } else {
+            Stylesheet::parse("diagnostic-b.css", CSS)
+        };
+        eprintln!("registering defaults");
+        for edit in [false, true, false] {
+            let (first, second) = if edit {
+                let edited = a.clone().tokens(|tokens| {
+                    tokens.space(smudge_core::theme::SpaceToken::SMALL, 10.0);
+                });
+                (b.clone(), edited)
+            } else {
+                (a.clone(), b.clone())
+            };
+            let mut harness = Harness::new(120.0, 120.0, 1.0, move || {
+                panel()
+                    .style_name("wrapper")
+                    .row()
+                    .child(
+                        square()
+                            .default_stylesheet(first.clone())
+                            .default_stylesheet(second.clone()),
+                    )
+                    .child(
+                        square()
+                            .style_name("badge")
+                            .default_stylesheet(first)
+                            .default_stylesheet(second),
+                    )
+            });
+            let badge = Point { x: 56.0, y: 16.0 };
+            harness.frame();
+            assert_eq!(pixel(&harness, INSIDE), RED);
+            assert_eq!(pixel(&harness, badge), GREEN);
+            harness
+                .app()
+                .set_system_color_scheme(Some(smudge_core::theme::ColorScheme::Dark));
+            harness.frame();
+            assert_eq!(pixel(&harness, INSIDE), WHITE);
+            harness.app().set_desktop_stylesheets(vec![b.clone()]);
+            harness.frame();
+            assert_eq!(pixel(&harness, badge), BLUE);
+            harness.app().set_desktop_stylesheets(Vec::new());
+            harness.frame();
+            assert_eq!(pixel(&harness, badge), GREEN);
+            harness.app().add_stylesheet(b.clone());
+            harness.frame();
+            assert_eq!(pixel(&harness, badge), BLUE);
+        }
         return;
     }
-    let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
-        .args([
-            "--exact",
-            "duplicate_default_diagnostics_are_once_and_important_defaults_are_ignored",
-            "--nocapture",
-        ])
-        .env(CHILD, "1")
-        .output()
-        .expect("run the default-sheet diagnostic fixture");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{stderr}");
-    assert_eq!(
-        stderr.matches("both own the style name tile").count(),
-        1,
-        "{stderr}"
-    );
-    assert_eq!(
-        stderr
-            .matches("default stylesheets may not set !important")
-            .count(),
-        1,
-        "{stderr}"
-    );
+    for mode in ["loaded", "embedded"] {
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args([
+                "--exact",
+                "duplicate_default_diagnostics_are_once_and_important_defaults_are_ignored",
+                "--nocapture",
+            ])
+            .env(CHILD, mode)
+            .output()
+            .expect("run the default-sheet diagnostic fixture");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        let (before, stderr) = stderr
+            .split_once("registering defaults")
+            .expect("the child reached registration");
+        assert!(!before.contains("diagnostic-b.css"), "{before}");
+        assert_eq!(
+            stderr
+                .matches("an import requires a stylesheet loader")
+                .count(),
+            3,
+            "{stderr}"
+        );
+        assert_eq!(
+            stderr
+                .matches("diagnostic-a.css and diagnostic-b.css both own the style name tile")
+                .count(),
+            3,
+            "{stderr}"
+        );
+        assert_eq!(
+            stderr
+                .matches("default stylesheets may not set !important")
+                .count(),
+            3,
+            "{stderr}"
+        );
+        assert_eq!(
+            stderr
+                .matches("default selector must use an owned style name or its own ancestor")
+                .count(),
+            4,
+            "{stderr}"
+        );
+    }
 }
 
 #[test]
@@ -706,4 +818,148 @@ fn assert_spring_from_red(media: bool) {
     h.advance(Duration::from_secs(3));
     assert_eq!(pixel(&h, INSIDE), BLUE);
     assert!(tracks_motion);
+}
+
+#[test]
+fn a_style_slot_and_the_primary_name_share_one_cascade_in_either_registration_order() {
+    for first in [false, true] {
+        let defaults = sheet(
+            "tiles.css",
+            "face { background: red; } tool { background: green; }",
+        );
+        let mut h = Harness::new(120.0, 80.0, 1.0, move || {
+            let body = square().style_slot("old").class("armed");
+            let body = if first {
+                body.default_stylesheet(defaults).style_slot("tool")
+            } else {
+                body.style_slot("tool").default_stylesheet(defaults)
+            };
+            panel().child(body.style_name("face"))
+        });
+        h.frame();
+        assert_eq!(pixel(&h, INSIDE), GREEN);
+        h.app().add_stylesheet(sheet(
+            "order.css",
+            "tool { background: green; }
+             face { background: blue; }
+             tile, old, tool face, face tool { background: red !important; }",
+        ));
+        h.frame();
+        assert_eq!(pixel(&h, INSIDE), BLUE);
+        h.app().add_stylesheet(sheet(
+            "specificity.css",
+            "face, tool.armed { background: red; }
+             face { background: blue; }
+             face:hover, tool { background: green; }",
+        ));
+        h.frame();
+        assert_eq!(pixel(&h, INSIDE), RED);
+        h.move_to(INSIDE);
+        h.frame();
+        assert_eq!(pixel(&h, INSIDE), GREEN);
+        h.assert_matches_full_repaint();
+    }
+}
+
+#[test]
+fn a_late_style_slot_rule_tracks_ancestor_class_condition_hover_and_remount() {
+    let active = RwSignal::new(false);
+    let checked = RwSignal::new(Checked::False);
+    let visible = RwSignal::new(true);
+    let slotted = RwSignal::new(true);
+    let (ready, state, shown, use_slot) = (
+        active.clone(),
+        checked.clone(),
+        visible.clone(),
+        slotted.clone(),
+    );
+    let mut h = Harness::new(120.0, 80.0, 1.0, move || {
+        panel().child(smudge_core::element::show(
+            move || shown.get(),
+            move || {
+                let (ready, state) = (ready.clone(), state.clone());
+                let body = panel()
+                    .style_name("frame")
+                    .class_if("ready", move || ready.get())
+                    .accessible_checked(move || state.get())
+                    .child(square());
+                if use_slot.get() {
+                    body.style_slot("dialog")
+                } else {
+                    body
+                }
+            },
+        ))
+    });
+    h.frame();
+    assert_eq!(pixel(&h, INSIDE), WHITE);
+    let rules = sheet(
+        "slot.css",
+        "frame > tile { background: red; }
+         dialog.ready:checked > tile { background: green; }
+         dialog.ready:checked:hover > tile { background: blue; }",
+    );
+    h.app().set_desktop_stylesheets(vec![rules.clone()]);
+    h.frame();
+    assert_eq!(pixel(&h, INSIDE), RED);
+    active.set(true);
+    checked.set(Checked::True);
+    h.frame();
+    assert_eq!(pixel(&h, INSIDE), GREEN);
+    h.move_to(INSIDE);
+    h.frame();
+    assert_eq!(pixel(&h, INSIDE), BLUE);
+    active.set(false);
+    h.frame();
+    assert_eq!(pixel(&h, INSIDE), RED);
+    h.app().set_desktop_stylesheets(Vec::new());
+    active.set(true);
+    h.frame();
+    assert_eq!(pixel(&h, INSIDE), WHITE);
+    h.app().set_desktop_stylesheets(vec![rules]);
+    h.frame();
+    assert_eq!(pixel(&h, INSIDE), BLUE);
+    checked.set(Checked::False);
+    h.frame();
+    assert_eq!(pixel(&h, INSIDE), RED);
+    visible.set(false);
+    h.frame();
+    assert_eq!(pixel(&h, INSIDE), WHITE);
+    slotted.set(false);
+    checked.set(Checked::True);
+    visible.set(true);
+    h.frame();
+    assert_eq!(pixel(&h, INSIDE), RED);
+    h.assert_matches_full_repaint();
+}
+
+#[test]
+fn a_style_slot_can_start_a_transition_on_a_dynamic_class() {
+    use std::time::Duration;
+    let active = RwSignal::new(false);
+    let binding = active.clone();
+    let mut h = Harness::new(120.0, 80.0, 1.0, move || {
+        panel().row().child(square().style_slot("tile")).child(
+            square()
+                .style_slot("alert")
+                .class_if("active", move || binding.get()),
+        )
+    });
+    h.app().add_stylesheet(sheet(
+        "spring.css",
+        "tile { background: red; }
+         alert.active { background: blue; transition: spring(smooth); }",
+    ));
+    let alert = Point { x: 56.0, y: 16.0 };
+    h.frame();
+    assert_eq!(pixel(&h, alert), RED);
+    active.set(true);
+    h.frame();
+    assert_eq!(pixel(&h, alert), RED);
+    h.advance(Duration::from_millis(80));
+    assert_ne!(pixel(&h, alert), RED);
+    assert_ne!(pixel(&h, alert), BLUE);
+    h.advance(Duration::from_secs(3));
+    assert_eq!(pixel(&h, alert), BLUE);
+    assert_eq!(pixel(&h, INSIDE), RED);
 }

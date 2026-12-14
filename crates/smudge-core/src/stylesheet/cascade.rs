@@ -2,6 +2,8 @@
 mod index;
 #[path = "cascade/matcher.rs"]
 mod matcher;
+#[path = "cascade/sharing.rs"]
+mod sharing;
 #[path = "cascade/values.rs"]
 mod values;
 
@@ -27,6 +29,7 @@ use super::property::{CssLength, CssValue, Property, invalid_at_computed_value, 
 use super::{Declaration, Stylesheet};
 use super::{tokens, variables};
 
+pub(super) use index::DefaultRules;
 pub(crate) use matcher::Subject;
 pub(crate) use matcher::condition_bits;
 pub(crate) use matcher::state_bits;
@@ -35,8 +38,7 @@ pub(crate) use matcher::state_bits;
 pub(crate) struct Cascade {
     index: index::Index,
     universal_parts: [Matched; Part::ALL.len()],
-    part_matches: HashMap<WidgetId, Vec<(Part, Matched)>>,
-    matches: HashMap<WidgetId, Matched>,
+    matches: sharing::Matches,
     /// Contextual paints that `inherit` must follow, even across nodes
     /// without a transition of their own.
     ink: RefCell<HashMap<WidgetId, Rc<TextPaint>>>,
@@ -44,7 +46,10 @@ pub(crate) struct Cascade {
 }
 
 #[derive(Default)]
-pub(crate) struct StyleNodes(HashMap<WidgetId, Tags>);
+pub(crate) struct StyleNodes {
+    tags: HashMap<WidgetId, Tags>,
+    slots: HashMap<WidgetId, &'static str>,
+}
 
 #[derive(Default)]
 struct Tags {
@@ -56,7 +61,7 @@ struct Tags {
 
 #[derive(Default)]
 struct Matched {
-    rows: Vec<usize>,
+    rows: Vec<index::RowId>,
     ends: [usize; 7],
     inherits: bool,
     states: u8,
@@ -230,12 +235,7 @@ pub(crate) trait StyleEngine {
     fn wants_state(&self, id: WidgetId, node: &Subject<'_>, states: u8) -> bool;
     fn inherits(&self, id: WidgetId) -> bool;
     fn text_ink(&self, id: WidgetId) -> Ink;
-    fn compute_matches<'a>(
-        &self,
-        id: WidgetId,
-        lookup: &dyn Fn(WidgetId) -> Option<Subject<'a>>,
-    ) -> Vec<usize>;
-    fn set_matches(&mut self, id: WidgetId, rows: Vec<usize>);
+    fn match_node<'a>(&mut self, id: WidgetId, lookup: &dyn Fn(WidgetId) -> Option<Subject<'a>>);
     fn resolve_part(
         &self,
         part: Part,
@@ -310,8 +310,7 @@ impl StyleEngine for Cascade {
     }
 
     fn forget(&mut self, id: WidgetId) {
-        self.matches.remove(&id);
-        self.part_matches.remove(&id);
+        self.matches.forget(id);
         self.ink.get_mut().remove(&id);
     }
 
@@ -333,19 +332,20 @@ impl StyleEngine for Cascade {
 
     fn wants_state(&self, id: WidgetId, node: &Subject<'_>, states: u8) -> bool {
         self.matches
-            .get(&id)
+            .node(id)
             .is_some_and(|matched| matched.states & states != 0)
             || self.universal_parts.iter().any(|m| m.states & states != 0)
             || self
-                .part_matches
-                .get(&id)
-                .is_some_and(|parts| parts.iter().any(|(_, m)| m.states & states != 0))
+                .matches
+                .parts(id)
+                .iter()
+                .any(|(_, m)| m.states & states != 0)
             || self.index.ancestor_changed(node, states, 0)
     }
 
     fn inherits(&self, id: WidgetId) -> bool {
         self.matches
-            .get(&id)
+            .node(id)
             .is_some_and(|matched| matched.inherits)
     }
 
@@ -357,41 +357,8 @@ impl StyleEngine for Cascade {
             .unwrap_or_default()
     }
 
-    fn compute_matches<'a>(
-        &self,
-        id: WidgetId,
-        lookup: &dyn Fn(WidgetId) -> Option<Subject<'a>>,
-    ) -> Vec<usize> {
-        self.index.compute_matches(id, lookup)
-    }
-
-    fn set_matches(&mut self, id: WidgetId, mut rows: Vec<usize>) {
-        let mut scoped = Vec::new();
-        rows.retain(|&row| {
-            if let Some(part) = self.index.get(row).part() {
-                scoped.push((part, row));
-                false
-            } else {
-                true
-            }
-        });
-        if scoped.is_empty() {
-            self.part_matches.remove(&id);
-        } else {
-            let parts = Part::ALL
-                .into_iter()
-                .filter_map(|part| {
-                    let matching = scoped.iter().filter_map(|&(p, r)| (p == part).then_some(r));
-                    self.prepare_part(part, matching).map(|m| (part, m))
-                })
-                .collect();
-            self.part_matches.insert(id, parts);
-        }
-        if let Some(matched) = self.prepare(rows) {
-            self.matches.insert(id, matched);
-        } else {
-            self.matches.remove(&id);
-        }
+    fn match_node<'a>(&mut self, id: WidgetId, lookup: &dyn Fn(WidgetId) -> Option<Subject<'a>>) {
+        self.rematch(id, lookup);
     }
 
     fn resolve_part(
@@ -402,9 +369,10 @@ impl StyleEngine for Cascade {
         system: &Theme,
     ) -> ComputedPart {
         let matched = self
-            .part_matches
-            .get(&node.id)
-            .and_then(|parts| parts.iter().find(|(p, _)| *p == part))
+            .matches
+            .parts(node.id)
+            .iter()
+            .find(|(p, _)| *p == part)
             .map_or(&self.universal_parts[part as usize], |(_, matched)| matched);
         self.part_style(matched, node, state, system, true)
     }
@@ -417,7 +385,7 @@ impl StyleEngine for Cascade {
         system: &Theme,
         lookup: &dyn Fn(WidgetId) -> Option<Subject<'a>>,
     ) -> ComputedPart {
-        let rows = self.compute_matches(node.id, lookup);
+        let rows = self.index.compute_matches(node.id, lookup);
         let matching = rows
             .into_iter()
             .filter(|&row| self.index.get(row).part() == Some(part));
@@ -441,7 +409,7 @@ impl StyleEngine for Cascade {
         system: &Theme,
     ) -> CascadeResult {
         self.resolve_matched(
-            self.matches.get(&id),
+            self.matches.node(id),
             inline,
             parent,
             system,
@@ -458,7 +426,7 @@ impl StyleEngine for Cascade {
         system: &Theme,
         lookup: &dyn Fn(WidgetId) -> Option<Subject<'a>>,
     ) -> CascadeResult {
-        let mut rows = self.compute_matches(id, lookup);
+        let mut rows = self.index.compute_matches(id, lookup);
         rows.retain(|&r| self.index.get(r).part().is_none());
         let matched = self.prepare(rows);
         self.resolve_matched(matched.as_ref(), inline, parent, system, None, false)
@@ -468,15 +436,18 @@ impl StyleEngine for Cascade {
 impl Cascade {
     fn reset_matches(&mut self) {
         self.matches.clear();
-        self.part_matches.clear();
         self.universal_parts = std::array::from_fn(|i| {
-            let mut rows = self.index.parts[i].clone();
+            let mut rows = self.index.part_rows(i);
             self.index.sort(&mut rows);
             self.prepare(rows).unwrap_or_default()
         });
     }
 
-    fn prepare_part(&self, part: Part, rows: impl Iterator<Item = usize>) -> Option<Matched> {
+    fn prepare_part(
+        &self,
+        part: Part,
+        rows: impl Iterator<Item = index::RowId>,
+    ) -> Option<Matched> {
         let mut rows: Vec<_> = rows.collect();
         if rows.is_empty() {
             return None;
@@ -535,12 +506,12 @@ impl Cascade {
         }
     }
 
-    fn prepare(&self, rows: Vec<usize>) -> Option<Matched> {
+    fn prepare(&self, rows: Vec<index::RowId>) -> Option<Matched> {
         if rows.is_empty() {
             return None;
         }
         let ends = std::array::from_fn(|layer| {
-            rows.partition_point(|&r| self.index.get(r).layer <= layer)
+            rows.partition_point(|&r| self.index.get(r).layer() <= layer)
         });
         let inherits = rows.iter().any(|&row| {
             self.index.get(row).declarations().iter().any(|decl| {
@@ -556,7 +527,7 @@ impl Cascade {
         });
         let states = rows
             .iter()
-            .fold(0, |bits, &row| bits | self.index.get(row).states);
+            .fold(0, |bits, &row| bits | self.index.get(row).states());
         Some(Matched {
             rows,
             ends,
@@ -665,7 +636,7 @@ impl Cascade {
         };
         for &r in &matched.rows {
             let row = self.index.get(r);
-            if row.states & active == row.states {
+            if row.states() & active == row.states() {
                 row.declarations()
                     .iter()
                     .filter(|decl| !decl.important)
@@ -675,7 +646,7 @@ impl Cascade {
         for origin in [2, 1] {
             for &r in &matched.rows {
                 let row = self.index.get(r);
-                if row.origin() == origin && row.states & active == row.states {
+                if row.origin() == origin && row.states() & active == row.states() {
                     row.declarations()
                         .iter()
                         .filter(|decl| decl.important)
@@ -843,7 +814,7 @@ impl Cascade {
         for (layer, (hi, patch)) in matched.ends.iter().copied().zip(patches).enumerate() {
             for &r in &matched.rows[lo..hi] {
                 let row = self.index.get(r);
-                if row.states & active == row.states {
+                if row.states() & active == row.states() {
                     for decl in row
                         .declarations()
                         .iter()
@@ -867,7 +838,7 @@ impl Cascade {
         for origin in [2, 1] {
             for &r in &matched.rows {
                 let row = self.index.get(r);
-                if row.origin() == origin && row.states & active == row.states {
+                if row.origin() == origin && row.states() & active == row.states() {
                     for decl in row
                         .declarations()
                         .iter()
@@ -914,8 +885,9 @@ pub(crate) trait StyleMetadata {
         classes: Vec<&'static str>,
         dynamic: Vec<&'static str>,
     );
+    fn set_slot(&mut self, id: WidgetId, name: &'static str);
     fn class_change(&mut self, id: WidgetId, class: &'static str, on: bool) -> bool;
-    fn tags(&self, id: WidgetId) -> (Option<&'static str>, &[&'static str]);
+    fn tags(&self, id: WidgetId) -> (Option<&'static str>, Option<&'static str>, &[&'static str]);
     fn forget(&mut self, id: WidgetId);
     fn dynamic(&self, id: WidgetId) -> &[&'static str];
 }
@@ -939,25 +911,39 @@ impl StyleMetadata for StyleNodes {
         for class in classes {
             tags.update(class, true);
         }
-        self.0.insert(id, tags);
+        self.tags.insert(id, tags);
+    }
+
+    fn set_slot(&mut self, id: WidgetId, name: &'static str) {
+        self.slots.insert(id, name);
     }
 
     fn class_change(&mut self, id: WidgetId, class: &'static str, on: bool) -> bool {
-        self.0.entry(id).or_default().update(class, on)
+        self.tags.entry(id).or_default().update(class, on)
     }
 
-    fn tags(&self, id: WidgetId) -> (Option<&'static str>, &[&'static str]) {
-        self.0
+    fn tags(&self, id: WidgetId) -> (Option<&'static str>, Option<&'static str>, &[&'static str]) {
+        let (name, classes) = self
+            .tags
             .get(&id)
-            .map_or((None, &[]), |tags| (tags.name, tags.classes.as_slice()))
+            .map_or((None, &[][..]), |tags| (tags.name, tags.classes.as_slice()));
+        let slot = self
+            .slots
+            .get(&id)
+            .copied()
+            .filter(|slot| Some(*slot) != name);
+        (name, slot, classes)
     }
 
     fn forget(&mut self, id: WidgetId) {
-        self.0.remove(&id);
+        self.tags.remove(&id);
+        self.slots.remove(&id);
     }
 
     fn dynamic(&self, id: WidgetId) -> &[&'static str] {
-        self.0.get(&id).map_or(&[], |tags| tags.dynamic.as_slice())
+        self.tags
+            .get(&id)
+            .map_or(&[], |tags| tags.dynamic.as_slice())
     }
 }
 

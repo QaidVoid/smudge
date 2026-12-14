@@ -4,12 +4,10 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use smudge_core::element::{Element, Value};
+use smudge_core::element::Element;
 use smudge_core::geometry::{Color, Point, Rect};
 use smudge_core::paint::PaintOp;
 use smudge_core::path::{LineCap, LineJoin, Path, PathPaint, Stroke};
-use smudge_core::style::px;
-use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Widget};
 
 /// The shape of a [`Mark`].
@@ -27,22 +25,14 @@ pub(crate) enum Shape {
 pub(crate) struct Mark {
     /// What the mark draws.
     shape: Shape,
-    /// Whether the mark shows.
-    shown: bool,
     /// The mark drawn last, with the box and the color it was drawn for,
     /// which a paint of the same box and color draws again.
     drawn: RefCell<Option<(Rect, Color, PaintOp)>>,
 }
 
-/// The key of a mark's binding.
-struct Shown;
-
 impl Widget for Mark {
-    /// Strokes the mark while it shows, in the node's computed text color.
+    /// Strokes the mark in the node's computed text color.
     fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
-        if !self.shown {
-            return;
-        }
         let color = cx.text().color;
         let area = cx.content;
         let mut drawn = self.drawn.borrow_mut();
@@ -73,19 +63,11 @@ impl Widget for Mark {
     }
 }
 
-/// Builds a mark of `shape`, `size` logical pixels square, that shows while
-/// `shown` reads `true`.
-pub(crate) fn mark(shape: Shape, size: f32, shown: impl Into<Value<bool>>) -> Element<Mark> {
+/// Builds a `mark` of the given shape.
+pub(crate) fn mark(shape: Shape) -> Element<Mark> {
     Element::new(Mark {
         shape,
-        shown: false,
         drawn: RefCell::new(None),
     })
-    .bind(Shown, shown, |mark, shown| {
-        mark.shown = shown;
-        Dirty::Paint
-    })
-    .width(px(size))
-    .height(px(size))
-    .shrink(0.0)
+    .style_name("mark")
 }

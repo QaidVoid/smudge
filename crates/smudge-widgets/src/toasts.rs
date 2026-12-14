@@ -6,12 +6,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use smudge_core::element::{Element, Layer, Placement, for_each};
-use smudge_core::geometry::Size;
 use smudge_core::input::{Handled, Key};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Announcer, Politeness, Role};
 use smudge_core::style::{Align, WritingDirection, px};
-use smudge_core::theme::{ColorToken, RadiusToken};
 use smudge_core::timer::{after, now};
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use smudge_text::label;
@@ -52,14 +50,13 @@ pub enum ToastKind {
 }
 
 impl ToastKind {
-    /// The tokens of the border and of the background of a toast of this
-    /// kind.
-    fn tokens(self) -> (ColorToken, ColorToken) {
+    /// The class added to cards of this kind.
+    fn class(self) -> &'static str {
         match self {
-            ToastKind::Success => (ColorToken::SUCCESS, ColorToken::SUCCESS_SURFACE),
-            ToastKind::Info => (ColorToken::INFO, ColorToken::INFO_SURFACE),
-            ToastKind::Warning => (ColorToken::WARNING, ColorToken::WARNING_SURFACE),
-            ToastKind::Error => (ColorToken::ERROR, ColorToken::ERROR_SURFACE),
+            ToastKind::Success => "success",
+            ToastKind::Info => "info",
+            ToastKind::Warning => "warning",
+            ToastKind::Error => "error",
         }
     }
 
@@ -352,6 +349,10 @@ impl Toasts {
 /// bottom right corner over everything else, newest at the bottom, as
 /// [`toast_host_at`] with [`Placement::BottomRight`] does.
 ///
+/// The overlay stack is `toast-host`. Its `toast` cards each contain a
+/// `label` and optionally a `button`. A [`ToastKind`] adds `.success`, `.info`,
+/// `.warning` or `.error` to the card.
+///
 /// Mount it once, anywhere in the tree, and keep it mounted for as long as
 /// toasts can show: it takes no room where it sits. A toast shown while no
 /// host is mounted is not announced, and its time starts once a host draws
@@ -379,6 +380,10 @@ pub fn toast_host(toasts: &Toasts) -> Element<Panel> {
 /// Creates the element that draws the toasts `toasts` shows in the window's
 /// corner `placement` names, over everything else, as [`toast_host`] does in
 /// the bottom right one.
+///
+/// As in [`toast_host`], `toast-host` contains `toast` cards with a `label`
+/// and an optional `button`. A kind adds `.success`, `.info`, `.warning` or
+/// `.error` to its card.
 ///
 /// `placement` is one of the corner placements: [`Placement::BottomRight`],
 /// [`Placement::BottomLeft`], [`Placement::TopRight`] or
@@ -408,6 +413,7 @@ pub fn toast_host_at(toasts: &Toasts, placement: Placement) -> Element<Panel> {
     let physical_left = matches!(placement, Placement::TopLeft | Placement::BottomLeft);
     let writing = crate::signal(WritingDirection::LeftToRight);
     panel()
+        .default_stylesheet(crate::default_stylesheet())
         .absolute()
         .width(px(0.0))
         .height(px(0.0))
@@ -434,6 +440,7 @@ pub fn toast_host_at(toasts: &Toasts, placement: Placement) -> Element<Panel> {
                 |id: &u64| *id,
                 move |id| toast(&toasts, id),
             )
+            .style_name("toast-host")
             .column()
             .align_items(move || {
                 let ltr = align_direction.get() == WritingDirection::LeftToRight;
@@ -443,11 +450,6 @@ pub fn toast_host_at(toasts: &Toasts, placement: Placement) -> Element<Panel> {
                     Align::End
                 }
             })
-            .gap(Size {
-                width: 0.0,
-                height: 8.0,
-            })
-            .margin(px(16.0))
         })
 }
 
@@ -537,10 +539,6 @@ fn toast(toasts: &Toasts, id: u64) -> Element<Panel> {
         wait: Cell::new(0),
     });
     countdown.start(toasts, id);
-    let (border, background) = match shown.kind {
-        Some(kind) => kind.tokens(),
-        None => (ColorToken::BORDER, ColorToken::SURFACE),
-    };
     let (hovered, focused, pressed, escaped) = (
         toasts.clone(),
         toasts.clone(),
@@ -549,21 +547,8 @@ fn toast(toasts: &Toasts, id: u64) -> Element<Panel> {
     );
     let focus_countdown = Rc::clone(&countdown);
     let card = row()
-        .min_width(px(160.0))
-        .max_width(px(360.0))
-        .padding_xy(Size {
-            width: 14.0,
-            height: 10.0,
-        })
+        .style_name("toast")
         .align_items(Align::Center)
-        .gap(Size {
-            width: 12.0,
-            height: 0.0,
-        })
-        .background(background)
-        .border(1.0)
-        .border_color(border)
-        .corner_radius(RadiusToken::LARGE)
         .on_hover(move |inside| {
             countdown.hovered.set(inside);
             countdown.hold(&hovered, id);
@@ -580,6 +565,10 @@ fn toast(toasts: &Toasts, id: u64) -> Element<Panel> {
             Handled::No
         })
         .child(column().child(label(shown.message.clone())));
+    let card = match shown.kind {
+        Some(kind) => card.class(kind.class()),
+        None => card,
+    };
     let card = match shown.on_press {
         Some(on_press) => card
             .focusable()

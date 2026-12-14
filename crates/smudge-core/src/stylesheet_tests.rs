@@ -229,6 +229,25 @@ fn loads_imports_at_their_position_and_recovers_from_cycles_and_read_errors() {
 }
 
 #[test]
+fn embedded_and_loaded_defaults_order_only_the_complete_utf8_prefix() {
+    static CSS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let mut css = String::from("tile { opacity: 1; }");
+        css.extend(std::iter::repeat_n(' ', TEXT_LIMIT - 1 - css.len()));
+        css.push('é');
+        css
+    });
+    let loaded = Stylesheet::parse("cap.css", &CSS);
+    let embedded = Stylesheet::parse_default("cap.css", &CSS);
+    let expected = [("cap.css", &CSS[..TEXT_LIMIT - 1])];
+    assert!(loaded.0.sources().eq(expected));
+    assert!(embedded.0.sources().eq(expected));
+    assert_eq!(loaded.diagnostics().len(), 1);
+    assert!(loaded.diagnostics()[0].message.contains("text limit"));
+    assert_eq!(embedded.diagnostics(), loaded.diagnostics());
+    assert_eq!(embedded.0.rules, loaded.0.rules);
+}
+
+#[test]
 fn diagnoses_each_limit_without_discarding_preceding_complete_rules() {
     let early = "first { color: red; }";
     let value = format!(

@@ -14,17 +14,16 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use smudge_core::element::{Element, IntoElement, Placement, Value};
-use smudge_core::geometry::{Point, Size};
+use smudge_core::geometry::Point;
 use smudge_core::input::{Handled, Key};
 use smudge_core::reactive::{Owner, RwSignal, prelude::*};
 use smudge_core::semantics::{Checked, Role};
-use smudge_core::style::{Align, Direction, px};
-use smudge_core::theme::{ColorToken, RadiusToken, SpaceToken};
+use smudge_core::style::Direction;
 use smudge_core::widget::{Panel, panel};
 use smudge_text::label;
 
 use crate::containers::{column, row};
-use crate::marks::{Mark, Shape, mark};
+use crate::marks::{Shape, mark};
 
 /// What choosing a menu item does.
 #[derive(Clone)]
@@ -56,6 +55,8 @@ pub struct MenuItem {
 impl MenuItem {
     /// Returns the item showing `shortcut`, such as `Ctrl+S`, at its right.
     ///
+    /// The shortcut uses the `menu-shortcut` style name.
+    ///
     /// The text only tells the user: the app handles the shortcut itself,
     /// as a key handler around the content does.
     pub fn shortcut(mut self, shortcut: impl Into<String>) -> MenuItem {
@@ -74,6 +75,10 @@ impl MenuItem {
 /// Creates an item that runs `on_choose` when it is chosen, after the menus
 /// close, under the owner the menu's opener was built under, so the signals
 /// and timers it creates live as long as the opener does.
+///
+/// The `menu-item` contains a `label` and an optional `menu-shortcut`.
+/// A `menu-check-space` reserves the check column on items without a mark.
+/// Disabled items match `:disabled`.
 pub fn menu_item(label: impl Into<String>, on_choose: impl Fn() + 'static) -> MenuItem {
     MenuItem {
         kind: Kind::Action(Rc::new(on_choose)),
@@ -85,6 +90,9 @@ pub fn menu_item(label: impl Into<String>, on_choose: impl Fn() + 'static) -> Me
 
 /// Creates an item that shows a check mark while `checked` reads `true`,
 /// and toggles it when it is chosen.
+///
+/// The `menu-item` has a `mark` next to its `label` and matches `:checked`
+/// while the check mark is shown.
 pub fn menu_check_item(label: impl Into<String>, checked: RwSignal<bool>) -> MenuItem {
     MenuItem {
         kind: Kind::Check(checked),
@@ -97,6 +105,9 @@ pub fn menu_check_item(label: impl Into<String>, checked: RwSignal<bool>) -> Men
 /// Creates an item that opens a menu of the items `items` returns beside
 /// it. `items` runs each time the submenu opens, so it can follow the app's
 /// state.
+///
+/// The `menu-item` has a `label` and a `menu-arrow` and matches
+/// `:expanded` while its nested `menu` is open.
 pub fn submenu(label: impl Into<String>, items: impl Fn() -> Vec<MenuItem> + 'static) -> MenuItem {
     MenuItem {
         kind: Kind::Submenu(Rc::new(items)),
@@ -106,7 +117,7 @@ pub fn submenu(label: impl Into<String>, items: impl Fn() -> Vec<MenuItem> + 'st
     }
 }
 
-/// Creates a line between groups of items.
+/// Creates a `menu-separator` line between groups of items.
 pub fn menu_separator() -> MenuItem {
     MenuItem {
         kind: Kind::Separator,
@@ -175,27 +186,13 @@ fn focusable_now(item: &MenuItem) -> bool {
     !matches!(item.kind, Kind::Separator) && !disabled
 }
 
-/// The width of the column the check mark sits in, in logical pixels.
-const CHECK: f32 = 14.0;
-
-/// Builds the check mark of a check item that shows while `checked` reads
-/// `true`.
-fn check_mark(checked: RwSignal<bool>) -> Element<Mark> {
-    mark(Shape::Check, CHECK, move || checked.get())
-}
-
 /// Builds the menu of `items`, at `level` among the menus open together.
 fn menu_panel(items: Vec<MenuItem>, level: Level) -> Element<Panel> {
     let siblings: Rc<RefCell<Vec<RwSignal<bool>>>> = Rc::new(RefCell::new(Vec::new()));
     let (own, bar) = (level.own.clone(), level.bar.clone());
     let mut menu = column()
+        .style_name("menu")
         .role(Role::Menu)
-        .padding(SpaceToken::SMALL)
-        .min_width(px(160.0))
-        .background(ColorToken::SURFACE)
-        .border(1.0)
-        .border_color(ColorToken::BORDER)
-        .corner_radius(RadiusToken::MEDIUM)
         .trap_focus()
         .navigate_with_arrows(Direction::Column)
         .on_key_with_direction(move |event, direction| {
@@ -241,10 +238,7 @@ fn entry(
         disabled,
     } = item;
     if matches!(kind, Kind::Separator) {
-        return panel()
-            .height(px(1.0))
-            .margin(px(4.0))
-            .background(ColorToken::BORDER);
+        return panel().style_name("menu-separator");
     }
     let sub_open = matches!(kind, Kind::Submenu(_)).then(|| {
         let open = RwSignal::new(false);
@@ -258,17 +252,7 @@ fn entry(
         Role::MenuItem
     };
     let mut item = row()
-        .gap(Size {
-            width: 8.0,
-            height: 0.0,
-        })
-        .align_items(Align::Center)
-        .padding(px(5.0))
-        .corner_radius(RadiusToken::SMALL)
-        .hover(|p| p.background(ColorToken::SURFACE_HOVER))
-        .focused(|p| p.background(ColorToken::SURFACE_HOVER))
-        .pressed(|p| p.background(ColorToken::SURFACE_PRESSED))
-        .disabled_style(|p| p.opacity(0.5))
+        .style_name("menu-item")
         .role(role)
         .accessible_label(text.clone())
         .disabled(disabled)
@@ -287,13 +271,13 @@ fn entry(
                     Checked::False
                 }
             })
-            .child(check_mark(checked.clone()))
+            .child(mark(Shape::Check))
         }
-        _ => item.child(panel().width(px(CHECK)).shrink(0.0)),
+        _ => item.child(panel().style_name("menu-check-space")),
     };
     item = item.child(label(text).grow(1.0));
     if let Some(shortcut) = shortcut {
-        item = item.child(label(shortcut).text_color(ColorToken::TEXT_MUTED));
+        item = item.child(label(shortcut).style_name("menu-shortcut"));
     }
     // Hovering an item opens its submenu and closes the others of its menu.
     let (hovered_siblings, mine) = (Rc::clone(siblings), sub_open.as_ref().map(|(at, _)| *at));
@@ -326,7 +310,7 @@ fn entry(
                 bar: None,
                 owner: level.owner.clone(),
             };
-            item.child(label("\u{203a}").text_color(ColorToken::TEXT_MUTED))
+            item.child(label("\u{203a}").style_name("menu-arrow"))
                 .accessible_expanded(move || expanded.get())
                 .on_press(move || press.set(true))
                 .on_key_with_direction(move |event, direction| {
@@ -355,6 +339,10 @@ fn entry(
 /// The button toggles the menu, and so do Enter, Space and Down while it
 /// holds the focus.
 ///
+/// The `menu-title` button has a `label` and matches `:expanded` while
+/// its `menu` popup is open. The popup contains `menu-item` rows and
+/// `menu-separator` lines.
+///
 /// ```
 /// use smudge_widgets::{menu, menu_item, menu_separator};
 ///
@@ -372,7 +360,9 @@ pub fn menu(
     items: impl Fn() -> Vec<MenuItem> + 'static,
 ) -> Element<Panel> {
     let open = crate::signal(false);
-    title_item(title.into(), open, Rc::new(items), None).role(Role::Button)
+    title_item(title.into(), open, Rc::new(items), None)
+        .default_stylesheet(crate::default_stylesheet())
+        .role(Role::Button)
 }
 
 /// Builds the title of a menu: an item that opens the menu of `items` below
@@ -383,7 +373,7 @@ fn title_item(
     items: Rc<dyn Fn() -> Vec<MenuItem>>,
     bar: Option<Bar>,
 ) -> Element<Panel> {
-    let (press, key, shown) = (open.clone(), open.clone(), open.clone());
+    let (press, key) = (open.clone(), open.clone());
     let (close, expanded) = (open.clone(), open.clone());
     let hover_bar = bar.clone();
     let level = Level {
@@ -393,20 +383,7 @@ fn title_item(
         owner: Owner::current(),
     };
     row()
-        .padding_xy(Size {
-            width: 10.0,
-            height: 5.0,
-        })
-        .corner_radius(RadiusToken::SMALL)
-        .background(move || {
-            smudge_core::theme::ColorValue::from(if shown.get() {
-                ColorToken::SURFACE_PRESSED
-            } else {
-                ColorToken::SURFACE
-            })
-        })
-        .hover(|p| p.background(ColorToken::SURFACE_HOVER))
-        .focused(|p| p.background(ColorToken::SURFACE_HOVER))
+        .style_name("menu-title")
         .role(Role::MenuItem)
         .accessible_label(title.clone())
         .accessible_expanded(move || expanded.get())
@@ -453,7 +430,8 @@ pub struct MenuBar {
 impl MenuBar {
     /// Returns the bar with a menu titled `title` added at its end, holding
     /// the items `items` returns. `items` runs each time the menu opens, so
-    /// it can follow the app's state.
+    /// it can follow the app's state. Its `menu-title` matches `:expanded`
+    /// while its `menu` is open.
     #[track_caller]
     pub fn menu(
         mut self,
@@ -489,6 +467,9 @@ impl IntoElement for MenuBar {
 /// is open, and moving the pointer across the bar while a menu is open
 /// opens the menu under it.
 ///
+/// The `menu-bar` contains `menu-title` nodes with a `label` each. Each
+/// title matches `:expanded` while its `menu` popup is open.
+///
 /// ```
 /// use smudge_core::reactive::RwSignal;
 /// use smudge_widgets::{menu_bar, menu_check_item, menu_item};
@@ -501,11 +482,8 @@ impl IntoElement for MenuBar {
 pub fn menu_bar() -> MenuBar {
     MenuBar {
         bar: row()
-            .gap(Size {
-                width: 2.0,
-                height: 0.0,
-            })
-            .padding(px(2.0))
+            .style_name("menu-bar")
+            .default_stylesheet(crate::default_stylesheet())
             .role(Role::MenuBar)
             .navigate_with_arrows(Direction::Row),
         menus: Rc::new(RefCell::new(Vec::new())),
@@ -519,7 +497,8 @@ pub trait ContextMenuExt: Sized {
     /// Shift+F10 while the node or a descendant holds the focus.
     ///
     /// `items` runs each time the menu opens, so it can follow the app's
-    /// state.
+    /// state. The popup is a `menu` with `menu-item` and `menu-separator`
+    /// children. The opener keeps its own style name.
     fn context_menu(self, items: impl Fn() -> Vec<MenuItem> + 'static) -> Self;
 }
 
@@ -535,14 +514,15 @@ impl<W: smudge_core::widget::Widget + 'static> ContextMenuExt for Element<W> {
             bar: None,
             owner: Owner::current(),
         };
-        self.on_context_menu(move |point| {
-            at.set(point);
-            show.set(true);
-        })
-        .overlay(
-            open,
-            move || Placement::At(place.get()),
-            move || menu_panel(items(), level.clone()),
-        )
+        self.default_stylesheet(crate::default_stylesheet())
+            .on_context_menu(move |point| {
+                at.set(point);
+                show.set(true);
+            })
+            .overlay(
+                open,
+                move || Placement::At(place.get()),
+                move || menu_panel(items(), level.clone()),
+            )
     }
 }

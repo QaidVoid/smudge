@@ -2,17 +2,12 @@
 
 use crate::canvas::{Canvas, canvas};
 use smudge_core::element::{Element, IntoElement, show};
-use smudge_core::geometry::{Point, Size};
+use smudge_core::geometry::Point;
 use smudge_core::input::{Handled, Key};
 use smudge_core::path::Path;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::Role;
-use smudge_core::style::{Align, px};
-use smudge_core::theme::{ColorToken, RadiusToken};
 use smudge_core::widget::{Panel, panel};
-
-/// How wide and tall the disclosure triangle is, in logical pixels.
-const DISCLOSURE: f32 = 12.0;
 
 /// Creates a section that folds its content away under a header.
 ///
@@ -20,8 +15,14 @@ const DISCLOSURE: f32 = 12.0;
 /// is a Tab stop. A press, Enter or Space toggles `open`. Right opens and
 /// Left closes in left-to-right sections. They swap in right-to-left
 /// sections. While `open` holds, the content mounts below the header
-/// through [`show`], and a closed section holds no content at all, so it
-/// costs nothing.
+/// through [`show`]. When the section closes, the content unmounts as soon
+/// as its exit animation, if any, finishes.
+///
+/// The `collapsible` contains a `collapsible-header` with a `disclosure`
+/// and the supplied header, often a `label`. The header matches `:expanded`
+/// while open. The `collapsible-content` slot stays in the tree while its
+/// child exits or is absent, so styling the slot can paint its own box
+/// even when the section is closed.
 ///
 /// A screen reader hears the header as a button whose expanded state
 /// follows `open`.
@@ -53,18 +54,13 @@ where
     let folded = open.clone();
     let visible = open.clone();
     panel()
+        .style_name("collapsible")
+        .default_stylesheet(crate::default_stylesheet())
         .column()
         .child(
             panel()
+                .style_name("collapsible-header")
                 .row()
-                .gap(Size {
-                    width: 8.0,
-                    height: 0.0,
-                })
-                .align_items(Align::Center)
-                .padding(px(2.0))
-                .corner_radius(RadiusToken::SMALL)
-                .focused(|patch| patch.border_color(ColorToken::FOCUS_RING))
                 .role(Role::Button)
                 .accessible_expanded(move || expanded.get())
                 .focusable()
@@ -89,7 +85,7 @@ where
                 .child(disclosure(open))
                 .child(header),
         )
-        .child(show(move || visible.get(), content))
+        .child(show(move || visible.get(), content).style_name("collapsible-content"))
 }
 
 /// Draws a triangle that points along the fold: right while closed, down
@@ -137,9 +133,5 @@ fn disclosure(open: RwSignal<bool>) -> Element<Canvas> {
         };
         painter.fill(&Path::polygon(points), painter.color());
     })
-    .text_color(ColorToken::TEXT)
-    .size(Size {
-        width: DISCLOSURE,
-        height: DISCLOSURE,
-    })
+    .style_name("disclosure")
 }

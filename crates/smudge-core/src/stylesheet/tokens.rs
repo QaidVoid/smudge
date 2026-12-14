@@ -16,7 +16,7 @@ const CORE_DEFAULT: &str = include_str!("../default.css");
 
 thread_local! {
     static DEFAULTS: Stylesheet = {
-        let mut sheet = Stylesheet::parse("smudge-core/default.css", CORE_DEFAULT);
+        let mut sheet = Stylesheet::embedded("smudge-core/default.css", CORE_DEFAULT);
         let parsed = Rc::get_mut(&mut sheet.0).expect("new stylesheet has no other owners");
         parsed.core_default = true;
         for rule in &mut parsed.rules {
@@ -33,6 +33,7 @@ thread_local! {
                 }
             }
         }
+        parsed.defaults();
         sheet
     };
     static LIGHT: Theme = palette(ColorScheme::Light);

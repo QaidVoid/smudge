@@ -288,7 +288,7 @@ impl Widget for TextInput {
     }
 }
 
-/// Creates an input that edits `value`.
+/// Creates an input that edits `value`. Its style name is `text-input`.
 ///
 /// The input writes every edit to `value`, and a write to `value` from
 /// outside replaces the text and moves the caret to the end, so the two
@@ -333,6 +333,7 @@ pub fn text_input(value: RwSignal<String>) -> Element<TextInput> {
     let line_height = chrome.line_height.clone();
 
     Element::new(TextInput::new(Rc::clone(&chrome)))
+        .style_name("text-input")
         .clip(true)
         .cursor(Cursor::Text)
         .invalid_style(|patch| patch.border_color(ColorToken::ERROR))

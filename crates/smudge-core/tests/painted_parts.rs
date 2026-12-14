@@ -573,3 +573,59 @@ fn a_paint_difference_alone_does_not_hold_a_measured_parts_hover() {
     assert_eq!(h.pixel(19, 8), Some([255, 0, 0, 255]));
     assert_eq!(h.pixel(20, 8), Some([255; 4]));
 }
+
+#[test]
+fn shared_part_rules_follow_overlay_hosts_and_merge_with_conditional_owners() {
+    let host = Stylesheet::parse(
+        "a-host.css",
+        "host { opacity: 1; }
+         host sample::code { background: green; }
+         host:hover sample::code { background: blue; }",
+    );
+    let owner = Stylesheet::parse(
+        "z-sample.css",
+        "sample { opacity: 1; }
+         host sample::code { background: red; }
+         @media (prefers-color-scheme: dark) {
+             host.active sample::code { background: white; }
+         }",
+    );
+    assert!(host.diagnostics().is_empty());
+    assert!(owner.diagnostics().is_empty());
+    for (first, second) in [(host.clone(), owner.clone()), (owner, host)] {
+        let mut h = Harness::new(100., 100., 1., move || {
+            panel().child(
+                panel()
+                    .style_name("host")
+                    .class("active")
+                    .default_stylesheet(first)
+                    .default_stylesheet(second)
+                    .width(px(50.))
+                    .height(px(24.))
+                    .overlay(RwSignal::new(true), Placement::Below, || swatch(Part::Code)),
+            )
+        });
+        h.frame();
+        assert_eq!(h.pixel(8, 28), Some([0, 128, 0, 255]));
+        h.move_to(INSIDE);
+        h.frame();
+        assert_eq!(h.pixel(8, 28), Some([0, 0, 255, 255]));
+        h.move_to(Point { x: 80., y: 80. });
+        h.app().set_color_scheme(Some(ColorScheme::Dark));
+        h.frame();
+        assert_eq!(h.pixel(8, 28), Some([255; 4]));
+        let red = sheet("::code { background: red !important; }");
+        h.app().set_desktop_stylesheets(vec![red.clone()]);
+        h.frame();
+        assert_eq!(h.pixel(8, 28), Some([255, 0, 0, 255]));
+        h.app().add_stylesheet(red);
+        h.app()
+            .add_stylesheet(sheet("::code { background: blue !important; }"));
+        h.frame();
+        assert_eq!(h.pixel(8, 28), Some([255, 0, 0, 255]));
+        h.app().set_desktop_stylesheets(Vec::new());
+        h.frame();
+        assert_eq!(h.pixel(8, 28), Some([0, 0, 255, 255]));
+        h.assert_matches_full_repaint();
+    }
+}

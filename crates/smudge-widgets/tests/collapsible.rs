@@ -1,9 +1,12 @@
 //! Collapsible sections: toggling by press and by key, the content mounted
 //! only while open, and what a screen reader hears.
 
+use std::time::Duration;
+
+use smudge_core::animation::Spring;
 use smudge_core::geometry::{Color, Point, Size};
 use smudge_core::input::Key;
-use smudge_core::reactive::RwSignal;
+use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::style::{Align, px};
 use smudge_core::stylesheet::Stylesheet;
@@ -263,4 +266,95 @@ fn rtl_left_opens_and_right_closes_the_section() {
     harness.settle();
     assert_eq!(with_role(&mut harness, Role::Button).expanded, Some(false));
     assert!(!shows(&mut harness, "Expert settings live here"));
+}
+
+#[test]
+fn keyboard_focus_paints_the_header_ring_without_moving_its_contents() {
+    let mut harness = sections_window(ColorScheme::Light);
+    let header = with_role(&mut harness, Role::Button).bounds;
+    let text = showing(&mut harness, "Advanced").bounds;
+    let x = ((header.x0 + header.x1) / 2.0) as u32;
+    let y = header.y0 as u32;
+    let ring = [0, 120, 215, 255];
+    assert_ne!(harness.pixel(x, y), Some(ring));
+
+    harness.press_key(Key::Tab);
+    harness.settle();
+    assert_eq!(with_role(&mut harness, Role::Button).bounds, header);
+    assert_eq!(showing(&mut harness, "Advanced").bounds, text);
+    assert_eq!(harness.pixel(x, y), Some(ring));
+    assert_eq!(harness.pixel(x, y + 1), Some(ring));
+    assert_ne!(harness.pixel(x, y + 2), Some(ring));
+    harness.assert_matches_full_repaint();
+    insta::assert_binary_snapshot!(".png", harness.png());
+}
+
+#[test]
+fn scoped_content_keeps_its_slot_through_exit_and_reopen() {
+    TextSystem::bundled_only().install();
+    let open = RwSignal::new(false);
+    let expanded = open.clone();
+    let mut harness = Harness::new(180.0, 120.0, 1.0, move || {
+        panel()
+            .column()
+            .child(
+                collapsible(expanded, label("Details"), || {
+                    panel()
+                        .class("body")
+                        .height(px(24.0))
+                        .width(px(100.0))
+                        .role(Role::Group)
+                        .exit(Spring::SMOOTH)
+                })
+                .class("settings"),
+            )
+            .child(label("After"))
+    });
+    let sheet = Stylesheet::parse(
+        "section.css",
+        "collapsible.settings collapsible-content .body { background: #204060; }
+         collapsible.settings collapsible-header:expanded { background: #608020; }",
+    );
+    assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+    harness.app().add_stylesheet(sheet);
+    harness.settle();
+    let header = with_role(&mut harness, Role::Button).bounds;
+    let y = header.y1 as u32;
+    let after = showing(&mut harness, "After").bounds;
+    assert_eq!(after.y0, header.y1);
+    assert_ne!(harness.pixel(90, 4), Some([96, 128, 32, 255]));
+
+    open.set(true);
+    harness.settle();
+    let body = with_role(&mut harness, Role::Group);
+    assert_eq!(body.bounds.y0, header.y1);
+    assert_eq!(showing(&mut harness, "After").bounds.y0, body.bounds.y1);
+    assert_eq!(harness.pixel(90, 4), Some([96, 128, 32, 255]));
+    assert_eq!(harness.pixel(20, y + 5), Some([32, 64, 96, 255]));
+
+    open.set(false);
+    harness.frame();
+    let frame = Duration::from_millis(16);
+    harness.advance(frame);
+    harness.advance(frame);
+    assert_ne!(harness.pixel(90, 4), Some([96, 128, 32, 255]));
+    let fading = harness.pixel(20, y + 5).expect("the body is on screen");
+    assert!((33..255).contains(&fading[0]), "the body fades: {fading:?}");
+    assert_eq!(showing(&mut harness, "After").bounds.y0, body.bounds.y1);
+    harness.assert_matches_full_repaint();
+
+    open.set(true);
+    harness.frame();
+    assert_eq!(with_role(&mut harness, Role::Group).id, body.id);
+    for _ in 0..90 {
+        harness.advance(frame);
+    }
+    assert_eq!(harness.pixel(20, y + 5), Some([32, 64, 96, 255]));
+
+    open.set(false);
+    for _ in 0..90 {
+        harness.advance(frame);
+    }
+    assert_eq!(showing(&mut harness, "After").bounds, after);
+    harness.assert_matches_full_repaint();
 }

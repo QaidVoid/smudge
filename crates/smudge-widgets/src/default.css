@@ -1,0 +1,390 @@
+collapsible, collapsible-content, dialog {
+    color: inherit;
+}
+
+button {
+    padding: 6px var(--space-large);
+    border-width: 2px;
+    border-radius: var(--radius-medium);
+    background-color: var(--surface);
+}
+button:hover { background-color: var(--surface-hover); }
+button:active { background-color: var(--surface-pressed); }
+button:focus-visible { border-color: var(--focus-ring); }
+button.primary { background-color: var(--accent); }
+button.primary > label.caption { color: var(--accent-text); }
+button.primary:hover { background-color: var(--accent-hover); }
+button.primary:active { background-color: var(--accent-pressed); }
+button.primary:focus-visible { border-color: var(--accent-text); }
+
+hyperlink, hyperlink.own-ink { color: var(--link); }
+hyperlink:hover, hyperlink:focus-visible { text-decoration: underline; }
+
+separator {
+    flex-basis: 1px;
+    min-width: 1px;
+    min-height: 1px;
+    background-color: var(--border);
+}
+
+field {
+    row-gap: 4px;
+    --field-message: var(--text-muted);
+}
+field.error { --field-message: var(--error); }
+field label.name { color: var(--text); }
+field label.message { color: var(--field-message); }
+
+tabs, tab-panel { flex-direction: column; }
+tab-list {
+    border-bottom-width: 1px;
+    border-color: var(--border);
+}
+tab {
+    padding: 6px var(--space-large);
+    border-bottom-width: 2px;
+    border-color: transparent;
+    color: var(--text-muted);
+}
+tab:selected {
+    color: var(--text);
+    border-color: var(--accent);
+}
+tab:hover, tab:focus-visible { background-color: var(--surface-hover); }
+
+toast-host {
+    row-gap: 8px;
+    margin: 16px;
+}
+toast {
+    min-width: 160px;
+    max-width: 360px;
+    padding: 10px 14px;
+    column-gap: 12px;
+    border-width: 1px;
+    border-color: var(--border);
+    border-radius: var(--radius-large);
+    background-color: var(--surface);
+}
+toast.success {
+    border-color: var(--success);
+    background-color: var(--success-surface);
+}
+toast.info {
+    border-color: var(--info);
+    background-color: var(--info-surface);
+}
+toast.warning {
+    border-color: var(--warning);
+    background-color: var(--warning-surface);
+}
+toast.error {
+    border-color: var(--error);
+    background-color: var(--error-surface);
+}
+
+mark {
+    width: 12px;
+    height: 12px;
+    flex-shrink: 0;
+    color: inherit;
+}
+
+checkbox, switch, radio {
+    align-items: center;
+    column-gap: 8px;
+    padding: 2px;
+    border: 2px solid transparent;
+    border-radius: var(--radius-small);
+}
+
+checkbox:focus-visible, switch:focus-visible, radio:focus-visible,
+slider:focus-visible, slider-thumb:focus-visible {
+    border-color: var(--focus-ring);
+}
+
+checkbox:disabled, switch:disabled, radio:disabled,
+slider:disabled, range-slider:disabled, slider-thumb:disabled, progress:disabled {
+    opacity: 0.5;
+}
+
+checkbox-box, radio-circle {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    justify-content: center;
+    align-items: center;
+    border: 1.5px solid var(--border);
+    background-color: var(--surface);
+}
+
+checkbox-box {
+    border-radius: var(--radius-small);
+}
+
+checkbox:checked > checkbox-box, radio:checked > radio-circle {
+    background-color: var(--accent);
+    border-color: var(--accent);
+}
+
+checkbox-box > mark {
+    color: var(--accent-text);
+    opacity: 0;
+}
+
+checkbox:checked > checkbox-box > mark {
+    opacity: 1;
+}
+
+switch-track {
+    width: 32px;
+    height: 18px;
+    flex-shrink: 0;
+    padding: 2px;
+    border-radius: 9px;
+    align-items: center;
+    justify-content: start;
+    background-color: var(--border);
+}
+
+switch:checked > switch-track {
+    justify-content: end;
+    background-color: var(--accent);
+}
+
+switch-thumb {
+    width: 14px;
+    height: 14px;
+    border-radius: 7px;
+    background-color: var(--surface);
+}
+
+radio-group {
+    row-gap: 4px;
+}
+
+radio-group.horizontal {
+    gap: 0 16px;
+}
+
+radio:hover, number-stepper:hover {
+    background-color: var(--surface-hover);
+}
+
+radio:active, number-stepper:active {
+    background-color: var(--surface-pressed);
+}
+
+radio-circle {
+    border-radius: 8px;
+}
+
+radio-dot {
+    width: 8px;
+    height: 8px;
+    flex-shrink: 0;
+    border-radius: 4px;
+    background-color: transparent;
+}
+
+radio:checked > radio-circle > radio-dot {
+    background-color: var(--accent-text);
+}
+
+slider, range-slider {
+    height: 20px;
+    min-width: 80px;
+    border: 2px solid transparent;
+}
+
+slider {
+    border-radius: var(--radius-small);
+}
+
+slider-track {
+    height: 4px;
+    border-radius: 2px;
+    background-color: var(--border);
+}
+
+slider-fill {
+    border-radius: 2px;
+    background-color: var(--accent);
+}
+
+slider-thumb {
+    border-radius: 8px;
+    background-color: var(--surface);
+    border: 1.5px solid var(--accent);
+}
+
+number-field {
+    align-items: stretch;
+    background-color: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-medium);
+}
+
+number-editor {
+    padding: var(--space-small) var(--space-medium);
+}
+
+number-field text-input {
+    min-width: 48px;
+}
+
+number-divider {
+    width: 1px;
+    flex-shrink: 0;
+    background-color: var(--border);
+}
+
+number-steppers {
+    width: 17px;
+}
+
+number-stepper {
+    padding: 0 4px;
+    align-items: center;
+}
+
+number-stepper mark {
+    width: 10px;
+    height: 10px;
+    color: var(--text-muted);
+}
+
+progress {
+    height: 4px;
+    background-color: var(--border);
+    border-radius: var(--radius-small);
+}
+
+progress, spinner, progress.own-ink, spinner.own-ink {
+    color: var(--accent);
+}
+
+dropdown, listbox {
+    min-width: 120px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-medium);
+}
+
+dropdown, collapsible-header, menu-item {
+    align-items: center;
+    column-gap: 8px;
+}
+
+dropdown {
+    padding: 5px 10px;
+}
+
+dropdown:hover {
+    background: var(--surface-hover);
+}
+
+dropdown:focus-visible {
+    border-color: var(--focus-ring);
+}
+
+dropdown > mark {
+    color: var(--text-muted);
+}
+
+listbox {
+    padding: var(--space-small);
+    margin: 2px;
+}
+
+option {
+    padding: var(--space-small) var(--space-medium);
+    border-radius: var(--radius-small);
+}
+
+option:hover, option:focus-visible {
+    background: var(--surface-hover);
+}
+
+collapsible-header {
+    border: 2px solid transparent;
+    border-radius: var(--radius-small);
+}
+
+collapsible-header:focus-visible {
+    border-color: var(--focus-ring);
+}
+
+disclosure {
+    width: 12px;
+    height: 12px;
+    color: var(--text);
+}
+
+backdrop {
+    background: var(--backdrop);
+}
+
+menu-bar {
+    column-gap: 2px;
+    padding: 2px;
+}
+
+menu-title {
+    padding: 5px 10px;
+    border-radius: var(--radius-small);
+    background: var(--surface);
+}
+
+menu-title:expanded {
+    background: var(--surface-pressed);
+}
+
+menu {
+    padding: var(--space-small);
+    min-width: 160px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-medium);
+}
+
+menu-item {
+    padding: 5px;
+    border-radius: var(--radius-small);
+}
+
+menu-title:hover, menu-title:focus-visible, menu-item:hover, menu-item:focus-visible {
+    background: var(--surface-hover);
+}
+
+menu-item:active {
+    background: var(--surface-pressed);
+}
+
+menu-item:disabled {
+    opacity: 0.5;
+}
+
+menu-item mark, menu-check-space {
+    width: 14px;
+    flex-shrink: 0;
+}
+
+menu-item mark {
+    height: 14px;
+    opacity: 0;
+}
+
+menu-item:checked mark {
+    opacity: 1;
+}
+
+menu-shortcut, menu-arrow {
+    color: var(--text-muted);
+}
+
+menu-separator {
+    height: 1px;
+    margin: 4px;
+    background: var(--border);
+}

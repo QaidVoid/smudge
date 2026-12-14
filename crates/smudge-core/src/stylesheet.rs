@@ -94,12 +94,33 @@ pub(crate) struct Declaration {
 }
 
 #[derive(Clone, Debug)]
+enum SourceOrder {
+    Loaded(Vec<(Rc<str>, Rc<str>)>),
+    Embedded(&'static str),
+}
+
+#[derive(Clone, Debug)]
 struct Parsed {
-    source_order: Vec<(Rc<str>, Rc<str>)>,
+    source_order: SourceOrder,
     source: Rc<str>,
     core_default: bool,
+    default_rules: std::sync::OnceLock<Rc<cascade::DefaultRules>>,
     rules: Vec<Rule>,
     diagnostics: Vec<Diagnostic>,
+}
+
+impl Parsed {
+    fn sources(&self) -> impl Iterator<Item = (&str, &str)> {
+        let (first, loaded) = match &self.source_order {
+            SourceOrder::Loaded(order) => (None, order.as_slice()),
+            SourceOrder::Embedded(text) => (Some((self.source.as_ref(), *text)), &[][..]),
+        };
+        first.into_iter().chain(
+            loaded
+                .iter()
+                .map(|(name, text)| (name.as_ref(), text.as_ref())),
+        )
+    }
 }
 
 /// Validated stylesheet rules with non-fatal parse diagnostics.
@@ -133,6 +154,31 @@ impl Stylesheet {
         Parser::new(None).finish(source, text)
     }
 
+    /// Parses an embedded widget library default and prepares its selectors.
+    ///
+    /// The sheet borrows the static text used to order defaults. As with
+    /// [`Self::parse`], imports are rejected. Parsing does not grant core
+    /// privileges, register the sheet or emit warnings. Clone this handle
+    /// to reuse the prepared rules across widgets and apps on one thread.
+    ///
+    /// ```
+    /// use smudge_core::stylesheet::Stylesheet;
+    ///
+    /// let defaults = Stylesheet::parse_default("tile.css", "tile { opacity: 1; }");
+    /// assert!(defaults.diagnostics().is_empty());
+    /// ```
+    pub fn parse_default(source: &str, text: &'static str) -> Self {
+        let sheet = Self::embedded(source, text);
+        sheet.0.defaults();
+        sheet
+    }
+
+    fn embedded(source: &str, text: &'static str) -> Self {
+        let mut parser = Parser::new(None);
+        parser.source_order = SourceOrder::Embedded(text);
+        parser.finish(source, text)
+    }
+
     /// Parses a sheet and lets the caller resolve quoted import paths.
     ///
     /// The loader receives the importing source name and decoded path. It
@@ -151,7 +197,7 @@ impl Stylesheet {
 struct Parser<'a> {
     load: Option<&'a mut Loader<'a>>,
     active: Vec<Rc<str>>,
-    source_order: Vec<(Rc<str>, Rc<str>)>,
+    source_order: SourceOrder,
     rules: Vec<Rule>,
     diagnostics: Vec<Diagnostic>,
     remaining: usize,
@@ -356,7 +402,7 @@ impl<'a> Parser<'a> {
         Self {
             load,
             active: Vec::new(),
-            source_order: Vec::new(),
+            source_order: SourceOrder::Loaded(Vec::new()),
             rules: Vec::new(),
             diagnostics: Vec::new(),
             remaining: TEXT_LIMIT,
@@ -372,6 +418,7 @@ impl<'a> Parser<'a> {
             source_order: self.source_order,
             source: Rc::from(name),
             core_default: false,
+            default_rules: Default::default(),
             rules: self.rules,
             diagnostics: self.diagnostics,
         }))
@@ -385,8 +432,10 @@ impl<'a> Parser<'a> {
         let truncated = cap < text.len();
         self.remaining -= cap;
         self.active.push(name.clone());
-        self.source_order
-            .push((name.clone(), Rc::from(&text[..cap])));
+        match &mut self.source_order {
+            SourceOrder::Loaded(order) => order.push((name.clone(), Rc::from(&text[..cap]))),
+            SourceOrder::Embedded(original) => *original = &(*original)[..cap],
+        }
         let (mut source, unfinished_comment) = Source::new(name, &text[..cap]);
         self.block(&mut source, Context::default());
         if !self.stopped {

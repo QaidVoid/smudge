@@ -16,7 +16,7 @@ use std::time::Duration;
 use insta::assert_binary_snapshot;
 use smudge::core::element::TOOLTIP_DELAY;
 use smudge::core::input::Key;
-use smudge::core::semantics::{Checked, Role};
+use smudge::core::semantics::{Checked, Role, SemanticsNode};
 use smudge::prelude::*;
 use smudge::widgets::{Toast, ToastKind};
 use smudge_test::Harness;
@@ -25,10 +25,8 @@ use view::Gallery;
 /// The width every standard section renders at.
 const SECTION_WIDTH: f32 = 560.0;
 
-/// Shows `content` under `theme` on a fresh harness, presses Tab once so
-/// a section's first control holds the real keyboard focus, and settles
-/// with two more frames, which lazy rows need to mount.
-fn mount(
+/// Shows a section before its lazy rows have mounted.
+fn first_frame(
     state: &Gallery,
     theme: ColorScheme,
     width: f32,
@@ -45,6 +43,20 @@ fn mount(
     });
     harness.app().set_color_scheme(Some(theme));
     harness.frame();
+    harness
+}
+
+/// Shows `content` under `theme` on a fresh harness, presses Tab once so
+/// a section's first control holds the real keyboard focus, and settles
+/// with two more frames, which lazy rows need to mount.
+fn mount(
+    state: &Gallery,
+    theme: ColorScheme,
+    width: f32,
+    height: f32,
+    content: impl Fn(&Gallery) -> Element<Panel>,
+) -> Harness {
+    let mut harness = first_frame(state, theme, width, height, content);
     harness.press_key(Key::Tab);
     harness.frame();
     harness.frame();
@@ -274,22 +286,67 @@ fn the_overlays_section_in_the_dark_theme() {
     );
 }
 
+/// Finds the focused control containing the named gallery label.
+fn focused_control(harness: &mut Harness, name: &str) -> SemanticsNode {
+    let nodes = harness.app().semantics_nodes();
+    let owner = nodes
+        .iter()
+        .find(|node| node.value.as_deref().map(str::trim) == Some(name))
+        .and_then(|node| node.parent);
+    nodes
+        .into_iter()
+        .find(|node| node.focused && Some(node.id) == owner)
+        .unwrap_or_else(|| panic!("Tab should focus {name}"))
+}
+
+/// The tree rows mount on the second frame. Tab can then reach the selected row.
+fn lists_png(theme: ColorScheme) -> Vec<u8> {
+    let state = Gallery::new();
+    let mut harness = first_frame(&state, theme, SECTION_WIDTH, 815.0, view::lists_section);
+    harness.frame();
+    harness.press_key(Key::Tab);
+    let focused_row = |h: &mut Harness| {
+        let item = focused_control(h, "assets");
+        assert_eq!(item.role, Role::TreeItem);
+        assert_eq!(item.selected, Some(true));
+        item.id
+    };
+    let row = focused_row(&mut harness);
+    harness.frame();
+    assert_eq!(focused_row(&mut harness), row);
+    harness.png()
+}
+
 #[test]
 fn the_lists_section_in_the_light_theme() {
-    let state = Gallery::new();
-    assert_binary_snapshot!(
-        ".png",
-        section_png(&state, ColorScheme::Light, 815.0, view::lists_section)
-    );
+    assert_binary_snapshot!(".png", lists_png(ColorScheme::Light));
 }
 
 #[test]
 fn the_lists_section_in_the_dark_theme() {
-    let state = Gallery::new();
-    assert_binary_snapshot!(
-        ".png",
-        section_png(&state, ColorScheme::Dark, 815.0, view::lists_section)
-    );
+    assert_binary_snapshot!(".png", lists_png(ColorScheme::Dark));
+}
+
+#[test]
+fn tab_before_the_tree_rows_mount_draws_the_details_focus_ring() {
+    for (theme, ring) in [
+        (ColorScheme::Light, [0, 120, 215, 255]),
+        (ColorScheme::Dark, [77, 163, 255, 255]),
+    ] {
+        let state = Gallery::new();
+        let mut harness = mount(&state, theme, SECTION_WIDTH, 815.0, view::lists_section);
+        let header = focused_control(&mut harness, "Details");
+        assert_eq!(header.role, Role::Button);
+        assert_eq!(header.expanded, Some(true));
+        let x = ((header.bounds.x0 + header.bounds.x1) / 2.0) as u32;
+        let y = header.bounds.y0 as u32;
+        assert_eq!(harness.pixel(x, y), Some(ring));
+        assert_eq!(harness.pixel(x, y + 1), Some(ring));
+        assert_eq!(harness.pixel(x, y + 2), Some(surface_color(theme)));
+        harness.app().clear_focus();
+        harness.frame();
+        assert_eq!(harness.pixel(x, y), Some(surface_color(theme)));
+    }
 }
 
 #[test]

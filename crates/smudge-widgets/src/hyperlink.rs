@@ -1,17 +1,18 @@
 //! The hyperlink: a label that runs an action on a press, Enter or Space.
 
 use smudge_core::element::Value;
-use smudge_core::theme::ColorToken;
 use smudge_core::window::Cursor;
 use smudge_core::{element::Element, semantics::Role};
 use smudge_text::{Label, label};
 
-/// Creates a hyperlink: a label in the theme's [`LINK`](ColorToken::LINK)
-/// color that runs `on_press` when a press releases over it, or when Enter
-/// or Space is pressed while it holds the focus.
+/// Creates a hyperlink that runs `on_press` when a press releases over it
+/// or when Enter or Space is pressed while it holds the focus.
 ///
-/// The link underlines while the pointer hovers it or the keyboard focuses
-/// it, and shows the pointing cursor while the pointer is over it. It is a
+/// Its style name is `hyperlink`. Its `own-ink` class keeps the `--link`
+/// color even at the app root. The default sheet underlines the link on
+/// `:hover` and `:focus-visible`.
+///
+/// The link shows the pointing cursor while the pointer is over it. It is a
 /// Tab stop, and a screen reader hears it as a link named by its text.
 ///
 /// The link opens nothing itself: `on_press` runs and the application
@@ -35,10 +36,10 @@ pub fn hyperlink(
     on_press: impl FnMut() + 'static,
 ) -> Element<Label> {
     label(text)
-        .text_color(ColorToken::LINK)
+        .style_name("hyperlink")
+        .class("own-ink")
+        .default_stylesheet(crate::default_stylesheet())
         .cursor(Cursor::Pointer)
-        .hover(|p| p.underline(true))
-        .focused(|p| p.underline(true))
         .activate_on_keys()
         .on_press(on_press)
         .role(Role::Link)

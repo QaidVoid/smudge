@@ -1,12 +1,10 @@
 //! Tabs: a row of tabs over a stack of panels, one of which shows.
 
 use smudge_core::element::{AnyElement, Element, IntoElement};
-use smudge_core::geometry::Color;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::Role;
-use smudge_core::style::{Direction, Edges, pct, px};
-use smudge_core::theme::{ColorToken, ColorValue, SpaceToken, Spacing};
-use smudge_core::widget::Panel;
+use smudge_core::style::{Direction, pct};
+use smudge_core::widget::{Panel, panel};
 use smudge_text::label;
 
 use crate::containers::{column, row};
@@ -27,6 +25,9 @@ impl Tabs {
     /// Returns the tabs with a tab named `name` added at the end, which
     /// shows the panel `content` builds.
     ///
+    /// The `tab` contains a `label` and matches `:selected` while it shows
+    /// its `tab-panel`.
+    ///
     /// The panel is built once and stays mounted while another tab shows,
     /// hidden, so what it holds, such as the text of a field or where a
     /// list was scrolled to, is there again when its tab comes back.
@@ -39,30 +40,13 @@ impl Tabs {
         let name = name.into();
         let index = self.count;
         self.count += 1;
-        let (state, color, mark, press, focus) = (
-            self.selected.clone(),
-            self.selected.clone(),
+        let (state, press, focus) = (
             self.selected.clone(),
             self.selected.clone(),
             self.selected.clone(),
         );
         let tab = row()
-            .padding_xy(Spacing::xy(SpaceToken::LARGE, px(6.0)))
-            .border_edges(Edges {
-                top: 0.0,
-                right: 0.0,
-                bottom: 2.0,
-                left: 0.0,
-            })
-            .border_color(move || {
-                if mark.get() == index {
-                    ColorValue::Token(ColorToken::ACCENT)
-                } else {
-                    ColorValue::Literal(Color::TRANSPARENT)
-                }
-            })
-            .hover(|p| p.background(ColorToken::SURFACE_HOVER))
-            .focused(|p| p.background(ColorToken::SURFACE_HOVER))
+            .style_name("tab")
             .role(Role::Tab)
             .accessible_label(name.clone())
             .accessible_selected(move || state.get() == index)
@@ -75,15 +59,10 @@ impl Tabs {
                     focus.set(index);
                 }
             })
-            .child(label(name.clone()).text_color(move || {
-                ColorValue::from(if color.get() == index {
-                    ColorToken::TEXT
-                } else {
-                    ColorToken::TEXT_MUTED
-                })
-            }));
+            .child(label(name.clone()));
         let shown = self.selected.clone();
-        let panel = column()
+        let panel = panel()
+            .style_name("tab-panel")
             .grow(1.0)
             .width(pct(100.0))
             .role(Role::TabPanel)
@@ -98,7 +77,9 @@ impl Tabs {
 
 impl IntoElement for Tabs {
     fn into_any(self) -> AnyElement {
-        column()
+        panel()
+            .style_name("tabs")
+            .default_stylesheet(crate::default_stylesheet())
             .child(self.list)
             .child(self.panels.grow(1.0))
             .into_any()
@@ -107,6 +88,9 @@ impl IntoElement for Tabs {
 
 /// Creates tabs whose shown panel is the one `selected` names by index,
 /// which [`Tabs::tab`] fills.
+///
+/// The `tabs` container holds a `tab-list` of `tab` elements, each with a
+/// `label`. The `tab:selected` element names the visible `tab-panel`.
 ///
 /// A press on a tab shows its panel. Left and Right move along the tabs and
 /// show each one's panel as they reach it, and Home and End go to the first
@@ -128,15 +112,9 @@ pub fn tabs(selected: RwSignal<usize>) -> Tabs {
     Tabs {
         selected,
         list: row()
+            .style_name("tab-list")
             .role(Role::TabList)
-            .navigate_with_arrows(Direction::Row)
-            .border_edges(Edges {
-                top: 0.0,
-                right: 0.0,
-                bottom: 1.0,
-                left: 0.0,
-            })
-            .border_color(ColorToken::BORDER),
+            .navigate_with_arrows(Direction::Row),
         panels: column(),
         count: 0,
     }

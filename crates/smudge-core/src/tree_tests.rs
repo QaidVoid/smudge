@@ -815,3 +815,59 @@ fn overlay_mount_retains_authored_fields_without_recording_cover_dimensions() {
     assert!(!fields.contains(StyleField::Width));
     assert!(!fields.contains(StyleField::Height));
 }
+
+#[test]
+fn matching_rows_split_and_rejoin_as_ancestors_change_or_move() {
+    let mut tree = WidgetTree::new();
+    let root = tree.insert(None, Box::new(Empty), Style::default());
+    let mount = |tree: &mut WidgetTree, parent, name| {
+        let id = tree.insert(Some(parent), Box::new(Empty), Style::default());
+        tree.mount_style_tags(id, name, vec![], vec![]);
+        id
+    };
+    let a = mount(&mut tree, root, Some("group"));
+    let b = mount(&mut tree, root, Some("group"));
+    let c = mount(&mut tree, root, Some("group"));
+    tree.mount_style_slot(c, "dialog");
+    let wrapper = mount(&mut tree, b, None);
+    let first = mount(&mut tree, a, Some("row"));
+    let second = mount(&mut tree, b, Some("row"));
+    let third = mount(&mut tree, c, Some("row"));
+    let slot = tree.reserve_app_stylesheet();
+    let sheet = crate::stylesheet::Stylesheet::parse(
+        "styles.css",
+        ":root > group > row { opacity: 0.8; }
+        :root > dialog > row { opacity: 0.7; }
+        group:hover row { opacity: 0.6; }
+        group:disabled row { opacity: 0.5; }
+        group:checked row { opacity: 0.4; }
+        group.hot row { opacity: 0.3; }
+        row:disabled { opacity: 0.2; }",
+    );
+    assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+    tree.replace_app_stylesheet(slot, sheet);
+    let opacity =
+        |tree: &WidgetTree| [first, second, third].map(|id| tree.nodes[id].resolved.paint.opacity);
+    assert_eq!(opacity(&tree), [0.8, 0.8, 0.7]);
+    tree.set_hover_target(Some(a));
+    assert_eq!(opacity(&tree), [0.6, 0.8, 0.7]);
+    tree.set_hover_target(None);
+    tree.set_disabled(a, true);
+    assert_eq!(opacity(&tree), [0.5, 0.8, 0.7]);
+    tree.set_disabled(a, false);
+    tree.set_disabled(first, true);
+    assert_eq!(opacity(&tree), [0.2, 0.8, 0.7]);
+    tree.set_disabled(first, false);
+    tree.set_a11y_checked(a, Some(crate::semantics::Checked::True));
+    assert_eq!(opacity(&tree), [0.4, 0.8, 0.7]);
+    tree.set_a11y_checked(a, None);
+    tree.change_class(a, "hot", true);
+    tree.change_class(a, "hot", true);
+    tree.change_class(a, "hot", false);
+    assert_eq!(opacity(&tree), [0.3, 0.8, 0.7]);
+    tree.change_class(a, "hot", false);
+    tree.move_subtree(first, wrapper, 0);
+    assert_eq!(opacity(&tree), [1.0, 0.8, 0.7]);
+    tree.move_subtree(first, a, 0);
+    assert_eq!(opacity(&tree), [0.8, 0.8, 0.7]);
+}

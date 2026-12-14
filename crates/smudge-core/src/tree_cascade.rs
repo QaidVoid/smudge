@@ -142,6 +142,10 @@ impl WidgetTree {
         self.tags_mut().set_tags(id, name, classes, dynamic);
     }
 
+    pub(crate) fn mount_style_slot(&mut self, id: WidgetId, name: &'static str) {
+        self.tags_mut().set_slot(id, name);
+    }
+
     fn tags_mut(&mut self) -> &mut dyn StyleMetadata {
         self.style_nodes
             .get_or_insert_with(|| Box::new(StyleNodes::default()))
@@ -291,13 +295,14 @@ impl WidgetTree {
 
     fn subject(&self, id: WidgetId) -> Option<Subject<'_>> {
         let node = self.nodes.get(id)?;
-        let (name, classes) = self
+        let (name, slot, classes) = self
             .style_nodes
             .as_deref()
-            .map_or((None, &[][..]), |tags| tags.tags(id));
+            .map_or((None, None, &[][..]), |tags| tags.tags(id));
         Some(Subject {
             parent: node.parent,
             name,
+            slot,
             classes,
             root: self.root == Some(id),
             states: state_bits(node.interaction),
@@ -306,15 +311,11 @@ impl WidgetTree {
     }
 
     fn rematch_one(&mut self, id: WidgetId) {
-        let Some(cascade) = &self.cascade else {
+        let Some(node) = self.subject(id) else {
             return;
         };
-        if !self.nodes.contains_key(id) {
-            return;
-        }
-        let matches = cascade.compute_matches(id, &|id| self.subject(id));
         let needs_track = self.nodes[id].transition.is_none()
-            && self.subject(id).is_some_and(|node| {
+            && self.cascade.as_deref().is_some_and(|cascade| {
                 cascade.can_animate(
                     &node,
                     self.style_nodes
@@ -322,8 +323,9 @@ impl WidgetTree {
                         .map_or(&[], |tags| tags.dynamic(id)),
                 )
             });
-        if let Some(cascade) = self.cascade.as_deref_mut() {
-            cascade.set_matches(id, matches);
+        if let Some(mut cascade) = self.cascade.take() {
+            cascade.match_node(id, &|id| self.subject(id));
+            self.cascade = Some(cascade);
         }
         if needs_track {
             self.nodes[id].transition = Some(Box::new(Transition::new(Spring::SMOOTH)));

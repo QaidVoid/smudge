@@ -1,0 +1,7 @@
+---
+source: crates/smudge-widgets/tests/collapsible.rs
+assertion_line: 289
+expression: harness.png()
+extension: png
+snapshot_kind: binary
+---

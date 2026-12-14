@@ -10,12 +10,13 @@ use smudge_core::geometry::{Color, Point};
 use smudge_core::input::{Handled, Key, Modifiers};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
-use smudge_core::style::px;
+use smudge_core::style::{pct, px};
+use smudge_core::stylesheet::Stylesheet;
 use smudge_core::theme::ColorToken;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::{TextSystem, label, text_input};
-use smudge_widgets::{button, column, modal, scroll};
+use smudge_widgets::{ButtonExt, FieldExt, button, checkbox, column, field, modal, scroll};
 
 /// The color the dialog's box draws in.
 const BOX: Color = Color::rgb(240, 240, 250);
@@ -551,4 +552,123 @@ fn a_dialog_disabled_when_it_opens_gives_the_focus_back_to_its_opener() {
 
     assert!(!open.get());
     assert_eq!(focused(&mut harness).as_deref(), Some("Delete"));
+}
+
+#[test]
+fn scoped_dialog_rules_reach_the_content_and_keep_its_class_and_layout() {
+    let mut harness = Harness::new(200.0, 120.0, 1.0, || {
+        panel()
+            .class("settings")
+            .child(modal(RwSignal::new(true), || {
+                panel()
+                    .style_name("editor")
+                    .class("confirm")
+                    .width(px(80.0))
+                    .height(px(40.0))
+                    .accessible_label("Save")
+            }))
+    });
+    let sheet = Stylesheet::parse(
+        "confirm.css",
+        ".settings backdrop { background: #205070; }
+         .settings backdrop dialog.confirm { background: #102030; width: 60px; }
+         editor { background: #ff0000; border: 3px solid #bb3311; }",
+    );
+    assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+    harness.app().add_stylesheet(sheet);
+    harness.settle();
+    let body = named(&mut harness, "Save").expect("the dialog opened");
+    assert_eq!(body.role, Role::Dialog);
+    assert_eq!(body.bounds.width(), 80.0);
+    assert_eq!(harness.pixel(5, 5), Some([32, 80, 112, 255]));
+    assert_eq!(harness.pixel(61, 50), Some([187, 51, 17, 255]));
+    assert_eq!(harness.pixel(65, 50), Some([16, 32, 48, 255]));
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn a_primary_button_keeps_its_fill_and_padded_hit_box_as_the_dialog() {
+    TextSystem::bundled_only().install();
+    let presses = RwSignal::new(0);
+    let hits = presses.clone();
+    let mut h = Harness::new(300.0, 180.0, 1.0, move || {
+        panel().child(modal(RwSignal::new(true), move || {
+            let hits = hits.clone();
+            button("Save")
+                .primary()
+                .on_press(move || hits.update(|n| *n += 1))
+        }))
+    });
+    h.settle();
+    let body = named(&mut h, "Save").expect("the button is the dialog");
+    assert_eq!(body.role, Role::Dialog);
+    assert_eq!(h.pixel(126, 78), Some([0, 95, 204, 255]));
+    h.click(Point { x: 126.0, y: 78.0 });
+    h.settle();
+    assert_eq!(presses.get(), 1);
+    h.assert_matches_full_repaint();
+}
+
+#[test]
+fn a_field_keeps_its_percentage_width_input_focus_and_error_ink_as_the_dialog() {
+    TextSystem::bundled_only().install();
+    let mut h = Harness::new(300.0, 180.0, 1.0, || {
+        panel().child(modal(RwSignal::new(true), || {
+            field("Email", text_input(RwSignal::new(String::new())))
+                .error("Invalid address")
+                .width(pct(60.0))
+                .background(Color::WHITE)
+                .accessible_label("Account")
+        }))
+    });
+    h.settle();
+    let body = named(&mut h, "Account").expect("the dialog").bounds;
+    let input = named(&mut h, "Email").expect("the input");
+    let message = h
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .find(|n| n.value.as_deref() == Some("Invalid address"))
+        .expect("the error message")
+        .bounds;
+    assert_eq!((body.x0, body.x1), (60.0, 240.0));
+    assert!(input.focused);
+    assert_eq!(message.y0 - input.bounds.y1, 4.0);
+    assert!((message.x0 as u32..message.x1 as u32).any(|x| {
+        (message.y0 as u32..message.y1 as u32).any(|y| h.pixel(x, y) == Some([196, 30, 58, 255]))
+    }));
+    h.assert_matches_full_repaint();
+}
+
+#[test]
+fn an_open_dialog_keeps_the_check_and_applies_the_same_state_to_both_names() {
+    TextSystem::bundled_only().install();
+    let checked = RwSignal::new(false);
+    let value = checked.clone();
+    let mut h = Harness::new(200.0, 120.0, 1.0, move || {
+        panel().child(modal(RwSignal::new(true), move || {
+            checkbox("Grid", value.clone())
+        }))
+    });
+    let rules = Stylesheet::parse("grid.css", "dialog:checked { background: #204060; }");
+    assert!(rules.diagnostics().is_empty());
+    h.app().add_stylesheet(rules);
+    h.settle();
+    let dialog = named(&mut h, "Grid").expect("the dialog");
+    let x = dialog.bounds.x0 as u32;
+    for active in [false, true, false] {
+        checked.set(active);
+        h.settle();
+        let node = named(&mut h, "Grid").expect("the dialog is still mounted");
+        assert_eq!(node.id, dialog.id);
+        assert_eq!(node.bounds, dialog.bounds);
+        let fill = if active {
+            [0, 95, 204, 255]
+        } else {
+            [255, 255, 255, 255]
+        };
+        assert_eq!(h.pixel(x + 7, 56), Some(fill));
+        assert_eq!(h.pixel(x + 21, 60) == Some([32, 64, 96, 255]), active);
+        h.assert_matches_full_repaint();
+    }
 }

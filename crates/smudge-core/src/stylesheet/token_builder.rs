@@ -136,6 +136,7 @@ impl Stylesheet {
         if declarations.is_empty() {
             return;
         }
+        parsed.default_rules.take();
         parsed.rules.push(Rule {
             selectors,
             media: scheme.map_or_else(

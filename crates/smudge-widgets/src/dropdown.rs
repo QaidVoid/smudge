@@ -4,12 +4,10 @@
 use std::rc::Rc;
 
 use smudge_core::element::{Element, Placement};
-use smudge_core::geometry::Size;
 use smudge_core::input::{Handled, Key};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::Role;
-use smudge_core::style::{Align, Direction, px};
-use smudge_core::theme::{ColorToken, RadiusToken, SpaceToken, Spacing};
+use smudge_core::style::Direction;
 use smudge_core::widget::Panel;
 use smudge_text::label;
 
@@ -32,6 +30,10 @@ struct Watch;
 /// it unchanged. `choices` runs whenever the field shows, so the list
 /// follows the app's state, and a list that changes while open closes. An
 /// index past the list shows nothing, and an empty list does not open.
+///
+/// The `dropdown` field contains a `label` and a `mark`. It matches
+/// `:expanded` while the popup is open. The popup is a `listbox` with
+/// one `option` per choice. The picked option matches `:selected`.
 ///
 /// Screen readers hear a combo box whose value is the picked choice, and a
 /// list box of options, the picked one selected. Give the field a name with
@@ -83,22 +85,8 @@ pub fn dropdown(
         move || options(choices(), selected.clone(), open.clone())
     };
     row()
-        .gap(Size {
-            width: 8.0,
-            height: 0.0,
-        })
-        .align_items(Align::Center)
-        .padding_xy(Size {
-            width: 10.0,
-            height: 5.0,
-        })
-        .min_width(px(120.0))
-        .background(ColorToken::SURFACE)
-        .border(1.0)
-        .border_color(ColorToken::BORDER)
-        .corner_radius(RadiusToken::MEDIUM)
-        .hover(|p| p.background(ColorToken::SURFACE_HOVER))
-        .focused(|p| p.border_color(ColorToken::FOCUS_RING))
+        .style_name("dropdown")
+        .default_stylesheet(crate::default_stylesheet())
         .role(Role::ComboBox)
         .accessible_value(shown_value)
         .focusable()
@@ -120,7 +108,7 @@ pub fn dropdown(
             Handled::No
         })
         .child(label(current).grow(1.0))
-        .child(mark(Shape::Down, 12.0, true).text_color(ColorToken::TEXT_MUTED))
+        .child(mark(Shape::Down))
         .overlay(open, Placement::Below, list)
 }
 
@@ -138,23 +126,14 @@ fn options(
         .unwrap_or(0);
     choices.into_iter().enumerate().fold(
         column()
+            .style_name("listbox")
             .role(Role::ListBox)
-            .padding(SpaceToken::SMALL)
-            .min_width(px(120.0))
-            .margin(px(2.0))
-            .background(ColorToken::SURFACE)
-            .border(1.0)
-            .border_color(ColorToken::BORDER)
-            .corner_radius(RadiusToken::MEDIUM)
             .trap_focus()
             .navigate_with_arrows(Direction::Column),
         |list, (index, choice)| {
             let (choose, close, state) = (selected.clone(), open.clone(), selected.clone());
             let mut option = row()
-                .padding_xy(Spacing::xy(SpaceToken::MEDIUM, SpaceToken::SMALL))
-                .corner_radius(RadiusToken::SMALL)
-                .hover(|p| p.background(ColorToken::SURFACE_HOVER))
-                .focused(|p| p.background(ColorToken::SURFACE_HOVER))
+                .style_name("option")
                 .role(Role::ListBoxOption)
                 .accessible_label(choice.clone())
                 .accessible_selected(move || state.get() == index)

@@ -10,6 +10,7 @@ use smudge_core::input::Key;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::style::{Align, px};
+use smudge_core::stylesheet::Stylesheet;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::{TextSystem, label};
@@ -340,4 +341,30 @@ fn a_dropdown_list_closes_when_its_choices_change_while_open() {
     harness.frame();
     harness.frame();
     assert!(with_role(&mut harness, Role::ListBox).is_none());
+}
+
+#[test]
+fn scoped_option_paint_follows_selection_while_the_popup_is_open() {
+    let selected = RwSignal::new(1);
+    let mut harness = fruit_scene(selected.clone());
+    let sheet = Stylesheet::parse(
+        "fruit.css",
+        "dropdown:expanded listbox option:selected { background: #183456 !important; }",
+    );
+    assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+    harness.app().add_stylesheet(sheet);
+    harness.press_key(Key::Tab);
+    harness.press_key(Key::ArrowDown);
+    harness.settle();
+    let picked = |h: &mut Harness, name| {
+        let row = named(h, name).expect("the list is open").bounds;
+        h.pixel(row.x0 as u32 + 4, row.y0 as u32 + 6) == Some([24, 52, 86, 255])
+    };
+    assert!(picked(&mut harness, "Banana"));
+    assert!(!picked(&mut harness, "Apple"));
+    selected.set(0);
+    harness.settle();
+    assert!(picked(&mut harness, "Apple"));
+    assert!(!picked(&mut harness, "Banana"));
+    harness.assert_matches_full_repaint();
 }

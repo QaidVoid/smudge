@@ -1,15 +1,15 @@
 //! The separator: the line that divides sections of a form.
 
 use smudge_core::element::Element;
-use smudge_core::style::{Align, px};
-use smudge_core::theme::ColorToken;
+use smudge_core::style::Align;
 use smudge_core::widget::{Panel, panel};
 
-/// Creates a separator: a one logical pixel line in the theme's
-/// [`BORDER`](ColorToken::BORDER) color that divides the sections of a form.
+/// Creates a line with the style name `separator` that divides form sections.
+/// The default sheet gives it one logical pixel of thickness and the
+/// `--border` color.
 ///
 /// In a [`column`](crate::column) the line runs horizontally, in a
-/// [`row`](crate::row) it runs vertically: the separator always takes one
+/// [`row`](crate::row) it runs vertically. By default the separator takes one
 /// logical pixel of its parent's main axis and stretches across the whole
 /// cross axis, whichever way the parent lays its children out. It shows
 /// nothing to a screen reader, because it divides nothing but space.
@@ -34,9 +34,7 @@ use smudge_core::widget::{Panel, panel};
 #[track_caller]
 pub fn separator() -> Element<Panel> {
     panel()
-        .basis(px(1.0))
-        .min_width(px(1.0))
-        .min_height(px(1.0))
+        .style_name("separator")
+        .default_stylesheet(crate::default_stylesheet())
         .align_self(Align::Stretch)
-        .background(ColorToken::BORDER)
 }

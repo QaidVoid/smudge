@@ -8,7 +8,6 @@ use smudge_core::element::{AnyElement, Element, IntoElement, Layer, Placement};
 use smudge_core::reactive::RwSignal;
 use smudge_core::semantics::Role;
 use smudge_core::style::{Align, Justify, px};
-use smudge_core::theme::ColorToken;
 use smudge_core::widget::{Widget, panel};
 
 /// A modal dialog, which [`modal`] creates. It mounts where it is placed
@@ -40,15 +39,22 @@ impl<W: Widget + 'static> IntoElement for Modal<W> {
             fade,
         } = self;
         panel()
+            .default_stylesheet(crate::default_stylesheet())
             .absolute()
             .width(px(0.0))
             .height(px(0.0))
             .overlay_in(Layer::Dialog, open, Placement::Cover, move || {
                 let backdrop = panel()
-                    .background(ColorToken::BACKDROP)
+                    .style_name("backdrop")
                     .align_items(Align::Center)
                     .justify_content(Justify::Center)
-                    .child(content().role(Role::Dialog).trap_focus().autofocus_first());
+                    .child(
+                        content()
+                            .style_slot("dialog")
+                            .role(Role::Dialog)
+                            .trap_focus()
+                            .autofocus_first(),
+                    );
                 match fade {
                     Some(spring) => backdrop.enter(spring).exit(spring),
                     None => backdrop,
@@ -71,6 +77,10 @@ impl<W: Widget + 'static> IntoElement for Modal<W> {
 /// writing `false` to `open`, and the focus goes back to the node that held
 /// it before it opened, or nowhere when that node is gone. A press on the
 /// backdrop does not close it, since a dialog often holds work in progress.
+///
+/// The overlay is a `backdrop`. The supplied element fills its `dialog`
+/// [slot](Element::style_slot), so selectors can match both `dialog` and
+/// the element's own style name on the same box.
 ///
 /// The element `content` builds is the dialog itself: it reports the dialog
 /// role, as modal, and a screen reader reaches nothing behind it while it

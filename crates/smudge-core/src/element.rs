@@ -84,14 +84,14 @@ pub(crate) type Update = Box<dyn FnOnce(&mut WidgetTree)>;
 type ChildStyling = Rc<dyn Fn(&Style, PatchBuilder) -> PatchBuilder>;
 
 type InstallStyleTags = fn(&mut WidgetTree, WidgetId, StyleTags) -> bool;
-type InstallDefaultSheet = Box<dyn FnOnce(&mut WidgetTree) -> bool>;
+type StyleRegistration = Box<dyn FnOnce(&mut WidgetTree, WidgetId) -> bool>;
 
 struct StyleTags {
     install: InstallStyleTags,
     name: Option<&'static str>,
     classes: Vec<&'static str>,
     dynamic: Vec<&'static str>,
-    defaults: Vec<InstallDefaultSheet>,
+    registrations: Vec<StyleRegistration>,
 }
 
 impl StyleTags {
@@ -101,15 +101,15 @@ impl StyleTags {
             name: None,
             classes: Vec::new(),
             dynamic: Vec::new(),
-            defaults: Vec::new(),
+            registrations: Vec::new(),
         })
     }
 
     fn install(tree: &mut WidgetTree, id: WidgetId, tags: Self) -> bool {
         tree.mount_style_tags(id, tags.name, tags.classes, tags.dynamic);
         let mut changed = false;
-        for register in tags.defaults {
-            changed |= register(tree);
+        for register in tags.registrations {
+            changed |= register(tree, id);
         }
         changed
     }
@@ -1246,9 +1246,33 @@ impl<W: Widget> Element<W> {
 
     /// Sets the name a stylesheet's type selector matches.
     ///
-    /// Each node has one name. A later call replaces the previous one.
+    /// A later call replaces the node's own name. It does not change
+    /// the name its container supplies with [`style_slot`](Self::style_slot).
     pub fn style_name(mut self, name: &'static str) -> Self {
         self.style_tags.get_or_insert_with(StyleTags::new).name = Some(name);
+        self
+    }
+
+    /// Gives this node a name for its place in a composite widget.
+    ///
+    /// A type selector can match either the slot or the node's own
+    /// [`style_name`](Self::style_name). Both refer to this same box, so
+    /// the cascade decides between their rules in the usual order. There
+    /// is no extra ancestor. A second call replaces only the slot.
+    ///
+    /// ```
+    /// use smudge_core::widget::panel;
+    ///
+    /// let form = panel().style_name("form").style_slot("dialog");
+    /// ```
+    pub fn style_slot(mut self, name: &'static str) -> Self {
+        self.style_tags
+            .get_or_insert_with(StyleTags::new)
+            .registrations
+            .push(Box::new(move |tree, id| {
+                tree.mount_style_slot(id, name);
+                false
+            }));
         self
     }
 
@@ -1305,8 +1329,8 @@ impl<W: Widget> Element<W> {
     pub fn default_stylesheet(mut self, sheet: crate::stylesheet::Stylesheet) -> Self {
         self.style_tags
             .get_or_insert_with(StyleTags::new)
-            .defaults
-            .push(Box::new(move |tree| {
+            .registrations
+            .push(Box::new(move |tree, _| {
                 tree.register_default_stylesheet(sheet)
             }));
         self
