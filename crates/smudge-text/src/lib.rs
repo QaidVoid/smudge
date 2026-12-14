@@ -108,6 +108,31 @@ pub use text_area::{TextArea, TextAreaExt, text_area, text_area_document};
 pub use text_input::{PressHold, TextAlign, TextInput, TextInputExt, text_input};
 pub use tooltip::TooltipExt;
 
+/// Returns the default stylesheet that text widgets register on mount.
+///
+/// The sheet is parsed once per thread. Its rules are shared by all
+/// callers. An app stylesheet can override them.
+///
+/// # Panics
+///
+/// Panics if called during thread shutdown after this thread's sheet
+/// has started being destroyed.
+///
+/// ```
+/// let defaults = smudge_text::default_stylesheet();
+/// assert!(defaults.diagnostics().is_empty());
+/// ```
+#[inline(never)]
+pub fn default_stylesheet() -> smudge_core::stylesheet::Stylesheet {
+    use smudge_core::stylesheet::Stylesheet;
+
+    thread_local! {
+        static DEFAULTS: Stylesheet =
+            Stylesheet::parse_default("smudge-text/default.css", include_str!("default.css"));
+    }
+    DEFAULTS.with(Clone::clone)
+}
+
 /// Creates a signal the library keeps for itself, such as a widget's own
 /// state.
 ///

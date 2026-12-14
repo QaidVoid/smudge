@@ -383,11 +383,15 @@ paragraph below it to style its links and inline code, such as `*.rs`.
 |---|---|---|
 | `::selection` | Text inputs, text areas and each selectable label or rich text paragraph in a selection scope | `background-color` |
 | `::placeholder` | Empty text inputs and text areas | `color` |
-| `::link` | Rich text links | `color` and `text-decoration` (`underline` by default, or `none`) |
-| `::code` | Spans marked `monospace: true` | `font-family`, `font-size` and `background-color` |
+| `::link` | Rich text links | `color` and `text-decoration` (`underline` by default, or `none`). The keyboard focus ring uses `border-color`, `border-width` and `border-radius`. |
+| `::code` | Spans marked `monospace: true` | `font-family`, `font-size`, `background-color` and `border-radius` |
 
 Each part starts with its element's computed text properties, not its
 background. Part rules follow the same state and priority order as other
 rules. In the same state, a normal app rule overrides the default for
 that part without changing the element. A span's explicit color, size or
 background still wins over the corresponding part value.
+
+The caret is a child element, not a painted part. It follows the text
+color of its input or text area by default. To give the caret its own
+color, set `background-color` on `text-caret`.

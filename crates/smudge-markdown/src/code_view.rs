@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use smudge_core::element::{AnyElement, Element, IntoElement, Value, show};
 use smudge_core::reactive::{Memo, Owner, RwSignal, prelude::*};
-use smudge_core::style::{ComputedText, FontFamily, Length, WritingDirection, lh, pct, px};
+use smudge_core::style::{ComputedText, Length, WritingDirection, lh, pct, px};
 use smudge_core::widget::{Panel, panel};
 use smudge_text::{
     RichTextExt, RichTextWrapExt, SelectableExt, TextLayout, TextStyle, TextSystem, selection_scope,
@@ -40,6 +40,9 @@ pub struct CodeView {
 /// Selection and copy use the source text, not the visual wrapping. Source
 /// rows are delimited by LF or CRLF. A bare carriage return displays as a
 /// space and is retained when copied.
+///
+/// The `code-view` root supplies a monospace font to its `rich-text` lines.
+/// A stylesheet can change that family without replacing syntax colors.
 ///
 /// ```
 /// use smudge_core::style::px;
@@ -156,6 +159,8 @@ impl IntoElement for CodeView {
                 .grow(1.0)
             },
         )
+        .style_name("code-view")
+        .default_stylesheet(crate::default_stylesheet())
         .column()
         .writing_direction(WritingDirection::LeftToRight)
         .width(self.width)
@@ -304,7 +309,6 @@ impl LineMetrics {
             })
         };
         panel()
-            .font_family(FontFamily::Monospace)
             .column()
             .width(pct(100.0))
             .min_width(px(0.0))

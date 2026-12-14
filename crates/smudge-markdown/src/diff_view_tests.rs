@@ -1,3 +1,6 @@
+#[cfg(feature = "syntax-highlighting")]
+use smudge_core::theme::ColorToken;
+
 use super::*;
 
 #[cfg(feature = "syntax-highlighting")]

@@ -2,8 +2,6 @@
 
 use smudge_core::element::{Element, Value};
 use smudge_core::semantics::Role;
-use smudge_core::style::px;
-use smudge_core::theme::{ColorToken, RadiusToken, SpaceToken, Spacing};
 use smudge_core::widget::{Panel, Widget, panel};
 
 use crate::label::label;
@@ -13,6 +11,9 @@ pub trait TooltipExt: Sized {
     /// Shows `text` in a tooltip below the node once the pointer rests on
     /// it, as [`Element::tooltip`] describes, and gives the node `text` as
     /// its accessible description, which a screen reader announces.
+    ///
+    /// Style the popup with `tooltip` and its caption with `tooltip > label`.
+    /// Rich text link hints use the same popup.
     fn tooltip_text(self, text: impl Into<String>) -> Self;
 }
 
@@ -31,11 +32,7 @@ pub(crate) fn tooltip_box(text: impl Into<Value<String>>) -> Element<Panel> {
     panel()
         .row()
         .role(Role::Tooltip)
-        .padding_xy(Spacing::xy(SpaceToken::MEDIUM, SpaceToken::SMALL))
-        .margin(px(4.0))
-        .background(ColorToken::SURFACE)
-        .border(1.0)
-        .border_color(ColorToken::BORDER)
-        .corner_radius(RadiusToken::SMALL)
-        .child(label(text).font_size(12.0))
+        .style_name("tooltip")
+        .default_stylesheet(crate::default_stylesheet())
+        .child(label(text))
 }

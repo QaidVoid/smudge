@@ -7,7 +7,6 @@ use smudge_core::element::{AnyElement, IntoElement, Value, show};
 use smudge_core::reactive::{Get, Memo, With};
 use smudge_core::semantics::Role;
 use smudge_core::style::{Align, Length, WritingDirection, lh, pct, px};
-use smudge_core::theme::ColorToken;
 use smudge_core::widget::panel;
 use smudge_text::{RichTextExt, RichTextWrapExt, Span, SpanStyle, TextLayout, rich_text};
 use smudge_widgets::row;
@@ -22,6 +21,10 @@ use crate::unified_diff::{DiffKind, DiffLine, DiffParseError, parse};
 /// language with [`DiffView::language`] to color tokens. Unseen lines use
 /// their plain width. If an individual font or syntax rule widens a line,
 /// its measured width contributes to the scrollable area once it mounts.
+///
+/// The `diff-view` root contains `diff-line` rows marked `.added`, `.removed`,
+/// `.context` or `.hunk`. Each has two `diff-line-number` gutters and a
+/// `rich-text` body. A populated gutter also keeps its `rich-text` name.
 ///
 /// ```
 /// use smudge_core::style::px;
@@ -78,6 +81,8 @@ pub fn diff_view(old: &str, new: &str) -> DiffView {
 ///
 /// File headers and hunk headings appear as their own rows. When a file
 /// header includes a recognized extension, it chooses the syntax grammar.
+/// The `diff-view`, `diff-line` and `diff-line-number` names and classes are
+/// the same as for [`diff_view`], with `.file` for file header rows.
 ///
 /// # Errors
 ///
@@ -232,11 +237,12 @@ impl IntoElement for DiffView {
                 let count = lines.len();
                 let build = move |index: usize| {
                     let line = &lines[index];
-                    let fill = match line.kind {
-                        DiffKind::Added => ColorToken::DIFF_ADDED,
-                        DiffKind::Removed => ColorToken::DIFF_REMOVED,
-                        DiffKind::File | DiffKind::Hunk => ColorToken::SURFACE_HOVER,
-                        DiffKind::Context => ColorToken::SURFACE,
+                    let class = match line.kind {
+                        DiffKind::Added => "added",
+                        DiffKind::Removed => "removed",
+                        DiffKind::File => "file",
+                        DiffKind::Hunk => "hunk",
+                        DiffKind::Context => "context",
                     };
                     let gutter = Value::from({
                         let gutter = gutter.clone();
@@ -249,7 +255,8 @@ impl IntoElement for DiffView {
                         rich_text(body.spans)
                     };
                     row()
-                        .background(fill)
+                        .style_name("diff-line")
+                        .class(class)
                         .align_items(Align::Start)
                         .child(line_number(
                             line.old,
@@ -274,6 +281,8 @@ impl IntoElement for DiffView {
                 metrics.list(move || count, width, build).height(pct(100.0))
             },
         )
+        .style_name("diff-view")
+        .default_stylesheet(crate::default_stylesheet())
         .role(Role::Group)
         .accessible_label("Unified diff")
         .writing_direction(WritingDirection::LeftToRight)
@@ -469,10 +478,14 @@ fn line_number(
             .on_text_metrics(observe.observe(index, column))
             .width(width)
             .shrink(0.0)
-            .text_color(ColorToken::TEXT_MUTED)
+            .style_slot("diff-line-number")
             .accessible_label(format!("{side} {n}"))
             .into_any(),
-        None => panel().width(width).shrink(0.0).into_any(),
+        None => panel()
+            .style_name("diff-line-number")
+            .width(width)
+            .shrink(0.0)
+            .into_any(),
     }
 }
 

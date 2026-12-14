@@ -25,7 +25,7 @@ use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, Semantics, TextSelection};
 use smudge_core::style::{ComputedText, Length, WritingDirection, lh};
-use smudge_core::theme::{ColorToken, ColorValue};
+use smudge_core::theme::ColorValue;
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Panel, Widget};
 use smudge_core::window::Cursor;
@@ -343,6 +343,17 @@ impl Widget for TextArea {
 /// returns. While the window is in the background, the focused field keeps
 /// the focus but hides its caret and its selection and stops blinking, and
 /// both show again when the window comes back.
+///
+/// The style name is `text-area`. The field paints `::selection` and
+/// `::placeholder`. Its `text-caret` child uses the field's text color
+/// unless the caret has a `background-color`. The default sheet sets
+/// only the border color for `:invalid`. Give the field a border width
+/// to show it. There is no border by default.
+///
+/// # Panics
+///
+/// Panics if called during thread shutdown after this thread's
+/// [default stylesheet](crate::default_stylesheet) has started being destroyed.
 #[track_caller]
 pub fn text_area(value: RwSignal<String>) -> Element<TextArea> {
     build_area(Editor::new(value))
@@ -364,6 +375,14 @@ pub fn text_area(value: RwSignal<String>) -> Element<TextArea> {
 /// let field = text_area_document(draft.clone()).min_lines(4);
 /// let saved = draft.get().to_string();
 /// ```
+///
+/// This has the same `text-area` style name, `text-caret` child,
+/// `::selection`, `::placeholder` and `:invalid` styling as [`text_area`].
+///
+/// # Panics
+///
+/// Panics if called during thread shutdown after this thread's
+/// [default stylesheet](crate::default_stylesheet) has started being destroyed.
 #[track_caller]
 pub fn text_area_document(document: RwSignal<TextDocument>) -> Element<TextArea> {
     build_area(Editor::document(document))
@@ -408,11 +427,12 @@ fn build_area(editor: Editor) -> Element<TextArea> {
         relayout,
         selection,
     ))
+    .style_name("text-area")
+    .default_stylesheet(crate::default_stylesheet())
     .clip(true)
     .cursor(Cursor::Text)
     .column()
     .min_height(lh(1.0))
-    .invalid_style(|patch| patch.border_color(ColorToken::ERROR))
     .bind(
         FontGenerationKey,
         TextSystem::font_generation,

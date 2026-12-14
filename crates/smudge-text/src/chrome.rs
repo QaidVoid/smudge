@@ -494,7 +494,10 @@ impl Widget for Caret {
             && let Some(rect) = self.chrome.caret.read(|rect| *rect)
         {
             let color = cx
-                .parent_text_color
+                .style
+                .paint
+                .background
+                .or(cx.parent_text_color)
                 .map_or_else(|| cx.text().color, |color| color.resolve(cx.theme));
             out.push(PaintOp::FillRect {
                 rect,
@@ -538,6 +541,7 @@ pub(crate) fn caret_node(chrome: &Rc<InputChrome>) -> Element<Caret> {
         chrome: Rc::clone(chrome),
         shown: false,
     })
+    .style_name("text-caret")
     .absolute()
     .inset(Edges {
         left: px(0.0),

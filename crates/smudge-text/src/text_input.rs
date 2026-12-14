@@ -31,7 +31,6 @@ use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, Semantics, TextSelection};
 use smudge_core::style::{ComputedText, WritingDirection, px};
-use smudge_core::theme::ColorToken;
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Panel, Widget, panel};
 use smudge_core::window::Cursor;
@@ -288,7 +287,7 @@ impl Widget for TextInput {
     }
 }
 
-/// Creates an input that edits `value`. Its style name is `text-input`.
+/// Creates an input that edits `value`.
 ///
 /// The input writes every edit to `value`, and a write to `value` from
 /// outside replaces the text and moves the caret to the end, so the two
@@ -314,6 +313,17 @@ impl Widget for TextInput {
 /// returns. While the window is in the background, the focused field keeps
 /// the focus but hides its caret and its selection and stops blinking, and
 /// both show again when the window comes back.
+///
+/// The style name is `text-input`. The field paints `::selection` and
+/// `::placeholder`. Its `text-caret` child uses the field's text color
+/// unless the caret has a `background-color`. The default sheet sets
+/// only the border color for `:invalid`. Give the field a border width
+/// to show it. There is no border by default.
+///
+/// # Panics
+///
+/// Panics if called during thread shutdown after this thread's
+/// [default stylesheet](crate::default_stylesheet) has started being destroyed.
 #[track_caller]
 pub fn text_input(value: RwSignal<String>) -> Element<TextInput> {
     let chrome = Rc::new(InputChrome::new(value.clone(), false));
@@ -334,9 +344,9 @@ pub fn text_input(value: RwSignal<String>) -> Element<TextInput> {
 
     Element::new(TextInput::new(Rc::clone(&chrome)))
         .style_name("text-input")
+        .default_stylesheet(crate::default_stylesheet())
         .clip(true)
         .cursor(Cursor::Text)
-        .invalid_style(|patch| patch.border_color(ColorToken::ERROR))
         .bind(
             FontGenerationKey,
             TextSystem::font_generation,

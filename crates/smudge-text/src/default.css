@@ -1,0 +1,21 @@
+label, rich-text { color: inherit; }
+
+rich-text::code { border-radius: var(--radius-small); }
+rich-text::link {
+    border-width: 1.5px;
+    border-color: var(--focus-ring);
+    border-radius: 2px;
+}
+
+text-input:invalid, text-area:invalid { border-color: var(--error); }
+text-caret { background-color: initial; }
+
+tooltip {
+    padding: var(--space-small) var(--space-medium);
+    margin: 4px;
+    background-color: var(--surface);
+    border-width: 1px;
+    border-color: var(--border);
+    border-radius: var(--radius-small);
+}
+tooltip > label { font-size: 12px; }

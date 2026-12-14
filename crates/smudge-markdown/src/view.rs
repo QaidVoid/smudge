@@ -10,16 +10,13 @@ use smudge_core::geometry::{Point, Rect, Size};
 use smudge_core::path::{LineCap, LineJoin, Path, Stroke};
 use smudge_core::reactive::{Memo, Owner, RenderEffect, RwSignal, prelude::*};
 use smudge_core::semantics::{Announcer, Politeness, Role};
-use smudge_core::style::{
-    Align, Display, EdgeValues, FontFamily, Justify, Track, TrackSize, em, lh, pct, px,
-};
-use smudge_core::theme::{ColorToken, RadiusToken};
+use smudge_core::style::{Align, Display, EdgeValues, Justify, Track, TrackSize, lh, pct, px};
 use smudge_core::widget::{Panel, panel};
 use smudge_core::window;
 use smudge_image::ImageSource;
 use smudge_text::{
-    FontWeight, InlineImage, RichText, RichTextExt, SelectableExt, Span, SpanStyle, label,
-    rich_text, selectable_rich_text_with_reveal, selection_scope_appending,
+    FontWeight, InlineImage, RichText, SelectableExt, Span, SpanStyle, label, rich_text,
+    selectable_rich_text_with_reveal, selection_scope_appending,
     selection_scope_appending_revealing,
 };
 use smudge_widgets::{
@@ -126,7 +123,7 @@ impl MarkdownOptions {
     }
 
     /// Shows a header row above each code block when `show` is `true`: the
-    /// fence's language in [`ColorToken::TEXT_MUTED`], or nothing when the
+    /// fence's language in the muted text color by default, or nothing when the
     /// fence names none, and a Copy button at the end that puts the block's
     /// text on the app's clipboard, without the header and without the
     /// final line feed. Off by default.
@@ -265,17 +262,6 @@ enum Alone {
 /// The height a block is assumed to have before it is measured.
 const ESTIMATE: f32 = 32.0;
 
-/// How many times the paragraph's font size inline code is set at.
-const INLINE_CODE_SCALE: f32 = 0.9;
-
-/// How many times the font size a table column may grow to before its
-/// cells wrap.
-const COLUMN_CAP: f32 = 40.0;
-
-/// The space between two blocks, and between the blocks inside a list
-/// item or a quote.
-const GAP: f32 = 8.0;
-
 /// Shows `source` as one scrollable document, growing as it grows.
 ///
 /// Use this for one long document. For many short documents inside a list,
@@ -303,6 +289,26 @@ const GAP: f32 = 8.0;
 /// reference. A definition that nothing refers to does not show. While the
 /// source streams, a definition that arrives later turns the references
 /// before it into links, and a footnote keeps the number it showed with.
+///
+/// The `markdown` root contains `rich-text` leaves. Headings have classes
+/// `.heading` and `.h1` through `.h6`. Target `rich-text.code-chips::code` for
+/// inline code and math fallback, or `rich-text::link` for links. A `code-block`
+/// holds a `scroll-view` for the monospace lines without chips. Its optional
+/// `code-header` has a language `label` and a Copy `button`. Target the
+/// scroll view's font to change the code without changing the header.
+///
+/// A `markdown-block.top-level` wraps each ordinary block. Nested groups use
+/// `markdown-block`. Other parts are `thematic-break`, `blockquote` with
+/// `blockquote-bar`, `markdown-table` with `markdown-cell` (`.header` in the
+/// first row) and `footnotes` with `footnote-list` and `footnote` rows.
+/// A `markdown-list` contains `markdown-list-item` or read-only `task-item`
+/// rows. Use `task-item:checked` for a checked row. Its `task-box` contains
+/// the `task-check` mark.
+///
+/// # Panics
+///
+/// Panics during thread shutdown if the thread's
+/// [default stylesheet](crate::default_stylesheet) has begun to be destroyed.
 ///
 /// ```
 /// use smudge_markdown::{MarkdownOptions, MarkdownSource, markdown};
@@ -364,7 +370,9 @@ pub fn markdown(source: &MarkdownSource, options: MarkdownOptions) -> Element<Pa
                 None => column,
             }
         },
-    );
+    )
+    .style_name("markdown")
+    .default_stylesheet(crate::default_stylesheet());
     if announce {
         view.announcer(&block_announcer(source, math))
     } else {
@@ -383,10 +391,16 @@ pub fn markdown(source: &MarkdownSource, options: MarkdownOptions) -> Element<Pa
 /// behave as in [`markdown`].
 ///
 /// Text selects and copies across blocks within this view, but not across
-/// separate rows of the outer list.
+/// separate rows of the outer list. The `markdown` root, parts, classes and
+/// `:checked` task state are the same as for [`markdown`].
 ///
 /// Pass `transcript` as the app's build closure so the list is built
 /// inside the app's owner.
+///
+/// # Panics
+///
+/// Panics during thread shutdown if the thread's
+/// [default stylesheet](crate::default_stylesheet) has begun to be destroyed.
 ///
 /// ```
 /// use std::rc::Rc;
@@ -446,6 +460,8 @@ pub fn markdown_blocks(source: &MarkdownSource, options: MarkdownOptions) -> Ele
             .shrink(0.0)
         },
     )
+    .style_name("markdown")
+    .default_stylesheet(crate::default_stylesheet())
     .shrink(0.0);
     if announce {
         view.announcer(&block_announcer(source, math))
@@ -599,12 +615,7 @@ fn block_view(
         options: Rc::clone(options),
         jumps: Rc::clone(jumps),
     };
-    view.children(Rc::from([]))
-        .padding_xy(Size {
-            width: 0.0,
-            height: GAP / 2.0,
-        })
-        .into_any()
+    view.children(Rc::from([])).class("top-level").into_any()
 }
 
 /// The footnotes at the end of the document: a rule, then each footnote
@@ -654,10 +665,7 @@ fn notes_view(
             let reveal = Rc::clone(&jumps);
             row()
                 .width(pct(100.0))
-                .gap(Size {
-                    width: 6.0,
-                    height: 0.0,
-                })
+                .style_name("footnote")
                 .child(label(format!("{number}.")).min_width(px(22.0)).shrink(0.0))
                 .child(view.children(path).grow(1.0).shrink(1.0))
                 .child(
@@ -665,6 +673,7 @@ fn notes_view(
                         let back = Rc::clone(&back);
                         Rc::from([Span::link(BACK, move || back.go(Jump::Reference(number)))])
                     })
+                    .class("code-chips")
                     .shrink(0.0)
                     .padding_edges(EdgeValues::Logical {
                         top: 0.0,
@@ -677,29 +686,14 @@ fn notes_view(
                 .into_any()
         },
     )
+    .style_name("footnote-list")
     .column()
-    .gap(Size {
-        width: 0.0,
-        height: GAP / 2.0,
-    })
     .width(pct(100.0));
     panel()
+        .style_name("footnotes")
         .column()
         .width(pct(100.0))
-        .gap(Size {
-            width: 0.0,
-            height: GAP,
-        })
-        .padding_xy(Size {
-            width: 0.0,
-            height: GAP / 2.0,
-        })
-        .child(
-            panel()
-                .width(pct(100.0))
-                .height(px(1.0))
-                .background(ColorToken::BORDER),
-        )
+        .child(panel().style_name("thematic-break").width(pct(100.0)))
         .child(notes)
 }
 
@@ -772,10 +766,7 @@ impl View {
             },
         )
         .column()
-        .gap(Size {
-            width: 0.0,
-            height: GAP,
-        })
+        .style_name("markdown-block")
         .width(pct(100.0));
         if self.options.images.is_some() {
             children.min_width(px(0.0))
@@ -792,12 +783,12 @@ impl View {
         };
         match node {
             Node::Heading { level, .. } => {
-                let scale = [2.0, 1.6, 1.3, 1.15, 1.0, 0.9][usize::from(level.clamp(1, 6)) - 1];
+                let level = usize::from(level.clamp(1, 6));
                 self.leaf(path)
-                    .font_size(em(scale))
-                    .font_weight(700)
+                    .class("heading")
+                    .class(["h1", "h2", "h3", "h4", "h5", "h6"][level - 1])
                     .role(Role::Heading)
-                    .accessible_level(usize::from(level.clamp(1, 6)))
+                    .accessible_level(level)
                     .into_any()
             }
             Node::Paragraph { .. } | Node::Text { .. } => {
@@ -814,20 +805,8 @@ impl View {
             // top and bottom padding sit inside the view, where its
             // scrollbar runs below the text rather than over the last line.
             Node::Code { .. } => {
-                let block = panel()
-                    .width(pct(100.0))
-                    .padding_xy(Size {
-                        width: 8.0,
-                        height: 0.0,
-                    })
-                    .corner_radius(RadiusToken::MEDIUM)
-                    .background(ColorToken::SURFACE_HOVER);
-                let lines = scroll(self.code_lines(Rc::clone(&path)))
-                    .axis(ScrollAxis::Horizontal)
-                    .padding_xy(Size {
-                        width: 0.0,
-                        height: 8.0,
-                    });
+                let block = panel().style_name("code-block").width(pct(100.0));
+                let lines = scroll(self.code_lines(Rc::clone(&path))).axis(ScrollAxis::Horizontal);
                 if self.options.code_header {
                     block
                         .column()
@@ -839,18 +818,14 @@ impl View {
                 }
             }
             Node::Rule => panel()
+                .style_name("thematic-break")
                 .width(pct(100.0))
-                .height(px(1.0))
-                .background(ColorToken::BORDER)
                 .into_any(),
             Node::Quote { .. } => row()
+                .style_name("blockquote")
                 .width(pct(100.0))
-                .gap(Size {
-                    width: 10.0,
-                    height: 0.0,
-                })
                 .align_items(Align::Stretch)
-                .child(panel().width(px(3.0)).background(ColorToken::BORDER))
+                .child(panel().style_name("blockquote-bar"))
                 .child(self.children(path).grow(1.0))
                 .into_any(),
             Node::List { start, .. } => self.list(path, start).into_any(),
@@ -867,8 +842,7 @@ impl View {
                 Some(Node::Code { language, .. }) => language.clone().unwrap_or_default(),
                 _ => String::new(),
             })
-        })
-        .text_color(ColorToken::TEXT_MUTED);
+        });
         let nodes = self.nodes.clone();
         let copy = button("Copy").on_press(move || {
             let text = nodes.with(|nodes| match node_at(nodes, &path) {
@@ -887,10 +861,7 @@ impl View {
         });
         row()
             .width(pct(100.0))
-            .padding_xy(Size {
-                width: 0.0,
-                height: 6.0,
-            })
+            .style_name("code-header")
             .justify_content(Justify::SpaceBetween)
             .align_items(Align::Center)
             .child(language)
@@ -949,7 +920,6 @@ impl View {
             },
         )
         .display(Display::Block)
-        .font_family(FontFamily::Monospace)
         .align_items(Align::Start)
     }
 
@@ -998,16 +968,13 @@ impl View {
                 let inside: Rc<[u32]> = Rc::from(inside);
                 let row = row()
                     .width(pct(100.0))
-                    .gap(Size {
-                        width: 6.0,
-                        height: 0.0,
-                    })
                     .child(marker)
                     .child(view.children(Rc::clone(&inside)).grow(1.0).shrink(1.0));
                 match task {
                     Some(checked) => {
                         let nodes = view.nodes.clone();
-                        row.role(Role::CheckBox)
+                        row.style_name("task-item")
+                            .role(Role::CheckBox)
                             .accessible_checked(checked)
                             .accessible_label(move || {
                                 nodes.with(|nodes| {
@@ -1038,21 +1005,18 @@ impl View {
                                 })
                             })
                     }
-                    None => row,
+                    None => row.style_name("markdown-list-item"),
                 }
             },
         )
         .column()
-        .gap(Size {
-            width: 0.0,
-            height: GAP / 2.0,
-        })
+        .style_name("markdown-list")
         .width(pct(100.0))
     }
 
     /// A table's cells, the header row first, in a grid whose columns are
-    /// as wide as their widest cell up to [`COLUMN_CAP`] times the font
-    /// size, inside a horizontal scroll for a table wider than the view.
+    /// as wide as their widest cell up to the sheet's cap on the cell
+    /// width, inside a horizontal scroll for a table wider than the view.
     fn table(&self, path: Rc<[u32]>) -> Element<Panel> {
         let nodes = self.nodes.clone();
         let at = Rc::clone(&path);
@@ -1077,14 +1041,11 @@ impl View {
                 let mut cell: Vec<u32> = path.to_vec();
                 cell.extend([row_index, column]);
                 let text = view.leaf(Rc::from(cell));
-                let text = if row_index == 0 {
-                    text.font_weight(700)
-                } else {
-                    text
-                };
                 let nodes = view.nodes.clone();
                 let at = Rc::clone(&path);
                 panel()
+                    .style_name("markdown-cell")
+                    .class_if("header", row_index == 0)
                     .justify_content(move || {
                         nodes.with(|nodes| match node_at(nodes, &at) {
                             Some(Node::Table { alignments, .. }) => {
@@ -1098,10 +1059,6 @@ impl View {
                         })
                     })
                     .align_items(Align::Start)
-                    .max_width(em(COLUMN_CAP))
-                    .padding(px(6.0))
-                    .border(1.0)
-                    .border_color(ColorToken::BORDER)
                     .child(text)
             },
         )
@@ -1112,8 +1069,7 @@ impl View {
                 _ => Vec::new(),
             })
         })
-        .border(1.0)
-        .border_color(ColorToken::BORDER);
+        .style_name("markdown-table");
         sideways(scroll(grid).axis(ScrollAxis::Horizontal))
     }
 
@@ -1239,23 +1195,16 @@ impl View {
         let key = self
             .nodes
             .read(|nodes| leaf_at(self.block.generation, nodes, &path));
-        let code_chips = key.as_ref().is_none_or(|leaf| leaf.line.is_none());
         let inlines = Inlines {
             on_link: self.options.on_link.clone(),
             link_hints: self.options.link_hints,
-            code_chips,
             images: self.options.images.clone().filter(|_| inline_images),
             loaded: RefCell::new(Vec::new()),
             math: self.options.math.clone().filter(|_| inline_images),
             maths: RefCell::new(Vec::new()),
             jumps: Rc::clone(&self.jumps),
         };
-        let text = rich_text(move || runs.with(|runs| inlines.spans(runs)));
-        let text = if code_chips {
-            text.code_size(em(INLINE_CODE_SCALE))
-        } else {
-            text
-        };
+        let text = rich_text(move || runs.with(|runs| inlines.spans(runs))).class("code-chips");
         let Some(key) = key else {
             return text;
         };
@@ -1282,9 +1231,6 @@ struct Inlines {
     on_link: Option<LinkHandler>,
     /// Whether a link shows its destination as a hint.
     link_hints: bool,
-    /// Whether inline code sits on a chip at its smaller size, which it
-    /// does outside code blocks.
-    code_chips: bool,
     /// How the paragraph resolves the images inside it, or `None` to show
     /// their descriptions.
     images: Option<ImageResolver>,
@@ -1413,8 +1359,6 @@ impl Inlines {
                             .as_deref()
                             .filter(|_| self.link_hints)
                             .map(Rc::from),
-                        background: (run.code && self.code_chips)
-                            .then_some(ColorToken::SURFACE_HOVER.into()),
                         strikethrough: run.strikethrough,
                         link,
                         ..SpanStyle::default()
@@ -1477,7 +1421,6 @@ impl Inlines {
             run.text.clone(),
             SpanStyle {
                 monospace: true,
-                background: self.code_chips.then_some(ColorToken::SURFACE_HOVER.into()),
                 ..SpanStyle::default()
             },
         );
@@ -1576,24 +1519,9 @@ fn sideways(scroller: impl IntoElement) -> Element<Panel> {
 
 /// A read-only task indicator, matching the checkbox colors without its actions.
 fn task_marker(checked: bool) -> Element<Panel> {
-    let fill = if checked {
-        ColorToken::ACCENT
-    } else {
-        ColorToken::SURFACE
-    };
-    let border = if checked {
-        ColorToken::ACCENT
-    } else {
-        ColorToken::BORDER
-    };
     panel().width(px(22.0)).shrink(0.0).child(
         row()
-            .width(px(16.0))
-            .height(px(16.0))
-            .border(1.5)
-            .corner_radius(RadiusToken::SMALL)
-            .background(fill)
-            .border_color(border)
+            .style_name("task-box")
             .justify_content(Justify::Center)
             .align_items(Align::Center)
             .child(
@@ -1612,9 +1540,7 @@ fn task_marker(checked: bool) -> Element<Panel> {
                         );
                     }
                 })
-                .text_color(ColorToken::ACCENT_TEXT)
-                .width(px(12.0))
-                .height(px(12.0)),
+                .style_name("task-check"),
             ),
     )
 }

@@ -1,0 +1,70 @@
+markdown { color: inherit; }
+markdown-block, footnotes { row-gap: 8px; }
+markdown-block.top-level, footnotes { padding: 4px 0; }
+markdown-list, footnote-list { row-gap: 4px; }
+markdown-list-item, task-item, footnote { column-gap: 6px; }
+
+markdown rich-text.heading { font-weight: 700; }
+markdown rich-text.h1 { font-size: 2em; }
+markdown rich-text.h2 { font-size: 1.6em; }
+markdown rich-text.h3 { font-size: 1.3em; }
+markdown rich-text.h4 { font-size: 1.15em; }
+markdown rich-text.h5 { font-size: 1em; }
+markdown rich-text.h6 { font-size: 0.9em; }
+markdown rich-text.code-chips::code {
+    font-size: 0.9em;
+    background-color: var(--surface-hover);
+}
+
+code-block {
+    padding: 0 8px;
+    border-radius: var(--radius-medium);
+    background-color: var(--surface-hover);
+}
+code-block scroll-view {
+    padding: 8px 0;
+    font-family: monospace;
+}
+code-header { padding: 6px 0; }
+code-header > label { color: var(--text-muted); }
+code-header > button { color: inherit; }
+
+thematic-break {
+    height: 1px;
+    background-color: var(--border);
+}
+blockquote { column-gap: 10px; }
+blockquote-bar {
+    width: 3px;
+    background-color: var(--border);
+}
+markdown-table, markdown-cell { border: 1px solid var(--border); }
+markdown-cell {
+    max-width: 40em;
+    padding: 6px;
+}
+markdown-cell.header { font-weight: 700; }
+
+task-box {
+    width: 16px;
+    height: 16px;
+    border: 1.5px solid var(--border);
+    border-radius: var(--radius-small);
+    background-color: var(--surface);
+}
+task-item:checked > * > task-box {
+    background-color: var(--accent);
+    border-color: var(--accent);
+}
+task-check {
+    width: 12px;
+    height: 12px;
+}
+task-item:checked > * > task-box > task-check { color: var(--accent-text); }
+
+code-view, diff-view { font-family: monospace; }
+diff-line.added { background-color: var(--diff-added); }
+diff-line.removed { background-color: var(--diff-removed); }
+diff-line.context { background-color: var(--surface); }
+diff-line.file, diff-line.hunk { background-color: var(--surface-hover); }
+diff-line > diff-line-number { color: var(--text-muted); }

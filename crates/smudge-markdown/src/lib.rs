@@ -10,6 +10,8 @@
 //! limit on how much text references may expand to, which each block
 //! counts on its own.
 
+use smudge_core::stylesheet::Stylesheet;
+
 mod code_view;
 mod diff_view;
 mod document;
@@ -35,3 +37,27 @@ pub use view::{MarkdownOptions, MathImage, markdown, markdown_blocks};
 /// takes, version 5.3. With the `syntax-highlighting` feature.
 #[cfg(feature = "syntax-highlighting")]
 pub use syntect;
+
+/// Returns the default stylesheet registered by Markdown, code and diff views.
+///
+/// The sheet is parsed once per thread. Its shared rules can be overridden
+/// with an app stylesheet.
+///
+/// # Panics
+///
+/// Panics during thread shutdown if this thread's sheet has begun to be destroyed.
+///
+/// # Examples
+///
+/// ```
+/// let defaults = smudge_markdown::default_stylesheet();
+/// assert!(defaults.diagnostics().is_empty());
+/// ```
+#[inline(never)]
+pub fn default_stylesheet() -> Stylesheet {
+    thread_local! {
+        static DEFAULTS: Stylesheet =
+            Stylesheet::parse_default("smudge-markdown/default.css", include_str!("default.css"));
+    }
+    DEFAULTS.with(Clone::clone)
+}

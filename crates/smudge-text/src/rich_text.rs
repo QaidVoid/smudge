@@ -27,7 +27,7 @@ use smudge_core::paint::{GlyphRun, PaintOp};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, Semantics, TextSelection};
 use smudge_core::style::{ComputedText, FontFamily, Length, Part, Style, WritingDirection};
-use smudge_core::theme::{ColorToken, ColorValue, RadiusToken};
+use smudge_core::theme::{ColorValue, RadiusToken};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Widget};
 use smudge_core::window::Cursor;
@@ -192,7 +192,8 @@ pub struct SpanStyle {
     /// Whether to request italics even when the paragraph is upright.
     pub italic: bool,
     /// Whether to use the `::code` part, which defaults to the generic
-    /// monospace family. The part can also set a size and background.
+    /// monospace family. The part can also set a size, background and
+    /// corner radii.
     pub monospace: bool,
     /// The color, or `None` for the paragraph's text color or the
     /// `::link` color when the span is a link.
@@ -203,7 +204,9 @@ pub struct SpanStyle {
     /// Each covered line paints a rectangle spanning its line box, the
     /// line's full extent as laid out, and the span's advance, without
     /// hanging whitespace or extra padding. The line box need not match the
-    /// configured line height. Corners use the theme's small chip radius.
+    /// configured line height. Corners follow `rich-text::code` for
+    /// monospace spans. Other explicit backgrounds use the theme's
+    /// `--radius-small` independently of the paragraph's clip and shadow.
     /// Changing this only repaints.
     pub background: Option<ColorValue>,
     /// Whether a line strikes through the span in its foreground color.
@@ -363,8 +366,9 @@ struct Painted {
     /// The resolved background color of each span.
     backgrounds: Vec<Option<Color>>,
     underline_links: bool,
-    /// The chip radius used by the backgrounds.
+    /// Background corners for ordinary spans and inline code.
     radius: Corners,
+    code_radius: Corners,
     /// Background operations, painted before selection and glyphs.
     background_ops: Vec<PaintOp>,
     /// The glyph runs, link underlines and strikethroughs.
@@ -456,6 +460,14 @@ impl RichText {
     ///     (Rc::clone(&spans), Some(Rc::from([false, true])))
     /// }).italic(true);
     /// ```
+    ///
+    /// The `rich-text` name and `::link`, `::code` and `::selection` parts
+    /// are the same as for [`rich_text`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if called during thread shutdown after this thread's
+    /// [default stylesheet](crate::default_stylesheet) has started being destroyed.
     #[track_caller]
     pub fn with_upright_spans(
         spans: impl Fn() -> (Rc<[Span]>, Option<Rc<[bool]>>) + 'static,
@@ -942,12 +954,24 @@ impl Widget for RichText {
             y: origin.y - cx.rect.y0,
         });
         let underline_links = !self.text_links.is_empty() && cx.part(Part::Link).paint.underline;
-        let has_background = self
+        let radius = if self
             .spans
             .iter()
-            .any(|span| Self::span_background(span, cx).is_some());
-        let radius = if has_background {
+            .any(|span| !span.style.monospace && span.style.background.is_some())
+        {
             Corners::all(cx.theme.radius(RadiusToken::SMALL))
+        } else {
+            Corners::ZERO
+        };
+        let code_radius = if self
+            .spans
+            .iter()
+            .any(|span| span.style.monospace && Self::span_background(span, cx).is_some())
+        {
+            cx.part(Part::Code)
+                .paint
+                .corner_radius
+                .resolve(cx.writing_direction, cx.theme)
         } else {
             Corners::ZERO
         };
@@ -956,6 +980,7 @@ impl Widget for RichText {
             painted.origin == origin
                 && painted.underline_links == underline_links
                 && painted.radius == radius
+                && painted.code_radius == code_radius
                 && painted.colors.len() == self.spans.len()
                 && self
                     .spans
@@ -980,9 +1005,14 @@ impl Widget for RichText {
                 .map(|span| Self::span_background(span, cx))
                 .collect();
             let mut background_ops = Vec::new();
-            if has_background {
+            if backgrounds.iter().any(Option::is_some) {
                 for (rect, span) in layout.span_backgrounds(origin) {
                     if let Some(color) = backgrounds.get(span).copied().flatten() {
+                        let radius = if self.spans[span].style.monospace {
+                            code_radius
+                        } else {
+                            radius
+                        };
                         background_ops.push(PaintOp::FillRect {
                             rect,
                             radius,
@@ -1029,6 +1059,7 @@ impl Widget for RichText {
                 backgrounds,
                 underline_links,
                 radius,
+                code_radius,
                 background_ops,
                 ops,
             });
@@ -1052,14 +1083,36 @@ impl Widget for RichText {
             self.paint_selected_images(layout, scope_range(*range), cx, out);
         }
         if let Some(index) = cx.focused_stop() {
-            let color = cx.theme.color(ColorToken::FOCUS_RING);
-            for &rect in self.link_boxes(layout, index).iter() {
-                out.push(PaintOp::StrokeRect {
-                    rect: rect.translated(origin),
-                    radius: Corners::all(2.0),
-                    width: 1.5,
-                    color,
-                });
+            let link = cx.part(Part::Link);
+            let widths = link.layout.border_width.resolve(cx.writing_direction);
+            let sides = [widths.top, widths.right, widths.bottom, widths.left];
+            if let Some(color) = link.paint.border_color
+                && sides.iter().any(|&width| width > 0.0)
+            {
+                let color = color.resolve(cx.theme);
+                let radius = link
+                    .paint
+                    .corner_radius
+                    .resolve(cx.writing_direction, cx.theme);
+                let uniform = sides.iter().all(|&width| width == widths.top);
+                for &rect in self.link_boxes(layout, index).iter() {
+                    let rect = rect.translated(origin);
+                    out.push(if uniform {
+                        PaintOp::StrokeRect {
+                            rect,
+                            radius,
+                            width: widths.top,
+                            color,
+                        }
+                    } else {
+                        PaintOp::StrokeSides {
+                            rect,
+                            radius,
+                            widths,
+                            color,
+                        }
+                    });
+                }
             }
         }
     }
@@ -1123,6 +1176,11 @@ impl RichText {
 /// laying it out, and a change to hints does neither. A change to the text,
 /// the font style, a size or which spans are links lays it out again.
 ///
+/// The style name is `rich-text`. The `::code` part styles monospace
+/// spans and `::selection` paints the highlight in a selection scope.
+/// The `::link` border color, widths and corner radii draw the keyboard
+/// focus ring around the focused link only, without changing layout.
+///
 /// A link uses the `::link` part's underline and color unless the span
 /// overrides the color. It shows the pointing cursor while the pointer
 /// is over it. A press and a release over the same link run its
@@ -1154,6 +1212,11 @@ impl RichText {
 ///     ),
 /// ]));
 /// ```
+///
+/// # Panics
+///
+/// Panics if called during thread shutdown after this thread's
+/// [default stylesheet](crate::default_stylesheet) has started being destroyed.
 #[track_caller]
 pub fn rich_text(spans: impl Into<Value<Rc<[Span]>>>) -> Element<RichText> {
     paragraph().bind(SpansKey, spans, set_spans)
@@ -1206,6 +1269,8 @@ fn paragraph() -> Element<RichText> {
     );
     // The cursor shows only where the paragraph responds, over its links.
     Element::new(rich)
+        .style_name("rich-text")
+        .default_stylesheet(crate::default_stylesheet())
         .bind(
             FontGenerationKey,
             TextSystem::font_generation,

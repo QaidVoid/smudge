@@ -460,6 +460,7 @@ impl Label {
 
 /// Creates a label that shows `text`. Its style name is `label`.
 ///
+/// A selectable label paints its highlight from `label::selection`.
 /// The text can be fixed or read from signals:
 ///
 /// ```
@@ -470,10 +471,16 @@ impl Label {
 /// let greeting = label(move || format!("Hello, {}", name.get()));
 /// set_name.set("Smudge".to_owned());
 /// ```
+///
+/// # Panics
+///
+/// Panics if called during thread shutdown after this thread's
+/// [default stylesheet](crate::default_stylesheet) has started being destroyed.
 #[track_caller]
 pub fn label(text: impl Into<Value<String>>) -> Element<Label> {
     Element::new(Label::new(String::new()))
         .style_name("label")
+        .default_stylesheet(crate::default_stylesheet())
         .bind(
             FontGenerationKey,
             TextSystem::font_generation,

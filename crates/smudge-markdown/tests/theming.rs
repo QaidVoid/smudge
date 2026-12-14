@@ -1,0 +1,335 @@
+//! Theme rules rendered through the same Markdown, code and diff entry points as an app.
+
+use smudge_core::element::IntoElement;
+use smudge_core::geometry::{Color, Point};
+use smudge_core::paint::{DisplayItem, PaintOp};
+use smudge_core::reactive::{RwSignal, prelude::*};
+use smudge_core::semantics::{Checked, Role};
+use smudge_core::style::pct;
+use smudge_core::stylesheet::Stylesheet;
+use smudge_core::theme::{ColorScheme, ColorToken, Theme};
+use smudge_core::widget::panel;
+use smudge_markdown::{
+    MarkdownOptions, MarkdownSource, code_view, default_stylesheet, diff_view,
+    diff_view_from_unified, markdown, markdown_blocks,
+};
+use smudge_test::Harness;
+use smudge_text::TextSystem;
+
+#[test]
+fn the_default_sheet_selects_all_parts_without_diagnostics() {
+    let sheet = default_stylesheet();
+    assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+    let mut subjects = Vec::new();
+    for rule in include_str!("../src/default.css").split_terminator('}') {
+        if rule.trim().is_empty() {
+            continue;
+        }
+        let (selectors, declarations) = rule.split_once('{').expect("a flat rule");
+        assert!(!declarations.trim().is_empty());
+        for selector in selectors.split(',') {
+            let mut words = selector.split_ascii_whitespace();
+            let target = words.next_back().expect("a subject");
+            let name = target.split(['.', ':']).next().expect("a name");
+            if matches!(name, "rich-text" | "label" | "button" | "scroll-view") {
+                assert!(words.next().is_some(), "{selector} needs a local ancestor");
+            }
+            subjects.push(name);
+        }
+    }
+    for name in "markdown markdown-block rich-text code-block scroll-view code-header label button
+        thematic-break blockquote blockquote-bar markdown-table markdown-cell footnotes
+        footnote-list footnote markdown-list markdown-list-item task-item task-box task-check
+        code-view diff-view diff-line diff-line-number"
+        .split_ascii_whitespace()
+    {
+        assert!(subjects.contains(&name), "no default selects {name}");
+    }
+}
+
+struct Scene {
+    window: Harness,
+    css: RwSignal<String>,
+}
+
+fn scene<E: IntoElement + 'static>(build: impl Fn() -> E + 'static) -> Scene {
+    TextSystem::bundled_only().install();
+    let mut window = Harness::new(360.0, 240.0, 1.0, build);
+    let css = RwSignal::new(String::new());
+    let read = css.clone();
+    window.app().bind_stylesheet(move || {
+        let sheet = Stylesheet::parse("app.css", &read.get());
+        assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+        sheet
+    });
+    window.frame();
+    window.settle();
+    Scene { window, css }
+}
+
+fn document(text: &str) -> Scene {
+    let source = MarkdownSource::new();
+    source.push(text);
+    scene(move || {
+        markdown(
+            &source,
+            MarkdownOptions::default()
+                .code_header(true)
+                .math(|_, _| None),
+        )
+        .width(pct(100.0))
+        .height(pct(100.0))
+    })
+}
+
+impl Scene {
+    fn apply(&mut self, css: impl Into<String>) {
+        self.css.set(css.into());
+        self.window.frame();
+        self.window.settle();
+        self.window.assert_matches_full_repaint();
+    }
+
+    fn marked(&self, x: u32, y: u32) -> bool {
+        let [r, g, b, _] = self.window.pixel(x, y).expect("in bounds");
+        r.min(b).saturating_sub(g) > 65
+    }
+
+    #[track_caller]
+    fn mark(&mut self, selector: &str, property: &str) {
+        self.apply(format!("{selector} {{ {property}: #ff00ff; }}"));
+        assert!(
+            (0..240).any(|y| (0..360).any(|x| self.marked(x, y))),
+            "{selector} should paint {property}"
+        );
+    }
+
+    fn glyph_sizes(&mut self) -> Vec<f32> {
+        self.window
+            .app()
+            .display_list()
+            .items()
+            .iter()
+            .filter_map(|item| match item {
+                DisplayItem::Op(PaintOp::Glyphs(run)) => Some(run.size),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn fills(&mut self, ink: Color) -> usize {
+        self.window.app().display_list().items().iter().filter(|item| {
+            matches!(item, DisplayItem::Op(PaintOp::FillRect {color, ..}) if *color == ink)
+        }).count()
+    }
+}
+
+#[test]
+fn the_public_sheet_recreates_a_mounted_rule() {
+    let mut rule = document("---\n");
+    let mut custom = scene(|| {
+        panel()
+            .default_stylesheet(default_stylesheet())
+            .child(panel().style_name("thematic-break").width(pct(100.0)))
+    });
+    let ink = Theme::light().color(ColorToken::BORDER);
+    assert_eq!(rule.fills(ink), 1);
+    assert_eq!(custom.fills(ink), 1);
+    assert_eq!(custom.window.pixel(40, 0), rule.window.pixel(40, 4));
+    assert_ne!(custom.window.pixel(40, 0), custom.window.pixel(40, 1));
+}
+
+#[test]
+fn headings_keep_both_classes_and_their_level_in_both_views() {
+    let source = MarkdownSource::new();
+    source.push("# One\n\n## Two\n\n### Three\n\n#### Four\n\n##### Five\n\n###### Six\n");
+    for blocks in [false, true] {
+        let shown = source.clone();
+        let mut view = scene(move || {
+            if blocks {
+                markdown_blocks(&shown, MarkdownOptions::default())
+            } else {
+                markdown(&shown, MarkdownOptions::default())
+            }
+            .width(pct(100.0))
+            .height(pct(100.0))
+        });
+        let levels = [2.0, 1.6, 1.3, 1.15, 1.0, 0.9];
+        assert_eq!(view.glyph_sizes(), levels.map(|scale| 14.0 * scale));
+        for n in 1..=6 {
+            view.mark(&format!("markdown rich-text.heading.h{n}"), "color");
+        }
+        view.apply("rich-text.heading { font-size: 12px; }");
+        assert_eq!(view.glyph_sizes(), [12.0; 6]);
+    }
+}
+
+#[test]
+fn heading_code_and_unrendered_math_accept_part_overrides() {
+    let mut view = document("## `title` and $formula$\n\n`body`\n");
+    view.apply("rich-text.h2::code { font-size: 19px; background: #ff00ff; }");
+    assert_eq!(view.fills(Color::rgb(255, 0, 255)), 2);
+    assert_eq!(view.glyph_sizes().iter().filter(|&&s| s == 19.0).count(), 2);
+    assert!(view.glyph_sizes().contains(&(14.0 * 0.9)));
+}
+
+#[test]
+fn inline_chips_stop_at_the_fence_and_the_header_has_its_own_ink() {
+    let mut view = document("`chip`\n\n```plain\nplain\n```\n");
+    let background = Theme::light().color(ColorToken::SURFACE_HOVER);
+    assert_eq!(view.fills(background), 2);
+    view.apply("rich-text.code-chips::code { background: #ff00ff; font-size: 17px; }");
+    assert_eq!(view.fills(Color::rgb(255, 0, 255)), 1);
+    assert_eq!(view.fills(background), 1);
+    assert_eq!(view.glyph_sizes().iter().filter(|&&s| s == 17.0).count(), 1);
+    view.mark("code-block", "background");
+    view.mark("code-block scroll-view rich-text", "color");
+    view.mark("code-block code-header", "background");
+    view.mark("code-header > label", "color");
+    view.mark("code-header > button", "background");
+}
+
+#[test]
+fn checked_boxes_follow_their_own_read_only_task() {
+    let mut view = document("- [x] done\n  - [ ] nested\n- [ ] open\n");
+    let rows: Vec<_> = view
+        .window
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .filter(|node| node.role == Role::CheckBox)
+        .collect();
+    assert_eq!(rows.len(), 3);
+    let accent = Theme::light().color(ColorToken::ACCENT);
+    assert_eq!(view.fills(accent), 1);
+    for row in &rows {
+        assert!(!row.pressable && !row.focusable);
+    }
+    view.mark("task-item:checked > * > task-box", "background");
+    for row in &rows {
+        let (x, y) = (row.bounds.x0 as u32 + 4, row.bounds.y0 as u32 + 4);
+        assert_eq!(view.marked(x, y), row.checked == Some(Checked::True));
+    }
+    view.mark("task-item:checked task-box task-check", "color");
+    view.mark("task-item", "background");
+    let mut flat = document("- [x] done\n- [ ] open\n");
+    flat.mark("task-item:checked task-box", "background");
+    assert_eq!(flat.fills(Color::rgb(255, 0, 255)), 1);
+}
+
+#[test]
+fn lists_quotes_tables_and_footnotes_expose_their_own_parts() {
+    let mut view = document("> Quote\n\n---\n\n- Item[^a]\n\n[^a]: Note\n");
+    for name in [
+        "markdown",
+        "markdown-block.top-level",
+        "markdown-list",
+        "footnote-list",
+    ] {
+        view.mark(name, "color");
+    }
+    for name in [
+        "markdown-list-item",
+        "blockquote",
+        "blockquote-bar",
+        "thematic-break",
+        "footnotes",
+        "footnote",
+    ] {
+        view.mark(name, "background");
+    }
+    let mut table = document("| Header |\n|---|\n| Value |\n");
+    table.mark("markdown-table", "color");
+    table.mark("markdown-table > markdown-cell", "background");
+    assert_eq!(table.fills(Color::rgb(255, 0, 255)), 2);
+    table.mark("markdown-cell.header", "background");
+    assert_eq!(table.fills(Color::rgb(255, 0, 255)), 1);
+}
+
+#[test]
+fn code_and_diff_viewers_keep_their_own_fonts_and_addressable_rows() {
+    let mut code = scene(|| code_view("Sample", ""));
+    code.mark("code-view", "color");
+    code.apply("code-view { font-size: 22px; }");
+    assert_eq!(code.glyph_sizes(), [22.0]);
+    let mut diff = scene(|| diff_view("same\nold\n", "same\nnew\n"));
+    diff.mark("diff-view", "color");
+    diff.mark("diff-line-number", "color");
+    diff.mark("diff-view diff-line > rich-text", "color");
+    let mut patch = scene(|| {
+        diff_view_from_unified("--- a/note\n+++ b/note\n@@ -1,2 +1,2 @@\n same\n-old\n+new\n")
+            .expect("a complete patch")
+    });
+    for class in ["file", "hunk", "added", "removed", "context"] {
+        patch.mark(&format!("diff-view diff-line.{class}"), "background");
+        assert_eq!(
+            patch.fills(Color::rgb(255, 0, 255)),
+            if class == "file" { 2 } else { 1 }
+        );
+    }
+}
+
+#[test]
+fn diff_gutters_use_muted_ink_until_the_app_overrides_them() {
+    TextSystem::bundled_only().install();
+    let mut window = Harness::new(320.0, 180.0, 1.0, || {
+        diff_view("same\nold\n", "same\nnew\n")
+    });
+    let mut check = |scheme, gutter, body, sheet| {
+        window.app().set_color_scheme(Some(scheme));
+        if let Some(sheet) = sheet {
+            window.app().add_stylesheet(sheet);
+        }
+        window.frame();
+        window.settle();
+        window.assert_matches_full_repaint();
+        let nodes = window.app().semantics_nodes();
+        let list = window.app().display_list();
+        for (name, expected) in [
+            ("Old line 1", gutter),
+            ("New line 1", gutter),
+            ("  same", body),
+        ] {
+            let bounds = nodes
+                .iter()
+                .find(|node| {
+                    node.label.as_deref() == Some(name) || node.value.as_deref() == Some(name)
+                })
+                .expect("visible text on the context row")
+                .bounds;
+            let ink = list.items().iter().find_map(|item| {
+                let DisplayItem::Op(PaintOp::Glyphs(run)) = item else {
+                    return None;
+                };
+                let glyph = run.glyphs.first()?;
+                (glyph.x < bounds.x1
+                    && bounds.contains(Point {
+                        x: glyph.x,
+                        y: glyph.y,
+                    }))
+                .then_some(run.color)
+            });
+            assert_eq!(ink, Some(expected), "{name} in {scheme:?}");
+        }
+    };
+    for (scheme, theme) in [
+        (ColorScheme::Light, Theme::light()),
+        (ColorScheme::Dark, Theme::dark()),
+    ] {
+        check(
+            scheme,
+            theme.color(ColorToken::TEXT_MUTED),
+            theme.color(ColorToken::TEXT),
+            None,
+        );
+    }
+    check(
+        ColorScheme::Dark,
+        Color::rgb(255, 0, 255),
+        Theme::dark().color(ColorToken::TEXT),
+        Some(Stylesheet::parse(
+            "app.css",
+            "diff-line-number { color: #ff00ff; }",
+        )),
+    );
+}
