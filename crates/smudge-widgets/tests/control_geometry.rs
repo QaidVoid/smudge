@@ -3,16 +3,17 @@
 use std::time::Duration;
 
 use smudge_core::element::{IntoElement, Placement};
-use smudge_core::geometry::{Color, Point, Size};
+use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::Role;
-use smudge_core::style::{Align, WritingDirection, px};
+use smudge_core::style::{Align, Position, WritingDirection, px};
 use smudge_core::stylesheet::Stylesheet;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::TextSystem;
 use smudge_widgets::{
-    checkbox, column, number_field, progress, radio_group, range_slider, slider, spinner, switch,
+    checkbox, column, number_field, progress, radio_group, range_slider, slider, spinner, stack,
+    switch,
 };
 
 fn scene<E: IntoElement + 'static>(build: impl Fn() -> E + 'static) -> Harness {
@@ -32,6 +33,45 @@ fn apply(harness: &mut Harness, css: &str) {
     assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
     harness.app().add_stylesheet(sheet);
     harness.frame();
+}
+
+#[test]
+fn composited_stack_layers_keep_absolute_bounds_and_paint_order() {
+    let mut harness = scene(|| {
+        let layer = |name, color| {
+            panel()
+                .role(Role::Group)
+                .accessible_label(name)
+                .background(color)
+        };
+        stack()
+            .size(Size::new(72.0, 42.0))
+            .child(layer("first", Color::rgb(200, 0, 0)))
+            .style_children(|style, patch| {
+                if style.layout.position == Position::Absolute {
+                    patch.corner_radius(6.0)
+                } else {
+                    patch
+                }
+            })
+            .child(layer("late", Color::rgb(0, 0, 160)))
+            .children([
+                layer("batch left", Color::rgb(100, 0, 160)),
+                layer("batch right", Color::rgb(0, 190, 0)),
+            ])
+    });
+
+    let nodes = harness.app().semantics_nodes();
+    for label in ["first", "late", "batch left", "batch right"] {
+        let layer = nodes
+            .iter()
+            .find(|node| node.label.as_deref() == Some(label))
+            .expect("each added layer mounts");
+        assert_eq!(layer.bounds, Rect::new(0.0, 0.0, 72.0, 42.0), "{label}");
+    }
+    assert_eq!(harness.pixel(36, 21), Some([0, 190, 0, 255]));
+    assert_eq!(harness.pixel(0, 0), Some([0, 0, 0, 255]));
+    harness.assert_matches_full_repaint();
 }
 
 #[test]

@@ -27,6 +27,8 @@ let toolbar = row()
 let list = column().children(["Red", "Green", "Blue"].map(label));
 ```
 
+`style_children` applies patches to direct children in call order, whether you add them before or after a patch. Each patch sees the child's inline style after the preceding patches. Later patches win on the fields they set, so adding a corner radius to a stack's layers preserves their absolute positioning and insets. A child binding still wins when the child mounts. A patch stops at the direct child, including a slot from `show`. It does not reach the content mounted inside that slot.
+
 ## Factoring a view into functions
 
 Return `Element<W>` when the caller needs to style the result or use widget-specific methods. For example, `text_input` returns `Element<TextInput>`, and the prelude brings both `TextInput` and `TextInputExt` into scope. Return `impl IntoElement` when the caller only needs to place the result with `child`. In that case the helper sets the styles itself.

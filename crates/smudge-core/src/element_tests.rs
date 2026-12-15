@@ -408,6 +408,113 @@ fn style_children_styles_the_children_added_through_children() {
 }
 
 #[test]
+fn direct_child_patches_see_the_preceding_inline_style_once() {
+    use crate::style::StyleField;
+
+    let visits = Rc::new(RefCell::new(Vec::new()));
+    let first = Rc::clone(&visits);
+    let second = Rc::clone(&visits);
+    let third = Rc::clone(&visits);
+    let child = |id| panel().background(Color::rgb(id, 0, 0));
+    let root = panel()
+        .child(child(1))
+        .style_children(move |style, patch| {
+            first.borrow_mut().push((1, style.paint.background));
+            assert_eq!(style.layout.width, Length::Auto);
+            patch.width(Length::px(12.0)).height(Length::px(18.0))
+        })
+        .child(child(2))
+        .style_children(move |style, patch| {
+            second.borrow_mut().push((2, style.paint.background));
+            assert_eq!(style.layout.width, Length::px(12.0));
+            patch.width(Length::px(24.0)).corner_radius(4.0)
+        })
+        .children([child(3), child(4)])
+        .style_children(move |style, patch| {
+            third.borrow_mut().push((3, style.paint.background));
+            assert_eq!(style.layout.width, Length::px(24.0));
+            patch.height(Length::px(36.0))
+        })
+        .child(child(5));
+
+    let (tree, _queue, root) = mount_root(root);
+    let children = tree.children(root).expect("root is mounted");
+    assert_eq!(children.len(), 5);
+    let visits = visits.borrow();
+    assert_eq!(visits.len(), 15);
+    for (index, &child) in children.iter().enumerate() {
+        let background = Some(Color::rgb((index + 1) as u8, 0, 0).into());
+        let order: Vec<_> = visits
+            .iter()
+            .filter_map(|&(patch, color)| (color == background).then_some(patch))
+            .collect();
+        assert_eq!(order, [1, 2, 3]);
+        let style = tree.style(child).expect("child is mounted");
+        let fields = tree
+            .inline_fields(child)
+            .expect("the child has inline fields");
+        assert_eq!(style.paint.background, background);
+        assert_eq!(style.layout.width, Length::px(24.0));
+        assert_eq!(style.layout.height, Length::px(36.0));
+        for field in [
+            StyleField::Background,
+            StyleField::Width,
+            StyleField::Height,
+            StyleField::CornerRadius,
+        ] {
+            assert!(fields.contains(field), "missing {field:?}");
+        }
+    }
+}
+
+#[test]
+fn composed_child_patches_allow_bindings_and_stop_at_slot_boundaries() {
+    use crate::style::StyleField;
+
+    let (height, set_height) = signal_local(Length::px(26.0));
+    let (visible, set_visible) = signal_local(false);
+    let root = panel()
+        .style_children(|_, patch| patch.width(Length::px(30.0)).height(Length::px(17.0)))
+        .style_children(|_, patch| patch.height(Length::px(19.0)))
+        .child(
+            panel()
+                .height(move || height.get())
+                .child(panel().width(Length::px(8.0)).height(Length::px(9.0))),
+        )
+        .child(show(
+            move || visible.get(),
+            || panel().width(Length::px(10.0)).height(Length::px(11.0)),
+        ));
+    let (mut tree, queue, root) = mount_root(root);
+    settle(&mut tree, &queue);
+
+    let children = tree.children(root).expect("root").to_vec();
+    let [bound, slot] = children.as_slice() else {
+        panic!("only the bound child and the slot are direct children");
+    };
+    let style = |tree: &WidgetTree, node| {
+        let layout = &tree.style(node).expect("mounted node").layout;
+        (layout.width, layout.height)
+    };
+    assert_eq!(style(&tree, *bound), (Length::px(30.0), Length::px(26.0)));
+    assert_eq!(style(&tree, *slot), (Length::px(30.0), Length::px(19.0)));
+    let inside = tree.children(*bound).expect("bound child")[0];
+    assert_eq!(style(&tree, inside), (Length::px(8.0), Length::px(9.0)));
+
+    set_height.set(Length::px(27.0));
+    set_visible.set(true);
+    settle(&mut tree, &queue);
+    let showing = tree.children(*slot).expect("mounted slot")[0];
+    assert_eq!(style(&tree, *bound), (Length::px(30.0), Length::px(27.0)));
+    assert!(
+        tree.inline_fields(*bound)
+            .expect("bound style")
+            .contains(StyleField::Width)
+    );
+    assert_eq!(style(&tree, showing), (Length::px(10.0), Length::px(11.0)));
+}
+
+#[test]
 fn a_role_reaches_the_node_it_is_set_on() {
     let (tree, _queue, root) = mount_root(panel().role(crate::semantics::Role::Group));
 

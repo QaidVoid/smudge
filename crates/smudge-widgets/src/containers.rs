@@ -74,7 +74,9 @@ pub fn grid(columns: impl IntoIterator<Item = Track>) -> Element<Panel> {
 /// order they were added and the last one covers the ones below it. Because
 /// the children do not take part in the flow, they do not size the stack: a
 /// stack sizes itself through its own style, such as a fixed
-/// [`Element::size`], or through children that stay in the flow.
+/// [`Element::size`], or through children that stay in the flow. A later
+/// [`Element::style_children`] patch that sets appearance without changing
+/// the position or insets keeps the stack's layout for every layer.
 ///
 /// ```
 /// use smudge_core::geometry::Color;

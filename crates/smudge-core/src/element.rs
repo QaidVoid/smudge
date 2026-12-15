@@ -80,8 +80,39 @@ pub(crate) use keep_alive::{KeptContent, KeptPlacement};
 /// One change to the widget tree, applied by the frame's apply step.
 pub(crate) type Update = Box<dyn FnOnce(&mut WidgetTree)>;
 
-/// The style that an element applies to every child as it is added.
-type ChildStyling = Rc<dyn Fn(&Style, PatchBuilder) -> PatchBuilder>;
+type ChildStyle = Rc<dyn Fn(&Style, PatchBuilder) -> PatchBuilder>;
+
+#[derive(Default)]
+enum ChildStyling {
+    #[default]
+    None,
+    One(ChildStyle),
+    Many(Vec<ChildStyle>),
+}
+
+impl ChildStyling {
+    fn push(&mut self, style: ChildStyle) {
+        *self = match std::mem::take(self) {
+            Self::None => Self::One(style),
+            Self::One(previous) => Self::Many(vec![previous, style]),
+            Self::Many(mut styles) => {
+                styles.push(style);
+                Self::Many(styles)
+            }
+        };
+    }
+
+    fn apply_to(&self, child: &mut AnyElement) {
+        let styles = match self {
+            Self::None => return,
+            Self::One(style) => std::slice::from_ref(style),
+            Self::Many(styles) => styles.as_slice(),
+        };
+        for style in styles {
+            child.apply_child_style(style.as_ref());
+        }
+    }
+}
 
 type InstallStyleTags = fn(&mut WidgetTree, WidgetId, StyleTags) -> bool;
 type StyleRegistration = Box<dyn FnOnce(&mut WidgetTree, WidgetId) -> bool>;
@@ -1178,7 +1209,7 @@ pub struct Element<W: Widget> {
     /// The scroll offset written to the node when it mounts.
     scroll_offset: Point,
     /// Applied to the style of every child as it is added.
-    child_styling: Option<ChildStyling>,
+    child_styling: ChildStyling,
     /// The children, in paint order.
     children: Vec<AnyElement>,
     /// Where the element was created, for the devtools.
@@ -1241,7 +1272,7 @@ impl<W: Widget> Element<W> {
             a11y_row_count: None,
             a11y_column_count: None,
             scroll_offset: Point::default(),
-            child_styling: None,
+            child_styling: ChildStyling::default(),
             children: Vec::new(),
             #[cfg(feature = "devtools")]
             created_at: std::panic::Location::caller(),
@@ -1342,27 +1373,23 @@ impl<W: Widget> Element<W> {
 
     /// Appends `child` after the children the element already has.
     ///
-    /// When [`Element::style_children`] set a style for the children, it is
-    /// applied to this one.
+    /// Applies the patches registered by [`Element::style_children`] to
+    /// this child in order.
     pub fn child(mut self, child: impl IntoElement) -> Self {
         let mut child = child.into_any();
-        if let Some(style) = &self.child_styling {
-            child.apply_child_style(style.as_ref());
-        }
+        self.child_styling.apply_to(&mut child);
         self.children.push(child);
         self
     }
 
     /// Appends every child of `children`, in order.
     ///
-    /// When [`Element::style_children`] set a style for the children, it is
-    /// applied to each one.
+    /// Applies the patches registered by [`Element::style_children`] to
+    /// each child in order.
     pub fn children(mut self, children: impl IntoIterator<Item = impl IntoElement>) -> Self {
         self.children.extend(children.into_iter().map(|child| {
             let mut child = child.into_any();
-            if let Some(style) = &self.child_styling {
-                child.apply_child_style(style.as_ref());
-            }
+            self.child_styling.apply_to(&mut child);
             child
         }));
         self
@@ -1371,6 +1398,9 @@ impl<W: Widget> Element<W> {
     /// Applies a patch to every direct child of this element, including
     /// children added before or after this call. The closure reads the
     /// child's inline style and returns a patch for the fields it sets.
+    ///
+    /// Patches apply in call order. Each closure sees the inline result of
+    /// the previous patches, and a later patch wins on fields both set.
     ///
     /// The children of a child keep their own style, and a child that mounts
     /// later through [`show`] mounts under a slot, so it is styled only
@@ -1390,11 +1420,11 @@ impl<W: Widget> Element<W> {
         mut self,
         style: impl Fn(&Style, PatchBuilder) -> PatchBuilder + 'static,
     ) -> Self {
-        let style: ChildStyling = Rc::new(crate::hot::wrap2_ref(style));
+        let style: ChildStyle = Rc::new(crate::hot::wrap2_ref(style));
         for child in &mut self.children {
             child.apply_child_style(style.as_ref());
         }
-        self.child_styling = Some(style);
+        self.child_styling.push(style);
         self
     }
 
