@@ -153,6 +153,8 @@ let picked = view.selection();
 let widths = view.widths();
 ```
 
+When restoring saved widths, write them in column order. Missing widths use the corresponding columns’ starting widths. A resize saves the new width and fills any missing widths before it. Widths beyond the last column are kept in the signal but do not affect layout. An explicit zero still starts a resize at zero and leaves a 16-pixel target on screen.
+
 A press selects its row. With `.multiple(true)`, Ctrl or Cmd adds or removes one row, and Shift extends the selection from the last row a press or the keyboard started from. Without it, a press replaces the selection with its row.
 
 The keyboard moves the focus: Up and Down walk the rows, Page Up and Page Down a page, Home and End the ends, and Space toggles the focused row, with Shift extending the selection as it moves. A focused row outside the viewport is revealed, and the whole table is one Tab stop.

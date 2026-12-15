@@ -102,7 +102,9 @@ impl<K: Eq + Hash + Clone + 'static> TableView<K> {
     /// change or persist them. A column keeps at least 16 logical
     /// pixels on screen for sorting and resizing. A smaller request,
     /// including zero, stays in the signal and is the starting width
-    /// of the next drag.
+    /// of the next drag. Missing slots use their columns' declared widths.
+    /// A resize fills missing slots through the resized column and preserves
+    /// any other saved values. Trailing values are ignored by layout.
     pub fn widths(&self) -> RwSignal<Vec<f32>> {
         self.widths.clone()
     }
@@ -365,9 +367,10 @@ where
                 },
                 y: 0.0,
             })
-            .children(columns.iter().enumerate().map(|(index, column)| {
-                header_cell(index, column, &widths, &sort, &resize_direction)
-            }))
+            .children(
+                (0..columns.len())
+                    .map(|index| header_cell(index, &columns, &widths, &sort, &resize_direction)),
+            )
     };
 
     let list_view = current_rows.clone();
@@ -398,7 +401,7 @@ where
                 .enumerate()
                 .map(|(column_index, column)| {
                     let content: AnyElement = cell(item, column_index).into_any();
-                    cell_slot(column_index, &widths)
+                    cell_slot(column_index, column.width, &widths)
                         .role(Role::Cell)
                         .accessible_row_index(row_index)
                         .accessible_column_index(column_index)
@@ -488,12 +491,16 @@ fn slot_width(requested: f32) -> f32 {
     requested.max(RESIZE_ZONE + 10.0)
 }
 
+fn requested_width(widths: &[f32], index: usize, declared: f32) -> f32 {
+    widths.get(index).copied().unwrap_or(declared)
+}
+
 /// A padded box cannot shrink below its insets. Keep the accessible
 /// bounds and the column stride on a separate, unpadded slot.
-fn cell_slot(index: usize, widths: &RwSignal<Vec<f32>>) -> Element<Panel> {
+fn cell_slot(index: usize, declared: f32, widths: &RwSignal<Vec<f32>>) -> Element<Panel> {
     let widths = widths.clone();
     panel()
-        .width(move || px(widths.with(|all| slot_width(all[index]))))
+        .width(move || px(widths.with(|all| slot_width(requested_width(all, index, declared)))))
         .height(px(ROW_HEIGHT))
         .shrink(0.0)
         .clip(true)
@@ -694,19 +701,19 @@ impl<T, K> PartialEq for IndexedRows<T, K> {
 /// at its edge and the sort the column carries.
 fn header_cell(
     index: usize,
-    column: &Column,
+    columns: &Rc<[Column]>,
     widths: &RwSignal<Vec<f32>>,
     sort: &RwSignal<Option<(usize, SortDirection)>>,
     direction: &RwSignal<WritingDirection>,
 ) -> Element<Panel> {
+    let column = &columns[index];
     let sortable = column.sortable;
-    let min_width = column.min_width;
     let title = column.title.clone();
     let press_sort = sort.clone();
     let shown_sort = sort.clone();
     let cell_sort = sort.clone();
     let arrow_sort = sort.clone();
-    let slot = cell_slot(index, widths)
+    let slot = cell_slot(index, column.width, widths)
         .role(Role::ColumnHeader)
         .accessible_column_index(index)
         .accessible_sort_direction(move || {
@@ -758,7 +765,7 @@ fn header_cell(
                     },
                 )),
         )
-        .child(resize_strip(index, widths, min_width, direction));
+        .child(resize_strip(index, widths, Rc::clone(columns), direction));
     slot.child(face)
 }
 
@@ -806,9 +813,11 @@ fn sort_arrow(direction: impl Fn() -> Option<SortDirection> + 'static) -> Elemen
 fn resize_strip(
     index: usize,
     widths: &RwSignal<Vec<f32>>,
-    min_width: f32,
+    columns: Rc<[Column]>,
     direction: &RwSignal<WritingDirection>,
 ) -> Element<Panel> {
+    let declared = columns[index].width;
+    let min_width = columns[index].min_width;
     let start: Rc<Cell<Option<f32>>> = Rc::new(Cell::new(None));
     let down_start = Rc::clone(&start);
     let drag_widths = widths.clone();
@@ -819,7 +828,8 @@ fn resize_strip(
         .style_name("table-resize-handle")
         .absolute()
         .inset(move || EdgeValues::Logical {
-            start: px(strip_widths.with(|all| slot_width(all[index]) - RESIZE_ZONE)),
+            start: px(strip_widths
+                .with(|all| slot_width(requested_width(all, index, declared)) - RESIZE_ZONE)),
             end: Length::Auto,
             top: px(0.0),
             bottom: px(0.0),
@@ -843,7 +853,9 @@ fn resize_strip(
             if event.button != PointerButton::Primary {
                 return Handled::No;
             }
-            down_start.set(Some(down_widths.read(|all| all[index])));
+            down_start.set(Some(
+                down_widths.read(|all| requested_width(all, index, declared)),
+            ));
             Handled::Yes
         })
         .on_drag_delta(move |step| match step {
@@ -854,7 +866,14 @@ fn resize_strip(
                         WritingDirection::RightToLeft => -delta.x,
                     };
                     let next = (width + dx).max(min_width);
-                    drag_widths.update(|all| all[index] = next);
+                    drag_widths.update(|all| {
+                        if let Some(slot) = all.get_mut(index) {
+                            *slot = next;
+                        } else {
+                            all.extend(columns[all.len()..index].iter().map(|column| column.width));
+                            all.push(next);
+                        }
+                    });
                 }
                 Handled::Yes
             }

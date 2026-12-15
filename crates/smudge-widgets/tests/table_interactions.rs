@@ -219,6 +219,163 @@ fn release_modifiers(harness: &mut Harness) {
     hold(harness, Modifiers::default());
 }
 
+type TableRows = RwSignal<Rc<[u64]>>;
+
+fn restored_table<const N: usize>(
+    columns: [Column; N],
+    initial: Vec<f32>,
+) -> (Harness, TableRows, RwSignal<Vec<f32>>) {
+    TextSystem::bundled_only().install();
+    let rows: TableRows = RwSignal::new(Rc::from([]));
+    let stash = Rc::new(RefCell::new(None));
+    let mut harness = Harness::new(300.0, 220.0, 1.0, {
+        let rows = rows.clone();
+        let stash = stash.clone();
+        move || {
+            let view = table(
+                columns,
+                move || rows.get(),
+                |row| *row,
+                |row, column| label(format!("{row} / {column}")),
+            )
+            .width(px(300.0))
+            .height(px(200.0));
+            let widths = view.widths();
+            widths.set(initial);
+            *stash.borrow_mut() = Some(widths);
+            view
+        }
+    });
+    harness.settle();
+    let widths = stash.borrow_mut().take().expect("mounted table widths");
+    (harness, rows, widths)
+}
+
+fn assert_column_layout(harness: &mut Harness, expected: &[f32]) {
+    let headers = with_role(harness, Role::ColumnHeader);
+    assert_eq!(headers.len(), expected.len());
+    assert_eq!(
+        headers
+            .iter()
+            .map(|header| header.bounds.width())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    let mounted = with_role(harness, Role::Row).len();
+    let cells = with_role(harness, Role::Cell);
+    assert_eq!(cells.len(), mounted * expected.len());
+    for cell in cells {
+        let header = headers[cell.column_index.expect("projected column")].bounds;
+        assert_eq!((cell.bounds.x0, cell.bounds.x1), (header.x0, header.x1));
+    }
+}
+
+fn last_handle(harness: &mut Harness, rtl: bool) -> Point {
+    let headers = with_role(harness, Role::ColumnHeader);
+    let bounds = headers.last().expect("last column header").bounds;
+    Point {
+        x: if rtl {
+            bounds.x0 + 2.0
+        } else {
+            bounds.x1 - 2.0
+        },
+        y: (bounds.y0 + bounds.y1) / 2.0,
+    }
+}
+
+#[test]
+fn restored_partial_widths_align_empty_and_newly_mounted_rows() {
+    let columns = [
+        Column::new("Name", 100.0, 50.0, Align::Start, false),
+        Column::new("Size", 80.0, 30.0, Align::Start, false),
+    ];
+    let (mut harness, rows, widths) = restored_table(columns, vec![120.0]);
+    assert_column_layout(&mut harness, &[120.0, 80.0]);
+    assert_eq!(widths.get(), [120.0]);
+    rows.set(Rc::from((0..10_000).collect::<Vec<_>>()));
+    harness.settle();
+    assert_column_layout(&mut harness, &[120.0, 80.0]);
+    let at = Point { x: 80.0, y: 80.0 };
+    let before = with_role(&mut harness, Role::Row)[0].row_index.unwrap();
+    harness.move_to(at);
+    harness.event(InputEvent::Wheel {
+        delta: Point { x: 0.0, y: 420.0 },
+    });
+    harness.settle();
+    let after = with_role(&mut harness, Role::Row)[0].row_index.unwrap();
+    assert!(after > before, "the wheel mounted new rows");
+    assert_column_layout(&mut harness, &[120.0, 80.0]);
+
+    let start = last_handle(&mut harness, false);
+    let end = Point {
+        x: start.x + 10.0,
+        ..start
+    };
+    harness.button_down(start);
+    harness.move_to(end);
+    harness.button_up(end);
+    harness.settle();
+    assert_eq!(widths.get(), [120.0, 90.0]);
+    assert_column_layout(&mut harness, &[120.0, 90.0]);
+
+    widths.set(vec![]);
+    harness.settle();
+    assert_column_layout(&mut harness, &[100.0, 80.0]);
+    assert!(widths.get().is_empty());
+    widths.set(vec![140.0, 43.0, 111.0]);
+    harness.settle();
+    assert_column_layout(&mut harness, &[140.0, 43.0]);
+    assert_eq!(widths.get(), [140.0, 43.0, 111.0]);
+}
+
+#[test]
+fn restoration_during_a_resize_fills_only_the_missing_prefix() {
+    use smudge_core::style::WritingDirection;
+
+    let columns = [
+        Column::new("Name", 100.0, 50.0, Align::Start, false),
+        Column::new("Size", 80.0, 30.0, Align::Start, false),
+        Column::new("Date", 60.0, 8.0, Align::Start, false),
+    ];
+    let (mut harness, rows, widths) = restored_table(columns, vec![105.0, 40.0, 20.0, 999.0]);
+    rows.set(Rc::from([0, 1, 2]));
+    harness
+        .app()
+        .set_writing_direction(WritingDirection::RightToLeft);
+    harness.settle();
+    assert_column_layout(&mut harness, &[105.0, 40.0, 20.0]);
+    let start = last_handle(&mut harness, true);
+    harness.button_down(start);
+    widths.set(vec![110.0]);
+    harness.settle();
+    let end = Point {
+        x: start.x - 10.0,
+        ..start
+    };
+    harness.move_to(end);
+    harness.button_up(end);
+    harness.settle();
+
+    assert_eq!(widths.get(), [110.0, 80.0, 30.0]);
+    assert_column_layout(&mut harness, &[110.0, 80.0, 30.0]);
+    widths.set(vec![115.0, 70.0, 0.0, 999.0]);
+    harness.settle();
+    assert_column_layout(&mut harness, &[115.0, 70.0, 16.0]);
+    let start = last_handle(&mut harness, true);
+    harness.button_down(start);
+    let end = Point {
+        x: start.x - 10.0,
+        ..start
+    };
+    harness.move_to(end);
+    harness.button_up(end);
+    harness.settle();
+
+    assert_eq!(widths.get(), [115.0, 70.0, 10.0, 999.0]);
+    assert_column_layout(&mut harness, &[115.0, 70.0, 16.0]);
+    harness.assert_matches_full_repaint();
+}
+
 #[test]
 fn a_drag_on_the_header_edge_resizes_the_column_and_clamps_at_the_minimum() {
     let (mut harness, signals) = interactions_window();
