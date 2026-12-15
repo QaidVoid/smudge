@@ -12,10 +12,11 @@ mod process;
 mod scenes;
 mod stats;
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
@@ -28,8 +29,8 @@ use smudge_core::renderer::Renderer;
 use smudge_core::theme::ColorScheme;
 use smudge_cpu::CpuRenderer;
 use smudge_platform::{
-    EventHook, FrameHook, PlatformError, PresentStats, PresentStatsHandle, RendererChoice,
-    WindowOptions, run_with,
+    PlatformError, PresentStats, PresentStatsHandle, RendererChoice, WindowOptions,
+    run_with_frame_script,
 };
 
 use crate::process::{MachineSample, Sample, package_energy_between};
@@ -415,14 +416,7 @@ fn write_report(
     writeln!(out, "{}", env_line(args, surface, renderer, adapter))?;
 
     let mut all_records = Vec::with_capacity(args.repeats as usize);
-    // The frames whose work lies between a repeat's two samples. The headless
-    // samples bracket the warmup and the measured frames; the window's start
-    // sample follows its first frame, as with the process samples, so its
-    // span holds one frame less.
-    let span_frames = match args.backend {
-        Backend::Headless => u64::from(args.warmup) + u64::from(args.frames),
-        Backend::Window => u64::from(args.warmup) + u64::from(args.frames) - 1,
-    };
+    let span_frames = u64::from(args.warmup) + u64::from(args.frames);
     for (repeat, run) in repeat_runs.into_iter().enumerate() {
         let repeat = repeat as u32;
         if let Some(mount) = &run.mount {
@@ -748,84 +742,82 @@ impl Renderer for AwaitedGpu {
     }
 }
 
-/// Runs every repeat of the window backend in one window, because the window
-/// system's event loop cannot be recreated in one process.
-///
-/// The bench installs its driver and frame limit through the platform's
-/// measurement hooks. The event hook drives the scene before every frame, so
-/// a scripted event takes the same [`App::handle_event`] path a real one
-/// takes, and the frame hook records the frames the run presents. Both take
-/// their frame index modulo one repeat's length, so every repeat drives the
-/// same sequence, and the process samples are taken at the repeat boundaries
-/// the frame hook observes.
-fn run_window(args: &Args) -> Result<(Vec<RepeatRun>, Option<AdapterRecord>), PlatformError> {
+type WindowSceneBuild =
+    Box<dyn FnOnce() -> smudge_core::element::Element<smudge_core::widget::Panel>>;
+type BeforeWindowFrame = Box<dyn FnMut(u64, &mut App)>;
+type AfterWindowFrame = Box<dyn FnMut(u64, &FrameStats, Option<PresentStats>) -> ControlFlow<()>>;
+type WindowRuns = (Vec<RepeatRun>, Option<AdapterRecord>);
+
+/// Runs every repeat in a single window, pairing each scripted step with
+/// its frame attempt and presenting only completed reports.
+fn run_window(args: &Args) -> Result<WindowRuns, String> {
+    run_window_through(
+        args,
+        allocations::count,
+        || (process::sample(), process::machine_sample()),
+        |options, build, before, after| {
+            run_with_frame_script(
+                options,
+                build,
+                |app| app.set_color_scheme(Some(ColorScheme::Dark)),
+                before,
+                after,
+            )
+        },
+    )
+}
+
+fn run_window_through(
+    args: &Args,
+    read_allocations: impl Fn() -> u64 + 'static,
+    sample: impl Fn() -> (Sample, MachineSample) + 'static,
+    launch: impl FnOnce(
+        WindowOptions,
+        WindowSceneBuild,
+        BeforeWindowFrame,
+        AfterWindowFrame,
+    ) -> Result<(), PlatformError>,
+) -> Result<WindowRuns, String> {
     let scene = args.scene;
-    let per_repeat = u64::from(args.warmup) + u64::from(args.frames);
-    let repeats = u64::from(args.repeats);
+    let capture = Rc::new(RefCell::new(WindowCapture::new(args)?));
     let (build, driver) = scene.mount(args.warmup);
-
-    let records = Rc::new(RefCell::new(Vec::with_capacity(
-        args.frames as usize * args.repeats as usize,
-    )));
-    let starts = Rc::new(RefCell::new(vec![None; args.repeats as usize]));
-    let ends = Rc::new(RefCell::new(vec![None; args.repeats as usize]));
-    let warmup = args.warmup;
-
-    let on_frame: FrameHook = {
-        let records = Rc::clone(&records);
-        let starts = Rc::clone(&starts);
-        let ends = Rc::clone(&ends);
+    let read_allocations = Rc::new(read_allocations);
+    let sample = Rc::new(sample);
+    let before: BeforeWindowFrame = {
+        let capture = Rc::clone(&capture);
         let driver = Rc::clone(&driver);
-        let presented = Cell::new(0u64);
-        let baseline = Cell::new(allocations::count());
-        Rc::new(move |stats, present: PresentStats| {
-            let frame_allocations = allocations::count() - baseline.get();
+        let read_allocations = Rc::clone(&read_allocations);
+        let sample = Rc::clone(&sample);
+        Box::new(move |step, app| {
+            let position = capture
+                .borrow_mut()
+                .begin(step, &*read_allocations, &*sample);
+            if let Some(position) = position {
+                scene.step(&driver, app, position);
+            }
+        })
+    };
+    let after: AfterWindowFrame = {
+        let capture = Rc::clone(&capture);
+        Box::new(move |step, stats, present| {
+            let end_allocations = read_allocations();
             let latency_us = driver
                 .borrow_mut()
                 .take_injection()
                 .map(|injected| us(injected.elapsed()));
-            let index = presented.get();
-            presented.set(index + 1);
-            let position = index % per_repeat;
-            let repeat = (index / per_repeat) as usize;
-            if position == 0
-                && let Some(slot) = starts.borrow_mut().get_mut(repeat)
-            {
-                *slot = Some((process::sample(), process::machine_sample()));
-            }
-            if position == per_repeat - 1
-                && let Some(slot) = ends.borrow_mut().get_mut(repeat)
-            {
-                *slot = Some((process::sample(), process::machine_sample()));
-            }
-            if position >= u64::from(warmup) {
-                records.borrow_mut().push(FrameRecord {
-                    repeat: repeat as u32,
-                    frame: (position - u64::from(warmup)) as u32,
-                    stats,
-                    raster_us: us(present.raster),
-                    present: Some(present),
-                    latency_us,
-                    surface: (present.surface_width, present.surface_height),
-                    allocations: frame_allocations,
-                });
-            }
-            baseline.set(allocations::count());
-        })
-    };
-
-    let on_event: EventHook = {
-        let driver = Rc::clone(&driver);
-        let position = Cell::new(0u64);
-        Rc::new(move |app| {
-            let frame = position.get();
-            position.set((frame + 1) % per_repeat);
-            scene.step(&driver, app, frame);
+            capture.borrow_mut().complete(
+                step,
+                stats,
+                present,
+                end_allocations,
+                latency_us,
+                &*sample,
+            )
         })
     };
 
     let stats = PresentStatsHandle::new();
-    run_with(
+    let result = launch(
         WindowOptions {
             title: format!(
                 "smudge-bench {} {} {}",
@@ -838,52 +830,178 @@ fn run_window(args: &Args) -> Result<(Vec<RepeatRun>, Option<AdapterRecord>), Pl
             repaint: args.mode,
             renderer: args.renderer.choice(),
             stats: Some(stats.clone()),
-            on_frame: Some(on_frame),
-            on_event: Some(on_event),
-            frame_limit: Some(per_repeat * repeats),
             ..WindowOptions::default()
         },
-        build,
-        |app| app.set_color_scheme(Some(ColorScheme::Dark)),
-    )?;
-
-    let records = records.take();
-    let starts = starts.take();
-    let ends = ends.take();
-
-    let mut runs: Vec<Vec<FrameRecord>> = Vec::with_capacity(args.repeats as usize);
-    runs.resize_with(args.repeats as usize, Vec::new);
-    for record in records {
-        runs[record.repeat as usize].push(record);
+        Box::new(build),
+        before,
+        after,
+    );
+    if let Err(error) = result {
+        let reason = error.to_string();
+        let capture = capture.borrow();
+        return Err(
+            if capture.next < capture.total && (capture.next != 0 || capture.pending.is_some()) {
+                capture.interruption_message(&reason)
+            } else {
+                reason
+            },
+        );
     }
-    let sample = |slots: Vec<Option<(Sample, MachineSample)>>| {
-        slots
-            .into_iter()
-            .map(|slot| slot.unwrap_or_default())
-            .collect::<Vec<_>>()
-    };
-    let starts = sample(starts);
-    let ends = sample(ends);
-    let runs = runs
-        .into_iter()
-        .zip(starts)
-        .zip(ends)
-        .map(|((records, start), end)| RepeatRun {
-            records,
-            start: start.0,
-            machine_start: start.1,
-            end: end.0,
-            machine_end: end.1,
-            mount: None,
-        })
-        .collect();
-    // The GPU path reports its adapter once, at creation, and a CPU window
-    // reports none.
+
+    let capture = Rc::try_unwrap(capture)
+        .map_err(|_| "the window did not finish its scripted run".to_owned())?
+        .into_inner();
+    let runs = capture.finish()?;
     #[cfg(feature = "gpu")]
     let adapter = stats.adapter().map(AdapterRecord::from);
     #[cfg(not(feature = "gpu"))]
     let adapter = None;
     Ok((runs, adapter))
+}
+
+struct WindowCapture {
+    warmup: u64,
+    per_repeat: u64,
+    total: u64,
+    next: u64,
+    pending: Option<(u64, u64)>,
+    runs: Vec<RepeatRun>,
+    error: Option<String>,
+}
+
+impl WindowCapture {
+    fn new(args: &Args) -> Result<Self, String> {
+        let warmup = u64::from(args.warmup);
+        let per_repeat = warmup + u64::from(args.frames);
+        let total = per_repeat
+            .checked_mul(u64::from(args.repeats))
+            .ok_or("too many scripted steps")?;
+        let mut runs = Vec::new();
+        runs.try_reserve_exact(args.repeats as usize)
+            .map_err(|_| "could not reserve benchmark repeats")?;
+        for _ in 0..args.repeats {
+            let mut records = Vec::new();
+            records
+                .try_reserve_exact(args.frames as usize)
+                .map_err(|_| "could not reserve benchmark frames")?;
+            runs.push(RepeatRun {
+                records,
+                start: Sample::default(),
+                end: Sample::default(),
+                machine_start: MachineSample::default(),
+                machine_end: MachineSample::default(),
+                mount: None,
+            });
+        }
+        Ok(Self {
+            warmup,
+            per_repeat,
+            total,
+            next: 0,
+            pending: None,
+            runs,
+            error: None,
+        })
+    }
+
+    fn begin(
+        &mut self,
+        step: u64,
+        allocations: impl FnOnce() -> u64,
+        sample: impl FnOnce() -> (Sample, MachineSample),
+    ) -> Option<u64> {
+        if self.error.is_some() {
+            return None;
+        }
+        if step != self.next || step >= self.total || self.pending.is_some() {
+            self.error = Some(format!(
+                "unexpected script step {step}; expected {}",
+                self.next
+            ));
+            return None;
+        }
+        let position = step % self.per_repeat;
+        if position == 0 {
+            let run = &mut self.runs[(step / self.per_repeat) as usize];
+            (run.start, run.machine_start) = sample();
+        }
+        self.pending = Some((step, allocations()));
+        Some(position)
+    }
+
+    fn complete(
+        &mut self,
+        step: u64,
+        stats: &FrameStats,
+        present: Option<PresentStats>,
+        allocations: u64,
+        latency_us: Option<f64>,
+        sample: impl FnOnce() -> (Sample, MachineSample),
+    ) -> ControlFlow<()> {
+        if self.error.is_some() {
+            return ControlFlow::Break(());
+        }
+        let Some((expected, before)) = self.pending.take() else {
+            self.error = Some(format!("frame attempt {step} had no scripted step"));
+            return ControlFlow::Break(());
+        };
+        if step != expected {
+            self.error = Some(format!(
+                "expected frame attempt {expected}, observed {step}"
+            ));
+            return ControlFlow::Break(());
+        }
+        let repeat = step / self.per_repeat;
+        let position = step % self.per_repeat;
+        let Some(present) = present else {
+            self.error = Some(format!(
+                "repeat {repeat} script step {position} did not present"
+            ));
+            return ControlFlow::Break(());
+        };
+        let run = &mut self.runs[repeat as usize];
+        if position + 1 == self.per_repeat {
+            (run.end, run.machine_end) = sample();
+        }
+        if position >= self.warmup {
+            run.records.push(FrameRecord {
+                repeat: repeat as u32,
+                frame: (position - self.warmup) as u32,
+                stats: stats.clone(),
+                raster_us: us(present.raster),
+                present: Some(present),
+                latency_us,
+                surface: (present.surface_width, present.surface_height),
+                allocations: allocations.wrapping_sub(before),
+            });
+        }
+        self.next += 1;
+        if self.next == self.total {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    }
+
+    fn interruption_message(&self, reason: &str) -> String {
+        let repeat = (self.next / self.per_repeat) as usize;
+        let expected = self.per_repeat - self.warmup;
+        let observed = self.runs[repeat].records.len();
+        format!("{reason}; repeat {repeat}: expected {expected} frames, observed {observed}")
+    }
+
+    fn finish(mut self) -> Result<Vec<RepeatRun>, String> {
+        if self.next == self.total {
+            return self.error.map_or(Ok(self.runs), Err);
+        }
+        let reason = self.error.take().unwrap_or_else(|| {
+            format!(
+                "window closed after {} of {} scripted steps",
+                self.next, self.total
+            )
+        });
+        Err(self.interruption_message(&reason))
+    }
 }
 
 /// Builds the app settings of a run.

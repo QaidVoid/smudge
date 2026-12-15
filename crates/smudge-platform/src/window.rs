@@ -1,6 +1,7 @@
 //! The window, its run loop and the frames it presents.
 
 use std::num::NonZeroU32;
+use std::ops::ControlFlow as ScriptFlow;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -493,6 +494,51 @@ pub fn run_with<E: IntoElement + 'static>(
     launch(event_loop, platform)
 }
 
+/// Opens a window that drives a script once per frame attempt after its initial
+/// layout. The two callbacks receive the same zero-based attempt number.
+/// `before` can dispatch input through [`App::handle_event`]. `after` sees the
+/// frame's statistics immediately after rendering and presentation, or a
+/// `None` present when the renderer skipped it. Returning
+/// [`std::ops::ControlFlow::Break`] ends the run.
+///
+/// The initial layout does not call either callback. The existing window
+/// hooks and present limit, if supplied, still have their ordinary behavior.
+/// A render error stops the window without calling `after`. Closing the
+/// window stops the script before any queued redraw runs. After a successful
+/// present the next active scripted attempt is requested immediately.
+///
+/// # Errors
+///
+/// Returns the same setup and runtime errors as [`run_with`].
+///
+/// ```no_run
+/// use smudge_core::widget::panel;
+/// use smudge_platform::{WindowOptions, run_with_frame_script};
+/// use std::ops::ControlFlow;
+///
+/// run_with_frame_script(
+///     WindowOptions::default(), panel, |_| {}, |_, _| {},
+///     |_, _, _| ControlFlow::Break(()),
+/// )?;
+/// # Ok::<(), smudge_platform::PlatformError>(())
+/// ```
+pub fn run_with_frame_script<E: IntoElement + 'static>(
+    options: WindowOptions,
+    build: impl FnOnce() -> E + 'static,
+    configure: impl FnOnce(&mut App) + 'static,
+    before: impl FnMut(u64, &mut App) + 'static,
+    after: impl FnMut(u64, &FrameStats, Option<PresentStats>) -> ScriptFlow<()> + 'static,
+) -> Result<(), PlatformError> {
+    let (event_loop, mut platform) = prepare(options, build, Box::new(configure))?;
+    platform.script = Some(FrameScript {
+        before: Box::new(before),
+        after: Box::new(after),
+        next: 0,
+        finished: false,
+    });
+    launch(event_loop, platform)
+}
+
 /// Opens a window whose root `view` builds from `state`, and runs frames
 /// until the window closes.
 ///
@@ -745,6 +791,7 @@ where
         options,
         build: Some(build),
         configure: Some(configure),
+        script: None,
         #[cfg(all(feature = "hot-reload", target_os = "linux"))]
         remount: None,
         state: None,
@@ -816,6 +863,8 @@ where
     build: Option<B>,
     /// The caller's setup, run once the app exists.
     configure: Option<Configure>,
+    /// A frame script waiting for the window to open.
+    script: Option<FrameScript>,
     /// What rebuilds the root after a hot patch, when the app was started
     /// through [`run_view`].
     #[cfg(all(feature = "hot-reload", target_os = "linux"))]
@@ -836,6 +885,44 @@ where
 /// The setup a caller hands to [`run_with`], boxed so the platform state does
 /// not become generic over it.
 type Configure = Box<dyn FnOnce(&mut App)>;
+
+type BeforeFrame = dyn FnMut(u64, &mut App);
+type AfterFrame = dyn FnMut(u64, &FrameStats, Option<PresentStats>) -> ScriptFlow<()>;
+
+struct FrameScript {
+    before: Box<BeforeFrame>,
+    after: Box<AfterFrame>,
+    next: u64,
+    finished: bool,
+}
+
+impl FrameScript {
+    fn begin(&mut self, initialized: bool, app: &mut App) -> Option<u64> {
+        if !initialized || self.finished {
+            return None;
+        }
+        let step = self.next;
+        (self.before)(step, app);
+        Some(step)
+    }
+
+    fn complete(&mut self, step: u64, stats: &FrameStats, present: Option<PresentStats>) {
+        self.finished = (self.after)(step, stats, present).is_break();
+        self.next = step.saturating_add(1);
+    }
+}
+
+fn request_immediate_redraw(
+    presented: bool,
+    below_frame_limit: bool,
+    script: Option<&FrameScript>,
+) -> bool {
+    presented && script.map_or(below_frame_limit, |script| !script.finished)
+}
+
+fn script_redraw_allowed(script: Option<&FrameScript>, loop_exiting: bool) -> bool {
+    script.is_none_or(|script| !loop_exiting && !script.finished)
+}
 
 /// What rebuilds an app's root after a hot patch, or says why the patched
 /// view must not run.
@@ -909,6 +996,8 @@ struct WindowState {
     on_frame: Option<FrameHook>,
     /// The measurement hook to call before every frame.
     on_event: Option<EventHook>,
+    /// Pairs scripted input with the resulting frame attempt.
+    script: Option<FrameScript>,
     /// Whether the app has run a frame. The event hook waits for that, since
     /// a real event cannot arrive before the app has drawn once, and a hit
     /// test before the first layout has no rectangles to hit.
@@ -1398,6 +1487,7 @@ where
             stats_handle: self.options.stats.clone(),
             on_frame: self.options.on_frame.take(),
             on_event: self.options.on_event.take(),
+            script: self.script.take(),
             rendered: false,
             #[cfg(all(
                 unix,
@@ -1510,10 +1600,13 @@ where
     /// like a run whose app has a tick. The first frame gets no injection:
     /// nothing real arrives before the app has drawn once, and a hit test
     /// before the first layout has no rectangles to hit.
-    fn redraw(&mut self) -> Result<(), PlatformError> {
+    fn redraw(&mut self, loop_exiting: bool) -> Result<(), PlatformError> {
         let Some(state) = self.state.as_mut() else {
             return Ok(());
         };
+        if !script_redraw_allowed(state.script.as_ref(), loop_exiting) {
+            return Ok(());
+        }
         // A held first frame paints nothing. The hold ends at the watcher's
         // first report or at its deadline, and both ask for the first frame.
         #[cfg(all(
@@ -1538,7 +1631,11 @@ where
         {
             (on_event)(&mut state.app);
         }
-        let paced = state.app.has_tick() || state.on_event.is_some();
+        let script_step = state
+            .script
+            .as_mut()
+            .and_then(|script| script.begin(state.rendered, &mut state.app));
+        let paced = state.app.has_tick() || state.on_event.is_some() || state.script.is_some();
         let driven = paced || state.is_animating();
         // A frame the overlay alone asked for records nothing, or recording
         // a frame, which wakes the overlay, would ask for the next.
@@ -1573,6 +1670,11 @@ where
         let presented = state
             .presenter
             .render_and_present(&output, over.as_ref(), driven)?;
+        if let Some(step) = script_step
+            && let Some(script) = state.script.as_mut()
+        {
+            script.complete(step, state.app.stats(), presented.map(|(stats, _)| stats));
+        }
         #[cfg(feature = "_devtools")]
         if let Some((_, overlay_draw)) = presented {
             state.devtools.timing = crate::devtools::OverlayTiming {
@@ -1618,7 +1720,14 @@ where
             state.motion_watcher_started = true;
             watch_reduced_motion(&mut state.app, &self.proxy);
         }
-        if presented.is_some() && state.below_frame_limit() {
+        if state.script.is_some() && state.finished() {
+            return Ok(());
+        }
+        if request_immediate_redraw(
+            presented.is_some(),
+            state.below_frame_limit(),
+            state.script.as_ref(),
+        ) {
             state.window.request_redraw();
         } else if driven {
             match state.frame_period {
@@ -1675,7 +1784,11 @@ where
                 return;
             }
         }
-        if state.app.has_tick() || state.on_event.is_some() || state.is_animating() {
+        if state.app.has_tick()
+            || state.on_event.is_some()
+            || state.script.is_some()
+            || state.is_animating()
+        {
             let decision = wait_decision(state.next_frame, Instant::now());
             if decision == WaitDecision::Now {
                 state.next_frame = None;
@@ -1992,7 +2105,7 @@ where
                 }
             }
             WindowEvent::RedrawRequested => {
-                let result = self.redraw();
+                let result = self.redraw(event_loop.exiting());
                 if result.is_ok() && self.state.as_ref().is_some_and(WindowState::finished) {
                     event_loop.exit();
                 }
@@ -2399,11 +2512,12 @@ impl WindowState {
         });
     }
 
-    /// Returns whether the window has presented the number of frames its frame
-    /// limit sets, or `false` when no limit is set.
+    /// Returns whether the script or the window's present limit is complete.
     fn finished(&self) -> bool {
-        self.frame_limit
-            .is_some_and(|limit| self.frames_presented >= limit)
+        self.script.as_ref().is_some_and(|script| script.finished)
+            || self
+                .frame_limit
+                .is_some_and(|limit| self.frames_presented >= limit)
     }
 
     /// Returns whether the window has a frame limit it has not reached yet.

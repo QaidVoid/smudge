@@ -320,3 +320,350 @@ fn report_never_publishes_or_cleans_up_a_replaced_stage() {
         }
     });
 }
+
+fn scripted_window_args(scene: &'static str, frames: u32) -> Args {
+    Args {
+        scene: Scene::by_key(scene).expect("static benchmark scene"),
+        mode: RepaintMode::Damage,
+        backend: Backend::Window,
+        renderer: RendererArg::Cpu,
+        warmup: 0,
+        frames,
+        repeats: 1,
+        scale: 1.0,
+        label: String::new(),
+        out: "unused-window-report.jsonl".into(),
+    }
+}
+
+fn synthetic_present(app: &smudge_core::app::App) -> smudge_platform::PresentStats {
+    let (surface_width, surface_height) = app.surface_size();
+    smudge_platform::PresentStats {
+        surface_width,
+        surface_height,
+        renderer: "cpu",
+        ..smudge_platform::PresentStats::default()
+    }
+}
+
+fn no_samples() -> (Sample, MachineSample) {
+    (Sample::default(), MachineSample::default())
+}
+
+#[test]
+fn a_one_frame_window_sample_observes_the_scene_click_not_startup() {
+    let args = scripted_window_args("s9", 1);
+    let (runs, _) = super::run_window_through(
+        &args,
+        super::allocations::count,
+        no_samples,
+        |options, build, mut before, mut after| {
+            let mut app = smudge_core::app::App::new(super::app_config(&args), build);
+            assert!(options.on_frame.is_none() && options.on_event.is_none());
+            assert!(options.frame_limit.is_none());
+            app.frame();
+            before(0, &mut app);
+            app.frame();
+            assert!(after(0, app.stats(), Some(synthetic_present(&app))).is_break());
+            assert!(
+                app.semantics_nodes().iter().any(|node| {
+                    node.role == smudge_core::semantics::Role::TextInput && node.focused
+                }),
+                "the scripted click focused the field"
+            );
+            Ok(())
+        },
+    )
+    .expect("synthetic window run");
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].records.len(), 1);
+    assert!(
+        runs[0].records[0].latency_us.is_some(),
+        "step zero clicked the field"
+    );
+}
+
+#[test]
+fn a_window_sample_excludes_startup_and_between_step_allocations() {
+    let mut args = scripted_window_args("s2", 2);
+    args.warmup = 1;
+    args.repeats = 2;
+    let counter = std::rc::Rc::new(std::cell::Cell::new(100u64));
+    let read_count = counter.clone();
+    let sample_count = counter.clone();
+    let samples = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let recorded = samples.clone();
+    let (runs, _) = super::run_window_through(
+        &args,
+        move || read_count.get(),
+        move || {
+            let reading = sample_count.get();
+            recorded.borrow_mut().push(reading);
+            sample_count.set(reading + 7);
+            (
+                Sample {
+                    peak_rss_kb: Some(reading),
+                    ..Sample::default()
+                },
+                MachineSample::default(),
+            )
+        },
+        |_, build, mut before, mut after| {
+            let mut app = smudge_core::app::App::new(super::app_config(&args), build);
+            app.frame();
+            counter.set(counter.get() + 50);
+            for step in 0..6 {
+                counter.set(counter.get() + 100);
+                before(step, &mut app);
+                app.frame();
+                counter.set(counter.get() + step + 1);
+                assert_eq!(
+                    after(step, app.stats(), Some(synthetic_present(&app))).is_break(),
+                    step == 5
+                );
+            }
+            Ok(())
+        },
+    )
+    .expect("synthetic window run");
+    let measured: Vec<_> = runs
+        .iter()
+        .flat_map(|run| &run.records)
+        .map(|r| (r.repeat, r.frame, r.allocations))
+        .collect();
+    assert_eq!(measured, [(0, 0, 2), (0, 1, 3), (1, 0, 5), (1, 1, 6)]);
+    let expected = [250, 463, 570, 792];
+    assert_eq!(samples.borrow().as_slice(), &expected);
+    let bounds: Vec<_> = runs
+        .iter()
+        .map(|run| (run.start.peak_rss_kb, run.end.peak_rss_kb))
+        .collect();
+    assert_eq!(bounds, [(Some(250), Some(463)), (Some(570), Some(792))]);
+}
+
+#[test]
+fn each_window_repeat_resets_the_scene_at_script_step_zero() {
+    let mut args = scripted_window_args("s9", 2);
+    args.warmup = 1;
+    args.repeats = 2;
+    let (runs, _) = super::run_window_through(
+        &args,
+        super::allocations::count,
+        no_samples,
+        |_, build, mut before, mut after| {
+            let mut app = smudge_core::app::App::new(super::app_config(&args), build);
+            app.frame();
+            let mut text = Vec::new();
+            for step in 0..6 {
+                before(step, &mut app);
+                app.frame();
+                assert_eq!(
+                    after(step, app.stats(), Some(synthetic_present(&app))).is_break(),
+                    step == 5
+                );
+                let field = app
+                    .semantics_nodes()
+                    .into_iter()
+                    .find(|node| {
+                        node.role == smudge_core::semantics::Role::TextInput && node.focused
+                    })
+                    .expect("the scene's input holds focus");
+                text.push(field.value.expect("the scene's field exposes its text"));
+            }
+            assert_eq!(text, ["", "b", "bc", "", "b", "bc"]);
+            Ok(())
+        },
+    )
+    .expect("two synthetic repeats");
+    assert_eq!(runs.len(), 2);
+    for (repeat, run) in runs.iter().enumerate() {
+        assert_eq!(run.records.len(), 2);
+        for (frame, record) in run.records.iter().enumerate() {
+            assert_eq!(
+                (record.repeat as usize, record.frame as usize),
+                (repeat, frame)
+            );
+            assert!(record.latency_us.is_some());
+        }
+    }
+}
+
+#[derive(Copy, Clone)]
+enum MalformedWindow {
+    NoFinalPresent,
+    DuplicatePresent,
+    OutOfOrder,
+    EarlyClose,
+    DuplicateStep,
+}
+
+#[test]
+fn a_malformed_window_sequence_cannot_publish_a_partial_report() {
+    use MalformedWindow::*;
+    for (name, issue, message) in [
+        (
+            "no-final-present",
+            NoFinalPresent,
+            "repeat 0 script step 1 did not present",
+        ),
+        (
+            "duplicate-present",
+            DuplicatePresent,
+            "frame attempt 0 had no scripted step",
+        ),
+        (
+            "out-of-order-present",
+            OutOfOrder,
+            "expected frame attempt 0, observed 1",
+        ),
+        (
+            "early-close",
+            EarlyClose,
+            "window closed after 1 of 2 scripted steps",
+        ),
+        (
+            "duplicate-step",
+            DuplicateStep,
+            "unexpected script step 0; expected 0",
+        ),
+    ] {
+        with_previous_report(name, |existing| {
+            let mut args = scripted_window_args("s2", 2);
+            args.out.clone_from(&existing.out);
+            let run = super::run_window_through(
+                &args,
+                super::allocations::count,
+                no_samples,
+                |_, build, mut before, mut after| {
+                    let mut app = smudge_core::app::App::new(super::app_config(&args), build);
+                    app.frame();
+                    before(0, &mut app);
+                    if matches!(issue, DuplicateStep) {
+                        before(0, &mut app);
+                    }
+                    app.frame();
+                    let present = Some(synthetic_present(&app));
+                    if matches!(issue, OutOfOrder | DuplicateStep) {
+                        let step = if matches!(issue, OutOfOrder) { 1 } else { 0 };
+                        assert!(after(step, app.stats(), present).is_break());
+                    } else {
+                        assert!(after(0, app.stats(), present).is_continue());
+                        match issue {
+                            NoFinalPresent => {
+                                before(1, &mut app);
+                                app.frame();
+                                assert!(after(1, app.stats(), None).is_break());
+                            }
+                            DuplicatePresent => {
+                                assert!(after(0, app.stats(), present).is_break());
+                            }
+                            EarlyClose => {}
+                            _ => unreachable!(),
+                        }
+                    }
+                    Ok(())
+                },
+            );
+            let error = match run {
+                Ok((runs, adapter)) => {
+                    let _ = publish_report(&args.out, |out| {
+                        write_report(out, &args, runs, adapter.as_ref())
+                    });
+                    panic!("bad window capture should fail before publication");
+                }
+                Err(error) => error,
+            };
+            assert!(error.contains(message), "{error}");
+            assert_eq!(fs::read(&args.out).expect("previous report"), b"previous");
+        });
+    }
+}
+
+#[test]
+fn an_interrupted_window_run_reports_measured_counts_for_its_actual_repeat() {
+    let mut args = scripted_window_args("s2", 2);
+    args.warmup = 1;
+    args.repeats = 2;
+    let actual = [0, 4, 5].map(|steps| {
+        let result = super::run_window_through(
+            &args,
+            super::allocations::count,
+            no_samples,
+            |_, build, mut before, mut after| {
+                let mut app = smudge_core::app::App::new(super::app_config(&args), build);
+                app.frame();
+                for step in 0..steps {
+                    before(step, &mut app);
+                    app.frame();
+                    assert!(after(step, app.stats(), Some(synthetic_present(&app))).is_continue());
+                }
+                Ok(())
+            },
+        );
+        match result {
+            Ok(_) => panic!("window unexpectedly completed after {steps} steps"),
+            Err(error) => error,
+        }
+    });
+    for (error, (repeat, observed)) in actual.iter().zip([(0, 0), (1, 0), (1, 1)]) {
+        assert!(
+            error.contains(&format!(
+                "repeat {repeat}: expected 2 frames, observed {observed}"
+            )),
+            "{actual:?}"
+        );
+    }
+}
+
+#[test]
+fn a_platform_error_keeps_its_cause_and_the_interrupted_repeat_counts() {
+    let mut args = scripted_window_args("s2", 2);
+    args.warmup = 1;
+    args.repeats = 2;
+    let actual = [false, true].map(|started| {
+        let result = super::run_window_through(
+            &args,
+            super::allocations::count,
+            no_samples,
+            |_, build, mut before, mut after| {
+                if started {
+                    let mut app = smudge_core::app::App::new(super::app_config(&args), build);
+                    app.frame();
+                    for step in 0..5 {
+                        before(step, &mut app);
+                        app.frame();
+                        assert!(
+                            after(step, app.stats(), Some(synthetic_present(&app))).is_continue()
+                        );
+                    }
+                    before(5, &mut app);
+                }
+                Err(super::PlatformError::ClearColor)
+            },
+        );
+        match result {
+            Err(error) => error,
+            Ok(_) => panic!("the synthetic platform failure cannot publish"),
+        }
+    });
+    let cause = super::PlatformError::ClearColor.to_string();
+    assert_eq!(actual[0], cause);
+    assert!(actual[1].starts_with(&cause), "{actual:?}");
+    assert!(
+        actual[1].contains("repeat 1: expected 2 frames, observed 1"),
+        "{actual:?}"
+    );
+}
+
+#[test]
+fn a_single_scripted_window_frame_has_a_nonempty_energy_span() {
+    let args = scripted_window_args("s9", 1);
+    let mut run = window_run(0, &[0]);
+    run.machine_start.package_energy_uj = Some(25);
+    run.machine_start.package_energy_range_uj = Some(1_000);
+    run.machine_end.package_energy_uj = Some(100);
+    let mut bytes = Vec::new();
+    write_report(&mut bytes, &args, vec![run], None).expect("report");
+    let report = String::from_utf8(bytes).expect("UTF-8 report");
+    assert!(report.contains(r#""energy_per_frame_uj":75"#), "{report}");
+}

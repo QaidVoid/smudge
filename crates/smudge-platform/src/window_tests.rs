@@ -375,3 +375,183 @@ fn startup_position_ignores_ambiguous_logical_coordinates() {
     };
     assert_eq!(restore_position(saved, [main, right]), None);
 }
+
+#[test]
+fn scripted_feedback_pairs_attempts_and_ignores_the_bootstrap() {
+    use std::cell::RefCell;
+    use std::ops::ControlFlow;
+    use std::rc::Rc;
+
+    use smudge_core::app::{App, AppConfig, RepaintMode};
+
+    use super::FrameScript;
+    use crate::PresentStats;
+
+    let mut app = App::new(
+        AppConfig {
+            viewport: Size {
+                width: 20.0,
+                height: 20.0,
+            },
+            scale: 1.0,
+            clear_color: Color::rgb(0, 0, 0).into(),
+            repaint: RepaintMode::Damage,
+        },
+        panel,
+    );
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let before = calls.clone();
+    let after = calls.clone();
+    let mut script = FrameScript {
+        before: Box::new(move |step, app| {
+            before.borrow_mut().push((step, None));
+            if step == 0 {
+                app.set_viewport(
+                    Size {
+                        width: 21.0,
+                        height: 20.0,
+                    },
+                    1.0,
+                );
+            }
+        }),
+        after: Box::new(move |step, _, present| {
+            after.borrow_mut().push((step, Some(present.is_some())));
+            if present.is_some() {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            }
+        }),
+        next: 0,
+        finished: false,
+    };
+
+    assert_eq!(script.begin(false, &mut app), None);
+    app.frame();
+    assert!(calls.borrow().is_empty());
+
+    let first = script.begin(true, &mut app).expect("first scripted frame");
+    assert!(!crate::present::present_skipped(
+        app.frame().damage,
+        true,
+        false
+    ));
+    script.complete(first, app.stats(), Some(PresentStats::default()));
+    let second = script.begin(true, &mut app).expect("second scripted frame");
+    assert!(crate::present::present_skipped(
+        app.frame().damage,
+        true,
+        false
+    ));
+    script.complete(second, app.stats(), None);
+
+    assert_eq!(
+        calls.borrow().as_slice(),
+        &[(0, None), (0, Some(true)), (1, None), (1, Some(false))]
+    );
+    assert!(script.finished);
+    assert_eq!(script.begin(true, &mut app), None);
+}
+
+fn frame_feedback_test_script() -> super::FrameScript {
+    super::FrameScript {
+        before: Box::new(|_, _| {}),
+        after: Box::new(|_, _, _| std::ops::ControlFlow::Continue(())),
+        next: 0,
+        finished: false,
+    }
+}
+
+#[test]
+fn a_successful_script_present_keeps_the_existing_immediate_redraw_cadence() {
+    use super::request_immediate_redraw;
+    let mut script = frame_feedback_test_script();
+    assert!(request_immediate_redraw(true, true, None));
+    assert!(!request_immediate_redraw(true, false, None));
+    assert!(request_immediate_redraw(true, false, Some(&script)));
+    assert!(!request_immediate_redraw(false, false, Some(&script)));
+    script.finished = true;
+    assert!(!request_immediate_redraw(true, false, Some(&script)));
+}
+
+#[test]
+fn a_redraw_queued_behind_close_does_not_start_the_final_script_step() {
+    use super::script_redraw_allowed;
+    use smudge_core::app::{App, AppConfig, RepaintMode};
+
+    let mut app = App::new(
+        AppConfig {
+            viewport: Size {
+                width: 20.0,
+                height: 20.0,
+            },
+            scale: 1.0,
+            clear_color: Color::rgb(0, 0, 0).into(),
+            repaint: RepaintMode::Damage,
+        },
+        panel,
+    );
+    let mut script = frame_feedback_test_script();
+    app.frame();
+    let step = script
+        .begin(true, &mut app)
+        .expect("first scripted attempt");
+    app.frame();
+    script.complete(step, app.stats(), Some(crate::PresentStats::default()));
+    assert!(!script_redraw_allowed(Some(&script), true));
+}
+
+#[test]
+fn an_exiting_loop_rejects_a_queued_script_redraw_before_starting_it() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use super::script_redraw_allowed;
+    use smudge_core::app::{App, AppConfig, RepaintMode};
+
+    let mut app = App::new(
+        AppConfig {
+            viewport: Size {
+                width: 20.0,
+                height: 20.0,
+            },
+            scale: 1.0,
+            clear_color: Color::rgb(0, 0, 0).into(),
+            repaint: RepaintMode::Damage,
+        },
+        panel,
+    );
+    app.frame();
+
+    let callbacks = Rc::new(Cell::new(0));
+    let before_calls = callbacks.clone();
+    let after_calls = callbacks.clone();
+    let mut script = super::FrameScript {
+        before: Box::new(move |_, _| before_calls.set(before_calls.get() + 1)),
+        after: Box::new(move |_, _, _| {
+            after_calls.set(after_calls.get() + 1);
+            std::ops::ControlFlow::Continue(())
+        }),
+        next: 0,
+        finished: false,
+    };
+    if script_redraw_allowed(Some(&script), false) {
+        let first = script
+            .begin(true, &mut app)
+            .expect("first active script step");
+        app.frame();
+        script.complete(first, app.stats(), Some(crate::PresentStats::default()));
+    }
+    assert_eq!(callbacks.get(), 2);
+
+    if script_redraw_allowed(Some(&script), true) {
+        let queued = script
+            .begin(true, &mut app)
+            .expect("step formerly queued for the script");
+        app.frame();
+        script.complete(queued, app.stats(), Some(crate::PresentStats::default()));
+    }
+    assert_eq!(callbacks.get(), 2);
+    assert!(script_redraw_allowed(None, true));
+}

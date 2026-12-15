@@ -56,9 +56,10 @@ Defaults are shown in the list above, with `--renderer cpu`. `--out` defaults
 to `<scene>-<mode>-<backend>.jsonl`. The headless backend drives an `App` and
 a renderer with no window: the CPU renderer draws into a pixmap, and, with
 the crate's `gpu` build feature and `--renderer gpu`, the GPU renderer draws
-into an offscreen texture that nothing shows. The window backend opens a real
-window, runs `--warmup + --frames` presents for every repeat in that one
-window, and closes itself.
+into an offscreen texture that nothing shows. The window backend draws its
+initial layout without recording a sample. It then runs `--warmup + --frames`
+scripted steps for every repeat in that one window and closes itself.
+Each step must produce a present.
 
 `--renderer gpu` needs the `gpu` build feature and an adapter. It never falls
 back to the CPU renderer: without an adapter the run fails. A headless GPU
@@ -75,8 +76,8 @@ rendered, and the bench warns when the surface changes size during a run.
 ## Saving a report
 
 A report needs every requested repeat and all its measured frames in order.
-Closing a window early fails the run. A failed run leaves the previous report
-intact and a missing report absent.
+Closing a window early or failing to present a scripted step fails the run.
+A failed run leaves the previous report intact and a missing report absent.
 
 Use a writable directory and an output path that is absent or a writable
 regular file. The bench refuses symbolic links, directories and special files.
@@ -111,8 +112,9 @@ Each line is one JSON object, and `type` says which:
   rather than waiting), `latency_us` (from a scripted event to the end of the
   frame that shows it, on the scenes that inject one), damage rectangle and
   pixel counts before and after merging, `raster_pixels`, `bytes_copied`,
-  `allocations` (counted from the scene's step, so the work it scripts is included), `buffer_age`. Quantities a backend or scene does not produce
-  are `null`.
+  `allocations` (from immediately before the scene's step to the end of the
+  matching frame, excluding window startup and work between steps), `buffer_age`.
+  Quantities a backend or scene does not produce are `null`.
 - `mount`: headless only, one per repeat, before its frames. `build_us` is
   the time `App::new` takes to run the scene's build closure. The mount then
   draws frames until one paints no node, at most 60, because a virtual list
@@ -123,12 +125,12 @@ Each line is one JSON object, and `type` says which:
 - `repeat_summary`: percentile objects (`median`, `p95`, `p99`, nearest-rank)
   for the total, each phase, and the latency when the scene measures it,
   plus the peak RSS and process CPU time just before the repeat's first
-  warmup frame and just after its last frame, read from `/proc` on Linux and
+  scripted step and just after its last frame, read from `/proc` on Linux and
   `null` elsewhere. A headless repeat creates its renderer before the first
   sample, so a GPU renderer's pipeline compilation is not charged to the
-  frames. A window repeat's start sample follows its first warmup frame,
-  so it counts one frame less than a headless repeat. The same boundaries carry
-  the machine's one-minute load average (`load1_start`, `load1_end`). Across
+  frames. A window repeat also excludes its initial layout. The same
+  boundaries carry the machine's one-minute load average (`load1_start`,
+  `load1_end`). Across
   the repeat, `busy_share` is the share of processor time the whole machine
   spent busy, and `other_busy_share` the share it spent busy on everything
   but this process, which is the one that shows a contaminated run. Both
@@ -142,8 +144,7 @@ Each line is one JSON object, and `type` says which:
   is in the number. A discrete GPU and the monitor are not. Attributing energy to the frames
   means subtracting the idle power times the span's wall time, and checking
   `other_busy_share` first. `energy_per_frame_uj` divides the span's energy
-  by the frames it covers, warmup included, which is one frame less than a
-  headless repeat's frames plus warmup on the window backend. The counter
+  by the frames it covers, including warmup, on either backend. The counter
   wraps at the range the kernel reports beside it, which the reader handles
   once; a wrap that crosses the range twice cannot be detected and would
   underreport. Both fields are `null` where the machine exposes no readable
