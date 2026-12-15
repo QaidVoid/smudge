@@ -2639,8 +2639,8 @@ impl WidgetTree {
     }
 
     /// Returns the top nodes a screen reader reaches, in paint order: the
-    /// main tree's root and the top nodes of the overlays that show and are
-    /// not fading out. While a dialog shows, they start at the topmost one,
+    /// main tree's visible root and the top nodes of the overlays that show
+    /// and are not fading out. While a dialog shows, they start at the topmost one,
     /// so a reader stays inside the dialog and never meets the tree behind
     /// it.
     pub(crate) fn a11y_tops(&self) -> impl Iterator<Item = WidgetId> + '_ {
@@ -2655,7 +2655,12 @@ impl WidgetTree {
             .overlays
             .iter()
             .rposition(|overlay| overlay.layer == overlay::Layer::Dialog && shown(&overlay));
-        let root = if dialog.is_some() { None } else { self.root };
+        let root = if dialog.is_some() {
+            None
+        } else {
+            self.root
+                .filter(|id| self.nodes.get(*id).is_some_and(|node| !node.withdrawn()))
+        };
         root.into_iter().chain(
             self.overlays[dialog.unwrap_or(0)..]
                 .iter()
@@ -2706,23 +2711,21 @@ impl WidgetTree {
     /// hidden, no dialog hides it, and it reports a role. Builds no
     /// description.
     pub(crate) fn is_projected(&self, id: WidgetId) -> bool {
-        self.a11y_id_is_visible(id)
-            && self.within_reach(id)
-            && self
-                .nodes
-                .get(id)
-                .is_some_and(|node| Self::effective_role(node).is_some())
+        self.reachable_role(id).is_some()
     }
 
-    /// Projects one node with the children the projection gives it, or
-    /// [`None`] when the id is stale, hidden above or at `id`, or reports no
-    /// role.
-    pub(crate) fn semantics_node(&self, id: WidgetId) -> Option<SemanticsNode> {
-        if !self.a11y_id_is_visible(id) {
+    fn reachable_role(&self, id: WidgetId) -> Option<(&Node, Role)> {
+        if !self.a11y_id_is_visible(id) || !self.within_reach(id) {
             return None;
         }
         let node = self.nodes.get(id)?;
-        let role = Self::effective_role(node)?;
+        Some((node, Self::effective_role(node)?))
+    }
+
+    /// Projects one reachable node with the children the projection gives
+    /// it. Returns [`None`] when [`Self::is_projected`] is false.
+    pub(crate) fn semantics_node(&self, id: WidgetId) -> Option<SemanticsNode> {
+        let (node, role) = self.reachable_role(id)?;
         let parent = self.nearest_projected_ancestor(id);
         let mut out = Self::project_node(id, node, role, parent);
         self.collect_projected_children(id, &mut out.children);

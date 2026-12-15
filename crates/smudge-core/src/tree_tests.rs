@@ -690,8 +690,76 @@ fn a_change_builds_no_description_until_a_projection_reads_it() {
         0,
         "finding where a change belongs asks for the role alone"
     );
+    assert!(tree.is_projected(id));
+    assert_eq!(built.get(), 0, "membership does not build a description");
     assert!(tree.semantics_node(id).is_some());
     assert_eq!(built.get(), 1, "a projection builds the description once");
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn a_modal_does_not_make_a_labeled_background_button_look_roleless() {
+    use crate::app::{App, AppConfig, RepaintMode};
+    use crate::element::{Layer, Placement};
+    use crate::inspect::A11yWarningKind;
+    use crate::reactive::RwSignal;
+    use crate::semantics::Role;
+    use crate::widget::panel;
+
+    let modal = RwSignal::new(false);
+    let open = modal.clone();
+    let mut app = App::new(
+        AppConfig {
+            viewport: Size::new(120.0, 60.0),
+            scale: 1.0,
+            clear_color: Color::WHITE.into(),
+            repaint: RepaintMode::Damage,
+        },
+        move || {
+            panel()
+                .child(
+                    panel()
+                        .role(Role::Button)
+                        .accessible_label("Behind")
+                        .on_press(|| {}),
+                )
+                .child(
+                    panel().overlay_in(Layer::Dialog, open, Placement::Cover, || {
+                        panel()
+                            .role(Role::Dialog)
+                            .child(panel().size(Size::new(10.0, 12.0)).on_press(|| {}))
+                    }),
+                )
+        },
+    );
+    app.frame();
+    assert!(app.accessibility_warnings().is_empty());
+    let named = app
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.label.as_deref() == Some("Behind"))
+        .expect("named button")
+        .id;
+
+    modal.set(true);
+    app.frame();
+    assert!(app.semantics_node(named).is_none());
+    let warnings = app.accessibility_warnings();
+    assert!(
+        warnings.iter().all(|warning| warning.id != named),
+        "a button behind a modal did not lose its role"
+    );
+    assert_eq!(
+        warnings.len(),
+        1,
+        "the genuinely roleless control still warns"
+    );
+    assert_eq!(warnings[0].kind, A11yWarningKind::PressableWithoutRole);
+
+    modal.set(false);
+    app.frame();
+    assert!(app.semantics_node(named).is_some());
+    assert!(app.accessibility_warnings().is_empty());
 }
 
 /// The devtools promise to cost nothing with their feature off, so a field

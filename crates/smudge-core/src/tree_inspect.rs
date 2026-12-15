@@ -285,7 +285,7 @@ impl WidgetTree {
 
     /// Returns the visible nodes that assistive technology cannot describe
     /// well: the projected ones in paint order, then the pressable nodes
-    /// that are not projected, in paint order too.
+    /// without a role, in paint order too.
     pub(crate) fn accessibility_warnings(&self) -> Vec<A11yWarning> {
         let mut warnings = Vec::new();
         for node in self.semantics_nodes() {
@@ -318,11 +318,11 @@ impl WidgetTree {
         }
         let mut pressable = Vec::new();
         if let Some(root) = self.root {
-            self.collect_unprojected_pressable(root, &mut pressable);
+            self.collect_roleless_pressable(root, &mut pressable);
         }
         for overlay in &self.overlays {
             if self.overlay_shown(overlay) {
-                self.collect_unprojected_pressable(overlay.root, &mut pressable);
+                self.collect_roleless_pressable(overlay.root, &mut pressable);
             }
         }
         warnings.extend(pressable.into_iter().map(|(id, rect)| A11yWarning {
@@ -334,8 +334,8 @@ impl WidgetTree {
     }
 
     /// Appends the visible, enabled nodes of the subtree that run a handler
-    /// when pressed but are not projected, so they report no role.
-    fn collect_unprojected_pressable(&self, id: WidgetId, out: &mut Vec<(WidgetId, Rect)>) {
+    /// when pressed but report no role.
+    fn collect_roleless_pressable(&self, id: WidgetId, out: &mut Vec<(WidgetId, Rect)>) {
         let Some(node) = self.nodes.get(id) else {
             return;
         };
@@ -344,12 +344,12 @@ impl WidgetTree {
         }
         if node.handlers.takes_press()
             && !node.interaction.has(Interaction::DISABLED)
-            && self.semantics_node(id).is_none()
+            && Self::effective_role(node).is_none()
         {
             out.push((id, node.rect));
         }
         for &child in &node.children {
-            self.collect_unprojected_pressable(child, out);
+            self.collect_roleless_pressable(child, out);
         }
     }
 }

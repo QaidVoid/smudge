@@ -1661,8 +1661,8 @@ impl App {
     /// Projects one node with the children the projection gives it.
     ///
     /// Returns [`None`] when the id is stale, when the node or an ancestor
-    /// is hidden, or when neither the element nor the widget reports a role
-    /// for it.
+    /// is hidden, when a modal dialog keeps the node out of the projection,
+    /// or when neither the element nor the widget reports a role for it.
     pub fn semantics_node(&self, id: WidgetId) -> Option<SemanticsNode> {
         self.tree.semantics_node(id)
     }

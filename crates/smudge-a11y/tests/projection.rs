@@ -2390,6 +2390,166 @@ fn a_slider_offers_increment_and_decrement_while_it_can_take_the_focus() {
     assert!(!slider.supports_action(Action::Increment));
 }
 
+fn assert_matches_fresh_projection(app: &mut App, retained: &Tree) {
+    let fresh = Tree::new(
+        Projection::new("Smudge").update(app, 400.0, 200.0, 2.0, true),
+        true,
+    );
+    assert_eq!(reachable(retained), reachable(&fresh));
+}
+
+#[test]
+fn hiding_the_main_root_updates_the_retained_window_without_a_resize() {
+    let hidden = RwSignal::new(false);
+    let read = hidden.clone();
+    let mut app = app_with(move || {
+        Element::new(Panel)
+            .role(Role::Group)
+            .hidden(move || read.get())
+            .child(
+                Element::new(Panel)
+                    .role(Role::Button)
+                    .accessible_label("Continue")
+                    .focusable()
+                    .on_press(|| {}),
+            )
+    });
+    app.frame();
+    let button = app
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.role == Role::Button)
+        .expect("main button")
+        .id;
+    assert!(app.request_focus(button));
+    let mut projection = Projection::new("Smudge");
+    let initial = update_after_frame(&mut app, &mut projection, true);
+    assert_eq!(initial.focus, NodeId(button.as_u64()));
+    let mut retained = Tree::new(initial, true);
+    let idle = update_after_frame(&mut app, &mut projection, false);
+    assert!(idle.nodes.is_empty());
+    assert!(idle.tree.is_none());
+
+    hidden.set(true);
+    app.frame();
+    assert!(app.has_a11y_changes(), "the backend will read the update");
+    let hidden_update = projection.update(&mut app, 400.0, 200.0, 2.0, false);
+    retained.update_and_process_changes(hidden_update, &mut Ignore);
+    let (nodes, focus) = reachable(&retained);
+    assert_eq!(
+        nodes.keys().copied().collect::<Vec<_>>(),
+        [WINDOW_ROOT],
+        "the previous subtree must disappear from the retained window"
+    );
+    assert_eq!(focus, WINDOW_ROOT);
+    assert_matches_fresh_projection(&mut app, &retained);
+    assert!(app.semantics_node(button).is_none());
+    assert!(!app.is_projected(button));
+
+    hidden.set(false);
+    app.frame();
+    assert!(app.request_focus(button));
+    let shown = projection.update(&mut app, 400.0, 200.0, 2.0, false);
+    assert_eq!(shown.focus, NodeId(button.as_u64()));
+    retained.update_and_process_changes(shown, &mut Ignore);
+    assert_matches_fresh_projection(&mut app, &retained);
+    assert!(app.semantics_node(button).is_some());
+    assert!(app.is_projected(button));
+    let idle = update_after_frame(&mut app, &mut projection, false);
+    assert!(idle.nodes.is_empty());
+    assert!(idle.tree.is_none());
+}
+
+#[test]
+fn modal_reachability_agrees_with_individual_semantics_lookups() {
+    use smudge_core::element::{Layer, Placement};
+
+    for with_overlay in [false, true] {
+        let open = RwSignal::new(false);
+        let floating = RwSignal::new(with_overlay);
+        let modal = open.clone();
+        let panel_open = floating.clone();
+        let mut app = app_with(move || {
+            Element::new(Panel)
+                .role(Role::Group)
+                .child(
+                    Element::new(Panel)
+                        .role(Role::Button)
+                        .accessible_label("Behind")
+                        .focusable()
+                        .on_press(|| {}),
+                )
+                .child(Element::new(Panel).overlay_in(
+                    Layer::Floating,
+                    panel_open,
+                    Placement::TopRight,
+                    || {
+                        Element::new(Panel)
+                            .role(Role::Button)
+                            .accessible_label("Floating")
+                            .width(px(40.0))
+                            .height(px(30.0))
+                            .focusable()
+                            .on_press(|| {})
+                    },
+                ))
+                .child(reader_dialog(modal, "Confirm", Some("Accept")))
+        });
+        let mut projection = Projection::new("Smudge");
+        let initial = update_after_frame(&mut app, &mut projection, true);
+        let mut retained = Tree::new(initial, true);
+        let background: Vec<_> = app
+            .semantics_nodes()
+            .into_iter()
+            .filter(|node| node.role == Role::Button)
+            .collect();
+        assert_eq!(background.len(), if with_overlay { 2 } else { 1 });
+        let floating_id = background
+            .iter()
+            .find(|node| node.label.as_deref() == Some("Floating"))
+            .map(|node| node.id);
+
+        open.set(true);
+        let opened = update_after_frame(&mut app, &mut projection, false);
+        retained.update_and_process_changes(opened, &mut Ignore);
+        let reachable_nodes = app.semantics_nodes();
+        for node in &background {
+            assert!(!app.is_projected(node.id));
+            assert!(
+                app.semantics_node(node.id).is_none(),
+                "a modal hides {:?} from direct lookup as well as enumeration",
+                node.label
+            );
+            assert!(!reachable_nodes.iter().any(|visible| visible.id == node.id));
+        }
+        for node in reachable_nodes {
+            assert!(app.is_projected(node.id));
+            assert_eq!(app.semantics_node(node.id), Some(node));
+        }
+        assert_matches_fresh_projection(&mut app, &retained);
+
+        open.set(false);
+        let closed = update_after_frame(&mut app, &mut projection, false);
+        retained.update_and_process_changes(closed, &mut Ignore);
+        assert_matches_fresh_projection(&mut app, &retained);
+        for node in &background {
+            assert!(app.is_projected(node.id));
+            assert_eq!(
+                app.semantics_node(node.id).and_then(|node| node.label),
+                node.label
+            );
+        }
+        if let Some(id) = floating_id {
+            floating.set(false);
+            let closed = update_after_frame(&mut app, &mut projection, false);
+            retained.update_and_process_changes(closed, &mut Ignore);
+            assert!(!app.is_projected(id));
+            assert!(app.semantics_node(id).is_none());
+            assert_matches_fresh_projection(&mut app, &retained);
+        }
+    }
+}
+
 #[test]
 fn a_dialog_reports_as_modal_and_hides_the_tree_behind_it_until_it_closes() {
     let open = RwSignal::new(false);
@@ -2778,6 +2938,56 @@ fn focus_names_live_link_nodes_in_full_and_incremental_updates() {
         "withdrawn link is no longer an action target"
     );
     access.update_and_process_changes(withdrawn, &mut Ignore);
+}
+
+#[test]
+fn revealing_a_root_restores_live_synthetic_link_focus() {
+    let hidden = RwSignal::new(false);
+    let read = hidden.clone();
+    let mut app = app_with(move || {
+        Element::new(Panel)
+            .role(Role::Group)
+            .hidden(move || read.get())
+            .child(Element::new(KeyboardLinks(true)).height(px(40.0)))
+    });
+    let mut projection = Projection::new("Smudge");
+    let initial = update_after_frame(&mut app, &mut projection, true);
+    let first_id = initial
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == AccessKitRole::Link && node.label() == Some("first"))
+        .expect("first link projects")
+        .0;
+    let owner = projection
+        .link_target(first_id)
+        .expect("first link target")
+        .0;
+    let mut access = Tree::new(initial, true);
+    assert!(app.request_focus_stop(owner, 0));
+    let focused = update_after_frame(&mut app, &mut projection, false);
+    assert_eq!(focused.focus, first_id);
+    access.update_and_process_changes(focused, &mut Ignore);
+
+    hidden.set(true);
+    let withdrawn = update_after_frame(&mut app, &mut projection, false);
+    assert_eq!(withdrawn.focus, WINDOW_ROOT);
+    assert_eq!(projection.link_target(first_id), None);
+    access.update_and_process_changes(withdrawn, &mut Ignore);
+
+    hidden.set(false);
+    app.frame();
+    assert!(app.request_focus_stop(owner, 0));
+    let revealed = projection.update(&mut app, 400.0, 200.0, 2.0, false);
+    let focus = revealed.focus;
+    assert_eq!(projection.link_target(focus), Some((owner, 0)));
+    assert!(
+        revealed.nodes.iter().any(|(id, node)| {
+            *id == focus && node.role() == AccessKitRole::Link && node.label() == Some("first")
+        }),
+        "focus names an emitted link"
+    );
+    access.update_and_process_changes(revealed, &mut Ignore);
+    assert_eq!(reachable(&access).1, focus);
 }
 
 struct BoxLink(bool);

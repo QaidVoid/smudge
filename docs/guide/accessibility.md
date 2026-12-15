@@ -87,6 +87,8 @@ Four more builders cover what a name and a role leave out. `accessible_value` se
 
 A screen reader toggles a checkbox or a switch by pressing it, so its `on_press` handler is what flips the state, and one without a handler reads as read only. A progress bar without a range reads as busy, with no known progress, and so does one whose range is not finite or runs backwards. `Checked::Mixed` reports a checkbox that is neither checked nor unchecked, such as one over a list whose boxes are partly checked.
 
+A screen reader reads only the visible, reachable part of the window. Hiding the entire view leaves the window itself in the accessibility tree. A modal dialog removes the controls behind it from that tree until the dialog closes. These changes are reported without resizing the window.
+
 ## Announcing what no widget shows
 
 Some news has no widget to read it from, such as a save that finished. An `Announcer` has a screen reader speak it. Attach it to any element of the view, then announce from anywhere, such as a press handler:
