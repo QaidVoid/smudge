@@ -38,7 +38,7 @@ use winit::window::{CursorGrabMode, CursorIcon, ResizeDirection, Window, WindowI
 use crate::desktop_theme::{Locations, watch::DesktopTheme};
 use crate::error::PlatformError;
 use crate::events::EventTranslator;
-use crate::present::{CpuFrames, PresentStats, PresentStatsHandle};
+use crate::present::{CpuFrames, PresentStats, PresentStatsHandle, RasterDraw};
 use crate::renderer::RendererChoice;
 #[cfg(all(
     unix,
@@ -1670,11 +1670,19 @@ where
         let presented = state
             .presenter
             .render_and_present(&output, over.as_ref(), driven)?;
-        if let Some(step) = script_step
-            && let Some(script) = state.script.as_mut()
-        {
-            script.complete(step, state.app.stats(), presented.map(|(stats, _)| stats));
-        }
+        let script = script_step.zip(state.script.as_mut());
+        let handle = state.stats_handle.as_ref();
+        let presenter = &mut state.presenter;
+        observe_frame_attempt(
+            script,
+            state.app.stats(),
+            presented.map(|(frame, _)| frame),
+            |frame| {
+                if let Some(handle) = handle {
+                    handle.store(frame.stats, presenter.raster_pixels(frame));
+                }
+            },
+        );
         #[cfg(feature = "_devtools")]
         if let Some((_, overlay_draw)) = presented {
             state.devtools.timing = crate::devtools::OverlayTiming {
@@ -1688,7 +1696,7 @@ where
             let paced = paced || state.is_animating();
             if app_wanted {
                 state.devtools.record(
-                    frame_record(state.app.stats(), presented.map(|(stats, _)| stats)),
+                    frame_record(state.app.stats(), presented.map(|(frame, _)| frame.stats)),
                     paced,
                 );
             }
@@ -1698,12 +1706,9 @@ where
             state.devtools.observe(&state.app, paced, refresh);
             state.devtools.trace(&state.app, Instant::now(), paced);
         }
-        let presented = presented.map(|(stats, _)| stats);
+        let presented = presented.map(|(frame, _)| frame.stats);
         if let Some(stats) = presented {
             state.stats = stats;
-            if let Some(handle) = &state.stats_handle {
-                handle.store(stats);
-            }
             state.frames_presented += 1;
             if let Some(on_frame) = &state.on_frame {
                 on_frame(state.app.stats().clone(), stats);
@@ -2591,6 +2596,33 @@ fn create_presenter(
     }
 }
 
+#[derive(Clone, Copy)]
+struct PresentedFrame {
+    stats: PresentStats,
+    coverage: RasterDraw,
+}
+
+#[cfg(any(feature = "gpu", test))]
+impl PresentedFrame {
+    fn full_surface_pixels(self) -> u64 {
+        u64::from(self.stats.surface_width) * u64::from(self.stats.surface_height)
+    }
+}
+
+fn observe_frame_attempt(
+    script: Option<(u64, &mut FrameScript)>,
+    stats: &FrameStats,
+    presented: Option<PresentedFrame>,
+    publish: impl FnOnce(PresentedFrame),
+) {
+    if let Some((step, script)) = script {
+        script.complete(step, stats, presented.map(|frame| frame.stats));
+    }
+    if let Some(frame) = presented {
+        publish(frame);
+    }
+}
+
 /// The renderer and presentation path a window presents with.
 ///
 /// Both paths are boxed: the wgpu handles of the GPU path and the renderer
@@ -2620,11 +2652,31 @@ impl Presenter {
         frame: &FrameOutput<'_>,
         over: Option<&FrameOutput<'_>>,
         driven: bool,
-    ) -> Result<Option<(PresentStats, Duration)>, PlatformError> {
+    ) -> Result<Option<(PresentedFrame, Duration)>, PlatformError> {
         match self {
             Presenter::Cpu(cpu) => cpu.render_and_present(frame, over, driven),
             #[cfg(feature = "gpu")]
-            Presenter::Gpu(gpu) => gpu.render_and_present(frame, over, driven),
+            Presenter::Gpu(gpu) => gpu
+                .render_and_present(frame, over, driven)
+                .map(|presented| {
+                    presented.map(|(stats, overlay)| {
+                        (
+                            PresentedFrame {
+                                stats,
+                                coverage: RasterDraw::Full,
+                            },
+                            overlay,
+                        )
+                    })
+                }),
+        }
+    }
+
+    fn raster_pixels(&mut self, presented: PresentedFrame) -> Option<u64> {
+        match self {
+            Presenter::Cpu(cpu) => cpu.frames.raster_pixels(presented.coverage),
+            #[cfg(feature = "gpu")]
+            Presenter::Gpu(_) => Some(presented.full_surface_pixels()),
         }
     }
 
@@ -2740,7 +2792,7 @@ impl CpuPresenter {
         frame: &FrameOutput<'_>,
         over: Option<&FrameOutput<'_>>,
         driven: bool,
-    ) -> Result<Option<(PresentStats, Duration)>, PlatformError> {
+    ) -> Result<Option<(PresentedFrame, Duration)>, PlatformError> {
         let (width, height) = (self.width, self.height);
         if width == 0 || height == 0 || self.frames.skips(frame, over, driven) {
             return Ok(None);
@@ -2781,7 +2833,13 @@ impl CpuPresenter {
             present: drawn.copy + present_start.elapsed(),
             renderer: "cpu",
         };
-        Ok(Some((stats, drawn.overlay)))
+        Ok(Some((
+            PresentedFrame {
+                stats,
+                coverage: drawn.coverage,
+            },
+            drawn.overlay,
+        )))
     }
 }
 

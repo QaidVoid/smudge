@@ -93,6 +93,44 @@ struct Overlay {
     stale: bool,
 }
 
+/// Reusable workspace for counting the pixels covered by redraw rectangles.
+#[derive(Debug, Default)]
+pub struct RasterCoverage(Cover);
+
+impl RasterCoverage {
+    /// Returns the number of distinct covered pixels, or `None` if the
+    /// rectangles' edges exceed the supported coordinate range.
+    pub fn pixels(&mut self, damage: &[PixelRect]) -> Option<u64> {
+        raster_area(&mut self.0, damage)
+    }
+}
+
+fn raster_area(cover: &mut Cover, damage: &[PixelRect]) -> Option<u64> {
+    if damage.iter().any(|rect| {
+        rect.width != 0
+            && rect.height != 0
+            && (rect
+                .x
+                .checked_add(rect.width)
+                .is_none_or(|right| right == u32::MAX)
+                || rect.y.checked_add(rect.height).is_none())
+    }) {
+        return None;
+    }
+    Some(match damage {
+        [] => 0,
+        [only] => only.area(),
+        _ => cover.of(damage).iter().map(|rect| rect.area()).sum(),
+    })
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum RasterDraw {
+    Repairs,
+    Damage,
+    Full,
+}
+
 /// What drawing one frame into a window buffer did.
 pub(crate) struct Drawn {
     /// Whether the present carries only [`CpuFrames::region`], rather than
@@ -108,6 +146,7 @@ pub(crate) struct Drawn {
     /// How long drawing the overlay and compositing it took, zero with no
     /// overlay. It is the overlay's own time and none of the frame's.
     pub(crate) overlay: Duration,
+    pub(crate) coverage: RasterDraw,
 }
 
 impl CpuFrames {
@@ -285,18 +324,21 @@ impl CpuFrames {
                     copy: Duration::ZERO,
                     bytes_copied: 0,
                     overlay: Duration::ZERO,
+                    coverage: RasterDraw::Repairs,
                 }
             }
             CpuTarget::Pixmap(renderer) => {
-                if self.pixmap_stale {
+                let coverage = if self.pixmap_stale {
                     renderer.render(&FrameOutput {
                         damage: &[whole],
                         ..*frame
                     });
                     self.pixmap_stale = false;
+                    RasterDraw::Full
                 } else {
                     renderer.render(frame);
-                }
+                    RasterDraw::Damage
+                };
                 let raster = raster_start.elapsed();
                 let copy_start = Instant::now();
                 debug_assert_eq!(
@@ -354,8 +396,21 @@ impl CpuFrames {
                     copy,
                     bytes_copied,
                     overlay,
+                    coverage,
                 }
             }
+        }
+    }
+
+    /// Counts the application raster area of the last successful present.
+    pub(crate) fn raster_pixels(&mut self, coverage: RasterDraw) -> Option<u64> {
+        match coverage {
+            RasterDraw::Repairs => raster_area(&mut self.cover, &self.region),
+            RasterDraw::Damage if self.history.filled != 0 => {
+                raster_area(&mut self.cover, &self.history.entries[0].damage)
+            }
+            RasterDraw::Damage => None,
+            RasterDraw::Full => Some(u64::from(self.width) * u64::from(self.height)),
         }
     }
 
@@ -441,12 +496,18 @@ pub struct PresentStats {
 /// ```
 #[derive(Clone, Debug, Default)]
 pub struct PresentStatsHandle {
-    /// The statistics of the most recent present.
-    slot: Rc<RefCell<PresentStats>>,
+    /// The measurements of the most recent present.
+    slot: Rc<RefCell<LastPresent>>,
     /// The GPU adapter the window presents through, reported once when the
     /// GPU path is created.
     #[cfg(feature = "gpu")]
     adapter: Rc<RefCell<Option<crate::AdapterSummary>>>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct LastPresent {
+    stats: PresentStats,
+    raster_pixels: Option<u64>,
 }
 
 impl PresentStatsHandle {
@@ -457,12 +518,22 @@ impl PresentStatsHandle {
 
     /// Returns the statistics of the most recent present.
     pub fn get(&self) -> PresentStats {
-        *self.slot.borrow()
+        self.slot.borrow().stats
     }
 
-    /// Publishes the statistics of the most recent present.
-    pub(crate) fn store(&self, stats: PresentStats) {
-        *self.slot.borrow_mut() = stats;
+    /// Returns the last present's application raster area in physical pixels,
+    /// excluding presentation copies and any development overlay. Returns
+    /// `None` when the coverage is unknown or nothing has presented yet.
+    pub fn raster_pixels(&self) -> Option<u64> {
+        self.slot.borrow().raster_pixels
+    }
+
+    /// Publishes the measurements of the same successful present together.
+    pub(crate) fn store(&self, stats: PresentStats, raster_pixels: Option<u64>) {
+        *self.slot.borrow_mut() = LastPresent {
+            stats,
+            raster_pixels,
+        };
     }
 
     /// Returns the GPU adapter the window presents through, when it knows

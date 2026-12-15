@@ -29,7 +29,7 @@ use smudge_core::renderer::Renderer;
 use smudge_core::theme::ColorScheme;
 use smudge_cpu::CpuRenderer;
 use smudge_platform::{
-    PlatformError, PresentStats, PresentStatsHandle, RendererChoice, WindowOptions,
+    PlatformError, PresentStats, PresentStatsHandle, RasterCoverage, RendererChoice, WindowOptions,
     run_with_frame_script,
 };
 
@@ -169,6 +169,8 @@ struct FrameRecord {
     stats: FrameStats,
     /// How long the renderer took, in microseconds.
     raster_us: f64,
+    /// Distinct physical pixels drawn by the application renderer, if known.
+    raster_pixels: Option<u64>,
     /// What the present did, on the window backend.
     present: Option<PresentStats>,
     /// How long the scripted event took from its injection to the end of the
@@ -657,6 +659,7 @@ fn run_headless(args: &Args, repeat: u32) -> Result<(RepeatRun, Option<AdapterRe
         }
     }
     mount.allocations = allocations::count() - allocations_before;
+    let mut coverage = RasterCoverage::default();
     let warmup = u64::from(args.warmup);
     let mut records = Vec::with_capacity(args.frames as usize);
     let start = process::sample();
@@ -672,14 +675,18 @@ fn run_headless(args: &Args, repeat: u32) -> Result<(RepeatRun, Option<AdapterRe
             .take_injection()
             .map(|injected| us(injected.elapsed()));
         let raster_us = us(raster_start.elapsed());
-        let stats = app.stats().clone();
         let allocations = allocations::count() - allocations_before;
         if index >= warmup {
+            let raster_pixels = match args.renderer {
+                RendererArg::Cpu => coverage.pixels(output.damage),
+                RendererArg::Gpu => Some(u64::from(width) * u64::from(height)),
+            };
             records.push(FrameRecord {
                 repeat,
                 frame: (index - warmup) as u32,
-                stats,
+                stats: app.stats().clone(),
                 raster_us,
+                raster_pixels,
                 present: None,
                 latency_us,
                 surface: (width, height),
@@ -783,15 +790,19 @@ fn run_window_through(
     let (build, driver) = scene.mount(args.warmup);
     let read_allocations = Rc::new(read_allocations);
     let sample = Rc::new(sample);
+    let stats = PresentStatsHandle::new();
     let before: BeforeWindowFrame = {
         let capture = Rc::clone(&capture);
         let driver = Rc::clone(&driver);
         let read_allocations = Rc::clone(&read_allocations);
         let sample = Rc::clone(&sample);
+        let handle = stats.clone();
         Box::new(move |step, app| {
-            let position = capture
-                .borrow_mut()
-                .begin(step, &*read_allocations, &*sample);
+            let position = {
+                let mut capture = capture.borrow_mut();
+                capture.attach_present_coverage(|| handle.raster_pixels());
+                capture.begin(step, &*read_allocations, &*sample)
+            };
             if let Some(position) = position {
                 scene.step(&driver, app, position);
             }
@@ -816,7 +827,6 @@ fn run_window_through(
         })
     };
 
-    let stats = PresentStatsHandle::new();
     let result = launch(
         WindowOptions {
             title: format!(
@@ -848,9 +858,10 @@ fn run_window_through(
         );
     }
 
-    let capture = Rc::try_unwrap(capture)
+    let mut capture = Rc::try_unwrap(capture)
         .map_err(|_| "the window did not finish its scripted run".to_owned())?
         .into_inner();
+    capture.attach_present_coverage(|| stats.raster_pixels());
     let runs = capture.finish()?;
     #[cfg(feature = "gpu")]
     let adapter = stats.adapter().map(AdapterRecord::from);
@@ -865,6 +876,7 @@ struct WindowCapture {
     total: u64,
     next: u64,
     pending: Option<(u64, u64)>,
+    pending_coverage: Option<(usize, usize)>,
     runs: Vec<RepeatRun>,
     error: Option<String>,
 }
@@ -899,9 +911,19 @@ impl WindowCapture {
             total,
             next: 0,
             pending: None,
+            pending_coverage: None,
             runs,
             error: None,
         })
+    }
+
+    /// Attaches the previous present's coverage before the next script step,
+    /// or after the last step. The platform publishes it after the endpoint
+    /// callback so its bookkeeping does not enter that callback's measures.
+    fn attach_present_coverage(&mut self, area: impl FnOnce() -> Option<u64>) {
+        if let Some((repeat, frame)) = self.pending_coverage.take() {
+            self.runs[repeat].records[frame].raster_pixels = area();
+        }
     }
 
     fn begin(
@@ -964,11 +986,14 @@ impl WindowCapture {
             (run.end, run.machine_end) = sample();
         }
         if position >= self.warmup {
+            let frame = (position - self.warmup) as u32;
+            self.pending_coverage = Some((repeat as usize, frame as usize));
             run.records.push(FrameRecord {
                 repeat: repeat as u32,
-                frame: (position - self.warmup) as u32,
+                frame,
                 stats: stats.clone(),
                 raster_us: us(present.raster),
+                raster_pixels: None,
                 present: Some(present),
                 latency_us,
                 surface: (present.surface_width, present.surface_height),
@@ -1099,7 +1124,7 @@ fn frame_line(record: &FrameRecord) -> String {
         s.damage_rects,
         s.damage_pixels,
         s.damage_pixels_before_merge,
-        s.damage_pixels,
+        json_opt_u64(record.raster_pixels),
         json_opt_u64(bytes_copied),
         record.allocations,
         json_opt_u64(buffer_age),

@@ -111,8 +111,9 @@ Each line is one JSON object, and `type` says which:
   `frame_total_us` (the sum of the phases without `acquire_us`, so CPU work
   rather than waiting), `latency_us` (from a scripted event to the end of the
   frame that shows it, on the scenes that inject one), damage rectangle and
-  pixel counts before and after merging, `raster_pixels`, `bytes_copied`,
-  `allocations` (from immediately before the scene's step to the end of the
+  pixel counts before and after merging, `raster_pixels` (distinct physical
+  pixels drawn, including buffer age repairs but not presentation copies or a
+  development overlay), `bytes_copied`, `allocations` (from immediately before the scene's step to the end of the
   matching frame, excluding window startup and work between steps), `buffer_age`.
   Quantities a backend or scene does not produce are `null`.
 - `mount`: headless only, one per repeat, before its frames. `build_us` is

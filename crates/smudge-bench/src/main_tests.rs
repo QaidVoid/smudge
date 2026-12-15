@@ -62,6 +62,7 @@ fn window_run(repeat: u32, frames: &[u32]) -> RepeatRun {
                 frame,
                 stats: FrameStats::default(),
                 raster_us: 0.0,
+                raster_pixels: None,
                 present: None,
                 latency_us: None,
                 surface: (320, 200),
@@ -666,4 +667,96 @@ fn a_single_scripted_window_frame_has_a_nonempty_energy_span() {
     write_report(&mut bytes, &args, vec![run], None).expect("report");
     let report = String::from_utf8(bytes).expect("UTF-8 report");
     assert!(report.contains(r#""energy_per_frame_uj":75"#), "{report}");
+}
+
+#[test]
+fn unknown_raster_area_is_not_serialized_as_application_damage() {
+    let mut run = window_run(0, &[0]);
+    let record = &mut run.records[0];
+    record.stats.damage_pixels = 1_920;
+    let line = super::frame_line(record);
+    assert!(line.contains(r#""damage_pixels":1920"#), "{line}");
+    assert!(line.contains(r#""raster_pixels":null"#), "{line}");
+}
+
+#[test]
+fn a_full_gpu_report_keeps_raster_area_separate_from_damage_and_copy() {
+    let mut run = window_run(0, &[0]);
+    let frame = &mut run.records[0];
+    frame.stats.damage_pixels = 1_920;
+    frame.raster_pixels = Some(2_073_600);
+    frame.surface = (1920, 1080);
+    frame.present = Some(smudge_platform::PresentStats {
+        surface_width: 1920,
+        surface_height: 1080,
+        renderer: "gpu",
+        ..smudge_platform::PresentStats::default()
+    });
+    let line = super::frame_line(frame);
+    assert!(line.contains(r#""damage_pixels":1920"#), "{line}");
+    assert!(
+        line.contains(r#""raster_pixels":2073600,"bytes_copied":0"#),
+        "{line}"
+    );
+}
+
+#[test]
+fn delayed_coverage_stays_with_the_same_frame_including_the_last() {
+    let mut args = scripted_window_args("s2", 2);
+    args.warmup = 1;
+    args.repeats = 2;
+    let mut capture = super::WindowCapture::new(&args).expect("capture");
+    let metrics = FrameStats::default();
+    let present = smudge_platform::PresentStats::default();
+    let areas = [Some(99), Some(6), Some(48), Some(999), Some(0), Some(17)];
+    let mut published = Some(192);
+    let mut allocations = 100;
+
+    for (step, area) in areas.into_iter().enumerate() {
+        capture.attach_present_coverage(|| published);
+        assert_eq!(
+            capture.begin(step as u64, || allocations, no_samples),
+            Some((step % 3) as u64)
+        );
+        allocations += 7;
+        assert_eq!(
+            capture
+                .complete(
+                    step as u64,
+                    &metrics,
+                    Some(present),
+                    allocations,
+                    Some(10.0),
+                    no_samples,
+                )
+                .is_break(),
+            step == 5
+        );
+        published = area;
+        allocations += 3;
+    }
+    capture.attach_present_coverage(|| published);
+    let actual: Vec<_> = capture
+        .finish()
+        .expect("complete run")
+        .into_iter()
+        .flat_map(|run| run.records)
+        .map(|record| {
+            (
+                record.repeat,
+                record.frame,
+                record.raster_pixels,
+                record.allocations,
+            )
+        })
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            (0, 0, Some(6), 7),
+            (0, 1, Some(48), 7),
+            (1, 0, Some(0), 7),
+            (1, 1, Some(17), 7)
+        ]
+    );
 }

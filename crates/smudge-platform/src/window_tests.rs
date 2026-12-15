@@ -555,3 +555,95 @@ fn an_exiting_loop_rejects_a_queued_script_redraw_before_starting_it() {
     assert_eq!(callbacks.get(), 2);
     assert!(script_redraw_allowed(None, true));
 }
+
+#[test]
+fn a_full_gpu_present_reports_surface_area_independent_of_damage() {
+    use super::PresentedFrame;
+    use crate::{PresentStats, PresentStatsHandle};
+
+    let stats = PresentStats {
+        surface_width: 1920,
+        surface_height: 1080,
+        renderer: "gpu",
+        ..PresentStats::default()
+    };
+    let handle = PresentStatsHandle::new();
+    assert_eq!(handle.raster_pixels(), None);
+    let drawn = PresentedFrame {
+        stats,
+        coverage: crate::present::RasterDraw::Full,
+    };
+    handle.store(drawn.stats, Some(drawn.full_surface_pixels()));
+    assert_eq!(handle.get(), stats);
+    assert_eq!(handle.raster_pixels(), Some(2_073_600));
+    handle.store(stats, None);
+    assert_eq!(handle.raster_pixels(), None);
+}
+
+#[test]
+fn first_multi_region_coverage_is_counted_after_the_script_endpoint() {
+    use std::cell::Cell;
+    use std::ops::ControlFlow;
+    use std::rc::Rc;
+
+    use smudge_core::app::FrameStats;
+    use smudge_core::geometry::PixelRect;
+
+    use super::{FrameScript, PresentedFrame, observe_frame_attempt};
+    use crate::{PresentStats, PresentStatsHandle, RasterCoverage};
+
+    let counter = Rc::new(Cell::new(107u64));
+    let endpoint = Rc::new(Cell::new(None));
+    let observed_counter = counter.clone();
+    let observed_endpoint = endpoint.clone();
+    let mut script = FrameScript {
+        before: Box::new(|_, _| {}),
+        after: Box::new(move |_, _, present| {
+            assert!(present.is_some());
+            observed_endpoint.set(Some(observed_counter.get()));
+            ControlFlow::Break(())
+        }),
+        next: 0,
+        finished: false,
+    };
+    let stats = PresentStats {
+        surface_width: 8,
+        surface_height: 6,
+        ..Default::default()
+    };
+    let mut coverage = RasterCoverage::default();
+    let handle = PresentStatsHandle::new();
+    let rectangles = [
+        PixelRect {
+            x: 1,
+            y: 1,
+            width: 4,
+            height: 1,
+        },
+        PixelRect {
+            x: 2,
+            y: 0,
+            width: 1,
+            height: 3,
+        },
+    ];
+
+    observe_frame_attempt(
+        Some((0, &mut script)),
+        &FrameStats::default(),
+        Some(PresentedFrame {
+            stats,
+            coverage: crate::present::RasterDraw::Repairs,
+        }),
+        |frame| {
+            let pixels = coverage.pixels(&rectangles);
+            counter.set(counter.get() + 3);
+            handle.store(frame.stats, pixels);
+        },
+    );
+
+    assert_eq!(endpoint.get(), Some(107));
+    assert_eq!(counter.get(), 110);
+    assert_eq!(handle.raster_pixels(), Some(6));
+    assert!(script.finished);
+}

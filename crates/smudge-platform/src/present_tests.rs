@@ -876,3 +876,138 @@ fn a_change_in_the_overlay_alone_presents() {
     assert!(frames.skips(&still, Some(&quiet), true));
     assert!(!frames.skips(&still, Some(&changed), true));
 }
+
+fn raster_frame<'a>(
+    list: &'a DisplayList,
+    externals: &'a ExternalTable,
+    damage: &'a [PixelRect],
+    full: bool,
+) -> FrameOutput<'a> {
+    FrameOutput {
+        list,
+        externals,
+        damage,
+        full,
+        clear_color: Color::WHITE,
+        scale: 1.0,
+    }
+}
+
+#[test]
+fn raster_pixels_include_direct_age_repairs_but_not_double_counting() {
+    let list = DisplayList::default();
+    let externals = ExternalTable::default();
+    let horizontal = [PixelRect {
+        x: 1,
+        y: 1,
+        width: 4,
+        height: 1,
+    }];
+    let vertical = [PixelRect {
+        x: 2,
+        y: 0,
+        width: 1,
+        height: 3,
+    }];
+    let whole = [PixelRect {
+        x: 0,
+        y: 0,
+        width: 8,
+        height: 6,
+    }];
+    let full = raster_frame(&list, &externals, &whole, true);
+    let older = raster_frame(&list, &externals, &horizontal, false);
+    let current = raster_frame(&list, &externals, &vertical, false);
+    let mut buffer = [0u32; 48];
+    let mut frames = CpuFrames::new(8, 6, false);
+
+    let first = frames.draw(&full, None, 0, &mut buffer);
+    frames.presented(&full);
+    let full_area = frames.raster_pixels(first.coverage);
+    assert_eq!(first.bytes_copied, 0);
+    frames.draw(&older, None, 1, &mut buffer);
+    frames.presented(&older);
+
+    let repair = frames.draw(&current, None, 2, &mut buffer);
+    frames.presented(&current);
+    let repair_area = frames.raster_pixels(repair.coverage);
+    assert!(repair.with_damage);
+    assert_eq!(frames.region(), &[vertical[0], horizontal[0]]);
+    assert_eq!(repair.bytes_copied, 0);
+    let unknown_age = frames.draw(&current, None, 0, &mut buffer);
+    frames.presented(&current);
+    let unknown_age_area = frames.raster_pixels(unknown_age.coverage);
+    assert!(!unknown_age.with_damage);
+    assert_eq!(unknown_age.bytes_copied, 0);
+
+    assert_eq!(
+        (full_area, repair_area, unknown_age_area),
+        (Some(48), Some(6), Some(48))
+    );
+}
+
+#[test]
+fn raster_pixels_distinguish_a_stale_pixmap_from_full_presentation_copies() {
+    let list = DisplayList::default();
+    let externals = ExternalTable::default();
+    let damage = [PixelRect {
+        x: 1,
+        y: 1,
+        width: 2,
+        height: 2,
+    }];
+    let small = raster_frame(&list, &externals, &damage, false);
+    let empty = raster_frame(&list, &externals, &[], false);
+    let mut buffer = [0u32; 48];
+    let mut frames = CpuFrames::new(8, 6, true);
+
+    let stale = frames.draw(&small, None, 0, &mut buffer);
+    frames.presented(&small);
+    let stale_area = frames.raster_pixels(stale.coverage);
+    let retained = frames.draw(&small, None, 0, &mut buffer);
+    frames.presented(&small);
+    let retained_area = frames.raster_pixels(retained.coverage);
+    let copy_only = frames.draw(&empty, None, 0, &mut buffer);
+    frames.presented(&empty);
+    let copy_only_area = frames.raster_pixels(copy_only.coverage);
+
+    assert_eq!(
+        [
+            stale.bytes_copied,
+            retained.bytes_copied,
+            copy_only.bytes_copied
+        ],
+        [192; 3]
+    );
+    assert_eq!(
+        [stale_area, retained_area, copy_only_area],
+        [Some(48), Some(4), Some(0)]
+    );
+}
+
+#[test]
+fn raster_coverage_counts_the_union_and_rejects_unrepresentable_edges() {
+    let mut coverage = super::RasterCoverage::default();
+    let horizontal = PixelRect {
+        x: 1,
+        y: 1,
+        width: 4,
+        height: 1,
+    };
+    let vertical = PixelRect {
+        x: 2,
+        y: 0,
+        width: 1,
+        height: 3,
+    };
+    let overflow = PixelRect {
+        x: u32::MAX - 1,
+        y: 1,
+        width: 3,
+        height: 1,
+    };
+    assert_eq!(coverage.pixels(&[horizontal, vertical]), Some(6));
+    assert_eq!(coverage.pixels(&[horizontal, horizontal]), Some(4));
+    assert_eq!(coverage.pixels(&[]), Some(0));
+    assert_eq!(coverage.pixels(&[overflow]), None);
+}
