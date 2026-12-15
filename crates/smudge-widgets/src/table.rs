@@ -3,8 +3,8 @@
 //! resizes and sorts its columns, and whose rows select with the pointer
 //! and the keyboard.
 
-use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::rc::Rc;
 
@@ -20,7 +20,7 @@ use smudge_core::hot;
 use smudge_core::input::{Drag, Handled, Key, PointerButton};
 use smudge_core::paint::PaintOp;
 use smudge_core::path::Path;
-use smudge_core::reactive::{Memo, RwSignal, prelude::*};
+use smudge_core::reactive::{Memo, RenderEffect, RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SortDirection};
 use smudge_core::style::{
     Align, Direction, EdgeValues, Edges, Justify, Length, WritingDirection, pct, px,
@@ -127,8 +127,9 @@ impl<K: Eq + Hash + Clone + 'static> TableView<K> {
         self.focused.clone()
     }
 
-    /// Lets presses add to the selection beside the rows already selected.
-    /// Without this, a press replaces the selection with the one row.
+    /// Lets pointer and keyboard actions add to the selection beside the
+    /// rows already selected. Without this, selecting a row replaces the
+    /// selection with that row.
     pub fn multiple(self, multiple: bool) -> TableView<K> {
         self.multiple.set(multiple);
         self
@@ -174,12 +175,15 @@ impl<K: Eq + Hash + Clone + 'static> IntoElement for TableView<K> {
 /// ascending, descending and none, written to [`TableView::sort`]; the
 /// table never reorders the rows, the application does.
 ///
-/// A press selects its row, Ctrl or Command adds it, and Shift extends
-/// the selection from the last row a press or the keyboard started from,
-/// when the view is [`TableView::multiple`]. The keyboard moves the focus
-/// with Up, Down, Page Up, Page Down, Home and End, Space toggles the
-/// focused row, and the view is one Tab stop. The view reveals a focused
-/// row that lies outside the viewport by moving the body to it.
+/// A press selects its row. With [`TableView::multiple`], Ctrl or Command
+/// toggles the row and Shift adds the range from the anchor. A row press or
+/// an arrow, page, Home or End move without Shift anchors its destination.
+/// Space anchors the row it toggles. Movement and ranges use the current row
+/// order. If the anchor is gone, a Shift extension starts at its target.
+///
+/// Up and Down stop at the ends of the current order. Page Up and Page Down
+/// move by a page, Home and End go to the ends, and Space toggles the focused
+/// row. The view is one Tab stop and scrolls a keyboard destination into view.
 ///
 /// The `table` has a `table-header` with a `table-header-cell` per column.
 /// Each cell has a `table-resize-handle` and a `table-heading` containing
@@ -265,88 +269,27 @@ where
     let sort: RwSignal<Option<(usize, SortDirection)>> = signal(None);
     let selection: RwSignal<HashSet<K>> = signal(HashSet::new());
     let focused: RwSignal<Option<K>> = signal(None);
+    let reveal: RwSignal<Option<K>> = signal(None);
     let multiple = Rc::new(Cell::new(false));
-    // Where a Shift extension reaches from: the key and index of the last
-    // row a press or a plain move started the selection at.
-    let anchor: Rc<RefCell<Option<(K, usize)>>> = Rc::new(RefCell::new(None));
     let rows = hot::wrap(rows);
-    let key = Rc::new(hot::wrap1_ref(key));
+    let key = hot::wrap1_ref(key);
     let cell = RefCell::new(hot::wrap2_ref_mut(cell));
-
-    // The rows with their index beside them, so a mounted row reports the
-    // index it was built with and no frame scans the rows for one.
     let current_rows = Memo::new(move || {
         let rows = rows();
-        IndexedRows(Rc::from(
-            rows.iter()
-                .enumerate()
-                .map(|(index, row)| IndexedRow {
-                    row: row.clone(),
-                    key: key(row),
-                    index,
-                })
-                .collect::<Vec<_>>(),
-        ))
-    });
-
-    // The key and index at a place in the rows, read at the event, so a
-    // sort the application applied lands before the move.
-    let key_at = {
-        let current_rows = current_rows.clone();
-        move |index: usize| {
-            current_rows.with(|rows| {
-                rows.0
-                    .get(index)
-                    .map(|row: &IndexedRow<T, K>| (row.key.clone(), row.index))
+        let items = rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| IndexedRow {
+                row: row.clone(),
+                key: key(row),
+                index,
             })
-        }
-    };
-    // Moves the body so the row at `index` stands inside the viewport.
-    // Every row is exactly [`ROW_HEIGHT`] tall, so the row's top is its
-    // index times the height.
-    let reveal = {
-        let offset = offset.clone();
-        let visible = visible.clone();
-        move |index: usize| {
-            let Some(viewport) = visible.get() else {
-                return;
-            };
-            if viewport <= 0.0 {
-                return;
-            }
-            let top = index as f32 * ROW_HEIGHT;
-            let current = offset.get();
-            if top < current {
-                offset.set(top);
-            } else if top + ROW_HEIGHT > current + viewport {
-                offset.set((top + ROW_HEIGHT - viewport).max(0.0));
-            }
-        }
-    };
-    // Adds the rows from the anchor through `to` to the selection.
-    let extend_to = {
-        let anchor = Rc::clone(&anchor);
-        let selection = selection.clone();
-        let key_at = key_at.clone();
-        move |to: usize| {
-            let from = anchor
-                .borrow()
-                .as_ref()
-                .map(|&(_, index)| index)
-                .unwrap_or(to);
-            let (lo, hi) = if from <= to { (from, to) } else { (to, from) };
-            let keys = key_at(lo)
-                .into_iter()
-                .chain((lo + 1..=hi).filter_map(&key_at))
-                .map(|(key, _)| key)
-                .collect::<Vec<_>>();
-            selection.update(|set| {
-                for key in keys {
-                    set.insert(key);
-                }
-            });
-        }
-    };
+            .collect::<Vec<_>>();
+        RowOrder(Rc::new(IndexedRows {
+            items: Rc::from(items),
+            positions: OnceCell::new(),
+        }))
+    });
 
     let header = {
         let columns = Rc::clone(&columns);
@@ -375,19 +318,36 @@ where
 
     let list_view = current_rows.clone();
     let row_widths = widths.clone();
-    let row_state = RowState {
+    let row_state = Rc::new(RowState {
         selection: selection.clone(),
         focused: focused.clone(),
         multiple: Rc::clone(&multiple),
-        anchor: Rc::clone(&anchor),
+        anchor: RefCell::new(None),
         visible: visible.clone(),
+        reveal: reveal.clone(),
+        reveal_hint: Cell::new(0),
+        reveal_source: RefCell::new(None),
+        active_row: RefCell::new(None),
+        press_echo: signal(None),
         current_rows: current_rows.clone(),
-        reveal: Rc::new(reveal),
-        extend_to: Rc::new(extend_to),
-        key_at: Rc::new(key_at),
-    };
+    });
+    RenderEffect::new({
+        let state = row_state.clone();
+        move || {
+            if state.current_rows.with(|rows| rows.0.items.is_empty())
+                && state.reveal.read(Option::is_some)
+            {
+                state.reveal.set(None);
+            }
+            if state.press_echo.with(Option::is_some) {
+                state.press_echo.set(None);
+            }
+        }
+    });
+    let table_focus = row_state.clone();
+    let pointer_focus = row_state.clone();
     let list = keyed(
-        move || list_view.with(|rows| Rc::clone(&rows.0)),
+        move || list_view.with(|rows| Rc::clone(&rows.0.items)),
         |indexed: &IndexedRow<T, K>| indexed.key.clone(),
         ROW_HEIGHT,
         move |indexed: &IndexedRow<T, K>| {
@@ -416,7 +376,7 @@ where
         },
         false,
         Some(ListScroll::with_signals(offset.clone(), visible.clone())),
-        None,
+        Some(reveal),
     );
     // The body's list fills the view it sits in: the view stretches its
     // content box to its own height, so the list keeps the vertical scroll
@@ -440,10 +400,16 @@ where
             .default_stylesheet(crate::default_stylesheet())
             .column()
             .role(Role::Table)
+            .on_pointer_focus_gesture(move || pointer_focus.supersede_keyboard_reveal())
             // One Tab stop: the rows collapse into it, and Tab re-enters on
             // the selected row, else the first mounted one.
             .navigate_with_arrows(Direction::Column)
-            .accessible_row_count(move || current_rows.with(|rows| rows.0.len()))
+            .on_focus_within(move |inside| {
+                if !inside {
+                    *table_focus.active_row.borrow_mut() = None;
+                }
+            })
+            .accessible_row_count(move || current_rows.with(|rows| rows.0.items.len()))
             .accessible_column_count(column_count)
             .child(
                 panel()
@@ -537,32 +503,95 @@ impl Widget for TableHeader {
     }
 }
 
-/// The state the rows of one table share, which [`table_row`] reads.
 struct RowState<T, K> {
-    /// The keys of the selected rows.
     selection: RwSignal<HashSet<K>>,
-    /// The key of the row the focus sits on.
     focused: RwSignal<Option<K>>,
-    /// Whether presses add to the selection.
     multiple: Rc<Cell<bool>>,
-    /// Where a Shift extension reaches from.
-    anchor: Rc<RefCell<Option<(K, usize)>>>,
-    /// How tall the body's viewport is.
+    anchor: RefCell<Option<(K, usize)>>,
     visible: RwSignal<Option<f32>>,
-    /// The rows with their indexes beside them.
-    current_rows: Memo<IndexedRows<T, K>>,
-    /// Moves the body so a row comes into view.
-    reveal: Rc<dyn Fn(usize)>,
-    /// Adds the rows from the anchor through a row to the selection.
-    extend_to: Rc<dyn Fn(usize)>,
-    /// The key and index at a place in the rows.
-    key_at: Rc<dyn Fn(usize) -> Option<(K, usize)>>,
+    reveal: RwSignal<Option<K>>,
+    reveal_hint: Cell<usize>,
+    reveal_source: RefCell<Option<K>>,
+    active_row: RefCell<Option<(K, usize)>>,
+    press_echo: RwSignal<Option<K>>,
+    current_rows: Memo<RowOrder<T, K>>,
+}
+
+impl<T: 'static, K: Eq + Hash + Clone + 'static> RowState<T, K> {
+    fn rows(&self) -> Rc<IndexedRows<T, K>> {
+        self.current_rows.read(|rows| Rc::clone(&rows.0))
+    }
+
+    fn reveal(&self, source: &K, key: K, index: usize) {
+        if self.reveal.read(Option::is_none) || self.reveal_source.borrow().as_ref() != Some(source)
+        {
+            *self.reveal_source.borrow_mut() = Some(source.clone());
+        }
+        self.reveal_hint.set(index);
+        self.reveal.set(Some(key));
+    }
+
+    fn supersede_keyboard_reveal(&self) {
+        let pending = self.reveal.read(Clone::clone);
+        let from_keyboard = pending.is_some();
+        let Some(key) = pending.or_else(|| self.press_echo.read(Clone::clone)) else {
+            return;
+        };
+        let active = self
+            .active_row
+            .borrow_mut()
+            .as_mut()
+            .and_then(|(key, hint)| {
+                *hint = self.rows().position(key, *hint)?;
+                Some(key.clone())
+            });
+        if from_keyboard {
+            self.reveal.set(None);
+        }
+        let focused = self.focused.read(Clone::clone);
+        if focused.as_ref() == Some(&key) && focused != active {
+            self.focused.set(active.clone());
+        }
+        self.press_echo
+            .set(active.filter(|row| self.focused.read(|focused| focused.as_ref() == Some(row))));
+    }
+
+    fn extend_to(&self, rows: &IndexedRows<T, K>, to: usize) {
+        let from = {
+            let mut anchor = self.anchor.borrow_mut();
+            if let Some((key, hint)) = anchor.as_mut()
+                && let Some(index) = rows.position(key, *hint)
+            {
+                *hint = index;
+                index
+            } else {
+                *anchor = Some((rows.items[to].key.clone(), to));
+                to
+            }
+        };
+        self.selection.update(|set| {
+            for row in &rows.items[from.min(to)..=from.max(to)] {
+                set.insert(row.key.clone());
+            }
+        });
+    }
+
+    fn toggle(&self, key: &K) {
+        self.selection.update(|set| {
+            if !set.remove(key) {
+                if !self.multiple.get() {
+                    set.clear();
+                }
+                set.insert(key.clone());
+            }
+        });
+    }
 }
 
 /// Builds one row of the body over `indexed`, holding `cells`, with the
 /// selection, the keyboard and the focus of its table.
 fn table_row<T, K>(
-    state: &RowState<T, K>,
+    state: &Rc<RowState<T, K>>,
     indexed: &IndexedRow<T, K>,
     cells: Vec<Element<Panel>>,
 ) -> Element<Panel>
@@ -574,24 +603,16 @@ where
     let selected_key = indexed.key.clone();
     let selected_signal = state.selection.clone();
     let press_key = indexed.key.clone();
-    let press_anchor = Rc::clone(&state.anchor);
-    let press_signal = state.selection.clone();
-    let press_multiple = Rc::clone(&state.multiple);
-    let press_extend = Rc::clone(&state.extend_to);
+    let press = Rc::clone(state);
+    let mut press_hint = index;
     let when_key = indexed.key.clone();
     let when_signal = state.focused.clone();
     let focus_key = indexed.key.clone();
-    let focus_signal = state.focused.clone();
-    let space_key = indexed.key.clone();
-    let space_signal = state.selection.clone();
-    let space_anchor = Rc::clone(&state.anchor);
-    let move_anchor = Rc::clone(&state.anchor);
-    let move_focus = state.focused.clone();
-    let move_extend = Rc::clone(&state.extend_to);
-    let move_key_at = Rc::clone(&state.key_at);
-    let move_reveal = Rc::clone(&state.reveal);
-    let count_rows = state.current_rows.clone();
-    let page_visible = state.visible.clone();
+    let focus = Rc::clone(state);
+    let mut focus_hint = index;
+    let move_key = indexed.key.clone();
+    let navigation = Rc::clone(state);
+    let mut move_hint = index;
 
     table_strip(panel())
         .style_name("table-row")
@@ -602,75 +623,138 @@ where
         .focus_when(move || when_signal.with(|held| held.as_ref() == Some(&when_key)))
         .on_focus(move |gained| {
             if gained {
-                focus_signal.set(Some(focus_key.clone()));
+                let current = focus.rows().position(&focus_key, focus_hint);
+                if let Some(index) = current {
+                    focus_hint = index;
+                }
+                *focus.active_row.borrow_mut() = Some((focus_key.clone(), focus_hint));
+                if current.is_some() {
+                    focus.focused.set(Some(focus_key.clone()));
+                }
+            } else {
+                let mut active = focus.active_row.borrow_mut();
+                if active.as_ref().is_some_and(|(key, _)| key == &focus_key) {
+                    *active = None;
+                }
             }
         })
         .on_button_down(move |event| {
             if event.button != PointerButton::Primary {
                 return Handled::No;
             }
-            let key = press_key.clone();
-            if event.modifiers.shift && press_multiple.get() {
-                if press_anchor.borrow().is_none() {
-                    *press_anchor.borrow_mut() = Some((key.clone(), index));
-                }
-                (press_extend)(index);
+            let rows = press.rows();
+            let Some(index) = rows.position(&press_key, press_hint) else {
+                return Handled::No;
+            };
+            press_hint = index;
+            if event.modifiers.shift && press.multiple.get() {
+                press.extend_to(&rows, index);
                 return Handled::Yes;
             }
-            *press_anchor.borrow_mut() = Some((key.clone(), index));
-            if press_multiple.get() && event.modifiers.command() {
-                press_signal.update(|set| {
-                    if !set.remove(&key) {
-                        set.insert(key.clone());
-                    }
-                });
+            *press.anchor.borrow_mut() = Some((press_key.clone(), index));
+            if press.multiple.get() && event.modifiers.command() {
+                press.toggle(&press_key);
                 return Handled::Yes;
             }
-            press_signal.update(|set| {
+            press.selection.update(|set| {
                 set.clear();
-                set.insert(key.clone());
+                set.insert(press_key.clone());
             });
             Handled::Yes
         })
         .on_key(move |event| {
-            if !event.pressed {
+            if !event.pressed
+                || !matches!(
+                    event.key,
+                    Key::ArrowUp
+                        | Key::ArrowDown
+                        | Key::Home
+                        | Key::End
+                        | Key::PageUp
+                        | Key::PageDown
+                        | Key::Space
+                )
+            {
                 return Handled::No;
             }
-            let count = count_rows.with(|rows| rows.0.len());
-            let page = page_visible
-                .read(|height| height.map(|height| ((height / ROW_HEIGHT) as usize).max(1)))
-                .unwrap_or(1);
-            if event.key == Key::Space {
-                let key = space_key.clone();
-                *space_anchor.borrow_mut() = Some((key.clone(), index));
-                space_signal.update(|set| {
-                    if !set.remove(&key) {
-                        set.insert(key.clone());
-                    }
-                });
+            let rows = navigation.rows();
+            let count = rows.items.len();
+            if count == 0 {
                 return Handled::Yes;
             }
             let target = match event.key {
-                Key::ArrowUp => index.checked_sub(1),
-                Key::ArrowDown => Some(index + 1).filter(|next| *next < count),
-                Key::Home if count > 0 => Some(0),
-                Key::End => count.checked_sub(1),
-                Key::PageUp => index.checked_sub(page),
-                Key::PageDown => Some((index + page).min(count.saturating_sub(1))),
-                _ => None,
+                Key::Home => 0,
+                Key::End => count - 1,
+                _ => {
+                    let requested = navigation.reveal.read(Clone::clone).filter(|key| {
+                        navigation.reveal_source.borrow().as_ref() == Some(&move_key)
+                            && navigation
+                                .focused
+                                .read(|focused| focused.as_ref() == Some(key))
+                    });
+                    let queued = requested.as_ref().and_then(|key| {
+                        rows.position(key, navigation.reveal_hint.get())
+                            .map(|index| (key, index))
+                    });
+                    let cancel_if_missing = || {
+                        if requested.is_some() && queued.is_none() {
+                            navigation.supersede_keyboard_reveal();
+                        }
+                    };
+                    let (source, index) = if let Some(queued) = queued {
+                        queued
+                    } else {
+                        let Some(index) = rows.position(&move_key, move_hint) else {
+                            cancel_if_missing();
+                            return Handled::Yes;
+                        };
+                        move_hint = index;
+                        (&move_key, index)
+                    };
+                    match event.key {
+                        Key::Space => {
+                            cancel_if_missing();
+                            *navigation.anchor.borrow_mut() = Some((source.clone(), index));
+                            navigation.toggle(source);
+                            return Handled::Yes;
+                        }
+                        Key::ArrowUp if index > 0 => index - 1,
+                        Key::ArrowDown if index + 1 < count => index + 1,
+                        Key::ArrowUp | Key::ArrowDown => {
+                            cancel_if_missing();
+                            navigation.reveal(&move_key, source.clone(), index);
+                            return Handled::Yes;
+                        }
+                        Key::PageUp | Key::PageDown => {
+                            let page = navigation
+                                .visible
+                                .read(|height| {
+                                    height.map(|height| ((height / ROW_HEIGHT) as usize).max(1))
+                                })
+                                .unwrap_or(1);
+                            if event.key == Key::PageUp {
+                                let Some(target) = index.checked_sub(page) else {
+                                    cancel_if_missing();
+                                    navigation.reveal(&move_key, source.clone(), index);
+                                    return Handled::No;
+                                };
+                                target
+                            } else {
+                                index.saturating_add(page).min(count - 1)
+                            }
+                        }
+                        _ => return Handled::No,
+                    }
+                }
             };
-            let Some(target) = target.filter(|target| *target < count) else {
-                return Handled::No;
-            };
-            if event.modifiers.shift {
-                (move_extend)(target);
-            } else if let Some((key, at)) = (move_key_at)(target) {
-                *move_anchor.borrow_mut() = Some((key, at));
+            let key = rows.items[target].key.clone();
+            if event.modifiers.shift && navigation.multiple.get() {
+                navigation.extend_to(&rows, target);
+            } else {
+                *navigation.anchor.borrow_mut() = Some((key.clone(), target));
             }
-            if let Some((key, _)) = (move_key_at)(target) {
-                move_focus.set(Some(key));
-            }
-            (move_reveal)(target);
+            navigation.focused.set(Some(key.clone()));
+            navigation.reveal(&move_key, key, target);
             Handled::Yes
         })
         .children(cells)
@@ -687,11 +771,31 @@ struct IndexedRow<T, K> {
     index: usize,
 }
 
-/// The indexed rows, compared by identity, so the memo that holds them
-/// hands a new value on only when the data handed back a new `Rc`.
-struct IndexedRows<T, K>(Rc<[IndexedRow<T, K>]>);
+struct IndexedRows<T, K> {
+    items: Rc<[IndexedRow<T, K>]>,
+    positions: OnceCell<HashMap<K, usize>>,
+}
 
-impl<T, K> PartialEq for IndexedRows<T, K> {
+impl<T, K: Eq + Hash + Clone> IndexedRows<T, K> {
+    fn position(&self, key: &K, hint: usize) -> Option<usize> {
+        if self.items.get(hint).is_some_and(|row| &row.key == key) {
+            return Some(hint);
+        }
+        self.positions
+            .get_or_init(|| {
+                self.items
+                    .iter()
+                    .map(|row| (row.key.clone(), row.index))
+                    .collect()
+            })
+            .get(key)
+            .copied()
+    }
+}
+
+struct RowOrder<T, K>(Rc<IndexedRows<T, K>>);
+
+impl<T, K> PartialEq for RowOrder<T, K> {
     fn eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
     }

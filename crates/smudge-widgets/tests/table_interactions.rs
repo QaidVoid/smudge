@@ -4,12 +4,12 @@
 //! key, the keyboard that moves the focus and reveals a row far down the
 //! table, and the one Tab stop the rows collapse into.
 
-use std::cell::RefCell;
-use std::collections::HashSet;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use smudge_core::geometry::{Point, Rect};
-use smudge_core::input::{InputEvent, Key, Modifiers};
+use smudge_core::input::{Handled, InputEvent, Key, Modifiers};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode, SortDirection};
 use smudge_core::style::{Align, px};
@@ -494,6 +494,210 @@ fn a_press_on_a_sortable_header_cycles_the_sort_and_reports_it() {
 }
 
 #[test]
+fn an_unused_header_strip_does_not_intercept_the_parents_press() {
+    TextSystem::bundled_only().install();
+    let clicks = Rc::new(Cell::new(0));
+    let sort = Rc::new(RefCell::new(None));
+    let mut harness = Harness::new(300.0, 220.0, 1.0, {
+        let clicks = clicks.clone();
+        let sort = sort.clone();
+        move || {
+            let view = table(
+                [Column::new("Name", 180.0, 80.0, Align::Start, true)],
+                || Rc::from([1u64]),
+                |row| *row,
+                |row, _| label(format!("Item {row}")),
+            )
+            .width(px(300.0))
+            .height(px(200.0));
+            *sort.borrow_mut() = Some(view.sort());
+            panel()
+                .on_press(move || clicks.set(clicks.get() + 1))
+                .child(view)
+        }
+    });
+    harness.settle();
+    let sort = sort.borrow_mut().take().expect("mounted sort signal");
+
+    harness.click(Point { x: 240.0, y: 14.0 });
+    harness.settle();
+    assert_eq!(clicks.get(), 1);
+    assert_eq!(sort.get(), None);
+
+    harness.click(Point { x: 40.0, y: 14.0 });
+    harness.settle();
+    assert_eq!(clicks.get(), 1);
+    assert_eq!(sort.get(), Some((0, SortDirection::Ascending)));
+}
+
+#[test]
+fn a_focus_preserving_toolbar_press_keeps_a_pending_table_move() {
+    TextSystem::bundled_only().install();
+    let recorded = Rc::new(RefCell::new(Vec::new()));
+    let mut harness = Harness::new(300.0, 220.0, 1.0, {
+        let recorded = recorded.clone();
+        move || {
+            let view = table(
+                [Column::new("Name", 180.0, 80.0, Align::Start, false)],
+                || Rc::from([1u64, 2, 3]),
+                |row| *row,
+                |row, _| label(format!("Item {row}")),
+            )
+            .height(px(200.0))
+            .width(px(300.0));
+            let focused = view.focused();
+            panel()
+                .column()
+                .child(
+                    panel()
+                        .height(px(20.0))
+                        .width(px(100.0))
+                        .keeps_focus()
+                        .on_press(move || recorded.borrow_mut().push(focused.get())),
+                )
+                .child(view)
+        }
+    });
+    harness.settle();
+    click_item(&mut harness, 1, Modifiers::default());
+
+    harness.press_key(Key::ArrowDown);
+    harness.click(Point { x: 10.0, y: 10.0 });
+    assert_eq!(&*recorded.borrow(), &[Some(2)]);
+    harness.settle();
+    assert_eq!(focused_row_name(&mut harness).as_deref(), Some("Item 2"));
+}
+
+#[test]
+fn a_disabled_focus_gesture_observer_does_not_hide_enabled_ancestors() {
+    let received = Rc::new(Cell::new(0));
+    let disabled_received = Rc::new(Cell::new(0));
+    let mut harness = Harness::new(150.0, 100.0, 1.0, {
+        let received = received.clone();
+        let disabled_received = disabled_received.clone();
+        move || {
+            panel()
+                .on_pointer_focus_gesture(move || received.set(received.get() + 1))
+                .child(
+                    panel()
+                        .disabled(true)
+                        .on_pointer_focus_gesture(move || {
+                            disabled_received.set(disabled_received.get() + 1);
+                        })
+                        .child(
+                            panel()
+                                .width(px(50.0))
+                                .height(px(40.0))
+                                .role(Role::Button)
+                                .focusable(),
+                        ),
+                )
+        }
+    });
+    harness.settle();
+    let point = center(&with_role(&mut harness, Role::Button)[0]);
+    harness.click(point);
+    harness.settle();
+    assert!(with_role(&mut harness, Role::Button)[0].focused);
+    harness.click(point);
+    harness.click(Point { x: 120.0, y: 80.0 });
+    assert_eq!(received.get(), 2);
+    assert_eq!(disabled_received.get(), 0);
+}
+
+#[test]
+fn releasing_a_nonsortable_header_does_not_cancel_a_later_keyboard_move() {
+    let (mut harness, signals) = single_window();
+    let header_point = Point { x: 40.0, y: 14.0 };
+    harness.move_to(header_point);
+    harness.button_down(header_point);
+    harness.press_key(Key::Tab);
+    harness.settle();
+    assert_eq!(focused_row_name(&mut harness).as_deref(), Some("Item 0"));
+
+    harness.press_key(Key::ArrowDown);
+    harness.button_up(header_point);
+    assert_eq!(signals.focused.get(), Some(1));
+    harness.settle();
+    assert_eq!(focused_row_name(&mut harness).as_deref(), Some("Item 1"));
+    assert_eq!(signals.sort.get(), None);
+}
+
+#[test]
+fn primary_down_on_the_first_header_or_grip_supersedes_an_older_keyboard_move() {
+    for x in [40.0, 177.0] {
+        let (mut harness, signals) = single_window();
+        click_item(&mut harness, 0, Modifiers::default());
+        harness.press_key(Key::ArrowDown);
+        let point = Point { x, y: 14.0 };
+        harness.move_to(point);
+        harness.button_down(point);
+        harness.settle();
+        assert_eq!(focused_row_name(&mut harness), None);
+        assert_eq!(signals.focused.get(), None);
+        harness.button_up(point);
+    }
+}
+
+#[test]
+fn a_press_on_the_queued_row_keeps_its_public_focus_continuously() {
+    let ReorderedTable {
+        mut harness,
+        focused,
+        ..
+    } = reorderable_table(&[1, 2, 3], true);
+    click_item(&mut harness, 1, Modifiers::default());
+    let point = item_point(&mut harness, 2);
+    harness.press_key(Key::ArrowDown);
+    harness.click(point);
+    assert_eq!(focused.get(), Some(2));
+    harness.settle();
+    assert_eq!(focused_row_name(&mut harness).as_deref(), Some("Item 2"));
+}
+
+#[test]
+fn a_removed_row_is_not_republished_when_a_cell_cancels_navigation() {
+    let (mut harness, signals, rows) = table_with_focusable_cells(true);
+    rows.set(Rc::from((1..100).collect::<Vec<_>>()));
+    signals.focused.set(None);
+    harness.settle();
+    let point = cell_point(&mut harness, 1);
+    harness.click(point);
+    harness.settle();
+
+    harness.press_key(Key::End);
+    harness.click(point);
+    harness.settle();
+    assert!(with_role(&mut harness, Role::Button)[1].focused);
+    assert_eq!(signals.focused.get(), None);
+}
+
+#[test]
+fn page_up_keeps_the_current_row_visible_at_a_new_beginning() {
+    let ReorderedTable {
+        mut harness,
+        rows,
+        selection,
+        ..
+    } = reorderable_table(&(0..100).collect::<Vec<_>>(), true);
+    click_item(&mut harness, 0, Modifiers::default());
+    harness.press_key(Key::End);
+    harness.settle();
+    assert_eq!(focused_row_name(&mut harness).as_deref(), Some("Item 99"));
+
+    let mut order = (0..100).collect::<Vec<_>>();
+    order.swap(0, 99);
+    rows.set(Rc::from(order));
+    harness.press_key(Key::PageUp);
+    harness.settle();
+    assert_eq!(focused_row_name(&mut harness).as_deref(), Some("Item 99"));
+    assert_eq!(selection.get(), HashSet::from([0]));
+    harness.press_key(Key::Space);
+    harness.settle();
+    assert_eq!(selection.get(), HashSet::from([0, 99]));
+}
+
+#[test]
 fn a_press_selects_and_the_modifiers_extend_the_selection() {
     let (mut harness, signals) = interactions_window();
 
@@ -607,6 +811,921 @@ fn the_keyboard_moves_the_focus_and_extends_the_selection() {
         "a page is more than the rows the shift reached, {page}"
     );
     assert!(page < 50, "a page is the viewport, not the whole table");
+}
+
+struct ReorderedTable {
+    harness: Harness,
+    rows: TableRows,
+    selection: RwSignal<HashSet<u64>>,
+    focused: RwSignal<Option<u64>>,
+    constructions: Rc<RefCell<HashMap<u64, usize>>>,
+    key_reads: Rc<Cell<usize>>,
+}
+
+fn reorderable_table(items: &[u64], multiple: bool) -> ReorderedTable {
+    TextSystem::bundled_only().install();
+    let rows = TableRows::new(Rc::from(items));
+    let constructions = Rc::new(RefCell::new(HashMap::new()));
+    let key_reads = Rc::new(Cell::new(0));
+    let stash = Rc::new(RefCell::new(None));
+    let mut harness = Harness::new(300.0, 220.0, 1.0, {
+        let rows = rows.clone();
+        let constructions = constructions.clone();
+        let key_reads = key_reads.clone();
+        let stash = stash.clone();
+        move || {
+            let view = table(
+                [Column::new("Name", 180.0, 80.0, Align::Start, true)],
+                move || rows.get(),
+                move |item| {
+                    key_reads.set(key_reads.get() + 1);
+                    *item
+                },
+                move |item, _| {
+                    *constructions.borrow_mut().entry(*item).or_default() += 1;
+                    label(format!("Item {item}"))
+                },
+            )
+            .multiple(multiple)
+            .width(px(300.0))
+            .height(px(200.0));
+            *stash.borrow_mut() = Some((view.selection(), view.focused()));
+            view
+        }
+    });
+    harness.settle();
+    let (selection, focused) = stash.borrow_mut().take().expect("mounted table");
+    ReorderedTable {
+        harness,
+        rows,
+        selection,
+        focused,
+        constructions,
+        key_reads,
+    }
+}
+
+fn item_point(harness: &mut Harness, item: u64) -> Point {
+    let nodes = harness.app().semantics_nodes();
+    let name = format!("Item {item}");
+    let node = nodes
+        .iter()
+        .find(|node| node.role == Role::Row && cell_text(&nodes, node) == name)
+        .expect("requested row is mounted");
+    middle(node)
+}
+
+fn click_item(harness: &mut Harness, item: u64, modifiers: Modifiers) {
+    let point = item_point(harness, item);
+    hold(harness, modifiers);
+    harness.click(point);
+    release_modifiers(harness);
+    harness.settle();
+}
+
+#[test]
+fn down_and_shift_down_follow_the_sorted_order_of_retained_rows() {
+    let ReorderedTable {
+        mut harness,
+        rows,
+        selection,
+        focused,
+        constructions,
+        ..
+    } = reorderable_table(&[1, 2, 3], true);
+    click_item(&mut harness, 1, Modifiers::default());
+    rows.set(Rc::from([2, 1, 3]));
+    harness.settle();
+    assert_eq!(row_names(&mut harness), ["Item 2", "Item 1", "Item 3"]);
+    assert_eq!(
+        *constructions.borrow(),
+        HashMap::from([(1, 1), (2, 1), (3, 1)])
+    );
+
+    harness.press_key(Key::ArrowDown);
+    harness.settle();
+    assert_eq!(focused.get(), Some(3));
+    assert_eq!(focused_row_name(&mut harness).as_deref(), Some("Item 3"));
+
+    click_item(&mut harness, 1, Modifiers::default());
+    harness.press_key_with(Key::ArrowDown, shift());
+    harness.settle();
+    assert_eq!(focused.get(), Some(3));
+    assert_eq!(selection.get(), HashSet::from([1, 3]));
+    assert_eq!(selected_names(&mut harness), ["Item 1", "Item 3"]);
+    assert_eq!(
+        *constructions.borrow(),
+        HashMap::from([(1, 1), (2, 1), (3, 1)])
+    );
+}
+
+#[test]
+fn shift_press_uses_both_current_endpoints_in_the_sorted_table() {
+    let ReorderedTable {
+        mut harness,
+        rows,
+        selection,
+        constructions,
+        ..
+    } = reorderable_table(&[1, 2, 3], true);
+    click_item(&mut harness, 1, Modifiers::default());
+    rows.set(Rc::from([2, 3, 1]));
+    harness.settle();
+    click_item(&mut harness, 3, shift());
+    assert_eq!(selection.get(), HashSet::from([1, 3]));
+    assert_eq!(selected_names(&mut harness), ["Item 3", "Item 1"]);
+    assert_eq!(
+        *constructions.borrow(),
+        HashMap::from([(1, 1), (2, 1), (3, 1)])
+    );
+}
+
+#[test]
+fn keyboard_shift_extension_reanchors_when_its_original_row_is_removed() {
+    let ReorderedTable {
+        mut harness,
+        rows,
+        selection,
+        focused,
+        ..
+    } = reorderable_table(&[1, 2, 3, 4, 5, 6], true);
+    click_item(&mut harness, 1, Modifiers::default());
+    rows.set(Rc::from([2, 3, 4, 5, 6]));
+    selection.set(HashSet::from([5]));
+    focused.set(Some(2));
+    harness.settle();
+    harness.press_key_with(Key::ArrowDown, shift());
+    harness.settle();
+    assert_eq!(focused.get(), Some(3));
+    assert_eq!(selection.get(), HashSet::from([3, 5]));
+    harness.press_key_with(Key::End, shift());
+    harness.settle();
+    assert_eq!(focused.get(), Some(6));
+    assert_eq!(selection.get(), HashSet::from([3, 4, 5, 6]));
+    assert_eq!(
+        selected_names(&mut harness),
+        ["Item 3", "Item 4", "Item 5", "Item 6"]
+    );
+}
+
+#[test]
+fn pointer_shift_extension_reanchors_when_its_original_row_is_removed() {
+    let ReorderedTable {
+        mut harness,
+        rows,
+        selection,
+        ..
+    } = reorderable_table(&[1, 2, 3, 4, 5, 6], true);
+    click_item(&mut harness, 1, Modifiers::default());
+    rows.set(Rc::from([2, 3, 4, 5, 6]));
+    selection.set(HashSet::from([5]));
+    harness.settle();
+    click_item(&mut harness, 3, shift());
+    assert_eq!(selection.get(), HashSet::from([3, 5]));
+    click_item(&mut harness, 6, shift());
+    assert_eq!(selection.get(), HashSet::from([3, 4, 5, 6]));
+    assert_eq!(
+        selected_names(&mut harness),
+        ["Item 3", "Item 4", "Item 5", "Item 6"]
+    );
+}
+
+#[test]
+fn a_keyboard_move_reveals_its_key_when_the_sort_is_still_waiting_to_paint() {
+    let ReorderedTable {
+        mut harness,
+        rows,
+        selection,
+        ..
+    } = reorderable_table(&(0..100).collect::<Vec<_>>(), true);
+    click_item(&mut harness, 0, Modifiers::default());
+    let mut order = (0..100).collect::<Vec<_>>();
+    order.swap(0, 50);
+    order.swap(45, 90);
+    rows.set(Rc::from(order));
+
+    harness.press_key_with(Key::ArrowDown, shift());
+    harness.settle();
+    assert_eq!(selection.get(), HashSet::from([0, 51]));
+    assert_eq!(focused_row_name(&mut harness).as_deref(), Some("Item 51"));
+
+    harness.press_key(Key::Space);
+    harness.settle();
+    assert_eq!(selection.get(), HashSet::from([0]));
+}
+
+#[test]
+fn down_at_the_current_last_row_does_not_fall_back_to_mounted_order() {
+    for paint_first in [false, true] {
+        let ReorderedTable {
+            mut harness,
+            rows,
+            selection,
+            ..
+        } = reorderable_table(&[1, 2, 3], true);
+        click_item(&mut harness, 2, Modifiers::default());
+        rows.set(Rc::from([1, 3, 2]));
+        if paint_first {
+            harness.settle();
+        }
+        harness.press_key(Key::ArrowDown);
+        harness.settle();
+        assert_eq!(focused_row_name(&mut harness).as_deref(), Some("Item 2"));
+        assert_eq!(selection.get(), HashSet::from([2]));
+
+        harness.press_key_with(Key::ArrowUp, shift());
+        harness.settle();
+        assert_eq!(focused_row_name(&mut harness).as_deref(), Some("Item 3"));
+        assert_eq!(selection.get(), HashSet::from([2, 3]));
+    }
+}
+
+#[test]
+fn up_at_the_current_first_row_does_not_wrap_or_extend_the_selection() {
+    for paint_first in [false, true] {
+        let ReorderedTable {
+            mut harness,
+            rows,
+            selection,
+            ..
+        } = reorderable_table(&[1, 2, 3], true);
+        click_item(&mut harness, 2, Modifiers::default());
+        rows.set(Rc::from([2, 1, 3]));
+        if paint_first {
+            harness.settle();
+        }
+        harness.press_key_with(Key::ArrowUp, shift());
+        harness.settle();
+        assert_eq!(focused_row_name(&mut harness).as_deref(), Some("Item 2"));
+        assert_eq!(selection.get(), HashSet::from([2]));
+
+        harness.press_key_with(Key::ArrowDown, shift());
+        harness.settle();
+        assert_eq!(focused_row_name(&mut harness).as_deref(), Some("Item 1"));
+        assert_eq!(selection.get(), HashSet::from([1, 2]));
+    }
+}
+
+#[test]
+fn a_keyboard_edge_no_op_keeps_the_moved_last_row_in_focus() {
+    let ReorderedTable {
+        mut harness,
+        rows,
+        selection,
+        ..
+    } = reorderable_table(&(0..100).collect::<Vec<_>>(), true);
+    click_item(&mut harness, 3, Modifiers::default());
+    let mut order = (0..100).collect::<Vec<_>>();
+    order.swap(3, 99);
+    rows.set(Rc::from(order));
+    harness.press_key_with(Key::ArrowDown, shift());
+    harness.settle();
+    assert_eq!(focused_row_name(&mut harness).as_deref(), Some("Item 3"));
+    assert_eq!(selection.get(), HashSet::from([3]));
+    harness.press_key(Key::Space);
+    harness.settle();
+    assert!(selection.get().is_empty());
+}
+
+#[test]
+fn absolute_key_moves_reach_current_edges_when_the_source_row_was_removed() {
+    let actual = [Key::Home, Key::End].map(|action| {
+        let ReorderedTable {
+            mut harness,
+            rows,
+            selection,
+            ..
+        } = reorderable_table(&[1, 2, 3], true);
+        click_item(&mut harness, 2, Modifiers::default());
+        rows.set(Rc::from([3, 1]));
+        selection.set(HashSet::new());
+        harness.press_key_with(action, shift());
+        harness.settle();
+        (focused_row_name(&mut harness), selection.get())
+    });
+    assert_eq!(
+        actual,
+        [
+            (Some("Item 3".to_owned()), HashSet::from([3])),
+            (Some("Item 1".to_owned()), HashSet::from([1])),
+        ]
+    );
+}
+
+#[test]
+fn an_unrelated_key_does_not_read_the_pending_table_order() {
+    let ReorderedTable {
+        mut harness,
+        rows,
+        key_reads,
+        ..
+    } = reorderable_table(&[1, 2, 3], true);
+    click_item(&mut harness, 1, Modifiers::default());
+    rows.set(Rc::from([2, 1, 3]));
+    let before = key_reads.get();
+    harness.press_key(Key::Escape);
+    assert_eq!(key_reads.get(), before);
+    harness.settle();
+    assert_eq!(row_names(&mut harness), ["Item 2", "Item 1", "Item 3"]);
+}
+
+#[test]
+fn a_relative_move_cannot_navigate_from_a_withdrawn_source_row() {
+    let ReorderedTable {
+        mut harness,
+        rows,
+        focused,
+        selection,
+        ..
+    } = reorderable_table(&[1, 2, 3], true);
+    click_item(&mut harness, 2, Modifiers::default());
+    rows.set(Rc::from([3, 1]));
+    harness.press_key(Key::ArrowDown);
+    assert_eq!(focused.get(), Some(2));
+    harness.settle();
+    assert_eq!(selection.get(), HashSet::from([2]));
+}
+
+#[test]
+fn queued_keyboard_moves_start_at_the_pending_keyboard_destination() {
+    for space_before_paint in [false, true] {
+        let ReorderedTable {
+            mut harness,
+            selection,
+            focused,
+            ..
+        } = reorderable_table(&(0..100).collect::<Vec<_>>(), true);
+        click_item(&mut harness, 0, Modifiers::default());
+        harness.press_key(Key::End);
+        harness.press_key(Key::ArrowUp);
+        if space_before_paint {
+            harness.press_key(Key::Space);
+        }
+        harness.settle();
+        assert_eq!(focused_row_name(&mut harness).as_deref(), Some("Item 98"));
+        assert_eq!(focused.get(), Some(98));
+
+        if !space_before_paint {
+            harness.press_key(Key::Space);
+            harness.settle();
+        }
+        assert_eq!(selection.get(), HashSet::from([0, 98]));
+    }
+}
+
+#[test]
+fn a_press_on_a_withdrawn_mounted_row_does_not_restore_its_focus_key() {
+    let ReorderedTable {
+        mut harness,
+        rows,
+        focused,
+        ..
+    } = reorderable_table(&[1, 2, 3], true);
+    click_item(&mut harness, 1, Modifiers::default());
+    let withdrawn = item_point(&mut harness, 1);
+    harness.press_key(Key::End);
+    assert_eq!(focused.get(), Some(3));
+
+    rows.set(Rc::from([2, 3]));
+    harness.click(withdrawn);
+    let published = focused.get();
+    harness.settle();
+    assert_eq!(published, None);
+    assert_eq!(focused.get(), None);
+    assert_eq!(focused_row_name(&mut harness), None);
+}
+
+#[test]
+fn a_press_on_a_different_withdrawn_row_does_not_publish_its_key() {
+    let results = [false, true].map(|queue_keyboard| {
+        let ReorderedTable {
+            mut harness,
+            rows,
+            focused,
+            ..
+        } = reorderable_table(&[1, 2, 3], true);
+        click_item(&mut harness, 1, Modifiers::default());
+        let withdrawn = item_point(&mut harness, 2);
+        if queue_keyboard {
+            harness.press_key(Key::End);
+            assert_eq!(focused.get(), Some(3));
+        }
+
+        rows.set(Rc::from([1, 3]));
+        harness.click(withdrawn);
+        let published = focused.get();
+        harness.settle();
+        (published, focused.get(), focused_row_name(&mut harness))
+    });
+    assert_eq!(results, [(Some(1), Some(1), None), (None, None, None)]);
+}
+
+#[test]
+fn a_removed_pending_row_does_not_swallow_queued_shift_moves() {
+    let ReorderedTable {
+        mut harness,
+        rows,
+        focused,
+        selection,
+        ..
+    } = reorderable_table(&[1, 2, 3, 4], true);
+    click_item(&mut harness, 1, Modifiers::default());
+    harness.press_key(Key::ArrowDown);
+    assert_eq!(focused.get(), Some(2));
+    rows.set(Rc::from([1, 3, 4]));
+    selection.set(HashSet::new());
+
+    harness.press_key_with(Key::ArrowDown, shift());
+    let first = (focused.get(), selection.get());
+    harness.press_key_with(Key::ArrowDown, shift());
+    harness.settle();
+    assert_eq!(first, (Some(3), HashSet::from([3])));
+    assert_eq!(focused.get(), Some(4));
+    assert_eq!(focused_row_name(&mut harness).as_deref(), Some("Item 4"));
+    assert_eq!(selection.get(), HashSet::from([3, 4]));
+}
+
+#[test]
+fn space_uses_live_focus_when_the_pending_row_disappears() {
+    let ReorderedTable {
+        mut harness,
+        rows,
+        focused,
+        selection,
+        ..
+    } = reorderable_table(&[1, 2, 3], true);
+    click_item(&mut harness, 1, Modifiers::default());
+    harness.press_key(Key::ArrowDown);
+    assert_eq!(focused.get(), Some(2));
+    rows.set(Rc::from([1, 3]));
+
+    harness.press_key(Key::Space);
+    harness.settle();
+    assert!(selection.get().is_empty());
+    assert_eq!(focused.get(), Some(1));
+    assert_eq!(focused_row_name(&mut harness).as_deref(), Some("Item 1"));
+}
+
+#[test]
+fn a_press_on_the_same_row_supersedes_queued_navigation() {
+    let actual = [
+        (Key::Space, Modifiers::default()),
+        (Key::ArrowDown, shift()),
+    ]
+    .map(|(key, modifiers)| {
+        let ReorderedTable {
+            mut harness,
+            rows,
+            selection,
+            focused,
+            ..
+        } = reorderable_table(&[1, 2, 3], true);
+        click_item(&mut harness, 1, Modifiers::default());
+        rows.set(Rc::from([1, 3, 2]));
+        harness.settle();
+        let point = item_point(&mut harness, 1);
+        harness.press_key(Key::ArrowDown);
+        harness.click(point);
+        harness.press_key_with(key, modifiers);
+        harness.settle();
+        (
+            focused_row_name(&mut harness),
+            focused.get(),
+            selection.get(),
+        )
+    });
+    assert_eq!(
+        actual,
+        [
+            (Some("Item 1".to_owned()), Some(1), HashSet::new()),
+            (Some("Item 3".to_owned()), Some(3), HashSet::from([1, 3])),
+        ]
+    );
+}
+
+#[test]
+fn a_press_on_another_mounted_row_drops_an_old_offscreen_reveal() {
+    let ReorderedTable {
+        mut harness,
+        focused,
+        selection,
+        ..
+    } = reorderable_table(&(0..100).collect::<Vec<_>>(), true);
+    click_item(&mut harness, 0, Modifiers::default());
+    let point = item_point(&mut harness, 2);
+    harness.press_key(Key::End);
+    harness.click(point);
+    harness.settle();
+    assert_eq!(focused_row_name(&mut harness).as_deref(), Some("Item 2"));
+    assert_eq!(focused.get(), Some(2));
+    assert_eq!(selection.get(), HashSet::from([2]));
+}
+
+fn table_with_focusable_cells(claims_press: bool) -> (Harness, Signals, TableRows) {
+    TextSystem::bundled_only().install();
+    let stash = Rc::new(RefCell::new(None));
+    let rows = TableRows::new(Rc::from((0..100).collect::<Vec<_>>()));
+    let mut harness = Harness::new(300.0, 220.0, 1.0, {
+        let stash = stash.clone();
+        let rows = rows.clone();
+        move || {
+            let view = table(
+                [
+                    Column::new("Cell", 180.0, 80.0, Align::Start, false),
+                    Column::new("Other", 80.0, 40.0, Align::Start, false),
+                ],
+                move || rows.get(),
+                |item| *item,
+                move |item, column| {
+                    if column == 1 {
+                        return label("Other");
+                    }
+                    let cell = label(format!("Cell {item}")).role(Role::Button).focusable();
+                    if claims_press {
+                        cell.on_button_down(|_| Handled::Yes)
+                    } else {
+                        cell
+                    }
+                },
+            )
+            .multiple(true)
+            .width(px(300.0))
+            .height(px(200.0));
+            *stash.borrow_mut() = Some(Signals {
+                widths: view.widths(),
+                sort: view.sort(),
+                selection: view.selection(),
+                focused: view.focused(),
+            });
+            view
+        }
+    });
+    let signals = stash.borrow_mut().take().expect("mounted table signals");
+    harness.settle();
+    signals.focused.set(Some(0));
+    harness.settle();
+    assert_eq!(focused_row_name(&mut harness).as_deref(), Some("Cell 0"));
+    (harness, signals, rows)
+}
+
+fn cell_point(harness: &mut Harness, index: usize) -> Point {
+    let button = with_role(harness, Role::Button)[index].bounds;
+    Point {
+        x: (button.x0 + button.x1) / 2.0,
+        y: (button.y0 + button.y1) / 2.0,
+    }
+}
+
+#[test]
+fn queued_keys_bubbled_from_a_cell_use_the_current_pending_row() {
+    let (mut harness, signals, rows) = table_with_focusable_cells(true);
+    let point = cell_point(&mut harness, 2);
+    harness.click(point);
+    harness.settle();
+    assert!(with_role(&mut harness, Role::Button)[2].focused);
+    let mut order = (0..100).collect::<Vec<_>>();
+    order.swap(1, 2);
+    rows.set(Rc::from(order));
+
+    harness.press_key(Key::End);
+    harness.press_key_with(Key::ArrowUp, shift());
+    harness.press_key(Key::Space);
+    harness.settle();
+    assert_eq!(signals.focused.get(), Some(98));
+    assert_eq!(focused_row_name(&mut harness).as_deref(), Some("Cell 98"));
+    assert_eq!(signals.selection.get(), HashSet::from([99]));
+}
+
+type FocusHistory = Rc<RefCell<Vec<Option<u64>>>>;
+
+fn table_with_preserving_controls() -> (Harness, Signals, FocusHistory) {
+    TextSystem::bundled_only().install();
+    let stash = Rc::new(RefCell::new(None));
+    let recorded = Rc::new(RefCell::new(Vec::new()));
+    let mut harness = Harness::new(300.0, 250.0, 1.0, {
+        let stash = stash.clone();
+        let recorded = recorded.clone();
+        move || {
+            let cell_stash: Rc<RefCell<Option<RwSignal<Option<u64>>>>> =
+                Rc::new(RefCell::new(None));
+            let cell_focus = cell_stash.clone();
+            let view = table(
+                [
+                    Column::new("Cell", 180.0, 80.0, Align::Start, false),
+                    Column::new("Plain", 80.0, 40.0, Align::Start, false),
+                ],
+                || Rc::from([1u64, 2, 3]),
+                |item| *item,
+                move |item, column| {
+                    if column == 1 {
+                        return panel().child(label("Plain"));
+                    }
+                    let cell_focus = cell_focus.clone();
+                    let recorded = recorded.clone();
+                    panel()
+                        .row()
+                        .child(
+                            label(format!("Cell {item}"))
+                                .role(Role::TextInput)
+                                .focusable()
+                                .on_button_down(|_| Handled::Yes),
+                        )
+                        .child(
+                            label(format!("Action {item}"))
+                                .role(Role::Button)
+                                .keeps_focus()
+                                .on_button_down(|_| Handled::Yes)
+                                .on_press(move || {
+                                    let focus = cell_focus.borrow();
+                                    recorded.borrow_mut().push(
+                                        focus.as_ref().expect("mounted table focus signal").get(),
+                                    );
+                                }),
+                        )
+                },
+            )
+            .multiple(true)
+            .height(px(200.0))
+            .width(px(300.0));
+            *cell_stash.borrow_mut() = Some(view.focused());
+            *stash.borrow_mut() = Some(Signals {
+                widths: view.widths(),
+                sort: view.sort(),
+                selection: view.selection(),
+                focused: view.focused(),
+            });
+            panel().column().child(view).child(
+                label("Outside")
+                    .width(px(100.0))
+                    .height(px(24.0))
+                    .role(Role::TextInput)
+                    .focusable(),
+            )
+        }
+    });
+    harness.settle();
+    let signals = stash.borrow_mut().take().expect("mounted table signals");
+    (harness, signals, recorded)
+}
+
+fn center(node: &SemanticsNode) -> Point {
+    let bounds = node.bounds;
+    Point {
+        x: (bounds.x0 + bounds.x1) / 2.0,
+        y: (bounds.y0 + bounds.y1) / 2.0,
+    }
+}
+
+#[test]
+fn a_focus_preserving_cell_action_keeps_queued_table_navigation() {
+    let actual = [false, true].map(|from_cell| {
+        let (mut harness, signals, recorded) = table_with_preserving_controls();
+        let first = with_role(&mut harness, Role::Row)[0].bounds;
+        let point = if from_cell {
+            center(&with_role(&mut harness, Role::TextInput)[0])
+        } else {
+            Point {
+                x: 230.0,
+                y: first.y0 + 10.0,
+            }
+        };
+        harness.click(point);
+        harness.settle();
+        if from_cell {
+            assert!(with_role(&mut harness, Role::TextInput)[0].focused);
+        } else {
+            assert!(with_role(&mut harness, Role::Row)[0].focused);
+        }
+        harness.press_key(Key::ArrowDown);
+        let action = center(&with_role(&mut harness, Role::Button)[0]);
+        harness.click(action);
+        let seen = recorded.borrow().clone();
+        harness.settle();
+        (
+            seen,
+            signals.focused.get(),
+            with_role(&mut harness, Role::Row)[1].focused,
+        )
+    });
+    assert_eq!(
+        actual,
+        [
+            (vec![Some(2)], Some(2), true),
+            (vec![Some(2)], Some(2), true)
+        ]
+    );
+}
+
+#[test]
+fn a_press_outside_the_table_can_move_focus_away_from_the_queued_cell() {
+    let (mut harness, signals, _) = table_with_preserving_controls();
+    let inputs = with_role(&mut harness, Role::TextInput);
+    harness.click(center(&inputs[0]));
+    harness.settle();
+    assert!(with_role(&mut harness, Role::TextInput)[0].focused);
+    harness.press_key(Key::End);
+    assert_eq!(signals.focused.get(), Some(3));
+    harness.click(center(inputs.last().expect("outside input")));
+    harness.settle();
+    assert_eq!(signals.focused.get(), None);
+    assert!(
+        with_role(&mut harness, Role::TextInput)
+            .last()
+            .expect("outside input")
+            .focused
+    );
+}
+
+#[test]
+fn the_unused_header_space_keeps_the_tables_hover_style() {
+    let (mut harness, _) = single_window();
+    harness.app().add_stylesheet(Stylesheet::parse(
+        "hover.css",
+        "table-header { background: transparent; } table:hover { background: #123456; }",
+    ));
+    harness.move_to(Point { x: 290.0, y: 215.0 });
+    harness.settle();
+    assert_ne!(harness.pixel(240, 14), Some([0x12, 0x34, 0x56, 0xff]));
+    harness.move_to(Point { x: 240.0, y: 14.0 });
+    harness.settle();
+    assert_eq!(harness.pixel(240, 14), Some([0x12, 0x34, 0x56, 0xff]));
+}
+
+#[test]
+fn a_focusable_cell_press_does_not_restore_the_pending_row_focus() {
+    let (mut harness, signals, _) = table_with_focusable_cells(false);
+    let point = cell_point(&mut harness, 0);
+    harness.press_key(Key::End);
+    harness.click(point);
+    harness.settle();
+    assert!(with_role(&mut harness, Role::Button)[0].focused);
+    assert_eq!(signals.focused.get(), None);
+}
+
+#[test]
+fn a_focusable_cell_press_supersedes_pending_focus_on_the_active_row() {
+    let (mut harness, signals, _) = table_with_focusable_cells(false);
+    let point = cell_point(&mut harness, 0);
+    harness.press_key(Key::ArrowDown);
+    harness.press_key(Key::ArrowUp);
+    harness.click(point);
+    harness.settle();
+    assert!(with_role(&mut harness, Role::Button)[0].focused);
+    assert_eq!(signals.focused.get(), None);
+}
+
+#[test]
+fn a_cell_that_claims_its_press_supersedes_the_pending_keyboard_destination() {
+    for press_space in [true, false] {
+        let (mut harness, signals, _) = table_with_focusable_cells(true);
+        let point = cell_point(&mut harness, 2);
+        harness.press_key(Key::End);
+        harness.click(point);
+        if press_space {
+            harness.press_key(Key::Space);
+        }
+        harness.settle();
+        let expected = if press_space {
+            HashSet::from([2])
+        } else {
+            HashSet::new()
+        };
+        assert_eq!(signals.selection.get(), expected);
+        assert!(with_role(&mut harness, Role::Button)[2].focused);
+        assert_eq!(signals.focused.get(), None);
+    }
+}
+
+#[test]
+fn a_second_press_before_paint_does_not_leave_an_internal_focus_echo() {
+    let (mut harness, signals, _) = table_with_focusable_cells(true);
+    let button = cell_point(&mut harness, 1);
+    let plain = Point {
+        x: 235.0,
+        y: button.y,
+    };
+    harness.press_key(Key::ArrowDown);
+    harness.click(plain);
+    assert_eq!(signals.focused.get(), Some(1));
+    harness.click(button);
+    assert_eq!(signals.focused.get(), None);
+
+    harness.settle();
+    assert!(with_role(&mut harness, Role::Button)[1].focused);
+    assert_eq!(signals.focused.get(), None);
+}
+
+#[test]
+fn an_empty_table_does_not_replay_a_previously_queued_keyboard_reveal() {
+    let ReorderedTable {
+        mut harness,
+        rows,
+        focused,
+        ..
+    } = reorderable_table(&(0..100).collect::<Vec<_>>(), true);
+    click_item(&mut harness, 0, Modifiers::default());
+    harness.press_key(Key::End);
+    rows.set(Rc::from([]));
+    harness.settle();
+    assert!(row_names(&mut harness).is_empty());
+
+    focused.set(None);
+    rows.set(Rc::from((0..100).collect::<Vec<_>>()));
+    harness.settle();
+    let shown = row_names(&mut harness);
+    assert_eq!(shown.first().map(String::as_str), Some("Item 0"));
+    assert!(!shown.iter().any(|name| name == "Item 99"));
+}
+
+#[test]
+fn space_anchors_the_current_position_of_a_moved_row() {
+    let ReorderedTable {
+        mut harness,
+        rows,
+        selection,
+        focused,
+        ..
+    } = reorderable_table(&[1, 2, 3, 4], true);
+    click_item(&mut harness, 4, Modifiers::default());
+    rows.set(Rc::from([2, 1, 3, 4]));
+    focused.set(Some(1));
+    harness.settle();
+    assert_eq!(focused_row_name(&mut harness).as_deref(), Some("Item 1"));
+    harness.press_key(Key::Space);
+    harness.settle();
+    assert_eq!(selection.get(), HashSet::from([1, 4]));
+    click_item(&mut harness, 4, shift());
+    assert_eq!(selection.get(), HashSet::from([1, 3, 4]));
+    assert_eq!(selected_names(&mut harness), ["Item 1", "Item 3", "Item 4"]);
+}
+
+#[test]
+fn navigation_and_selection_controls_survive_a_sort() {
+    let ReorderedTable {
+        mut harness,
+        rows,
+        selection,
+        focused,
+        ..
+    } = reorderable_table(&(0..20).collect::<Vec<_>>(), true);
+    let mut ordered: Vec<_> = (0..20).collect();
+    ordered.swap(0, 1);
+    ordered.swap(7, 8);
+    rows.set(Rc::from(ordered));
+    harness.settle();
+    click_item(&mut harness, 0, Modifiers::default());
+    harness.press_key(Key::PageDown);
+    harness.settle();
+    assert_eq!(focused.get(), Some(8));
+    harness.press_key(Key::PageUp);
+    harness.settle();
+    assert_eq!(focused.get(), Some(0));
+
+    click_item(
+        &mut harness,
+        2,
+        Modifiers {
+            control: !cfg!(target_os = "macos"),
+            meta: cfg!(target_os = "macos"),
+            ..Modifiers::default()
+        },
+    );
+    assert_eq!(selection.get(), HashSet::from([0, 2]));
+    harness.press_key(Key::Space);
+    harness.settle();
+    assert_eq!(selection.get(), HashSet::from([0]));
+
+    harness.press_key(Key::End);
+    harness.settle();
+    assert_eq!(focused.get(), Some(19));
+    harness.press_key(Key::Home);
+    harness.settle();
+    assert_eq!(focused.get(), Some(1));
+    assert_eq!(selection.get(), HashSet::from([0]));
+}
+
+#[test]
+fn keyboard_selection_stays_single_in_the_reordered_table() {
+    let ReorderedTable {
+        mut harness,
+        rows,
+        selection,
+        focused,
+        ..
+    } = reorderable_table(&[1, 2, 3], false);
+    click_item(&mut harness, 1, Modifiers::default());
+    rows.set(Rc::from([2, 1, 3]));
+    harness.settle();
+    harness.press_key_with(Key::ArrowDown, shift());
+    harness.settle();
+    assert_eq!(focused.get(), Some(3));
+    assert_eq!(selection.get(), HashSet::from([1]));
+    harness.press_key(Key::Space);
+    harness.settle();
+    assert_eq!(selection.get(), HashSet::from([3]));
+    harness.press_key(Key::Space);
+    harness.settle();
+    assert!(selection.get().is_empty());
 }
 
 #[test]

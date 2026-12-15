@@ -325,6 +325,8 @@ pub(crate) struct Watchers {
     pub(crate) pointer_cancel: Option<Box<dyn FnMut()>>,
     /// Whether a descendant press can focus this node as a fallback.
     pub(crate) focus_on_descendant_press: bool,
+    /// Observes a primary focus gesture from the previous focus chain.
+    pub(crate) pointer_focus_gesture: Option<Box<dyn FnMut()>>,
     /// Runs for keys that no ordinary handler took in this focus chain.
     pub(crate) on_unhandled_key: Option<KeyHandler>,
     /// Runs for keys travelling down to the focused node before they
@@ -580,6 +582,7 @@ impl WidgetTree {
                 .is_some_and(|node| node.interaction.has(Interaction::KEEPS_FOCUS))
         });
         if !outside_trap && !keeps_focus {
+            let previous = self.focused();
             let focus = target.and_then(|id| self.press_focus_target(id));
             self.set_focus(focus);
             // A press is a focus gesture, so it also ends the reach of a
@@ -588,6 +591,7 @@ impl WidgetTree {
             // lands on the node that move focused.
             self.stale_focus = None;
             self.reveal_focus = false;
+            self.run_pointer_focus_gesture(previous);
         }
         self.drag_left();
         self.end_drag();
@@ -1335,6 +1339,36 @@ impl WidgetTree {
                     }
                 }
             });
+        }
+    }
+
+    /// Delivers the gesture from the previously focused node up through its
+    /// ancestors, including hosts of overlays.
+    fn run_pointer_focus_gesture(&mut self, mut next: Option<WidgetId>) {
+        while let Some(id) = next {
+            let Some(node) = self.nodes.get(id) else {
+                return;
+            };
+            next = node.parent;
+            if node
+                .handlers
+                .watchers
+                .as_deref()
+                .is_some_and(|watchers| watchers.pointer_focus_gesture.is_some())
+                && self.hears(id)
+                && let Some(owner) = self.owner(id).cloned()
+            {
+                owner.with(|| {
+                    if let Some(handler) = self
+                        .nodes
+                        .get_mut(id)
+                        .and_then(|node| node.handlers.watchers.as_deref_mut())
+                        .and_then(|watchers| watchers.pointer_focus_gesture.as_mut())
+                    {
+                        handler();
+                    }
+                });
+            }
         }
     }
 

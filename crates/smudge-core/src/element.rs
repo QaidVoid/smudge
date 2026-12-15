@@ -3957,6 +3957,18 @@ impl<W: Widget> Element<W> {
         self
     }
 
+    /// Runs after a primary press resolves keyboard focus if this node or a
+    /// descendant held focus before the press. It also runs when the focus
+    /// stays on the same node.
+    ///
+    /// A press on a target with [`Self::keeps_focus`] or outside the active
+    /// focus trap does not run the handler. The handler does not affect hit testing.
+    pub fn on_pointer_focus_gesture(mut self, handler: impl FnMut() + 'static) -> Self {
+        let watchers = self.handlers.watchers.get_or_insert_with(Default::default);
+        watchers.pointer_focus_gesture = Some(Box::new(crate::hot::wrap_mut(handler)));
+        self
+    }
+
     /// Locks the pointer to the window while `locked` reads `true`, for a
     /// view that flies a camera or drags a value past the window's edge.
     ///
