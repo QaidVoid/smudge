@@ -19,7 +19,7 @@ counts, and on the window backend the present's statistics.
 | `s6` | A 100,000-row virtual list, scrolled one row height per frame | 1280 by 800 | The mounted window of a fixed-height list moving through a long list |
 | `s7` | A 100,000-row keyed list of heights between 20 and 200 pixels, started from a 110-pixel estimate, scrolled one average row height per frame for 150 frames down and 150 up, then following its end while one row is appended per frame for 150 frames | 1280 by 800 | The keyed list measuring rows and re-aiming its anchor while its mounted window moves, then taking appends while it follows. Run it with `--frames 420`, which with the default warmup covers all three phases |
 | `s8` | A markdown transcript of seeded paragraphs, lists and code fences, 300 blocks long, grown to 1,000 blocks at frame 150 and to 3,000 at frame 300, with 20 bytes streamed into its last paragraph every frame and a new paragraph every tenth | 1280 by 800 | Whether a streamed token costs the same at every transcript length: only the open block parses and lays out, and the view follows its end. Its `latency_us` runs from the push, so it covers the parse as well as the frame. Run it with `--frames 420`, which with the default warmup covers all three lengths |
-| `s9` | One text field, emptied and focused by a scripted click at the start of each repeat, given one keystroke per frame | 1280 by 800 | Input latency: the time from an event to the pixel it changes |
+| `s9` | One text field, emptied and focused by a scripted click at the start of each repeat, given one keystroke per frame | 1280 by 800 | Input latency: from the first event dispatch through rendering or window submission |
 | `s10` | The label grid with changing text of alternating widths, in the same font | 1280 by 800 | Text layout and reflow as every label changes width |
 | `s11` | The label grid with fixed text and alternating text colors | 1280 by 800 | Repainting glyphs without text layout |
 | `s12` | The label grid with just the first label alternating widths | 1280 by 800 | Reflow and the cost of laying out unchanged siblings after one edit |
@@ -34,8 +34,10 @@ Repeats replay the same frame sequence. In a window run, `s16` carries the
 boxes' colors into the next repeat so its first step still changes exactly
 50 boxes. The groups change in the same order on every repeat. The scenes
 that script input deliver every event through
-`App::handle_event`, the path a real event takes, and the scenes that
-measure `latency_us` mark when they injected their event.
+`App::handle_event`, the path a real event takes. The `s5` wheel and `s9`
+key or click start `latency_us` just before the first dispatch, after event
+preparation and any repeat reset. The click includes pointer movement,
+press and release. Streaming scenes still start their clock at the push.
 
 In headless runs, the first `s17` measurement with a shadow toggle is frame
 9 in the report's zero-based numbering. Warmup steps follow the same cadence
@@ -109,8 +111,9 @@ Each line is one JSON object, and `type` says which:
   `damage_us`, `raster_us`, `acquire_us` (the wait for a free window
   buffer), `present_us` (the copy and submission after it),
   `frame_total_us` (the sum of the phases without `acquire_us`, so CPU work
-  rather than waiting), `latency_us` (from a scripted event to the end of the
-  frame that shows it, on the scenes that inject one), damage rectangle and
+  rather than waiting), `latency_us` (from a scripted injection to the end
+  of headless rasterization or window submission, not physical scanout),
+  damage rectangle and
   pixel counts before and after merging, `raster_pixels` (distinct physical
   pixels drawn, including buffer age repairs but not presentation copies or a
   development overlay), `bytes_copied`, `allocations` (from immediately before the scene's step to the end of the

@@ -173,9 +173,8 @@ struct FrameRecord {
     raster_pixels: Option<u64>,
     /// What the present did, on the window backend.
     present: Option<PresentStats>,
-    /// How long the scripted event took from its injection to the end of the
-    /// frame, when the scene injected one: to the end of the raster on the
-    /// headless backend, and to the end of the present on the window backend.
+    /// The time from the scene's injection stamp to the end of rasterization
+    /// when headless or presentation submission in a window, not scanout.
     latency_us: Option<f64>,
     /// The width and height of the rendered surface in physical pixels.
     surface: (u32, u32),

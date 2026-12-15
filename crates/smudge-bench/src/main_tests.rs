@@ -385,6 +385,42 @@ fn a_one_frame_window_sample_observes_the_scene_click_not_startup() {
 }
 
 #[test]
+fn only_measured_injections_report_latency_on_either_backend() {
+    for (scene, has_latency) in [("s2", false), ("s5", true), ("s9", true)] {
+        let mut args = scripted_window_args(scene, 2);
+        args.warmup = 1;
+        let (window, _) = super::run_window_through(
+            &args,
+            super::allocations::count,
+            no_samples,
+            |_, build, mut before, mut after| {
+                let mut app = smudge_core::app::App::new(super::app_config(&args), build);
+                app.frame();
+                for step in 0..3 {
+                    before(step, &mut app);
+                    app.frame();
+                    assert_eq!(
+                        after(step, app.stats(), Some(synthetic_present(&app))).is_break(),
+                        step == 2
+                    );
+                }
+                Ok(())
+            },
+        )
+        .expect("synthetic window run");
+        args.backend = Backend::Headless;
+        let (headless, _) = super::run_headless(&args, 0).expect("offscreen CPU run");
+        for records in [&window[0].records, &headless.records] {
+            assert_eq!(records.len(), 2);
+            for (index, record) in records.iter().enumerate() {
+                assert_eq!(record.frame, index as u32);
+                assert_eq!(record.latency_us.is_some(), has_latency, "{scene}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_window_sample_excludes_startup_and_between_step_allocations() {
     let mut args = scripted_window_args("s2", 2);
     args.warmup = 1;

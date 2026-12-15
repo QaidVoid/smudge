@@ -262,6 +262,21 @@ impl Driver {
 /// the same scene state.
 pub(crate) type Shared = Rc<RefCell<Driver>>;
 
+fn dispatch_measured<const N: usize>(
+    driver: &Shared,
+    app: &mut App,
+    events: [InputEvent; N],
+    now: impl FnOnce() -> Instant,
+    mut dispatch: impl FnMut(&mut App, InputEvent),
+) {
+    let events = events.into_iter();
+    let start = now();
+    for event in events {
+        dispatch(app, event);
+    }
+    driver.borrow_mut().injected_at = Some(start);
+}
+
 /// One fixed scene: how to mount it and how to advance one frame.
 pub(crate) struct Scene {
     /// The key the command line selects the scene with.
@@ -728,15 +743,32 @@ fn mount_scroll(_driver: &mut Driver) -> Element<Panel> {
 /// The script scrolls down for [`SWEEP_FRAMES`] frames and back up for the
 /// same, from the top at the start of every repeat.
 fn step_scroll(driver: &Shared, app: &mut App, frame: u64) {
+    step_scroll_with(driver, app, frame, Instant::now, App::handle_event);
+}
+
+fn step_scroll_with(
+    driver: &Shared,
+    app: &mut App,
+    frame: u64,
+    now: impl FnOnce() -> Instant,
+    mut dispatch: impl FnMut(&mut App, InputEvent),
+) {
     if frame == 0 {
-        start_scroll_repeat(app, SCROLL_ROWS as f32 * ROW_HEIGHT);
+        for event in scroll_repeat_events(SCROLL_ROWS as f32 * ROW_HEIGHT) {
+            dispatch(app, event);
+        }
     }
     let down = (frame / SWEEP_FRAMES).is_multiple_of(2);
     let delta = if down { WHEEL_STEP } else { -WHEEL_STEP };
-    app.handle_event(InputEvent::Wheel {
-        delta: Point { x: 0.0, y: delta },
-    });
-    driver.borrow_mut().note_injection();
+    dispatch_measured(
+        driver,
+        app,
+        [InputEvent::Wheel {
+            delta: Point { x: 0.0, y: delta },
+        }],
+        now,
+        dispatch,
+    );
 }
 
 /// Mounts the fixed list scene: a hundred thousand rows of one height.
@@ -865,18 +897,26 @@ fn keyed_heights() -> Vec<f32> {
 /// mounts once, so without the rewind a repeat would start where the last
 /// one ended and show other rows.
 fn start_scroll_repeat(app: &mut App, distance: f32) {
-    app.handle_event(InputEvent::PointerMoved {
-        position: Point {
-            x: VIEWPORT.0 / 2.0,
-            y: VIEWPORT.1 / 2.0,
+    for event in scroll_repeat_events(distance) {
+        app.handle_event(event);
+    }
+}
+
+fn scroll_repeat_events(distance: f32) -> [InputEvent; 2] {
+    [
+        InputEvent::PointerMoved {
+            position: Point {
+                x: VIEWPORT.0 / 2.0,
+                y: VIEWPORT.1 / 2.0,
+            },
         },
-    });
-    app.handle_event(InputEvent::Wheel {
-        delta: Point {
-            x: 0.0,
-            y: -distance,
+        InputEvent::Wheel {
+            delta: Point {
+                x: 0.0,
+                y: -distance,
+            },
         },
-    });
+    ]
 }
 
 /// The transcript length, in blocks, of each phase of the transcript scene.
@@ -1315,25 +1355,48 @@ fn mount_input(driver: &mut Driver) -> Element<Panel> {
 /// stands for a keystroke, since a handler acts on the press and ignores the
 /// release.
 fn step_input(driver: &Shared, app: &mut App, frame: u64) {
+    step_input_with(driver, app, frame, Instant::now, App::handle_event);
+}
+
+fn step_input_with(
+    driver: &Shared,
+    app: &mut App,
+    frame: u64,
+    now: impl FnOnce() -> Instant,
+    dispatch: impl FnMut(&mut App, InputEvent),
+) {
     if frame == 0 {
         if let Some(set_text) = driver.borrow().texts.first() {
             set_text(String::new());
         }
-        app.handle_event(InputEvent::PointerMoved {
-            position: FIELD_POINT,
-        });
-        app.handle_event(InputEvent::PointerDown {
-            position: FIELD_POINT,
-            button: PointerButton::Primary,
-        });
-        app.handle_event(InputEvent::PointerUp {
-            position: FIELD_POINT,
-            button: PointerButton::Primary,
-        });
+        dispatch_measured(
+            driver,
+            app,
+            [
+                InputEvent::PointerMoved {
+                    position: FIELD_POINT,
+                },
+                InputEvent::PointerDown {
+                    position: FIELD_POINT,
+                    button: PointerButton::Primary,
+                },
+                InputEvent::PointerUp {
+                    position: FIELD_POINT,
+                    button: PointerButton::Primary,
+                },
+            ],
+            now,
+            dispatch,
+        );
     } else {
-        app.handle_event(InputEvent::Key(pressed_key(frame)));
+        dispatch_measured(
+            driver,
+            app,
+            [InputEvent::Key(pressed_key(frame))],
+            now,
+            dispatch,
+        );
     }
-    driver.borrow_mut().note_injection();
 }
 
 /// Returns the key press of one frame: the letters in cycling order.

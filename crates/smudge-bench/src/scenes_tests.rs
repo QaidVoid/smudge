@@ -1,5 +1,9 @@
 //! Checks the work benchmark scenes produce before rasterization.
 
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
 use smudge_core::app::{AppConfig, RepaintMode};
 use smudge_core::geometry::{Color, Rect};
 use smudge_core::paint::{DisplayItem, PaintOp};
@@ -8,7 +12,10 @@ use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::theme::ColorScheme;
 use smudge_core::theme::{ColorToken, Theme};
 
-use super::{App, LABELS, Scene, Shared};
+use super::{
+    App, FIELD_POINT, InputEvent, LABELS, PointerButton, Scene, Shared, WHEEL_STEP,
+    step_fixed_list, step_input_with, step_scroll_with,
+};
 
 fn mount(key: &str) -> (&'static Scene, Shared, App) {
     mount_with_warmup(key, 0)
@@ -191,6 +198,141 @@ fn settings_hover_advances_every_ten_frames_and_wraps() {
         assert_eq!(highlights[0].y0, row as f32 * 40.0);
         assert_eq!(highlights[0].height(), 40.0);
     }
+}
+
+fn synthetic_time(epoch: Instant, microseconds: &Cell<u64>) -> Instant {
+    epoch + Duration::from_micros(microseconds.get())
+}
+
+fn synthetic_latency(driver: &Shared, end: Instant) -> u128 {
+    let start = driver
+        .borrow_mut()
+        .take_injection()
+        .expect("the scripted event starts a sample");
+    end.duration_since(start).as_micros()
+}
+
+#[test]
+fn wheel_latency_includes_handling_but_not_repeat_rewind() {
+    for reset_cost in [0, 40] {
+        let (_, driver, mut app) = mount("s5");
+        let epoch = Instant::now();
+        let time = Cell::new(0);
+        let mut dispatched = 0;
+        step_scroll_with(
+            &driver,
+            &mut app,
+            0,
+            || synthetic_time(epoch, &time),
+            |app, event| {
+                let cost = match (&event, dispatched) {
+                    (InputEvent::PointerMoved { .. }, 0) => reset_cost,
+                    (InputEvent::Wheel { delta }, 1) if delta.y < 0.0 => reset_cost,
+                    (InputEvent::Wheel { delta }, 2) if delta.y == WHEEL_STEP => 13,
+                    unexpected => panic!("unexpected event: {unexpected:?}"),
+                };
+                dispatched += 1;
+                app.handle_event(event);
+                time.set(time.get() + cost);
+            },
+        );
+        assert_eq!(dispatched, 3);
+        app.frame();
+        time.set(time.get() + 7);
+        assert_eq!(synthetic_latency(&driver, synthetic_time(epoch, &time)), 20);
+        step_fixed_list(&driver, &mut app, 1);
+        assert!(driver.borrow_mut().take_injection().is_none());
+    }
+}
+
+#[test]
+fn click_latency_includes_all_three_events_but_not_clearing_the_field() {
+    for reset_cost in [0, 40] {
+        let (_, driver, mut app) = mount("s9");
+        let epoch = Instant::now();
+        let time = Rc::new(Cell::new(0));
+        let setter = driver.borrow_mut().texts.pop().expect("mounted field");
+        setter(String::from("previous repeat"));
+        app.frame();
+        let reset_time = time.clone();
+        driver.borrow_mut().register_text(Box::new(move |value| {
+            assert!(value.is_empty());
+            setter(value);
+            reset_time.set(reset_time.get() + reset_cost);
+        }));
+        let mut dispatched = 0;
+        step_input_with(
+            &driver,
+            &mut app,
+            0,
+            || synthetic_time(epoch, &time),
+            |app, event| {
+                let cost = match (&event, dispatched) {
+                    (InputEvent::PointerMoved { position }, 0) if *position == FIELD_POINT => 13,
+                    (
+                        InputEvent::PointerDown {
+                            position,
+                            button: PointerButton::Primary,
+                        },
+                        1,
+                    ) if *position == FIELD_POINT => 17,
+                    (
+                        InputEvent::PointerUp {
+                            position,
+                            button: PointerButton::Primary,
+                        },
+                        2,
+                    ) if *position == FIELD_POINT => 19,
+                    unexpected => panic!("unexpected event: {unexpected:?}"),
+                };
+                dispatched += 1;
+                app.handle_event(event);
+                time.set(time.get() + cost);
+            },
+        );
+        assert_eq!(dispatched, 3);
+        app.frame();
+        assert!(app.semantics_nodes().iter().any(|node| {
+            node.role == Role::TextInput && node.focused && node.value.as_deref() == Some("")
+        }));
+        time.set(time.get() + 7);
+        assert_eq!(synthetic_latency(&driver, synthetic_time(epoch, &time)), 56);
+    }
+}
+
+#[test]
+fn key_latency_includes_synchronous_press_handling() {
+    let (scene, driver, mut app) = mount("s9");
+    scene.step(&driver, &mut app, 0);
+    app.frame();
+    assert!(driver.borrow_mut().take_injection().is_some());
+    let epoch = Instant::now();
+    let time = Cell::new(40);
+    let mut dispatched = 0;
+    step_input_with(
+        &driver,
+        &mut app,
+        1,
+        || synthetic_time(epoch, &time),
+        |app, event| {
+            let InputEvent::Key(key) = &event else {
+                panic!("unexpected event: {event:?}");
+            };
+            assert!(key.pressed);
+            assert_eq!(key.text.as_deref(), Some("b"));
+            dispatched += 1;
+            app.handle_event(event);
+            time.set(time.get() + 13);
+        },
+    );
+    assert_eq!(dispatched, 1);
+    app.frame();
+    assert!(app.semantics_nodes().iter().any(|node| {
+        node.role == Role::TextInput && node.focused && node.value.as_deref() == Some("b")
+    }));
+    time.set(time.get() + 7);
+    assert_eq!(synthetic_latency(&driver, synthetic_time(epoch, &time)), 20);
+    assert!(driver.borrow_mut().take_injection().is_none());
 }
 
 #[test]
