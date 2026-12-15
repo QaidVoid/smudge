@@ -14,11 +14,12 @@ mod stats;
 
 use std::cell::{Cell, RefCell};
 use std::env;
-use std::fs::File;
-use std::io::{BufWriter, Write};
-use std::path::PathBuf;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufWriter, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use smudge_core::app::{App, AppConfig, FrameStats, RepaintMode};
@@ -204,23 +205,11 @@ fn main() -> ExitCode {
         Ok(Some(args)) => args,
         Ok(None) => return ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("smudge-bench: {message}");
-            eprintln!("{}", usage());
+            let _ = writeln!(io::stderr(), "smudge-bench: {message}");
+            let _ = writeln!(io::stderr(), "{}", usage());
             return ExitCode::FAILURE;
         }
     };
-
-    let file = match File::create(&args.out) {
-        Ok(file) => file,
-        Err(error) => {
-            eprintln!(
-                "smudge-bench: cannot create {}: {error}",
-                args.out.display()
-            );
-            return ExitCode::FAILURE;
-        }
-    };
-    let mut out = BufWriter::new(file);
 
     // The adapter the frames were drawn on, when the run had a GPU renderer.
     // Every repeat of a run draws on the same one, so the first is kept.
@@ -237,7 +226,7 @@ fn main() -> ExitCode {
                         runs.push(run);
                     }
                     Err(message) => {
-                        eprintln!("smudge-bench: {message}");
+                        let _ = writeln!(io::stderr(), "smudge-bench: {message}");
                         return ExitCode::FAILURE;
                     }
                 }
@@ -251,12 +240,156 @@ fn main() -> ExitCode {
                 runs
             }
             Err(error) => {
-                eprintln!("smudge-bench: the run failed: {error}");
+                let _ = writeln!(io::stderr(), "smudge-bench: the run failed: {error}");
                 return ExitCode::FAILURE;
             }
         },
     };
 
+    match publish_report(&args.out, |file| {
+        write_report(file, &args, repeat_runs, adapter_record.as_ref())
+    }) {
+        Ok(count) => {
+            let _ = writeln!(
+                io::stderr(),
+                "wrote {count} frames of scene {} to {}",
+                args.scene.key,
+                args.out.display(),
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            let _ = writeln!(io::stderr(), "smudge-bench: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn check_destination(path: &Path) -> io::Result<()> {
+    if let Some(name) = path.file_name().and_then(|name| name.to_str())
+        && let Some((pid, id)) = name
+            .trim_end_matches([' ', '.'])
+            .to_ascii_lowercase()
+            .strip_prefix(".smudge-bench-")
+            .and_then(|rest| rest.strip_suffix(".tmp"))
+            .and_then(|ids| ids.split_once('-'))
+        && [pid, id]
+            .iter()
+            .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(io::Error::other("name reserved for a report in progress"));
+    }
+
+    match path.symlink_metadata() {
+        Ok(meta) if !meta.is_file() => Err(io::Error::other(
+            "expected a regular file, refusing links and special files",
+        )),
+        Ok(meta) if meta.permissions().readonly() => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the report is read-only",
+        )),
+        Ok(_) => OpenOptions::new().write(true).open(path).map(drop),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(unix)]
+fn check_stage(file: &File, staged: &Path) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let owned = file.metadata()?;
+    let current = staged.symlink_metadata()?;
+    if (owned.dev(), owned.ino()) != (current.dev(), current.ino()) {
+        return Err(io::Error::other("the temporary report was replaced"));
+    }
+    Ok(())
+}
+
+/// Only a successful, flushed report may replace the previous directory entry.
+fn publish_report(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<usize>,
+) -> io::Result<usize> {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let with_path = |error: io::Error| {
+        io::Error::new(
+            error.kind(),
+            format!("cannot publish {}: {error}", path.display()),
+        )
+    };
+    check_destination(path).map_err(with_path)?;
+    let mut options = OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+    let (staged, mut file) = loop {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let staged = path.with_file_name(format!(".smudge-bench-{}-{id}.tmp", std::process::id()));
+        match options.open(&staged) {
+            Ok(file) => break (staged, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(with_path(error)),
+        }
+    };
+    let result = write(&mut file).and_then(|count| {
+        file.sync_data()?;
+        check_destination(path)?;
+        Ok(count)
+    });
+    #[cfg(windows)]
+    drop(file);
+    let result = result
+        .and_then(|count| {
+            #[cfg(unix)]
+            check_stage(&file, &staged)?;
+            fs::rename(&staged, path)?;
+            Ok(count)
+        })
+        .map_err(with_path);
+    if result.is_err() {
+        #[cfg(unix)]
+        if check_stage(&file, &staged).is_err() {
+            return result;
+        }
+        let _ = fs::remove_file(&staged);
+    }
+    result
+}
+
+fn write_report(
+    file: &mut dyn Write,
+    args: &Args,
+    repeat_runs: Vec<RepeatRun>,
+    adapter: Option<&AdapterRecord>,
+) -> io::Result<usize> {
+    for (repeat, run) in repeat_runs.iter().enumerate() {
+        if run.records.len() != args.frames as usize {
+            return Err(io::Error::other(format!(
+                "repeat {repeat}: expected {} frames, observed {}",
+                args.frames,
+                run.records.len(),
+            )));
+        }
+        for (frame, record) in run.records.iter().enumerate() {
+            if record.repeat as usize != repeat || record.frame as usize != frame {
+                return Err(io::Error::other(format!(
+                    "expected repeat {repeat} frame {frame}, observed repeat {} frame {}",
+                    record.repeat, record.frame,
+                )));
+            }
+        }
+    }
+    let expected = args.repeats as usize;
+    let observed = repeat_runs.len();
+    if observed != expected {
+        return Err(io::Error::other(format!(
+            "repeat {}: expected {expected} repeats, observed {observed}",
+            observed.min(expected),
+        )));
+    }
+    let mut out = BufWriter::new(file);
     let surface = repeat_runs
         .iter()
         .find_map(|run| run.records.first())
@@ -274,18 +407,12 @@ fn main() -> ExitCode {
         .flat_map(|run| &run.records)
         .any(|record| Some(record.surface) != surface);
     if resized {
-        eprintln!(
+        let _ = writeln!(
+            io::stderr(),
             "smudge-bench: the surface changed size during the run, so its frames are not comparable"
         );
     }
-    if let Err(error) = writeln!(
-        out,
-        "{}",
-        env_line(&args, surface, renderer, adapter_record.as_ref())
-    ) {
-        eprintln!("smudge-bench: cannot write the header: {error}");
-        return ExitCode::FAILURE;
-    }
+    writeln!(out, "{}", env_line(args, surface, renderer, adapter))?;
 
     let mut all_records = Vec::with_capacity(args.repeats as usize);
     // The frames whose work lies between a repeat's two samples. The headless
@@ -298,24 +425,11 @@ fn main() -> ExitCode {
     };
     for (repeat, run) in repeat_runs.into_iter().enumerate() {
         let repeat = repeat as u32;
-        if run.records.len() != args.frames as usize {
-            eprintln!(
-                "smudge-bench: repeat {repeat} recorded {} frames instead of {}",
-                run.records.len(),
-                args.frames,
-            );
-        }
-        if let Some(mount) = &run.mount
-            && let Err(error) = writeln!(out, "{}", mount_line(repeat, mount, run.start))
-        {
-            eprintln!("smudge-bench: cannot write a mount: {error}");
-            return ExitCode::FAILURE;
+        if let Some(mount) = &run.mount {
+            writeln!(out, "{}", mount_line(repeat, mount, run.start))?;
         }
         for record in &run.records {
-            if let Err(error) = writeln!(out, "{}", frame_line(record)) {
-                eprintln!("smudge-bench: cannot write a frame: {error}");
-                return ExitCode::FAILURE;
-            }
+            writeln!(out, "{}", frame_line(record))?;
         }
         let line = repeat_summary_line(
             repeat,
@@ -326,30 +440,14 @@ fn main() -> ExitCode {
             run.machine_start,
             run.machine_end,
         );
-        if let Err(error) = writeln!(out, "{line}") {
-            eprintln!("smudge-bench: cannot write a repeat summary: {error}");
-            return ExitCode::FAILURE;
-        }
+        writeln!(out, "{line}")?;
         all_records.push(run.records);
     }
 
     let pooled: Vec<FrameRecord> = all_records.into_iter().flatten().collect();
-    if let Err(error) = writeln!(out, "{}", pooled_summary_line(&pooled)) {
-        eprintln!("smudge-bench: cannot write the summary: {error}");
-        return ExitCode::FAILURE;
-    }
-    if let Err(error) = out.flush() {
-        eprintln!("smudge-bench: cannot finish the report: {error}");
-        return ExitCode::FAILURE;
-    }
-
-    eprintln!(
-        "wrote {} frames of scene {} to {}",
-        pooled.len(),
-        args.scene.key,
-        args.out.display(),
-    );
-    ExitCode::SUCCESS
+    writeln!(out, "{}", pooled_summary_line(&pooled))?;
+    out.flush()?;
+    Ok(pooled.len())
 }
 
 impl Args {

@@ -72,6 +72,26 @@ from the scene's viewport. Float the window or run headless when a fixed
 surface matters. The header records the surface the first measured frame
 rendered, and the bench warns when the surface changes size during a run.
 
+## Saving a report
+
+A report needs every requested repeat and all its measured frames in order.
+Closing a window early fails the run. A failed run leaves the previous report
+intact and a missing report absent.
+
+Use a writable directory and an output path that is absent or a writable
+regular file. The bench refuses symbolic links, directories and special files.
+It reserves names of the form `.smudge-bench-<pid>-<counter>.tmp` for work
+in progress. Both numbers are decimal. This check ignores ASCII case and
+trailing spaces or dots to cover filesystem aliases. Choose a different name
+for `--out`.
+
+The bench writes a temporary file beside the destination, flushes the buffer,
+syncs the file data and renames the file into place. Concurrent runs publish
+whole reports. The last successful rename wins. Existing readers and other
+hard links keep the old data. The new file is private to the owner on Unix.
+Use a directory you control. Replacement relies on the local filesystem
+and does not guarantee durability across a crash.
+
 ## Report shape
 
 Each line is one JSON object, and `type` says which:
