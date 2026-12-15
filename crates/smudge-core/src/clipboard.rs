@@ -44,6 +44,16 @@ pub trait Clipboard {
         self.set(text);
         true
     }
+
+    /// Writes `text` before the caller removes it from its source.
+    ///
+    /// Returns `true` only when the clipboard accepts the transfer now. A
+    /// deferred write that can still fail is not enough. The default calls
+    /// [`try_set`](Self::try_set), as for a synchronous clipboard. Backends
+    /// with deferred writes must override this method.
+    fn try_set_for_cut(&mut self, text: String) -> bool {
+        self.try_set(text)
+    }
 }
 
 /// A clipboard that keeps its text in memory.

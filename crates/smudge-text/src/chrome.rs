@@ -784,14 +784,17 @@ pub(crate) fn handle_clipboard(chrome: &InputChrome, action: ClipboardAction) ->
         return Handled::No;
     }
     match action {
-        ClipboardAction::Copy | ClipboardAction::Cut => {
-            let selected = chrome.editor.selected_text();
-            if action == ClipboardAction::Copy && chrome.editor.selection().is_empty() {
+        ClipboardAction::Copy => {
+            if chrome.editor.selection().is_empty() {
                 return Handled::No;
             }
-            if let Some(text) = selected
-                && clipboard::with(|slot| slot.try_set(text)) == Some(true)
-                && action == ClipboardAction::Cut
+            if let Some(text) = chrome.editor.selected_text() {
+                clipboard::with(|slot| slot.try_set(text));
+            }
+        }
+        ClipboardAction::Cut => {
+            if let Some(text) = chrome.editor.selected_text()
+                && clipboard::with(|slot| slot.try_set_for_cut(text)) == Some(true)
             {
                 chrome.editor.delete_selection();
                 chrome.touched();

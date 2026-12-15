@@ -59,6 +59,16 @@ impl Clipboard for BrowserClipboard {
     }
 
     fn try_set(&mut self, text: String) -> bool {
+        self.write(text, false)
+    }
+
+    fn try_set_for_cut(&mut self, text: String) -> bool {
+        self.write(text, true)
+    }
+}
+
+impl BrowserClipboard {
+    fn write(&self, text: String, cut: bool) -> bool {
         match self.fallback.try_borrow_mut() {
             Ok(mut fallback) => {
                 if let Some(memory) = fallback.as_mut() {
@@ -71,18 +81,22 @@ impl Clipboard for BrowserClipboard {
             return false;
         };
         let Some(transfer) = current.as_ref() else {
-            return write_text(&text);
+            return !cut && write_text(&text);
         };
-        if transfer.action == ClipboardAction::Paste || transfer.data.set_data(TEXT, &text).is_err()
+        if transfer.event.default_prevented()
+            || transfer.action == ClipboardAction::Paste
+            || (cut && transfer.action != ClipboardAction::Cut)
+            || transfer.data.set_data(TEXT, &text).is_err()
         {
+            return false;
+        }
+        if !matches!(transfer.data.get_data(TEXT), Ok(written) if written == text) {
             return false;
         }
         transfer.event.prevent_default();
         true
     }
-}
 
-impl BrowserClipboard {
     /// Observes bubbling clipboard events on the canvas's document.
     ///
     /// Accepts events from the canvas or the document body only while the

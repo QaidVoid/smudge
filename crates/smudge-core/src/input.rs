@@ -168,7 +168,8 @@ pub struct ButtonEvent {
 pub enum ClipboardAction {
     /// Copy the current selection.
     Copy,
-    /// Copy the current selection and remove it if the clipboard accepts it.
+    /// Copy the current selection and remove it only when the clipboard
+    /// [accepts the cut transfer](crate::clipboard::Clipboard::try_set_for_cut).
     Cut,
     /// Insert the text read from the clipboard.
     Paste,

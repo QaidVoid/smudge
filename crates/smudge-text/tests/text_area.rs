@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use smudge_core::clipboard::{Clipboard, MemoryClipboard};
 use smudge_core::geometry::{Color, Point, Rect};
-use smudge_core::input::{Handled, InputEvent, Key, Modifiers};
+use smudge_core::input::{ClipboardAction, Handled, InputEvent, Key, Modifiers};
 use smudge_core::reactive::RwSignal;
 use smudge_core::reactive::prelude::*;
 use smudge_core::semantics::Role;
@@ -102,6 +102,58 @@ fn enter_inserts_a_line_break_and_does_not_reach_a_parent() {
         "a key the area does not take still bubbles, so the parent was \
          listening"
     );
+}
+
+#[test]
+fn a_multiline_cut_never_deletes_text_on_a_deferred_copy_request() {
+    struct DeferredCopy(Rc<Cell<u32>>);
+
+    impl Clipboard for DeferredCopy {
+        fn get(&mut self) -> Option<String> {
+            None
+        }
+
+        fn set(&mut self, _: String) {
+            self.0.set(self.0.get() + 1);
+        }
+
+        fn try_set_for_cut(&mut self, _: String) -> bool {
+            false
+        }
+    }
+
+    let (mut harness, value) = mounted("one");
+    focus(&mut harness);
+    harness.press_key(Key::End);
+    harness.press_key(Key::Enter);
+    harness.type_text("two");
+    let command = Modifiers {
+        control: !cfg!(target_os = "macos"),
+        meta: cfg!(target_os = "macos"),
+        ..Modifiers::default()
+    };
+    harness.press_key_with(Key::Character("a".into()), command);
+    let pending = Rc::new(Cell::new(0));
+    harness
+        .app()
+        .set_clipboard(Box::new(DeferredCopy(pending.clone())));
+    harness.event(InputEvent::Clipboard(ClipboardAction::Cut));
+    assert_eq!(pending.get(), 0, "no deferred write was requested");
+    assert_eq!(value.get(), "one\ntwo");
+
+    harness.event(InputEvent::Clipboard(ClipboardAction::Copy));
+    assert_eq!(pending.get(), 1, "copy can still request a deferred write");
+    assert_eq!(value.get(), "one\ntwo");
+
+    let mut clipboard = MemoryClipboard::default();
+    harness.app().set_clipboard(Box::new(clipboard.clone()));
+    harness.event(InputEvent::Clipboard(ClipboardAction::Cut));
+    assert_eq!(clipboard.get().as_deref(), Some("one\ntwo"));
+    assert_eq!(value.get(), "");
+    harness.press_key_with(Key::Character("z".into()), command);
+    assert_eq!(value.get(), "one\ntwo");
+    harness.press_key_with(Key::Character("z".into()), command);
+    assert_eq!(value.get(), "one");
 }
 
 #[test]

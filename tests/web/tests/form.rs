@@ -2,12 +2,16 @@
 
 #![cfg(target_arch = "wasm32")]
 
-use smudge::core::theme::ColorScheme;
-use std::{cell::Cell, rc::Rc};
+use smudge::core::{clipboard, style::Edges, theme::ColorScheme};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
-use js_sys::{Object, Reflect};
+use js_sys::{Function, Object, Promise, Reflect};
 use smudge::prelude::*;
-use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen::{JsCast, JsValue, closure::Closure};
+use wasm_bindgen_futures::JsFuture;
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 use web_sys::{
     CanvasRenderingContext2d, ClipboardEvent, ClipboardEventInit, DataTransfer, EventTarget,
@@ -55,53 +59,95 @@ fn click(canvas: &HtmlCanvasElement, x: i32, y: i32) {
     }
 }
 
-fn key(canvas: &HtmlCanvasElement, letter: &str, code: &str, ctrl: bool) -> bool {
+fn click_inside(canvas: &HtmlCanvasElement, rect: Rect) {
+    let x = (rect.x0 + rect.x1) * 0.5;
+    let y = (rect.y0 + rect.y1) * 0.5;
+    click(canvas, x as i32, y as i32);
+}
+
+fn send_key(
+    canvas: &HtmlCanvasElement,
+    kind: &str,
+    letter: &str,
+    code: &str,
+    ctrl: bool,
+    shift: bool,
+) -> bool {
     let event = KeyboardEventInit::new();
     event.set_key(letter);
     event.set_code(code);
     event.set_ctrl_key(ctrl);
+    event.set_shift_key(shift);
     event.set_bubbles(true);
     event.set_cancelable(true);
-    let send = |kind| {
-        canvas
-            .dispatch_event(
-                &KeyboardEvent::new_with_keyboard_event_init_dict(kind, &event).expect(kind),
-            )
-            .expect("dispatch the key event")
-    };
-    let allowed = send("keydown");
-    send("keyup");
+    canvas
+        .dispatch_event(
+            &KeyboardEvent::new_with_keyboard_event_init_dict(kind, &event).expect(kind),
+        )
+        .expect("dispatch the key event")
+}
+
+fn key(canvas: &HtmlCanvasElement, letter: &str, code: &str, ctrl: bool) -> bool {
+    let allowed = send_key(canvas, "keydown", letter, code, ctrl, false);
+    send_key(canvas, "keyup", letter, code, ctrl, false);
     allowed
 }
 
-fn clipboard(target: &EventTarget, kind: &str, data: Option<&DataTransfer>) -> ClipboardEvent {
+fn define_value(target: &Object, key: &str, value: &JsValue) {
+    let property = Object::new();
+    Reflect::set(
+        &property,
+        &JsValue::from_str("configurable"),
+        &JsValue::TRUE,
+    )
+    .expect("fixture configurable flag");
+    Reflect::set(&property, &JsValue::from_str("value"), value).expect("fixture property value");
+    assert!(
+        Reflect::define_property(target, &JsValue::from_str(key), &property)
+            .expect("define the fixture property")
+    );
+}
+
+fn clipboard_event(kind: &str, data: Option<&DataTransfer>) -> ClipboardEvent {
     let init = ClipboardEventInit::new();
     init.set_bubbles(true);
     init.set_cancelable(true);
     init.set_clipboard_data(data);
     let event = ClipboardEvent::new_with_event_init_dict(kind, &init).expect(kind);
-    if kind == "paste"
-        && let Some(data) = data
-    {
-        // Some browsers discard the supplied contents when constructing a synthetic paste.
-        let descriptor = Object::new();
-        assert!(
-            Reflect::set(&descriptor, &JsValue::from_str("value"), data.as_ref())
-                .expect("fixture descriptor")
-        );
-        assert!(
-            Reflect::define_property(
-                event.as_ref(),
-                &JsValue::from_str("clipboardData"),
-                &descriptor
-            )
-            .expect("attach synthetic paste data")
-        );
-    }
+    let absent = JsValue::NULL;
+    let data = data.map_or(&absent, DataTransfer::as_ref);
+    define_value(event.unchecked_ref(), "clipboardData", data);
+    event
+}
+
+fn clipboard(target: &EventTarget, kind: &str, data: Option<&DataTransfer>) -> ClipboardEvent {
+    let event = clipboard_event(kind, data);
     target
         .dispatch_event(&event)
         .expect("dispatch a synthetic clipboard event");
     event
+}
+
+fn accept_cut(canvas: &HtmlCanvasElement, expected: &str) {
+    let data = DataTransfer::new().expect("synthetic clipboard data");
+    let setter = Reflect::get(data.as_ref(), &JsValue::from_str("setData"))
+        .expect("get the browser's setData")
+        .dyn_into::<Function>()
+        .expect("setData method");
+    let target = data.clone();
+    let calls = Rc::new(Cell::new(0));
+    let recorded = calls.clone();
+    let count_write = Closure::<dyn FnMut(JsValue, JsValue)>::new(move |kind, text| {
+        recorded.set(recorded.get() + 1);
+        setter
+            .call2(target.as_ref(), &kind, &text)
+            .expect("write to the transfer");
+    });
+    define_value(data.unchecked_ref(), "setData", count_write.as_ref());
+
+    assert!(clipboard(canvas.as_ref(), "cut", Some(&data)).default_prevented());
+    assert_eq!(calls.get(), 1, "a cut writes only once");
+    assert_eq!(data.get_data("text/plain").expect("cut text"), expected);
 }
 
 #[wasm_bindgen_test]
@@ -110,6 +156,25 @@ async fn form_draws_edits_and_uses_browser_clipboard_events() {
     let document = window.document().expect("browser document");
     let name = RwSignal::new(String::new());
     let bound_name = name.clone();
+    let lines = RwSignal::new("line one\nline two".into());
+    let bound_lines = lines.clone();
+    let copy_rect = Rc::new(Cell::new(None));
+    let copy_layout = copy_rect.clone();
+    let area_rect = Rc::new(Cell::new(None));
+    let area_layout = area_rect.clone();
+    let navigator = window.navigator();
+    let writes = Rc::new(RefCell::new(Vec::new()));
+    let captured = writes.clone();
+    let write = Closure::<dyn FnMut(String) -> Promise>::new(move |text| {
+        let rejected = Promise::reject(&JsValue::from_str("clipboard refused"));
+        captured
+            .borrow_mut()
+            .push((text, JsFuture::from(rejected.clone())));
+        rejected
+    });
+    let fake = Object::new();
+    define_value(&fake, "writeText", write.as_ref());
+    define_value(navigator.unchecked_ref(), "clipboard", fake.as_ref());
     let frames = Rc::new(Cell::new(0));
     let presented = Rc::clone(&frames);
     run_with(
@@ -119,9 +184,48 @@ async fn form_draws_edits_and_uses_browser_clipboard_events() {
             on_frame: Some(Rc::new(move |_, _| presented.set(presented.get() + 1))),
             ..WindowOptions::default()
         },
-        move || view::form(bound_name, RwSignal::new(String::new())),
+        move || {
+            view::form(bound_name, RwSignal::new(String::new()))
+                .child(
+                    button("Copy fixture")
+                        .absolute()
+                        .inset(Edges {
+                            left: px(220.0),
+                            top: px(270.0),
+                            right: Length::Auto,
+                            bottom: Length::Auto,
+                        })
+                        .size(Size::new(135.0, 32.0))
+                        .on_layout(move |rect| copy_layout.set(Some(rect)))
+                        .on_press(|| {
+                            clipboard::with(|slot| slot.try_set("from button".into()));
+                        }),
+                )
+                .child(
+                    text_area(bound_lines)
+                        .absolute()
+                        .inset(Edges {
+                            left: px(16.0),
+                            top: px(385.0),
+                            right: Length::Auto,
+                            bottom: Length::Auto,
+                        })
+                        .size(Size::new(220.0, 65.0))
+                        .on_layout(move |rect| area_layout.set(Some(rect))),
+                )
+        },
         |app| {
             use smudge::core::stylesheet::Stylesheet;
+
+            let fallback = clipboard::with(|slot| {
+                let cut = slot.try_set_for_cut("before browser events".into());
+                (cut, slot.get())
+            });
+            assert_eq!(
+                fallback,
+                Some((true, Some("before browser events".into()))),
+                "the browser's in-memory fallback accepts cuts before listeners attach"
+            );
 
             app.set_color_scheme(Some(ColorScheme::Dark));
             app.add_stylesheet(Stylesheet::new().tokens(|tokens| {
@@ -182,7 +286,7 @@ async fn form_draws_edits_and_uses_browser_clipboard_events() {
         "typing updated the signal but did not paint text across the name field"
     );
 
-    key(&canvas, "Control", "ControlLeft", true);
+    send_key(&canvas, "keydown", "Control", "ControlLeft", true, false);
     assert!(
         !key(&canvas, "a", "KeyA", true),
         "select all still reaches the editor"
@@ -203,6 +307,42 @@ async fn form_draws_edits_and_uses_browser_clipboard_events() {
         key(&canvas, "x", "KeyX", true),
         "allow the browser's cut action"
     );
+    send_key(&canvas, "keydown", "Shift", "ShiftLeft", true, true);
+    send_key(&canvas, "keydown", "X", "KeyX", true, true);
+    send_key(&canvas, "keyup", "X", "KeyX", true, true);
+    send_key(&canvas, "keyup", "Shift", "ShiftLeft", true, false);
+    assert_eq!(
+        name.get(),
+        "wwwwwwwwwwwwwwww",
+        "a shifted cut without a browser transfer preserves the selected text"
+    );
+    assert!(
+        writes.borrow().is_empty(),
+        "a cut never starts an async write"
+    );
+
+    assert!(!clipboard(canvas.as_ref(), "cut", None).default_prevented());
+    let canceled_data = DataTransfer::new().expect("synthetic clipboard data");
+    let canceled = clipboard_event("cut", Some(&canceled_data));
+    canceled.prevent_default();
+    canvas
+        .dispatch_event(&canceled)
+        .expect("dispatch canceled cut");
+    assert_eq!(canceled_data.get_data("text/plain").unwrap(), "");
+    assert_eq!(name.get(), "wwwwwwwwwwwwwwww");
+
+    let refused = DataTransfer::new().expect("synthetic clipboard data");
+    let drop_write = Closure::<dyn FnMut(JsValue, JsValue)>::new(|_, _| {});
+    define_value(refused.unchecked_ref(), "setData", drop_write.as_ref());
+    for kind in ["copy", "cut"] {
+        assert!(
+            !clipboard(canvas.as_ref(), kind, Some(&refused)).default_prevented(),
+            "refused {kind} must not consume the browser default"
+        );
+        assert_eq!(refused.get_data("text/plain").unwrap(), "");
+    }
+    assert_eq!(name.get(), "wwwwwwwwwwwwwwww");
+
     let inert_cut = ClipboardEvent::new("cut").expect("noncancelable cut event");
     canvas
         .dispatch_event(&inert_cut)
@@ -212,15 +352,20 @@ async fn form_draws_edits_and_uses_browser_clipboard_events() {
         "wwwwwwwwwwwwwwww",
         "an inert cut cannot delete the selection"
     );
-    let data = DataTransfer::new().expect("synthetic clipboard data");
-    let cut = clipboard(canvas.as_ref(), "cut", Some(&data));
-    assert!(cut.default_prevented());
-    let cut = cut.clipboard_data().expect("cut event data");
-    assert_eq!(
-        cut.get_data("text/plain").expect("cut text"),
-        "wwwwwwwwwwwwwwww"
-    );
+    accept_cut(&canvas, "wwwwwwwwwwwwwwww");
     assert!(name.get().is_empty());
+    assert!(writes.borrow().is_empty());
+    assert!(
+        !clipboard(canvas.as_ref(), "cut", Some(&DataTransfer::new().unwrap())).default_prevented()
+    );
+    key(&canvas, "z", "KeyZ", true);
+    assert_eq!(
+        name.get(),
+        "wwwwwwwwwwwwwwww",
+        "one undo restores the cut text"
+    );
+    key(&canvas, "z", "KeyZ", true);
+    assert_eq!(name.get(), "", "refused cuts created no undo entries");
 
     assert!(
         key(&canvas, "v", "KeyV", true),
@@ -259,4 +404,46 @@ async fn form_draws_edits_and_uses_browser_clipboard_events() {
     assert!(!clipboard(body.as_ref(), "paste", Some(&paste)).default_prevented());
     assert!(!clipboard(canvas.as_ref(), "paste", Some(&paste)).default_prevented());
     assert_eq!(name.get(), "external textexternal text");
+
+    send_key(&canvas, "keyup", "Control", "ControlLeft", false, false);
+    click_inside(&canvas, area_rect.get().expect("text area layout"));
+    send_key(&canvas, "keydown", "Control", "ControlLeft", true, false);
+    key(&canvas, "a", "KeyA", true);
+    assert!(
+        key(&canvas, "x", "KeyX", true),
+        "allow the browser's cut action"
+    );
+    let wrong_target = DataTransfer::new().expect("synthetic clipboard data");
+    assert!(!clipboard(other.as_ref(), "cut", Some(&wrong_target)).default_prevented());
+    assert_eq!(wrong_target.get_data("text/plain").unwrap(), "");
+    assert_eq!(lines.get(), "line one\nline two");
+    accept_cut(&canvas, "line one\nline two");
+    assert_eq!(lines.get(), "");
+
+    send_key(&canvas, "keyup", "Control", "ControlLeft", false, false);
+    click_inside(&canvas, copy_rect.get().expect("copy button layout"));
+    let (text, request) = writes
+        .borrow_mut()
+        .pop()
+        .expect("the button's write request");
+    assert_eq!(text, "from button");
+    assert!(
+        writes.borrow().is_empty(),
+        "only one write request was made"
+    );
+    assert_eq!(
+        request
+            .await
+            .expect_err("the fake rejects writes")
+            .as_string()
+            .as_deref(),
+        Some("clipboard refused")
+    );
+    assert!(
+        Reflect::delete_property(
+            navigator.unchecked_ref::<Object>(),
+            &JsValue::from_str("clipboard")
+        )
+        .expect("remove the synthetic clipboard")
+    );
 }
