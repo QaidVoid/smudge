@@ -522,6 +522,39 @@ fn an_overflowing_change_queue_collapses_to_a_reset() {
 }
 
 #[test]
+fn a_reset_keeps_newer_announcements_when_an_older_batch_arrives_last() {
+    use crate::semantics::{Announcer, Politeness};
+
+    reactive::init();
+    let (mut tree, root, child) = described_pair();
+    let early = Announcer::new();
+    let late = Announcer::new();
+    let polite = Politeness::Polite;
+    for value in 1..=34 {
+        let announcer = if value < 3 { &early } else { &late };
+        announcer.announce(value.to_string(), polite);
+    }
+    tree.announce(child, late.take());
+    for _ in 0..5000 {
+        tree.push_a11y(child);
+    }
+    tree.announce(root, early.take());
+
+    let changes = tree.take_a11y_changes();
+    assert!(changes.reset);
+    assert_eq!(
+        changes
+            .announcements
+            .into_iter()
+            .map(|a| a.message)
+            .collect::<Vec<_>>(),
+        (3..=34).map(|n| n.to_string()).collect::<Vec<_>>(),
+    );
+    assert!(!tree.has_a11y_changes());
+    assert!(tree.take_a11y_changes().announcements.is_empty());
+}
+
+#[test]
 fn the_projection_walks_through_unprojected_nodes() {
     let mut tree = WidgetTree::new();
     let root = tree.insert(None, Box::new(Empty), Style::default());

@@ -1447,6 +1447,45 @@ fn announcements_of_one_frame_are_spoken_in_order_and_stay_until_the_next() {
 }
 
 #[test]
+fn live_labels_keep_posting_order_across_siblings_within_each_urgency() {
+    let a = Announcer::new();
+    let b = Announcer::new();
+    let mut app = app_with(|| {
+        Element::new(Panel)
+            .child(Element::new(Panel).announcer(&a))
+            .child(Element::new(Panel).announcer(&b))
+    });
+    let mut projection = Projection::new("Smudge");
+    update_after_frame(&mut app, &mut projection, true);
+
+    a.announce("1", Politeness::Polite);
+    b.announce("2", Politeness::Polite);
+    a.announce("3", Politeness::Polite);
+    b.announce("4", Politeness::Assertive);
+    a.announce("5", Politeness::Assertive);
+    b.announce("6", Politeness::Assertive);
+    let update = update_after_frame(&mut app, &mut projection, true);
+    let labels = announcements(&update);
+    assert_eq!(labels.len(), 2);
+    assert_eq!(
+        labels
+            .iter()
+            .find(|(_, _, live)| *live == accesskit::Live::Polite)
+            .map(|(_, label, _)| label.as_str()),
+        Some("1\n2\n3")
+    );
+    assert_eq!(
+        labels
+            .iter()
+            .find(|(_, _, live)| *live == accesskit::Live::Assertive)
+            .map(|(_, label, _)| label.as_str()),
+        Some("4\n5\n6")
+    );
+    let quiet = update_after_frame(&mut app, &mut projection, false);
+    assert!(announcements(&quiet).is_empty());
+}
+
+#[test]
 fn the_same_message_announced_again_is_spoken_again() {
     let announcer = Announcer::new();
     let attached = announcer.clone();

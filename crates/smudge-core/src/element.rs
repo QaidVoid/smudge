@@ -52,7 +52,9 @@ use crate::reactive::{
     Owner, RenderEffect, RwSignal,
     prelude::{Get, Set},
 };
-use crate::semantics::{Announcer, Checked, Role, SortDirection, ValueRange};
+use crate::semantics::{
+    ANNOUNCEMENT_CAP, Announcer, Checked, PendingAnnouncement, Role, SortDirection, ValueRange,
+};
 use crate::style::{
     Align, Direction, Display, EdgeValues, Edges, FontFamilies, FontFamily, Justify, LayoutProps,
     Length, Overflow, PaintProps, Position, PropSet, Shadow, Style, StyleField, Track,
@@ -77,8 +79,29 @@ pub use focus_target::{FocusTarget, clear_focus};
 pub use keep_alive::KeepAlive;
 pub(crate) use keep_alive::{KeptContent, KeptPlacement};
 
+type BindingUpdate = Box<dyn FnOnce(&mut WidgetTree)>;
+
 /// One change to the widget tree, applied by the frame's apply step.
-pub(crate) type Update = Box<dyn FnOnce(&mut WidgetTree)>;
+pub(crate) enum Update {
+    Binding(BindingUpdate),
+    Announcements(Box<StagedAnnouncements>),
+}
+
+impl Update {
+    fn run(self, tree: &mut WidgetTree) {
+        match self {
+            Self::Binding(update) => update(tree),
+            Self::Announcements(batch) => tree.announce(batch.widget, batch.messages),
+        }
+    }
+
+    fn announcements(&mut self) -> Option<&mut StagedAnnouncements> {
+        match self {
+            Self::Binding(_) => None,
+            Self::Announcements(batch) => Some(batch),
+        }
+    }
+}
 
 type ChildStyle = Rc<dyn Fn(&Style, PatchBuilder) -> PatchBuilder>;
 
@@ -156,6 +179,12 @@ pub(crate) struct UpdateQueue(Rc<RefCell<VecDeque<Update>>>);
 /// An update queue held without keeping its app alive.
 pub(crate) type WeakUpdateQueue = Weak<RefCell<VecDeque<Update>>>;
 
+pub(crate) struct StagedAnnouncements {
+    widget: WidgetId,
+    source: Rc<()>,
+    messages: VecDeque<PendingAnnouncement>,
+}
+
 impl UpdateQueue {
     /// Returns a handle that reaches this queue while its app lives.
     pub(crate) fn downgrade(&self) -> WeakUpdateQueue {
@@ -165,9 +194,33 @@ impl UpdateQueue {
     pub(crate) fn has_pending(&self) -> bool {
         !self.0.borrow().is_empty()
     }
-    /// Queues `update` to run in the next apply step.
-    pub(crate) fn push(&self, update: Update) {
-        self.0.borrow_mut().push_back(update);
+
+    /// Queues an update to run in the next apply step.
+    pub(crate) fn push(&self, update: BindingUpdate) {
+        self.0.borrow_mut().push_back(Update::Binding(update));
+    }
+
+    /// Coalesces a source within the pending announcement-only suffix.
+    /// An ordinary update is a barrier because it can change eligibility.
+    fn stage_announcements(
+        &self,
+        widget: WidgetId,
+        source: &Rc<()>,
+        mut messages: VecDeque<PendingAnnouncement>,
+    ) {
+        let mut updates = self.0.borrow_mut();
+        let mut suffix = updates.iter_mut().rev().map_while(Update::announcements);
+        if let Some(batch) = suffix.find(|batch| Rc::ptr_eq(&batch.source, source)) {
+            let excess = (batch.messages.len() + messages.len()).saturating_sub(ANNOUNCEMENT_CAP);
+            drop(batch.messages.drain(..excess));
+            batch.messages.append(&mut messages);
+        } else {
+            updates.push_back(Update::Announcements(Box::new(StagedAnnouncements {
+                widget,
+                source: source.clone(),
+                messages,
+            })));
+        }
     }
 
     /// Applies every queued update to `tree`, in the order they were queued,
@@ -186,7 +239,7 @@ impl UpdateQueue {
                 return applied;
             };
             applied = true;
-            update(tree);
+            update.run(tree);
         }
     }
 }
@@ -717,13 +770,12 @@ impl Binding {
             key: None,
             install: Box::new(move |id, queue| {
                 let queue = queue.clone();
+                let source = Rc::new(());
                 RenderEffect::new_unwrapped(move || {
                     let messages = announcer.take();
-                    if messages.is_empty() {
-                        return;
+                    if !messages.is_empty() {
+                        queue.stage_announcements(id, &source, messages);
                     }
-                    let queue = queue.clone();
-                    queue.push(Box::new(move |tree| tree.announce(id, messages)));
                 })
             }),
         }
@@ -3373,11 +3425,10 @@ impl<W: Widget> Element<W> {
     /// Has a screen reader speak what `announcer` announces, while this node
     /// is mounted and not hidden.
     ///
-    /// Each message is spoken once, and the messages of one politeness in
-    /// the order they were announced, even when several arrive in one
-    /// frame. Messages announced while the node is hidden or fading out are
-    /// dropped. Attach an announcer to one element: a second one takes
-    /// the messages the first would have spoken.
+    /// The app offers messages of one politeness in posting order across
+    /// announcers and drops messages from hidden or fading-out nodes.
+    /// Attach an announcer to one element. A second one takes the messages
+    /// the first would have offered.
     pub fn announcer(mut self, announcer: &Announcer) -> Self {
         self.bindings.push(Binding::announcer(announcer.clone()));
         self

@@ -127,8 +127,8 @@ impl Projection {
     ///
     /// The announcements the app queued become at most two nodes under the
     /// window root, one per politeness, each named by its messages joined
-    /// by line feeds in the order they were announced and live with its
-    /// politeness, which a screen reader speaks as the node arrives. A
+    /// by line feeds in posting order across announcers and live with its
+    /// politeness, which a screen reader can speak as the node arrives. A
     /// screen reader reports the nodes one update adds in no set order, so
     /// one node per politeness keeps the messages in order. The nodes stay
     /// until the next announcements replace them, so a reader that asks for

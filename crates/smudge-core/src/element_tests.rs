@@ -515,6 +515,157 @@ fn composed_child_patches_allow_bindings_and_stop_at_slot_boundaries() {
 }
 
 #[test]
+fn announcements_follow_posts_across_frames_and_stay_with_their_app() {
+    use crate::app::{App, AppConfig, RepaintMode};
+    use crate::geometry::Size;
+    use crate::semantics::{Announcer, Politeness};
+
+    let a = Announcer::new();
+    let a_clone = a.clone();
+    let b = Announcer::new();
+    let other = Announcer::new();
+    let (hidden, set_hidden) = signal_local(false);
+    let polite = Politeness::Polite;
+    let config = || AppConfig {
+        viewport: Size::new(80.0, 50.0),
+        scale: 1.0,
+        clear_color: Color::WHITE.into(),
+        repaint: RepaintMode::Damage,
+    };
+    let take = |app: &mut App| {
+        app.take_a11y_changes()
+            .announcements
+            .into_iter()
+            .map(|announcement| announcement.message)
+            .collect::<Vec<_>>()
+    };
+
+    a_clone.announce("first before mount", polite);
+    b.announce("second before mount", polite);
+    let mut app = App::new(config(), || {
+        panel()
+            .child(panel().announcer(&a))
+            .child(panel().announcer(&b))
+    });
+    let mut other_app = App::new(config(), || {
+        panel().announcer(&other).hidden(move || hidden.get())
+    });
+    app.frame();
+    other_app.frame();
+    assert_eq!(
+        take(&mut app),
+        ["first before mount", "second before mount"]
+    );
+    assert!(take(&mut other_app).is_empty());
+
+    a.announce("1", polite);
+    other.announce("own app only", polite);
+    b.announce("2", polite);
+    a_clone.announce("3", polite);
+    app.frame();
+    other_app.frame();
+    assert_eq!(take(&mut app), ["1", "2", "3"]);
+    assert_eq!(take(&mut other_app), ["own app only"]);
+
+    set_hidden.set(true);
+    other_app.frame();
+    other.announce("hidden", polite);
+    for value in 1..=34 {
+        let announcer = if value % 2 == 0 { &b } else { &a_clone };
+        let urgency = if value % 3 == 0 {
+            Politeness::Assertive
+        } else {
+            polite
+        };
+        announcer.announce(value.to_string(), urgency);
+        if value == 17 {
+            app.frame();
+            other_app.frame();
+        }
+    }
+    b.announce("", polite);
+    app.frame();
+    assert_eq!(
+        take(&mut app),
+        (3..=34).map(|n| n.to_string()).collect::<Vec<_>>()
+    );
+    assert!(take(&mut app).is_empty());
+    set_hidden.set(false);
+    other_app.frame();
+    assert!(take(&mut other_app).is_empty());
+}
+
+#[test]
+fn a_stalled_app_applies_announcements_between_its_visibility_updates() {
+    use crate::app::{App, AppConfig, RepaintMode};
+    use crate::geometry::Size;
+    use crate::semantics::{Announcer, Politeness};
+
+    let publisher = Announcer::new();
+    let always_visible = Announcer::new();
+    let (hidden, set_hidden) = signal_local(true);
+    let config = || AppConfig {
+        viewport: Size::new(80.0, 50.0),
+        scale: 1.0,
+        clear_color: Color::WHITE.into(),
+        repaint: RepaintMode::Damage,
+    };
+    let mut stalled = App::new(config(), || {
+        panel()
+            .child(panel().hidden(move || hidden.get()).announcer(&publisher))
+            .child(panel().announcer(&always_visible))
+    });
+    let mut progressing = App::new(config(), panel);
+    stalled.frame();
+    progressing.frame();
+    stalled.take_a11y_changes();
+    progressing.take_a11y_changes();
+
+    publisher.announce("before show", Politeness::Polite);
+    progressing.frame();
+    set_hidden.set(false);
+    progressing.frame();
+    publisher.announce("while shown", Politeness::Polite);
+    progressing.frame();
+    set_hidden.set(true);
+    progressing.frame();
+    for hidden_post in 1..=32 {
+        publisher.announce(hidden_post.to_string(), Politeness::Polite);
+        progressing.frame();
+    }
+
+    assert!(progressing.take_a11y_changes().announcements.is_empty());
+    stalled.frame();
+    assert_eq!(
+        stalled
+            .take_a11y_changes()
+            .announcements
+            .into_iter()
+            .map(|message| message.message)
+            .collect::<Vec<_>>(),
+        ["while shown"],
+    );
+    assert!(stalled.take_a11y_changes().announcements.is_empty());
+
+    always_visible.announce("eligible", Politeness::Polite);
+    progressing.frame();
+    for hidden_post in 1..=40 {
+        publisher.announce(hidden_post.to_string(), Politeness::Polite);
+        progressing.frame();
+    }
+    stalled.frame();
+    assert_eq!(
+        stalled
+            .take_a11y_changes()
+            .announcements
+            .into_iter()
+            .map(|message| message.message)
+            .collect::<Vec<_>>(),
+        ["eligible"],
+    );
+}
+
+#[test]
 fn a_role_reaches_the_node_it_is_set_on() {
     let (tree, _queue, root) = mount_root(panel().role(crate::semantics::Role::Group));
 

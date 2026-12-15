@@ -103,7 +103,7 @@ let save = button("Save")
     .on_press(move || saved.announce("Saved", Politeness::Polite));
 ```
 
-`Politeness::Polite` waits until the reader finishes what it is saying, and `Politeness::Assertive` cuts in, for news that cannot wait. Each message is spoken once, and the messages of one politeness in the order they were announced, even when several arrive in one frame, and a message announced while the element is hidden is dropped. The markdown view announces a streamed reply a block at a time with `announce_blocks`, as the [markdown guide](./markdown#showing-a-document) shows.
+`Politeness::Polite` waits until the reader finishes what it is saying, and `Politeness::Assertive` cuts in, for news that cannot wait. The app offers messages of one politeness in posting order, including messages from different announcers in the same frame. It keeps the newest 32 eligible messages between reads and drops messages from hidden elements. This does not promise a speech order across urgency levels. The markdown view announces a streamed reply a block at a time with `announce_blocks`, as the [markdown guide](./markdown#showing-a-document) shows.
 
 ## Keyboard
 

@@ -679,7 +679,7 @@ pub(crate) struct WidgetTree {
     /// a change of the roots.
     a11y_tops: Vec<WidgetId>,
     /// The announcements waiting for the next projection, oldest first.
-    announcements: Vec<crate::semantics::Announcement>,
+    announcements: Vec<crate::semantics::PendingAnnouncement>,
     /// The time the paint pass moves springs to, the frame's time on the
     /// app's clock.
     now: Instant,
@@ -2238,7 +2238,10 @@ impl WidgetTree {
     pub(crate) fn take_a11y_changes(&mut self) -> A11yChanges {
         let mut changes = A11yChanges {
             reset: std::mem::take(&mut self.a11y_reset),
-            announcements: std::mem::take(&mut self.announcements),
+            announcements: std::mem::take(&mut self.announcements)
+                .into_iter()
+                .map(|pending| pending.announcement)
+                .collect(),
             ..A11yChanges::default()
         };
         let dirty = std::mem::take(&mut self.a11y_dirty);
@@ -2315,12 +2318,16 @@ impl WidgetTree {
     /// Queues `messages`, which the announcer attached to `id` took, for the
     /// next projection, or drops them when `id` is gone, hidden or fading
     /// out.
-    pub(crate) fn announce(&mut self, id: WidgetId, messages: Vec<crate::semantics::Announcement>) {
+    pub(crate) fn announce(
+        &mut self,
+        id: WidgetId,
+        messages: impl IntoIterator<Item = crate::semantics::PendingAnnouncement>,
+    ) {
         if !self.a11y_id_is_visible(id) {
             return;
         }
         for message in messages {
-            crate::semantics::push_capped(&mut self.announcements, message);
+            message.insert_in_posting_order(&mut self.announcements);
         }
     }
 

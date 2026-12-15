@@ -14,7 +14,8 @@
 //! defines the vocabulary the two sides exchange. It stays backend-neutral:
 //! mapping it onto a specific accessibility protocol is a backend's job.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use crate::geometry::Rect;
@@ -473,16 +474,50 @@ pub struct Announcement {
     pub politeness: Politeness,
 }
 
+pub(crate) struct PendingAnnouncement {
+    order: u128,
+    pub(crate) announcement: Announcement,
+}
+
+thread_local! {
+    static NEXT_ANNOUNCEMENT: Cell<u128> = const { Cell::new(0) };
+}
+
+impl PendingAnnouncement {
+    #[inline(never)]
+    fn new(announcement: Announcement) -> Self {
+        let order = NEXT_ANNOUNCEMENT.with(|next| {
+            let order = next.get();
+            next.set(order.checked_add(1).expect("announcement order exhausted"));
+            order
+        });
+        Self {
+            order,
+            announcement,
+        }
+    }
+
+    pub(crate) fn insert_in_posting_order(self, queue: &mut Vec<Self>) {
+        let index = queue.partition_point(|posted| posted.order < self.order);
+        if queue.len() < ANNOUNCEMENT_CAP {
+            queue.insert(index, self);
+        } else if index != 0 {
+            queue.remove(0);
+            queue.insert(index - 1, self);
+        }
+    }
+}
+
 /// Has a screen reader speak messages that no widget shows, such as "Saved"
 /// or a block of a reply that just finished streaming.
 ///
 /// Attach it to one element with
 /// [`Element::announcer`](crate::element::Element::announcer), then call
 /// [`Announcer::announce`] from anywhere: a press handler, an effect or a
-/// task. Each message is spoken once, and the messages of one politeness
-/// in the order they were announced, even when several arrive in one frame.
-/// Cloning the handle is cheap, and every clone queues into the same
-/// announcer.
+/// task. The app offers messages of one politeness in the order they were
+/// posted, even across announcers in one frame. It retains the newest
+/// [`ANNOUNCEMENT_CAP`] eligible messages between reads. Cloning the handle
+/// is cheap, and every clone queues into the same announcer.
 ///
 /// Make the announcer under an owner that lives as long as the element it
 /// is attached to, such as the one the element is built under: once its
@@ -510,7 +545,7 @@ pub struct Announcer {
 struct AnnouncerQueue {
     /// The messages not yet taken, oldest first, at most
     /// [`ANNOUNCEMENT_CAP`] of them.
-    messages: RefCell<Vec<Announcement>>,
+    messages: RefCell<VecDeque<PendingAnnouncement>>,
     /// Counts the announcements, which wakes the element that takes them.
     posted: RwSignal<u64>,
 }
@@ -526,7 +561,7 @@ impl Announcer {
     pub fn new() -> Announcer {
         Announcer {
             shared: Rc::new(AnnouncerQueue {
-                messages: RefCell::new(Vec::new()),
+                messages: RefCell::new(VecDeque::new()),
                 posted: RwSignal::new(0),
             }),
         }
@@ -535,22 +570,28 @@ impl Announcer {
     /// Queues `message` for a screen reader to speak with `politeness`.
     ///
     /// An empty message is ignored. A message announced while the element
-    /// the announcer is attached to is hidden or fading out is dropped, and
-    /// one announced before it mounts is spoken once it does. Only the
-    /// newest [`ANNOUNCEMENT_CAP`] messages wait for the element to take
-    /// them.
+    /// the announcer is attached to is hidden or fading out is dropped.
+    /// A post made before mount waits and is subject to the same visibility
+    /// rule when it reaches the app. Only the newest [`ANNOUNCEMENT_CAP`]
+    /// posts wait for this element to receive them.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the current thread has exhausted its 128-bit posting sequence.
     pub fn announce(&self, message: impl Into<String>, politeness: Politeness) {
         let message = message.into();
         if message.is_empty() {
             return;
         }
-        push_capped(
-            &mut self.shared.messages.borrow_mut(),
-            Announcement {
-                message,
-                politeness,
-            },
-        );
+        let mut messages = self.shared.messages.borrow_mut();
+        if messages.len() >= ANNOUNCEMENT_CAP {
+            messages.pop_front();
+        }
+        messages.push_back(PendingAnnouncement::new(Announcement {
+            message,
+            politeness,
+        }));
+        drop(messages);
         self.shared
             .posted
             .update(|count| *count = count.wrapping_add(1));
@@ -558,17 +599,8 @@ impl Announcer {
 
     /// Takes every queued message, and subscribes the current effect to
     /// the next.
-    pub(crate) fn take(&self) -> Vec<Announcement> {
+    pub(crate) fn take(&self) -> VecDeque<PendingAnnouncement> {
         self.shared.posted.with(|_| ());
         std::mem::take(&mut *self.shared.messages.borrow_mut())
     }
-}
-
-/// Appends `announcement` to `queue`, dropping the oldest past
-/// [`ANNOUNCEMENT_CAP`].
-pub(crate) fn push_capped(queue: &mut Vec<Announcement>, announcement: Announcement) {
-    if queue.len() >= ANNOUNCEMENT_CAP {
-        queue.remove(0);
-    }
-    queue.push(announcement);
 }
