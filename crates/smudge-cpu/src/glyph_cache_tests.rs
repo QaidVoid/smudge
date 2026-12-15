@@ -421,6 +421,69 @@ fn a_glyph_that_uses_the_text_color_is_cached_once_per_color() {
 }
 
 #[test]
+fn a_foreground_marker_resolves_an_image_left_in_the_previous_generation() {
+    let font = colr_font();
+    let key = colr_key(3);
+    let red = Color::rgb(200, 0, 0);
+    let blue = Color::rgb(0, 0, 200);
+    let mut sizing = GlyphCache::new();
+    let entry = sizing
+        .entry(key, &font, &[], red)
+        .expect("the star rasterizes");
+    assert_eq!(entry.pixels(), Pixels::Color);
+    let expected = entry.data().to_vec();
+    let budget = expected.len();
+    assert!(budget > 0);
+
+    let mut cache = GlyphCache::with_budget(budget);
+    assert_eq!(
+        cache
+            .entry(key, &font, &[], red)
+            .expect("the first color")
+            .data(),
+        expected,
+    );
+    assert_ne!(
+        cache
+            .entry(key, &font, &[], blue)
+            .expect("the second color")
+            .data(),
+        expected,
+    );
+    assert_generation_budget(&cache, budget);
+    let misses = cache.misses();
+    let hits = cache.hits();
+    assert_eq!(
+        cache
+            .entry(key, &font, &[], red)
+            .expect("the old color stays resident")
+            .data(),
+        expected,
+    );
+    assert_eq!(cache.misses(), misses);
+    assert_eq!(cache.hits(), hits + 2);
+    assert!(cache.current.contains_key(&key));
+    assert!(
+        cache
+            .previous
+            .contains_key(&super::with_foreground(key, red))
+    );
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let yellow = Color::rgb(200, 200, 0);
+        assert_eq!(
+            cache
+                .resident_entry(key, red)
+                .expect("a band can read the old color")
+                .data(),
+            expected,
+        );
+        assert!(cache.resident_entry(key, yellow).is_none());
+    }
+    assert_generation_budget(&cache, budget);
+}
+
+#[test]
 fn emboldened_color_glyphs_share_one_image() {
     let font = colr_font();
     let mut cache = GlyphCache::new();
@@ -443,9 +506,166 @@ fn emboldened_color_glyphs_share_one_image() {
         "embolden leaves a color glyph as it is"
     );
     assert_eq!(cache.bytes(), bytes, "the image is stored once");
+    #[cfg(not(target_family = "wasm"))]
     assert!(
         cache
             .resident_entry(bold, Color::BLACK)
             .is_some_and(|entry| entry.data() == plain)
+    );
+}
+
+fn assert_generation_budget(cache: &GlyphCache, budget: usize) {
+    for generation in [&cache.current, &cache.previous] {
+        let bytes: usize = generation.values().map(|mask| mask.data().len()).sum();
+        let payloads = generation
+            .values()
+            .filter(|mask| !mask.data().is_empty())
+            .count();
+        assert!(
+            bytes <= budget || payloads == 1,
+            "generation held {payloads} pixel payloads with {bytes} bytes for {budget} bytes of budget"
+        );
+    }
+    assert_eq!(
+        cache.bytes(),
+        cache.current.values().map(|mask| mask.data().len()).sum()
+    );
+}
+
+fn vary_font(base: &FontBlob, key: MaskKey, index: u64) -> (FontBlob, MaskKey) {
+    let mut blob = clone_font_blob(base);
+    blob.id = blob.id.wrapping_add(index);
+    let key = MaskKey {
+        font_id: blob.id,
+        ..key
+    };
+    (blob, key)
+}
+
+#[test]
+fn older_hits_keep_the_payload_budget_under_repeated_rotations() {
+    setup();
+    let (base, keys) = keys("M", 0, 1);
+    let key = keys[0];
+    let mut probe = GlyphCache::new();
+    let expected = probe
+        .entry(key, &base, &[], Color::BLACK)
+        .expect("drawable probe")
+        .data()
+        .to_vec();
+    let budget = expected.len();
+    assert!(budget > 0);
+
+    let mut cache = GlyphCache::with_budget(budget);
+    for newest in 1..16 {
+        for index in (1..=newest).rev() {
+            let (font, key) = vary_font(&base, key, index);
+            let resident = cache.current.contains_key(&key) || cache.previous.contains_key(&key);
+            let misses = cache.misses();
+            let mask = cache
+                .entry(key, &font, &[], Color::BLACK)
+                .expect("the mark draws");
+            assert_eq!(mask.data(), expected);
+            assert_eq!(
+                cache.misses(),
+                misses + u64::from(!resident),
+                "resident hits do not rasterize"
+            );
+            assert_generation_budget(&cache, budget);
+        }
+    }
+}
+
+#[test]
+fn an_oversize_hit_keeps_the_small_and_large_payloads_separate() {
+    setup();
+    let (font, keys) = keys("M", 0, 1);
+    let small = keys[0];
+    let huge = MaskKey {
+        size: 96 * 64,
+        ..small
+    };
+    let mut probe = GlyphCache::new();
+    let budget = probe
+        .entry(small, &font, &[], Color::BLACK)
+        .expect("small mask")
+        .data()
+        .len();
+    let big_len = probe
+        .entry(huge, &font, &[], Color::BLACK)
+        .expect("large mask")
+        .data()
+        .len();
+    assert!(big_len > budget);
+
+    let mut cache = GlyphCache::with_budget(budget);
+    for (key, bytes) in [
+        (huge, big_len),
+        (small, budget),
+        (huge, big_len),
+        (small, budget),
+    ] {
+        assert_eq!(
+            cache
+                .entry(key, &font, &[], Color::BLACK)
+                .expect("mask stays drawable")
+                .data()
+                .len(),
+            bytes
+        );
+        assert_generation_budget(&cache, budget);
+    }
+    assert_eq!(cache.misses(), 2);
+}
+
+#[test]
+fn empty_masks_bound_metadata_even_without_pixel_payloads() {
+    use crate::glyph_cache::GlyphMask;
+
+    setup();
+    let (base, keys) = keys("a b", 1, 1);
+    let key = keys[0];
+    let records = 8;
+    let budget = records * std::mem::size_of::<(MaskKey, GlyphMask)>();
+    let mut cache = GlyphCache::with_budget(budget);
+    let mut peak_by_generation = 0;
+    let mut peak_live = 0;
+    let mut peak_slots = 0;
+    for batch in 0..16 {
+        for index in 1..=32 {
+            let (font, key) = vary_font(&base, key, batch * 32 + index);
+            assert!(
+                cache
+                    .entry(key, &font, &[], Color::BLACK)
+                    .expect("space has a mask")
+                    .data()
+                    .is_empty()
+            );
+            let misses = cache.misses();
+            assert!(
+                cache
+                    .entry(key, &font, &[], Color::BLACK)
+                    .expect("space remains resident")
+                    .data()
+                    .is_empty()
+            );
+            assert_eq!(cache.misses(), misses);
+        }
+        peak_by_generation = peak_by_generation
+            .max(cache.current.len())
+            .max(cache.previous.len());
+        peak_live = peak_live.max(cache.current.len() + cache.previous.len());
+        peak_slots = peak_slots.max(cache.current.capacity() + cache.previous.capacity());
+        assert_generation_budget(&cache, budget);
+        assert_eq!(cache.bytes(), 0);
+        assert!(cache.previous.values().all(|mask| mask.data().is_empty()));
+    }
+    println!(
+        "peak empty masks: {peak_by_generation} in one generation, {peak_live} live, {peak_slots} hash slots, {} bytes of live records, zero pixel bytes",
+        peak_live * std::mem::size_of::<(MaskKey, GlyphMask)>(),
+    );
+    assert!(
+        peak_by_generation <= records,
+        "empty records grew beyond their generation limit"
     );
 }

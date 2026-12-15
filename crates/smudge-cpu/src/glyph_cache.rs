@@ -174,11 +174,10 @@ impl GlyphMask {
 
 /// A cache of glyph masks that keeps two generations.
 ///
-/// The current generation holds recently rasterized masks. When it grows past
-/// the budget, it becomes the previous generation and a fresh current
-/// generation starts, so the masks of an older frame are dropped as a whole.
-/// A mask found in the previous generation moves back to the current one,
-/// which keeps glyphs that every frame uses alive however many frames pass.
+/// The current generation becomes the previous one when a miss cannot fit.
+/// A hit in the previous generation moves to the current one only when
+/// there is room. Otherwise it is reused where it already lives. Each
+/// generation caps both pixel bytes and the number of recorded keys.
 pub(crate) struct GlyphCache {
     current: HashMap<MaskKey, GlyphMask>,
     previous: HashMap<MaskKey, GlyphMask>,
@@ -190,6 +189,7 @@ pub(crate) struct GlyphCache {
     /// The bytes of mask the current generation holds.
     bytes: usize,
     budget: usize,
+    entry_limit: usize,
     #[cfg(not(target_family = "wasm"))]
     epoch: u64,
     hits: u64,
@@ -202,11 +202,11 @@ impl GlyphCache {
         GlyphCache::with_budget(DEFAULT_BUDGET)
     }
 
-    /// Creates a cache that keeps at most `budget` bytes of mask in its
-    /// current generation.
+    /// Creates a cache with `budget` pixel bytes in each generation.
     ///
-    /// One mask larger than the whole budget is still cached, because a glyph
-    /// drawn every frame is worth more than the memory it takes.
+    /// A generation can hold a single larger pixel payload instead. The
+    /// size of a key and its record also limits the number of entries, so
+    /// spaces and color markers cannot accumulate without bound.
     pub(crate) fn with_budget(budget: usize) -> GlyphCache {
         GlyphCache {
             current: HashMap::new(),
@@ -215,6 +215,7 @@ impl GlyphCache {
             bad_strikes: HashSet::new(),
             bytes: 0,
             budget,
+            entry_limit: (budget / std::mem::size_of::<(MaskKey, GlyphMask)>()).max(1),
             #[cfg(not(target_family = "wasm"))]
             epoch: 0,
             hits: 0,
@@ -273,11 +274,15 @@ impl GlyphCache {
         foreground: Color,
     ) -> Option<&GlyphMask> {
         let key = self.resolve(key, font, coords, foreground)?;
-        self.current.get(&key)
+        self.cached(key)
     }
 
-    /// Makes sure the entry `key` leads to is in the current generation, and
-    /// returns its key, following the markers of a color glyph.
+    fn cached(&self, key: MaskKey) -> Option<&GlyphMask> {
+        self.current.get(&key).or_else(|| self.previous.get(&key))
+    }
+
+    /// Resolves `key` to a mask in either generation, following the markers
+    /// of a color glyph.
     fn resolve(
         &mut self,
         key: MaskKey,
@@ -298,8 +303,7 @@ impl GlyphCache {
         }
     }
 
-    /// Makes sure `key` is in the current generation, and returns what its
-    /// entry holds.
+    /// Reuses or rasterizes `key` and returns what its entry holds.
     fn fetch(
         &mut self,
         key: MaskKey,
@@ -311,17 +315,24 @@ impl GlyphCache {
             self.hits += 1;
             return Some(mask.pixels);
         }
-        if let Some(mask) = self.previous.remove(&key) {
+        if let Some(mask) = self.previous.get(&key) {
             self.hits += 1;
             let pixels = mask.pixels;
-            self.bytes += mask.size_in_bytes();
-            self.current.insert(key, mask);
+            let bytes = mask.size_in_bytes();
+            if self.fits_in_current(bytes) {
+                let mask = self
+                    .previous
+                    .remove(&key)
+                    .expect("the previous generation still holds the hit");
+                self.bytes += bytes;
+                self.current.insert(key, mask);
+            }
             return Some(pixels);
         }
         self.misses += 1;
         let mask = rasterize(key, font, coords, foreground, &mut self.bad_strikes)?;
         let pixels = mask.pixels;
-        if self.bytes + mask.size_in_bytes() > self.budget {
+        if !self.fits_in_current(mask.size_in_bytes()) {
             #[cfg(not(target_family = "wasm"))]
             {
                 self.epoch = self.epoch.wrapping_add(1);
@@ -332,6 +343,11 @@ impl GlyphCache {
         self.bytes += mask.size_in_bytes();
         self.current.insert(key, mask);
         Some(pixels)
+    }
+
+    fn fits_in_current(&self, bytes: usize) -> bool {
+        self.current.len() < self.entry_limit
+            && (self.bytes == 0 || bytes <= self.budget.saturating_sub(self.bytes))
     }
 
     /// Changes whenever warming may invalidate a previously visited mask or instance.
@@ -355,13 +371,13 @@ impl GlyphCache {
     /// `foreground`.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn resident_entry(&self, key: MaskKey, foreground: Color) -> Option<&GlyphMask> {
-        let mask = self.current.get(&key)?;
+        let mask = self.cached(key)?;
         match mask.pixels {
             Pixels::Unemboldened if key.embolden != 0 => {
                 self.resident_entry(without_embolden(key), foreground)
             }
             Pixels::Foreground if key.foreground.is_none() => {
-                self.current.get(&with_foreground(key, foreground))
+                self.cached(with_foreground(key, foreground))
             }
             _ => Some(mask),
         }

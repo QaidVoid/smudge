@@ -35,9 +35,9 @@ mod spare;
 /// reuse. A different size discards the spare. The 8 MiB limit applies only
 /// to the spare buffer's capacity, not to the process's resident memory.
 ///
-/// Glyphs are drawn from a cache of alpha masks that survives between frames
-/// with the surface, so a glyph is rasterized once no matter how often it is
-/// repainted.
+/// Alpha masks and color glyph images stay in a bounded cache between
+/// frames. A resident glyph does not rasterize again. A glyph that ages
+/// out is rasterized again when it is drawn.
 ///
 /// The raster plan, group layers and path scratch are reused across frames.
 /// On native targets, damage of at least 500,000 physical pixels can use

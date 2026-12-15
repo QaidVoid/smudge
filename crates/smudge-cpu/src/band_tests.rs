@@ -298,3 +298,59 @@ fn instance_number_reuse_during_warming_keeps_the_frame_serial() {
         1,
     );
 }
+
+fn glyph_frame_list(template: &GlyphRun, ids: &[u64]) -> DisplayList {
+    let mut list = DisplayList::new();
+    for (i, id) in ids.iter().enumerate() {
+        let mut run = template.clone();
+        run.font.id = run.font.id.wrapping_add(*id);
+        let offset = Point {
+            x: 40.0 * i as f32,
+            y: 0.0,
+        };
+        for glyph in &mut run.glyphs {
+            glyph.x += offset.x;
+        }
+        run.ink_bounds = run.ink_bounds.translated(offset);
+        list.push_op(PaintOp::Glyphs(Arc::new(run)));
+    }
+    list.finish();
+    list
+}
+
+#[test]
+fn warmed_bands_draw_resident_old_glyphs_and_fall_back_if_one_is_evicted() {
+    use crate::draw::warm_glyphs;
+    use crate::glyph_cache::GlyphCache;
+
+    TextSystem::bundled_only().install();
+    let glyph = TextLayout::new("M", &TextStyle::default(), None)
+        .glyph_runs_at(Point { x: 30.0, y: 40.0 }, Color::BLACK)
+        .into_iter()
+        .next()
+        .expect("a run with one glyph");
+    let mut probe = GlyphCache::new();
+    assert!(warm_glyphs(
+        &mut probe,
+        &glyph,
+        1.0,
+        Point { x: 0.0, y: 0.0 }
+    ));
+    let budget = probe.bytes();
+    assert!(budget > 0);
+    let mut serial = CpuRenderer::new(WIDTH, HEIGHT);
+    let mut candidate = CpuRenderer::new(WIDTH, HEIGHT);
+    candidate.painter.glyphs = GlyphCache::with_budget(budget);
+    let externals = ExternalTable::default();
+    let damage = [DAMAGE];
+    for ids in [&[1][..], &[2][..], &[1, 2][..], &[2, 1, 3][..]] {
+        let list = glyph_frame_list(&glyph, ids);
+        let frame = frame(&list, &externals, &damage, 1.0);
+        assert_eq!(serial.render_with_workers(&frame, 1), 1);
+        let workers = candidate.render_with_workers(&frame, 4);
+        assert_eq!(first_difference(&serial, &candidate), None);
+        if ids.len() > 1 {
+            assert_eq!(workers, if ids.len() == 2 { 4 } else { 1 });
+        }
+    }
+}
