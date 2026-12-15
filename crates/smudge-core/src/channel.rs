@@ -11,8 +11,10 @@
 //!
 //! The receiving side lives as long as that owner: a row that unmounts, a
 //! view that hides or an application that closes stops its channels, and
-//! every later `send` returns the value in a [`Closed`]. A handler that
-//! panics closes its channel the same way. Once every sender is dropped and
+//! every later `send` returns the value in a [`Closed`]. Undelivered values
+//! are dropped after the queue closes, so their destructors also get
+//! [`Closed`] if they send to the same channel. A handler that panics closes
+//! its channel the same way. Once every sender is dropped and
 //! the values sent before are delivered, the receiving side goes away on its
 //! own, so a channel opened per request does not pile up. Creating a channel
 //! where no application is above the running code is a programming error:
@@ -374,8 +376,11 @@ impl<T> ErasedChannel for Shared<T> {
     }
 
     fn close(&self) {
-        // Replacing the queue drops the values that were never delivered.
-        *self.queue.lock().expect(QUEUE_POISONED) = Queue::Closed;
+        let discarded = {
+            let mut queue = self.queue.lock().expect(QUEUE_POISONED);
+            std::mem::replace(&mut *queue, Queue::Closed)
+        };
+        drop(discarded);
     }
 
     fn set_waker(&self, waker: RemoteWaker) {

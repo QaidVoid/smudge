@@ -6,6 +6,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, TryLockError};
 
 use crate::app::{App, AppConfig, RepaintMode};
 use crate::channel::{self, Closed};
@@ -187,5 +189,160 @@ fn a_channel_opened_in_a_binding_rerun_belongs_to_the_binding_owner() {
     assert!(
         sender.send(9).is_err(),
         "the channel closed with the owner the binding was created under"
+    );
+}
+
+#[derive(Debug)]
+enum ShutdownMessage {
+    Work(CancelOnDrop),
+    Cancel(usize),
+    RejectWork,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum DropResult {
+    Busy(usize),
+    Poisoned(usize),
+    Closed(usize),
+    Unexpected(usize),
+}
+
+#[derive(Debug)]
+struct CancelOnDrop {
+    sender: channel::UiSender<ShutdownMessage>,
+    attempts: Arc<Mutex<Vec<DropResult>>>,
+    id: usize,
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        let closed = match self.sender.shared.queue.try_lock() {
+            Err(TryLockError::WouldBlock) => DropResult::Busy(self.id),
+            Err(TryLockError::Poisoned(_)) => DropResult::Poisoned(self.id),
+            Ok(queue) => {
+                drop(queue);
+                match self.sender.send(ShutdownMessage::Cancel(self.id)) {
+                    Err(Closed {
+                        value: ShutdownMessage::Cancel(id),
+                    }) if id == self.id => DropResult::Closed(id),
+                    _ => DropResult::Unexpected(self.id),
+                }
+            }
+        };
+        self.attempts
+            .lock()
+            .expect("record a discarded value")
+            .push(closed);
+    }
+}
+
+fn queue_discarded_values(
+    sender: &channel::UiSender<ShutdownMessage>,
+) -> Arc<Mutex<Vec<DropResult>>> {
+    let attempts = Arc::new(Mutex::new(Vec::new()));
+    for id in [1, 2] {
+        sender
+            .send(ShutdownMessage::Work(CancelOnDrop {
+                sender: sender.clone(),
+                attempts: attempts.clone(),
+                id,
+            }))
+            .unwrap();
+    }
+    attempts
+}
+
+fn assert_closed_without_waking(
+    app: &App,
+    sender: &channel::UiSender<ShutdownMessage>,
+    attempts: &Mutex<Vec<DropResult>>,
+    woken: &AtomicUsize,
+    before: usize,
+) {
+    let mut outcomes = attempts.lock().unwrap().clone();
+    outcomes.sort_unstable();
+    assert_eq!(
+        outcomes,
+        [DropResult::Closed(1), DropResult::Closed(2)],
+        "discard once each and reject reentrant sends without holding the lock"
+    );
+    for id in 3..6 {
+        assert!(matches!(
+            sender.send(ShutdownMessage::Cancel(id)),
+            Err(Closed { value: ShutdownMessage::Cancel(returned) }) if returned == id
+        ));
+    }
+    assert!(!sender.shared.queue.is_poisoned());
+    assert_eq!(woken.load(Ordering::Relaxed), before);
+    assert!(!app.needs_frame());
+}
+
+#[test]
+fn owner_cleanup_discards_queued_values_before_their_cancellation_sends_return_closed() {
+    let mut app = App::new(config(), panel);
+    app.frame();
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let count_wakes = wakes.clone();
+    app.set_remote_waker(move || {
+        count_wakes.fetch_add(1, Ordering::Relaxed);
+    });
+    let child = app.root().child();
+    let sender = child.with(|| {
+        channel::channel(|value| match value {
+            ShutdownMessage::Work(work) => panic!("discarded work {} was delivered", work.id),
+            _ => panic!("the closed channel delivered a value"),
+        })
+    });
+    let attempts = queue_discarded_values(&sender);
+    assert_eq!(wakes.load(Ordering::Relaxed), 1);
+    assert!(app.needs_frame());
+    child.cleanup();
+    assert_closed_without_waking(&app, &sender, &attempts, &wakes, 1);
+    app.frame();
+}
+
+#[test]
+fn handler_unwinding_discards_queued_values_with_the_queue_unlocked() {
+    let mut app = App::new(config(), panel);
+    app.frame();
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let count_wakes = wakes.clone();
+    app.set_remote_waker(move || {
+        count_wakes.fetch_add(1, Ordering::Relaxed);
+    });
+    let child = app.root().child();
+    let delivered = Rc::new(RefCell::new(Vec::new()));
+    let recorded = delivered.clone();
+    let sender = child.with(|| {
+        channel::channel(move |value| match value {
+            ShutdownMessage::Cancel(id) => recorded.borrow_mut().push(id),
+            ShutdownMessage::Work(work) => panic!("discarded work {} was delivered", work.id),
+            ShutdownMessage::RejectWork => panic!("handler rejected work"),
+        })
+    });
+    for id in [10, 11, 12] {
+        sender.send(ShutdownMessage::Cancel(id)).unwrap();
+    }
+    app.frame();
+    assert_eq!(&*delivered.borrow(), &[10, 11, 12]);
+    assert_eq!(wakes.load(Ordering::Relaxed), 1);
+
+    sender.send(ShutdownMessage::RejectWork).unwrap();
+    let attempts = queue_discarded_values(&sender);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        app.frame();
+    }))
+    .expect_err("the handler panic propagates");
+    assert_eq!(
+        unwound.downcast_ref::<&'static str>(),
+        Some(&"handler rejected work")
+    );
+    assert_eq!(&*delivered.borrow(), &[10, 11, 12]);
+    assert_closed_without_waking(&app, &sender, &attempts, &wakes, 2);
+    child.cleanup();
+    assert_eq!(
+        attempts.lock().unwrap().len(),
+        2,
+        "cleanup never drops a value again"
     );
 }
