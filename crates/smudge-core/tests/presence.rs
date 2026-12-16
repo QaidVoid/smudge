@@ -627,3 +627,81 @@ fn a_row_added_before_a_fading_row_leaves_it_after_its_neighbour() {
     );
     harness.assert_matches_full_repaint();
 }
+
+#[test]
+fn saved_actions_follow_ancestor_withdrawal_and_expire_on_remount() {
+    use smudge_core::paint::PaintOp;
+    use smudge_core::widget::{PaintCx, Widget};
+    use std::rc::Rc;
+
+    struct Link(RwSignal<u32>);
+
+    impl Widget for Link {
+        fn paint(&self, _: &PaintCx<'_>, _: &mut Vec<PaintOp>) {}
+
+        fn link_action(&self, index: usize) -> Option<Rc<dyn Fn()>> {
+            let count = self.0.clone();
+            (index == 0).then(|| Rc::new(move || count.update(|n| *n += 1)) as Rc<dyn Fn()>)
+        }
+    }
+
+    let open = RwSignal::new(true);
+    let hidden = RwSignal::new(false);
+    let disabled = RwSignal::new(false);
+    let presses = RwSignal::new(0);
+    let links = RwSignal::new(0);
+    let (hide, disable) = (hidden.clone(), disabled.clone());
+    let (pressed, linked) = (presses.clone(), links.clone());
+    let mut harness = beside(open.clone(), move || {
+        let (hide, disable, pressed) = (hide.clone(), disable.clone(), pressed.clone());
+        panel()
+            .exit(Spring::SMOOTH)
+            .disabled(true)
+            .hidden(move || hide.get())
+            .child(
+                panel().child(
+                    Element::new(Link(linked.clone()))
+                        .width(px(40.0))
+                        .height(px(40.0))
+                        .opacity(0.0)
+                        .focusable()
+                        .disabled(move || disable.get())
+                        .on_press(move || pressed.update(|n| *n += 1)),
+                ),
+            )
+    });
+    let point = Point { x: 20.0, y: 40.0 };
+    harness.click(point);
+    let saved = harness.app().focused().expect("the child took focus");
+    let actions = |h: &mut Harness, id| (h.app().press(id), h.app().press_link(id, 0));
+    assert_eq!(actions(&mut harness, saved), (true, true));
+
+    hidden.set(true);
+    harness.frame();
+    assert!(!harness.app().request_focus(saved));
+    assert_eq!(actions(&mut harness, saved), (false, false));
+    hidden.set(false);
+    harness.frame();
+    assert_eq!(actions(&mut harness, saved), (true, true));
+    disabled.set(true);
+    harness.frame();
+    assert_eq!(actions(&mut harness, saved), (false, false));
+    disabled.set(false);
+    harness.frame();
+
+    open.set(false);
+    harness.frame();
+    assert!(harness.app().is_animating());
+    assert_eq!(actions(&mut harness, saved), (false, false));
+    for _ in 0..90 {
+        harness.advance(FRAME);
+    }
+    open.set(true);
+    harness.frame();
+    harness.click(point);
+    let fresh = harness.app().focused().expect("the new child took focus");
+    assert_ne!(fresh, saved);
+    assert_eq!(actions(&mut harness, saved), (false, false));
+    assert_eq!(actions(&mut harness, fresh), (true, true));
+    assert_eq!((presses.get(), links.get()), (5, 3));
+}

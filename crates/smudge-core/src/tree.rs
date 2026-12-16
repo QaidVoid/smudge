@@ -2874,7 +2874,7 @@ impl WidgetTree {
         let mut seen = HashSet::new();
         for id in dirty {
             if !seen.insert(id)
-                || !self.a11y_id_is_visible(id)
+                || !self.is_present(id)
                 || !self.a11y_tops.contains(&self.a11y_top_of(id))
             {
                 continue;
@@ -2895,8 +2895,9 @@ impl WidgetTree {
         changes
     }
 
-    /// Returns whether `id` is live and neither it nor an ancestor is hidden.
-    fn a11y_id_is_visible(&self, id: WidgetId) -> bool {
+    /// Returns whether `id` is live and neither it nor an ancestor is hidden
+    /// or fading out. This follows overlay hosts too, regardless of clipping.
+    fn is_present(&self, id: WidgetId) -> bool {
         let mut next = Some(id);
         while let Some(current) = next {
             let Some(node) = self.nodes.get(current) else {
@@ -2933,7 +2934,7 @@ impl WidgetTree {
         id: WidgetId,
         messages: impl IntoIterator<Item = crate::semantics::PendingAnnouncement>,
     ) {
-        if !self.a11y_id_is_visible(id) {
+        if !self.is_present(id) {
             return;
         }
         for message in messages {
@@ -3332,7 +3333,7 @@ impl WidgetTree {
     }
 
     fn reachable_role(&self, id: WidgetId) -> Option<(&Node, Role)> {
-        if !self.a11y_id_is_visible(id) || !self.within_reach(id) {
+        if !self.is_present(id) || !self.within_reach(id) {
             return None;
         }
         let node = self.nodes.get(id)?;

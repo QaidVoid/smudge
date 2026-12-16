@@ -13042,3 +13042,517 @@ fn a_pinned_css_leaf_keeps_its_matching_fallback_after_ancestor_enable() {
     assert_eq!(*bridge.borrow(), [("bridge", true)]);
     assert_eq!(harness.pixel(5, 5), Some([0, 128, 0, 255]));
 }
+
+#[test]
+fn a_withdrawn_ancestor_suppresses_captured_moves_and_disarms_the_source() {
+    let (hidden, hide) = reactive::signal_local(false);
+    let log: EventLog = Rc::default();
+    let observer = drag_logger(&log, "child", Handled::No);
+    let record = |event: &'static str| {
+        let log = log.clone();
+        move || log.borrow_mut().push(event.to_owned())
+    };
+    let (moved, button, up) = (record("move"), record("button"), record("button up"));
+    let (payload, cancel, release) = (record("payload"), record("cancel"), record("release"));
+    let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
+        scene(
+            panel().disabled(true).hidden(move || hidden.get()).child(
+                panel()
+                    .width(px(40.0))
+                    .height(px(40.0))
+                    .on_pointer_move(move |_| moved())
+                    .on_pointer_up(move |_| release())
+                    .on_pointer_cancel(cancel)
+                    .on_button_down(|_| Handled::Yes)
+                    .on_button_move(move |_| button())
+                    .on_button_up(move |_| up())
+                    .on_drag(observer)
+                    .drag_source(payload),
+            ),
+        )
+    });
+    harness.frame();
+    let at = Point { x: 10.0, y: 10.0 };
+    harness.button_down(at);
+    harness.move_to(Point { x: 11.0, y: 10.0 });
+    assert_eq!(*log.borrow(), ["move", "button", "child moved", "move"]);
+    log.borrow_mut().clear();
+    hide.set(true);
+    harness.frame();
+    harness.move_to(Point { x: 30.0, y: 10.0 });
+    harness.button_up(at);
+    harness.app().release_press();
+    log.borrow_mut().sort();
+    assert_eq!(*log.borrow(), ["button up", "cancel", "child ended"]);
+}
+
+#[test]
+fn a_withdrawn_drag_observer_skips_claims_and_moves_but_hears_the_end() {
+    use smudge_core::animation::Spring;
+
+    let (open, close) = reactive::signal_local(true);
+    let log: EventLog = Rc::default();
+    let (outer, inner) = (drag_logger(&log, "outer", Handled::No), log.clone());
+    let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
+        panel().on_drag(outer).child(show(
+            move || open.get(),
+            move || {
+                let claim = inner.clone();
+                panel().exit(Spring::SMOOTH).child(
+                    panel()
+                        .width(px(40.0))
+                        .height(px(40.0))
+                        .on_drag(drag_logger(&inner, "inner", Handled::No))
+                        .on_drag_claim(move || {
+                            claim.borrow_mut().push("claim".into());
+                            Handled::Yes
+                        }),
+                )
+            },
+        ))
+    });
+    harness.frame();
+    let at = Point { x: 10.0, y: 10.0 };
+    harness.button_down(at);
+    close.set(false);
+    harness.frame();
+    assert!(harness.app().is_animating());
+    harness.move_to(Point { x: 30.0, y: 10.0 });
+    harness.button_up(at);
+    assert_eq!(*log.borrow(), ["outer moved", "inner ended", "outer ended"]);
+}
+
+#[test]
+fn a_withdrawn_source_hears_drag_end_without_a_miss() {
+    let (hidden, hide) = reactive::signal_local(false);
+    let log: EventLog = Rc::default();
+    let (miss, end, cancel) = (log.clone(), log.clone(), log.clone());
+    let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
+        scene(
+            panel().hidden(move || hidden.get()).child(
+                panel()
+                    .width(px(40.0))
+                    .height(px(40.0))
+                    .drag_source(|| 1)
+                    .on_drag_miss(move |_| miss.borrow_mut().push("miss".into()))
+                    .on_drag_end(move |dropped| end.borrow_mut().push(format!("end {dropped}")))
+                    .on_pointer_cancel(move || cancel.borrow_mut().push("cancel".into())),
+            ),
+        )
+    });
+    harness.frame();
+    harness.button_down(Point { x: 10.0, y: 10.0 });
+    let away = Point { x: 70.0, y: 10.0 };
+    harness.move_to(away);
+    hide.set(true);
+    harness.frame();
+    harness.button_up(away);
+    assert_eq!(*log.borrow(), ["end false", "cancel"]);
+}
+
+#[test]
+fn a_withdrawn_capture_hears_cancellation_instead_of_an_ordinary_release() {
+    let (hidden, hide) = reactive::signal_local(false);
+    let (ups, on_up) = point_log();
+    let (cancels, on_cancel) = press_counter();
+    let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
+        panel().hidden(move || hidden.get()).child(
+            panel()
+                .width(px(40.0))
+                .height(px(40.0))
+                .on_pointer_up(on_up)
+                .on_pointer_cancel(on_cancel),
+        )
+    });
+    harness.frame();
+    let at = Point { x: 10.0, y: 10.0 };
+    harness.button_down(at);
+    hide.set(true);
+    harness.frame();
+    harness.button_up(at);
+    assert!(ups.borrow().is_empty());
+    assert_eq!(cancels.get(), 1);
+}
+
+#[test]
+fn revealing_a_withdrawn_control_cannot_resume_its_released_drag() {
+    for hide_parent in [true, false] {
+        let (hidden, hide) = reactive::signal_local(false);
+        let parent = hidden.clone();
+        let dragging = Rc::new(Cell::new(false));
+        let (down, up) = (dragging.clone(), dragging.clone());
+        let (moves, mut on_move) = point_log();
+        let (releases, mut on_release) = press_counter();
+        let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
+            panel().hidden(move || hide_parent && parent.get()).child(
+                panel()
+                    .width(px(40.0))
+                    .height(px(40.0))
+                    .hidden(move || !hide_parent && hidden.get())
+                    .on_pointer_down(move |_| down.set(true))
+                    .on_pointer_move(move |at| {
+                        if dragging.get() {
+                            on_move(at);
+                        }
+                    })
+                    .on_pointer_up(move |_| {
+                        up.set(false);
+                        on_release();
+                    }),
+            )
+        });
+        harness.frame();
+        let at = Point { x: 10.0, y: 10.0 };
+        for cancel in [false, true] {
+            harness.button_down(at);
+            harness.move_to(at);
+            assert_eq!(*moves.borrow(), [at]);
+            moves.borrow_mut().clear();
+            hide.set(true);
+            harness.frame();
+            if cancel {
+                harness.app().release_press();
+            }
+            harness.button_up(at);
+            hide.set(false);
+            harness.frame();
+            harness.move_to(Point { x: 25.0, y: 10.0 });
+            assert!(moves.borrow().is_empty(), "hover continued the drag");
+            assert_eq!(releases.get(), 1 + u32::from(cancel));
+        }
+    }
+}
+
+#[test]
+fn clearing_the_pressed_style_cannot_turn_a_withdrawn_release_into_a_click() {
+    for hidden_while_pressed in [true, false] {
+        let (hidden, hide) = reactive::signal_local(false);
+        let (presses, on_press) = press_counter();
+        let (ups, on_up) = point_log();
+        let (cancels, cancel) = press_counter();
+        let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
+            scene(
+                panel()
+                    .width(px(40.0))
+                    .height(px(40.0))
+                    .hidden(move || hidden.get())
+                    .pressed(|style| style.hidden(hidden_while_pressed))
+                    .on_press(on_press)
+                    .on_pointer_up(on_up)
+                    .on_pointer_cancel(cancel),
+            )
+        });
+        harness.frame();
+        let at = Point { x: 10.0, y: 10.0 };
+        harness.button_down(at);
+        hide.set(!hidden_while_pressed);
+        harness.frame();
+        harness.button_up(at);
+        assert_eq!(presses.get(), 0);
+        assert!(ups.borrow().is_empty());
+        assert_eq!(cancels.get(), 1);
+    }
+}
+
+#[test]
+fn clearing_the_drop_style_rechecks_the_destination_before_delivery() {
+    let (hidden, hide) = reactive::signal_local(false);
+    let log: EventLog = Rc::default();
+    let (drop, miss, end) = (log.clone(), log.clone(), log.clone());
+    let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
+        panel()
+            .row()
+            .child(
+                panel()
+                    .width(px(40.0))
+                    .height(px(40.0))
+                    .drag_source(|| 1)
+                    .on_drag_miss(move |_| miss.borrow_mut().push("miss".into()))
+                    .on_drag_end(move |dropped| end.borrow_mut().push(format!("end {dropped}"))),
+            )
+            .child(
+                panel()
+                    .width(px(40.0))
+                    .height(px(40.0))
+                    .hidden(move || hidden.get())
+                    .drop_style(|style| style.hidden(false))
+                    .drop_target::<i32>(
+                        |_| true,
+                        move |_, _| drop.borrow_mut().push("drop".into()),
+                    ),
+            )
+    });
+    harness.frame();
+    for withdraw in [false, true] {
+        let destination = Point { x: 50.0, y: 10.0 };
+        harness.button_down(Point { x: 10.0, y: 10.0 });
+        harness.move_to(destination);
+        hide.set(withdraw);
+        harness.frame();
+        harness.button_up(destination);
+        harness.frame();
+    }
+    assert_eq!(*log.borrow(), ["drop", "end true", "miss", "end false"]);
+}
+
+#[test]
+fn a_pointer_down_rechecks_a_target_whose_ancestor_hover_just_hid_it() {
+    let (downs, mut on_down) = press_counter();
+    let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
+        scene(
+            panel().hover(|style| style.hidden(true)).child(
+                panel()
+                    .width(px(40.0))
+                    .height(px(40.0))
+                    .focusable()
+                    .on_pointer_down(move |_| on_down()),
+            ),
+        )
+    });
+    harness.frame();
+    harness.event(InputEvent::PointerDown {
+        position: Point { x: 10.0, y: 10.0 },
+        button: PointerButton::Primary,
+    });
+    assert_eq!(downs.get(), 0);
+    assert_eq!(harness.app().focused(), None);
+}
+
+#[test]
+fn clearing_the_drop_style_cannot_reveal_a_source_for_the_same_release() {
+    let log: EventLog = Rc::default();
+    let (miss, end, cancel) = (log.clone(), log.clone(), log.clone());
+    let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
+        scene(
+            panel()
+                .drop_style(|style| style.hidden(true))
+                .drop_target::<i32>(|_| true, |_, _| panic!("the target hid on drag over"))
+                .child(
+                    panel()
+                        .width(px(40.0))
+                        .height(px(40.0))
+                        .drag_source(|| 1)
+                        .on_drag_miss(move |_| miss.borrow_mut().push("miss".into()))
+                        .on_drag_end(move |dropped| end.borrow_mut().push(format!("end {dropped}")))
+                        .on_pointer_cancel(move || cancel.borrow_mut().push("cancel".into())),
+                ),
+        )
+    });
+    harness.frame();
+    harness.button_down(Point { x: 10.0, y: 10.0 });
+    let at = Point { x: 20.0, y: 10.0 };
+    harness.move_to(at);
+    harness.button_up(at);
+    assert_eq!(*log.borrow(), ["end false", "cancel"]);
+}
+
+#[test]
+fn clearing_the_drop_style_cannot_reveal_a_source_for_the_same_move() {
+    let log: EventLog = Rc::default();
+    let outer = drag_logger(&log, "outer", Handled::No);
+    let (moved, observer) = (log.clone(), drag_logger(&log, "observer", Handled::No));
+    let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
+        panel().on_drag(outer).child(
+            panel()
+                .drop_style(|style| style.hidden(true))
+                .drop_target::<i32>(|_| true, |_, _| {})
+                .child(
+                    panel()
+                        .width(px(40.0))
+                        .height(px(40.0))
+                        .drag_source(|| 1)
+                        .on_drag(observer)
+                        .on_pointer_move(move |_| moved.borrow_mut().push("move".into())),
+                ),
+        )
+    });
+    harness.frame();
+    harness.button_down(Point { x: 10.0, y: 10.0 });
+    log.borrow_mut().clear();
+    harness.move_to(Point { x: 20.0, y: 10.0 });
+    harness.move_to(Point { x: 60.0, y: 10.0 });
+    assert_eq!(*log.borrow(), ["outer moved", "outer moved"]);
+    log.borrow_mut().clear();
+    harness.move_to(Point { x: 70.0, y: 10.0 });
+    assert_eq!(*log.borrow(), ["observer moved", "outer moved", "move"]);
+}
+
+#[test]
+fn a_retained_capture_cannot_reveal_a_hidden_destination_by_hovering_it() {
+    check_retained_capture_withdrawal(true);
+}
+
+#[test]
+fn a_retained_capture_skips_new_members_hidden_by_an_ancestor_enter() {
+    check_retained_capture_withdrawal(false);
+}
+
+fn check_retained_capture_withdrawal(initially_hidden: bool) {
+    let (right, move_right) = reactive::signal_local(false);
+    let left = right.clone();
+    let (outer, outer_hover) = hover_log("outer");
+    let (inner, inner_hover) = hover_log("inner");
+    let moves = Rc::new(Cell::new(0));
+    let cancels = Rc::new(Cell::new(0));
+    let (moved, cancelled) = (moves.clone(), cancels.clone());
+    let mut harness = Harness::new(120.0, 60.0, 1.0, move || {
+        let shared = KeepAlive::new(move |_| {
+            let (moved, cancelled) = (moved.clone(), cancelled.clone());
+            panel()
+                .width(px(30.0))
+                .height(px(30.0))
+                .on_pointer_move(move |_| moved.set(moved.get() + 1))
+                .on_pointer_cancel(move || cancelled.set(cancelled.get() + 1))
+        });
+        let other = shared.clone();
+        panel()
+            .row()
+            .child(
+                panel()
+                    .width(px(50.0))
+                    .child(show(move || !left.get(), move || shared.slot("panel"))),
+            )
+            .child(
+                panel().width(px(50.0)).on_hover(outer_hover).child(
+                    panel()
+                        .hover(|style| style.hidden(!initially_hidden))
+                        .child(
+                            panel()
+                                .hidden(initially_hidden)
+                                .hover(|style| style.hidden(false))
+                                .on_hover(inner_hover)
+                                .child(show(move || right.get(), move || other.slot("panel"))),
+                        ),
+                ),
+            )
+    });
+    harness.frame();
+    harness.button_down(Point { x: 10.0, y: 10.0 });
+    moves.set(0);
+    move_right.set(true);
+    harness.frame();
+    let away = Point { x: 110.0, y: 40.0 };
+    harness.move_to(away);
+    assert_eq!(*outer.borrow(), [("outer", true)]);
+    assert!(inner.borrow().is_empty(), "{inner:?}");
+    assert_eq!(moves.get(), 0);
+    harness.button_up(away);
+    harness.frame();
+    assert_eq!(cancels.get(), 1);
+    assert_eq!(*outer.borrow(), [("outer", true), ("outer", false)]);
+    assert!(inner.borrow().is_empty());
+}
+
+#[test]
+fn revealing_a_retained_host_reconciles_hover_when_capture_ends_over_the_same_child() {
+    let (right, move_right) = reactive::signal_local(false);
+    let left = right.clone();
+    let (hidden, hide) = reactive::signal_local(true);
+    let (host, on_hover) = hover_log("host");
+    let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
+        let shared = KeepAlive::new(|_| panel().width(px(40.0)).height(px(40.0)).on_press(|| {}));
+        let other = shared.clone();
+        panel()
+            .child(show(move || !left.get(), move || shared.slot("panel")))
+            .child(
+                panel()
+                    .hidden(move || hidden.get())
+                    .on_hover(on_hover)
+                    .child(show(move || right.get(), move || other.slot("panel"))),
+            )
+    });
+    harness.frame();
+    let at = Point { x: 10.0, y: 10.0 };
+    harness.button_down(at);
+    move_right.set(true);
+    harness.frame();
+    assert!(host.borrow().is_empty());
+    hide.set(false);
+    harness.frame();
+    harness.button_up(at);
+    harness.frame();
+    assert_eq!(*host.borrow(), [("host", true)]);
+    harness.move_to(Point { x: 90.0, y: 55.0 });
+    assert_eq!(*host.borrow(), [("host", true), ("host", false)]);
+}
+
+#[test]
+fn a_hover_enter_that_hides_its_branch_cannot_enter_the_child_too() {
+    let (disabled, disable) = reactive::signal_local(false);
+    let (child, enter) = hover_log("child");
+    let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
+        scene(
+            panel()
+                .disabled(move || disabled.get())
+                .hover(|style| style.hidden(true))
+                .child(panel().width(px(40.0)).height(px(40.0)).on_hover(enter)),
+        )
+    });
+    harness.frame();
+    harness.move_to(Point { x: 10.0, y: 10.0 });
+    assert!(child.borrow().is_empty());
+    disable.set(true);
+    harness.frame();
+    harness.settle();
+    assert_eq!(*child.borrow(), [("child", true)]);
+    harness.move_to(Point { x: 10.0, y: 10.0 });
+    harness.move_to(Point { x: 80.0, y: 50.0 });
+    harness.settle();
+    assert_eq!(*child.borrow(), [("child", true), ("child", false)]);
+}
+
+#[test]
+fn leaving_a_host_that_hides_itself_cannot_enter_its_popup() {
+    check_popup_after_host_leave(true);
+}
+
+#[test]
+fn a_popup_revealed_before_layout_gets_one_enter_over_unchanged_geometry() {
+    check_popup_after_host_leave(false);
+}
+
+fn check_popup_after_host_leave(frame_while_hidden: bool) {
+    let (hidden, hide) = reactive::signal_local(false);
+    let popup = HoverLog::default();
+    let entered = popup.clone();
+    let mut harness = Harness::new(100.0, 100.0, 1.0, move || {
+        scene(
+            panel()
+                .width(px(50.0))
+                .height(px(30.0))
+                .hidden(move || hidden.get())
+                .hover(|style| style.hidden(false))
+                .overlay(
+                    RwSignal::new(true),
+                    smudge_core::element::Placement::Below,
+                    move || {
+                        let entered = entered.clone();
+                        panel()
+                            .width(px(50.0))
+                            .height(px(30.0))
+                            .on_hover(move |over| entered.borrow_mut().push(("popup", over)))
+                    },
+                ),
+        )
+    });
+    harness.frame();
+    harness.move_to(Point { x: 10.0, y: 10.0 });
+    hide.set(true);
+    harness.frame();
+    let inside = Point { x: 10.0, y: 40.0 };
+    harness.move_to(inside);
+    assert!(popup.borrow().is_empty());
+    if frame_while_hidden {
+        harness.frame();
+        harness.settle();
+        assert!(popup.borrow().is_empty());
+    }
+    hide.set(false);
+    harness.frame();
+    harness.settle();
+    assert_eq!(*popup.borrow(), [("popup", true)]);
+    harness.move_to(inside);
+    harness.move_to(Point { x: 80.0, y: 80.0 });
+    harness.settle();
+    assert_eq!(*popup.borrow(), [("popup", true), ("popup", false)]);
+}

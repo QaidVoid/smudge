@@ -24,6 +24,14 @@ To hide something without unmounting it, which keeps its state and is cheaper to
 let details = column().hidden(move || !expanded.get());
 ```
 
+Once a frame hides a container or starts its exit fade, its entire subtree stops taking input. Even with a saved widget ID, `App::press` and `App::press_link` return `false`. A pointer lock in that subtree stops receiving raw motion. Its request can take effect again when the container returns. After unmounting, the old ID stays invalid.
+
+Captured controls and drag observers skip moves while hidden or fading out. If the button comes up while the control is withdrawn, the press is cancelled. The control hears `on_pointer_cancel` or, if it has no cancellation handler and is still enabled, `on_pointer_up` for cleanup. Register `on_pointer_cancel` if `on_pointer_up` activates the control.
+
+Button holders still hear `on_button_up`, and drag observers still hear `Drag::Ended` if they remain mounted when the gesture ends.
+
+Disabling a container leaves its enabled children interactive. Setting opacity to zero changes only how the subtree paints.
+
 ## Lists with `for_each`
 
 ```rust

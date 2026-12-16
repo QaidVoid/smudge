@@ -1215,7 +1215,8 @@ impl App {
     ///
     /// A node holds it while the signal it passed to
     /// [`Element::lock_pointer`](crate::element::Element::lock_pointer)
-    /// reads `true` and the node is neither disabled nor hidden.
+    /// reads `true`, the node is enabled and neither it nor any ancestor
+    /// is hidden or fading out.
     pub fn pointer_locked(&self) -> bool {
         self.tree.pointer_lock_holder().is_some()
     }
@@ -1699,9 +1700,9 @@ impl App {
 
     /// Runs the press handler of `id`, as an accessibility action would.
     ///
-    /// This is the same path a press of Enter or Space takes, so a disabled
-    /// or hidden node runs nothing and `false` is returned. `true` means a
-    /// handler ran.
+    /// This is the same path a press of Enter or Space takes. A stale ID,
+    /// a disabled node or a node in a hidden or exiting subtree returns
+    /// `false`. `true` means a handler ran.
     pub fn press(&mut self, id: WidgetId) -> bool {
         self.tree.run_press(id)
     }
@@ -1773,8 +1774,9 @@ impl App {
     /// Runs the link at `index` of the links `id` reports, as a screen
     /// reader's press on the link would.
     ///
-    /// A disabled or hidden node, or an index past its links, runs nothing
-    /// and `false` is returned. `true` means the link's action ran.
+    /// A stale ID, a disabled node, a node in a hidden or exiting subtree
+    /// or an index past its links returns `false`. `true` means the link's
+    /// action ran.
     pub fn press_link(&mut self, id: WidgetId, index: usize) -> bool {
         self.tree.run_link(id, index)
     }

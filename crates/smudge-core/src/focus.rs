@@ -974,23 +974,7 @@ impl WidgetTree {
     ///
     /// A node only clipped out of view, for example scrolled away, keeps it.
     pub(super) fn can_hold_focus(&self, id: WidgetId) -> bool {
-        let Some(node) = self.nodes.get(id) else {
-            return false;
-        };
-        if node.interaction.has(Interaction::DISABLED) {
-            return false;
-        }
-        let mut next = Some(id);
-        while let Some(current) = next {
-            let Some(node) = self.nodes.get(current) else {
-                return false;
-            };
-            if node.withdrawn() {
-                return false;
-            }
-            next = node.parent;
-        }
-        true
+        self.can_receive_input(id)
     }
 
     /// Returns the position of each node in its parent's children, from the

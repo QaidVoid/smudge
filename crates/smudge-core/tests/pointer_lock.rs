@@ -171,3 +171,57 @@ fn escape_frees_the_pointer_from_every_node_that_asked() {
     assert!(!first.get() && !second.get());
     assert!(!harness.app().pointer_locked(), "the lock passed to no one");
 }
+
+#[test]
+fn a_withdrawn_ancestor_suspends_the_lock_and_raw_motion() {
+    use smudge_core::animation::Spring;
+
+    let (open, close) = smudge_core::reactive::signal_local(true);
+    let (hidden, hide) = smudge_core::reactive::signal_local(false);
+    let lock = RwSignal::new(true);
+    let other = RwSignal::new(false);
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let (child, fallback) = (lock.clone(), other.clone());
+    let (log, earlier) = (heard.clone(), heard.clone());
+    let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
+        panel()
+            .lock_pointer(fallback)
+            .on_pointer_motion(move |_| earlier.borrow_mut().push("root"))
+            .child(show(
+                move || open.get(),
+                move || {
+                    let (hidden, log) = (hidden.clone(), log.clone());
+                    panel()
+                        .disabled(true)
+                        .exit(Spring::SMOOTH)
+                        .hidden(move || hidden.get())
+                        .child(
+                            panel()
+                                .width(px(40.0))
+                                .height(px(40.0))
+                                .lock_pointer(child.clone())
+                                .on_pointer_motion(move |_| log.borrow_mut().push("child")),
+                        )
+                },
+            ))
+    });
+    harness.frame();
+    harness.event(motion(1.0, 0.0));
+    hide.set(true);
+    harness.frame();
+    harness.event(motion(2.0, 0.0));
+    assert!(!harness.app().pointer_locked());
+    assert!(lock.get());
+    other.set(true);
+    harness.event(motion(3.0, 0.0));
+    hide.set(false);
+    harness.frame();
+    harness.event(motion(4.0, 0.0));
+    other.set(false);
+    close.set(false);
+    harness.frame();
+    assert!(harness.app().is_animating());
+    harness.event(motion(5.0, 0.0));
+    assert!(!harness.app().pointer_locked());
+    assert_eq!(*heard.borrow(), ["child", "root", "child"]);
+}

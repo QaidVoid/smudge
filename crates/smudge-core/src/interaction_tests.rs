@@ -180,3 +180,52 @@ fn a_second_primary_down_clears_the_first_capture() {
     assert!(!pressed(&tree, first), "the first capture was replaced");
     assert!(pressed(&tree, second));
 }
+
+#[test]
+fn drag_observers_follow_the_current_path_after_reparenting() {
+    use crate::input::{Drag, Handled};
+    use std::cell::RefCell;
+
+    let mut tree = WidgetTree::new();
+    let mut add = |parent| tree.insert(parent, Box::new(Empty), fixed(80.0, 80.0));
+    let root = add(None);
+    let outer = add(Some(root));
+    let inner = add(Some(outer));
+    let leaf = add(Some(inner));
+    let moves = Rc::new(RefCell::new(Vec::new()));
+    for id in [outer, inner] {
+        let log = moves.clone();
+        tree.set_handlers(
+            id,
+            Handlers {
+                on_drag: Some(Box::new(move |step| {
+                    if matches!(step, Drag::Moved(_)) {
+                        log.borrow_mut().push(id);
+                    }
+                    Handled::No
+                })),
+                ..Handlers::default()
+            },
+        );
+    }
+    let size = Size {
+        width: 80.0,
+        height: 80.0,
+    };
+    tree.layout(size);
+    let at = Point { x: 10.0, y: 10.0 };
+    tree.pointer_down(at, PointerButton::Primary);
+    tree.move_subtree(inner, root, 0);
+    tree.move_subtree(outer, inner, 0);
+    tree.move_subtree(leaf, outer, 0);
+    tree.finish_kept_moves();
+    tree.layout(size);
+    tree.pointer_move(at);
+    assert_eq!(*moves.borrow(), [outer, inner]);
+
+    moves.borrow_mut().clear();
+    tree.apply_layout(outer, |layout| layout.hidden = true);
+    tree.layout(size);
+    tree.pointer_move(at);
+    assert_eq!(*moves.borrow(), [inner]);
+}
