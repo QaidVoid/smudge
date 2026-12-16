@@ -17,7 +17,10 @@ use crate::widget::{AvailableSpace, MeasureInput};
 
 use super::overlay::Placement;
 use super::paint_pass::inner_radii;
-use super::{DirectionClip, Dirty, PaintedBounds, WidgetId, WidgetTree};
+use super::{
+    ClipCauses, ClipRetest, Dirty, HoverResponseChanges, HoverRetarget, Interaction, PaintedBounds,
+    WidgetId, WidgetTree, retain_inset_clip_outer,
+};
 
 /// Converts the engine's space variant to the type a widget's measure sees.
 fn from_engine(space: TaffySpace) -> AvailableSpace {
@@ -90,12 +93,14 @@ impl WidgetTree {
     /// Panics when a node has no live layout node, which is an internal
     /// invariant: every node in the tree owns exactly one layout node.
     pub(crate) fn layout_round(&mut self, viewport: Size) -> bool {
-        let sheet_hover = std::mem::take(&mut self.sheet_hover_dirty)
-            && self.pointer_inside
-            && !self.holds_pointer();
+        self.pair_related_eligibility_clips();
+        let mut deferred_hover = self.hover_updates_wait_for_layout();
+        let sheet_hover = std::mem::take(&mut self.sheet_hover_dirty);
+        let mut geometry_changed = false;
         let ran = match self.layout_pass(viewport) {
             Some(rects_changed) => {
                 let rects_changed = std::mem::take(&mut self.retained.moved) || rects_changed;
+                geometry_changed = rects_changed;
                 // A trap that showed records the focus before an autofocus
                 // inside it moves the focus in, and a trap that hid gives the
                 // focus back.
@@ -111,17 +116,9 @@ impl WidgetTree {
                 // move. The chain is rebuilt from the last pointer position,
                 // unless a held press or a drag in the air keeps the hover
                 // where it is.
-                if self.retained.hover_before.is_some() && !self.holds_pointer() {
-                    if self.pointer_inside {
-                        self.refresh_hover();
-                        self.set_hover_target(self.hovered);
-                    } else {
-                        self.set_hover_target(None);
-                    }
-                } else if sheet_hover
-                    || (rects_changed && self.pointer_inside && !self.holds_pointer())
-                {
-                    self.refresh_hover();
+                deferred_hover |= self.hover_updates_wait_for_layout();
+                if !deferred_hover {
+                    self.reconcile_frame_hover(HoverRetarget::None, sheet_hover, rects_changed);
                 }
                 // A pinned child goes back to its place with the sizes this
                 // pass gave its siblings, so no frame shows a grown child over
@@ -136,15 +133,15 @@ impl WidgetTree {
                 // pointer, once the pins and the follow pin put it where it
                 // shows. A pointer outside the window hears nothing, so a
                 // drag that waits out there stays dormant until it returns.
-                if rects_changed && self.pointer_inside {
+                if rects_changed && self.pointer_inside() {
                     self.deliver_drag_over();
                     self.redeliver_dnd();
                 }
                 true
             }
             None => {
-                if sheet_hover {
-                    self.refresh_hover();
+                if !deferred_hover {
+                    self.reconcile_frame_hover(HoverRetarget::None, sheet_hover, false);
                 }
                 false
             }
@@ -170,7 +167,11 @@ impl WidgetTree {
         // pick up a hover, can carry variant patches that change the layout,
         // and nothing would ask for another frame to apply them. One more
         // pass settles them all in this frame.
-        let settled = self.layout_dirty && self.layout_pass(viewport).is_some();
+        let settled_geometry = self
+            .layout_dirty
+            .then(|| self.layout_pass(viewport))
+            .flatten();
+        let settled = settled_geometry.is_some();
         if settled {
             // The settle pass can change the extent a following view reaches,
             // the way a hover variant its own pin picked up can. Pin again so
@@ -186,11 +187,120 @@ impl WidgetTree {
                 self.resolve_reveal();
             }
         }
-        self.run_layout_handlers();
-        if indexed && (reveal || settled) {
+        deferred_hover |= self.hover_updates_wait_for_layout();
+        if settled_geometry == Some(true)
+            && !deferred_hover
+            && self.pointer_inside()
+            && !self.holds_pointer()
+            && std::iter::successors(self.hovered, |&id| self.pointer_parent(id))
+                .any(|id| self.hover_moves_layout(id))
+            && self.hover_pick(self.pointer).target != self.hovered
+        {
+            self.hover_layout_pinned = true;
+        }
+        let indexed_reveal = indexed && (reveal || settled);
+        if indexed_reveal {
+            self.run_layout_handlers();
             self.resolve_reveal();
         }
+        self.pair_related_eligibility_clips();
+        if self.pending_press_hover.is_some() && self.holds_pointer() {
+            self.settle_pending_press_hover();
+        } else {
+            self.pending_press_hover = None;
+            if deferred_hover || self.hover_updates_wait_for_layout() {
+                self.arm_queued_eligibility_clips();
+                let retarget = std::mem::take(&mut self.hover_retarget);
+                self.reconcile_frame_hover(
+                    retarget,
+                    sheet_hover,
+                    geometry_changed || settled_geometry == Some(true),
+                );
+            }
+        }
+        if !indexed_reveal {
+            self.run_layout_handlers();
+        }
         ran || settled
+    }
+
+    fn reconcile_frame_hover(
+        &mut self,
+        retarget: HoverRetarget,
+        sheet_hover: bool,
+        geometry_changed: bool,
+    ) {
+        let hit_needed = sheet_hover
+            || geometry_changed
+            || matches!(retarget, HoverRetarget::Layout | HoverRetarget::Removed)
+            || self.retained.hover_before.is_some();
+        let clip_hit_needed = !self.hover_clip_roots.is_empty();
+        let response_hit_needed = self.hover_response_changes.has_physical_changes();
+        let semantic_needed = self.hover_response_changes.has_semantic_changes();
+        if !(hit_needed
+            || clip_hit_needed
+            || response_hit_needed
+            || semantic_needed
+            || retarget != HoverRetarget::None
+            || self.hover_membership_dirty)
+            || self.holds_pointer()
+        {
+            return;
+        }
+        let mut eligibility = std::mem::take(&mut self.hover_clip_roots);
+        let mut responses = std::mem::take(&mut self.hover_response_changes);
+        let eligibility_work = !eligibility.is_empty()
+            || !responses.is_empty()
+            || !self.eligibility_clip_observations.is_empty()
+            || self.hover_membership_dirty
+            || retarget == HoverRetarget::Pointer;
+        let mut repicked = false;
+        let mut semantic_accepted = false;
+        if !self.pointer_inside() {
+            self.hover_hit = None;
+            self.set_hover_target(None);
+        } else if retarget == HoverRetarget::Pointer {
+            if let Some(pick) = self.layout_release_hover_target(self.pointer, &eligibility) {
+                self.apply_hover_clip_samples();
+                self.hover_layout_pinned = false;
+                self.accept_hover_pick(pick, true);
+                repicked = true;
+            }
+        } else {
+            repicked = (hit_needed || clip_hit_needed || response_hit_needed)
+                && self.refresh_hover_layout(
+                    retarget == HoverRetarget::Removed,
+                    Some(&eligibility),
+                    Some(&responses),
+                    !hit_needed,
+                );
+            if semantic_needed && !repicked {
+                semantic_accepted = self.restore_cached_hover_response(
+                    (!responses.recheck_cached).then_some(&responses.responders),
+                );
+            }
+            if self.hover_membership_dirty || self.retained.hover_before.is_some() {
+                self.set_hover_target(self.hovered);
+            }
+        }
+        let follow_eligibility_entry =
+            std::mem::take(&mut self.hover_response_changes.recheck_cached);
+        if self.pointer_inside() && (follow_eligibility_entry || (repicked && eligibility_work)) {
+            if repicked || semantic_accepted {
+                self.follow_cached_stylesheet_hover();
+            } else {
+                self.restore_cached_hover_response(None);
+            }
+            self.hover_response_changes.recheck_cached = false;
+        }
+        if self.hover_clip_roots.is_empty() {
+            eligibility.clear();
+            self.hover_clip_roots = eligibility;
+        }
+        if self.hover_response_changes.is_empty() {
+            responses.clear();
+            self.hover_response_changes = responses;
+        }
     }
 
     /// Drops the reveals only once the frame has settled their geometry.
@@ -359,10 +469,10 @@ impl WidgetTree {
             // or a drag in the air keeps the hover where it is, and a
             // pointer outside the window hears nothing, as in the layout
             // pass.
-            if self.pointer_inside && !self.holds_pointer() {
+            if self.pointer_inside() && !self.holds_pointer() {
                 self.refresh_hover();
             }
-            if self.pointer_inside {
+            if self.pointer_inside() {
                 self.deliver_drag_over();
                 self.redeliver_dnd();
             }
@@ -786,10 +896,20 @@ impl WidgetTree {
         node.rect = rect;
         node.content = content;
         node.clip = clip;
+        if clip.is_empty() {
+            self.unacknowledged_clips.remove(&id);
+            if node.clip_retest.get().is_eligibility() {
+                self.armed_clip_footprints.get_mut().remove(&id);
+            }
+        }
         node.paint_shift = shift;
         node.paint_rect = paint_rect;
         node.paint_content = paint_content;
-        if node.direction_clip != DirectionClip::Idle && !clip.is_empty() {
+        if matches!(
+            node.clip_retest.get(),
+            ClipRetest::Direction | ClipRetest::DirectionChanged
+        ) && !clip.is_empty()
+        {
             let current = if self.reduced_motion || node.resolved.paint.transition.is_none() {
                 &node.resolved
             } else {
@@ -798,20 +918,19 @@ impl WidgetTree {
                     .map_or(&node.resolved, |motion| motion.animated())
             };
             let radii = if overflow.clips() {
-                inner_radii(
-                    current
-                        .paint
-                        .corner_radius
-                        .resolve(node.resolved_direction, &node.theme),
-                    paint_rect,
-                    inset(paint_rect, layout.border),
-                )
+                let outer = current
+                    .paint
+                    .corner_radius
+                    .resolve(node.resolved_direction, &node.theme);
+                let inner = inner_radii(outer, paint_rect, inset(paint_rect, layout.border));
+                retain_inset_clip_outer(&mut self.inset_clip_outer_radii, id, outer, inner);
+                inner
             } else {
                 Corners::ZERO
             };
             if radii != node.clip_radii {
                 node.clip_radii = radii;
-                node.direction_clip = DirectionClip::Changed;
+                node.clip_retest.set(node.clip_retest.get().changed());
                 self.subtree_changed.push(id);
             }
         }
@@ -929,16 +1048,89 @@ impl WidgetTree {
     /// loses the hover anyway, since no pointer can hit it again, and an
     /// ancestor outside the subtree that the rule keeps hovered keeps the
     /// hover alone.
-    pub(super) fn refresh_hover(&mut self) {
-        if self.retained.applying_updates && self.retained.hover_before.is_some() {
+    pub(super) fn refresh_hover(&mut self) -> bool {
+        if self.retained.applying_updates || self.hover_updates_wait_for_layout() {
+            self.hover_retarget = self.hover_retarget.max(HoverRetarget::Layout);
+            return false;
+        }
+        self.refresh_hover_layout(false, None, None, false)
+    }
+
+    fn hover_updates_wait_for_layout(&self) -> bool {
+        self.hover_retarget != HoverRetarget::None
+            || self.hover_membership_dirty
+            || !self.eligibility_clip_observations.is_empty()
+            || !self.hover_clip_roots.is_empty()
+            || !self.hover_response_changes.is_empty()
+    }
+
+    fn refresh_hover_layout(
+        &mut self,
+        removed_target: bool,
+        eligibility: Option<&ClipCauses>,
+        responses: Option<&HoverResponseChanges>,
+        require_eligible_change: bool,
+    ) -> bool {
+        if self.hover_retarget != HoverRetarget::None {
+            self.hover_retarget = self.hover_retarget.max(HoverRetarget::Layout);
+            return false;
+        }
+        if let Some(pick) = self.layout_hover_target(
+            self.pointer,
+            eligibility,
+            responses,
+            require_eligible_change,
+        ) {
+            self.refresh_hover_from_hit(pick, removed_target, responses);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn refresh_hover_from_hit(
+        &mut self,
+        pick: super::interaction::HoverPick,
+        removed_target: bool,
+        responses: Option<&HoverResponseChanges>,
+    ) {
+        let target = pick.target;
+        if target == self.hovered {
+            self.hover_layout_pinned = false;
+            self.hover_hit = pick.raw;
+            self.remember_hover_regions(false);
+            self.apply_hover_clip_samples();
+            self.unacknowledged_clips.clear();
+            if self.hover_membership_dirty {
+                self.set_hover_target(target);
+            }
             return;
         }
-        let target = self.hover_target(self.pointer);
-        if target == self.hovered {
+        if self.hover_membership_dirty
+            && !removed_target
+            && self.cascade_active()
+            && std::iter::successors(target, |&id| self.pointer_parent(id))
+                .any(|id| self.hovered == Some(id))
+        {
+            self.hover_layout_pinned = false;
+            self.apply_hover_clip_samples();
+            self.accept_hover_pick(pick, false);
             return;
         }
         let boundary = self.outside_withdrawn(self.hovered);
         let leaving = boundary != self.hovered;
+        let target_unavailable = removed_target
+            || self.hovered.is_some_and(|id| {
+                self.nodes
+                    .get(id)
+                    .is_some_and(|node| node.interaction.has(Interaction::DISABLED))
+            });
+        let response_lost_at = |id| {
+            responses
+                .is_some_and(|changes| changes.recheck_cached || changes.responders.contains(id))
+                && !self.pinned_hover_can_respond(id)
+        };
+        let mut response_lost = None;
         let mut inside = leaving;
         let mut next = self.hovered;
         while let Some(id) = next {
@@ -948,37 +1140,82 @@ impl WidgetTree {
             if Some(id) == boundary {
                 inside = false;
             }
-            let stays = target.is_some_and(|target| self.is_within(target, id));
-            if !stays
-                && !inside
-                && (self.stylesheet_retains_hover(id) || self.hover_moves_layout(id))
-            {
-                if leaving {
+            let stays = std::iter::successors(target, |&node| self.pointer_parent(node))
+                .any(|ancestor| ancestor == id);
+            if !stays && !inside && self.hover_moves_layout(id) {
+                let response_lost = *response_lost.get_or_insert_with(|| {
+                    !target_unavailable && self.hovered.is_some_and(&response_lost_at)
+                });
+                if leaving || target_unavailable || response_lost {
+                    let candidate_lost = if !target_unavailable && self.hovered == Some(id) {
+                        response_lost
+                    } else {
+                        response_lost_at(id)
+                    };
+                    if candidate_lost {
+                        next = self.pointer_parent(id);
+                        continue;
+                    }
                     self.set_hover_target(Some(id));
+                } else if self.hover_membership_dirty {
+                    self.set_hover_target(self.hovered);
                 }
+                self.hover_layout_pinned = true;
                 return;
             }
             next = self.pointer_parent(id);
         }
-        self.set_hover_target(target);
+        self.apply_hover_clip_samples();
+        self.accept_hover_pick(pick, false);
     }
 
-    /// Returns whether the hover patch of `id` changes the layout of its
-    /// base style.
+    /// Returns whether the active hover of `id` changes its layout.
     fn hover_moves_layout(&self, id: WidgetId) -> bool {
-        let Some(node) = self.nodes.get(id) else {
-            return false;
-        };
-        let Some(patch) = node
-            .variants
-            .as_ref()
-            .and_then(|variants| variants.hovered.as_ref())
+        let Some(node) = self
+            .nodes
+            .get(id)
+            .filter(|node| node.interaction.has(Interaction::HOVERED))
         else {
             return false;
         };
-        let mut style = node.base.clone();
-        patch.apply(&mut style);
-        style.layout != node.base.layout
+        let variants = node
+            .variants
+            .as_deref()
+            .filter(|variants| variants.hovered.is_some());
+        if self.cascade_active() {
+            return self.stylesheet_retains_hover(id, variants.is_some());
+        }
+        let Some(variants) = variants else {
+            return false;
+        };
+        let initial = crate::style::ComputedText::initial(&self.theme);
+        let parent_text = node
+            .parent
+            .and_then(|parent| self.nodes.get(parent))
+            .map_or(&initial, |parent| &parent.text);
+        let compute = |state| {
+            let mut style = crate::variants::resolve(&node.base, variants, state);
+            let text = style.compute_text(parent_text, &node.theme);
+            style.layout.compute_lengths(&text);
+            if let Some(viewport) = self.viewport
+                && self
+                    .overlays
+                    .iter()
+                    .any(|overlay| overlay.root == id && overlay.placement == Placement::Cover)
+            {
+                style.layout.width = Length::px(viewport.width);
+                style.layout.height = Length::px(viewport.height);
+            }
+            (style.layout, text)
+        };
+        let (with_layout, with_text) = compute(node.interaction);
+        let mut without_hover = node.interaction;
+        without_hover.set(Interaction::HOVERED, false);
+        let (without_layout, without_text) = compute(without_hover);
+        !with_text.same_metrics(&without_text)
+            || (with_layout != without_layout
+                && with_layout.to_taffy(node.resolved_direction, &node.theme)
+                    != without_layout.to_taffy(node.resolved_direction, &node.theme))
     }
 }
 

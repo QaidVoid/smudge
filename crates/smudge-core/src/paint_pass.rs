@@ -20,8 +20,9 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 
+use crate::animation::{ClipCorners, ClipSource};
 use crate::damage::DamageAccumulator;
-use crate::geometry::{Corners, Rect};
+use crate::geometry::{Corners, Point, Rect};
 use crate::paint::PaintOp;
 use crate::style::{Part, shown_opacity};
 use crate::stylesheet::Ink;
@@ -29,7 +30,15 @@ use crate::stylesheet::cascade::Parent;
 use crate::theme::ColorValue;
 use crate::widget::{PaintCx, PaintExternals};
 
-use super::{DirectionClip, Dirty, PaintedBounds, WidgetId, WidgetTree};
+use super::{
+    ClipFootprint, ClipRetest, Dirty, HoverRetarget, PaintedBounds, UnacknowledgedClip, WidgetId,
+    WidgetTree, retain_inset_clip_outer,
+};
+
+pub(crate) enum LateClipRetest {
+    Direction,
+    Eligibility,
+}
 
 impl WidgetTree {
     #[cfg(debug_assertions)]
@@ -217,11 +226,30 @@ impl WidgetTree {
     /// The pass reuses the queue and every node's operation buffer, so it
     /// allocates nothing once those buffers have grown to the size they need.
     ///
-    /// Returns the count and whether the pointer needs a late retest.
-    pub(crate) fn paint(&mut self, damage: &mut DamageAccumulator) -> (u32, bool) {
+    /// Returns the count and any late pointer retest.
+    pub(crate) fn paint(
+        &mut self,
+        damage: &mut DamageAccumulator,
+    ) -> (u32, Option<LateClipRetest>) {
         self.sample_text_transitions();
+        self.projected_eligibility_clips.get_mut().clear();
+        if !self.pending_clip_sources.is_empty() {
+            self.pending_clip_sources.retain(|&id, _| {
+                self.nodes
+                    .get(id)
+                    .is_some_and(|node| node.clip.is_empty() && !node.children.is_empty())
+            });
+        }
+        self.hover_clip_samples.get_mut().clear();
+        self.pair_eligibility_clips = false;
+        if !self.holds_pointer() {
+            self.eligibility_clip_observations.clear();
+            self.hover_enabled_enters.clear();
+        }
+        self.settled_eligibility_clips.clear();
+        let track_external_motion = self.pointer_inside() || self.holds_pointer();
         let mut painted = 0u32;
-        let mut direction_clip_arrived = false;
+        let mut direction_settled = false;
         // The queue is taken out while it is walked, because finding a
         // node's rectangle inside its border reads the tree, and it is put
         // back cleared so its capacity is reused.
@@ -279,10 +307,61 @@ impl WidgetTree {
             node.ops.clear();
             node.inner_ops.clear();
             let mut animating = false;
+            if node.clip_retest.get().is_eligibility() {
+                let armed = self.armed_clip_footprints.get_mut();
+                if node.can_watch_clip() {
+                    armed.entry(id).or_insert_with(|| ClipFootprint {
+                        inside: inside.translated(Point {
+                            x: -node.paint_shift.x,
+                            y: -node.paint_shift.y,
+                        }),
+                        radii: node.clip_radii,
+                    });
+                } else {
+                    armed.remove(&id);
+                }
+            }
+            if node.clip.is_empty()
+                && !node.children.is_empty()
+                && let Some(motion) = node.transition.as_deref()
+            {
+                let moving = motion.radius_motion();
+                if !moving.is_empty() {
+                    let external = motion.external_radius_motion();
+                    let resting = motion.resting_radius_motion();
+                    let feedback = moving.without(external).without(resting);
+                    let before = crate::animation::provisional_corners(
+                        motion.animated(),
+                        &node.theme,
+                        node.resolved_direction,
+                    );
+                    let sources =
+                        self.pending_clip_sources
+                            .entry(id)
+                            .or_insert(super::PendingClipSources {
+                                before,
+                                seen: ClipCorners::default(),
+                                ordinary: ClipCorners::default(),
+                                resting: ClipCorners::default(),
+                            });
+                    sources.record(external, before, ClipSource::External);
+                    sources.record(feedback, before, ClipSource::HoverFeedback);
+                    sources.record(resting, before, ClipSource::HoverResting);
+                }
+            }
             if !node.clip.is_empty() {
                 node.theme.reset_consulted();
-                let (style, radius_settled) = match node.transition.as_deref_mut() {
+                let sample_external = track_external_motion
+                    && node.can_watch_clip()
+                    && node.clip.contains(self.pointer);
+                let (style, radius_settled, external_motion) = match node.transition.as_deref_mut()
+                {
                     Some(transition) => {
+                        let before = if sample_external {
+                            transition.external_radius_motion()
+                        } else {
+                            ClipCorners::default()
+                        };
                         let (moving, radius_settled) = transition.update_direction(
                             &node.resolved,
                             &node.theme,
@@ -294,13 +373,18 @@ impl WidgetTree {
                         if moving {
                             self.animating.push(id);
                         }
-                        if node.resolved.paint.transition.is_some() {
-                            (transition.animated(), radius_settled)
+                        let external = if sample_external {
+                            before.union(transition.external_radius_motion())
                         } else {
-                            (&node.resolved, true)
+                            before
+                        };
+                        if node.resolved.paint.transition.is_some() {
+                            (transition.animated(), radius_settled, external)
+                        } else {
+                            (&node.resolved, true, external)
                         }
                     }
-                    None => (&node.resolved, true),
+                    None => (&node.resolved, true, ClipCorners::default()),
                 };
                 let mut opacity = shown_opacity(style.paint.opacity);
                 if let Some(presence) = node.presence.as_deref_mut() {
@@ -317,29 +401,59 @@ impl WidgetTree {
                     self.subtree_changed.push(id);
                 }
                 let clip_radii = if style.layout.overflow.clips() {
-                    inner_radii(
-                        style
-                            .paint
-                            .corner_radius
-                            .resolve(node.resolved_direction, &node.theme),
-                        node.paint_rect,
-                        inside,
-                    )
+                    let outer = style
+                        .paint
+                        .corner_radius
+                        .resolve(node.resolved_direction, &node.theme);
+                    let inner = inner_radii(outer, node.paint_rect, inside);
+                    retain_inset_clip_outer(&mut self.inset_clip_outer_radii, id, outer, inner);
+                    inner
                 } else {
                     Corners::ZERO
                 };
                 if clip_radii != node.clip_radii {
+                    if !external_motion.is_empty() {
+                        let before = self
+                            .armed_clip_footprints
+                            .get_mut()
+                            .get(&id)
+                            .map_or(node.clip_radii, |sample| sample.radii);
+                        let changed =
+                            external_motion.intersect(ClipCorners::between(before, clip_radii));
+                        UnacknowledgedClip::record(
+                            &mut self.unacknowledged_clips,
+                            id,
+                            changed,
+                            before,
+                        );
+                    }
                     node.clip_radii = clip_radii;
                     self.subtree_changed.push(id);
-                    if node.direction_clip != DirectionClip::Idle {
-                        node.direction_clip = DirectionClip::Changed;
-                    }
+                    node.clip_retest.set(node.clip_retest.get().changed());
                 }
-                if node.direction_clip != DirectionClip::Idle
+                if node.clip_retest.get() != ClipRetest::Idle
                     && (!style.layout.overflow.clips() || radius_settled)
                 {
-                    direction_clip_arrived |= node.direction_clip == DirectionClip::Changed;
-                    node.direction_clip = DirectionClip::Idle;
+                    let original = self.armed_clip_footprints.get_mut().remove(&id);
+                    let corners = node.eligibility_clip_corners.take();
+                    match node.clip_retest.replace(ClipRetest::Idle) {
+                        ClipRetest::DirectionChanged => direction_settled = true,
+                        ClipRetest::EligibilityChanged => {
+                            let completed = ClipFootprint {
+                                inside: inside.translated(Point {
+                                    x: -node.paint_shift.x,
+                                    y: -node.paint_shift.y,
+                                }),
+                                radii: clip_radii,
+                            };
+                            if original.is_some_and(|start| {
+                                start.crossed(completed, self.pointer, corners)
+                            }) {
+                                self.settled_eligibility_clips.insert(id);
+                            }
+                        }
+                        _ => {}
+                    }
                 }
                 let externals = RefCell::new(&mut self.externals);
                 let register = |content| externals.borrow_mut().insert_for_widget(id, content);
@@ -498,20 +612,44 @@ impl WidgetTree {
             bounds.damage(damage);
         }
 
-        (painted, direction_clip_arrived && self.pointer_inside)
+        let retest = if !self.pointer_inside() {
+            None
+        } else if direction_settled {
+            Some(LateClipRetest::Direction)
+        } else if !self.settled_eligibility_clips.is_empty() {
+            Some(LateClipRetest::Eligibility)
+        } else {
+            None
+        };
+        (painted, retest)
     }
 
     /// Retests a stationary pointer after the frame has frozen its display
     /// list. An interaction patch is work for the next frame, not this one.
-    /// Only retest a direction-driven clip once, after any spring lands:
-    /// retesting on every radius paint could make hover round its own target
-    /// and then immediately invalidate itself.
-    pub(crate) fn retest_pointer_after_direction_clip(&mut self) {
-        if !self.holds_pointer() {
-            self.refresh_hover();
+    /// Retest a clip changed by direction or disabled eligibility once its
+    /// spring settles. Ordinary hover-induced radius changes do not retest
+    /// the pointer, so rounding a target cannot invalidate its own hover.
+    pub(crate) fn retest_pointer_after_clip(&mut self, retest: LateClipRetest) {
+        match retest {
+            LateClipRetest::Direction => {
+                if !self.holds_pointer() && self.refresh_hover() {
+                    self.follow_cached_stylesheet_hover();
+                }
+                self.deliver_drag_over();
+                self.redeliver_dnd();
+            }
+            LateClipRetest::Eligibility => {
+                if !self.holds_pointer()
+                    && self.hover_retarget == HoverRetarget::None
+                    && let Some(target) = self
+                        .settled_clip_hover_target(self.pointer, &self.settled_eligibility_clips)
+                {
+                    self.refresh_hover_from_hit(target, false, None);
+                    self.follow_cached_stylesheet_hover();
+                }
+            }
         }
-        self.deliver_drag_over();
-        self.redeliver_dnd();
+        self.settled_eligibility_clips.clear();
     }
 }
 

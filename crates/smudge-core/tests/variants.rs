@@ -248,6 +248,38 @@ fn a_node_moved_under_a_still_pointer_becomes_hovered() {
 }
 
 #[test]
+fn a_stationary_ancestor_paints_from_its_current_hover_membership() {
+    let (disabled, set_disabled) = reactive::signal_local(false);
+    let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
+        scene(
+            panel()
+                .width(px(60.0))
+                .height(px(40.0))
+                .background(IDLE)
+                .hover(|p| p.background(HOVER))
+                .disabled(move || disabled.get())
+                .child(panel().width(px(20.0)).height(px(20.0)).on_hover(|_| {})),
+        )
+    });
+    harness.frame();
+    harness.move_to(Point { x: 5.0, y: 5.0 });
+    harness.frame();
+    let color = |c: Color| Some([c.r, c.g, c.b, 255]);
+    assert_eq!(harness.pixel(40, 10), color(HOVER));
+
+    set_disabled.set(true);
+    let frame = harness.frame();
+    assert!(!frame.layout_ran);
+    assert_eq!(harness.pixel(40, 10), color(IDLE));
+
+    set_disabled.set(false);
+    let frame = harness.frame();
+    assert!(!frame.layout_ran);
+    assert_eq!(harness.pixel(40, 10), color(HOVER));
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
 fn a_hovered_node_that_becomes_disabled_paints_its_base_style_again() {
     let (disabled, set_disabled) = reactive::signal_local(false);
     let mut harness = Harness::new(100.0, 60.0, 1.0, move || {

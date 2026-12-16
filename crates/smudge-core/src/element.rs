@@ -83,21 +83,26 @@ type BindingUpdate = Box<dyn FnOnce(&mut WidgetTree)>;
 
 /// One change to the widget tree, applied by the frame's apply step.
 pub(crate) enum Update {
-    Binding(BindingUpdate),
+    Binding(BindingUpdate, crate::reactive::runtime::Trigger),
     Announcements(Box<StagedAnnouncements>),
 }
 
 impl Update {
     fn run(self, tree: &mut WidgetTree) {
         match self {
-            Self::Binding(update) => update(tree),
+            Self::Binding(update, crate::reactive::runtime::Trigger::External) => update(tree),
+            Self::Binding(update, trigger) => {
+                crate::reactive::runtime::with_trigger(trigger, || {
+                    tree.apply_hover_binding(trigger, update)
+                });
+            }
             Self::Announcements(batch) => tree.announce(batch.widget, batch.messages),
         }
     }
 
     fn announcements(&mut self) -> Option<&mut StagedAnnouncements> {
         match self {
-            Self::Binding(_) => None,
+            Self::Binding(..) => None,
             Self::Announcements(batch) => Some(batch),
         }
     }
@@ -197,7 +202,10 @@ impl UpdateQueue {
 
     /// Queues an update to run in the next apply step.
     pub(crate) fn push(&self, update: BindingUpdate) {
-        self.0.borrow_mut().push_back(Update::Binding(update));
+        let trigger = crate::reactive::runtime::current_trigger();
+        self.0
+            .borrow_mut()
+            .push_back(Update::Binding(update, trigger));
     }
 
     /// Coalesces a source within the pending announcement-only suffix.
@@ -2424,10 +2432,9 @@ impl<W: Widget> Element<W> {
     /// hovered chain.
     ///
     /// The hovered chain is the nearest enabled node under the pointer that can
-    /// respond and its enabled ancestors, so a container stays hovered while
-    /// the pointer is over one of its children, and a disabled node never
-    /// hears it. While a press is held, hover does not change until the
-    /// button is released. The handler runs inside the node's owner, so it can
+    /// respond and its enabled ancestors. Disabling a member makes it leave.
+    /// Re-enabling it can make it enter without a pointer move. A press holds
+    /// hover until release. The handler runs inside the node's owner, so it can
     /// write the signals the element's bindings read.
     pub fn on_hover(mut self, handler: impl FnMut(bool) + 'static) -> Self {
         self.handlers.on_hover = Some(Box::new(crate::hot::wrap1_mut(handler)));
@@ -3080,10 +3087,10 @@ impl<W: Widget> Element<W> {
     /// Disables the node, which takes it out of hit testing, or enables it
     /// again.
     ///
-    /// A disabled node receives no pointer events of its own: its handlers
-    /// never run, and a press over it passes to whatever enabled node is hit
-    /// instead. Its children are still hit. This can be bound to a signal,
-    /// like the style builders.
+    /// A disabled node cannot be the target of new pointer events. Its
+    /// enabled children still take part in hit testing. If the node was
+    /// hovered, it leaves the chain when no press holds the pointer. This
+    /// can be bound to a signal, like the style builders.
     pub fn disabled(mut self, disabled: impl Into<Value<bool>>) -> Self {
         self.replace_binding(Prop::Disabled);
         match disabled.into() {

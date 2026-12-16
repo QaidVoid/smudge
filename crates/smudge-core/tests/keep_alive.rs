@@ -885,3 +885,84 @@ fn a_retained_popup_follows_the_new_hosts_writing_direction() {
     assert_eq!(item.bounds.x0, popup.bounds.x0);
     harness.assert_matches_full_repaint();
 }
+
+#[test]
+fn a_deferred_kept_capture_keeps_the_new_host_hovered() {
+    let right = RwSignal::new(false);
+    let left_slot = right.clone();
+    let right_slot = right.clone();
+    let released = Rc::new(Cell::new(None));
+    let release_at = Rc::clone(&released);
+    let focus_log = Rc::new(RefCell::new(Vec::new()));
+    let left_log = Rc::clone(&focus_log);
+    let right_log = Rc::clone(&focus_log);
+    let hovered = Rc::new(RefCell::new(Vec::new()));
+    let left_hover = Rc::clone(&hovered);
+    let right_hover = Rc::clone(&hovered);
+    let mut harness = Harness::new(150.0, 72.0, 1.0, move || {
+        let store = KeepAlive::new(move |_| {
+            let release_at = Rc::clone(&release_at);
+            panel()
+                .width(px(36.0))
+                .pressed(|p| p.width(px(30.0)))
+                .height(px(24.0))
+                .background(PANEL)
+                .focusable()
+                .role(Role::Button)
+                .accessible_label("Panel")
+                .on_pointer_down(|_| {})
+                .on_pointer_up(move |at| release_at.set(Some(at)))
+        });
+        let moved = store.clone();
+        panel()
+            .child(show(
+                move || !left_slot.get(),
+                move || {
+                    let left_log = Rc::clone(&left_log);
+                    let left_hover = Rc::clone(&left_hover);
+                    host(0, store.slot("panel"))
+                        .exit(Spring::SMOOTH)
+                        .on_focus_within(move |inside| left_log.borrow_mut().push((0, inside)))
+                        .on_hover(move |inside| left_hover.borrow_mut().push((0, inside)))
+                },
+            ))
+            .child(show(
+                move || right_slot.get(),
+                move || {
+                    let right_log = Rc::clone(&right_log);
+                    let right_hover = Rc::clone(&right_hover);
+                    host(1, moved.slot("panel"))
+                        .on_focus_within(move |inside| right_log.borrow_mut().push((1, inside)))
+                        .on_hover(move |inside| right_hover.borrow_mut().push((1, inside)))
+                },
+            ))
+    });
+    harness.frame();
+    let id = named(&mut harness, "Panel").id;
+    harness.button_down(point(10.0, 10.0));
+    assert_eq!(harness.app().focused(), Some(id));
+    assert!(harness.frame().layout_ran);
+    harness.button_up(point(10.0, 10.0));
+    released.set(None);
+    harness.button_down(point(10.0, 10.0));
+
+    right.set(true);
+    harness.frame();
+    assert_eq!(harness.app().focused(), Some(id));
+    assert_eq!(released.get(), None);
+    assert_eq!(*focus_log.borrow(), [(0, true), (0, false), (1, true)]);
+    assert_eq!(*hovered.borrow(), [(0, true), (0, false), (1, true)]);
+
+    let bounds = named(&mut harness, "Panel").bounds;
+    let local = point(7.0, 5.0);
+    harness.button_up(point(bounds.x0 + local.x, bounds.y0 + local.y));
+    assert_eq!(released.get(), Some(local));
+    harness.assert_matches_full_repaint();
+
+    right.set(false);
+    harness.frame();
+    assert_eq!(named(&mut harness, "Panel").id, id);
+    assert_eq!(harness.app().focused(), Some(id));
+    assert_eq!(named(&mut harness, "Panel").bounds.x0, LOCATIONS[0]);
+    harness.assert_matches_full_repaint();
+}

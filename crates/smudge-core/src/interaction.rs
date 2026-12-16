@@ -10,16 +10,57 @@
 //! routing live beside it in [`super::focus`].
 
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use crate::animation::ClipCorners;
 use crate::dropped_file::DroppedFile;
 use crate::geometry::{Corners, Point, Rect};
 use crate::input::{ButtonEvent, ClipboardAction, Drag, Handled, Key, KeyEvent, PointerButton};
 use crate::reactive::{RwSignal, prelude::*};
 use crate::style::WritingDirection;
 
-use super::{WidgetId, WidgetTree};
+use super::{
+    ClipCauses, ClipFootprint, ClipRetest, Dirty, EarlyRelease, HoverClipRoots, HoverClipSample,
+    HoverResponseChanges, HoverRetarget, PointerPresence, WidgetId, WidgetTree,
+};
+
+pub(super) struct PendingPressHover {
+    position: Point,
+    target: Option<WidgetId>,
+    ancestry: Vec<(WidgetId, bool)>,
+}
+
+impl PendingPressHover {
+    fn disabled(&self, id: WidgetId) -> Option<bool> {
+        self.ancestry
+            .iter()
+            .find_map(|&(ancestor, disabled)| (ancestor == id).then_some(disabled))
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ClipHitWitness {
+    opening: Cell<bool>,
+    displaced: Cell<bool>,
+}
+
+pub(super) type EligibilityClipQuery<'a> = (&'a ClipCauses, &'a ClipHitWitness);
+pub(super) type SettledClipQuery<'a> = (&'a HoverClipRoots, &'a ClipHitWitness);
+
+#[derive(Clone, Copy)]
+pub(super) struct HoverRegionSample {
+    target: WidgetId,
+    pointer: Point,
+    local: Point,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct HoverPick {
+    pub(super) raw: Option<WidgetId>,
+    pub(super) target: Option<WidgetId>,
+    projected: bool,
+}
 
 /// The interaction state of one node, kept as bits.
 ///
@@ -483,6 +524,10 @@ impl Handlers {
 }
 
 impl WidgetTree {
+    pub(super) fn pointer_inside(&self) -> bool {
+        self.pointer_presence == PointerPresence::Inside
+    }
+
     /// Returns whether a held press or a drag in the air pins the pointer:
     /// hover stays where it is while either lasts.
     pub(crate) fn holds_pointer(&self) -> bool {
@@ -501,7 +546,8 @@ impl WidgetTree {
     /// node under the pointer hears its `on_pointer_move`.
     pub(crate) fn pointer_move(&mut self, position: Point) {
         self.pointer = position;
-        self.pointer_inside = true;
+        self.pointer_presence = PointerPresence::Inside;
+        self.acknowledge_painted_clip_footprints();
         self.run_button_moves(position);
         if self.drag.is_some() {
             self.deliver_drag_over();
@@ -517,9 +563,15 @@ impl WidgetTree {
         if self.holds_pointer() {
             return;
         }
-        let target = self.hover_target(position);
-        self.set_hover_target(target);
-        if let Some(receiver) = self.intrinsic_pointer_receiver(target, position) {
+        self.pending_press_hover = None;
+        let pick = if self.hover_event_waits_for_layout() {
+            self.hover_pick(position)
+        } else {
+            let pick = self.hover_pick_for_event(position, false);
+            self.set_pointer_event_hover(pick, false, None);
+            pick
+        };
+        if let Some(receiver) = self.intrinsic_pointer_receiver(pick.target, position) {
             self.run_pointer_move(receiver, position);
         }
     }
@@ -547,13 +599,29 @@ impl WidgetTree {
     /// no button handler took asks the chain for its context menu.
     pub(crate) fn pointer_down(&mut self, position: Point, button: PointerButton) {
         self.pointer = position;
-        self.pointer_inside = true;
+        self.pointer_presence = PointerPresence::Inside;
+        self.acknowledge_painted_clip_footprints();
         self.dismiss_outside(position);
         self.raise_floating(position);
+        let was_held = self.holds_pointer();
+        if was_held && button == PointerButton::Primary {
+            if self.hover_membership_dirty {
+                self.clear_disabled_hover_membership();
+            }
+            if let Some(previous) = self.pressed {
+                self.set_bit(previous, Interaction::PRESSED, false);
+            }
+        }
         let target = self.target(position);
         self.run_press_watchers(self.hit_any(position, true));
-        if !self.holds_pointer() || button == PointerButton::Primary {
-            self.set_hover_target(self.hover_target(position));
+        let wait_for_hover = self.hover_event_waits_for_layout();
+        let pending_hover = (wait_for_hover && button == PointerButton::Primary)
+            .then(|| self.freeze_press_hover(position));
+        if !was_held || button == PointerButton::Primary {
+            if !wait_for_hover {
+                let pick = self.hover_pick_for_event(position, was_held);
+                self.set_pointer_event_hover(pick, was_held, None);
+            }
             self.set_keyboard_nav(false);
         }
         // The button handlers and the context menu hear the press from the
@@ -567,7 +635,7 @@ impl WidgetTree {
         if button != PointerButton::Primary {
             return;
         }
-        self.released_early = false;
+        self.early_release = EarlyRelease::None;
         // A press outside the active focus trap is not a focus gesture: the
         // focus stays wherever the trap holds it, on nothing when it holds
         // nothing.
@@ -616,11 +684,17 @@ impl WidgetTree {
             self.deliver_drag_over();
         }
         let Some(target) = target else {
+            if self.holds_pointer() {
+                self.pending_press_hover = pending_hover;
+            }
             return;
         };
         self.run_pointer_down(target, position);
-        self.set_bit(target, Interaction::PRESSED, true);
+        if !wait_for_hover {
+            self.set_bit(target, Interaction::PRESSED, true);
+        }
         self.pressed = Some(target);
+        self.pending_press_hover = pending_hover;
         let holds_source = self.nodes.get(target).is_some_and(|node| {
             node.handlers
                 .dnd
@@ -650,14 +724,19 @@ impl WidgetTree {
     /// heard as a drop or as a cancellation instead, and runs no press. With
     /// no press held, the hover target hears
     /// `on_pointer_up` unless the press was already cancelled by a drag claim
-    /// or by [`WidgetTree::release_press`].
-    /// Hover follows the pointer again either way.
+    /// or by [`WidgetTree::release_press`]. After the pointer leaves, a
+    /// release at its last reported position does not count as reentry.
     pub(crate) fn pointer_up(&mut self, position: Point, button: PointerButton) {
         self.run_button_up(button, position);
         if button != PointerButton::Primary {
             return;
         }
-        self.pointer = position;
+        self.pending_press_hover = None;
+        let was_held = self.holds_pointer();
+        if self.early_release != EarlyRelease::Cancelled || was_held {
+            self.pointer = position;
+            self.acknowledge_painted_clip_footprints();
+        }
         self.drag_left();
         // The drag outlives the capture: the node that took the press may be
         // gone, and the observers still hear the release.
@@ -667,14 +746,27 @@ impl WidgetTree {
         if let Some(mut drag) = self.dnd.take()
             && let Some(payload) = drag.payload.take()
         {
+            self.early_release = EarlyRelease::None;
             self.finish_dnd(drag, payload, position);
             return;
         }
-        self.pointer_inside = true;
-        let hovered = self.hover_target(position);
-        let Some(captured) = self.pressed.take() else {
-            self.set_hover_target(hovered);
-            if std::mem::take(&mut self.released_early) {
+        let captured = self.pressed.take();
+        let early = std::mem::take(&mut self.early_release);
+        if early == EarlyRelease::Cancelled && !was_held {
+            return;
+        }
+        if self.pointer_presence == PointerPresence::Unreported {
+            self.pointer_presence = PointerPresence::Inside;
+        }
+        let pick = if self.pointer_inside() {
+            self.hover_pick(position)
+        } else {
+            HoverPick::default()
+        };
+        let hovered = pick.target;
+        let Some(captured) = captured else {
+            self.reconcile_hover_after_hold(pick);
+            if early != EarlyRelease::None {
                 return;
             }
             if let Some(receiver) = self.intrinsic_pointer_receiver(hovered, position) {
@@ -683,7 +775,7 @@ impl WidgetTree {
             return;
         };
         self.set_bit(captured, Interaction::PRESSED, false);
-        self.set_hover_target(hovered);
+        self.reconcile_hover_after_hold(pick);
         // The release counts over the captured node by the hover target, which
         // passes over disabled content, so a press is not lost to a disabled
         // control inside the node it started on.
@@ -794,12 +886,21 @@ impl WidgetTree {
     /// pressed bit and hears cancellation, not `on_press`, and the node that
     /// took the press through its button
     /// handlers hears the release too, so a hold it keeps ends, whether or
-    /// not a node is captured. Hover then follows the pointer again. The
+    /// not a node is captured. Hover follows the pointer after layout. The
     /// press's own release, when it still arrives, reaches no handler,
     /// because the window system may refuse the gesture it was released
     /// for.
     pub(crate) fn release_press(&mut self) {
-        self.released_early |= self.drag.is_some() || self.pressed.is_some();
+        let held_hover = self.holds_pointer();
+        if held_hover
+            || self.drag.is_some()
+            || self
+                .button_holders
+                .iter()
+                .any(|(button, _)| *button == PointerButton::Primary)
+        {
+            self.early_release = EarlyRelease::Cancelled;
+        }
         self.drag_left();
         self.end_drag();
         // A drag in the air ends with the press that held it, and its
@@ -822,12 +923,10 @@ impl WidgetTree {
             self.run_button_up(button, self.pointer);
         }
         self.cancel_capture(self.pointer);
-        let hovered = if self.pointer_inside {
-            self.hover_target(self.pointer)
-        } else {
-            None
-        };
-        self.set_hover_target(hovered);
+        if held_hover || self.hover_membership_dirty {
+            self.hover_retarget = HoverRetarget::Pointer;
+            self.clear_disabled_hover_membership();
+        }
     }
 
     /// Clears the hover of the whole tree, as when the pointer leaves the
@@ -838,7 +937,17 @@ impl WidgetTree {
     /// target hears its leave, so nothing stays lit while the drag waits
     /// outside.
     pub(crate) fn pointer_left(&mut self) {
-        self.pointer_inside = false;
+        self.pointer_presence = PointerPresence::Outside;
+        if self.pending_press_hover.take().is_some()
+            && let Some(target) = self.pressed
+        {
+            self.set_bit(target, Interaction::PRESSED, true);
+        }
+        self.unacknowledged_clips.clear();
+        if !self.holds_pointer() {
+            self.hover_enabled_enters.clear();
+        }
+        self.hover_hit = None;
         self.set_hover_target(None);
         self.drag_left();
         if let Some(mut drag) = self.dnd.take() {
@@ -904,7 +1013,12 @@ impl WidgetTree {
     /// a removed node to clear.
     pub(crate) fn has_pending_work(&self) -> bool {
         self.layout_dirty
-            || (self.sheet_hover_dirty && self.pointer_inside && !self.holds_pointer())
+            || ((self.hover_membership_dirty
+                || !self.hover_clip_roots.is_empty()
+                || !self.hover_response_changes.is_empty()
+                || self.hover_retarget != HoverRetarget::None
+                || (self.sheet_hover_dirty && self.pointer_inside()))
+                && !self.holds_pointer())
             || self.reveal_focus
             || self.has_reveal_request()
             || !self.paint_queue.is_empty()
@@ -944,7 +1058,7 @@ impl WidgetTree {
     /// stays with the capture during a drag. A pointer outside the window
     /// shows the default, unless a press is held.
     pub(crate) fn cursor(&self) -> crate::window::Cursor {
-        let hit = if self.pointer_inside {
+        let hit = if self.pointer_inside() {
             self.hit_any(self.pointer, false)
         } else {
             None
@@ -978,25 +1092,100 @@ impl WidgetTree {
     /// [`disabled`](crate::element::Element::disabled) builder value. A node
     /// that is switched off loses the keyboard focus and, while no press is
     /// held, gives up its place in the hovered chain, because hover passes
-    /// over a disabled node. A stale id does nothing.
+    /// over a disabled node. Enabling a hovered node's ancestor lets that
+    /// ancestor join without a new pointer event. A stale id does nothing.
     pub(crate) fn set_disabled(&mut self, id: WidgetId, disabled: bool) {
+        let Some(node) = self.nodes.get(id) else {
+            return;
+        };
+        let changed = node.interaction.has(Interaction::DISABLED) != disabled;
         self.set_bit(id, Interaction::DISABLED, disabled);
         self.push_a11y(id);
-        if !disabled {
+        if disabled {
+            let previous = self.recheck_eligibility_clip;
+            self.recheck_eligibility_clip |= changed;
+            self.drop_invalid_focus();
+            self.recheck_eligibility_clip = previous;
+        }
+        if !changed {
             return;
         }
-        self.drop_invalid_focus();
-        // While a press is held or a drag is in the air the pointer keeps
-        // the hover of its capture, so the chain is only rebuilt when the
-        // pointer is free.
-        if !self.holds_pointer()
-            && self
-                .hovered
-                .is_some_and(|hovered| self.chain(Some(hovered)).contains(&id))
+        let in_path = |leaf| {
+            std::iter::successors(leaf, |&node| self.pointer_parent(node)).any(|node| node == id)
+        };
+        let within_hover = in_path(self.hovered);
+        let before_move = self.retained.hover_before.as_ref();
+        let formerly_hovered = before_move.is_some_and(|path| path.contains(&id));
+        let held = self.holds_pointer();
+        let held_path = held && {
+            let drag_origin = self
+                .drag
+                .as_ref()
+                .filter(|drag| drag.pin_hover)
+                .and_then(|drag| drag.observer_origin.or(drag.origin));
+            let dnd_source = self.dnd.as_ref().map(|drag| drag.source);
+            in_path(self.pressed) || in_path(drag_origin) || in_path(dnd_source)
+        };
+        let affected_path = within_hover || formerly_hovered || held_path;
+        let affects_raw = in_path(self.hover_hit);
+        if disabled {
+            self.hover_enabled_enters.remove(id);
+        } else if (held || self.pointer_inside())
+            && (affected_path || affects_raw || self.nodes[id].clip.contains(self.pointer))
         {
-            let target = self.hover_target(self.pointer);
-            self.set_hover_target(target);
+            self.hover_enabled_enters.insert(id);
         }
+        if (held || self.pointer_inside()) && (affected_path || affects_raw) {
+            self.hover_response_changes.recheck_cached |=
+                std::iter::successors(self.hover_hit.or(self.hovered), |&node| {
+                    self.pointer_parent(node)
+                })
+                .any(|node| {
+                    self.nodes
+                        .get(node)
+                        .is_some_and(|node| node.handlers.responds_at.is_some())
+                });
+        }
+        if held || self.pointer_inside() {
+            self.observe_eligibility_clip(id);
+        }
+        if held {
+            self.hover_membership_dirty |= affected_path;
+            return;
+        }
+        if affected_path
+            && ((disabled && self.hovered == Some(id))
+                || self.hover_layout_pinned
+                || self.hover_hit_outside_layout())
+        {
+            self.hover_retarget = self.hover_retarget.max(HoverRetarget::Layout);
+        }
+        if disabled {
+            if affected_path {
+                self.set_bit(id, Interaction::HOVERED, false);
+            }
+        } else if within_hover {
+            self.hover_membership_dirty = true;
+        }
+        if !affected_path
+            && self.pointer_inside()
+            && self
+                .nodes
+                .get(id)
+                .is_some_and(|node| node.clip.contains(self.pointer))
+        {
+            self.hover_response_changes.insert_disabled(id);
+        }
+    }
+
+    pub(super) fn hover_hit_outside_layout(&self) -> bool {
+        self.hovered.is_some()
+            && self
+                .hover_hit
+                .and_then(|id| self.nodes.get(id))
+                .is_some_and(|node| {
+                    !node.rect.contains(self.pointer) || !node.clip.contains(self.pointer)
+                })
     }
 
     /// Sets whether the node holds a value the app rejects, which restyles it
@@ -1076,11 +1265,590 @@ impl WidgetTree {
     /// enabled one that can respond, so a container stays hovered while the
     /// pointer is over a disabled control inside it.
     pub(super) fn hover_target(&self, position: Point) -> Option<WidgetId> {
-        let mut id = self.hit_any(position, false)?;
+        self.hover_pick(position).target
+    }
+
+    fn cached_hover_hit(&self, responders: Option<&HoverClipRoots>) -> Option<WidgetId> {
+        let raw = self.hover_hit.filter(|&raw| {
+            !self.hover_layout_pinned
+                && self.outside_withdrawn(Some(raw)) == Some(raw)
+                && self.nodes.get(raw).is_some_and(|node| {
+                    node.clip.contains(self.pointer) && !node.interaction.has(Interaction::DISABLED)
+                })
+        })?;
+        if responders.is_some_and(|roots| {
+            !roots.contains(raw) && !self.accepted_hit_ancestors().any(|id| roots.contains(id))
+        }) {
+            return None;
+        }
+        Some(raw)
+    }
+
+    pub(super) fn restore_cached_hover_response(
+        &mut self,
+        responders: Option<&HoverClipRoots>,
+    ) -> bool {
+        let Some(raw) = self.cached_hover_hit(responders) else {
+            return false;
+        };
+        let previous = self.hovered;
+        self.publish_hover_response(self.pick_from_hit(Some(raw), self.pointer), false, None);
+        if previous != self.hovered {
+            self.follow_cached_stylesheet_hover();
+        }
+        true
+    }
+
+    pub(super) fn follow_cached_stylesheet_hover(&mut self) {
+        if !self.cascade_active() {
+            return;
+        }
+        let Some(raw) = self.cached_hover_hit(None) else {
+            return;
+        };
+        while let Some(next) = self.hover_target_below(Some(raw), self.pointer, self.hovered, true)
+        {
+            self.set_hover_target(Some(next));
+            self.remember_hover_regions(false);
+        }
+    }
+
+    fn accepted_hit_ancestors(&self) -> impl Iterator<Item = WidgetId> + '_ {
+        std::iter::successors(
+            self.hover_hit.and_then(|raw| self.pointer_parent(raw)),
+            |&node| self.pointer_parent(node),
+        )
+    }
+
+    pub(super) fn hover_pick(&self, position: Point) -> HoverPick {
+        self.pick_from_hit(self.hit_any(position, false), position)
+    }
+
+    fn hover_event_waits_for_layout(&self) -> bool {
+        self.hover_retarget == HoverRetarget::Pointer && self.layout_dirty
+    }
+
+    fn hover_ancestry(&self, raw: Option<WidgetId>) -> Vec<(WidgetId, bool)> {
+        std::iter::successors(raw, |&id| self.pointer_parent(id))
+            .map(|id| (id, self.nodes[id].interaction.has(Interaction::DISABLED)))
+            .collect()
+    }
+
+    fn freeze_press_hover(&self, position: Point) -> PendingPressHover {
+        let raw = self.hit_any(position, false);
+        let ancestry = self.hover_ancestry(raw);
+        let target = if self.cascade_active() {
+            self.project_css_hover_target(&ancestry, position)
+        } else {
+            self.hover_target_below(raw, position, None, false)
+        };
+        PendingPressHover {
+            position,
+            target,
+            ancestry,
+        }
+    }
+
+    fn project_hover_pick(&self, raw: Option<WidgetId>, position: Point) -> HoverPick {
+        if !self.cascade_active() {
+            return self.live_hover_pick(raw, position);
+        }
+        HoverPick {
+            raw,
+            target: self.project_css_hover_target(&self.hover_ancestry(raw), position),
+            projected: true,
+        }
+    }
+
+    fn projected_hover_member(path: &[(WidgetId, bool)], member: WidgetId) -> bool {
+        path.iter().any(|&(id, disabled)| id == member && !disabled)
+    }
+
+    fn project_css_hover_target(
+        &self,
+        ancestry: &[(WidgetId, bool)],
+        position: Point,
+    ) -> Option<WidgetId> {
+        let still_hovered = |id| {
+            Self::projected_hover_member(ancestry, id)
+                && self.nodes[id].interaction.has(Interaction::HOVERED)
+        };
+        let mut first = ancestry
+            .iter()
+            .enumerate()
+            .position(|(index, &(id, disabled))| {
+                let hovered = |member| {
+                    if self.hover_membership_dirty && self.hovered == Some(id) {
+                        Self::projected_hover_member(&ancestry[index..], member)
+                    } else {
+                        still_hovered(member)
+                    }
+                };
+                !disabled
+                    && (self.can_respond(id) || self.sheet_wants_projected_hover(id, hovered))
+                    && in_region(&self.nodes[id], position)
+            })?;
         loop {
+            let hovered = |member| Self::projected_hover_member(&ancestry[first..], member);
+            let deeper = ancestry[..first].iter().position(|&(id, disabled)| {
+                !disabled
+                    && !self.can_respond(id)
+                    && self.sheet_wants_projected_hover(id, hovered)
+                    && in_region(&self.nodes[id], position)
+            });
+            let Some(deeper) = deeper else {
+                return Some(ancestry[first].0);
+            };
+            first = deeper;
+        }
+    }
+
+    pub(super) fn settle_pending_press_hover(&mut self) {
+        if self.layout_dirty {
+            return;
+        }
+        let Some(press) = self.pending_press_hover.take() else {
+            return;
+        };
+        let position = press.position;
+        let latest = std::mem::replace(&mut self.pointer, position);
+        self.arm_queued_eligibility_clips();
+        let live = |id| self.nodes.get(id).is_some_and(|node| !node.withdrawn());
+        let raw = press
+            .ancestry
+            .iter()
+            .find_map(|&(id, _)| live(id).then_some(id));
+        let target = press.target.and_then(|first| {
+            press
+                .ancestry
+                .iter()
+                .skip_while(|&&(id, _)| id != first)
+                .find_map(|&(id, disabled)| (!disabled && live(id)).then_some(id))
+        });
+        self.set_pointer_event_hover(
+            HoverPick {
+                raw,
+                target,
+                projected: true,
+            },
+            true,
+            Some(&press),
+        );
+        if let Some(target) = self.pressed {
+            self.set_bit(target, Interaction::PRESSED, true);
+        }
+        self.pointer = latest;
+    }
+
+    fn hover_pick_for_event(&mut self, position: Point, replacing_capture: bool) -> HoverPick {
+        let release_pending = self.hover_retarget == HoverRetarget::Pointer;
+        if release_pending {
+            self.pair_related_eligibility_clips();
+        }
+        let scopes = (release_pending && !self.hover_clip_roots.is_empty())
+            .then_some(&self.hover_clip_roots);
+        let raw = if (scopes.is_some() || !self.projected_eligibility_clips.borrow().is_empty())
+            && let Some(hit) = self.layout_hover_hit(position, scopes, None, false)
+        {
+            self.apply_hover_clip_samples();
+            hit
+        } else {
+            self.hit_any(position, false)
+        };
+        if release_pending || replacing_capture {
+            self.project_hover_pick(raw, position)
+        } else {
+            self.pick_from_hit(raw, position)
+        }
+    }
+
+    fn pick_from_hit(&self, raw: Option<WidgetId>, position: Point) -> HoverPick {
+        let eligibility_changed = self.hover_membership_dirty && !self.holds_pointer();
+        if (eligibility_changed || !self.overlays.is_empty())
+            && self.cascade_active()
+            && (eligibility_changed || raw.is_some_and(|hit| self.hover_crosses_pointer_root(hit)))
+        {
+            self.project_hover_pick(raw, position)
+        } else {
+            self.live_hover_pick(raw, position)
+        }
+    }
+
+    fn hover_crosses_pointer_root(&self, hit: WidgetId) -> bool {
+        let root = |id| {
+            std::iter::successors(Some(id), |&node| self.pointer_parent(node))
+                .last()
+                .unwrap_or(id)
+        };
+        let previous = self
+            .retained
+            .hover_before
+            .as_deref()
+            .and_then(|path| path.last().copied())
+            .or_else(|| self.hovered.map(root));
+        previous.is_some_and(|previous| previous != root(hit))
+    }
+
+    fn live_hover_pick(&self, raw: Option<WidgetId>, position: Point) -> HoverPick {
+        HoverPick {
+            raw,
+            target: self.hover_target_below(raw, position, None, false),
+            projected: false,
+        }
+    }
+
+    fn hit_stacks_above(&self, mut above: WidgetId, mut below: WidgetId) -> bool {
+        let lineage = |id| {
+            std::iter::successors(Some(id), |&node| self.pointer_parent(node))
+                .fold((id, 0), |(_, depth), node| (node, depth + 1))
+        };
+        let (above_root, above_depth) = lineage(above);
+        let (below_root, below_depth) = lineage(below);
+        if above_root != below_root {
+            let position = |root| {
+                self.overlays
+                    .iter()
+                    .position(|overlay| overlay.root == root)
+            };
+            return position(above_root) > position(below_root);
+        }
+        for _ in below_depth..above_depth {
+            let Some(parent) = self.pointer_parent(above) else {
+                return false;
+            };
+            above = parent;
+        }
+        for _ in above_depth..below_depth {
+            let Some(parent) = self.pointer_parent(below) else {
+                return false;
+            };
+            below = parent;
+        }
+        if above == below {
+            return above_depth > below_depth;
+        }
+        while let (Some(above_parent), Some(below_parent)) =
+            (self.pointer_parent(above), self.pointer_parent(below))
+        {
+            if above_parent == below_parent {
+                return self.nodes[above_parent]
+                    .children
+                    .iter()
+                    .rev()
+                    .find(|&&id| id == above || id == below)
+                    == Some(&above);
+            }
+            above = above_parent;
+            below = below_parent;
+        }
+        false
+    }
+
+    fn eligibility_changes_raw_hit(
+        &self,
+        hit: Option<WidgetId>,
+        witness: &ClipHitWitness,
+        changes: Option<&HoverResponseChanges>,
+    ) -> bool {
+        let changed = |id: Option<WidgetId>| {
+            id.is_some_and(|id| changes.is_some_and(|changes| changes.raw.contains(id)))
+        };
+        if hit == self.hover_hit {
+            return witness.opening.get() || witness.displaced.get();
+        }
+        if witness.displaced.get() || changed(self.hover_hit) {
+            return true;
+        }
+        let Some(hit) = hit else {
+            return false;
+        };
+        let raised = changes.is_some_and(|changes| {
+            !changes.raised.is_empty()
+                && std::iter::successors(Some(hit), |&id| self.pointer_parent(id))
+                    .any(|id| changes.raised.contains(id))
+        });
+        (witness.opening.get() || changed(Some(hit)) || raised)
+            && self
+                .hover_hit
+                .is_none_or(|previous| self.hit_stacks_above(hit, previous))
+    }
+
+    pub(super) fn layout_hover_target(
+        &self,
+        position: Point,
+        eligibility: Option<&ClipCauses>,
+        changes: Option<&HoverResponseChanges>,
+        require_eligible_change: bool,
+    ) -> Option<HoverPick> {
+        let raw = self.layout_hover_hit(position, eligibility, changes, require_eligible_change)?;
+        Some(self.pick_from_hit(raw, position))
+    }
+
+    pub(super) fn layout_release_hover_target(
+        &self,
+        position: Point,
+        eligibility: &ClipCauses,
+    ) -> Option<HoverPick> {
+        let raw = self.layout_hover_hit(position, Some(eligibility), None, false)?;
+        Some(self.project_hover_pick(raw, position))
+    }
+
+    fn layout_hover_hit(
+        &self,
+        position: Point,
+        eligibility: Option<&ClipCauses>,
+        changes: Option<&HoverResponseChanges>,
+        require_eligible_change: bool,
+    ) -> Option<Option<WidgetId>> {
+        self.hover_clip_samples.borrow_mut().clear();
+        let witness = ClipHitWitness::default();
+        let hit = if let Some(scopes) = eligibility.filter(|scopes| !scopes.is_empty()) {
+            let query = Some((scopes, &witness));
+            let hit = self.hit_any_with_clip::<true, true>(position, false, query, None);
+            if require_eligible_change && !witness.displaced.get() && hit != self.hover_hit {
+                for id in self.accepted_hit_ancestors() {
+                    if !scopes.get(id).is_empty() {
+                        self.hit::<true, true, false>(id, position, false, query, None);
+                        if witness.displaced.get() {
+                            break;
+                        }
+                    }
+                }
+            }
+            hit
+        } else {
+            self.hit_any_with_clip::<false, true>(position, false, None, None)
+        };
+        if require_eligible_change && !self.eligibility_changes_raw_hit(hit, &witness, changes) {
+            self.hover_clip_samples.borrow_mut().clear();
+            return None;
+        }
+        Some(hit)
+    }
+
+    pub(super) fn apply_hover_clip_samples(&mut self) {
+        let mut samples = std::mem::take(self.hover_clip_samples.get_mut());
+        for HoverClipSample { id, footprint, arm } in samples.drain(..) {
+            if !arm.is_empty() {
+                self.start_eligibility_clip_watch(id, arm);
+            }
+            if self
+                .nodes
+                .get(id)
+                .is_some_and(|node| node.clip_retest.get().is_eligibility())
+            {
+                self.armed_clip_footprints.get_mut().insert(id, footprint);
+            }
+        }
+        *self.hover_clip_samples.get_mut() = samples;
+    }
+
+    fn moving_eligibility_clip(&self, id: WidgetId, newly_exposed: bool) -> ClipCorners {
+        self.nodes
+            .get(id)
+            .filter(|node| node.clips_children())
+            .and_then(|node| node.transition.as_ref())
+            .map_or_else(ClipCorners::default, |motion| {
+                if newly_exposed {
+                    motion
+                        .external_radius_motion()
+                        .union(motion.resting_radius_motion())
+                } else {
+                    motion.external_radius_motion()
+                }
+            })
+    }
+
+    fn observe_eligibility_clip(&mut self, id: WidgetId) {
+        self.eligibility_clip_observations.insert(id);
+        self.pair_eligibility_clips = true;
+    }
+
+    pub(super) fn pair_related_eligibility_clips(&mut self) {
+        if !(std::mem::take(&mut self.pair_eligibility_clips)
+            || (self.hover_retarget == HoverRetarget::Pointer
+                && self.pointer_inside()
+                && !self.holds_pointer()))
+        {
+            return;
+        }
+        let observations = &self.eligibility_clip_observations;
+        if !observations.is_empty()
+            && (!self.unacknowledged_clips.is_empty()
+                || !self.animating.is_empty()
+                || !self.pending_clip_sources.is_empty())
+        {
+            let mut ancestors = HoverClipRoots::default();
+            for id in observations.ids() {
+                for ancestor in std::iter::successors(Some(id), |&node| self.pointer_parent(node)) {
+                    if ancestors.contains(ancestor) {
+                        break;
+                    }
+                    ancestors.insert(ancestor);
+                }
+            }
+            let related = |id| {
+                ancestors.contains(id)
+                    || std::iter::successors(self.pointer_parent(id), |&node| {
+                        self.pointer_parent(node)
+                    })
+                    .any(|parent| observations.contains(parent))
+            };
+            let can_use_resting_shape = |id| {
+                !self.holds_pointer()
+                    && !std::iter::successors(self.hovered, |&node| self.pointer_parent(node))
+                        .any(|ancestor| ancestor == id)
+            };
+            let mut paired = ClipCauses::default();
+            for (&id, history) in &self.unacknowledged_clips {
+                if related(id) {
+                    paired.insert(id, history.corners);
+                }
+            }
+            for &id in &self.animating {
+                let moving = self.moving_eligibility_clip(id, can_use_resting_shape(id));
+                if !moving.is_empty() && related(id) {
+                    paired.insert(id, moving);
+                }
+            }
+            for (&id, pending) in &self.pending_clip_sources {
+                let Some(node) = self.nodes.get(id) else {
+                    continue;
+                };
+                let external = pending.seen.without(pending.ordinary);
+                let changes = if can_use_resting_shape(id) {
+                    external.union(pending.resting)
+                } else {
+                    external
+                };
+                if !changes.is_empty()
+                    && (node.clips_children()
+                        || (changes.changes_overflow()
+                            && !node.withdrawn()
+                            && !node.children.is_empty()))
+                    && related(id)
+                {
+                    paired.insert(id, changes);
+                }
+            }
+            for (id, corners) in paired.0 {
+                self.hover_clip_roots.insert(id, corners);
+                self.start_eligibility_clip_watch(id, corners.radii_only());
+            }
+        }
+    }
+
+    pub(super) fn arm_queued_eligibility_clips(&self) {
+        for (&id, &corners) in &self.hover_clip_roots.0 {
+            self.start_eligibility_clip_watch(id, corners.radii_only());
+        }
+    }
+
+    fn unacknowledged_clip_radii(&self, id: WidgetId, fallback: Corners) -> Corners {
+        self.unacknowledged_clips
+            .get(&id)
+            .map_or(fallback, |clip| clip.corners.select(clip.radii, fallback))
+    }
+
+    pub(super) fn start_eligibility_clip_watch(&self, id: WidgetId, corners: ClipCorners) {
+        let Some(node) = self.nodes.get(id) else {
+            return;
+        };
+        if corners.is_empty()
+            || self.reduced_motion
+            || !node.can_watch_clip()
+            || node.resolved.paint.transition.is_none()
+            || matches!(
+                node.clip_retest.get(),
+                ClipRetest::Direction | ClipRetest::DirectionChanged
+            )
+        {
+            return;
+        }
+        node.keep_eligibility_clip_corners(node.eligibility_clip_corners.get().union(corners));
+        self.armed_clip_footprints
+            .borrow_mut()
+            .entry(id)
+            .or_insert_with(|| ClipFootprint {
+                inside: self.inside_border(id).translated(Point {
+                    x: -node.paint_shift.x,
+                    y: -node.paint_shift.y,
+                }),
+                radii: self.unacknowledged_clip_radii(id, node.clip_radii),
+            });
+    }
+
+    fn acknowledge_painted_clip_footprints(&self) {
+        self.armed_clip_footprints
+            .borrow_mut()
+            .retain(|&id, footprint| {
+                let Some(node) = self.nodes.get(id) else {
+                    return false;
+                };
+                if !node.can_watch_clip() || !node.clip_retest.get().is_eligibility() {
+                    return false;
+                }
+                *footprint = ClipFootprint {
+                    inside: self.inside_border(id).translated(Point {
+                        x: -node.paint_shift.x,
+                        y: -node.paint_shift.y,
+                    }),
+                    radii: node.clip_radii,
+                };
+                true
+            });
+    }
+
+    pub(super) fn settled_clip_hover_target(
+        &self,
+        position: Point,
+        clips: &HoverClipRoots,
+    ) -> Option<HoverPick> {
+        self.hover_clip_samples.borrow_mut().clear();
+        let witness = ClipHitWitness::default();
+        let query = Some((clips, &witness));
+        let hit = self.hit_any_with_clip::<false, false>(position, false, None, query);
+        if !witness.displaced.get() && hit != self.hover_hit {
+            for id in self.accepted_hit_ancestors() {
+                if clips.contains(id) {
+                    self.hit::<false, false, false>(id, position, false, None, query);
+                    if witness.displaced.get() {
+                        break;
+                    }
+                }
+            }
+        }
+        if !self.eligibility_changes_raw_hit(hit, &witness, None) {
+            self.hover_clip_samples.borrow_mut().clear();
+            return None;
+        }
+        Some(self.pick_from_hit(hit, position))
+    }
+
+    fn hover_target_below(
+        &self,
+        hit: Option<WidgetId>,
+        position: Point,
+        ancestor: Option<WidgetId>,
+        stylesheet_only: bool,
+    ) -> Option<WidgetId> {
+        let mut id = hit?;
+        loop {
+            if Some(id) == ancestor {
+                return None;
+            }
             let node = self.nodes.get(id)?;
-            if self.can_respond_at(id, position) && !node.interaction.has(Interaction::DISABLED) {
-                return Some(id);
+            if !node.interaction.has(Interaction::DISABLED) {
+                let responds = if stylesheet_only {
+                    !self.can_respond(id)
+                        && self.styles_want_state(id, Interaction::HOVERED | Interaction::PRESSED)
+                        && in_region(node, position)
+                } else {
+                    self.can_respond_at(id, position)
+                };
+                if responds {
+                    return Some(id);
+                }
             }
             id = self.pointer_parent(id)?;
         }
@@ -1089,7 +1857,7 @@ impl WidgetTree {
     /// Returns whether a press or hover can land on the node: it has a
     /// handler, it can take the focus, or it carries a style variant, which
     /// makes a press or a hover visible without any handler.
-    fn can_respond(&self, id: WidgetId) -> bool {
+    pub(super) fn can_respond(&self, id: WidgetId) -> bool {
         let Some(node) = self.nodes.get(id) else {
             return false;
         };
@@ -1125,7 +1893,7 @@ impl WidgetTree {
     /// Returns whether a press or hover at `position` can land on the node:
     /// it can respond, and its [`responds_at`](Handlers::responds_at) region,
     /// when it sets one, holds the point.
-    fn can_respond_at(&self, id: WidgetId, position: Point) -> bool {
+    pub(super) fn can_respond_at(&self, id: WidgetId, position: Point) -> bool {
         if !self.can_respond(id)
             && !self.styles_want_state(id, Interaction::HOVERED | Interaction::PRESSED)
         {
@@ -1192,26 +1960,180 @@ impl WidgetTree {
     /// Otherwise a disabled node is not hit, but its children still are.
     /// A node that clips its children to rounded corners passes a point on
     /// to them only inside those corners.
-    pub(super) fn hit(&self, id: WidgetId, position: Point, disabled: bool) -> Option<WidgetId> {
+    pub(super) fn hit<const PROJECTED: bool, const PENDING: bool, const RECORD: bool>(
+        &self,
+        id: WidgetId,
+        position: Point,
+        disabled: bool,
+        eligibility: Option<EligibilityClipQuery<'_>>,
+        settled_clips: Option<SettledClipQuery<'_>>,
+    ) -> Option<WidgetId> {
         let node = self.nodes.get(id)?;
         if node.withdrawn() || !node.clip.contains(position) {
             return None;
         }
-        let reaches_children = node.clip_radii == Corners::ZERO || {
-            let back = Point {
-                x: -node.paint_shift.x,
-                y: -node.paint_shift.y,
+        let animating_style = node.resolved.paint.transition.is_some() && !self.reduced_motion;
+        let back = Point {
+            x: -node.paint_shift.x,
+            y: -node.paint_shift.y,
+        };
+        let clipping = node.resolved.layout.overflow.clips();
+        let has_children = !node.children.is_empty();
+        let corners = eligibility.map_or_else(ClipCorners::default, |(scopes, _)| scopes.get(id));
+        let in_eligibility_scope =
+            has_children && (clipping || node.clip_radii != Corners::ZERO) && !corners.is_empty();
+        let around_pointer = || self.inside_border(id).translated(back).contains(position);
+        let scoped = in_eligibility_scope && (!clipping || around_pointer());
+        let watching = RECORD
+            && (PENDING || settled_clips.is_some())
+            && has_children
+            && node.clip_retest.get().is_eligibility()
+            && (!clipping || around_pointer());
+        let settled_scope = has_children
+            && settled_clips.is_some_and(|(clips, _)| clips.contains(id))
+            && around_pointer();
+        let eligibility_projection = PROJECTED && in_eligibility_scope;
+        let pending = PENDING
+            .then(|| self.projected_eligibility_clips.borrow().get(&id).copied())
+            .flatten();
+        let inner =
+            |outer| super::paint_pass::inner_radii(outer, node.paint_rect, self.inside_border(id));
+        let projection = eligibility_projection
+            || (RECORD && PENDING && node.clip_retest.get() != ClipRetest::Idle);
+        let previously_used =
+            pending.map_or(node.clip_radii, |outer| outer.map_or(Corners::ZERO, inner));
+        let mut should_arm_clip = false;
+        let radii = if pending.is_some() && !eligibility_projection {
+            previously_used
+        } else if projection && (node.dirty != Dirty::Clean || animating_style) {
+            let (outer, settled) = if node.resolved.layout.overflow.clips() {
+                let transition = node.transition.as_deref().filter(|_| animating_style);
+                let (outer, settled) = transition.map_or_else(
+                    || {
+                        (
+                            crate::animation::provisional_corners(
+                                &node.resolved,
+                                &node.theme,
+                                node.resolved_direction,
+                            ),
+                            true,
+                        )
+                    },
+                    |motion| {
+                        motion.projected_radius(
+                            &node.resolved,
+                            &node.theme,
+                            node.resolved_direction,
+                            self.now,
+                        )
+                    },
+                );
+                let outer = if eligibility_projection && corners.changes_overflow() {
+                    self.pending_clip_sources.get(&id).map_or(outer, |source| {
+                        source
+                            .ordinary
+                            .without(corners)
+                            .select(source.before, outer)
+                    })
+                } else if eligibility_projection {
+                    let before = pending.flatten().unwrap_or_else(|| {
+                        self.inset_clip_outer_radii
+                            .get(&id)
+                            .copied()
+                            .unwrap_or(node.clip_radii)
+                    });
+                    corners.radii_only().select(outer, before)
+                } else {
+                    outer
+                };
+                (Some(outer), settled)
+            } else {
+                (None, true)
             };
-            inside_rounded(
-                self.inside_border(id).translated(back),
-                node.clip_radii,
-                position,
-            )
+            let projected = outer.map_or(Corners::ZERO, inner);
+            if eligibility_projection && RECORD {
+                if pending.is_some() || !settled || projected != node.clip_radii {
+                    self.projected_eligibility_clips
+                        .borrow_mut()
+                        .insert(id, outer);
+                }
+                should_arm_clip = !settled;
+            }
+            projected
+        } else {
+            node.clip_radii
+        };
+        let admits = |radii| {
+            radii == Corners::ZERO
+                || inside_rounded(self.inside_border(id).translated(back), radii, position)
+        };
+        let reaches_children = admits(radii);
+        let note_clip = || {
+            let note = |witness: &ClipHitWitness| {
+                if reaches_children {
+                    witness.opening.set(true);
+                } else if self.accepted_hit_ancestors().any(|ancestor| ancestor == id) {
+                    witness.displaced.set(true);
+                }
+            };
+            if scoped && let Some((_, witness)) = eligibility {
+                let before = if pending.is_some() {
+                    previously_used
+                } else {
+                    self.unacknowledged_clip_radii(id, previously_used)
+                };
+                let before = if corners.changes_border() || corners.changes_overflow() {
+                    before
+                } else {
+                    corners.select(before, radii)
+                };
+                if reaches_children != admits(before) {
+                    note(witness);
+                }
+            }
+            let arm = if RECORD && scoped && should_arm_clip {
+                corners.radii_only()
+            } else {
+                ClipCorners::default()
+            };
+            if watching
+                || !arm.is_empty()
+                || (RECORD && scoped && node.clip_retest.get().is_eligibility())
+            {
+                self.hover_clip_samples.borrow_mut().push(HoverClipSample {
+                    id,
+                    footprint: ClipFootprint {
+                        inside: self.inside_border(id).translated(back),
+                        radii,
+                    },
+                    arm,
+                });
+            }
+            if settled_scope && let Some((_, witness)) = settled_clips {
+                note(witness);
+            }
         };
         for child in node.children.iter().rev().filter(|_| reaches_children) {
-            if let Some(hit) = self.hit(*child, position, disabled) {
+            if let Some(hit) = self.hit::<PROJECTED, PENDING, RECORD>(
+                *child,
+                position,
+                disabled,
+                eligibility,
+                settled_clips,
+            ) {
+                note_clip();
                 return Some(hit);
             }
+        }
+        if !reaches_children
+            && (scoped || watching || settled_scope)
+            && (self.accepted_hit_ancestors().any(|ancestor| ancestor == id)
+                || node.children.iter().rev().any(|&child| {
+                    self.hit::<false, PENDING, false>(child, position, disabled, None, None)
+                        .is_some()
+                }))
+        {
+            note_clip();
         }
         if node.rect.contains(position)
             && (disabled || !node.interaction.has(Interaction::DISABLED))
@@ -1250,34 +2172,279 @@ impl WidgetTree {
         chain
     }
 
+    pub(super) fn clear_disabled_hover_membership(&mut self) {
+        let mut next = self.hovered;
+        while let Some(current) = next {
+            next = self.pointer_parent(current);
+            if self
+                .nodes
+                .get(current)
+                .is_some_and(|node| node.interaction.has(Interaction::DISABLED))
+            {
+                self.set_bit(current, Interaction::HOVERED, false);
+            }
+        }
+    }
+
+    fn reconcile_hover_after_hold(&mut self, mut pick: HoverPick) {
+        if !self.holds_pointer() {
+            self.pair_eligibility_clips |=
+                self.pointer_inside() && !self.eligibility_clip_observations.is_empty();
+            if self.hover_membership_dirty || self.layout_dirty {
+                if self.hover_membership_dirty {
+                    self.clear_disabled_hover_membership();
+                }
+                self.hover_retarget = HoverRetarget::Pointer;
+                return;
+            }
+            self.pair_related_eligibility_clips();
+            if self.pointer_inside()
+                && !self.hover_clip_roots.is_empty()
+                && let Some(projected) =
+                    self.layout_release_hover_target(self.pointer, &self.hover_clip_roots)
+            {
+                self.apply_hover_clip_samples();
+                pick = projected;
+            } else if self.cascade_active() {
+                pick = self.project_hover_pick(pick.raw, self.pointer);
+            }
+        }
+        self.set_pointer_event_hover(pick, false, None);
+    }
+
+    fn set_pointer_event_hover(
+        &mut self,
+        pick: HoverPick,
+        replacing_capture: bool,
+        press: Option<&PendingPressHover>,
+    ) {
+        let eligibility_work = !self.hover_response_changes.is_empty()
+            || !self.hover_clip_roots.is_empty()
+            || !self.eligibility_clip_observations.is_empty()
+            || self.hover_membership_dirty
+            || self.hover_retarget == HoverRetarget::Pointer;
+        self.hover_response_changes.clear();
+        self.sheet_hover_dirty = false;
+        self.unacknowledged_clips.clear();
+        self.hover_layout_pinned = false;
+        self.hover_retarget = if self.hover_retarget == HoverRetarget::Pointer {
+            HoverRetarget::None
+        } else {
+            self.hover_retarget.min(HoverRetarget::Layout)
+        };
+        self.hover_hit = pick.raw;
+        self.publish_hover_response(pick, true, press);
+        if press.is_none()
+            && (eligibility_work || self.hover_response_changes.recheck_cached)
+            && self.pointer_inside()
+            && (replacing_capture || !self.holds_pointer())
+        {
+            self.follow_cached_stylesheet_hover();
+            self.hover_response_changes.recheck_cached = false;
+        }
+    }
+
+    pub(super) fn accept_hover_pick(&mut self, pick: HoverPick, fresh_event: bool) {
+        self.unacknowledged_clips.clear();
+        self.hover_hit = pick.raw;
+        self.publish_hover_response(pick, fresh_event, None);
+    }
+
+    fn publish_hover_response(
+        &mut self,
+        pick: HoverPick,
+        fresh_event: bool,
+        press: Option<&PendingPressHover>,
+    ) {
+        let defer_membership = !fresh_event && self.hover_membership_dirty && self.holds_pointer();
+        if !pick.projected
+            && press.is_none()
+            && self.hover_membership_dirty
+            && !defer_membership
+            && self.cascade_active()
+            && let (Some(raw), Some(first)) = (pick.raw, pick.target)
+            && (std::iter::successors(Some(raw), |&id| self.pointer_parent(id))
+                .any(|id| self.hovered == Some(id))
+                || std::iter::successors(self.hovered, |&id| self.pointer_parent(id))
+                    .any(|id| id == first))
+        {
+            let mut target = first;
+            let mut previous = None;
+            let mut entered = Vec::new();
+            loop {
+                let branch: Vec<_> =
+                    std::iter::successors(Some(target), |&id| self.pointer_parent(id))
+                        .take_while(|&id| Some(id) != previous)
+                        .collect();
+                for id in branch.into_iter().rev() {
+                    let newly_hovered = self.nodes.get_mut(id).is_some_and(|node| {
+                        !node.interaction.has(Interaction::DISABLED)
+                            && node.interaction.set(Interaction::HOVERED, true)
+                    });
+                    if newly_hovered {
+                        self.interaction_style_changed(id, Interaction::HOVERED, false);
+                        entered.push(id);
+                    }
+                }
+                let Some(deeper) =
+                    self.hover_target_below(Some(raw), self.pointer, Some(target), true)
+                else {
+                    break;
+                };
+                previous = Some(target);
+                target = deeper;
+            }
+            self.reconcile_hover_target(Some(target), false, None);
+            for id in entered {
+                self.notify_hover_bit(id, true, false);
+            }
+            self.remember_hover_regions(fresh_event);
+            return;
+        }
+        self.reconcile_hover_target(pick.target, defer_membership, press);
+        self.remember_hover_regions(fresh_event);
+    }
+
+    pub(super) fn remember_hover_regions(&mut self, fresh_event: bool) {
+        if fresh_event {
+            self.hover_regions.clear();
+            let mut next = self.hovered;
+            while let Some(id) = next {
+                self.sample_hover_region(id);
+                next = self.pointer_parent(id);
+            }
+        } else {
+            self.hover_regions.retain(|sample| {
+                self.nodes.get(sample.target).is_some_and(|node| {
+                    node.interaction.has(Interaction::HOVERED) && sample.pointer == self.pointer
+                })
+            });
+            if let Some(id) = self.hovered {
+                self.sample_hover_region(id);
+            }
+        }
+    }
+
+    fn sample_hover_region(&mut self, target: WidgetId) {
+        if !self.nodes.get(target).is_some_and(|node| {
+            node.interaction.has(Interaction::HOVERED) && node.handlers.responds_at.is_some()
+        }) {
+            return;
+        }
+        let sample = HoverRegionSample {
+            target,
+            pointer: self.pointer,
+            local: self.local_position(target, self.pointer),
+        };
+        if let Some(current) = self.hover_regions.iter_mut().find(|s| s.target == target) {
+            *current = sample;
+        } else {
+            self.hover_regions.push(sample);
+        }
+    }
+
+    pub(super) fn pinned_hover_can_respond(&self, target: WidgetId) -> bool {
+        let Some(node) = self.nodes.get(target) else {
+            return false;
+        };
+        if !self.can_respond(target) {
+            if !self.cascade_active() {
+                return false;
+            }
+            let path = self.hover_ancestry(Some(target));
+            if !self
+                .sheet_wants_projected_hover(target, |id| Self::projected_hover_member(&path, id))
+            {
+                return false;
+            }
+        }
+        node.handlers.responds_at.as_ref().is_none_or(|region| {
+            let local = self
+                .hover_regions
+                .iter()
+                .find(|sample| sample.target == target && sample.pointer == self.pointer)
+                .map_or_else(
+                    || self.local_position(target, self.pointer),
+                    |sample| sample.local,
+                );
+            region(local)
+        })
+    }
+
     /// Makes `target` and its enabled ancestors the hovered chain.
     ///
-    /// A disabled ancestor stays out of the chain, so its `on_hover` never
-    /// runs, while the enabled nodes around it still count as hovered.
+    /// A disabled ancestor gives up its place when the pointer is free,
+    /// while enabled nodes around it still count as hovered.
     ///
     /// The nodes that leave the chain clear their bit and hear `on_hover`
     /// with `false` before the nodes that join it are set and hear `on_hover`
     /// with `true`.
     pub(super) fn set_hover_target(&mut self, target: Option<WidgetId>) {
-        if target == self.hovered && self.retained.hover_before.is_none() {
+        let defer_membership = self.hover_membership_dirty && self.holds_pointer();
+        self.reconcile_hover_target(target, defer_membership, None);
+    }
+
+    fn hover_disabled(
+        id: WidgetId,
+        interaction: Interaction,
+        press: Option<&PendingPressHover>,
+    ) -> bool {
+        press
+            .and_then(|press| press.disabled(id))
+            .unwrap_or_else(|| interaction.has(Interaction::DISABLED))
+    }
+
+    fn reconcile_hover_target(
+        &mut self,
+        target: Option<WidgetId>,
+        defer_membership: bool,
+        press: Option<&PendingPressHover>,
+    ) {
+        if target == self.hovered && self.retained.hover_before.is_none() && press.is_none() {
+            if self.hover_membership_dirty && !defer_membership {
+                self.hover_membership_dirty = false;
+                self.clear_disabled_hover_membership();
+                for id in self.chain(target).into_iter().rev() {
+                    if self
+                        .nodes
+                        .get(id)
+                        .is_some_and(|node| !node.interaction.has(Interaction::DISABLED))
+                    {
+                        self.set_bit(id, Interaction::HOVERED, true);
+                    }
+                }
+            }
             return;
         }
-        let old = self
+        let mut old = self
             .retained
             .hover_before
             .take()
             .unwrap_or_else(|| self.chain(self.hovered));
         let mut new = self.chain(target);
         new.retain(|&id| {
+            self.nodes.get(id).is_some_and(|node| {
+                if defer_membership && old.contains(&id) {
+                    node.interaction.has(Interaction::HOVERED)
+                } else {
+                    !Self::hover_disabled(id, node.interaction, press)
+                }
+            })
+        });
+        old.retain(|&id| {
             self.nodes
                 .get(id)
-                .is_some_and(|node| !node.interaction.has(Interaction::DISABLED))
+                .is_some_and(|node| node.interaction.has(Interaction::HOVERED))
         });
+        self.hover_membership_dirty = defer_membership || press.is_some();
         for id in old.iter().filter(|id| !new.contains(id)) {
             self.set_bit(*id, Interaction::HOVERED, false);
         }
         for id in new.iter().rev().filter(|id| !old.contains(id)) {
             self.set_bit(*id, Interaction::HOVERED, true);
+        }
+        if target != self.hovered {
+            self.hover_layout_pinned = false;
         }
         self.hovered = target;
     }
@@ -1293,16 +2460,31 @@ impl WidgetTree {
         if !node.interaction.set(bit, on) {
             return;
         }
-        self.interaction_style_changed(id, bit);
+        let recheck_clip = bit == Interaction::DISABLED
+            || (bit == Interaction::HOVERED && !on && node.interaction.has(Interaction::DISABLED));
+        self.interaction_style_changed(id, bit, recheck_clip);
         if bit == Interaction::HOVERED {
-            self.run_hover(id, on);
+            self.notify_hover_bit(id, on, recheck_clip);
         } else if bit == Interaction::FOCUSED {
             self.run_focus(id, on);
         }
     }
 
+    fn notify_hover_bit(&mut self, id: WidgetId, on: bool, recheck_clip: bool) {
+        if on {
+            self.sample_hover_region(id);
+        } else {
+            self.hover_regions.retain(|sample| sample.target != id);
+        }
+        if on && self.hover_enabled_enters.contains(id) {
+            self.hover_enabled_enters.remove(id);
+            self.hover_response_changes.recheck_cached |= self.cascade_active();
+        }
+        self.run_hover(id, on, recheck_clip);
+    }
+
     /// Runs `on_hover` of `id` inside the node's owner.
-    fn run_hover(&mut self, id: WidgetId, hovered: bool) {
+    fn run_hover(&mut self, id: WidgetId, hovered: bool, eligibility: bool) {
         let Some(owner) = self.owner(id).cloned() else {
             return;
         };
@@ -1310,14 +2492,32 @@ impl WidgetTree {
             let Some(handlers) = self.nodes.get_mut(id).map(|node| &mut node.handlers) else {
                 return;
             };
-            if let Some(on_hover) = handlers.on_hover.as_mut() {
-                on_hover(hovered);
+            if handlers.on_hover.is_none()
+                && handlers
+                    .watchers
+                    .as_ref()
+                    .is_none_or(|watchers| watchers.hover.is_empty())
+            {
+                return;
             }
-            if let Some(watchers) = handlers.watchers.as_deref_mut() {
-                for watcher in &mut watchers.hover {
-                    watcher(hovered);
+            use crate::reactive::runtime::Trigger;
+            let trigger = if eligibility {
+                Trigger::HoverEligibility
+            } else if hovered {
+                Trigger::HoverFeedback
+            } else {
+                Trigger::HoverResting
+            };
+            crate::reactive::runtime::with_trigger(trigger, || {
+                if let Some(on_hover) = handlers.on_hover.as_mut() {
+                    on_hover(hovered);
                 }
-            }
+                if let Some(watchers) = handlers.watchers.as_deref_mut() {
+                    for watcher in &mut watchers.hover {
+                        watcher(hovered);
+                    }
+                }
+            });
         });
     }
 
@@ -1639,13 +2839,20 @@ impl WidgetTree {
                     .is_none_or(|pressed| self.is_within(pressed, id))
                 && self.run_drag_claim(id)
             {
-                if self.pressed != Some(id) {
+                let pending_origin = if self.pressed != Some(id) {
+                    let origin = self.pending_press_hover.take();
                     self.cancel_capture(position);
-                    self.released_early = true;
-                }
+                    self.early_release = EarlyRelease::Claimed;
+                    origin
+                } else {
+                    None
+                };
                 if let Some(drag) = &mut self.drag {
                     drag.claim_pending = false;
                     drag.pin_hover = true;
+                    if pending_origin.is_some() {
+                        self.pending_press_hover = pending_origin;
+                    }
                 }
                 may_claim = false;
             }
@@ -1992,14 +3199,16 @@ impl WidgetTree {
     /// the drop, and the source hears whether the payload was taken. The
     /// release ends the capture but runs no press: a drag is not a click.
     fn finish_dnd(&mut self, drag: ActiveDrag, payload: Rc<dyn Any>, position: Point) {
-        self.pointer_inside &= self.viewport.is_some_and(|size| {
+        if !self.viewport.is_some_and(|size| {
             position.x >= 0.0
                 && position.y >= 0.0
                 && position.x < size.width
                 && position.y < size.height
-        });
+        }) {
+            self.pointer_presence = PointerPresence::Outside;
+        }
         let target = self
-            .pointer_inside
+            .pointer_inside()
             .then(|| self.drop_target_at(position, &payload))
             .flatten();
         if let Some(old) = drag.target {
@@ -2012,19 +3221,20 @@ impl WidgetTree {
                 self.run_drop(id, payload, local);
                 true
             }
-            None if self.pointer_inside => {
+            None if self.pointer_inside() => {
                 self.run_drag_miss(drag.source, position);
                 false
             }
             None => false,
         };
         self.run_drag_end(drag.source, dropped);
-        let hovered = self
-            .pointer_inside
-            .then(|| self.hover_target(position))
-            .flatten();
+        let pick = if self.pointer_inside() {
+            self.hover_pick(position)
+        } else {
+            HoverPick::default()
+        };
         self.cancel_capture(position);
-        self.set_hover_target(hovered);
+        self.reconcile_hover_after_hold(pick);
     }
 
     /// Cancels the in-app drag in the air, if it left its source, and
@@ -2049,14 +3259,14 @@ impl WidgetTree {
         self.drag_left();
         self.run_drag_end(drag.source, false);
         self.end_drag();
-        self.released_early = true;
+        self.early_release = EarlyRelease::Cancelled;
         self.cancel_capture(self.pointer);
-        let hovered = if self.pointer_inside {
-            self.hover_target(self.pointer)
+        let pick = if self.pointer_inside() {
+            self.hover_pick(self.pointer)
         } else {
-            None
+            HoverPick::default()
         };
-        self.set_hover_target(hovered);
+        self.reconcile_hover_after_hold(pick);
         true
     }
 
@@ -2350,6 +3560,7 @@ impl WidgetTree {
     }
 
     fn cancel_capture(&mut self, position: Point) {
+        self.pending_press_hover = None;
         let Some(id) = self.pressed.take() else {
             return;
         };
@@ -2642,7 +3853,7 @@ impl WidgetTree {
 /// Returns whether `point` lies inside `rect` with its corners rounded by
 /// `radii`, each clamped to half the rectangle's shorter side as renderers
 /// clamp them.
-fn inside_rounded(rect: Rect, radii: Corners, point: Point) -> bool {
+pub(super) fn inside_rounded(rect: Rect, radii: Corners, point: Point) -> bool {
     if !rect.contains(point) {
         return false;
     }

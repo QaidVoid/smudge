@@ -1,4 +1,4 @@
-use crate::animation::{Spring, Transition};
+use crate::animation::{ClipSource, Spring, Transition};
 use crate::stylesheet::Stylesheet;
 use crate::stylesheet::cascade::{
     Cascade, CascadeResult, DesktopLoad, Inline, Parent, StyleEngine, StyleMetadata, StyleNodes,
@@ -113,10 +113,22 @@ impl WidgetTree {
             .is_some_and(|hooks| (hooks.wants)(self, id, bits))
     }
 
-    pub(super) fn interaction_style_changed(&mut self, id: WidgetId, bit: u16) {
+    pub(super) fn interaction_style_changed(&mut self, id: WidgetId, bit: u16, recheck_clip: bool) {
+        let previous = self.recheck_eligibility_clip;
+        let previous_hover = self.resolving_hover_clip;
+        self.recheck_eligibility_clip |= recheck_clip;
+        if bit == Interaction::HOVERED && !self.recheck_eligibility_clip {
+            self.resolving_hover_clip = if self.nodes[id].interaction.has(Interaction::HOVERED) {
+                ClipSource::HoverFeedback
+            } else {
+                ClipSource::HoverResting
+            };
+        }
         if !self.styles_changed(StyleChange::Interaction(id, bit)) {
             self.re_resolve(id);
         }
+        self.resolving_hover_clip = previous_hover;
+        self.recheck_eligibility_clip = previous;
     }
 
     pub(crate) fn match_mounted_node(&mut self, id: WidgetId, defaults_changed: bool) {
@@ -229,6 +241,25 @@ impl WidgetTree {
             .is_some_and(|node| cascade.wants_state(id, &node, state_bits(mask)))
     }
 
+    pub(super) fn sheet_wants_projected_hover(
+        &self,
+        id: WidgetId,
+        hovered: impl Fn(WidgetId) -> bool,
+    ) -> bool {
+        let Some(cascade) = self.cascade.as_deref() else {
+            return false;
+        };
+        let mut mask = Interaction::default();
+        mask.set(Interaction::HOVERED, true);
+        let hover = state_bits(mask);
+        mask.set(Interaction::PRESSED, true);
+        cascade.wants_state_with_lookup(id, state_bits(mask), &|id| {
+            let mut subject = self.subject(id)?;
+            subject.states = (subject.states & !hover) | if hovered(id) { hover } else { 0 };
+            Some(subject)
+        })
+    }
+
     fn interaction_style_changed_by_sheet(&mut self, id: WidgetId, bit: u16) -> bool {
         let hovered = self
             .nodes
@@ -247,9 +278,10 @@ impl WidgetTree {
                 .is_some_and(|node| cascade.ancestor_changed(&node, state_bits(mask), 0))
         });
         if bit != Interaction::HOVERED {
-            if follows_ancestor
-                || (self.styles_want_state(id, bit)
-                    && self.styles_want_state(id, Interaction::HOVERED))
+            if bit != Interaction::DISABLED
+                && (follows_ancestor
+                    || (self.styles_want_state(id, bit)
+                        && self.styles_want_state(id, Interaction::HOVERED)))
             {
                 self.sheet_hover_dirty = true;
             }
@@ -258,7 +290,9 @@ impl WidgetTree {
             }
         }
         let layout = if follows_ancestor {
-            self.restyle_branch(id)
+            let eligibility = bit == Interaction::DISABLED
+                || (bit == Interaction::HOVERED && self.recheck_eligibility_clip);
+            self.restyle_branch_for_interaction(id, eligibility)
         } else {
             let (dirty, scope) = self.re_resolve_one(id);
             (dirty != Dirty::Clean || scope)
@@ -391,8 +425,10 @@ impl WidgetTree {
         dirty
     }
 
-    pub(super) fn stylesheet_retains_hover(&self, anchor: WidgetId) -> bool {
-        self.sheet_hover_pins.contains(&anchor)
+    pub(super) fn stylesheet_retains_hover(&self, anchor: WidgetId, inline_hover: bool) -> bool {
+        (inline_hover
+            || self.sheet_hover_pins.contains(&anchor)
+            || self.styles_want_state(anchor, Interaction::HOVERED))
             && self
                 .style_hooks
                 .is_some_and(|hooks| (hooks.hover_geometry)(self, anchor))
@@ -465,8 +501,15 @@ impl WidgetTree {
             alternate.layout.compute_lengths(&text);
             self.constrain_sheet_viewport(id, &mut alternate);
             if !node.text.same_metrics(&text)
-                || alternate.layout != node.resolved.layout
-                || alternate.layout.spacing_changed(&node.theme, &result.theme)
+                || ((alternate.layout != node.resolved.layout
+                    || alternate.layout.spacing_changed(&node.theme, &result.theme))
+                    && alternate
+                        .layout
+                        .to_taffy(node.resolved_direction, &result.theme)
+                        != node
+                            .resolved
+                            .layout
+                            .to_taffy(node.resolved_direction, &node.theme))
             {
                 return true;
             }
@@ -545,13 +588,36 @@ impl WidgetTree {
     }
 
     pub(super) fn restyle_branch(&mut self, root: WidgetId) -> bool {
+        self.restyle_branch_for_interaction(root, false)
+    }
+
+    fn restyle_branch_for_interaction(&mut self, root: WidgetId, track_hover: bool) -> bool {
+        let track_hover = track_hover && self.pointer_inside();
+        let old_hovered = self.hovered;
+        let recheck_pin =
+            track_hover && (self.hover_layout_pinned || self.hover_hit_outside_layout());
+        let mut rematched_pin = false;
         let mut stack = vec![root];
         let mut layout = false;
         while let Some(id) = stack.pop() {
+            rematched_pin |= recheck_pin && old_hovered == Some(id);
+            let could_respond = track_hover
+                && !self.can_respond(id)
+                && self.nodes.get(id).is_some_and(|node| {
+                    !node.withdrawn()
+                        && !node.interaction.has(Interaction::DISABLED)
+                        && (old_hovered == Some(id) || node.clip.contains(self.pointer))
+                });
+            let bits = Interaction::HOVERED | Interaction::PRESSED;
+            let was_responder = could_respond.then(|| self.sheet_wants_state(id, bits));
             self.rematch_one(id);
+            if was_responder.is_some_and(|before| before != self.sheet_wants_state(id, bits)) {
+                self.hover_response_changes.responders.insert(id);
+            }
             layout |= self.re_resolve_one(id).0 == Dirty::Layout;
             stack.extend(self.style_children_of(id));
         }
+        self.sheet_hover_dirty |= rematched_pin;
         layout
     }
 

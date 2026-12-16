@@ -226,7 +226,10 @@ impl WidgetTree {
         if check_focus {
             self.drop_invalid_focus();
         }
-        if self.retained.hover_before.is_some() && self.holds_pointer() {
+        if self.retained.hover_before.is_some()
+            && self.holds_pointer()
+            && self.pending_press_hover.is_none()
+        {
             self.set_hover_target(self.hovered);
         }
         if std::mem::take(&mut self.retained.drag_moved) {
@@ -239,7 +242,7 @@ impl WidgetTree {
         }
         if std::mem::take(&mut self.retained.check_hover)
             && self.retained.hover_before.is_none()
-            && self.pointer_inside
+            && self.pointer_inside()
             && !self.holds_pointer()
             && self.outside_withdrawn(self.hovered) != self.hovered
         {

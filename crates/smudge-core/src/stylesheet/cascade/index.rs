@@ -463,6 +463,23 @@ impl Index {
             .collect()
     }
 
+    pub(super) fn matches_state<'a>(
+        &self,
+        id: WidgetId,
+        states: u8,
+        lookup: &dyn Fn(WidgetId) -> Option<Subject<'a>>,
+    ) -> bool {
+        let Some(subject) = lookup(id) else {
+            return false;
+        };
+        self.sources.iter().enumerate().any(|(source, sheet)| {
+            sheet.buckets.candidates(&subject).any(|row| {
+                let rule = self.get(RowId { source, row });
+                rule.states() & states != 0 && matcher::matches(rule.selector(), id, lookup)
+            })
+        })
+    }
+
     pub(super) fn compute_matches<'a>(
         &self,
         id: WidgetId,

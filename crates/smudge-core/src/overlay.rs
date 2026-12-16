@@ -304,6 +304,16 @@ impl WidgetTree {
     /// points its toasts cover: its own rectangle, which spans the gaps
     /// between them and the room beside a narrow one, lets the rest through.
     pub(crate) fn hit_any(&self, position: Point, disabled: bool) -> Option<WidgetId> {
+        self.hit_any_with_clip::<false, false>(position, disabled, None, None)
+    }
+
+    pub(super) fn hit_any_with_clip<const PROJECTED: bool, const PENDING: bool>(
+        &self,
+        position: Point,
+        disabled: bool,
+        eligibility: Option<super::interaction::EligibilityClipQuery<'_>>,
+        settled_clips: Option<super::interaction::SettledClipQuery<'_>>,
+    ) -> Option<WidgetId> {
         for overlay in self.overlays.iter().rev() {
             let fading = self
                 .nodes
@@ -314,14 +324,26 @@ impl WidgetTree {
             }
             if overlay.layer == Layer::Toast {
                 if let Some(hit) = self
-                    .hit(overlay.root, position, disabled)
+                    .hit::<PROJECTED, PENDING, true>(
+                        overlay.root,
+                        position,
+                        disabled,
+                        eligibility,
+                        settled_clips,
+                    )
                     .filter(|&hit| hit != overlay.root)
                 {
                     return Some(hit);
                 }
                 continue;
             }
-            if let Some(hit) = self.hit(overlay.root, position, disabled) {
+            if let Some(hit) = self.hit::<PROJECTED, PENDING, true>(
+                overlay.root,
+                position,
+                disabled,
+                eligibility,
+                settled_clips,
+            ) {
                 return Some(hit);
             }
             if self
@@ -332,8 +354,15 @@ impl WidgetTree {
                 return None;
             }
         }
-        self.root
-            .and_then(|root| self.hit(root, position, disabled))
+        self.root.and_then(|root| {
+            self.hit::<PROJECTED, PENDING, true>(
+                root,
+                position,
+                disabled,
+                eligibility,
+                settled_clips,
+            )
+        })
     }
 
     /// Places every overlay against its host, and lays out the subtree of
@@ -395,7 +424,7 @@ impl WidgetTree {
             // Covering the window, or no longer covering it, changes the
             // size the root resolves to.
             self.re_resolve(root);
-            if self.place_overlays(false) && self.pointer_inside {
+            if self.place_overlays(false) && self.pointer_inside() {
                 if !self.holds_pointer() {
                     self.refresh_hover();
                 }

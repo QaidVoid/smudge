@@ -256,9 +256,11 @@ let row_item = panel()
 
 Patches apply in a fixed order: base, hovered, drop target, invalid, focused, pressed, then disabled. A pressed button that is also hovered therefore shows its pressed color, and a focus ring shows on an invalid field. A patch overrides only the properties it sets. A state change can also restyle descendants, for example when they inherit a hover color. The `focused` patch applies only while focus last moved by keyboard, so a focus ring follows Tab and not a mouse click.
 
+Disabling a hovered container removes its hover while its enabled child can stay hovered. Re-enabling it can restore hover without moving the pointer. While a press holds hover, a disabled-state change takes effect on hover at release.
+
 Patches hold fixed values. For a value that changes with your own state, bind the base property to a closure and let the patches override it while their state is active.
 
-`disabled(true)`, or a closure, takes the node out of hit testing, so its pointer handlers do not run, and applies its `disabled_style` patch.
+`disabled(true)`, or a closure, prevents the node from taking new pointer input and applies its `disabled_style` patch. An already hovered node still gets `on_hover(false)` when it leaves the hovered chain.
 
 ## Opacity
 

@@ -1460,8 +1460,8 @@ impl App {
         }
         self.stats.list = list_start.elapsed();
 
-        if retest_pointer {
-            self.tree.retest_pointer_after_direction_clip();
+        if let Some(retest) = retest_pointer {
+            self.tree.retest_pointer_after_clip(retest);
             if self.tree.has_pending_work() {
                 self._root.wake();
             }

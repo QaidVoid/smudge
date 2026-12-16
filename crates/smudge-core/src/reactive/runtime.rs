@@ -12,7 +12,7 @@
 
 use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::rc::{Rc, Weak};
 
 use slotmap::{SlotMap, new_key_type};
@@ -303,6 +303,7 @@ pub(crate) enum Node {
         subscribers: Vec<NodeId>,
         /// Bumped on every write, so subscribers compare versions.
         version: u32,
+        published_by: Trigger,
     },
     /// A value computed from other nodes and recomputed when a read needs it.
     Memo {
@@ -314,8 +315,10 @@ pub(crate) enum Node {
         sources: Vec<(NodeId, u32)>,
         /// How far behind the value is.
         state: MemoState,
+        triggers: TriggerSet,
         /// Bumped when a recomputation changes the value.
         version: u32,
+        published_by: Trigger,
         /// The owner that was current when the memo was created. Only
         /// [`observer_owner`] reads it; a recomputation does not make it
         /// current.
@@ -328,7 +331,7 @@ pub(crate) enum Node {
         /// The nodes read at the last run, with the versions seen.
         sources: Vec<(NodeId, u32)>,
         /// Whether the effect waits in the flush queue.
-        queued: bool,
+        queued: TriggerSet,
         /// Whether the effect evaluates a mounted widget property.
         widget_binding: bool,
         /// How many times the effect ran in the flush `generation`.
@@ -406,6 +409,57 @@ pub(crate) enum MemoState {
     Check,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Trigger {
+    HoverResting,
+    HoverFeedback,
+    External,
+    HoverEligibility,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct TriggerSet(u8);
+
+impl TriggerSet {
+    fn insert(&mut self, trigger: Trigger) -> bool {
+        let bit = 1 << trigger as u8;
+        let new = self.0 & bit == 0;
+        self.0 |= bit;
+        new
+    }
+
+    fn one(trigger: Trigger) -> Self {
+        let mut triggers = Self::default();
+        triggers.insert(trigger);
+        triggers
+    }
+
+    fn contains(self, trigger: Trigger) -> bool {
+        self.0 & (1 << trigger as u8) != 0
+    }
+
+    fn mixed(self) -> bool {
+        self.0.count_ones() > 1
+    }
+
+    fn initial(self) -> Trigger {
+        if self.contains(Trigger::HoverResting) {
+            Trigger::HoverResting
+        } else if self.contains(Trigger::HoverFeedback) {
+            Trigger::HoverFeedback
+        } else if self.contains(Trigger::External) || self.0 == 0 {
+            Trigger::External
+        } else {
+            Trigger::HoverEligibility
+        }
+    }
+}
+
+struct ReadCauses {
+    reader: NodeId,
+    previous: Vec<(NodeId, u32)>,
+}
+
 /// The per-thread runtime: the arena, the flush queue and the current owner.
 pub(crate) struct Runtime {
     /// Every node of this thread.
@@ -414,6 +468,9 @@ pub(crate) struct Runtime {
     queue: VecDeque<NodeId>,
     /// Whether a flush is draining the queue.
     flushing: bool,
+    trigger: Trigger,
+    read_causes: Option<ReadCauses>,
+    prior_causes: HashMap<NodeId, [Option<u32>; 4]>,
     /// Whether any effect ran in the current flush.
     ran: bool,
     /// The scopes woken since the last flush ended, cleared when it ends.
@@ -586,6 +643,9 @@ impl Runtime {
             arena: SlotMap::with_key(),
             queue: VecDeque::new(),
             flushing: false,
+            trigger: Trigger::External,
+            read_causes: None,
+            prior_causes: HashMap::new(),
             ran: false,
             woken: Vec::new(),
             generation: 0,
@@ -658,6 +718,7 @@ impl Runtime {
         let id = self.arena.insert(Node::Signal {
             subscribers: Vec::new(),
             version: 0,
+            published_by: self.trigger,
         });
         self.register_node(id);
         id
@@ -670,7 +731,9 @@ impl Runtime {
             subscribers: Vec::new(),
             sources: Vec::new(),
             state: MemoState::Dirty,
+            triggers: TriggerSet::one(self.trigger),
             version: 0,
+            published_by: self.trigger,
             owner: self.current.upgrade().as_ref().map(Rc::downgrade),
         });
         self.register_node(id);
@@ -688,7 +751,7 @@ impl Runtime {
         let id = self.arena.insert(Node::Effect {
             cell,
             sources: Vec::new(),
-            queued: false,
+            queued: TriggerSet::default(),
             widget_binding,
             runs: 0,
             generation: u64::MAX,
@@ -721,6 +784,7 @@ impl Runtime {
                 node.remove_subscriber(id);
             }
         }
+        self.prior_causes.remove(&id);
         self.arena.remove(id)
     }
 
@@ -735,8 +799,31 @@ impl Runtime {
                 return wakes;
             };
             match node {
-                Node::Signal { version, .. } | Node::Memo { version, .. } => {
+                Node::Signal {
+                    version,
+                    published_by,
+                    ..
+                }
+                | Node::Memo {
+                    version,
+                    published_by,
+                    ..
+                } => {
+                    if *published_by != self.trigger {
+                        self.prior_causes.entry(id).or_default()[*published_by as usize] =
+                            Some(*version);
+                    }
                     *version = version.wrapping_add(1);
+                    *published_by = self.trigger;
+                    if *version == 0
+                        && let Some(prior) = self.prior_causes.get_mut(&id)
+                    {
+                        for stamp in prior {
+                            if stamp.is_some_and(|stamp| stamp < u32::MAX / 2) {
+                                *stamp = None;
+                            }
+                        }
+                    }
                     node.subscribers().map_or(0, Vec::len)
                 }
                 Node::Effect { .. } => return wakes,
@@ -762,11 +849,20 @@ impl Runtime {
     /// A memo must recompute when next read, and its own subscribers may
     /// change, so they are marked in turn. An effect is queued.
     fn mark_dirty(&mut self, id: NodeId) {
+        let incoming = self.trigger;
         let propagated = match self.arena.get_mut(id) {
-            Some(Node::Memo { state, .. }) => {
+            Some(Node::Memo {
+                state, triggers, ..
+            }) => {
                 let fresh = *state == MemoState::Clean;
+                let added = if fresh {
+                    *triggers = TriggerSet::one(incoming);
+                    true
+                } else {
+                    triggers.insert(incoming)
+                };
                 *state = MemoState::Dirty;
-                fresh
+                added
             }
             Some(Node::Effect { .. }) => false,
             _ => return,
@@ -784,13 +880,22 @@ impl Runtime {
     /// sources anyway. A clean memo is set to check and its subscribers are
     /// marked in turn. An effect is queued: it compares versions when it runs.
     fn mark_check(&mut self, id: NodeId) {
+        let incoming = self.trigger;
         let propagated = match self.arena.get_mut(id) {
-            Some(Node::Memo { state, .. }) => {
+            Some(Node::Memo {
+                state, triggers, ..
+            }) => {
                 let fresh = *state == MemoState::Clean;
+                let added = if fresh {
+                    *triggers = TriggerSet::one(incoming);
+                    true
+                } else {
+                    triggers.insert(incoming)
+                };
                 if fresh {
                     *state = MemoState::Check;
                 }
-                fresh
+                added
             }
             Some(Node::Effect { .. }) => false,
             _ => return,
@@ -839,8 +944,9 @@ impl Runtime {
         // its frame still asks for a redraw.
         let first_wake =
             (!scope.quiet.get() && !scope.woken.replace(true)).then(|| Rc::clone(scope));
-        if !*queued {
-            *queued = true;
+        let was_empty = queued.0 == 0;
+        queued.insert(self.trigger);
+        if was_empty {
             self.queue.push_back(id);
         }
         #[cfg(feature = "devtools")]
@@ -877,9 +983,13 @@ impl Runtime {
     }
 
     /// Returns the memo's computation, if the memo is still live.
-    fn memo_run(&self, id: NodeId) -> Option<Rc<dyn Fn()>> {
+    fn memo_run(&self, id: NodeId) -> Option<(Rc<dyn Fn()>, TriggerSet)> {
         match self.node(id) {
-            Some(Node::Memo { run, .. }) => run.clone(),
+            Some(Node::Memo {
+                run: Some(run),
+                triggers,
+                ..
+            }) => Some((run.clone(), *triggers)),
             _ => None,
         }
     }
@@ -890,7 +1000,6 @@ impl Runtime {
         if let Some(Node::Memo { state, .. }) = self.arena.get_mut(id) {
             *state = MemoState::Clean;
         }
-        self.clear_sources(id);
     }
 
     /// Counts one effect run against this flush's limit. Returns whether the
@@ -910,7 +1019,7 @@ impl Runtime {
             else {
                 return false;
             };
-            if !*queued {
+            if queued.0 == 0 {
                 return false;
             }
             if *generation != self.generation {
@@ -922,7 +1031,7 @@ impl Runtime {
             *runs
         };
         if runs > MAX_RUNS_PER_FLUSH {
-            self.release_effect(id);
+            let _ = self.release_effect(id);
             #[cfg(feature = "devtools")]
             if let Some(Node::Effect { scope, .. }) = self.arena.get(id) {
                 let scope = Rc::clone(scope);
@@ -941,9 +1050,10 @@ impl Runtime {
 
     /// Clears the queued mark of an effect taken off the queue, so a later
     /// write can queue it again.
-    fn release_effect(&mut self, id: NodeId) {
-        if let Some(Node::Effect { queued, .. }) = self.arena.get_mut(id) {
-            *queued = false;
+    fn release_effect(&mut self, id: NodeId) -> Option<TriggerSet> {
+        match self.arena.get_mut(id) {
+            Some(Node::Effect { queued, .. }) => Some(std::mem::take(queued)),
+            _ => None,
         }
     }
 
@@ -967,28 +1077,56 @@ impl Runtime {
         }
     }
 
-    /// Unsubscribes the reader from its old sources, keeping the list's
-    /// allocation, so the run ahead records the sources it reaches.
-    fn clear_sources(&mut self, id: NodeId) {
-        let count = self.source_count(id);
-        for index in 0..count {
-            let Some((source, _)) = self.source_at(id, index) else {
-                break;
-            };
+    fn detach_sources(&mut self, id: NodeId, keep_versions: bool) -> Vec<(NodeId, u32)> {
+        let mut previous = self
+            .arena
+            .get_mut(id)
+            .and_then(Node::sources_mut)
+            .map_or_else(Vec::new, std::mem::take);
+        for &(source, _) in &previous {
             if let Some(node) = self.arena.get_mut(source) {
                 node.remove_subscriber(id);
             }
         }
-        if let Some(node) = self.arena.get_mut(id)
-            && let Some(sources) = node.sources_mut()
-        {
-            sources.clear();
+        if keep_versions {
+            previous
+        } else {
+            previous.clear();
+            if let Some(sources) = self.arena.get_mut(id).and_then(Node::sources_mut) {
+                *sources = previous;
+            }
+            Vec::new()
         }
     }
 
     /// Records that `reader` read `source` at `version`, linking the two nodes
     /// when they are not linked yet.
     pub(crate) fn track(&mut self, reader: NodeId, source: NodeId, version: u32) {
+        if let Some(seen) =
+            self.read_causes
+                .as_ref()
+                .filter(|trace| trace.reader == reader)
+                .and_then(|trace| {
+                    trace.previous.iter().find_map(|&(prior, seen)| {
+                        (prior == source && seen != version).then_some(seen)
+                    })
+                })
+            && let Some(Node::Signal { published_by, .. } | Node::Memo { published_by, .. }) =
+                self.node(source)
+        {
+            let mut cause = *published_by;
+            if let Some(prior) = self.prior_causes.get(&source) {
+                let span = version.wrapping_sub(seen);
+                for earlier in [Trigger::External, Trigger::HoverEligibility] {
+                    if prior[earlier as usize]
+                        .is_some_and(|stamp| version.wrapping_sub(stamp) < span)
+                    {
+                        cause = cause.max(earlier);
+                    }
+                }
+            }
+            self.trigger = self.trigger.max(cause);
+        }
         let already = match self.node(reader) {
             Some(node) => node
                 .sources()
@@ -1201,6 +1339,65 @@ pub(crate) fn running_owner() -> Option<Rc<OwnerData>> {
     })
 }
 
+struct TriggerGuard(Option<Trigger>);
+
+impl TriggerGuard {
+    fn enter(trigger: Trigger) -> Self {
+        Self(with_runtime(|runtime| {
+            (runtime.trigger != trigger).then(|| std::mem::replace(&mut runtime.trigger, trigger))
+        }))
+    }
+}
+
+impl Drop for TriggerGuard {
+    fn drop(&mut self) {
+        if let Some(previous) = self.0 {
+            with_runtime(|runtime| runtime.trigger = previous);
+        }
+    }
+}
+
+struct ReaderRun {
+    previous_trigger: Trigger,
+    previous_causes: Option<Option<ReadCauses>>,
+}
+
+impl ReaderRun {
+    fn enter(reader: NodeId, triggers: TriggerSet) -> Self {
+        with_runtime(|runtime| {
+            let mixed = triggers.mixed();
+            let previous = runtime.detach_sources(reader, mixed);
+            let previous_causes =
+                mixed.then(|| runtime.read_causes.replace(ReadCauses { reader, previous }));
+            let previous_trigger = std::mem::replace(&mut runtime.trigger, triggers.initial());
+            Self {
+                previous_trigger,
+                previous_causes,
+            }
+        })
+    }
+}
+
+impl Drop for ReaderRun {
+    fn drop(&mut self) {
+        with_runtime(|runtime| {
+            runtime.trigger = self.previous_trigger;
+            if let Some(previous) = self.previous_causes.take() {
+                runtime.read_causes = previous;
+            }
+        });
+    }
+}
+
+pub(crate) fn with_trigger(trigger: Trigger, f: impl FnOnce()) {
+    let _trigger = TriggerGuard::enter(trigger);
+    f();
+}
+
+pub(crate) fn current_trigger() -> Trigger {
+    with_runtime(|runtime| runtime.trigger)
+}
+
 /// Whether a new flush could run effects left by layout or an update.
 pub(crate) fn has_pending_effects() -> bool {
     with_runtime(|runtime| !runtime.flushing && !runtime.queue.is_empty())
@@ -1234,17 +1431,15 @@ fn run_effect(id: NodeId) {
         return;
     }
     let changed = sources_changed(id);
-    with_runtime(|runtime| runtime.release_effect(id));
-    if !changed {
+    let triggers = with_runtime(|runtime| runtime.release_effect(id));
+    let Some(triggers) = triggers.filter(|_| changed) else {
         return;
-    }
+    };
     let Some(cell) = with_runtime(|runtime| runtime.effect_cell(id)) else {
         return;
     };
-    with_runtime(|runtime| {
-        runtime.clear_sources(id);
-        runtime.set_ran();
-    });
+    with_runtime(Runtime::set_ran);
+    let _run = ReaderRun::enter(id, triggers);
     run_body(&cell, id);
 }
 
@@ -1312,10 +1507,11 @@ pub(crate) fn update_memo(id: NodeId) {
 /// Recomputes a memo: it unsubscribes from its old sources and runs its
 /// computation, which compares and stores the value and notifies on change.
 fn recompute_memo(id: NodeId) {
-    let Some(run) = with_runtime(|runtime| runtime.memo_run(id)) else {
+    let Some((run, triggers)) = with_runtime(|runtime| runtime.memo_run(id)) else {
         return;
     };
     with_runtime(|runtime| runtime.begin_memo(id));
+    let _run = ReaderRun::enter(id, triggers);
     let _observer = ObserverGuard::enter(Some(id));
     run();
 }

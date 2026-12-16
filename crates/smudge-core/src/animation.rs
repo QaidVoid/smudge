@@ -26,10 +26,10 @@
 use std::rc::Rc;
 use web_time::Instant;
 
-use crate::geometry::Color;
-use crate::style::Style;
+use crate::geometry::{Color, Corners};
+use crate::style::{Style, WritingDirection};
 use crate::stylesheet::Ink;
-use crate::theme::{ColorValue, CornerRadii, RadiusValue, Theme};
+use crate::theme::{ColorValue, RadiusValue, Theme};
 use crate::tree::WidgetId;
 
 /// How close to its target, and how slow, a value must be to count as
@@ -152,6 +152,73 @@ impl Spring {
                 slow * fast * (fast_decay - slow_decay) / spread,
                 (slow * slow_decay - fast * fast_decay) / spread,
             ]
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClipSource {
+    External,
+    HoverFeedback,
+    HoverResting,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ClipCorners(u8);
+
+impl ClipCorners {
+    pub(crate) const BORDER: Self = Self(1 << 4);
+    pub(crate) const OVERFLOW: Self = Self(1 << 5);
+
+    pub(crate) fn radii_only(self) -> Self {
+        self.without(Self::BORDER.union(Self::OVERFLOW))
+    }
+
+    pub(crate) fn changes_border(self) -> bool {
+        self.0 & Self::BORDER.0 != 0
+    }
+
+    pub(crate) fn changes_overflow(self) -> bool {
+        self.0 & Self::OVERFLOW.0 != 0
+    }
+
+    fn from_flags(flags: [bool; 4]) -> Self {
+        let [tl, tr, br, bl] = flags.map(u8::from);
+        Self(tl | (tr << 1) | (br << 2) | (bl << 3))
+    }
+
+    pub(crate) fn between(old: Corners, new: Corners) -> Self {
+        Self::from_flags([
+            old.top_left != new.top_left,
+            old.top_right != new.top_right,
+            old.bottom_right != new.bottom_right,
+            old.bottom_left != new.bottom_left,
+        ])
+    }
+
+    pub(crate) fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub(crate) fn intersect(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
+    pub(crate) fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
+    pub(crate) fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub(crate) fn select(self, old: Corners, new: Corners) -> Corners {
+        let pick = |index: u32, old, new| if self.0 & (1 << index) != 0 { old } else { new };
+        Corners {
+            top_left: pick(0, old.top_left, new.top_left),
+            top_right: pick(1, old.top_right, new.top_right),
+            bottom_right: pick(2, old.bottom_right, new.bottom_right),
+            bottom_left: pick(3, old.bottom_left, new.bottom_left),
         }
     }
 }
@@ -341,11 +408,49 @@ pub(crate) struct Transition {
     text: ColorTrack,
     /// The radii of the node's four corners, once the node has painted.
     radius: Option<Motion<4>>,
+    radius_hover_feedback: ClipCorners,
+    radius_hover_resting: ClipCorners,
     /// The opacity of the node's subtree, once the node has painted.
     opacity: Option<Motion<1>>,
     /// The style the node paints with, its resolved style with the moving
     /// props in place.
     animated: Style,
+}
+
+fn radius_target(
+    style: &Style,
+    theme: &Theme,
+    direction: WritingDirection,
+    required: bool,
+) -> [f64; 4] {
+    let corners = style.paint.corner_radius.physical(direction);
+    [
+        corners.top_left,
+        corners.top_right,
+        corners.bottom_right,
+        corners.bottom_left,
+    ]
+    .map(|radius| {
+        f64::from(match radius {
+            RadiusValue::Literal(radius) => radius,
+            RadiusValue::Token(token) => theme.lookup_radius(token, required),
+        })
+    })
+}
+
+pub(crate) fn provisional_corners(
+    style: &Style,
+    theme: &Theme,
+    direction: WritingDirection,
+) -> Corners {
+    let [top_left, top_right, bottom_right, bottom_left] =
+        radius_target(style, theme, direction, false).map(|radius| radius as f32);
+    Corners {
+        top_left,
+        top_right,
+        bottom_right,
+        bottom_left,
+    }
 }
 
 impl Transition {
@@ -363,6 +468,8 @@ impl Transition {
                 ..ColorTrack::default()
             },
             radius: None,
+            radius_hover_feedback: ClipCorners::default(),
+            radius_hover_resting: ClipCorners::default(),
             opacity: None,
             animated: Style::default(),
         }
@@ -467,24 +574,13 @@ impl Transition {
             &previous.border,
         );
         self.painted.clone_from(&self.text_paint);
-        let corners = paint.corner_radius.physical(direction);
-        let radius_target = [
-            corners.top_left,
-            corners.top_right,
-            corners.bottom_right,
-            corners.bottom_left,
-        ]
-        .map(|radius| {
-            f64::from(match radius {
-                RadiusValue::Literal(radius) => radius,
-                RadiusValue::Token(token) => theme.lookup_radius(token, active),
-            })
-        });
-        let radius = self
-            .radius
-            .get_or_insert_with(|| Motion::rest(spring, radius_target, now, VALUE));
-        let ([top_left, top_right, bottom_right, bottom_left], _, radius_settled) =
-            radius.step(radius_target, now, jump, spring);
+        let (corners, radius_settled) = Self::sample_radius(
+            &mut self.radius,
+            radius_target(resolved, theme, direction, active),
+            now,
+            jump,
+            spring,
+        );
         let opacity_target = [f64::from(crate::style::shown_opacity(paint.opacity))];
         let opacity = self
             .opacity
@@ -498,14 +594,7 @@ impl Transition {
         let animated = &mut self.animated.paint;
         animated.background = background.map(ColorValue::Literal);
         animated.border_color = border.map(ColorValue::Literal);
-        let corner = |radius: f64| RadiusValue::Literal(radius.max(0.0) as f32);
-        animated.corner_radius = CornerRadii {
-            top_left: corner(top_left),
-            top_right: corner(top_right),
-            bottom_right: corner(bottom_right),
-            bottom_left: corner(bottom_left),
-        }
-        .into();
+        animated.corner_radius = corners.into();
         animated.opacity = shown_opacity as f32;
         (
             moving_background
@@ -514,6 +603,76 @@ impl Transition {
                 || !radius_settled
                 || !opacity_settled,
             radius_settled,
+        )
+    }
+
+    fn sample_radius(
+        radius: &mut Option<Motion<4>>,
+        target: [f64; 4],
+        now: Instant,
+        jump: bool,
+        spring: Spring,
+    ) -> (Corners, bool) {
+        let ([tl, tr, br, bl], _, settled) = radius
+            .get_or_insert_with(|| Motion::rest(spring, target, now, VALUE))
+            .step(target, now, jump, spring);
+        let corner = |radius: f64| radius.max(0.0) as f32;
+        (
+            Corners {
+                top_left: corner(tl),
+                top_right: corner(tr),
+                bottom_right: corner(br),
+                bottom_left: corner(bl),
+            },
+            settled,
+        )
+    }
+
+    pub(crate) fn mark_radius_source(&mut self, changed: ClipCorners, source: ClipSource) {
+        self.radius_hover_feedback = if source == ClipSource::External {
+            self.radius_hover_feedback.without(changed)
+        } else {
+            self.radius_hover_feedback.union(changed)
+        };
+        self.radius_hover_resting = if source == ClipSource::HoverResting {
+            self.radius_hover_resting.union(changed)
+        } else {
+            self.radius_hover_resting.without(changed)
+        };
+    }
+
+    pub(crate) fn resting_radius_motion(&self) -> ClipCorners {
+        self.radius_motion().intersect(self.radius_hover_resting)
+    }
+
+    pub(crate) fn radius_motion(&self) -> ClipCorners {
+        let Some(radius) = self.radius.filter(|radius| !radius.settled) else {
+            return ClipCorners::default();
+        };
+        ClipCorners::from_flags(std::array::from_fn(|i| {
+            radius.distance[i] != 0.0 || radius.velocity[i] != 0.0
+        }))
+    }
+
+    pub(crate) fn external_radius_motion(&self) -> ClipCorners {
+        self.radius_motion().without(self.radius_hover_feedback)
+    }
+
+    /// Samples the next painted radius and its settlement without advancing the spring.
+    pub(crate) fn projected_radius(
+        &self,
+        style: &Style,
+        theme: &Theme,
+        direction: WritingDirection,
+        now: Instant,
+    ) -> (Corners, bool) {
+        let mut radius = self.radius;
+        Self::sample_radius(
+            &mut radius,
+            radius_target(style, theme, direction, false),
+            now,
+            false,
+            style.paint.transition.unwrap_or(self.spring),
         )
     }
 

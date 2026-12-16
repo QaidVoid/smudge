@@ -249,6 +249,12 @@ pub(crate) trait StyleEngine {
     fn ancestor_changed(&self, node: &Subject<'_>, states: u8, conditions: u8) -> bool;
     fn can_animate(&self, node: &Subject<'_>, dynamic: &[&'static str]) -> bool;
     fn wants_state(&self, id: WidgetId, node: &Subject<'_>, states: u8) -> bool;
+    fn wants_state_with_lookup<'a>(
+        &self,
+        id: WidgetId,
+        states: u8,
+        lookup: &dyn Fn(WidgetId) -> Option<Subject<'a>>,
+    ) -> bool;
     fn inherits(&self, id: WidgetId) -> bool;
     fn text_ink(&self, id: WidgetId) -> Ink;
     fn match_node<'a>(&mut self, id: WidgetId, lookup: &dyn Fn(WidgetId) -> Option<Subject<'a>>);
@@ -373,6 +379,17 @@ impl StyleEngine for Cascade {
                 .iter()
                 .any(|(_, m)| m.states & states != 0)
             || self.index.ancestor_changed(node, states, 0)
+    }
+
+    fn wants_state_with_lookup<'a>(
+        &self,
+        id: WidgetId,
+        states: u8,
+        lookup: &dyn Fn(WidgetId) -> Option<Subject<'a>>,
+    ) -> bool {
+        self.universal_parts.iter().any(|m| m.states & states != 0)
+            || lookup(id).is_some_and(|node| self.index.ancestor_changed(&node, states, 0))
+            || self.index.matches_state(id, states, lookup)
     }
 
     fn inherits(&self, id: WidgetId) -> bool {
