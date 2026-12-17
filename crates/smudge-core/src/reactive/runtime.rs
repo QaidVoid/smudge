@@ -6,13 +6,14 @@
 //! that names it, so a steady write and flush allocates nothing once the
 //! arena and its lists have grown.
 //!
-//! No closure is ever called while the runtime is borrowed. Every step that
-//! touches the runtime is a short re-entrant call, so an effect body can
-//! write signals and read memos freely.
+//! The runtime detaches user values before calling or releasing them. No
+//! runtime borrow spans user code, including a destructor. Cleanup attempts
+//! each independent release in order and returns the first panic.
 
 use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::rc::{Rc, Weak};
 
 use slotmap::{SlotMap, new_key_type};
@@ -153,6 +154,64 @@ pub(crate) struct OwnerData {
     pub(crate) counted: Cell<bool>,
 }
 
+fn attempt(action: impl FnOnce()) -> std::thread::Result<()> {
+    catch_unwind(AssertUnwindSafe(action))
+}
+
+/// Collect ordinary release failures while finishing a batch. During an
+/// existing unwind, leave the destructor to Rust's usual drop semantics.
+fn release<T>(value: T) -> std::thread::Result<()> {
+    if std::thread::panicking() {
+        drop(value);
+        Ok(())
+    } else {
+        attempt(|| drop(value))
+    }
+}
+
+/// Release a superseded panic payload. If its own destructor panics,
+/// relinquish that final payload instead of starting another unwind.
+fn discard_failure(failure: std::thread::Result<()>) {
+    if let Err(payload) = failure {
+        std::mem::forget(release(payload));
+    }
+}
+
+fn first_panic(
+    first: std::thread::Result<()>,
+    next: std::thread::Result<()>,
+) -> std::thread::Result<()> {
+    if first.is_err() {
+        discard_failure(next);
+        first
+    } else {
+        next
+    }
+}
+
+/// Publish after releasing the mutable value borrow, including when the
+/// update unwinds after changing the value. Preserve the mutation's panic
+/// if wake delivery also fails.
+pub(super) fn publish_update<T>(result: std::thread::Result<T>, notify: impl FnOnce()) -> T {
+    match result {
+        Ok(output) => {
+            notify();
+            output
+        }
+        Err(payload) => {
+            discard_failure(attempt(notify));
+            resume_unwind(payload);
+        }
+    }
+}
+
+/// Resumes the first panic after the runtime finishes its bookkeeping.
+pub(super) fn finish_cleanup(result: std::thread::Result<()>) {
+    if let Err(payload) = result {
+        resume_unwind(payload);
+    }
+}
+
 impl OwnerData {
     /// Links `child` under this owner, so cleaning this owner up cleans the
     /// child up first.
@@ -175,31 +234,62 @@ impl OwnerData {
         state.children.push(Rc::downgrade(child));
     }
 
-    /// Stops the owner's effects and disposes its nodes, children first.
-    ///
-    /// Running it twice does nothing. Cleanup functions run after the owner is
-    /// marked cleaned, so a cleanup that registers another cleanup on the same
-    /// owner registers it on an owner that will not run it again.
-    pub(crate) fn cleanup(self: &Rc<Self>) {
+    /// Requests one complete subtree teardown. Only the outermost caller
+    /// drains the thread's requests, including ones made while releasing a
+    /// queued owner's last reference.
+    #[inline(never)]
+    pub(super) fn cleanup(self: &Rc<Self>) -> std::thread::Result<()> {
         if self.cleaned.get() {
-            return;
+            return Ok(());
         }
-        self.cleaned.set(true);
+        CLEANUPS.with(|pending| {
+            {
+                let mut slot = pending.borrow_mut();
+                if let Some(queue) = slot.as_mut() {
+                    queue.push_back(Rc::clone(self));
+                    return Ok(());
+                }
+                **slot = Some(VecDeque::new());
+            }
+            let mut result = self.cleanup_tree();
+            loop {
+                let next = pending.borrow_mut().as_mut().and_then(VecDeque::pop_front);
+                let Some(owner) = next else {
+                    pending.borrow_mut().take();
+                    return result;
+                };
+                result = first_panic(result, owner.cleanup_tree());
+                result = first_panic(result, release(owner));
+            }
+        })
+    }
+
+    /// A failed callback must not strand a sibling's nodes or skip a
+    /// later cancellation. Each callback runs once on detached state.
+    /// Dropping a body or context can itself start another owner's cleanup.
+    fn cleanup_tree(&self) -> std::thread::Result<()> {
+        if self.cleaned.replace(true) {
+            return Ok(());
+        }
         #[cfg(all(feature = "hot-reload", target_os = "linux"))]
         self.uncount();
-        let state = std::mem::take(&mut *self.state.borrow_mut());
+        let state = self.state.take();
         self.dead_children.set(0);
+        let mut result = Ok(());
         for child in &state.children {
             if let Some(child) = child.upgrade() {
-                child.cleanup();
+                result = first_panic(result, child.cleanup_tree());
+                result = first_panic(result, release(child));
             }
         }
+        result = first_panic(result, dispose_nodes(&state.nodes));
         for cleanup in state.cleanups {
-            cleanup();
+            result = first_panic(result, attempt(cleanup));
         }
-        for node in state.nodes {
-            dispose(node);
+        for (_, value) in state.contexts {
+            result = first_panic(result, release(value));
         }
+        result
     }
 
     /// Creates an owner under this one and returns it as a handle.
@@ -264,11 +354,11 @@ impl Drop for OwnerData {
     /// Counts this owner as a dead link on its parent, so the parent's next
     /// adopt knows when sweeping its links pays off.
     fn drop(&mut self) {
-        #[cfg(all(feature = "hot-reload", target_os = "linux"))]
-        self.uncount();
         if let Some(parent) = self.parent.as_ref().and_then(Weak::upgrade) {
             parent.dead_children.set(parent.dead_children.get() + 1);
         }
+        #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+        self.uncount();
     }
 }
 
@@ -283,7 +373,7 @@ pub(crate) struct SignalData<T> {
 /// The typed value of one memo, shared by every handle that names it.
 pub(crate) struct MemoData<T> {
     /// The computed value, `None` until the first computation ran.
-    pub(crate) value: RefCell<Option<T>>,
+    pub(crate) value: RefCell<Option<Rc<T>>>,
     /// The node that carries the version and the subscribers.
     pub(crate) node: Cell<NodeId>,
 }
@@ -293,6 +383,10 @@ pub(crate) struct EffectCell {
     /// The user's body. Never borrowed while it runs, so the body can enter
     /// the runtime freely.
     pub(crate) run: RefCell<Option<Box<dyn FnMut()>>>,
+    /// A nested flush popped this effect during its initial run.
+    pub(crate) deferred: Cell<bool>,
+    /// A tracked read unwound and its effect body has yet to finish normally.
+    pub(crate) incomplete: Cell<bool>,
 }
 
 /// One node of the arena.
@@ -335,8 +429,6 @@ pub(crate) enum Node {
         sources: Vec<(NodeId, u32)>,
         /// Whether the effect waits in the flush queue.
         queued: TriggerSet,
-        /// The last body stopped before a tracked memo returned a value.
-        incomplete: bool,
         /// A failed check or body makes the next run external.
         interrupted: bool,
         /// Whether the effect evaluates a mounted widget property.
@@ -496,6 +588,9 @@ pub(crate) struct Runtime {
     ran: bool,
     /// The scopes woken since the last flush ended, cleared when it ends.
     woken: Vec<Rc<Scope>>,
+    /// Undelivered redraw requests. A nested flush can reset the wake flags
+    /// while the write that set them is still delivering its requests.
+    pending_wakes: Vec<Option<Rc<Scope>>>,
     /// How many flushes this thread has started.
     generation: u64,
     /// The owner that `Owner::new` and the context functions see.
@@ -508,6 +603,11 @@ pub(crate) struct Runtime {
 }
 
 thread_local! {
+    /// Empty between outermost cleanups. The slot has no TLS destructor,
+    /// so owners released by other thread-local destructors can still queue
+    /// cleanup. The outermost caller frees the drained queue.
+    static CLEANUPS: RefCell<std::mem::ManuallyDrop<Option<VecDeque<Rc<OwnerData>>>>> =
+        const { RefCell::new(std::mem::ManuallyDrop::new(None)) };
     /// The runtime of this thread.
     static RUNTIME: RefCell<Runtime> = RefCell::new(Runtime::new());
     /// The effect or memo whose run tracks reads right now.
@@ -669,6 +769,7 @@ impl Runtime {
             prior_causes: HashMap::new(),
             ran: false,
             woken: Vec::new(),
+            pending_wakes: Vec::new(),
             generation: 0,
             current: Weak::default(),
             default_scope: Rc::new(Scope::new()),
@@ -694,7 +795,7 @@ impl Runtime {
 
     /// Returns the current owner, when one is set and still alive.
     pub(crate) fn current_owner(&self) -> Option<Rc<OwnerData>> {
-        self.current.upgrade()
+        self.current.upgrade().filter(|owner| !owner.cleaned.get())
     }
 
     /// Replaces the current owner. The previous one is restored by
@@ -756,7 +857,7 @@ impl Runtime {
             pending: TriggerSet::default(),
             version: 0,
             published_by: self.trigger,
-            owner: self.current.upgrade().as_ref().map(Rc::downgrade),
+            owner: self.current_owner().as_ref().map(Rc::downgrade),
         });
         self.register_node(id);
         id
@@ -769,12 +870,11 @@ impl Runtime {
         scope: Rc<Scope>,
         widget_binding: bool,
     ) -> NodeId {
-        let owner = self.current.upgrade().as_ref().map(Rc::downgrade);
+        let owner = self.current_owner().as_ref().map(Rc::downgrade);
         let id = self.arena.insert(Node::Effect {
             cell,
             sources: Vec::new(),
             queued: TriggerSet::default(),
-            incomplete: false,
             interrupted: false,
             widget_binding,
             runs: 0,
@@ -817,7 +917,7 @@ impl Runtime {
     /// Returns where the scopes this write woke start in the woken list, for
     /// [`fire_wakes`] to run their callbacks once the runtime is released.
     pub(crate) fn notify(&mut self, id: NodeId) -> Wakes {
-        let wakes = Wakes(self.woken.len());
+        let wakes = Wakes(self.pending_wakes.len());
         let count = {
             let Some(node) = self.arena.get_mut(id) else {
                 return wakes;
@@ -898,7 +998,7 @@ impl Runtime {
                 }
                 self.mark_subscribers(id, cause);
             }
-            Some(Node::Effect { .. }) => self.queue_effect(id, cause),
+            Some(Node::Effect { .. }) => self.queue_effect(id, TriggerSet::one(cause)),
             _ => {}
         }
     }
@@ -930,7 +1030,7 @@ impl Runtime {
     /// made inside a flush stays silent for the scopes that flush already
     /// serves and still wakes a scope it does not, whose app needs a frame to
     /// apply what the effect produced.
-    fn queue_effect(&mut self, id: NodeId, cause: Trigger) {
+    fn queue_effect(&mut self, id: NodeId, causes: TriggerSet) {
         let Some(Node::Effect { queued, scope, .. }) = self.arena.get_mut(id) else {
             return;
         };
@@ -941,13 +1041,14 @@ impl Runtime {
         let first_wake =
             (!scope.quiet.get() && !scope.woken.replace(true)).then(|| Rc::clone(scope));
         let was_empty = queued.0 == 0;
-        queued.insert(cause);
+        queued.0 |= causes.0;
         if was_empty {
             self.queue.push_back(id);
         }
         #[cfg(feature = "devtools")]
         self.trace.woken(id);
         if let Some(scope) = first_wake {
+            self.pending_wakes.push(Some(Rc::clone(&scope)));
             self.woken.push(scope);
         }
     }
@@ -1009,6 +1110,7 @@ impl Runtime {
         let runs = {
             let Some(Node::Effect {
                 queued,
+                cell,
                 runs,
                 generation,
                 ..
@@ -1016,6 +1118,10 @@ impl Runtime {
             else {
                 return false;
             };
+            if cell.run.borrow().is_none() {
+                cell.deferred.set(true);
+                return false;
+            }
             if queued.0 == 0 {
                 return false;
             }
@@ -1057,7 +1163,6 @@ impl Runtime {
         let Node::Effect {
             queued,
             cell,
-            incomplete,
             interrupted,
             ..
         } = self.arena.get_mut(id)?
@@ -1065,7 +1170,7 @@ impl Runtime {
             return None;
         };
         let triggers = std::mem::take(queued);
-        (std::mem::take(incomplete) || changed).then(|| {
+        (cell.incomplete.replace(false) || changed).then(|| {
             (
                 Rc::clone(cell),
                 triggers.for_run(std::mem::take(interrupted)),
@@ -1197,11 +1302,12 @@ impl Runtime {
     /// The wake state is cleared, so the next write between frames requests a
     /// redraw. A flush that unwound leaves the effects it did not reach in the
     /// queue, so they still run, in the next flush.
-    fn end_flush(&mut self) {
+    fn end_flush(&mut self) -> Vec<Rc<Scope>> {
         self.flushing = false;
-        for scope in self.woken.drain(..) {
+        for scope in &self.woken {
             scope.woken.set(false);
         }
+        std::mem::take(&mut self.woken)
     }
 }
 
@@ -1261,7 +1367,7 @@ struct FlushGuard;
 impl Drop for FlushGuard {
     #[cold]
     fn drop(&mut self) {
-        with_runtime(|runtime| {
+        let woken = with_runtime(|runtime| {
             for node in runtime.arena.values_mut() {
                 match node {
                     Node::Memo {
@@ -1279,8 +1385,9 @@ impl Drop for FlushGuard {
                     _ => {}
                 }
             }
-            runtime.end_flush();
+            runtime.end_flush()
         });
+        finish_cleanup(release_wakes(woken));
     }
 }
 
@@ -1325,7 +1432,11 @@ impl Drop for DisposeOnUnwind {
     #[inline(never)]
     fn drop(&mut self) {
         if self.armed {
-            if let Some(owner) = with_runtime(|runtime| runtime.creation_owner(self.node)) {
+            let owner = with_runtime(|runtime| {
+                runtime.queue.retain(|&id| id != self.node);
+                runtime.creation_owner(self.node)
+            });
+            if let Some(owner) = owner {
                 owner.state.borrow_mut().nodes.retain(|&id| id != self.node);
             }
             dispose(self.node);
@@ -1337,11 +1448,46 @@ impl Drop for DisposeOnUnwind {
 ///
 /// The node is dropped after the runtime is released, because dropping a memo
 /// or an effect drops the user's closure, and what it captured may enter the
-/// runtime as it drops, as an effect handle or an owner does.
+/// runtime as it drops, as an effect handle or an owner does. At thread
+/// exit the arena itself may already be dropping those handles.
 #[inline(never)]
 pub(crate) fn dispose(id: NodeId) {
-    let node = with_runtime(|runtime| runtime.dispose_node(id));
-    drop(node);
+    finish_cleanup(dispose_nodes(std::slice::from_ref(&id)));
+}
+
+/// Disconnects the entire group before any capture can reenter the graph.
+/// A single node needs no temporary collection.
+fn dispose_nodes(ids: &[NodeId]) -> std::thread::Result<()> {
+    enum Detached {
+        Memo(Rc<dyn Fn()>),
+        Effect(Rc<EffectCell>, Rc<Scope>),
+    }
+
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let Ok((first, others)) = RUNTIME.try_with(|cell| {
+        let mut runtime = cell.borrow_mut();
+        let mut bodies = ids
+            .iter()
+            .filter_map(|&id| match runtime.dispose_node(id)? {
+                Node::Memo { run, .. } => run.map(Detached::Memo),
+                Node::Effect { cell, scope, .. } => Some(Detached::Effect(cell, scope)),
+                Node::Signal { .. } => None,
+            });
+        (bodies.next(), bodies.collect::<Vec<_>>())
+    }) else {
+        return Ok(());
+    };
+    let mut result = Ok(());
+    for body in first.into_iter().chain(others) {
+        let released = match body {
+            Detached::Effect(cell, scope) => first_panic(release(cell), release(scope)),
+            Detached::Memo(run) => release(run),
+        };
+        result = first_panic(result, released);
+    }
+    result
 }
 
 /// Records a tracked read of `source` into the running observer.
@@ -1397,9 +1543,7 @@ pub(crate) fn widget_binding_owner() -> Option<Rc<OwnerData>> {
 /// a binding's rerun, which runs with no owner current, as in a handler.
 #[inline(never)]
 pub(crate) fn running_owner() -> Option<Rc<OwnerData>> {
-    observer_owner().or_else(|| {
-        with_runtime(|runtime| runtime.current_owner()).filter(|owner| !owner.cleaned.get())
-    })
+    observer_owner().or_else(current_owner)
 }
 
 struct TriggerGuard(Option<Trigger>);
@@ -1480,10 +1624,28 @@ pub(crate) fn flush() -> bool {
         run_effect(id);
     }
     std::mem::forget(guard);
-    with_runtime(|runtime| {
-        runtime.end_flush();
-        runtime.flush_ran()
-    })
+    let (ran, woken) = with_runtime(|runtime| (runtime.flush_ran(), runtime.end_flush()));
+    if let Err(payload) = release_wakes(woken) {
+        resume_unwind(payload);
+    }
+    ran
+}
+
+/// A wake callback's captures can flush again as they drop. Reset all
+/// wake flags before release and preserve work queued by that nested flush.
+fn release_wakes(mut woken: Vec<Rc<Scope>>) -> std::thread::Result<()> {
+    let mut result = Ok(());
+    for scope in woken.drain(..) {
+        result = first_panic(result, release(scope));
+    }
+    if woken.capacity() != 0 {
+        with_runtime(|runtime| {
+            if runtime.woken.is_empty() && runtime.woken.capacity() < woken.capacity() {
+                std::mem::swap(&mut runtime.woken, &mut woken);
+            }
+        });
+    }
+    result
 }
 
 /// Runs one queued effect: it verifies its sources, pulling memos up to date,
@@ -1511,24 +1673,37 @@ fn run_effect(id: NodeId) {
 /// Runs an effect body under tracking, as a flush step or the first run at
 /// creation does.
 #[inline(never)]
-pub(crate) fn run_body(cell: &Rc<EffectCell>, node: NodeId) {
+pub(crate) fn run_body(cell: &EffectCell, node: NodeId) {
     #[cfg(feature = "devtools")]
     with_runtime(|runtime| runtime.trace.ran(node));
-    let _observer = ObserverGuard::enter(Some(node));
-    #[cfg(all(feature = "hot-reload", target_os = "linux"))]
-    let _paused = super::carry::Paused::enter();
-    let mut borrow = cell
-        .run
-        .try_borrow_mut()
-        .expect("an effect is never called while it is running");
-    if let Some(run) = &mut *borrow {
+    let Some(mut run) = cell.run.take() else {
+        return;
+    };
+    let mut result = catch_unwind(AssertUnwindSafe(|| {
+        let _observer = ObserverGuard::enter(Some(node));
+        #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+        let _paused = super::carry::Paused::enter();
         let guard = ReaderUnwind {
             id: node,
             checking: false,
         };
         run();
+        cell.incomplete.set(false);
         std::mem::forget(guard);
+    }));
+    cell.run.replace(Some(run));
+    if cell.deferred.replace(false) && result.is_ok() {
+        let wakes = with_runtime(|runtime| {
+            let wakes = Wakes(runtime.pending_wakes.len());
+            if let Some(Node::Effect { queued, .. }) = runtime.arena.get_mut(node) {
+                let causes = std::mem::take(queued);
+                runtime.queue_effect(node, causes);
+            }
+            wakes
+        });
+        result = first_panic(result, attempt(|| fire_wakes(wakes)));
     }
+    finish_cleanup(result);
 }
 
 /// A nested flush cannot reenter an effect check, so its source list
@@ -1576,9 +1751,10 @@ fn update_source(source: NodeId) {
 
 /// A normal read subscribes after recomputing so it sees the published
 /// version. On unwind the restored observer still needs that subscription.
-struct TrackedRead(NodeId);
+pub(super) struct TrackedRead(NodeId);
 
 impl Drop for TrackedRead {
+    #[inline(never)]
     fn drop(&mut self) {
         let Some(reader) = OBSERVER.with(Cell::get) else {
             return;
@@ -1586,21 +1762,28 @@ impl Drop for TrackedRead {
         with_runtime(|runtime| {
             if let Some(version) = runtime.version_of(self.0) {
                 runtime.track(reader, self.0, version);
-                if let Some(Node::Effect { incomplete, .. }) = runtime.arena.get_mut(reader) {
-                    *incomplete = true;
-                }
+            }
+            if let Some(Node::Effect { cell, .. }) = runtime.node(reader) {
+                cell.incomplete.set(true);
             }
         });
     }
 }
 
+/// Keeps delivery of a tracked signal read incomplete until its caller returns.
+#[inline(never)]
+pub(super) fn read_signal(id: NodeId) -> TrackedRead {
+    track_read(id);
+    TrackedRead(id)
+}
+
 /// Brings a memo up to date for a tracked read.
 #[inline(never)]
-pub(crate) fn read_memo(id: NodeId) {
+pub(super) fn read_memo(id: NodeId) -> TrackedRead {
     let read = TrackedRead(id);
     update_memo(id);
-    std::mem::forget(read);
     track_read(id);
+    read
 }
 
 /// Recomputes a memo when its value is behind its sources.
@@ -1632,14 +1815,16 @@ fn recompute_memo(id: NodeId) {
     let Some((run, triggers)) = with_runtime(|runtime| runtime.begin_memo(id)) else {
         return;
     };
-    let guard = ReaderUnwind {
-        id,
-        checking: false,
-    };
-    let _run = ReaderRun::enter(id, triggers);
-    let _observer = ObserverGuard::enter(Some(id));
-    run();
-    std::mem::forget(guard);
+    {
+        let guard = ReaderUnwind {
+            id,
+            checking: false,
+        };
+        let _run = ReaderRun::enter(id, triggers);
+        let _observer = ObserverGuard::enter(Some(id));
+        run();
+        std::mem::forget(guard);
+    }
 }
 
 /// Runs the first computation of a fresh memo under the current observer.
@@ -1658,18 +1843,20 @@ pub(crate) struct Wakes(usize);
 /// A callback may write signals and wake more scopes, which land after the
 /// ones this call fires and are fired by the write that woke them.
 fn fire_wakes(wakes: Wakes) {
-    let end = with_runtime(|runtime| runtime.woken.len());
+    let end = with_runtime(|runtime| runtime.pending_wakes.len());
+    let mut result = Ok(());
     for index in wakes.0..end {
-        let callback = with_runtime(|runtime| {
-            runtime
-                .woken
-                .get(index)
-                .and_then(|scope| scope.wake.borrow().clone())
-        });
-        if let Some(callback) = callback {
-            callback();
+        let scope = with_runtime(|runtime| runtime.pending_wakes[index].take());
+        if let Some(scope) = scope {
+            let callback = scope.wake.borrow().clone();
+            if let Some(callback) = callback {
+                result = first_panic(result, attempt(move || callback()));
+            }
+            result = first_panic(result, release(scope));
         }
     }
+    with_runtime(|runtime| runtime.pending_wakes.truncate(wakes.0));
+    finish_cleanup(result);
 }
 
 #[cfg(test)]

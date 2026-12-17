@@ -154,6 +154,963 @@ fn owner_cleanup_stops_its_effects() {
 }
 
 #[test]
+fn cleanup_stops_local_observers_before_callbacks() {
+    let _root = setup();
+    let source = RwSignal::new(0);
+    let parent = Owner::new();
+    let child = parent.child();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    for (owner, name) in [(&parent, "parent"), (&child, "child")] {
+        let events = events.clone();
+        let input = source.clone();
+        owner.with(|| {
+            let runs = events.clone();
+            let read = input.clone();
+            drop(RenderEffect::new(move || {
+                read.get();
+                runs.borrow_mut().push("run");
+            }));
+            let local = RwSignal::new(0);
+            let memo = Memo::new(move || local.get() + input.get());
+            let write = source.clone();
+            Owner::on_cleanup(move || {
+                events.borrow_mut().push(name);
+                if name == "parent" {
+                    write.set(2);
+                    reactive::flush();
+                    assert_eq!(memo.get(), 0);
+                }
+            });
+        });
+    }
+    source.set(1);
+    parent.cleanup();
+    parent.cleanup();
+    source.set(3);
+    assert!(!reactive::flush());
+    assert_eq!(*events.borrow(), ["run", "run", "child", "parent"]);
+}
+
+#[test]
+fn a_cleanup_panic_releases_the_tree_and_reaches_the_caller() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let _root = setup();
+    let source = RwSignal::new(0);
+    for failing in ["child", "parent", "both"] {
+        let parent = Owner::new();
+        let child = parent.child();
+        let sibling = parent.child();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let runs = Rc::new(Cell::new(0));
+        for (owner, name) in [
+            (&parent, "parent"),
+            (&child, "child"),
+            (&sibling, "sibling"),
+        ] {
+            let events = events.clone();
+            let runs = runs.clone();
+            let read = source.clone();
+            let write = source.clone();
+            owner.with(|| {
+                drop(RenderEffect::new(move || {
+                    read.get();
+                    runs.set(runs.get() + 1);
+                }));
+                let later = events.clone();
+                Owner::on_cleanup(move || {
+                    events.borrow_mut().push(name);
+                    if name == "parent" {
+                        write.set(2);
+                        reactive::flush();
+                    }
+                    if name == failing || (failing == "both" && name != "sibling") {
+                        std::panic::panic_any(name);
+                    }
+                });
+                let again = owner.clone();
+                Owner::on_cleanup(move || {
+                    again.cleanup();
+                    later.borrow_mut().push("later");
+                });
+            });
+        }
+        let panic = catch_unwind(AssertUnwindSafe(|| parent.cleanup())).unwrap_err();
+        let first = if failing == "both" { "child" } else { failing };
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&first));
+        parent.cleanup();
+        source.set(1);
+        assert!(!reactive::flush());
+        assert_eq!(runs.get(), 3);
+        assert_eq!(Rc::strong_count(&runs), 1);
+        assert_eq!(Rc::strong_count(&events), 1);
+        assert_eq!(
+            *events.borrow(),
+            ["child", "later", "sibling", "later", "parent", "later"]
+        );
+    }
+}
+
+#[test]
+fn effects_created_after_cleanup_live_only_with_their_handles() {
+    let source = RwSignal::new(0);
+    let subscribe = |runs: &Rc<Cell<u32>>| {
+        let read = source.clone();
+        let runs = runs.clone();
+        RenderEffect::new(move || {
+            read.get();
+            runs.set(runs.get() + 1);
+        })
+    };
+    let live = Owner::new();
+    let controls = Rc::new(Cell::new(0));
+    let unowned = subscribe(&controls);
+    live.with(|| drop(subscribe(&controls)));
+    let stale = live.child();
+    let runs = Rc::new(Cell::new(0));
+    let first = stale.with(|| {
+        stale.cleanup();
+        subscribe(&runs)
+    });
+    let second = live.with(|| stale.with(|| subscribe(&runs)));
+    source.set(1);
+    assert!(reactive::flush());
+    assert_eq!(runs.get(), 4);
+    assert_eq!(controls.get(), 4);
+    drop((first, second, stale));
+    source.set(2);
+    assert!(reactive::flush());
+    assert_eq!(controls.get(), 6);
+    assert_eq!(runs.get(), 4);
+    assert_eq!(Rc::strong_count(&runs), 1);
+    drop(unowned);
+    live.cleanup();
+    source.set(3);
+    assert!(!reactive::flush());
+}
+
+#[test]
+fn a_cleaned_owner_masks_the_outer_owner_and_discards_registrations() {
+    let live = setup();
+    let stale = live.child();
+    let capture = Rc::new(());
+    stale.with(|| {
+        stale.cleanup();
+        assert!(Owner::current().is_none());
+        let held = capture.clone();
+        Owner::on_cleanup(move || drop(held));
+        reactive::provide_context(capture.clone());
+        assert_eq!(Rc::strong_count(&capture), 1);
+    });
+    assert!(Owner::current().is_some());
+    stale.with(|| assert!(Owner::current().is_none()));
+    stale.set();
+    assert!(Owner::current().is_none());
+}
+
+#[test]
+fn a_cleanup_callback_cannot_reopen_its_owner() {
+    let owner = setup();
+    let source = RwSignal::new(0);
+    let read = source.clone();
+    let runs = Rc::new(Cell::new(0));
+    let seen = runs.clone();
+    Owner::on_cleanup(move || {
+        drop(RenderEffect::new(move || {
+            read.get();
+            seen.set(seen.get() + 1);
+        }));
+    });
+    owner.cleanup();
+    source.set(1);
+    assert!(!reactive::flush());
+    assert_eq!(runs.get(), 1);
+    assert_eq!(Rc::strong_count(&runs), 1);
+}
+
+#[test]
+fn children_created_after_cleanup_have_independent_wakes() {
+    let owner = setup();
+    let wakes = Rc::new(Cell::new(0));
+    let seen = wakes.clone();
+    owner.set_wake_callback(move || seen.set(seen.get() + 1));
+    owner.cleanup();
+    for child in [owner.child(), owner.with(Owner::new)] {
+        let (input, write) = child.with(|| signal_local(0));
+        child.with(|| drop(RenderEffect::new(move || input.get())));
+        write.set(1);
+        assert!(reactive::flush());
+        assert_eq!(wakes.get(), 0);
+    }
+}
+
+#[test]
+fn releasing_a_parent_handle_in_a_child_effect_keeps_cleanup_child_first() {
+    let parent = Owner::new();
+    let child = parent.child();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let log = events.clone();
+    parent.with(|| Owner::on_cleanup(move || log.borrow_mut().push("parent")));
+    let log = events.clone();
+    child.with(|| {
+        drop(RenderEffect::new(move || parent.local_context::<u32>()));
+        Owner::on_cleanup(move || log.borrow_mut().push("child"));
+    });
+    child.cleanup();
+    assert_eq!(*events.borrow(), ["child", "parent"]);
+}
+
+#[test]
+fn parent_callbacks_run_after_child_effect_captures_are_released() {
+    let (input, write) = signal_local(0);
+    let runs = Rc::new(Cell::new(0));
+    let seen = runs.clone();
+    let unowned = RenderEffect::new(move || {
+        input.get();
+        seen.set(seen.get() + 1);
+    });
+    let parent = Owner::new();
+    let child = parent.child();
+    child.with(|| {
+        drop(RenderEffect::new(move || {
+            let _keep = &unowned;
+        }));
+    });
+    parent.with(|| {
+        Owner::on_cleanup(move || {
+            write.set(1);
+            reactive::flush();
+        });
+    });
+    parent.cleanup();
+    assert_eq!(runs.get(), 1);
+}
+
+#[test]
+fn dropping_the_last_parent_does_not_wake_a_closing_child() {
+    let (input, write) = signal_local(0);
+    let runs = Rc::new(Cell::new(0));
+    let seen = runs.clone();
+    let parent = Owner::new();
+    let child = parent.child();
+    parent.with(|| {
+        Owner::on_cleanup(move || {
+            write.set(1);
+            reactive::flush();
+        });
+    });
+    child.with(|| {
+        drop(RenderEffect::new(move || parent.local_context::<u32>()));
+        drop(RenderEffect::new(move || {
+            input.get();
+            seen.set(seen.get() + 1);
+        }));
+    });
+    child.cleanup();
+    assert_eq!(runs.get(), 1);
+}
+
+#[test]
+fn dropping_the_last_root_in_a_grandchild_respects_each_cleanup() {
+    let root = Owner::new();
+    let middle = root.child();
+    let leaf = middle.child();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    for (owner, name) in [(&root, "root"), (&middle, "middle"), (&leaf, "leaf")] {
+        let log = events.clone();
+        owner.with(|| Owner::on_cleanup(move || log.borrow_mut().push(name)));
+    }
+    leaf.with(|| drop(RenderEffect::new(move || root.local_context::<u32>())));
+    middle.cleanup();
+    assert_eq!(*events.borrow(), ["leaf", "middle", "root"]);
+}
+
+#[test]
+fn a_sibling_cleanup_triggered_by_an_effect_drop_can_unwind() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let parent = Owner::new();
+    let first = parent.child();
+    let sibling = parent.child();
+    sibling.with(|| Owner::on_cleanup(|| panic!("sibling cleanup")));
+    let runs = Rc::new(Cell::new(0));
+    let seen = runs.clone();
+    first.with(|| {
+        drop(RenderEffect::new(move || sibling.local_context::<u32>()));
+        drop(RenderEffect::new(move || seen.set(seen.get() + 1)));
+    });
+    let panic = catch_unwind(AssertUnwindSafe(|| parent.cleanup())).unwrap_err();
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"sibling cleanup"));
+    assert_eq!(Rc::strong_count(&runs), 1);
+}
+
+#[test]
+fn replacing_context_can_release_a_child_and_its_last_parent_handle() {
+    let (input, write) = signal_local(0);
+    let parent = setup();
+    let child = parent.child();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let log = events.clone();
+    drop(RenderEffect::new(move || {
+        input.get();
+        log.borrow_mut().push("run");
+    }));
+    let log = events.clone();
+    Owner::on_cleanup(move || log.borrow_mut().push("parent"));
+    let log = events.clone();
+    child.with(|| {
+        Owner::on_cleanup(move || {
+            log.borrow_mut().push("child");
+            drop(parent);
+            assert!(matches!(use_context::<Option<Owner>>(), Some(None)));
+            provide_context(1u32);
+        });
+    });
+    provide_context(Some(child));
+    provide_context(None::<Owner>);
+    write.set(1);
+    assert!(!reactive::flush());
+    assert_eq!(*events.borrow(), ["run", "child", "parent"]);
+    assert_eq!(Rc::strong_count(&events), 1);
+}
+
+#[test]
+fn cloning_context_can_release_the_last_owner_handle() {
+    struct Release(RefCell<Option<Owner>>);
+
+    impl Clone for Release {
+        fn clone(&self) -> Self {
+            self.0.take();
+            Self(RefCell::new(None))
+        }
+    }
+
+    let owner = setup();
+    let cleaned = Rc::new(Cell::new(false));
+    let done = cleaned.clone();
+    Owner::on_cleanup(move || done.set(true));
+    provide_context(Release(RefCell::new(Some(owner))));
+    assert!(use_context::<Release>().is_some());
+    assert!(cleaned.get());
+}
+
+fn check_in_subprocess(name: &str, check: fn()) {
+    const CHILD: &str = "SMUDGE_CLEANUP_CHILD";
+    if std::env::var(CHILD).as_deref() == Ok(name) {
+        check();
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+        .args(["--exact", name, "--nocapture"])
+        .env(CHILD, name)
+        .output()
+        .expect("run child process");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+}
+
+#[test]
+fn thread_exit_releases_an_effect_held_by_an_unowned_memo() {
+    check_in_subprocess(
+        "thread_exit_releases_an_effect_held_by_an_unowned_memo",
+        || {
+            let owner = Owner::new();
+            owner.cleanup();
+            owner.with(|| {
+                let effect = RenderEffect::new(|| ());
+                drop(Memo::new(move || {
+                    let _held = &effect;
+                }));
+            });
+        },
+    );
+}
+
+#[test]
+fn a_retired_wake_callback_releases_its_effect_without_reentering_flush() {
+    let (source, write) = signal_local(0);
+    let stale = Owner::new();
+    stale.cleanup();
+    let runs = Rc::new(Cell::new(0));
+    let seen = runs.clone();
+    let effect = stale.with(|| {
+        RenderEffect::new(move || {
+            source.get();
+            seen.set(seen.get() + 1);
+        })
+    });
+    let root = Owner::root();
+    root.set_wake_callback(move || {
+        let _held = &effect;
+    });
+    root.with(|| {
+        let (input, wake) = signal_local(0);
+        drop(RenderEffect::new(move || input.get()));
+        wake.set(1);
+    });
+    drop(root);
+    reactive::flush();
+    write.set(1);
+    assert!(!reactive::flush());
+    assert_eq!(runs.get(), 1);
+    assert_eq!(Rc::strong_count(&runs), 1);
+}
+
+#[test]
+fn an_automatic_cleanup_panic_during_unwind_preserves_the_first_panic() {
+    check_in_subprocess(
+        "an_automatic_cleanup_panic_during_unwind_preserves_the_first_panic",
+        || {
+            use std::panic::{AssertUnwindSafe, catch_unwind};
+
+            let parent = Owner::new();
+            let first = parent.child();
+            let sibling = parent.child();
+            let events = Rc::new(RefCell::new(Vec::new()));
+            let log = events.clone();
+            sibling.with(|| {
+                Owner::on_cleanup(move || {
+                    log.borrow_mut().push("sibling");
+                    panic!("second");
+                });
+            });
+            first.with(|| {
+                Owner::on_cleanup(move || {
+                    let _held = sibling;
+                    panic!("first");
+                });
+            });
+            let log = events.clone();
+            parent.with(|| Owner::on_cleanup(move || log.borrow_mut().push("parent")));
+            let panic = catch_unwind(AssertUnwindSafe(|| parent.cleanup())).unwrap_err();
+            assert_eq!(panic.downcast_ref::<&str>(), Some(&"first"));
+            assert_eq!(*events.borrow(), ["sibling", "parent"]);
+        },
+    );
+}
+
+struct OnDrop<F: FnOnce()>(Option<F>);
+
+impl<F: FnOnce()> Drop for OnDrop<F> {
+    fn drop(&mut self) {
+        if let Some(action) = self.0.take() {
+            action();
+        }
+    }
+}
+
+#[test]
+fn releasing_an_effect_body_can_flush_after_all_local_nodes_disconnect() {
+    let owner = Owner::root();
+    let (read, write) = signal_local(0);
+    let runs = Rc::new(Cell::new(0));
+    let seen = runs.clone();
+    owner.with(|| {
+        let release = OnDrop(Some(move || {
+            write.set(1);
+            reactive::flush();
+        }));
+        drop(RenderEffect::new(move || {
+            let _held = &release;
+        }));
+        drop(RenderEffect::new(move || {
+            read.get();
+            seen.set(seen.get() + 1);
+        }));
+    });
+    owner.cleanup();
+    assert_eq!(runs.get(), 1);
+}
+
+#[test]
+fn independent_context_drops_finish_and_propagate_the_first_panic() {
+    check_in_subprocess(
+        "independent_context_drops_finish_and_propagate_the_first_panic",
+        || {
+            let owner = setup();
+            let events = Rc::new(RefCell::new(Vec::new()));
+            let log = events.clone();
+            provide_context(OnDrop(Some(move || {
+                log.borrow_mut().push(1);
+                panic!("first");
+            })));
+            let log = events.clone();
+            provide_context(OnDrop(Some(move || {
+                log.borrow_mut().push(2);
+                panic!("second");
+            })));
+            let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| owner.cleanup()))
+                .unwrap_err();
+            assert_eq!(panic.downcast_ref::<&str>(), Some(&"first"));
+            assert_eq!(*events.borrow(), [1, 2]);
+        },
+    );
+}
+
+#[test]
+fn retaining_an_ancestor_after_its_last_drop_does_not_cancel_cleanup() {
+    let (read, write) = signal_local(0);
+    let parent = setup();
+    let child = parent.child();
+    let runs = Rc::new(Cell::new(0));
+    let seen = runs.clone();
+    drop(RenderEffect::new(move || {
+        read.get();
+        seen.set(seen.get() + 1);
+    }));
+    let saved = Rc::new(RefCell::new(None));
+    let save = saved.clone();
+    child.with(|| {
+        drop(RenderEffect::new(move || parent.local_context::<u32>()));
+        Owner::on_cleanup(move || {
+            save.replace(Owner::current());
+        });
+    });
+    child.cleanup();
+    assert!(saved.borrow().is_some());
+    write.set(1);
+    reactive::flush();
+    assert_eq!(runs.get(), 1);
+}
+
+#[test]
+fn releasing_a_self_disposed_memo_tracks_reads_in_the_enclosing_effect() {
+    let owner = Owner::root();
+    let close = owner.clone();
+    let (on, enable) = signal_local(false);
+    let (source, write) = signal_local(0);
+    let memo = owner.with(|| {
+        let capture = OnDrop(Some(move || {
+            source.get();
+        }));
+        Memo::new(move || {
+            let _held = &capture;
+            if on.get() {
+                close.cleanup();
+            }
+        })
+    });
+    enable.set(true);
+    let runs = Rc::new(Cell::new(0));
+    let seen = runs.clone();
+    let _effect = RenderEffect::new(move || {
+        memo.get();
+        seen.set(seen.get() + 1);
+    });
+    write.set(1);
+    reactive::flush();
+    assert_eq!(runs.get(), 2);
+}
+
+#[test]
+fn automatic_root_cleanup_waits_even_if_a_callback_cleans_the_middle_owner() {
+    let root = Owner::root();
+    let middle = root.child();
+    let leaf = middle.child();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    for (owner, name) in [(&root, "root"), (&middle, "middle")] {
+        let log = events.clone();
+        owner.with(|| Owner::on_cleanup(move || log.borrow_mut().push(name)));
+    }
+    let log = events.clone();
+    leaf.with(|| {
+        Owner::on_cleanup(move || {
+            middle.cleanup();
+            drop(middle);
+            drop(root);
+        });
+        Owner::on_cleanup(move || log.borrow_mut().push("leaf"));
+    });
+    leaf.cleanup();
+    assert_eq!(*events.borrow(), ["leaf", "middle", "root"]);
+}
+
+#[test]
+fn reentrant_cleanup_drains_requests_across_roots_in_order_after_a_panic() {
+    let outer = Owner::root();
+    let first = Owner::root();
+    let second = Owner::root();
+    let third = Owner::root();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let log = events.clone();
+    third.with(|| Owner::on_cleanup(move || log.borrow_mut().push("third")));
+    let log = events.clone();
+    first.with(|| {
+        Owner::on_cleanup(move || {
+            log.borrow_mut().push("first");
+            drop(third);
+            panic!("queued");
+        })
+    });
+    let log = events.clone();
+    second.with(|| Owner::on_cleanup(move || log.borrow_mut().push("second")));
+    let log = events.clone();
+    outer.with(|| {
+        Owner::on_cleanup(move || {
+            first.cleanup();
+            first.cleanup();
+            drop(second);
+            log.borrow_mut().push("outer");
+            panic!("outer");
+        })
+    });
+    let panic =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| outer.cleanup())).unwrap_err();
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"outer"));
+    assert_eq!(*events.borrow(), ["outer", "first", "second", "third"]);
+}
+
+#[derive(Clone)]
+struct Published {
+    value: i32,
+    fail_on_drop: Rc<Cell<bool>>,
+}
+
+impl PartialEq for Published {
+    fn eq(&self, other: &Self) -> bool {
+        self.value == other.value
+    }
+}
+
+impl Drop for Published {
+    fn drop(&mut self) {
+        if self.value == 0 && self.fail_on_drop.replace(false) {
+            panic!("old value");
+        }
+    }
+}
+
+#[test]
+fn replacement_publishes_a_signal_before_its_old_value_drops() {
+    let fail = Rc::new(Cell::new(false));
+    let value = |value| Published {
+        value,
+        fail_on_drop: fail.clone(),
+    };
+    let signal = RwSignal::new(value(0));
+    let read = signal.clone();
+    let seen = Rc::new(Cell::new(0));
+    let latest = seen.clone();
+    let _effect = RenderEffect::new(move || latest.set(read.with(|v| v.value)));
+    fail.set(true);
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| signal.set(value(1)))).is_err()
+    );
+    reactive::flush();
+    assert_eq!(seen.get(), 1);
+}
+
+#[test]
+fn replacement_publishes_a_memo_before_its_old_value_drops() {
+    let (read, write) = signal_local(0);
+    let fail = Rc::new(Cell::new(false));
+    let armed = fail.clone();
+    let memo = Memo::new(move || Published {
+        value: read.get(),
+        fail_on_drop: armed.clone(),
+    });
+    let seen = Rc::new(Cell::new(0));
+    let latest = seen.clone();
+    let _effect = RenderEffect::new(move || latest.set(memo.with(|v| v.value)));
+    fail.set(true);
+    write.set(1);
+    assert!(std::panic::catch_unwind(reactive::flush).is_err());
+    reactive::flush();
+    assert_eq!(seen.get(), 1);
+}
+
+#[test]
+fn a_retired_wake_panic_still_delivers_the_next_roots_redraw() {
+    let first = Owner::root();
+    let second = Owner::root();
+    let write = RwSignal::new(0);
+    let wakes = Rc::new(Cell::new(0));
+    for owner in [&first, &second] {
+        let read = write.clone();
+        owner.with(|| drop(RenderEffect::new(move || read.get())));
+    }
+    let captured = OnDrop(Some(|| panic!("retired wake")));
+    let replace = first.clone();
+    first.set_wake_callback(move || {
+        let _held = &captured;
+        replace.set_wake_callback(|| ());
+    });
+    let seen = wakes.clone();
+    second.set_wake_callback(move || seen.set(seen.get() + 1));
+    let panic =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| write.set(1))).unwrap_err();
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"retired wake"));
+    assert_eq!(wakes.get(), 1);
+}
+
+#[test]
+fn propagating_the_first_cleanup_panic_releases_a_later_payload() {
+    let root = Owner::root();
+    let child = root.child();
+    let captured = std::sync::Arc::new(());
+    let released = std::sync::Arc::downgrade(&captured);
+    child.with(|| Owner::on_cleanup(|| panic!("child")));
+    root.with(|| Owner::on_cleanup(move || std::panic::panic_any(captured)));
+    let panic =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| root.cleanup())).unwrap_err();
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"child"));
+    assert!(released.upgrade().is_none());
+}
+
+#[test]
+fn cleanup_that_flushes_an_active_effect_preserves_its_pending_run() {
+    let (read, write) = signal_local(0);
+    let owner = Owner::root();
+    let change = write.clone();
+    owner.with(|| {
+        Owner::on_cleanup(move || {
+            change.set(1);
+            reactive::flush();
+        })
+    });
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let log = seen.clone();
+    let effect = RenderEffect::new(move || {
+        log.borrow_mut().push(read.get());
+        owner.cleanup();
+    });
+    assert!(reactive::flush());
+    write.set(2);
+    assert!(reactive::flush());
+    assert_eq!(*seen.borrow(), [0, 1, 2]);
+    drop(effect);
+}
+
+#[test]
+fn catching_a_callback_panic_during_unwind_leaves_the_cleanup_queue_usable() {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let parent = Owner::root();
+    let child = parent.child();
+    child.with(|| Owner::on_cleanup(|| panic!("child")));
+    let log = events.clone();
+    parent.with(|| Owner::on_cleanup(move || log.borrow_mut().push("parent")));
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = OnDrop(Some(|| {
+            let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parent.cleanup()))
+                .unwrap_err();
+            assert_eq!(panic.downcast_ref::<&str>(), Some(&"child"));
+        }));
+        panic!("outer");
+    }))
+    .unwrap_err();
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"outer"));
+    let fresh = Owner::root();
+    let log = events.clone();
+    fresh.with(|| Owner::on_cleanup(move || log.borrow_mut().push("fresh")));
+    fresh.cleanup();
+    assert_eq!(*events.borrow(), ["parent", "fresh"]);
+}
+
+#[test]
+fn a_memo_read_can_finish_using_its_value_after_a_nested_cleanup() {
+    let owner = Owner::root();
+    let (input, write) = signal_local(0);
+    owner.with(|| {
+        Owner::on_cleanup(move || {
+            write.set(1);
+            reactive::flush();
+        })
+    });
+    let memo = Memo::new(move || input.get());
+    let seen = Rc::new(Cell::new(0));
+    let log = seen.clone();
+    let read = memo.clone();
+    let _effect = RenderEffect::new(move || log.set(read.get()));
+    let original = memo.read(|value| {
+        owner.cleanup();
+        *value
+    });
+    assert_eq!(original, 0);
+    assert_eq!(seen.get(), 1);
+    assert_eq!(memo.get(), 1);
+}
+
+#[test]
+fn a_nested_flush_in_a_wake_still_requests_the_other_roots_frame() {
+    let first = Owner::root();
+    let second = Owner::root();
+    let signal = RwSignal::new(0);
+    for root in [&first, &second] {
+        let read = signal.clone();
+        root.with(|| drop(RenderEffect::new(move || read.get())));
+    }
+    let redraws = Rc::new(Cell::new(0));
+    let seen = redraws.clone();
+    first.set_wake_callback(|| {
+        reactive::flush();
+    });
+    second.set_wake_callback(move || seen.set(seen.get() + 1));
+    signal.set(1);
+    assert_eq!(redraws.get(), 1);
+}
+
+#[test]
+fn a_failed_initial_effect_does_not_reschedule_itself_before_disposal() {
+    let (read, write) = signal_local(false);
+    reactive::set_wake_callback(|| {
+        reactive::flush();
+    });
+    let runs = Rc::new(Cell::new(0));
+    let seen = runs.clone();
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        drop(RenderEffect::new(move || {
+            seen.set(seen.get() + 1);
+            if !read.get() {
+                write.set(true);
+                panic!("initial");
+            }
+        }));
+    }))
+    .unwrap_err();
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"initial"));
+    assert_eq!(runs.get(), 1);
+}
+
+#[test]
+fn a_memo_clone_panic_retries_delivery_on_an_equal_result() {
+    struct Parity(i32, Rc<Cell<bool>>);
+    impl PartialEq for Parity {
+        fn eq(&self, other: &Self) -> bool {
+            self.0 == other.0
+        }
+    }
+    impl Clone for Parity {
+        fn clone(&self) -> Self {
+            if self.1.replace(false) {
+                panic!("clone");
+            }
+            Self(self.0, self.1.clone())
+        }
+    }
+    let fail = Rc::new(Cell::new(false));
+    let arm = fail.clone();
+    let (read, write) = signal_local(0);
+    let memo = Memo::new(move || Parity(read.get() % 2, arm.clone()));
+    let display = Rc::new(Cell::new(0));
+    let seen = display.clone();
+    let _effect = RenderEffect::new(move || seen.set(memo.get().0));
+    fail.set(true);
+    write.set(1);
+    assert!(std::panic::catch_unwind(reactive::flush).is_err());
+    write.set(3);
+    reactive::flush();
+    assert_eq!(display.get(), 1);
+}
+
+#[test]
+fn a_signal_clone_panic_retries_delivery_on_an_equal_memo_wake() {
+    struct Value(i32, Rc<Cell<bool>>);
+    impl Clone for Value {
+        fn clone(&self) -> Self {
+            if self.1.replace(false) {
+                panic!("clone");
+            }
+            Self(self.0, self.1.clone())
+        }
+    }
+    let (parity, wake) = signal_local(0);
+    let parity = Memo::new(move || parity.get() % 2);
+    let fail = Rc::new(Cell::new(false));
+    let (read, write) = signal_local(Value(0, fail.clone()));
+    let display = Rc::new(Cell::new(0));
+    let seen = display.clone();
+    let _effect = RenderEffect::new(move || {
+        parity.get();
+        seen.set(read.get().0)
+    });
+    fail.set(true);
+    write.set(Value(1, fail));
+    assert!(std::panic::catch_unwind(reactive::flush).is_err());
+    wake.set(2);
+    reactive::flush();
+    assert_eq!(display.get(), 1);
+}
+
+#[test]
+fn an_interrupted_update_publishes_the_current_value_before_propagating() {
+    let owner = Owner::root();
+    let input = RwSignal::new(Some(OnDrop(Some(|| panic!("mutated")))));
+    let read = input.clone();
+    let present = Memo::new(move || read.with(Option::is_some));
+    let display = Rc::new(Cell::new(true));
+    let seen = display.clone();
+    let memo = present.clone();
+    owner.with(|| drop(RenderEffect::new(move || seen.set(memo.get()))));
+    owner.set_wake_callback(|| panic!("wake"));
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        input.update(|value| drop(value.take()));
+    }))
+    .unwrap_err();
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"mutated"));
+    assert!(!present.get());
+    reactive::flush();
+    assert!(!display.get());
+}
+
+#[test]
+fn disposing_a_source_during_an_interrupted_read_preserves_the_readers_retry() {
+    let source = Owner::root();
+    let value = source.with(|| RwSignal::new(0));
+    let (parity, wake) = signal_local(0);
+    let parity = Memo::new(move || parity.get() % 2);
+    let display = Rc::new(Cell::new(0));
+    let seen = display.clone();
+    let fail = Cell::new(true);
+    let _effect = RenderEffect::new(move || {
+        let current = parity.get();
+        value.with(|_| {
+            if current == 1 && fail.replace(false) {
+                source.cleanup();
+                panic!("delivery");
+            }
+        });
+        seen.set(current);
+    });
+    wake.set(1);
+    assert!(std::panic::catch_unwind(reactive::flush).is_err());
+    wake.set(3);
+    reactive::flush();
+    assert_eq!(display.get(), 1);
+}
+
+#[test]
+fn an_effect_that_recovers_a_read_does_not_repeat_on_an_equal_wake() {
+    struct Value(Cell<bool>);
+    impl Clone for Value {
+        fn clone(&self) -> Self {
+            if self.0.replace(false) {
+                panic!("clone");
+            }
+            Self(Cell::new(false))
+        }
+    }
+    let value = RwSignal::new(Value(Cell::new(true)));
+    let (input, write) = signal_local(0);
+    let parity = Memo::new(move || input.get() % 2);
+    let deliveries = Rc::new(Cell::new(0));
+    let count = deliveries.clone();
+    let _effect = RenderEffect::new(move || {
+        parity.get();
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| value.get())).is_err() {
+            value.get();
+        }
+        count.set(count.get() + 1);
+    });
+    write.set(2);
+    reactive::flush();
+    assert_eq!(deliveries.get(), 1);
+}
+
+#[test]
 fn dropping_the_owner_stops_its_effects() {
     let _owner = setup();
     let (count, set_count) = signal_local(0u32);

@@ -89,7 +89,7 @@ Treat a panic in a memo or binding as a programming error. It escapes `reactive:
 
 A binding interrupted while checking its inputs goes behind the other queued bindings for the next flush. A body that already started keeps any new wakes and stays subscribed to the tracked inputs it reached. The panic itself does not replay the body.
 
-Writing a corrected input can request a frame again, even through nested memos. The usual branch checks still apply. Equal results skip bindings that already received the value. A binding whose tracked read never returned can run on its next wake even if the result equals the old value. This recovery assumes pure, acyclic memos and wake callbacks that just request a frame.
+Writing a corrected input can request a frame again, even through nested memos. The usual branch checks still apply. Equal results skip bindings that already received the value. If a binding unwinds during a tracked read, it can run on its next wake even if the result equals the old value. A binding that handles a read panic and returns normally has completed its run. This recovery assumes pure, acyclic memos and wake callbacks that just request a frame.
 
 When a memo or binding unwinds while running or checking its inputs, Smudge treats its next run as an external update, whatever woke it. This skips special handling for hover feedback once so that a geometry change cannot be hidden. A check that finds no change leaves this rule in place until the body runs.
 
@@ -333,7 +333,23 @@ An effect created while the interface is being built belongs to the widget being
 
 ## Ownership and cleanup
 
-Signals, memos and effects belong to an `Owner`. The widget tree creates an owner for every mounted subtree, so when `show` or `for_each` removes a widget, the signals and bindings created for it are freed with it. You do not clean anything up by hand.
+For values held by signals or memos, `PartialEq`, `Clone` and `Drop` must not write signals, call `flush`, or clean up owners, even indirectly through cleanup they trigger. Doing so is a logic error. The behavior is unspecified and can include stale values, missed updates, leaks or a panic. Memory safety is preserved. Effect bodies, memo computations and cleanup callbacks can still reenter the runtime.
+
+The widget tree creates an `Owner` for each mounted subtree. When `show` or `for_each` removes a widget, its owner cleans up automatically. A live owner keeps its effects running even if you drop their handles.
+
+`Owner::cleanup` closes registration when teardown begins for that owner. It cleans each child before its parent. Each owner disconnects its signals, memos and effects before calling its own `Owner::on_cleanup` callbacks in registration order. A callback that writes and flushes can still run effects in other owners, including a parent whose nodes have yet to be disposed. It cannot rerun its own owner's effects. A body already running can finish. If a cleanup callback flushes an effect during its first run, its pending update can run after that body finishes.
+
+Cleanup requests never nest on a thread. If a callback requests cleanup, or releases the last handle to another owner, that request joins the thread’s queue and returns immediately. The outermost cleanup finishes the current subtree, then drains requests in the order they arrived, skipping owners already cleaned. A queued owner can still accept registrations until its teardown begins.
+
+Repeated cleanup does nothing. The runtime releases its borrow before running user code or dropping a user value. For each owner it disconnects all local nodes, releases their captures in creation order, runs the callbacks, then releases contexts in insertion order. If a running binding or memo disposes itself, its reads and writes finish tracking before its captures drop. A context replacement is visible before the old value drops. A nested flush resets the wake flags and keeps any redraw requests that the current write still has to deliver.
+
+On builds that unwind, cleanup finishes the remaining releases, callbacks and owners before propagating the first panic. Earlier writes stand. A panic from a destructor or clone that follows the value trait rules leaves its bookkeeping, subscriptions, queues and versions consistent. The value involved and other values released by that step may leak. If a user destructor panics during an existing unwind, Rust aborts the process. During thread exit the arena releases its remaining nodes and effect handles skip removal from the retiring arena.
+
+Once cleanup starts, `Owner::current()` stops returning that owner, even midway through a `with` block. Calling `with` on it still runs your code and hides any outer owner until the block ends. Calling `set` on it leaves no current owner. In either case the usual rules for code without a current owner apply.
+
+- A new `RenderEffect` runs immediately. Its handle stays on the creating thread because each thread has its own runtime. Keep its handle for as long as you want updates. Dropping it stops the effect and releases its captures once any running body finishes.
+- `Owner::on_cleanup` and `provide_context` drop their arguments. A new owner starts a separate tree, as does `child()` on a cleaned owner.
+- Unowned signal entries and memo computations stay in the runtime until the thread ends. Create them under a live owner when they need a shorter lifetime.
 
 ## Context
 

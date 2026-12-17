@@ -360,3 +360,115 @@ fn an_equal_check_keeps_external_recovery_visible_to_a_later_reader() {
         );
     }
 }
+
+#[test]
+fn a_self_disposed_effect_releases_its_captures_under_the_enclosing_trigger() {
+    use crate::reactive::{Owner, RenderEffect, WriteSignal, prelude::*, signal_local};
+    use std::{cell::Cell, rc::Rc};
+
+    struct Publish(WriteSignal<bool>);
+    impl Drop for Publish {
+        fn drop(&mut self) {
+            self.0.set(true);
+        }
+    }
+
+    let owner = Owner::root();
+    let close = owner.clone();
+    let (active, activate) = signal_local(false);
+    let (ready, publish) = signal_local(false);
+    let capture = Publish(publish);
+    owner.with(|| {
+        drop(RenderEffect::new_unwrapped(move || {
+            let _held = &capture;
+            if active.get() {
+                close.cleanup();
+            }
+        }))
+    });
+    let external = Rc::new(Cell::new(false));
+    let seen = external.clone();
+    let _reader = RenderEffect::new_unwrapped(move || {
+        if ready.get() {
+            seen.set(super::current_trigger() == super::Trigger::External);
+        }
+    });
+    super::with_trigger(super::Trigger::HoverFeedback, || activate.set(true));
+    assert!(super::flush());
+    assert!(external.get());
+}
+
+#[cfg(all(feature = "hot-reload", target_os = "linux"))]
+#[test]
+fn a_panicking_row_key_still_allows_dead_child_links_to_be_swept() {
+    use crate::reactive::{
+        Owner,
+        carry::{RowIdentity, RowKey, name_owner},
+    };
+    use std::{
+        cell::Cell,
+        panic::{AssertUnwindSafe, catch_unwind},
+        rc::Rc,
+    };
+
+    #[derive(Clone, PartialEq)]
+    struct Key(Rc<Cell<bool>>);
+    impl Drop for Key {
+        fn drop(&mut self) {
+            if self.0.get() {
+                panic!("released row key");
+            }
+        }
+    }
+
+    let root = Owner::root();
+    for _ in 0..super::MIN_SWEEP {
+        let child = root.child();
+        let armed = Rc::new(Cell::new(false));
+        name_owner(
+            child.data(),
+            &RowKey::Hashed(7, RowIdentity::of(&Key(armed.clone()))),
+            false,
+        );
+        armed.set(true);
+        assert!(catch_unwind(AssertUnwindSafe(|| drop(child))).is_err());
+    }
+    let _live = root.child();
+    assert_eq!(root.data().state.borrow().children.len(), 1);
+}
+
+#[test]
+fn a_failed_effect_constructor_removes_only_its_own_pending_run() {
+    use crate::reactive::{RenderEffect, prelude::*, signal_local};
+    use std::{
+        cell::Cell,
+        panic::{AssertUnwindSafe, catch_unwind},
+        rc::Rc,
+    };
+
+    let (input, write) = signal_local(0);
+    let fail = || {
+        let read = input.clone();
+        let write = write.clone();
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| {
+                RenderEffect::new(move || {
+                    let current = read.get();
+                    write.set(current + 1);
+                    panic!("constructor");
+                });
+            }))
+            .is_err()
+        );
+    };
+    fail();
+    assert!(!super::has_pending_effects());
+    let (live, change) = signal_local(0);
+    let seen = Rc::new(Cell::new(0));
+    let update = seen.clone();
+    let _effect = RenderEffect::new(move || update.set(live.get()));
+    change.set(1);
+    fail();
+    assert!(super::flush());
+    assert_eq!(seen.get(), 1);
+}

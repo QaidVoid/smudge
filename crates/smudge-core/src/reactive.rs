@@ -67,10 +67,20 @@
 //! reactive::flush();
 //! assert_eq!(seen.get(), 1);
 //! ```
+//!
+//! ## Value trait implementations
+//!
+//! A signal or memo value's [`PartialEq`], [`Clone`] and [`Drop`] implementations
+//! must not write signals, flush, or clean up owners, directly or through
+//! cleanup they trigger. Violating this rule is a logic error. The behavior
+//! is unspecified and may include stale values, missed updates, leaks or a
+//! panic. Memory safety is preserved. Effect bodies, memo computations and
+//! cleanup callbacks can reenter the runtime under their documented rules.
 
 use std::any::TypeId;
 use std::cell::{Cell, RefCell};
-use std::rc::{Rc, Weak};
+use std::marker::PhantomData;
+use std::rc::Rc;
 
 pub(crate) mod runtime;
 
@@ -162,6 +172,10 @@ pub fn flush() -> bool {
 /// A wake is reported on the thread that writes the signal, so write signals
 /// only on the thread that runs their effects.
 ///
+/// # Panics
+///
+/// Releasing the previous callback can propagate a panic from a capture.
+///
 /// # Examples
 ///
 /// ```
@@ -183,10 +197,8 @@ pub fn flush() -> bool {
 /// assert_eq!(redraws.get(), 1);
 /// ```
 pub fn set_wake_callback(callback: impl Fn() + 'static) {
-    // The previous callback drops after the runtime is released, so its drop
-    // may enter the runtime.
     let scope = runtime::current_scope();
-    scope.wake.replace(Some(Rc::new(callback)));
+    drop(scope.wake.replace(Some(Rc::new(callback))));
 }
 
 /// The traits and constructors that signals, memos and owners need.
@@ -234,22 +246,30 @@ where
 /// Updates the value of a reactive value in place and notifies subscribers.
 pub trait Update<T: 'static> {
     /// Applies `fun` to the value and notifies subscribers that it changed,
-    /// whether or not `fun` changed anything.
+    /// whether or not `fun` changed anything. Once the callback starts,
+    /// its updates are published even if it unwinds partway through.
     ///
     /// # Panics
     ///
-    /// Panics when the value is already mutably borrowed, which happens when
-    /// `fun` reads the same value.
+    /// Panics if the value is already borrowed or if `fun` reads or updates
+    /// the same signal while holding the mutable value. Panics in the update or wake callback
+    /// propagate to the caller.
     fn update<U>(&self, fun: impl FnOnce(&mut T) -> U) -> U;
 }
 
 /// Replaces the value of a reactive value and notifies subscribers.
 pub trait Set<T: 'static>: Update<T> {
     /// Replaces the value and notifies subscribers, whether or not the new
-    /// value compares equal to the old one.
+    /// value compares equal to the old one. The write is published before
+    /// the old value is released.
+    ///
+    /// # Panics
+    ///
+    /// Propagates a panic from the update, a wake callback, or the old
+    /// value's destructor.
     #[cfg_attr(feature = "devtools", track_caller)]
     fn set(&self, value: T) {
-        self.update(|slot| *slot = value);
+        drop(self.update(|slot| std::mem::replace(slot, value)));
     }
 }
 
@@ -265,6 +285,8 @@ where
 /// Created with [`RwSignal::new`], or split into a [`ReadSignal`] and a
 /// [`WriteSignal`] by [`signal_local`]. Cloning the handle is cheap, and
 /// every clone names the same signal.
+///
+/// Stored values follow the [value trait rules](index.html#value-trait-implementations).
 pub struct RwSignal<T> {
     /// The value and the node that carries the subscribers.
     data: Rc<SignalData<T>>,
@@ -334,8 +356,7 @@ impl<T: 'static> Clone for Memo<T> {
 
 impl<T: 'static> With<T> for RwSignal<T> {
     fn with<U>(&self, fun: impl FnOnce(&T) -> U) -> U {
-        runtime::track_read(self.data.node.get());
-        fun(&self.data.value.borrow())
+        self.data.with_tracked_value(fun)
     }
 }
 
@@ -345,20 +366,41 @@ impl<T: 'static> Read<T> for RwSignal<T> {
     }
 }
 
+impl<T: 'static> SignalData<T> {
+    fn with_tracked_value<U>(&self, fun: impl FnOnce(&T) -> U) -> U {
+        let read = runtime::read_signal(self.node.get());
+        let output = fun(&self.value.borrow());
+        std::mem::forget(read);
+        output
+    }
+
+    #[cfg_attr(feature = "devtools", track_caller)]
+    fn update<U>(&self, fun: impl FnOnce(&mut T) -> U) -> U {
+        let mut value = self.value.borrow_mut();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fun(&mut value)));
+        drop(value);
+        #[cfg(feature = "devtools")]
+        let site = std::panic::Location::caller();
+        runtime::publish_update(result, || {
+            #[cfg(feature = "devtools")]
+            runtime::notify_written(self.node.get(), site);
+            #[cfg(not(feature = "devtools"))]
+            runtime::notify(self.node.get());
+        })
+    }
+}
+
 impl<T: 'static> Update<T> for RwSignal<T> {
     #[cfg_attr(feature = "devtools", track_caller)]
     fn update<U>(&self, fun: impl FnOnce(&mut T) -> U) -> U {
-        let result = fun(&mut self.data.value.borrow_mut());
-        #[cfg(feature = "devtools")]
-        runtime::notify_written(self.data.node.get(), std::panic::Location::caller());
-        #[cfg(not(feature = "devtools"))]
-        runtime::notify(self.data.node.get());
-        result
+        self.data.update(fun)
     }
 }
 
 /// The read half of a signal. Cloning the handle is cheap, and every clone
 /// names the same value.
+///
+/// Stored values follow the [value trait rules](index.html#value-trait-implementations).
 pub struct ReadSignal<T> {
     /// The value and the node that carries the subscribers.
     data: Rc<SignalData<T>>,
@@ -366,8 +408,7 @@ pub struct ReadSignal<T> {
 
 impl<T: 'static> With<T> for ReadSignal<T> {
     fn with<U>(&self, fun: impl FnOnce(&T) -> U) -> U {
-        runtime::track_read(self.data.node.get());
-        fun(&self.data.value.borrow())
+        self.data.with_tracked_value(fun)
     }
 }
 
@@ -379,6 +420,8 @@ impl<T: 'static> Read<T> for ReadSignal<T> {
 
 /// The write half of a signal. Cloning the handle is cheap, and every clone
 /// writes the same value.
+///
+/// Stored values follow the [value trait rules](index.html#value-trait-implementations).
 pub struct WriteSignal<T> {
     /// The value and the node that carries the subscribers.
     data: Rc<SignalData<T>>,
@@ -387,12 +430,7 @@ pub struct WriteSignal<T> {
 impl<T: 'static> Update<T> for WriteSignal<T> {
     #[cfg_attr(feature = "devtools", track_caller)]
     fn update<U>(&self, fun: impl FnOnce(&mut T) -> U) -> U {
-        let result = fun(&mut self.data.value.borrow_mut());
-        #[cfg(feature = "devtools")]
-        runtime::notify_written(self.data.node.get(), std::panic::Location::caller());
-        #[cfg(not(feature = "devtools"))]
-        runtime::notify(self.data.node.get());
-        result
+        self.data.update(fun)
     }
 }
 
@@ -466,6 +504,8 @@ pub fn signal_local<T: 'static>(value: T) -> (ReadSignal<T>, WriteSignal<T>) {
 /// tracked read still subscribes to the memo. [`Read::read`] stays untracked.
 /// After the computation or its source check unwinds, the next computation
 /// treats the update as external even if hover feedback woke it.
+///
+/// Stored values follow the [value trait rules](index.html#value-trait-implementations).
 pub struct Memo<T> {
     /// The value and the node that carries the subscribers.
     data: Rc<MemoData<T>>,
@@ -496,15 +536,22 @@ impl<T: 'static> Memo<T> {
         });
         let stored = Rc::clone(&data);
         let run: Rc<dyn Fn()> = Rc::new(move || {
-            let value = compute();
-            let changed = stored
-                .value
-                .borrow()
-                .as_ref()
-                .is_none_or(|old| *old != value);
-            if changed {
-                *stored.value.borrow_mut() = Some(value);
+            let mut value = compute();
+            let previous = stored.value.borrow().clone();
+            if previous.as_deref().is_some_and(|old| old == &value) {
+                return;
+            }
+            drop(previous);
+            let mut slot = stored.value.borrow_mut();
+            if let Some(unique) = slot.as_mut().and_then(Rc::get_mut) {
+                std::mem::swap(unique, &mut value);
+                drop(slot);
                 runtime::notify(stored.node.get());
+            } else {
+                let previous = slot.replace(Rc::new(value));
+                drop(slot);
+                runtime::notify(stored.node.get());
+                drop(previous);
             }
         });
         let node = runtime::new_memo(run);
@@ -518,25 +565,27 @@ impl<T: 'static> Memo<T> {
     }
 }
 
+impl<T: 'static> MemoData<T> {
+    fn snapshot(&self) -> Rc<T> {
+        self.value.borrow().as_ref().expect(
+            "a memo holds a value once its first computation finished, so a read sees one unless the memo reads itself",
+        ).clone()
+    }
+}
+
 impl<T: 'static> With<T> for Memo<T> {
     fn with<U>(&self, fun: impl FnOnce(&T) -> U) -> U {
-        runtime::read_memo(self.data.node.get());
-        let value = self.data.value.borrow();
-        fun(value.as_ref().expect(
-            "a memo holds a value once its first computation finished, so a \
-             read sees one unless the memo reads itself",
-        ))
+        let read = runtime::read_memo(self.data.node.get());
+        let output = fun(&self.data.snapshot());
+        std::mem::forget(read);
+        output
     }
 }
 
 impl<T: 'static> Read<T> for Memo<T> {
     fn read<U>(&self, fun: impl FnOnce(&T) -> U) -> U {
         runtime::update_memo(self.data.node.get());
-        let value = self.data.value.borrow();
-        fun(value.as_ref().expect(
-            "a memo holds a value once its first computation finished, so a \
-             read sees one unless the memo reads itself",
-        ))
+        fun(&self.data.snapshot())
     }
 }
 
@@ -546,10 +595,23 @@ impl<T: 'static> Read<T> for Memo<T> {
 /// sources it reaches are the ones that wake it later. Every run re-tracks
 /// from scratch, which makes conditional reads work.
 ///
-/// The effect is owned by the current owner: cleaning that owner up, or
-/// dropping its last handle, stops the effect and frees its closure. Created
-/// with no current owner, the effect lives until the returned handle drops.
-/// Dropping the handle of an owned effect does nothing.
+/// A live current owner keeps the effect running even if you drop the
+/// effect handle. Cleanup stops the effect. A body already running keeps
+/// its captures until it returns or unwinds.
+///
+/// With no live current owner, including inside a cleaned owner's
+/// [`Owner::with`] block, the returned handle owns the effect. Dropping
+/// it unsubscribes the effect and releases its closure.
+///
+/// Keep the handle on the creating thread. Dropping an unowned effect
+/// removes its node from that thread's runtime.
+///
+/// ```compile_fail,E0277
+/// use smudge_core::reactive::RenderEffect;
+///
+/// let effect = RenderEffect::new(|| ());
+/// std::thread::spawn(move || drop(effect));
+/// ```
 ///
 /// A write inside an effect body queues the effect again, and a body that
 /// keeps waking itself is stopped at a fixed number of runs per flush.
@@ -571,6 +633,8 @@ pub struct RenderEffect {
     node: NodeId,
     /// Whether an owner took responsibility for disposing the node.
     owned: bool,
+    /// Node ids identify entries only within the creating thread's arena.
+    thread: PhantomData<Rc<()>>,
 }
 
 impl RenderEffect {
@@ -583,7 +647,7 @@ impl RenderEffect {
     ///
     /// # Panics
     ///
-    /// A panic in the initial body propagates to the caller.
+    /// A panic in the initial body disposes the unfinished effect and propagates to the caller.
     #[cfg_attr(feature = "devtools", track_caller)]
     pub fn new<T>(run: impl FnMut() -> T + 'static) -> RenderEffect {
         let effect = Self::new_unwrapped(crate::hot::wrap_mut(run));
@@ -610,18 +674,21 @@ impl RenderEffect {
         let owned = runtime::current_owner().is_some();
         let scope = runtime::current_scope();
         let cell = Rc::new(EffectCell {
+            deferred: Cell::new(false),
+            incomplete: Cell::new(false),
             run: RefCell::new(Some(Box::new(move || {
                 run();
             }))),
         });
         let node = runtime::new_effect(Rc::clone(&cell), scope, widget_binding);
-        let mut guard = runtime::DisposeOnUnwind {
-            node,
-            armed: !owned,
-        };
+        let mut guard = runtime::DisposeOnUnwind { node, armed: true };
         runtime::run_body(&cell, node);
         guard.armed = false;
-        RenderEffect { node, owned }
+        RenderEffect {
+            node,
+            owned,
+            thread: PhantomData,
+        }
     }
 }
 
@@ -657,8 +724,8 @@ impl Default for Owner {
 }
 
 impl Owner {
-    /// Returns the current owner, when one is set and still alive: the
-    /// owner a build, a handler or an effect runs in.
+    /// Returns the current owner, or `None` if none is set or its cleanup
+    /// has started. This also applies inside a running [`Owner::with`] block.
     ///
     /// Code that keeps it to run work later in the same place, as a widget
     /// runs a callback under the owner that built it, keeps what the work
@@ -706,6 +773,11 @@ impl Owner {
     ///
     /// Unlike [`use_context`], this does not look at parent owners. Use it
     /// for state that belongs to a specific owner and must not be inherited.
+    ///
+    /// # Panics
+    ///
+    /// A panic from the value's clone reaches the caller. If cloning
+    /// replaces the context, releasing the original value can also panic.
     pub fn local_context<T: Clone + 'static>(&self) -> Option<T> {
         clone_local_context(&self.inner)
     }
@@ -781,31 +853,54 @@ impl Owner {
     /// Creates an owner under this one.
     ///
     /// The child inherits this owner's root scope, so its effects wake the
-    /// same redraw requests.
+    /// same redraw requests. Once cleanup starts, a new child starts
+    /// its own root scope instead.
     pub fn child(&self) -> Owner {
+        if self.inner.cleaned.get() {
+            return Owner::root();
+        }
         self.inner.child()
     }
 
     /// Makes this owner current until another one is set or a `with` block
-    /// restores the previous one.
+    /// restores the previous one. Setting a cleaned owner clears the
+    /// current owner.
     pub fn set(&self) {
         runtime::set_current(&self.inner);
     }
 
     /// Runs `fun` with this owner current, restoring the previous one after.
+    ///
+    /// If cleanup has started, `fun` still runs with no current owner.
+    /// The outer owner stays hidden until the block ends.
     pub fn with<T>(&self, fun: impl FnOnce() -> T) -> T {
         let _guard = CurrentOwnerGuard::enter(&self.inner);
         fun()
     }
 
-    /// Stops the owner's effects and disposes the values created under it,
-    /// children first, then runs the cleanup functions that
-    /// [`Owner::on_cleanup`] registered.
+    /// Cleans each child before its parent. Registration closes as each
+    /// owner's teardown begins.
+    /// Each owner disposes its signals, memos and effects before running
+    /// its own [`Owner::on_cleanup`] callbacks in registration order.
+    /// A callback can flush other live effects. It cannot restart local ones.
     ///
-    /// Running it twice does nothing. Dropping the last handle to the owner
-    /// runs it too.
+    /// Dropping the last owner handle also requests cleanup. While a cleanup
+    /// is running on this thread, further requests queue and return immediately.
+    /// The outermost call finishes its subtree and processes queued requests
+    /// in order before returning. An owner already cleaned is skipped.
+    ///
+    /// # Panics
+    ///
+    /// On builds that unwind, cleanup continues through the remaining
+    /// callbacks, capture and context releases, and owners. The first panic
+    /// from a callback or release then reaches the caller. The runtime holds
+    /// no borrow while it runs user code or releases user values. If a user
+    /// destructor panics during an existing unwind, Rust aborts the process.
+    /// A panic from a user destructor or clone that follows the [value trait
+    /// rules](index.html#value-trait-implementations) leaves the runtime consistent.
+    /// The value and other values released by the same step may leak.
     pub fn cleanup(&self) {
-        self.inner.cleanup();
+        runtime::finish_cleanup(self.inner.cleanup());
     }
 
     /// Sets the callback that a wake in this owner's tree runs to request a
@@ -814,24 +909,26 @@ impl Owner {
     /// Every effect created under this owner reports its wake here, so two
     /// owners on one thread each get their own redraw requests. See
     /// [`set_wake_callback`] for when the callback runs.
+    ///
+    /// # Panics
+    ///
+    /// Releasing the previous callback can propagate a panic from a capture.
     pub fn set_wake_callback(&self, callback: impl Fn() + 'static) {
-        self.inner.scope.wake.replace(Some(Rc::new(callback)));
+        drop(self.inner.scope.wake.replace(Some(Rc::new(callback))));
     }
 
     /// Registers `fun` to run when the current owner is cleaned up.
     ///
     /// With no current owner, `fun` is dropped.
+    ///
+    /// # Panics
+    ///
+    /// Discarding the callback can propagate a panic from a capture.
     pub fn on_cleanup(fun: impl FnOnce() + 'static) {
-        let Some(owner) = Owner::current_data() else {
+        let Some(owner) = runtime::current_owner() else {
             return;
         };
         owner.state.borrow_mut().cleanups.push(Box::new(fun));
-    }
-
-    /// Returns the data of the current owner, when one is set and still
-    /// alive.
-    fn current_data() -> Option<Rc<OwnerData>> {
-        runtime::current_owner()
     }
 
     /// Runs the wake callback of this owner's tree, when one is set.
@@ -854,7 +951,7 @@ impl Owner {
 impl Drop for Owner {
     fn drop(&mut self) {
         if Rc::strong_count(&self.inner) == 1 {
-            self.inner.cleanup();
+            runtime::finish_cleanup(self.inner.cleanup());
         }
     }
 }
@@ -863,22 +960,32 @@ impl Drop for Owner {
 ///
 /// The value is visible to the owner it was provided on and to everything
 /// created under it, and invisible to its siblings and ancestors. A second
-/// value of the same type replaces the first.
+/// value of the same type replaces the first. The replacement is visible
+/// when the old value drops, even if dropping it starts another cleanup.
 ///
 /// With no current owner, `value` is dropped.
+///
+/// # Panics
+///
+/// Releasing the replaced or discarded value can propagate a panic from
+/// its destructor or from automatic owner cleanup.
 pub fn provide_context<T: 'static>(value: T) {
-    let Some(owner) = Owner::current_data() else {
+    let Some(owner) = Owner::current() else {
         return;
     };
     let key = TypeId::of::<T>();
     let value: Rc<dyn std::any::Any> = Rc::new(value);
-    let mut state = owner.state.borrow_mut();
+    let mut state = owner.inner.state.borrow_mut();
     match state
         .contexts
         .iter_mut()
         .find(|(existing, _)| *existing == key)
     {
-        Some((_, slot)) => *slot = value,
+        Some((_, slot)) => {
+            let old = std::mem::replace(slot, value);
+            drop(state);
+            drop(old);
+        }
         None => state.contexts.push((key, value)),
     }
 }
@@ -887,13 +994,24 @@ pub fn provide_context<T: 'static>(value: T) {
 /// owner or the closest ancestor that provided one.
 ///
 /// Returns `None` when neither has one.
+///
+/// # Panics
+///
+/// Cloning the context or releasing the lookup's last owner handle can
+/// panic. A cleanup panic after cloning succeeds reaches the caller before
+/// the lookup returns.
 pub fn use_context<T: Clone + 'static>() -> Option<T> {
-    let mut current = Owner::current_data();
+    let mut current = Owner::current();
     while let Some(owner) = current {
-        if let Some(value) = clone_local_context(&owner) {
+        if let Some(value) = owner.local_context() {
             return Some(value);
         }
-        current = owner.parent.as_ref().and_then(Weak::upgrade);
+        current = owner
+            .inner
+            .parent
+            .as_ref()
+            .and_then(|link| link.upgrade())
+            .map(|inner| Owner { inner });
     }
     None
 }
