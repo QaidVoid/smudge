@@ -232,10 +232,23 @@ pub struct App {
     ///
     /// Held so those stay alive for as long as the app does, across every
     /// remount, and so the cleanup at the end stops the theme bindings.
-    _root: Owner,
+    root: AppRoot,
     /// The clipboard the app's handlers copy and paste through, when one is
     /// installed.
     clipboard: Option<crate::clipboard::Slot>,
+}
+
+/// Requests cleanup when construction unwinds or the application drops, even
+/// when user code holds another handle to the owner.
+struct AppRoot {
+    owner: Owner,
+}
+
+impl Drop for AppRoot {
+    fn drop(&mut self) {
+        let _wake = self.owner.data().scope.wake.take();
+        self.owner.cleanup();
+    }
 }
 
 impl App {
@@ -247,6 +260,13 @@ impl App {
     /// context that `build` provides. The mounted tree is laid out and
     /// painted by the first call to [`App::frame`], which repaints the whole
     /// surface.
+    ///
+    /// Each application has an independent owner tree, context and redraw
+    /// callback, even when constructed inside another owner. Bindings can
+    /// still subscribe to signals shared explicitly between applications.
+    /// Dropping the app requests child-first cleanup of its root, even if
+    /// another handle to that root survives. If the initial build unwinds,
+    /// it requests the same cleanup.
     ///
     /// Timers read the operating system's clock. Use [`App::with_clock`] to
     /// run them on another one.
@@ -269,14 +289,17 @@ impl App {
             config.scale = 1.0;
         }
         reactive::init();
-        let root = Owner::new();
+        let lifetime = AppRoot {
+            owner: Owner::root(),
+        };
+        let root = &lifetime.owner;
         let timers = Rc::new(RefCell::new(TimerBook::new(clock)));
         root.data().timer_book.replace(Some(Rc::downgrade(&timers)));
         let channels = Rc::new(RefCell::new(crate::channel::ChannelBook::default()));
         root.data()
             .channel_book
             .replace(Some(Rc::downgrade(&channels)));
-        let window = crate::window::new_book(&root, config.scale);
+        let window = crate::window::new_book(root, config.scale);
         root.data()
             .window_book
             .replace(Some(Rc::downgrade(&window)));
@@ -297,6 +320,7 @@ impl App {
             // signals for carrying.
             #[cfg(all(feature = "hot-reload", target_os = "linux"))]
             let _mounting = crate::reactive::carry::Mounting::enter(build_owner.data());
+            let _entry = reactive::runtime::AppEntry::enter();
             build_owner.with(|| mount(build().into_any(), &mut tree, &queue, None));
         }
 
@@ -330,7 +354,7 @@ impl App {
             reduced_motion_system: false,
             ime_reset: false,
             build_owner,
-            _root: root,
+            root: lifetime,
             clipboard: None,
         }
     }
@@ -339,7 +363,7 @@ impl App {
     /// long as the app does and survives every remount.
     ///
     /// This is the step the window calls once after the first build mounted
-    /// and before the first frame. Timers and hot patch hooks that `setup`
+    /// and before the first frame. Channels, timers and hot patch hooks that `setup`
     /// creates belong to the root owner, so they outlive every build: a
     /// remount cleans up the build's owner and leaves these running. A
     /// repeating timer created here should be detached, so dropping the
@@ -348,7 +372,8 @@ impl App {
     /// Outside the window this gives long-lived registration a scope of its
     /// own, for the same reason.
     pub fn configure(&mut self, setup: impl FnOnce(&mut App)) {
-        let root = self._root.clone();
+        let root = self.root.owner.clone();
+        let _entry = reactive::runtime::AppEntry::enter();
         root.with(|| setup(self));
     }
 
@@ -511,7 +536,7 @@ impl App {
             .get_or_insert_with(|| self.tree.externals().clone());
         self.tree.unmount_root();
         self.build_owner.cleanup();
-        self.build_owner = self._root.child();
+        self.build_owner = self.root.owner.child();
         #[cfg(all(feature = "hot-reload", target_os = "linux"))]
         {
             self.carrying = carried.map(|taken| taken.offer(self.build_owner.data()));
@@ -519,6 +544,7 @@ impl App {
         {
             #[cfg(all(feature = "hot-reload", target_os = "linux"))]
             let _mounting = crate::reactive::carry::Mounting::enter(self.build_owner.data());
+            let _entry = reactive::runtime::AppEntry::enter();
             self.build_owner
                 .with(|| mount(build().into_any(), &mut self.tree, &self.queue, None));
             self.queue.apply(&mut self.tree);
@@ -596,7 +622,7 @@ impl App {
         let slot = self.tree.reserve_app_stylesheet();
         let get = crate::hot::wrap(get);
         let queue = self.queue.clone();
-        self._root.with(|| {
+        self.root.owner.with(|| {
             RenderEffect::new_unwrapped(move || {
                 let sheet = get();
                 queue.push(Box::new(move |tree| {
@@ -771,7 +797,7 @@ impl App {
         let get = crate::hot::wrap(get);
         let queue = self.queue.clone();
         let window = Rc::downgrade(&self.window);
-        self._root.with(|| {
+        self.root.owner.with(|| {
             RenderEffect::new_unwrapped(move || {
                 let scheme = get();
                 let window = window.clone();
@@ -928,7 +954,7 @@ impl App {
     /// clone to seed or read the text. Installing again replaces the
     /// previous clipboard.
     pub fn set_clipboard(&mut self, clipboard: Box<dyn crate::clipboard::Clipboard>) {
-        self.clipboard = Some(crate::clipboard::install(self._root.data(), clipboard));
+        self.clipboard = Some(crate::clipboard::install(self.root.owner.data(), clipboard));
     }
 
     /// Sets the callback that a wake in this app's tree runs to request a
@@ -945,7 +971,7 @@ impl App {
     /// [`set_wake_callback`](crate::reactive::set_wake_callback) for the
     /// exact rules.
     pub fn set_wake_callback(&self, callback: impl Fn() + 'static) {
-        self._root.set_wake_callback(callback);
+        self.root.owner.set_wake_callback(callback);
     }
 
     /// Sets the callback that a message from another thread runs to ask for
@@ -1232,7 +1258,7 @@ impl App {
     /// Returns the root owner, for the crate's own tests.
     #[cfg(test)]
     pub(crate) fn root(&self) -> &Owner {
-        &self._root
+        &self.root.owner
     }
 
     /// Returns the node that holds the keyboard focus, when one does.
@@ -1377,7 +1403,7 @@ impl App {
     /// flush, which means it writes a signal that wakes it again, directly or
     /// through another binding. A release build never returns from that frame.
     pub fn frame(&mut self) -> FrameOutput<'_> {
-        let quiet = QuietWakes::enter(&self._root);
+        let quiet = QuietWakes::enter(&self.root.owner);
         crate::channel::drain_all(&self.channels);
         timer::fire_due(&self.timers);
 
@@ -1421,7 +1447,7 @@ impl App {
             }
             if rounds >= MAX_FLUSH_ROUNDS {
                 #[cfg(feature = "devtools")]
-                reactive::runtime::trace_round_cycle(&self._root);
+                reactive::runtime::trace_round_cycle(&self.root.owner);
                 debug_assert!(
                     rounds < MAX_FLUSH_ROUNDS,
                     "the update queue did not settle in {MAX_FLUSH_ROUNDS} rounds, \
@@ -1437,7 +1463,7 @@ impl App {
         }
         drop(quiet);
         if !settled {
-            self._root.wake();
+            self.root.owner.wake();
         }
 
         self.tree.queue_animations();
@@ -1474,7 +1500,7 @@ impl App {
         if let Some(retest) = retest_pointer {
             self.tree.retest_pointer_after_clip(retest);
             if self.tree.has_pending_work() {
-                self._root.wake();
+                self.root.owner.wake();
             }
         }
 
@@ -1596,7 +1622,7 @@ impl App {
     /// See [`crate::inspect`].
     #[cfg(feature = "devtools")]
     pub fn busiest_effects(&self, limit: usize) -> Vec<crate::inspect::EffectRuns> {
-        crate::reactive::runtime::busiest(&self._root, limit)
+        crate::reactive::runtime::busiest(&self.root.owner, limit)
     }
 
     /// Returns the cycles of this app's bindings that a flush cut short,
@@ -1608,14 +1634,14 @@ impl App {
     /// in, so a cycle that persists repeats there.
     #[cfg(feature = "devtools")]
     pub fn cycles(&self) -> Vec<crate::inspect::CycleInfo> {
-        crate::reactive::runtime::cycles(&self._root)
+        crate::reactive::runtime::cycles(&self.root.owner)
     }
 
     /// Calls `visit` with the app's root owner and every owner under it,
     /// parents first, with what each holds. See [`crate::inspect`].
     #[cfg(feature = "devtools")]
     pub fn visit_owners(&self, mut visit: impl FnMut(crate::inspect::OwnerEntry)) {
-        crate::reactive::runtime::visit_owners(&self._root, &mut visit);
+        crate::reactive::runtime::visit_owners(&self.root.owner, &mut visit);
     }
 
     /// Returns the display list the last frame drew, in logical pixels, for

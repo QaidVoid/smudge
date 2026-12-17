@@ -1876,6 +1876,43 @@ fn a_second_app_does_not_take_the_first_app_s_redraw_requests() {
 }
 
 #[test]
+fn apps_created_under_one_owner_keep_their_own_wakes_and_lifetimes() {
+    let ambient = Owner::root();
+    let (a, set_a) = signal_local(false);
+    let (b, set_b) = signal_local(false);
+    let make_app = || {
+        assert_eq!(use_context::<u32>(), None);
+        panel()
+    };
+    let (mut first, mut second) = ambient.with(|| {
+        provide_context(7u32);
+        (App::new(config(), make_app), App::new(config(), make_app))
+    });
+    let wakes = [Rc::new(Cell::new(0)), Rc::new(Cell::new(0))];
+    for ((app, input), count) in [(&mut first, a), (&mut second, b)].into_iter().zip(&wakes) {
+        let count = Rc::clone(count);
+        app.set_wake_callback(move || count.set(count.get() + 1));
+        app.bind_color_scheme(move || {
+            input.get();
+            None
+        });
+        app.frame();
+    }
+    set_a.set(true);
+    assert_eq!((wakes[0].get(), wakes[1].get()), (1, 0));
+    first.frame();
+    ambient.cleanup();
+    set_a.set(false);
+    assert_eq!((wakes[0].get(), wakes[1].get()), (2, 0));
+    first.frame();
+    drop(first);
+    set_a.set(true);
+    set_b.set(true);
+    assert_eq!((wakes[0].get(), wakes[1].get()), (2, 1));
+    second.frame();
+}
+
+#[test]
 fn a_write_inside_a_flush_wakes_another_owner_tree() {
     reactive::init();
     let first = Owner::new();

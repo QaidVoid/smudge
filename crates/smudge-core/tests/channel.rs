@@ -444,3 +444,155 @@ fn a_handler_that_panics_closes_its_channel() {
     );
     assert!(matches!(sender.send(15), Err(Closed { value: 15 })));
 }
+
+#[test]
+fn a_saved_root_keeps_its_channel_across_remount_until_the_app_drops() {
+    use smudge_core::reactive::Owner;
+
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let on_cleanup = |name| {
+        let log = Rc::clone(&log);
+        move || Owner::on_cleanup(move || log.borrow_mut().push(name))
+    };
+    let mut app = App::new(config(), || {
+        on_cleanup("first")();
+        panel()
+    });
+    let wake_capture = Rc::new(());
+    let captured = wake_capture.clone();
+    app.set_wake_callback(move || {
+        let _ = &captured;
+    });
+    let mut saved = None;
+    let mut tx = None;
+    app.configure(|_| {
+        saved = Owner::app_root();
+        on_cleanup("app")();
+        let log = Rc::clone(&log);
+        tx = Some(channel::channel(move |_: Arc<()>| {
+            log.borrow_mut().push("message")
+        }));
+    });
+    let root = saved.unwrap();
+    let tx = tx.unwrap();
+    let payload = Arc::new(());
+    tx.send(payload.clone()).unwrap();
+    app.remount(|| {
+        on_cleanup("second")();
+        panel()
+    });
+    app.frame();
+    assert_eq!(*log.borrow(), ["first", "message"]);
+    tx.send(payload.clone()).unwrap();
+    drop(app);
+    assert_eq!(Rc::strong_count(&wake_capture), 1);
+    assert_eq!(Arc::strong_count(&payload), 1);
+    assert!(matches!(tx.send(payload), Err(Closed { .. })));
+    assert!(root.with(Owner::current).is_none());
+    root.cleanup();
+    assert_eq!(*log.borrow(), ["first", "message", "second", "app"]);
+}
+
+#[test]
+fn an_unwinding_first_build_retires_its_saved_root() {
+    use smudge_core::reactive::Owner;
+
+    let mut saved = None;
+    let mut tx = None;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        App::new(
+            config(),
+            || -> smudge_core::element::Element<smudge_core::widget::Panel> {
+                let root = Owner::app_root().unwrap();
+                tx = Some(root.with(|| channel::channel(|_: u32| {})));
+                saved = Some(root);
+                panic!("build failed");
+            },
+        )
+    }));
+    assert!(result.is_err());
+    assert!(matches!(tx.unwrap().send(7), Err(Closed { value: 7 })));
+    assert!(saved.unwrap().with(Owner::current).is_none());
+}
+
+#[test]
+fn app_entry_routes_services_locally_and_tracks_each_read_in_the_caller() {
+    use smudge_core::reactive::Owner;
+
+    let outer = Owner::root();
+    let (build, set_build) = signal_local(1);
+    let (setup, set_setup) = signal_local(2);
+    let (remount, set_remount) = signal_local(3);
+    let delivered = Rc::new(RefCell::new(Vec::new()));
+    let nested = Rc::new(RefCell::new(None));
+    let apps = nested.clone();
+    let seen = delivered.clone();
+    outer.with(|| {
+        RenderEffect::new(move || {
+            let send = |value| {
+                let seen = seen.clone();
+                channel::channel(move |n| seen.borrow_mut().push(n))
+                    .send(value)
+                    .unwrap();
+            };
+            let mut app = App::new(config(), || {
+                Owner::app_root().unwrap().with(|| send(build.get()));
+                panel()
+            });
+            app.configure(|_| send(setup.get()));
+            app.remount(|| {
+                send(remount.get());
+                panel()
+            });
+            *apps.borrow_mut() = Some(app);
+        });
+    });
+    let check = |expected| {
+        smudge_core::reactive::flush();
+        nested.borrow_mut().as_mut().unwrap().frame();
+        assert_eq!(delivered.take(), expected);
+    };
+    check([1, 2, 3]);
+    set_build.set(4);
+    check([4, 2, 3]);
+    set_setup.set(5);
+    check([4, 5, 3]);
+    set_remount.set(6);
+    check([4, 5, 6]);
+}
+
+#[test]
+fn a_memo_reentered_during_another_apps_setup_uses_its_creation_owner() {
+    use smudge_core::reactive::Memo;
+
+    let mut app = App::new(config(), panel);
+    let (phase, set_phase) = signal_local(0);
+    let slot = Rc::new(RefCell::new(None::<Memo<()>>));
+    let received = Rc::new(RefCell::new(Vec::new()));
+    app.configure(|_| {
+        let nested = slot.clone();
+        let advance = set_phase.clone();
+        let received = received.clone();
+        let memo = Memo::new(move || match phase.get() {
+            1 => {
+                let mut other = App::new(config(), panel);
+                other.configure(|_| {
+                    advance.set(2);
+                    nested.borrow().as_ref().unwrap().read(|_| ());
+                });
+            }
+            2 => {
+                let received = received.clone();
+                channel::channel(move |n| received.borrow_mut().push(n))
+                    .send(7)
+                    .unwrap();
+            }
+            _ => {}
+        });
+        slot.replace(Some(memo));
+    });
+    set_phase.set(1);
+    slot.borrow().as_ref().unwrap().read(|_| ());
+    app.frame();
+    assert_eq!(*received.borrow(), [7]);
+}

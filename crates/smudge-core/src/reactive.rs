@@ -748,8 +748,9 @@ impl Owner {
     ///
     /// This also works during a binding rerun, using the binding's owner.
     /// Returns `None` outside an application. The root can hold context and
-    /// schedule work that needs to survive a remount. Cleaned-up owners
-    /// cannot schedule new work.
+    /// schedule work that needs to survive a remount. Keeping this handle
+    /// does not extend the application's lifetime. Dropping the application
+    /// requests [cleanup](Owner::cleanup) even with saved handles.
     pub fn app_root() -> Option<Owner> {
         let mut inner = runtime::running_owner()?;
         loop {

@@ -612,6 +612,8 @@ thread_local! {
     static RUNTIME: RefCell<Runtime> = RefCell::new(Runtime::new());
     /// The effect or memo whose run tracks reads right now.
     static OBSERVER: Cell<Option<NodeId>> = const { Cell::new(None) };
+    /// Whether an entered application supplies services for the current reader.
+    static IN_APP_ENTRY: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Runs `f` with the thread's runtime.
@@ -1315,19 +1317,51 @@ impl Runtime {
 /// one even when the body unwinds.
 struct ObserverGuard {
     previous: Option<NodeId>,
+    in_app_entry: bool,
 }
 
 impl ObserverGuard {
     /// Makes `observer` the node that reads are tracked into.
     fn enter(observer: Option<NodeId>) -> ObserverGuard {
         let previous = OBSERVER.with(|cell| cell.replace(observer));
-        ObserverGuard { previous }
+        ObserverGuard {
+            previous,
+            in_app_entry: IN_APP_ENTRY.replace(false),
+        }
     }
 }
 
 impl Drop for ObserverGuard {
     fn drop(&mut self) {
         OBSERVER.with(|cell| cell.replace(self.previous));
+        IN_APP_ENTRY.set(self.in_app_entry);
+    }
+}
+
+/// Keeps a caller's effect tracking reads while the entered application
+/// supplies the owner for service registration. Readers started inside the
+/// application continue to use their own creation owners.
+pub(crate) struct AppEntry(bool);
+
+impl AppEntry {
+    #[inline(never)]
+    pub(crate) fn enter() -> Self {
+        Self(IN_APP_ENTRY.replace(true))
+    }
+}
+
+impl Drop for AppEntry {
+    #[inline(never)]
+    fn drop(&mut self) {
+        IN_APP_ENTRY.set(self.0);
+    }
+}
+
+fn service_observer() -> Option<NodeId> {
+    if IN_APP_ENTRY.get() {
+        None
+    } else {
+        OBSERVER.get()
     }
 }
 
@@ -1513,13 +1547,13 @@ pub(crate) fn track_read(source: NodeId) {
 /// of the running code, such as the window state, finds it through here.
 #[inline(never)]
 pub(crate) fn observer_owner() -> Option<Rc<OwnerData>> {
-    let observer = OBSERVER.with(Cell::get)?;
+    let observer = service_observer()?;
     with_runtime(|runtime| runtime.creation_owner(observer))
 }
 
 #[inline(never)]
 pub(crate) fn widget_binding_owner() -> Option<Rc<OwnerData>> {
-    let observer = OBSERVER.with(Cell::get)?;
+    let observer = service_observer()?;
     with_runtime(|runtime| {
         if matches!(
             runtime.node(observer),
