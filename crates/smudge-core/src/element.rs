@@ -208,6 +208,23 @@ impl UpdateQueue {
             .push_back(Update::Binding(update, trigger));
     }
 
+    /// Queues work for a mounted host. A pending mount borrows the queue
+    /// only while it runs, so dropping the queue releases its captures.
+    fn push_mount(
+        &self,
+        host: WidgetId,
+        mount: impl FnOnce(&mut WidgetTree, &UpdateQueue) + 'static,
+    ) {
+        let queue = self.downgrade();
+        self.push(Box::new(move |tree| {
+            if tree.contains(host)
+                && let Some(queue) = queue.upgrade()
+            {
+                mount(tree, &UpdateQueue(queue));
+            }
+        }));
+    }
+
     /// Coalesces a source within the pending announcement-only suffix.
     /// An ordinary update is a barrier because it can change eligibility.
     fn stage_announcements(
@@ -3982,10 +3999,9 @@ impl<W: Widget> Element<W> {
                         Value::Static(placement) => *placement,
                         Value::Dynamic(get) => get(),
                     };
-                    let child_queue = queue.clone();
                     let (mounted, exiting) = (Rc::clone(&mounted), Rc::clone(&exiting));
                     let (build, open) = (Rc::clone(&build), open.clone());
-                    queue.push(Box::new(move |tree| {
+                    queue.push_mount(id, move |tree, child_queue| {
                         let mut mounted = mounted.borrow_mut();
                         let mut exiting = exiting.borrow_mut();
                         match (visible, mounted.take()) {
@@ -4003,7 +4019,7 @@ impl<W: Widget> Element<W> {
                                         passes_pointer,
                                         layer,
                                     };
-                                    mount_overlay(id, tree, &child_queue, opening, || build())
+                                    mount_overlay(id, tree, child_queue, opening, || build())
                                 });
                             }
                             (false, Some((top, owner))) => match tree.begin_exit(top, owner) {
@@ -4016,7 +4032,7 @@ impl<W: Widget> Element<W> {
                             }
                             (false, None) => {}
                         }
-                    }));
+                    });
                 })
             }),
         });
@@ -5083,11 +5099,10 @@ pub fn show<E: IntoElement>(
             let exiting: Rc<RefCell<Option<WidgetId>>> = Rc::new(RefCell::new(None));
             RenderEffect::new_unwrapped(move || {
                 let visible = when();
-                let child_queue = queue.clone();
                 let mounted = Rc::clone(&mounted);
                 let exiting = Rc::clone(&exiting);
                 let build = Rc::clone(&build);
-                queue.push(Box::new(move |tree| {
+                queue.push_mount(id, move |tree, child_queue| {
                     let mut mounted = mounted.borrow_mut();
                     let mut exiting = exiting.borrow_mut();
                     match (visible, mounted.take()) {
@@ -5096,7 +5111,7 @@ pub fn show<E: IntoElement>(
                                 tree.cancel_exit(child).map(|owner| (child, owner))
                             });
                             *mounted = back.or_else(|| {
-                                mount_under_slot(id, tree, &child_queue, None, || build())
+                                mount_under_slot(id, tree, child_queue, None, || build())
                             });
                         }
                         (false, Some((child, owner))) => match tree.begin_exit(child, owner) {
@@ -5105,7 +5120,7 @@ pub fn show<E: IntoElement>(
                         },
                         (_, unchanged) => *mounted = unchanged,
                     }
-                }));
+                });
             })
         }),
     });
@@ -5251,14 +5266,13 @@ where
             RenderEffect::new_unwrapped(move || {
                 let items = items();
                 let keys: Vec<K> = items.iter().map(|item| key(item)).collect();
-                let child_queue = queue.clone();
                 let mounted = Rc::clone(&mounted);
                 let exiting = Rc::clone(&exiting);
                 let shown = Rc::clone(&shown);
                 let shown_keys = Rc::clone(&shown_keys);
                 let shown_names = Rc::clone(&shown_names);
                 let row = Rc::clone(&row);
-                queue.push(Box::new(move |tree| {
+                queue.push_mount(slot, move |tree, child_queue| {
                     let mut mounted = mounted.borrow_mut();
                     let mut exiting = exiting.borrow_mut();
                     let mut shown = shown.borrow_mut();
@@ -5275,7 +5289,7 @@ where
                         {
                             let row = Rc::clone(&row);
                             if let Some((child, owner)) =
-                                mount_under_slot(slot, tree, &child_queue, name, move || row(item))
+                                mount_under_slot(slot, tree, child_queue, name, move || row(item))
                             {
                                 mounted.insert(item_key.clone(), (child, owner));
                                 shown.push(child);
@@ -5360,13 +5374,9 @@ where
                                     }
                                     None => {
                                         let row = Rc::clone(&row);
-                                        mount_under_slot(
-                                            slot,
-                                            tree,
-                                            &child_queue,
-                                            name,
-                                            move || row(item),
-                                        )
+                                        mount_under_slot(slot, tree, child_queue, name, move || {
+                                            row(item)
+                                        })
                                     }
                                 };
                                 let Some((child, owner)) = mounted_now else {
@@ -5411,7 +5421,7 @@ where
                         *shown = children;
                     }
                     *shown_keys = keys;
-                }));
+                });
             })
         }),
     });

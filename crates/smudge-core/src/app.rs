@@ -261,6 +261,12 @@ impl App {
     /// painted by the first call to [`App::frame`], which repaints the whole
     /// surface.
     ///
+    /// Conditional children, keyed rows, overlays and kept placements build
+    /// their content when their pending mount is applied. Dropping the app
+    /// releases pending mounts and their captures without calling the builders
+    /// or running a final frame. Captures shared elsewhere keep their usual
+    /// lifetimes.
+    ///
     /// Each application has an independent owner tree, context and redraw
     /// callback, even when constructed inside another owner. Bindings can
     /// still subscribe to signals shared explicitly between applications.
@@ -409,8 +415,9 @@ impl App {
     ///
     /// Updates queued before the call reach no node, because every id they
     /// name is gone, except an app-level stylesheet or scheme binding, which
-    /// still lands. The updates the new build queues at mount are applied
-    /// at once, so the restored focus can find a node that a
+    /// still lands. Pending mounts for the old tree release their captures
+    /// without calling their builders. Updates from the new build apply at
+    /// once, so the restored focus can find a node that a
     /// [`show`](crate::element::show) or [`for_each`](crate::element::for_each)
     /// mounts. The new tree is laid out before this returns, so input that
     /// arrives before the next frame hits it. The next frame lays it out

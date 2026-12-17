@@ -15,7 +15,6 @@ pub(crate) struct KeptContent {
     owner: Option<Weak<OwnerData>>,
 }
 
-#[derive(Clone)]
 pub(crate) struct KeptPlacement {
     store: Rc<KeptContent>,
     key: Rc<str>,
@@ -24,11 +23,14 @@ pub(crate) struct KeptPlacement {
 
 impl KeptPlacement {
     pub(crate) fn place(&self, slot: WidgetId) {
-        let placement = self.clone();
-        self.queue.push(Box::new(move |tree| {
-            if !tree.contains(slot) {
-                return;
-            }
+        let store = Rc::clone(&self.store);
+        let key = Rc::clone(&self.key);
+        self.queue.push_mount(slot, move |tree, queue| {
+            let placement = Self {
+                store,
+                key,
+                queue: queue.clone(),
+            };
             if !tree.kept_placement_can_claim(slot) {
                 tree.keep_placement(slot, placement, true);
                 return;
@@ -55,7 +57,7 @@ impl KeptPlacement {
                 let child = mount_named(
                     owner.with(|| (store.build)(key)),
                     tree,
-                    &placement.queue,
+                    queue,
                     Attach::Child(Some(slot)),
                     None,
                     Some(&owner),
@@ -63,7 +65,7 @@ impl KeptPlacement {
                 tree.keep_child(Rc::clone(store), Rc::clone(key), child, owner);
             }
             tree.keep_placement(slot, placement, false);
-        }));
+        });
     }
 }
 

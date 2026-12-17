@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use smudge_core::app::App;
 use smudge_core::channel::{self, UiSender};
-use smudge_core::element::{Element, FocusTarget, IntoElement, show};
+use smudge_core::element::{
+    Element, FocusTarget, IntoElement, KeepAlive, Placement, for_each, show,
+};
 use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RenderEffect, RwSignal, prelude::*};
@@ -1789,5 +1791,45 @@ fn remount_and_remembered_focus_restore_the_same_index_not_just_the_owner() {
             .expect("the inspector reports the focused box");
         assert_eq!(focused.x0, first.x0 + 12.0);
         assert_ne!(Some(first), info.focused_rect);
+    }
+}
+
+#[test]
+fn pending_mounts_release_their_builder_when_the_app_drops_or_remounts() {
+    for kind in ["show", "for_each", "overlay", "kept"] {
+        for action in ["frame", "remount", "drop"] {
+            let capture = Rc::new(());
+            let marker = Rc::downgrade(&capture);
+            let runs = Count::default();
+            let count = Rc::clone(&runs);
+            let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
+                let build = move || {
+                    let _capture = &capture;
+                    count.set(count.get() + 1);
+                    panel()
+                };
+                match kind {
+                    "show" => show(|| true, build).into_any(),
+                    "for_each" => for_each(|| vec![1], |key| *key, move |_| build()).into_any(),
+                    "overlay" => panel()
+                        .overlay(RwSignal::new(true), Placement::Below, build)
+                        .into_any(),
+                    _ => KeepAlive::new(move |_| build()).slot("editor").into_any(),
+                }
+            });
+            assert_eq!(runs.get(), 0, "{kind} built eagerly");
+            assert!(marker.upgrade().is_some());
+            if action == "frame" {
+                harness.frame();
+                harness.frame();
+                assert_eq!(runs.get(), 1, "{kind} live builder");
+            } else if action == "remount" {
+                harness.app().remount(panel);
+                assert!(marker.upgrade().is_none(), "{kind} survived remount");
+            }
+            drop(harness);
+            assert_eq!(runs.get(), u32::from(action == "frame"), "{kind} {action}");
+            assert!(marker.upgrade().is_none(), "{kind} survived {action}");
+        }
     }
 }

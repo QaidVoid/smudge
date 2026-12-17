@@ -339,6 +339,8 @@ Each application starts its own owner tree. Creating two apps inside the same `O
 
 Use `App::configure` to create channels or other services that should survive a remount. The build and its widgets belong to a child of the app root. Remounting cleans that child and builds another. Dropping the app requests cleanup of the entire tree, even when you keep a handle from `Owner::app_root()`. If the first build unwinds, its root is cleaned up the same way. When cleanup reaches a channel, it discards queued values and later sends return `Closed`. The usual child-first order and queuing of nested cleanup requests apply.
 
+A pending `show`, `for_each`, overlay or `KeepAlive` mount holds its builder until the frame applies it or the view is discarded. You can drop the app before its first frame. Teardown releases the queued builders without calling them. Remounting also discards mounts for the old tree and applies the new tree’s mounts before returning.
+
 The widget tree creates an `Owner` for each mounted subtree. When `show` or `for_each` removes a widget, its owner cleans up automatically. A live owner keeps its effects running even if you drop their handles.
 
 `Owner::cleanup` closes registration when teardown begins for that owner. It cleans each child before its parent. Each owner disconnects its signals, memos and effects before calling its own `Owner::on_cleanup` callbacks in registration order. A callback that writes and flushes can still run effects in other owners, including a parent whose nodes have yet to be disposed. It cannot rerun its own owner's effects. A body already running can finish. If a cleanup callback flushes an effect during its first run, its pending update can run after that body finishes.
