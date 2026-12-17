@@ -11042,13 +11042,16 @@ fn a_visible_tile_keeps_its_css_chain_across_an_ancestor_layout_change() {
     let (disabled, enable) = reactive::signal_local(true);
     let (shell, on_shell) = hover_log("shell");
     let (bridge, on_bridge) = hover_log("bridge");
+    let height = Rc::new(Cell::new(0.0));
+    let measured = height.clone();
     let mut harness = Harness::new(40.0, 40.0, 1.0, move || {
         panel()
             .width(px(40.0))
             .height(px(40.0))
             .style_name("shell")
             .disabled(move || disabled.get())
-            .disabled_style(|p| p.height(px(32.0)))
+            .disabled_style(|p| p.max_height(px(32.0)))
+            .on_layout(move |rect| measured.set(rect.height()))
             .on_hover(on_shell)
             .child(
                 panel()
@@ -11075,11 +11078,13 @@ fn a_visible_tile_keeps_its_css_chain_across_an_ancestor_layout_change() {
     harness.frame();
     harness.move_to(Point { x: 5.0, y: 5.0 });
     harness.frame();
+    assert_eq!(height.get(), 32.0);
     assert_eq!(*bridge.borrow(), [("bridge", true)]);
     assert!(shell.borrow().is_empty());
 
     enable.set(false);
     assert!(harness.frame().layout_ran);
+    assert_eq!(height.get(), 40.0);
     assert_eq!(*shell.borrow(), [("shell", true)]);
     assert_eq!(*bridge.borrow(), [("bridge", true)]);
 }

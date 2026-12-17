@@ -796,6 +796,40 @@ fn a_viewport_change_runs_layout_and_sizes_the_root() {
 }
 
 #[test]
+fn the_first_layout_overrides_either_important_root_dimension_in_one_pass() {
+    use crate::stylesheet::Stylesheet;
+
+    let viewport = Size {
+        width: 120.0,
+        height: 90.0,
+    };
+    for property in ["width", "height"] {
+        let mut tree = WidgetTree::new();
+        let root = tree.insert(
+            None,
+            Box::new(Empty),
+            fixed(viewport.width, viewport.height),
+        );
+        let slot = tree.reserve_app_stylesheet();
+        let sheet = |color: &str| {
+            Stylesheet::parse(
+                "root.css",
+                &format!(":root {{ {property}: 20px !important; background: {color}; }}"),
+            )
+        };
+        tree.replace_app_stylesheet(slot, sheet("red"));
+        assert!(tree.layout(viewport));
+        assert_eq!(tree.rect(root), Some(Rect::new(0.0, 0.0, 120.0, 90.0)));
+        tree.clear_dirty();
+        assert!(!tree.layout(viewport));
+        tree.replace_app_stylesheet(slot, sheet("blue"));
+        assert_eq!(tree.dirty(root), Some(Dirty::Paint));
+        assert!(!tree.layout(viewport));
+        assert_eq!(tree.layout_runs(), 1);
+    }
+}
+
+#[test]
 fn a_leaf_is_measured_inside_its_own_size_and_padding() {
     let offered = Rc::new(RefCell::new(Vec::new()));
     let mut tree = WidgetTree::new();

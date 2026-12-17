@@ -2,7 +2,7 @@
 
 use smudge_core::element::Element;
 use smudge_core::element::Placement;
-use smudge_core::geometry::{Color, Point};
+use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::input::{InputEvent, PointerButton};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::Checked;
@@ -397,6 +397,90 @@ fn the_app_root_keeps_the_viewport_despite_a_stylesheet_size() {
     ));
     harness.frame();
     assert_eq!(pixel(&harness, Point { x: 105.0, y: 105.0 }), BLUE);
+}
+
+#[test]
+fn important_sizes_only_shrink_the_child_when_inline_sizes_match_the_viewport() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    for late in [false, true] {
+        let clicks = Rc::new(Cell::new(0));
+        let callback = clicks.clone();
+        let mut harness = Harness::new(120.0, 120.0, 1.0, move || {
+            let sized = || panel().width(px(120.0)).height(px(120.0));
+            sized()
+                .on_press(move || callback.set(callback.get() + 1))
+                .child(sized().style_name("tile"))
+        });
+        if late {
+            harness.frame();
+        }
+        harness.app().add_stylesheet(sheet(
+            "sizes.css",
+            ":root, tile { width: 20px !important; height: 20px !important; }
+             :root { background: blue; } tile { background: red; }",
+        ));
+        let sizes = [(120.0, 120.0), (160.0, 90.0), (120.0, 120.0)];
+        for (index, (width, height)) in sizes.into_iter().enumerate() {
+            if index > 0 {
+                harness.app().set_viewport(Size { width, height }, 1.0);
+            }
+            harness.frame();
+            let edge = Point {
+                x: width - 2.0,
+                y: height - 2.0,
+            };
+            assert_eq!(pixel(&harness, edge), BLUE);
+            assert_eq!(pixel(&harness, INSIDE), RED);
+            let mut boxes = Vec::new();
+            harness.app().visit_nodes(|_, _, rect| boxes.push(rect));
+            assert_eq!(
+                boxes,
+                [
+                    Rect::new(0.0, 0.0, width, height),
+                    Rect::new(0.0, 0.0, 20.0, 20.0)
+                ]
+            );
+            harness.click(edge);
+            assert_eq!(clicks.get(), index + 1);
+            assert!(!harness.frame().layout_ran);
+        }
+    }
+}
+
+#[test]
+fn a_resize_takes_effect_when_a_binding_or_remount_already_set_the_new_size() {
+    let width = RwSignal::new(60.0);
+    let binding = width.clone();
+    let mut harness = Harness::new(80.0, 60.0, 1.0, move || {
+        panel().width(move || px(binding.get())).height(px(60.0))
+    });
+    harness.app().add_stylesheet(sheet(
+        "sizes.css",
+        ":root { width: 20px !important; height: 20px !important; background: blue; }",
+    ));
+    harness.frame();
+    assert_eq!(pixel(&harness, Point { x: 78.0, y: 58.0 }), BLUE);
+    width.set(120.0);
+    harness.app().set_viewport(
+        Size {
+            width: 120.0,
+            height: 60.0,
+        },
+        1.0,
+    );
+    harness.frame();
+    assert_eq!(pixel(&harness, Point { x: 118.0, y: 58.0 }), BLUE);
+
+    let larger = Size {
+        width: 120.0,
+        height: 90.0,
+    };
+    harness.app().set_viewport(larger, 1.0);
+    harness.app().remount(|| panel().size(larger));
+    harness.frame();
+    assert_eq!(pixel(&harness, Point { x: 118.0, y: 88.0 }), BLUE);
 }
 
 #[test]

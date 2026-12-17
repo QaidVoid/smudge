@@ -370,6 +370,12 @@ background. An app's important declaration beats normal inline styles; the
 desktop's important declarations have final priority. Use
 `App::bind_stylesheet` to keep an app sheet updated from a signal.
 
+On the first layout and every resize, the viewport takes precedence over
+the app root's `width` and `height` properties, even when a `:root` rule
+marks them `!important`. Minimum and maximum sizes still constrain the
+root. To size a panel independently of the window, place it inside the
+root and style the child.
+
 ### Scoping a scrollbar rule
 
 A scrollbar and its thumb are child elements. Use `>` to match the

@@ -688,10 +688,16 @@ impl WidgetTree {
             return None;
         };
 
-        self.apply_layout(root, |layout| {
-            layout.width = Length::px(viewport.width);
-            layout.height = Length::px(viewport.height);
-        });
+        let size = (Length::px(viewport.width), Length::px(viewport.height));
+        let node = &mut self.nodes[root];
+        let base = &mut node.base.layout;
+        let resolved = &node.resolved.layout;
+        if (base.width, base.height) != size
+            || (viewport_changed && (resolved.width, resolved.height) != size)
+        {
+            (base.width, base.height) = size;
+            self.re_resolve(root);
+        }
 
         let available = TaffySize {
             width: TaffySpace::Definite(viewport.width),
