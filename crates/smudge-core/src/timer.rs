@@ -59,7 +59,7 @@ use std::time::Duration;
 
 use web_time::Instant;
 
-use crate::reactive::runtime::{self, CurrentOwnerGuard, OwnerData};
+use crate::reactive::runtime::{self, CallbackContext, OwnerData};
 
 /// The clock an [`App`](crate::App) and its timers read the time from.
 ///
@@ -275,16 +275,20 @@ fn register(
 /// that schedules work cannot loop inside one round. A timer that fell more
 /// than a period behind fires once and reschedules from the current time, so
 /// a slow frame never fires a timer many times to catch up.
+///
+/// Retirement releases callbacks held only by the book in registration
+/// order, outside the book borrow. One compaction then removes dead
+/// entries, including earlier timers invalidated by those releases.
 pub(crate) fn fire_due(book: &Rc<RefCell<TimerBook>>) {
-    let round: Vec<_> = book.borrow().timers.clone();
-    let mut fired: Vec<Rc<TimerEntry>> = Vec::new();
-    loop {
+    let mut round: Vec<_> = book.borrow().timers.clone();
+    let mut fired = Vec::new();
+    while fired.len() < round.len() {
         let now = book.borrow().clock.now();
         let Some(entry) = due_entry(&round, now, &fired) else {
             break;
         };
-        fired.push(Rc::clone(&entry));
-        if !run_entry(&entry) {
+        fired.push(entry);
+        if !run_entry(entry) {
             entry.active.set(false);
         } else if let Some(period) = entry.period {
             match entry.next.get().max(now).checked_add(period) {
@@ -293,25 +297,56 @@ pub(crate) fn fire_due(book: &Rc<RefCell<TimerBook>>) {
             }
         }
     }
-    book.borrow_mut().timers.retain(|entry| entry.is_live());
+    drop(fired);
+    round.clear();
+    let range = {
+        let book = book.borrow();
+        let Some(first) = book.timers.iter().position(|entry| !entry.is_live()) else {
+            return;
+        };
+        first..book.timers.len()
+    };
+    for index in range {
+        let callback = {
+            let book = book.borrow();
+            let Some(entry) = book.timers.get(index) else {
+                break;
+            };
+            if entry.is_live() {
+                continue;
+            }
+            if Rc::strong_count(entry) == 1 {
+                entry.run.take()
+            } else {
+                None
+            }
+        };
+        drop(callback);
+    }
+
+    round.extend(
+        book.borrow_mut()
+            .timers
+            .extract_if(.., |entry| !entry.is_live()),
+    );
 }
 
 /// Returns the timer of `timers` that fires at or before `now`, is active and
 /// is not in `skip`, picking the one that is due first, or `None` when none
 /// is due.
-fn due_entry(
-    timers: &[Rc<TimerEntry>],
+fn due_entry<'a>(
+    timers: &'a [Rc<TimerEntry>],
     now: Instant,
-    skip: &[Rc<TimerEntry>],
-) -> Option<Rc<TimerEntry>> {
-    let mut best: Option<Rc<TimerEntry>> = None;
+    skip: &[&TimerEntry],
+) -> Option<&'a TimerEntry> {
+    let mut best: Option<&TimerEntry> = None;
     for entry in timers {
-        if !entry.active.get() || skip.iter().any(|seen| Rc::ptr_eq(seen, entry)) {
+        if !entry.active.get() || skip.iter().any(|seen| std::ptr::eq(*seen, entry.as_ref())) {
             continue;
         }
         let next = entry.next.get();
         if next <= now && best.as_ref().is_none_or(|best| next < best.next.get()) {
-            best = Some(Rc::clone(entry));
+            best = Some(entry);
         }
     }
     best
@@ -323,24 +358,16 @@ fn due_entry(
 /// A timer whose owner is gone or cleaned up stops, and so does one whose
 /// callback is somehow already running, or that another callback of the round
 /// canceled.
-fn run_entry(entry: &Rc<TimerEntry>) -> bool {
-    let Some(owner) = entry.owner.upgrade().filter(|owner| !owner.cleaned.get()) else {
+fn run_entry(entry: &TimerEntry) -> bool {
+    let Some(context) = CallbackContext::enter(&entry.owner) else {
         return false;
     };
-    let Ok(mut run) = entry.run.try_borrow_mut() else {
+    let Some(mut callback) = entry.run.take() else {
         return false;
     };
-    let Some(mut callback) = run.take() else {
-        return false;
-    };
-    {
-        let _guard = CurrentOwnerGuard::enter(&owner);
-        callback();
-    }
-    // The entry stays alive while the callback runs, because the book, the
-    // round and this call all hold a handle to it, so putting the closure
-    // back cannot race a drop.
-    *run = Some(callback);
+    let _context = context;
+    callback();
+    entry.run.replace(Some(callback));
     entry.period.is_some() && entry.active.get()
 }
 

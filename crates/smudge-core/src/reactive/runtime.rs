@@ -612,6 +612,8 @@ thread_local! {
     static RUNTIME: RefCell<Runtime> = RefCell::new(Runtime::new());
     /// The effect or memo whose run tracks reads right now.
     static OBSERVER: Cell<Option<NodeId>> = const { Cell::new(None) };
+    /// Whether an unscoped owner selection may need restoring between messages.
+    static OWNER_SELECTED: Cell<bool> = const { Cell::new(false) };
     /// Whether an entered application supplies services for the current reader.
     static IN_APP_ENTRY: Cell<bool> = const { Cell::new(false) };
 }
@@ -653,6 +655,7 @@ pub(crate) fn current_owner() -> Option<Rc<OwnerData>> {
 #[inline(never)]
 pub(crate) fn set_current(owner: &Rc<OwnerData>) {
     with_runtime(|runtime| runtime.set_current(owner));
+    OWNER_SELECTED.set(true);
 }
 
 /// Returns the scope new nodes and owners belong to: the current owner's
@@ -822,6 +825,13 @@ impl Runtime {
             Some(parent) => Rc::clone(&parent.scope),
             None => Rc::new(Scope::new()),
         }
+    }
+
+    /// Enters a scope and remembers the caller if it is still live.
+    fn enter_owner(&mut self, owner: Weak<OwnerData>) -> Option<Weak<OwnerData>> {
+        let previous = self.current_owner().map(|current| Rc::downgrade(&current));
+        self.current = owner;
+        previous
     }
 
     /// Restores the current owner that a `with` block replaced.
@@ -1365,6 +1375,90 @@ fn service_observer() -> Option<NodeId> {
     }
 }
 
+/// Restores the calling owner's scope and application services after dispatch.
+pub(crate) struct CallbackContext {
+    previous: Option<Weak<OwnerData>>,
+    in_app_entry: bool,
+}
+
+impl CallbackContext {
+    /// Selects a live owner for callbacks without keeping it alive.
+    #[inline(never)]
+    pub(crate) fn enter(owner: &Weak<OwnerData>) -> Option<Self> {
+        if owner.upgrade()?.cleaned.get() {
+            return None;
+        }
+        let previous = with_runtime(|runtime| runtime.enter_owner(owner.clone()));
+        Some(Self {
+            previous,
+            in_app_entry: IN_APP_ENTRY.replace(true),
+        })
+    }
+}
+
+impl Drop for CallbackContext {
+    #[inline(never)]
+    fn drop(&mut self) {
+        IN_APP_ENTRY.set(self.in_app_entry);
+        with_runtime(|runtime| runtime.restore_current_owner(self.previous.take()));
+    }
+}
+
+/// Runs a bounded message drain with access to the unscoped selection flag.
+/// Only the public owner setter can leave a different owner current when a
+/// callback returns. Reader and application service guards restore themselves.
+#[inline(never)]
+pub(crate) fn with_channel_owner(
+    owner: &Weak<OwnerData>,
+    drain: &mut dyn FnMut(&ChannelOwner<'_>),
+) {
+    let Some(_context) = CallbackContext::enter(owner) else {
+        return;
+    };
+    OWNER_SELECTED.with(|selected| {
+        let context = ChannelOwner {
+            owner,
+            selected,
+            previous: selected.replace(false),
+        };
+        drain(&context);
+    });
+}
+
+/// The receiver's weak owner and the thread's unscoped selection flag.
+pub(crate) struct ChannelOwner<'a> {
+    owner: &'a Weak<OwnerData>,
+    selected: &'a Cell<bool>,
+    previous: bool,
+}
+
+impl Drop for ChannelOwner<'_> {
+    fn drop(&mut self) {
+        self.selected.set(self.previous);
+    }
+}
+
+impl ChannelOwner<'_> {
+    /// Reinstates this receiver's owner before its next message.
+    #[inline]
+    pub(crate) fn restore(&self) {
+        if self.selected.get() {
+            self.restore_selected();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn restore_selected(&self) {
+        with_runtime(|runtime| {
+            if !Weak::ptr_eq(&runtime.current, self.owner) {
+                runtime.current.clone_from(self.owner);
+            }
+        });
+        self.selected.set(false);
+    }
+}
+
 /// Guards the current owner while an `Owner::with` block runs.
 pub(crate) struct CurrentOwnerGuard {
     previous: Option<Weak<OwnerData>>,
@@ -1374,13 +1468,7 @@ impl CurrentOwnerGuard {
     /// Makes `owner` the current one for the block the guard lives in.
     #[inline(never)]
     pub(crate) fn enter(owner: &Rc<OwnerData>) -> CurrentOwnerGuard {
-        let previous = with_runtime(|runtime| {
-            let previous = runtime
-                .current_owner()
-                .map(|current| Rc::downgrade(&current));
-            runtime.current = Rc::downgrade(owner);
-            previous
-        });
+        let previous = with_runtime(|runtime| runtime.enter_owner(Rc::downgrade(owner)));
         CurrentOwnerGuard { previous }
     }
 }

@@ -352,3 +352,114 @@ fn a_cancellable_one_shot_drops_its_deadline_and_never_repeats() {
     assert_eq!(calls.get(), 1);
     assert_eq!(app.next_deadline(), None);
 }
+
+#[test]
+fn repeating_timer_stops_when_its_callback_releases_the_owner() {
+    let (mut app, clock) = timed(Instant::now(), || {});
+    let owner = app.root().child();
+    let last = Rc::new(Cell::new(Some(owner.clone())));
+    let cleaned = Rc::new(Cell::new(0));
+    let runs = Rc::new(Cell::new(0));
+    let period = Duration::from_millis(1);
+    let _timer = owner.with(|| {
+        let cleaned = Rc::clone(&cleaned);
+        Owner::on_cleanup(move || cleaned.set(cleaned.get() + 1));
+        let runs = Rc::clone(&runs);
+        let last = Rc::clone(&last);
+        every(period, move || {
+            timer::after(period, || {});
+            drop(last.take());
+            runs.set(runs.get() + 1);
+        })
+    });
+    clock.advance(period);
+    app.run_due_timers();
+    assert_eq!(cleaned.get(), 0);
+    last.set(Some(owner));
+    clock.advance(period);
+    app.run_due_timers();
+    assert_eq!(cleaned.get(), 1);
+    assert_eq!(app.next_deadline(), None);
+    clock.advance(period);
+    app.run_due_timers();
+    assert_eq!(runs.get(), 2);
+}
+
+#[test]
+fn retiring_a_nested_timer_can_schedule_work_on_a_live_owner() {
+    let (mut app, clock) = timed(Instant::now(), || {});
+    let root = app.root().clone();
+    let retired = Owner::root();
+    let fired = Rc::new(Cell::new(false));
+    retired.with(|| {
+        let root = root.clone();
+        let fired = Rc::clone(&fired);
+        Owner::on_cleanup(move || {
+            root.with(|| timer::after(Duration::ZERO, move || fired.set(true)));
+        });
+    });
+    root.with(|| {
+        let mut retired = Some(retired);
+        timer::after(Duration::ZERO, move || {
+            let owner = retired.take().unwrap();
+            Owner::new().with(|| timer::after(Duration::ZERO, move || owner.cleanup()));
+        });
+    });
+    clock.advance(Duration::from_millis(1));
+    app.run_due_timers();
+    assert!(!fired.get());
+    app.run_due_timers();
+    assert!(fired.get());
+}
+
+#[test]
+fn unwinding_a_timer_restores_the_caller_before_releasing_the_callback() {
+    let (mut app, _) = timed(Instant::now(), || {});
+    let timer_owner = app.root().child();
+    let caller = app.root().child();
+    caller.with(|| crate::reactive::provide_context(42_u32));
+    let observed = Rc::new(Cell::new(None));
+    let capture = Owner::root();
+    capture.with(|| {
+        let observed = Rc::clone(&observed);
+        Owner::on_cleanup(move || observed.set(crate::reactive::use_context::<u32>()));
+    });
+    timer_owner.with(|| {
+        timer::after(Duration::ZERO, move || {
+            let _ = &capture;
+            panic!("timer interrupted");
+        });
+    });
+
+    let result = caller
+        .with(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.run_due_timers())));
+    assert!(result.is_err());
+    assert_eq!(observed.get(), Some(42));
+}
+
+#[test]
+fn a_timer_dispatched_from_an_effect_registers_under_the_timer_owner() {
+    let (mut caller, _) = timed(Instant::now(), || {});
+    let (callee, _) = timed(Instant::now(), || {});
+    caller.frame();
+    let last = callee.root().child();
+    let sender = Rc::new(RefCell::new(None));
+    last.with(|| {
+        let mut held = Some(last.clone());
+        let sender = Rc::clone(&sender);
+        timer::after(Duration::ZERO, move || {
+            sender.replace(Some(crate::channel::channel(|_: u32| {})));
+            drop(held.take());
+        });
+    });
+    drop(last);
+    let callee = RefCell::new(callee);
+    caller.root().with(|| {
+        crate::reactive::RenderEffect::new(move || callee.borrow_mut().run_due_timers());
+    });
+    assert_eq!(
+        sender.borrow().as_ref().unwrap().send(7).unwrap_err().value,
+        7
+    );
+    assert!(!caller.needs_frame());
+}

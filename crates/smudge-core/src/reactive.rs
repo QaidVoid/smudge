@@ -709,6 +709,24 @@ impl Drop for RenderEffect {
 /// its values, children first; dropping the last handle to an owner does the
 /// same, so nothing has to be cleaned up by hand.
 ///
+/// Channel handlers, timer callbacks and hot patch hooks enter their owner
+/// without keeping it alive. On entry, this owner supplies application
+/// services even when an effect in another application triggered dispatch.
+/// Each invocation enters its registered owner anew. Changing the current
+/// owner during one message does not redirect the next message.
+/// If a callback unwinds, dispatch restores the caller before releasing
+/// its closure and closing a channel left open by the handler. Owner
+/// cleanup closes its channels in the context where that cleanup runs,
+/// including cleanup triggered by a handler's locals as they unwind.
+/// Dropping the owner's last handle inside a callback
+/// requests cleanup at that point. The running callback can finish. Once
+/// cleanup starts, the owner is no longer current. Closing its channels
+/// discards undelivered messages, and its timers and patch hooks skip later
+/// calls. A timer or patch callback that loses its owner after its turn
+/// in a retirement sweep can hold captures until a later sweep or app
+/// teardown. Cleanup requested during another cleanup follows the ordinary
+/// [queueing rules](Owner::cleanup).
+///
 /// Context values are provided on an owner with [`provide_context`] and read
 /// by the owner and its descendants with [`use_context`].
 #[derive(Clone)]

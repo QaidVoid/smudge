@@ -302,6 +302,91 @@ mod hot {
     }
 
     #[test]
+    fn patch_hooks_stop_when_a_hook_releases_the_owner() {
+        let root = Owner::new();
+        let book = Rc::new(RefCell::new(HotPatchBook::new()));
+        with_book(&root, &book);
+        let owner = root.child();
+        let last = Rc::new(Cell::new(Some(owner.clone())));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        owner.with(|| {
+            let cleaned = Rc::clone(&seen);
+            Owner::on_cleanup(move || cleaned.borrow_mut().push("cleanup"));
+            let calls = Rc::clone(&seen);
+            let last = Rc::clone(&last);
+            on_hot_patch(move || {
+                calls.borrow_mut().push("first");
+                let calls = Rc::clone(&calls);
+                on_hot_patch(move || calls.borrow_mut().push("nested"));
+                drop(last.take());
+            });
+            let calls = Rc::clone(&seen);
+            on_hot_patch(move || calls.borrow_mut().push("second"));
+        });
+        run_hot_patch_hooks(&book);
+        assert_eq!(*seen.borrow(), ["first", "second"]);
+        run_hot_patch_hooks(&book);
+        assert_eq!(&seen.borrow()[2..], ["first", "second", "nested"]);
+        last.set(Some(owner));
+        seen.borrow_mut().clear();
+        run_hot_patch_hooks(&book);
+        run_hot_patch_hooks(&book);
+        assert_eq!(*seen.borrow(), ["first", "cleanup"]);
+    }
+
+    #[test]
+    fn retiring_a_nested_hook_can_register_on_a_live_owner() {
+        let root = Owner::new();
+        let book = Rc::new(RefCell::new(HotPatchBook::new()));
+        with_book(&root, &book);
+        let retired = Owner::root();
+        let fired = Rc::new(Cell::new(false));
+        retired.with(|| {
+            let root = root.clone();
+            let fired = Rc::clone(&fired);
+            Owner::on_cleanup(move || root.with(|| on_hot_patch(move || fired.set(true))));
+        });
+        root.with(|| {
+            let mut retired = Some(retired);
+            on_hot_patch(move || {
+                if let Some(owner) = retired.take() {
+                    Owner::new().with(|| on_hot_patch(move || owner.cleanup()));
+                }
+            });
+        });
+        run_hot_patch_hooks(&book);
+        assert!(!fired.get());
+        run_hot_patch_hooks(&book);
+        assert!(fired.get());
+    }
+
+    #[test]
+    fn a_hook_released_by_pruning_retires_its_own_hooks_in_the_same_round() {
+        let root = Owner::new();
+        let book = Rc::new(RefCell::new(HotPatchBook::new()));
+        with_book(&root, &book);
+        let marker = Rc::new(());
+        let witness = Rc::downgrade(&marker);
+        root.with(|| {
+            let mut marker = Some(marker);
+            on_hot_patch(move || {
+                let first = Owner::new();
+                let second = Owner::new();
+                let marker = marker.take().unwrap();
+                let held = second.clone();
+                first.with(|| on_hot_patch(move || held.cleanup()));
+                second.with(|| {
+                    on_hot_patch(move || {
+                        let _ = &marker;
+                    })
+                });
+            });
+        });
+        run_hot_patch_hooks(&book);
+        assert!(witness.upgrade().is_none());
+    }
+
+    #[test]
     fn a_hook_of_a_cleaned_owner_does_not_run() {
         let root = Owner::new();
         let book = Rc::new(RefCell::new(HotPatchBook::new()));

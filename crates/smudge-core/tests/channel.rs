@@ -5,7 +5,7 @@
 //! unless it is about timers, so a value that arrives without one proves the
 //! channel woke the frame itself.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,7 +18,7 @@ use smudge_core::channel::{self, Closed};
 use smudge_core::element::show;
 use smudge_core::geometry::{Color, Corners, Rect, Size};
 use smudge_core::paint::{DisplayItem, PaintOp};
-use smudge_core::reactive::{RenderEffect, prelude::*, signal_local};
+use smudge_core::reactive::{Owner, RenderEffect, prelude::*, signal_local};
 use smudge_core::style::px;
 use smudge_core::timer::VirtualClock;
 use smudge_core::widget::panel;
@@ -595,4 +595,125 @@ fn a_memo_reentered_during_another_apps_setup_uses_its_creation_owner() {
     slot.borrow().as_ref().unwrap().read(|_| ());
     app.frame();
     assert_eq!(*received.borrow(), [7]);
+}
+
+#[test]
+fn channel_stops_at_the_message_that_releases_its_owner() {
+    for explicit in [false, true] {
+        let mut app = App::new(config(), panel);
+        app.frame();
+        let mut owner = None;
+        app.configure(|_| owner = Some(Owner::new()));
+        let owner = owner.unwrap();
+        let last = Rc::new(Cell::new(Some(owner.clone())));
+        let cleaned = Rc::new(Cell::new(0));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let sender = owner.with(|| {
+            let cleaned = Rc::clone(&cleaned);
+            Owner::on_cleanup(move || cleaned.set(cleaned.get() + 1));
+            let seen = Rc::clone(&seen);
+            let last = Rc::clone(&last);
+            channel::channel(move |value| {
+                seen.borrow_mut().push(value);
+                if let Some(handle) = last.take() {
+                    if explicit {
+                        handle.cleanup();
+                    }
+                    drop(handle);
+                    assert_eq!(Owner::current().is_none(), value == 2);
+                }
+            })
+        });
+
+        if !explicit {
+            sender.send(1).unwrap();
+            app.frame();
+            assert_eq!(cleaned.get(), 0);
+            assert_eq!(*seen.borrow(), [1]);
+            last.set(Some(owner));
+            seen.borrow_mut().clear();
+        }
+
+        sender.send(2).unwrap();
+        sender.send(3).unwrap();
+        app.frame();
+        assert_eq!(cleaned.get(), 1);
+        assert_eq!(*seen.borrow(), [2]);
+        assert_eq!(sender.send(4).unwrap_err().value, 4);
+        assert!(!app.needs_frame());
+    }
+}
+
+#[test]
+fn each_message_registers_work_under_its_receivers_owner() {
+    let mut app = App::new(config(), panel);
+    let (outer, store_outer) = slot();
+    let (nested, store_nested) = slot();
+    let mut inner = App::new(config(), panel);
+    inner.configure(|_| channel::channel(|_: ()| {}).send(()).unwrap());
+    let mut sibling = None;
+    app.configure(|_| {
+        let owner = Owner::new();
+        let other = Owner::new();
+        sibling = Some(other.clone());
+        let mut last = Some(owner.clone());
+        owner.with(|| {
+            store_outer(channel::channel(move |switch: bool| {
+                if switch {
+                    other.set();
+                    inner.frame();
+                } else {
+                    store_nested(channel::channel(|_: u32| {}));
+                    drop(last.take());
+                }
+            }));
+        });
+    });
+    let sender = stored(&outer);
+    sender.send(true).unwrap();
+    sender.send(false).unwrap();
+    app.frame();
+    assert_eq!(stored(&nested).send(7).unwrap_err().value, 7);
+    assert!(!app.needs_frame());
+    drop(sibling);
+}
+
+#[test]
+fn discarding_queued_messages_after_unwind_restores_the_callers_app() {
+    #[derive(Debug)]
+    struct RegisterOnDrop(mpsc::Sender<channel::UiSender<u32>>);
+
+    impl Drop for RegisterOnDrop {
+        fn drop(&mut self) {
+            self.0.send(channel::channel(|_| {})).unwrap();
+        }
+    }
+
+    let mut caller = App::new(config(), panel);
+    let mut callee = App::new(config(), panel);
+    let (holder, store) = slot();
+    callee.configure(|_| {
+        store(channel::channel(|_: Option<RegisterOnDrop>| {
+            panic!("delivery interrupted")
+        }));
+    });
+    let (registered, result) = mpsc::channel();
+    let sender = stored(&holder);
+    sender.send(None).unwrap();
+    sender.send(Some(RegisterOnDrop(registered))).unwrap();
+
+    let callee = Rc::new(RefCell::new(callee));
+    caller.configure(|_| {
+        let callee = Rc::clone(&callee);
+        RenderEffect::new(move || {
+            let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                callee.borrow_mut().frame();
+            }));
+            assert!(failed.is_err());
+        });
+    });
+    caller.frame();
+    let nested = result.try_recv().unwrap();
+    nested.send(7).unwrap();
+    assert!(caller.needs_frame());
 }

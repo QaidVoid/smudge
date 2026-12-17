@@ -73,7 +73,7 @@ use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak as ArcWeak};
 
-use crate::reactive::runtime::{self, CurrentOwnerGuard, OwnerData};
+use crate::reactive::runtime::{self, ChannelOwner, OwnerData};
 
 /// The callback that asks the platform for the frame that drains a channel.
 type RemoteWaker = Arc<dyn Fn() + Send + Sync>;
@@ -183,7 +183,7 @@ pub fn channel<T: Send + 'static>(handler: impl FnMut(T) + 'static) -> UiSender<
 
     let mut handler = Box::new(handler) as Box<dyn FnMut(T)>;
     let draining = Arc::clone(&shared);
-    let run: Drain = Box::new(move |bound: usize| {
+    let run: Drain = Box::new(move |bound, owner| {
         for _ in 0..bound {
             let value = {
                 let mut queue = draining.queue.lock().expect(QUEUE_POISONED);
@@ -195,6 +195,7 @@ pub fn channel<T: Send + 'static>(handler: impl FnMut(T) + 'static) -> UiSender<
             let Some(value) = value else {
                 break;
             };
+            owner.restore();
             handler(value);
         }
     });
@@ -409,15 +410,15 @@ struct Receiver {
     /// The owner the channel was created under. The handler runs inside it,
     /// and its cleanup removes the receiver and closes the channel.
     owner: Weak<OwnerData>,
-    /// Delivers up to the bound it is given. Taken out while it runs, so a
-    /// drain that reenters cannot borrow it twice.
+    /// Delivers a bounded batch of queued values. A nested drain skips this receiver
+    /// while an outer drain holds its handler.
     run: RefCell<Option<Drain>>,
     /// The channel's shared state, for the book's checks and the close.
     channel: Arc<dyn ErasedChannel>,
 }
 
-/// Delivers up to a bound of one channel's queued values.
-type Drain = Box<dyn FnMut(usize)>;
+/// Delivers up to the given number of messages in the receiver's context.
+type Drain = Box<dyn FnMut(usize, &ChannelOwner<'_>)>;
 
 /// The receiving sides of one application's channels.
 ///
@@ -464,34 +465,23 @@ pub(crate) fn drain_all(book: &Rc<RefCell<ChannelBook>>) {
             }
         };
         reached = Some(receiver.id);
-        let Some(owner) = receiver
-            .owner
-            .upgrade()
-            .filter(|owner| !owner.cleaned.get())
-        else {
-            continue;
-        };
         let bound = receiver.channel.pending();
         if bound == 0 {
             continue;
         }
-        let Ok(mut slot) = receiver.run.try_borrow_mut() else {
+        let Some(mut run) = receiver.run.take() else {
             continue;
         };
-        let Some(mut run) = slot.take() else {
-            continue;
-        };
-        drop(slot);
+        let closes_on_unwind = CloseOnUnwind(&*receiver.channel);
+        runtime::with_channel_owner(&receiver.owner, &mut |owner| run(bound, owner));
+        std::mem::forget(closes_on_unwind);
+        receiver.run.replace(Some(run));
+        if receiver.channel.pending() > 0
+            && receiver
+                .owner
+                .upgrade()
+                .is_some_and(|owner| !owner.cleaned.get())
         {
-            let _guard = CurrentOwnerGuard::enter(&owner);
-            let closes_on_unwind = CloseOnUnwind(&*receiver.channel);
-            run(bound);
-            std::mem::forget(closes_on_unwind);
-        }
-        // The round and the book hold the receiver while the closure runs,
-        // so putting the closure back cannot race its drop.
-        *receiver.run.borrow_mut() = Some(run);
-        if receiver.channel.pending() > 0 {
             receiver.channel.wake();
         }
     }
