@@ -37,8 +37,8 @@
 //! - An effect that runs more than a fixed number of times in one flush is a
 //!   cycle. Debug builds panic; release builds stop running it for that
 //!   flush, so the frame finishes.
-//! - An effect whose body panics stays subscribed and runs again on the next
-//!   write to a source it reached.
+//! - A panic that unwinds through [`flush`] leaves effects subscribed to the
+//!   tracked inputs they reached. Correct the inputs before flushing again.
 //! - Cleaning up an owner stops its effects and disposes its signals, children
 //!   first. Dropping the last handle to an owner cleans it up too, so mount
 //!   and unmount cycles return all of their memory.
@@ -107,6 +107,26 @@ pub fn init() {
 ///
 /// Does nothing and returns `false` when called from inside a running flush,
 /// because that flush already drains the queue.
+///
+/// # Panics
+///
+/// A panic in a memo or effect escapes the flush. Writes and other side
+/// effects stand. If checking an effect's sources panics, the check moves
+/// behind the remaining queue for the next flush. A body that already
+/// started keeps its subscriptions and any new wakes. See [`RenderEffect`].
+///
+/// On builds that unwind, catch outside the flush and correct the invalid
+/// input or disable the branch before continuing. Otherwise the next read
+/// or flush can panic again. A write to a tracked input can request a new
+/// frame, even through nested memos. Recovery assumes pure, acyclic
+/// memos and wake callbacks that just request a frame.
+///
+/// After a memo or effect unwinds during a run or source check, its
+/// next run treats the update as external, whatever woke it. This skips
+/// special handling for hover feedback once so a geometry change stays
+/// visible. An unchanged check does not consume that run.
+///
+/// In debug builds, exceeding the per-effect run limit also panics.
 ///
 /// # Examples
 ///
@@ -430,13 +450,22 @@ pub fn signal_local<T: 'static>(value: T) -> (ReadSignal<T>, WriteSignal<T>) {
 ///
 /// A memo recomputes when it is read after one of its sources changed, and it
 /// stops propagation when the new value compares equal to the old one, so
-/// effects that read it do not rerun. Because a memo is always brought up to
-/// date on read, a reader never sees a memo that disagrees with its sources.
+/// effects that already received that value do not rerun.
 ///
 /// The memo is disposed when the current owner is cleaned up. Handles that
 /// outlive it keep the last value readable. With no current owner nothing
 /// disposes it, so its computation stays in the runtime until the thread
 /// ends. Cloning the handle is cheap, and every clone names the same memo.
+///
+/// # Panics
+///
+/// A panic in the computation propagates to the caller. If it unwinds
+/// through [`flush`], the live memo stays dirty. Its next read retries the
+/// computation, even if the inputs are still invalid. A write to an input
+/// tracked before the panic can wake its readers again. An interrupted
+/// tracked read still subscribes to the memo. [`Read::read`] stays untracked.
+/// After the computation or its source check unwinds, the next computation
+/// treats the update as external even if hover feedback woke it.
 pub struct Memo<T> {
     /// The value and the node that carries the subscribers.
     data: Rc<MemoData<T>>,
@@ -450,6 +479,11 @@ impl<T: 'static> Memo<T> {
     ///
     /// The value type needs [`PartialEq`] so the memo can recognize an
     /// unchanged value and stop propagation.
+    ///
+    /// # Panics
+    ///
+    /// A panic in the initial computation propagates to the caller.
+    /// Unwinding disposes the unfinished memo and its subscriptions.
     #[cfg_attr(feature = "devtools", track_caller)]
     pub fn new(compute: impl Fn() -> T + 'static) -> Memo<T>
     where
@@ -477,15 +511,16 @@ impl<T: 'static> Memo<T> {
         #[cfg(feature = "devtools")]
         runtime::trace_defined(node, std::panic::Location::caller());
         data.node.set(node);
+        let mut guard = runtime::DisposeOnUnwind { node, armed: true };
         runtime::compute_new_memo(node);
+        guard.armed = false;
         Memo { data }
     }
 }
 
 impl<T: 'static> With<T> for Memo<T> {
     fn with<U>(&self, fun: impl FnOnce(&T) -> U) -> U {
-        runtime::update_memo(self.data.node.get());
-        runtime::track_read(self.data.node.get());
+        runtime::read_memo(self.data.node.get());
         let value = self.data.value.borrow();
         fun(value.as_ref().expect(
             "a memo holds a value once its first computation finished, so a \
@@ -517,9 +552,20 @@ impl<T: 'static> Read<T> for Memo<T> {
 /// Dropping the handle of an owned effect does nothing.
 ///
 /// A write inside an effect body queues the effect again, and a body that
-/// keeps waking itself is stopped at a fixed number of runs per flush:
-/// debug builds panic, release builds skip the effect for the rest of that
-/// flush.
+/// keeps waking itself is stopped at a fixed number of runs per flush.
+///
+/// # Panics
+///
+/// A panic in the body propagates to the caller. If a rerun unwinds
+/// through [`flush`], the effect stays subscribed to the tracked inputs it
+/// reached. The panic alone does not schedule another run. If a tracked
+/// memo read never returned, the next wake can rerun the body even when
+/// the memo recovers to its previous value. Completed reads keep the usual
+/// equality and branch checks. After the body or a source check unwinds,
+/// the next body run treats its updates as external, whatever woke it.
+///
+/// Exceeding the run limit panics in debug builds. Release builds skip
+/// the effect for the rest of that flush.
 pub struct RenderEffect {
     /// The node that carries the sources, the queue state and the body.
     node: NodeId,
@@ -534,6 +580,10 @@ impl RenderEffect {
     /// type's documentation for the lifetime rules. The body's return value
     /// is ignored. The body goes through the hot reload wrapper, so a patch
     /// of the application replaces it.
+    ///
+    /// # Panics
+    ///
+    /// A panic in the initial body propagates to the caller.
     #[cfg_attr(feature = "devtools", track_caller)]
     pub fn new<T>(run: impl FnMut() -> T + 'static) -> RenderEffect {
         let effect = Self::new_unwrapped(crate::hot::wrap_mut(run));

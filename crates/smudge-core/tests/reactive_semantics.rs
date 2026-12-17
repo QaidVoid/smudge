@@ -352,6 +352,249 @@ fn flush_inside_a_running_flush_does_nothing() {
 }
 
 #[test]
+fn a_memo_panic_keeps_the_effect_and_later_work_queued() {
+    let _owner = setup();
+    let wakes = Rc::new(Cell::new(0));
+    let counter = Rc::clone(&wakes);
+    reactive::set_wake_callback(move || counter.set(counter.get() + 1));
+
+    let (input, write) = signal_local(0);
+    let limited = Memo::new(move || match input.get() {
+        1 => panic!("invalid input"),
+        n => n.min(2),
+    });
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let recorder = Rc::clone(&seen);
+    let _effect = RenderEffect::new(move || recorder.borrow_mut().push(limited.get()));
+
+    let (other, set_other) = signal_local(0);
+    let siblings = Rc::new(RefCell::new(Vec::new()));
+    let recorder = Rc::clone(&siblings);
+    let _sibling = RenderEffect::new(move || recorder.borrow_mut().push(other.get()));
+
+    write.set(1);
+    set_other.set(9);
+    let panic = std::panic::catch_unwind(reactive::flush).unwrap_err();
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"invalid input"));
+    assert_eq!(*seen.borrow(), [0]);
+    assert_eq!(*siblings.borrow(), [0]);
+    assert_eq!(wakes.get(), 1);
+
+    write.set(2);
+    write.set(2);
+    assert_eq!(wakes.get(), 2);
+    assert!(reactive::flush());
+    assert_eq!(*seen.borrow(), [0, 2]);
+    assert_eq!(*siblings.borrow(), [0, 9]);
+    assert!(!reactive::flush());
+
+    write.set(1);
+    let panic = std::panic::catch_unwind(reactive::flush).unwrap_err();
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"invalid input"));
+    write.set(3);
+    assert_eq!(wakes.get(), 4);
+    assert!(!reactive::flush());
+    assert_eq!(*seen.borrow(), [0, 2]);
+}
+
+#[test]
+fn nested_memo_panics_allow_fresh_wakes_and_branch_changes() {
+    let _owner = setup();
+    let wakes = Rc::new(Cell::new(0));
+    let counter = Rc::clone(&wakes);
+    reactive::set_wake_callback(move || counter.set(counter.get() + 1));
+
+    let (input, write) = signal_local(0);
+    let checked = Memo::new(move || match input.get() {
+        1 => panic!("invalid input"),
+        n => n,
+    });
+    let doubled = Memo::new(move || checked.get() * 2);
+    let (active, set_active) = signal_local(true);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let recorder = Rc::clone(&seen);
+    let _effect = RenderEffect::new(move || {
+        let value = active.get().then(|| doubled.get());
+        recorder.borrow_mut().push(value);
+    });
+
+    for expected in 1..=2 {
+        write.set(1);
+        assert_eq!(wakes.get(), expected);
+        let panic = std::panic::catch_unwind(reactive::flush).unwrap_err();
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"invalid input"));
+    }
+    write.set(2);
+    assert_eq!(wakes.get(), 3);
+    assert!(reactive::flush());
+    assert_eq!(*seen.borrow(), [Some(0), Some(4)]);
+
+    write.set(1);
+    assert!(std::panic::catch_unwind(reactive::flush).is_err());
+    set_active.set(false);
+    assert!(reactive::flush());
+    assert_eq!(*seen.borrow(), [Some(0), Some(4), None]);
+    write.set(3);
+    assert_eq!(wakes.get(), 5);
+    assert!(!reactive::flush());
+    set_active.set(true);
+    assert!(reactive::flush());
+    assert_eq!(*seen.borrow(), [Some(0), Some(4), None, Some(6)]);
+    assert!(!reactive::flush());
+}
+
+#[test]
+fn a_memo_panic_in_a_new_branch_keeps_the_nested_read_tracked() {
+    let _owner = setup();
+    let wakes = Rc::new(Cell::new(0));
+    let counter = wakes.clone();
+    reactive::set_wake_callback(move || counter.set(counter.get() + 1));
+    let (active, select) = signal_local(false);
+    let (input, write) = signal_local(0);
+    let checked = Memo::new(move || match input.get() {
+        1 => panic!("invalid input"),
+        n => n,
+    });
+    let selected = Memo::new(move || active.get().then(|| checked.get()));
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let recorder = Rc::clone(&seen);
+    let _effect = RenderEffect::new(move || recorder.borrow_mut().push(selected.get()));
+
+    write.set(1);
+    select.set(true);
+    let panic = std::panic::catch_unwind(reactive::flush).unwrap_err();
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"invalid input"));
+    assert_eq!(wakes.get(), 1);
+    write.set(0);
+    assert_eq!(wakes.get(), 2);
+    assert!(reactive::flush());
+    assert_eq!(*seen.borrow(), [None, Some(0)]);
+    select.set(false);
+    assert!(reactive::flush());
+    write.set(1);
+    assert!(!reactive::flush());
+    assert_eq!(*seen.borrow(), [None, Some(0), None]);
+}
+
+#[test]
+fn a_memo_panic_in_an_effect_body_preserves_only_tracked_reads() {
+    for tracked in [false, true] {
+        let _owner = setup();
+        let (active, select) = signal_local(false);
+        let (input, write) = signal_local(0);
+        let checked = Memo::new(move || match input.get() {
+            1 => panic!("invalid input"),
+            n => n,
+        });
+        let seen = Rc::new(Cell::new(None));
+        let recorder = Rc::clone(&seen);
+        let _effect = RenderEffect::new(move || {
+            if active.get() {
+                let value = if tracked {
+                    checked.get()
+                } else {
+                    checked.read(|n| *n)
+                };
+                recorder.set(Some(value));
+            }
+        });
+
+        write.set(1);
+        select.set(true);
+        let panic = std::panic::catch_unwind(reactive::flush).unwrap_err();
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"invalid input"));
+        assert!(!reactive::flush());
+        write.set(0);
+        assert_eq!(reactive::flush(), tracked);
+        assert_eq!(seen.get(), tracked.then_some(0));
+        assert!(!reactive::flush());
+    }
+}
+
+#[test]
+fn a_failed_first_memo_computation_releases_its_captures() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    for owned in [false, true] {
+        let _owner = owned.then(setup);
+        let (input, write) = signal_local(0);
+        let checked = Memo::new(move || match input.get() {
+            1 => panic!("invalid input"),
+            n => n,
+        });
+        let captures = Rc::new(());
+        for _ in 0..8 {
+            write.set(1);
+            let captured = captures.clone();
+            let read = checked.clone();
+            let failed = catch_unwind(AssertUnwindSafe(|| {
+                Memo::new(move || (Rc::clone(&captured), read.get()))
+            }));
+            assert!(failed.is_err());
+            write.set(0);
+            assert_eq!(checked.get(), 0);
+            assert_eq!(Rc::strong_count(&captures), 1);
+        }
+    }
+}
+
+#[test]
+fn an_interrupted_check_waits_behind_other_work_and_retries_the_invalid_memo() {
+    let _owner = setup();
+    let (input, write) = signal_local(0);
+    let checked = Memo::new(move || match input.get() {
+        1 => panic!("invalid input"),
+        n => n,
+    });
+    let (extra, add) = signal_local(0);
+    let sum = Rc::new(Cell::new(0));
+    let record = sum.clone();
+    let _first = RenderEffect::new(move || record.set(checked.get() + extra.get()));
+    let (other, update) = signal_local(0);
+    let sibling = Rc::new(Cell::new(0));
+    let record = sibling.clone();
+    let _second = RenderEffect::new(move || record.set(other.get()));
+
+    write.set(1);
+    add.set(7);
+    update.set(9);
+    for expected in [0, 9] {
+        let panic = std::panic::catch_unwind(reactive::flush).unwrap_err();
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"invalid input"));
+        assert_eq!(sibling.get(), expected);
+        assert_eq!(sum.get(), 0);
+    }
+    write.set(0);
+    assert!(reactive::flush());
+    assert_eq!(sum.get(), 7);
+    assert!(!reactive::flush());
+}
+
+#[test]
+fn an_effect_panic_keeps_a_wake_from_its_own_write() {
+    let _owner = setup();
+    let (input, write) = signal_local(0);
+    let set = write.clone();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let record = seen.clone();
+    let _effect = RenderEffect::new(move || {
+        let value = input.get();
+        record.borrow_mut().push(value);
+        if value == 1 {
+            set.set(2);
+            panic!("after write");
+        }
+    });
+
+    write.set(1);
+    let panic = std::panic::catch_unwind(reactive::flush).unwrap_err();
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"after write"));
+    assert!(reactive::flush());
+    assert_eq!(*seen.borrow(), [0, 1, 2]);
+    assert!(!reactive::flush());
+}
+
+#[test]
 fn panicking_effect_does_not_stop_later_redraw_requests() {
     let _owner = setup();
     let redraws = Rc::new(Cell::new(0u32));
@@ -893,4 +1136,31 @@ fn root_owner_values_outlive_the_owner_current_at_creation() {
         7,
         "the root's signal still notifies its readers"
     );
+}
+
+#[test]
+fn a_nested_flush_can_replace_the_sources_of_a_memo_being_checked() {
+    let _owner = setup();
+    let (active, select) = signal_local(false);
+    let (input, write) = signal_local(0);
+    let (tick, start) = signal_local(false);
+    let old = Memo::new(move || {
+        if tick.get() {
+            select.set(true);
+            reactive::flush();
+        }
+        0
+    });
+    let flag = active.clone();
+    let outer = Memo::new(move || if flag.get() { input.get() } else { old.get() });
+    let read = outer.clone();
+    let _effect = RenderEffect::new(move || {
+        if active.get() {
+            assert_eq!(read.read(|n| *n), 0);
+            write.set(12);
+        }
+    });
+    start.set(true);
+    assert_eq!(outer.get(), 12);
+    assert!(!reactive::flush());
 }

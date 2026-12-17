@@ -129,3 +129,234 @@ fn an_actually_read_changed_memo_can_upgrade_a_mixed_hover_wake() {
         [((false, 3), false), ((true, 4), false)]
     );
 }
+
+#[test]
+fn an_unchecked_memo_wakes_again_without_losing_the_pending_external_change() {
+    use crate::reactive::{Memo, RenderEffect, prelude::*, set_wake_callback, signal_local};
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    let wakes = Rc::new(Cell::new(0));
+    let count = wakes.clone();
+    set_wake_callback(move || count.set(count.get() + 1));
+    let (bad, invalidate) = signal_local(false);
+    let checked = Memo::new(move || assert!(!bad.get(), "invalid input"));
+    let _first = RenderEffect::new_unwrapped(move || checked.get());
+    let (external, update) = signal_local(0);
+    let (hover, feedback) = signal_local(0);
+    let pending = Memo::new(move || external.get() + hover.get());
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let log = seen.clone();
+    let _second = RenderEffect::new_unwrapped(move || {
+        log.borrow_mut()
+            .push((pending.get(), super::current_trigger()));
+    });
+
+    invalidate.set(true);
+    update.set(1);
+    super::with_trigger(super::Trigger::HoverFeedback, || feedback.set(1));
+    let panic = std::panic::catch_unwind(super::flush).unwrap_err();
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"invalid input"));
+    assert_eq!(wakes.get(), 1);
+    super::with_trigger(super::Trigger::HoverFeedback, || feedback.set(2));
+    assert_eq!(wakes.get(), 2);
+    invalidate.set(false);
+    assert!(super::flush());
+    assert_eq!(seen.borrow().len(), 2);
+    assert_eq!(seen.borrow()[1].0, 3);
+    assert!(seen.borrow()[1].1 == super::Trigger::External);
+    assert!(!super::flush());
+}
+
+#[test]
+fn failed_memo_construction_keeps_owner_cleanup_bounded() {
+    use crate::reactive::{Memo, Owner};
+
+    let owner = Owner::new();
+    owner.with(|| {
+        let sibling = Memo::new(|| 1);
+        for _ in 0..32 {
+            assert!(
+                std::panic::catch_unwind(|| Memo::<()>::new(|| panic!("invalid input"))).is_err()
+            );
+        }
+        assert_eq!(owner.data().state.borrow().nodes.len(), 1);
+        drop(sibling);
+    });
+}
+#[test]
+fn an_interrupted_reader_runs_as_external_once_even_after_an_equal_check() {
+    use super::{Trigger, current_trigger, flush, with_trigger};
+    use crate::reactive::{Memo, RenderEffect, prelude::*, signal_local};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let (input, write) = signal_local(0);
+    let inner = Memo::new(move || {
+        let n = input.get();
+        assert_ne!(n, 1, "invalid input");
+        (n, current_trigger() == Trigger::External)
+    });
+    let outer = Memo::new(move || (inner.get(), current_trigger() == Trigger::External));
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let log = seen.clone();
+    let _effect = RenderEffect::new_unwrapped(move || {
+        let ((n, inner_external), outer_external) = outer.get();
+        log.borrow_mut().push((
+            n,
+            inner_external,
+            outer_external,
+            current_trigger() == Trigger::External,
+        ));
+    });
+
+    write.set(1);
+    assert!(std::panic::catch_unwind(flush).is_err());
+    with_trigger(Trigger::HoverFeedback, || write.set(0));
+    assert!(!flush());
+    with_trigger(Trigger::HoverEligibility, || write.set(12));
+    assert!(flush());
+    with_trigger(Trigger::HoverResting, || write.set(13));
+    assert!(flush());
+    assert_eq!(
+        *seen.borrow(),
+        [
+            (0, true, true, true),
+            (12, false, true, true),
+            (13, false, false, false)
+        ]
+    );
+}
+
+#[test]
+fn an_effect_body_that_unwinds_publishes_the_next_change_as_external() {
+    use super::{Trigger, current_trigger, flush, with_trigger};
+    use crate::reactive::{RenderEffect, prelude::*, signal_local};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let (input, write) = signal_local(0);
+    let (hover, feedback) = signal_local(false);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let log = seen.clone();
+    let _effect = RenderEffect::new_unwrapped(move || {
+        let n = input.get();
+        assert!(n == 0 || hover.get(), "invalid input");
+        log.borrow_mut()
+            .push((n, current_trigger() == Trigger::External));
+    });
+
+    write.set(12);
+    assert!(std::panic::catch_unwind(flush).is_err());
+    assert!(!flush());
+    with_trigger(Trigger::HoverFeedback, || feedback.set(true));
+    assert!(flush());
+    with_trigger(Trigger::HoverFeedback, || write.set(13));
+    assert!(flush());
+    assert_eq!(*seen.borrow(), [(0, true), (12, true), (13, false)]);
+}
+
+#[test]
+fn a_waiting_binding_observes_external_recovery_only_on_the_branch_it_reads() {
+    use super::{Trigger, current_trigger, flush, with_trigger};
+    use crate::reactive::{Memo, RenderEffect, prelude::*, signal_local};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    for (first, nested, skip) in [
+        (true, false, false),
+        (false, false, false),
+        (true, true, false),
+        (true, false, true),
+        (true, true, true),
+    ] {
+        let (hover, feedback) = signal_local(0);
+        let (input, write) = signal_local(0);
+        let gate = hover.clone();
+        let radius = Memo::new(move || {
+            assert_ne!(gate.get(), 1, "invalid input");
+            input.get()
+        });
+        let checked = radius.clone();
+        let _first = RenderEffect::new_unwrapped(move || checked.get());
+        let value = move || {
+            if first && hover.get() == 2 && skip {
+                return 7;
+            }
+            let value = radius.get();
+            if !first {
+                hover.get();
+            }
+            value
+        };
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        let record = move |n| {
+            log.borrow_mut()
+                .push((n, current_trigger() == Trigger::External))
+        };
+        let _waiting = if nested {
+            let outer = Memo::new(value);
+            RenderEffect::new_unwrapped(move || record(outer.get()))
+        } else {
+            RenderEffect::new_unwrapped(move || record(value()))
+        };
+
+        with_trigger(Trigger::HoverFeedback, || feedback.set(1));
+        assert!(std::panic::catch_unwind(flush).is_err());
+        write.set(12);
+        with_trigger(Trigger::HoverFeedback, || feedback.set(2));
+        assert!(flush());
+        assert_eq!(
+            *seen.borrow(),
+            [(0, true), (if skip { 7 } else { 12 }, !skip)]
+        );
+        assert!(!flush());
+    }
+}
+
+#[test]
+fn an_equal_check_keeps_external_recovery_visible_to_a_later_reader() {
+    use super::{Trigger, current_trigger, flush, with_trigger};
+    use crate::reactive::{Memo, RenderEffect, prelude::*, signal_local};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    for (skip, prefix_first) in [(false, true), (true, true), (false, false), (true, false)] {
+        let (input, write) = signal_local(0);
+        let inner = Memo::new(move || match input.get() {
+            1 => panic!("invalid input"),
+            n => n,
+        });
+        let outer = Memo::new(move || inner.get());
+        let checked = outer.clone();
+        let _first = RenderEffect::new_unwrapped(move || checked.get());
+        let (prefix, set_prefix) = signal_local(false);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        let _second = RenderEffect::new_unwrapped(move || {
+            let result = if prefix.get() && skip { 7 } else { outer.get() };
+            log.borrow_mut()
+                .push((result, current_trigger() == Trigger::External));
+        });
+
+        write.set(1);
+        assert!(std::panic::catch_unwind(flush).is_err());
+        write.set(0);
+        assert!(!flush());
+        with_trigger(Trigger::HoverFeedback, || {
+            if prefix_first {
+                set_prefix.set(true);
+            }
+            write.set(12);
+            if !prefix_first {
+                set_prefix.set(true);
+            }
+        });
+        assert!(flush());
+        assert_eq!(
+            *seen.borrow(),
+            [(0, true), (if skip { 7 } else { 12 }, !skip)]
+        );
+    }
+}

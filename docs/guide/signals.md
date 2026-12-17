@@ -83,6 +83,16 @@ let summary = label(move || format!("{} matches", counted.get()));
 
 Use a memo when several bindings read the same derived value, or when an expensive computation should only run when its inputs really changed.
 
+## If a binding panics
+
+Treat a panic in a memo or binding as a programming error. It escapes `reactive::flush`, and writes and other side effects stay in place. If you catch it outside the flush on a build that unwinds, correct the input or disable the branch before continuing. A failed memo stays dirty, so the next read or flush can panic again.
+
+A binding interrupted while checking its inputs goes behind the other queued bindings for the next flush. A body that already started keeps any new wakes and stays subscribed to the tracked inputs it reached. The panic itself does not replay the body.
+
+Writing a corrected input can request a frame again, even through nested memos. The usual branch checks still apply. Equal results skip bindings that already received the value. A binding whose tracked read never returned can run on its next wake even if the result equals the old value. This recovery assumes pure, acyclic memos and wake callbacks that just request a frame.
+
+When a memo or binding unwinds while running or checking its inputs, Smudge treats its next run as an external update, whatever woke it. This skips special handling for hover feedback once so that a geometry change cannot be hidden. A check that finds no change leaves this rule in place until the body runs.
+
 ## Keeping state in a struct
 
 When several closures use the same group of signals, collect them in a struct and derive `Clone`. Create the state once when you build the form, then clone it once for each `move` closure that needs it. A clone shares the signal handles, not a frozen copy of the current values.
