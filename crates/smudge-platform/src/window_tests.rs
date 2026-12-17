@@ -647,3 +647,1151 @@ fn first_multi_region_coverage_is_counted_after_the_script_endpoint() {
     assert_eq!(handle.raster_pixels(), Some(6));
     assert!(script.finished);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+mod pointer_focus {
+    use smudge_core::geometry::Point;
+    use smudge_core::input::{InputEvent, PointerButton};
+    use smudge_core::semantics::Role;
+    use smudge_core::widget::panel;
+    use smudge_test::Harness;
+
+    #[cfg(feature = "a11y")]
+    use smudge_a11y::Projection;
+
+    #[cfg(feature = "a11y")]
+    use super::super::{A11yDelivery, A11yWork};
+
+    fn press(window: &mut Harness) {
+        window.event(InputEvent::PointerDown {
+            position: Point { x: 5.0, y: 5.0 },
+            button: PointerButton::Primary,
+        });
+    }
+
+    #[cfg(feature = "a11y")]
+    fn animation() -> impl smudge_core::element::IntoElement {
+        use smudge_widgets::{CanvasExt, canvas};
+        canvas(|_| {})
+            .animate(true)
+            .size(smudge_core::geometry::Size::new(10.0, 20.0))
+    }
+
+    #[cfg(feature = "a11y")]
+    struct Reader {
+        delivery: A11yDelivery,
+        projection: Projection,
+    }
+
+    #[cfg(feature = "a11y")]
+    impl Reader {
+        fn new(window: &mut Harness) -> Self {
+            Self {
+                delivery: A11yDelivery::activate(window.app()),
+                projection: Projection::new("Test"),
+            }
+        }
+
+        fn before_wait(&mut self, window: &mut Harness) -> A11yWork {
+            let woke = window.woken();
+            self.delivery.work(window.app(), woke, true, false)
+        }
+
+        fn publish(&mut self, window: &mut Harness) -> Option<accesskit::TreeUpdate> {
+            let woke = window.woken();
+            let size = window.app().surface_size();
+            self.delivery
+                .update(&mut self.projection, window.app(), size, 1.0, woke)
+        }
+
+        fn after_frame(&mut self, window: &mut Harness) -> Option<accesskit::TreeUpdate> {
+            let woke = window.woken();
+            let driven = window.app().has_tick() || window.app().is_animating();
+            if self.delivery.work(window.app(), woke, false, driven) == A11yWork::Publish {
+                self.publish(window)
+            } else {
+                None
+            }
+        }
+    }
+
+    #[cfg(feature = "a11y")]
+    fn activate(window: &mut Harness) -> (Reader, accesskit::TreeUpdate) {
+        window.settle();
+        let mut reader = Reader::new(window);
+        assert_eq!(reader.before_wait(window), A11yWork::Publish);
+        let initial = reader.publish(window).expect("the initial tree");
+        (reader, initial)
+    }
+
+    #[cfg(feature = "a11y")]
+    fn focused(window: &mut Harness) -> accesskit::NodeId {
+        let button = window
+            .app()
+            .focused()
+            .expect("the press focuses the button");
+        accesskit::NodeId(button.as_u64())
+    }
+
+    #[test]
+    fn pointer_focus_without_a_reader_leaves_the_window_idle() {
+        let mut window = Harness::new(20.0, 20.0, 1.0, || panel().focusable().role(Role::Button));
+        window.settle();
+        let _ = window.app().take_a11y_changes();
+        press(&mut window);
+
+        assert!(window.app().focused().is_some());
+        assert!(window.app().has_a11y_changes());
+        #[cfg(feature = "a11y")]
+        assert_eq!(
+            A11yDelivery::default().work(window.app(), false, true, false),
+            A11yWork::Idle
+        );
+        assert_eq!(window.settle(), 0);
+    }
+
+    #[cfg(feature = "a11y")]
+    #[test]
+    fn pointer_focus_reaches_the_reader_once_without_a_redraw() {
+        let mut window = Harness::new(20.0, 20.0, 1.0, || panel().focusable().role(Role::Button));
+        let (mut reader, initial) = activate(&mut window);
+        let button = initial
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == accesskit::Role::Button)
+            .expect("the button is in the initial tree")
+            .0;
+        assert_ne!(initial.focus, button);
+        press(&mut window);
+
+        assert_eq!(reader.before_wait(&mut window), A11yWork::Publish);
+        let update = reader.publish(&mut window).expect("the focus update");
+        assert_eq!(update.focus, button);
+        assert!(update.nodes.is_empty());
+        assert_eq!(reader.before_wait(&mut window), A11yWork::Idle);
+        assert_eq!(window.settle(), 0);
+    }
+
+    #[cfg(feature = "a11y")]
+    #[test]
+    fn pointer_focus_with_paint_waits_for_the_frame() {
+        let mut window = Harness::new(20.0, 20.0, 1.0, || {
+            panel()
+                .focusable()
+                .role(Role::Button)
+                .pressed(|style| style.background(smudge_core::geometry::Color::BLACK))
+        });
+        let (mut reader, _) = activate(&mut window);
+        press(&mut window);
+
+        let button = focused(&mut window);
+        assert!(window.app().needs_frame());
+        assert_eq!(reader.before_wait(&mut window), A11yWork::Redraw);
+        assert!(!window.frame().damage.is_empty());
+        let update = reader.after_frame(&mut window).expect("the focus update");
+        assert_eq!(update.focus, button);
+        assert_eq!(reader.before_wait(&mut window), A11yWork::Idle);
+        assert_eq!(window.settle(), 0);
+    }
+
+    #[cfg(feature = "a11y")]
+    #[test]
+    fn pointer_focus_that_hides_the_control_waits_for_its_binding() {
+        use smudge_core::reactive::{RwSignal, prelude::*};
+
+        let mut window = Harness::new(20.0, 20.0, 1.0, || {
+            let hidden = RwSignal::new(false);
+            let read = hidden.clone();
+            panel()
+                .focusable()
+                .role(Role::Button)
+                .hidden(move || read.get())
+                .on_focus(move |focused| {
+                    if focused {
+                        hidden.set(true);
+                        smudge_core::window::set_title("Hidden");
+                    }
+                })
+        });
+        let (mut reader, initial) = activate(&mut window);
+        press(&mut window);
+
+        assert!(window.app().focused().is_some());
+        assert!(window.woken());
+        assert!(!window.app().needs_frame());
+        let title = window
+            .app()
+            .take_window_title()
+            .expect("focus sets the title");
+        reader.projection.set_title(title);
+        reader.delivery.full = true;
+        assert_eq!(reader.before_wait(&mut window), A11yWork::Idle);
+        window.frame();
+        let update = reader.after_frame(&mut window).expect("a full update");
+        assert_eq!(update.focus, initial.focus);
+        assert!(
+            update
+                .nodes
+                .iter()
+                .any(|(id, node)| *id == initial.focus && node.label() == Some("Hidden"))
+        );
+        assert_eq!(reader.before_wait(&mut window), A11yWork::Idle);
+        assert_eq!(window.settle(), 0);
+    }
+
+    #[cfg(feature = "a11y")]
+    #[test]
+    fn a_window_drag_releases_the_press_before_publishing_focus() {
+        for active in [false, true] {
+            let mut window = Harness::new(20.0, 20.0, 1.0, || {
+                panel()
+                    .focusable()
+                    .role(Role::Button)
+                    .on_pointer_down(|_| smudge_core::window::start_move())
+            });
+            window.settle();
+            let mut reader = Reader::new(&mut window);
+            if active {
+                reader.publish(&mut window).expect("the initial tree");
+            } else {
+                reader.delivery = A11yDelivery::default();
+            }
+            press(&mut window);
+            assert!(matches!(
+                window.app().take_window_commands().as_slice(),
+                [smudge_core::window::WindowCommand::Move]
+            ));
+            let button = focused(&mut window);
+            assert!(!window.woken() && !window.app().needs_frame());
+
+            window.app().release_press();
+            assert!(!window.woken());
+            assert!(window.app().needs_frame());
+            if !active {
+                assert_eq!(reader.before_wait(&mut window), A11yWork::Idle);
+                continue;
+            }
+            assert_eq!(reader.before_wait(&mut window), A11yWork::Redraw);
+            window.frame();
+            assert_eq!(
+                reader
+                    .after_frame(&mut window)
+                    .expect("the focus update")
+                    .focus,
+                button
+            );
+            assert_eq!(window.settle(), 0);
+        }
+    }
+
+    #[cfg(feature = "a11y")]
+    #[test]
+    fn cancelling_a_window_drag_can_change_the_title_without_moving_focus() {
+        let mut window = Harness::new(20.0, 20.0, 1.0, || {
+            panel()
+                .on_pointer_down(|_| smudge_core::window::start_move())
+                .on_pointer_cancel(|| smudge_core::window::set_title("Moving"))
+        });
+        let (mut reader, initial) = activate(&mut window);
+        press(&mut window);
+        assert!(!window.app().has_a11y_changes());
+        assert!(!window.woken() && !window.app().needs_frame());
+        window.app().release_press();
+        let title = window
+            .app()
+            .take_window_title()
+            .expect("the cancellation sets a title");
+        reader.projection.set_title(title);
+        reader.delivery.full = true;
+        assert!(window.app().needs_frame());
+        assert_eq!(reader.before_wait(&mut window), A11yWork::Redraw);
+        window.frame();
+        let update = reader.after_frame(&mut window).expect("a full update");
+        assert_eq!(update.focus, initial.focus);
+        assert!(
+            update
+                .nodes
+                .iter()
+                .any(|(id, node)| *id == initial.focus && node.label() == Some("Moving"))
+        );
+        assert_eq!(reader.before_wait(&mut window), A11yWork::Idle);
+        assert_eq!(window.settle(), 0);
+    }
+
+    #[cfg(feature = "a11y")]
+    fn withdrawing_button() -> impl smudge_core::element::IntoElement {
+        use smudge_core::element::Element;
+        use smudge_core::paint::PaintOp;
+        use smudge_core::reactive::{RwSignal, prelude::*};
+        use smudge_core::widget::{PaintCx, Widget};
+
+        struct HideOnPress(RwSignal<bool>);
+
+        impl Widget for HideOnPress {
+            fn paint(&self, cx: &PaintCx<'_>, _: &mut Vec<PaintOp>) {
+                if cx.style.paint.background.is_some() {
+                    self.0.set(true);
+                }
+            }
+        }
+
+        let hidden = RwSignal::new(false);
+        Element::new(HideOnPress(hidden.clone()))
+            .width(smudge_core::style::px(10.0))
+            .height(smudge_core::style::px(20.0))
+            .focusable()
+            .role(Role::Button)
+            .hidden(move || hidden.get())
+            .pressed(|style| style.background(smudge_core::geometry::Color::BLACK))
+    }
+
+    #[cfg(feature = "a11y")]
+    #[test]
+    fn a_binding_woken_during_paint_withdraws_focus_before_publication() {
+        let mut window = Harness::new(20.0, 20.0, 1.0, withdrawing_button);
+        let (mut reader, initial) = activate(&mut window);
+        press(&mut window);
+        assert!(window.app().needs_frame());
+        window.frame();
+        assert!(window.app().focused().is_some());
+        assert!(window.woken());
+        assert!(reader.after_frame(&mut window).is_none());
+        window.frame();
+        assert_eq!(
+            reader
+                .after_frame(&mut window)
+                .expect("the focus update")
+                .focus,
+            initial.focus
+        );
+        assert_eq!(reader.before_wait(&mut window), A11yWork::Idle);
+        assert_eq!(window.settle(), 0);
+    }
+
+    #[cfg(feature = "a11y")]
+    #[test]
+    fn pointer_focus_is_published_while_the_press_animation_runs() {
+        use smudge_core::animation::Spring;
+        use smudge_core::geometry::Color;
+
+        let mut window = Harness::new(20.0, 20.0, 1.0, || {
+            panel()
+                .focusable()
+                .role(Role::Button)
+                .background(Color::WHITE)
+                .pressed(|style| style.background(Color::BLACK))
+                .transition(Spring::SMOOTH)
+        });
+        let (mut reader, _) = activate(&mut window);
+        press(&mut window);
+        assert!(window.app().needs_frame());
+        window.frame();
+        assert!(window.app().is_animating());
+        let button = focused(&mut window);
+        assert_eq!(
+            reader
+                .after_frame(&mut window)
+                .expect("the focus update")
+                .focus,
+            button
+        );
+        assert_eq!(reader.before_wait(&mut window), A11yWork::Idle);
+    }
+
+    #[cfg(feature = "a11y")]
+    #[test]
+    fn messages_for_the_next_tick_do_not_delay_the_initial_tree_or_focus() {
+        use smudge_core::channel::channel;
+
+        let mut sender = None;
+        let mut window = Harness::new(20.0, 20.0, 1.0, || {
+            sender = Some(channel(|()| {}));
+            panel().focusable().role(Role::Button)
+        });
+        let sender = sender.expect("the channel was mounted");
+        window
+            .app()
+            .set_tick(move |_| sender.send(()).expect("the channel is open"));
+        let mut reader = Reader::new(&mut window);
+        window.frame();
+        assert!(window.app().needs_frame());
+        let initial = reader.after_frame(&mut window).expect("a full update");
+        press(&mut window);
+        let button = focused(&mut window);
+        assert_ne!(initial.focus, button);
+        assert!(initial.nodes.iter().any(|(id, _)| *id == button));
+
+        assert!(window.frame().damage.is_empty());
+        assert!(window.app().needs_frame());
+        assert_eq!(
+            reader
+                .after_frame(&mut window)
+                .expect("the focus update")
+                .focus,
+            button
+        );
+        for _ in 0..3 {
+            assert!(window.frame().damage.is_empty());
+            assert!(window.app().needs_frame());
+            assert!(reader.after_frame(&mut window).is_none());
+            assert_eq!(reader.before_wait(&mut window), A11yWork::Idle);
+        }
+    }
+
+    #[cfg(feature = "a11y")]
+    #[test]
+    fn recurring_paint_wakes_deliver_the_tree_and_one_focus_transition() {
+        use smudge_core::reactive::{RwSignal, prelude::*};
+        use smudge_core::style::px;
+        use smudge_widgets::scroll;
+        use std::time::Duration;
+
+        for resizing in [true, false] {
+            let tall = RwSignal::new(false);
+            let read = tall.clone();
+            let mut window = Harness::new(20.0, 20.0, 1.0, || {
+                let row = panel().row().child(
+                    panel()
+                        .width(px(10.0))
+                        .height(px(20.0))
+                        .focusable()
+                        .role(Role::Button),
+                );
+                if resizing {
+                    row.child(
+                        scroll(panel().height(px(40.0)))
+                            .width(px(10.0))
+                            .height(move || px(if read.get() { 15.0 } else { 10.0 })),
+                    )
+                } else {
+                    row.child(animation())
+                }
+            });
+            if resizing {
+                window
+                    .app()
+                    .set_tick(move |_| tall.update(|value| *value = !*value));
+            }
+            let mut reader = Reader::new(&mut window);
+            let mut button = None;
+            let mut root = None;
+            for frame in 0..7 {
+                if frame == 2 {
+                    press(&mut window);
+                    button = Some(focused(&mut window));
+                }
+                window.advance(Duration::from_millis(16));
+                assert!(window.woken(), "resizing={resizing}, frame={frame}");
+                let update = reader.after_frame(&mut window);
+                if frame == 0 || frame == 3 || resizing {
+                    let update = update.expect("the tree or focus changed");
+                    if frame == 0 {
+                        root = Some(update.tree.expect("the first tree is full").root);
+                    }
+                    assert_eq!(Some(update.focus), if frame >= 3 { button } else { root });
+                } else {
+                    assert!(update.is_none());
+                }
+                assert_eq!(reader.before_wait(&mut window), A11yWork::Idle);
+            }
+        }
+    }
+
+    #[cfg(feature = "a11y")]
+    #[test]
+    fn a_fresh_press_cannot_use_confirmation_from_an_earlier_animation_frame() {
+        use std::time::Duration;
+
+        let mut window = Harness::new(20.0, 20.0, 1.0, || {
+            panel().row().child(withdrawing_button()).child(animation())
+        });
+        let mut reader = Reader::new(&mut window);
+        let step = Duration::from_millis(16);
+        window.advance(step);
+        assert!(window.woken());
+        let initial = reader.after_frame(&mut window).expect("the initial tree");
+        let root = initial.tree.expect("the first update is full").root;
+        assert_eq!(initial.focus, root);
+        press(&mut window);
+        window.advance(step);
+        let button = focused(&mut window);
+        assert!(window.woken());
+        assert!(reader.after_frame(&mut window).is_none());
+        assert_eq!(reader.before_wait(&mut window), A11yWork::Idle);
+        window.advance(step);
+        assert!(window.app().focused().is_none());
+        assert!(window.woken());
+        let update = reader
+            .after_frame(&mut window)
+            .expect("the button was withdrawn");
+        assert_eq!(update.focus, root);
+        assert!(
+            update
+                .nodes
+                .iter()
+                .any(|(id, node)| *id == root && !node.children().contains(&button))
+        );
+        window.advance(step);
+        assert!(reader.after_frame(&mut window).is_none());
+    }
+
+    #[cfg(feature = "a11y")]
+    #[test]
+    fn confirmation_belongs_to_one_reader_and_one_indexed_stop() {
+        use smudge_core::input::Key;
+        use smudge_text::{Span, rich_text};
+        use std::rc::Rc;
+        use std::time::Duration;
+
+        let mut window = Harness::new(100.0, 40.0, 1.0, || {
+            panel()
+                .row()
+                .child(rich_text(Rc::from([
+                    Span::link("One", || {}),
+                    Span::link("Two", || {}),
+                ])))
+                .child(animation())
+        });
+        let mut reader = Reader::new(&mut window);
+        let step = Duration::from_millis(16);
+        window.advance(step);
+        let initial = reader.after_frame(&mut window).expect("the initial tree");
+        let mut last = initial.focus;
+        for (reactivate, stop) in [(false, 0), (false, 1), (true, 1)] {
+            let revision = window.app().focus_revision();
+            if reactivate {
+                reader.delivery = A11yDelivery::default();
+                window.advance(step);
+                assert!(reader.after_frame(&mut window).is_none());
+                reader.delivery = A11yDelivery::activate(window.app());
+            } else {
+                window.press_key(Key::Tab);
+            }
+            window.advance(step);
+            assert!(window.woken());
+            let first = reader.after_frame(&mut window);
+            if reactivate {
+                let update = first.expect("reactivation rebuilds the tree");
+                assert_eq!(update.focus, update.tree.expect("a full tree").root);
+            } else if let Some(update) = first {
+                assert_eq!(update.focus, last);
+            }
+            window.advance(step);
+            assert!(window.woken());
+            let update = reader
+                .after_frame(&mut window)
+                .expect("the stop was confirmed");
+            assert_eq!(
+                reader
+                    .projection
+                    .link_target(update.focus)
+                    .map(|(_, index)| index),
+                Some(stop)
+            );
+            last = update.focus;
+            assert_eq!(window.app().focus_revision() != revision, !reactivate);
+            let (owner, index) = window.app().focused_stop().expect("the link has focus");
+            let revision = window.app().focus_revision();
+            assert!(window.app().request_focus_stop(owner, index));
+            assert_eq!(window.app().focus_revision(), revision);
+        }
+        let revision = window.app().focus_revision();
+        window.app().remount(panel);
+        assert!(window.app().focused().is_none());
+        assert_ne!(window.app().focus_revision(), revision);
+    }
+
+    #[cfg(feature = "a11y")]
+    #[test]
+    fn two_paint_wakes_withdraw_the_button_before_its_focus_can_be_sent() {
+        use smudge_core::element::Element;
+        use smudge_core::paint::PaintOp;
+        use smudge_core::reactive::{RwSignal, prelude::*};
+        use smudge_core::style::px;
+        use smudge_core::widget::{PaintCx, Widget};
+        use std::time::Duration;
+
+        struct Withdraw {
+            opacity_only: bool,
+            wide: RwSignal<bool>,
+            hidden: RwSignal<bool>,
+        }
+        impl Widget for Withdraw {
+            fn paint(&self, cx: &PaintCx<'_>, _: &mut Vec<PaintOp>) {
+                if cx.style.paint.background.is_some() {
+                    let original = if self.opacity_only {
+                        cx.style.paint.opacity == 1.0
+                    } else {
+                        cx.rect.width() == 10.0
+                    };
+                    if original {
+                        self.wide.set(true);
+                    } else {
+                        self.hidden.set(true);
+                    }
+                }
+            }
+        }
+        for (animated, opacity_only, revisit) in [
+            (true, false, true),
+            (true, true, false),
+            (true, false, false),
+            (false, false, false),
+        ] {
+            let mut window = Harness::new(60.0, 20.0, 1.0, || {
+                let wide = RwSignal::new(false);
+                let hidden = RwSignal::new(false);
+                let opacity = wide.clone();
+                let button = Element::new(Withdraw {
+                    opacity_only,
+                    wide: wide.clone(),
+                    hidden: hidden.clone(),
+                })
+                .opacity(move || {
+                    if opacity_only && opacity.get() {
+                        0.5
+                    } else {
+                        1.0
+                    }
+                })
+                .width(move || {
+                    px(if !opacity_only && wide.get() {
+                        15.0
+                    } else {
+                        10.0
+                    })
+                })
+                .height(px(20.0))
+                .focusable()
+                .role(Role::Button)
+                .hidden(move || hidden.get())
+                .pressed(|s| s.background(smudge_core::geometry::Color::BLACK));
+                let row = panel().row().child(button);
+                let row = if revisit {
+                    row.child(
+                        panel()
+                            .focusable()
+                            .role(Role::Button)
+                            .width(px(10.0))
+                            .height(px(20.0)),
+                    )
+                } else {
+                    row
+                };
+                if animated {
+                    row.child(animation())
+                } else {
+                    row
+                }
+            });
+            let step = Duration::from_millis(16);
+            let mut reader = Reader::new(&mut window);
+            let mut root = None;
+            for _ in 0..2 {
+                window.advance(step);
+                if let Some(update) = reader.after_frame(&mut window) {
+                    root = Some(update.focus);
+                }
+            }
+            let root = root.expect("the initial tree reaches the reader");
+            if revisit {
+                window.press_key(smudge_core::input::Key::Tab);
+                let first = focused(&mut window);
+                window.advance(step);
+                assert!(reader.after_frame(&mut window).is_none());
+                window.press_key(smudge_core::input::Key::Tab);
+                assert_ne!(focused(&mut window), first);
+            }
+            press(&mut window);
+            let button = focused(&mut window);
+            let mut withdrawn = false;
+            for frame in 0..4 {
+                window.advance(step);
+                if frame < 2 {
+                    assert!(window.woken());
+                    assert_eq!(focused(&mut window), button);
+                }
+                if let Some(update) = reader.after_frame(&mut window) {
+                    assert!(animated || frame >= 2, "idle bindings must settle first");
+                    assert_eq!(
+                        update.focus, root,
+                        "animated={animated}, revisit={revisit}, frame={frame}"
+                    );
+                    withdrawn |= update
+                        .nodes
+                        .iter()
+                        .any(|(id, node)| *id == root && !node.children().contains(&button));
+                }
+            }
+            assert!(window.app().focused().is_none());
+            assert!(withdrawn);
+        }
+    }
+
+    #[cfg(feature = "a11y")]
+    #[test]
+    fn rapid_focus_changes_keep_the_tree_and_announcements_available() {
+        use smudge_core::semantics::{Announcer, Politeness};
+        use smudge_core::style::px;
+        use std::time::Duration;
+
+        let announcer = Announcer::new();
+        let mut window = Harness::new(60.0, 20.0, 1.0, || {
+            let button = || {
+                panel()
+                    .focusable()
+                    .role(Role::Button)
+                    .width(px(20.0))
+                    .height(px(20.0))
+            };
+            panel()
+                .row()
+                .announcer(&announcer)
+                .child(button())
+                .child(button())
+                .child(animation())
+        });
+        let step = Duration::from_millis(16);
+        let mut reader = Reader::new(&mut window);
+        let mut root = None;
+        let mut messages = 0;
+        for frame in 0..6 {
+            if frame > 0 {
+                window.click(Point {
+                    x: if frame % 2 == 0 { 5.0 } else { 25.0 },
+                    y: 5.0,
+                });
+                announcer.announce("Saved", Politeness::Polite);
+            }
+            window.advance(step);
+            assert!(window.woken());
+            if let Some(update) = reader.after_frame(&mut window) {
+                let root = root.get_or_insert_with(|| {
+                    update.tree.as_ref().expect("the first update is full").root
+                });
+                assert_eq!(update.focus, *root);
+                messages += update
+                    .nodes
+                    .iter()
+                    .filter(|(_, node)| {
+                        node.role() == accesskit::Role::Status && node.label() == Some("Saved")
+                    })
+                    .count();
+            }
+            if frame >= 1 {
+                assert!(root.is_some(), "the initial tree was withheld");
+                assert_eq!(messages, frame);
+            }
+        }
+        assert!(!window.app().has_a11y_changes());
+        let button = focused(&mut window);
+        window.advance(step);
+        let update = reader
+            .after_frame(&mut window)
+            .expect("focus still needs confirmation");
+        assert_eq!(update.focus, button);
+        assert!(update.nodes.is_empty());
+        window.advance(step);
+        assert!(reader.after_frame(&mut window).is_none());
+    }
+
+    #[cfg(feature = "a11y")]
+    #[test]
+    fn a_moving_target_takes_focus_without_reusing_a_hidden_or_disabled_link() {
+        use smudge_core::input::Key;
+        use smudge_core::reactive::{RwSignal, prelude::*};
+        use smudge_core::style::px;
+        use smudge_text::{Span, rich_text};
+        use std::rc::Rc;
+        use std::time::Duration;
+
+        for remove in [true, false] {
+            let withdrawn = RwSignal::new(false);
+            let read = withdrawn.clone();
+            let width = RwSignal::new(20.0);
+            let size = width.clone();
+            let mut window = Harness::new(120.0, 40.0, 1.0, || {
+                let link = rich_text(Rc::from([Span::link("First", || {})]));
+                let link = if remove {
+                    link.hidden(move || read.get())
+                } else {
+                    link.disabled(move || read.get())
+                };
+                panel()
+                    .row()
+                    .child(link)
+                    .child(
+                        panel()
+                            .width(move || px(size.get()))
+                            .height(px(20.0))
+                            .role(Role::Button)
+                            .focusable(),
+                    )
+                    .child(animation())
+            });
+            let step = Duration::from_millis(16);
+            let mut reader = Reader::new(&mut window);
+            window.advance(step);
+            let root = reader.after_frame(&mut window).expect("initial tree").focus;
+            window.press_key(Key::Tab);
+            window.advance(step);
+            let _ = reader.after_frame(&mut window);
+            window.advance(step);
+            let link = reader
+                .after_frame(&mut window)
+                .expect("confirmed link")
+                .focus;
+            assert!(reader.projection.link_target(link).is_some());
+            window.press_key(Key::Tab);
+            let button = focused(&mut window);
+            withdrawn.set(true);
+            for frame in 0..5 {
+                reader.delivery.full = frame == 1;
+                width.set(21.0 + frame as f32);
+                window.advance(step);
+                assert!(window.woken());
+                let update = reader.after_frame(&mut window).expect("changing bounds");
+                assert_eq!(reader.projection.link_target(link).is_none(), remove);
+                assert_eq!(update.tree.is_some(), frame == 1);
+                assert_eq!(update.focus, if frame < 2 { root } else { button });
+            }
+        }
+    }
+
+    #[cfg(feature = "a11y")]
+    #[test]
+    fn recurring_channel_resizes_deliver_the_tree_announcements_and_focus() {
+        use smudge_core::channel::{UiSender, channel};
+        use smudge_core::reactive::{RwSignal, prelude::*};
+        use smudge_core::semantics::{Announcer, Politeness};
+        use smudge_core::style::px;
+        use smudge_widgets::scroll;
+        use std::cell::OnceCell;
+        use std::rc::Rc;
+
+        let sender = Rc::new(OnceCell::<UiSender<u32>>::new());
+        let next = sender.clone();
+        let announcer = Announcer::new();
+        let mut window = Harness::new(40.0, 20.0, 1.0, || {
+            let tall = RwSignal::new(false);
+            let read = tall.clone();
+            let tx = channel(move |remaining| {
+                tall.update(|value| *value = !*value);
+                if remaining > 1 {
+                    next.get()
+                        .expect("the channel is mounted")
+                        .send(remaining - 1)
+                        .expect("the view is alive");
+                }
+            });
+            assert!(sender.set(tx).is_ok());
+            panel()
+                .row()
+                .announcer(&announcer)
+                .child(
+                    panel()
+                        .focusable()
+                        .role(Role::Button)
+                        .width(px(20.0))
+                        .height(px(20.0)),
+                )
+                .child(
+                    scroll(panel().height(px(40.0)))
+                        .width(px(20.0))
+                        .height(move || px(if read.get() { 15.0 } else { 10.0 })),
+                )
+        });
+        sender
+            .get()
+            .expect("the channel is mounted")
+            .send(10)
+            .expect("the view is alive");
+        let mut reader = Reader::new(&mut window);
+        let mut root = None;
+        let mut transitions = Vec::new();
+        let mut button = None;
+        let mut announcements = 0;
+        for frame in 0..10 {
+            if frame == 4 {
+                press(&mut window);
+                button = Some(focused(&mut window));
+                announcer.announce("Saved", Politeness::Polite);
+            }
+            window.frame();
+            assert!(window.woken());
+            assert!(!window.app().is_animating() && !window.app().has_tick());
+            if let Some(update) = reader.after_frame(&mut window) {
+                if let Some(tree) = update.tree {
+                    assert!(root.replace(tree.root).is_none());
+                }
+                if transitions.last() != Some(&update.focus) {
+                    transitions.push(update.focus);
+                }
+                announcements += update
+                    .nodes
+                    .iter()
+                    .filter(|(_, node)| {
+                        node.role() == accesskit::Role::Status && node.label() == Some("Saved")
+                    })
+                    .count();
+            }
+            assert_eq!(reader.before_wait(&mut window), A11yWork::Idle);
+            if frame >= 2 {
+                assert!(
+                    root.is_some(),
+                    "the initial tree must arrive while resizes continue"
+                );
+            }
+        }
+        assert_eq!(announcements, 1);
+        assert_eq!(
+            transitions,
+            [root.expect("window"), button.expect("pressed button")]
+        );
+        window.frame();
+        assert!(!window.woken());
+        assert!(reader.after_frame(&mut window).is_none());
+
+        sender
+            .get()
+            .expect("the channel is mounted")
+            .send(1)
+            .expect("the view is alive");
+        window.frame();
+        assert!(window.woken());
+        assert!(reader.after_frame(&mut window).is_none());
+        window.frame();
+        assert!(!window.woken());
+        let update = reader
+            .after_frame(&mut window)
+            .expect("the isolated resize settled");
+        assert_eq!(Some(update.focus), button);
+        assert_eq!(window.settle(), 0);
+    }
+
+    #[cfg(feature = "a11y")]
+    #[test]
+    fn activation_during_a_paint_wake_sends_the_initial_tree_on_the_first_frame() {
+        let mut window = Harness::new(20.0, 20.0, 1.0, withdrawing_button);
+        window.settle();
+        let mut reader = Reader::new(&mut window);
+        press(&mut window);
+        window.frame();
+        assert!(window.woken());
+        assert!(window.app().focused().is_some());
+        let first = reader
+            .after_frame(&mut window)
+            .expect("a reader needs the initial tree");
+        assert_eq!(
+            first.focus,
+            first.tree.expect("the first update is full").root
+        );
+        window.frame();
+        assert!(window.app().focused().is_none());
+        let next = reader
+            .after_frame(&mut window)
+            .expect("the button was withdrawn");
+        assert_eq!(next.focus, first.focus);
+    }
+
+    #[cfg(feature = "a11y")]
+    #[test]
+    fn a_reader_replacing_another_during_delivery_gets_a_fresh_full_tree() {
+        use accesskit::{Action, ActionRequest, TreeId};
+        use accesskit_winit::WindowEvent;
+        use smudge_core::semantics::{Announcer, Politeness};
+        use std::cell::Cell;
+        use std::rc::Rc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let generation = AtomicUsize::new(0);
+        let message = Announcer::new();
+        let calls = Rc::new(Cell::new(0));
+        let clicked = calls.clone();
+        let mut window = Harness::new(20.0, 20.0, 1.0, || {
+            panel()
+                .announcer(&message)
+                .focusable()
+                .role(Role::Button)
+                .on_press(move || clicked.set(clicked.get() + 1))
+        });
+        let (mut reader, initial) = activate(&mut window);
+        press(&mut window);
+        let button = focused(&mut window);
+        let prepared = reader.publish(&mut window).expect("focus-only update");
+        assert!(prepared.tree.is_none() && prepared.nodes.is_empty());
+        message.announce("Old", Politeness::Polite);
+        window.frame();
+        generation.fetch_add(1, Ordering::AcqRel);
+        let accepted = reader.delivery.accept(
+            &generation,
+            prepared,
+            &mut reader.projection,
+            window.app(),
+            ((20, 20), 1.0),
+            false,
+        );
+        assert_eq!(
+            accepted
+                .tree
+                .expect("the replacement needs a full tree")
+                .root,
+            initial.focus
+        );
+        assert!(accepted.nodes.iter().any(|(id, _)| *id == button));
+        assert!(
+            accepted
+                .nodes
+                .iter()
+                .all(|(_, node)| node.role() != accesskit::Role::Status)
+        );
+        assert_eq!(accepted.focus, button);
+
+        let action = || {
+            WindowEvent::ActionRequested(ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node: button,
+                data: None,
+            })
+        };
+        message.announce("New", Politeness::Polite);
+        window.frame();
+        for (reader_id, event) in [
+            (0, WindowEvent::AccessibilityDeactivated),
+            (0, action()),
+            (1, WindowEvent::InitialTreeRequested),
+            (1, action()),
+        ] {
+            reader.delivery.event(
+                window.app(),
+                &reader.projection,
+                &generation,
+                reader_id,
+                event,
+            );
+        }
+        assert_eq!(calls.get(), 1);
+        let fresh = reader
+            .after_frame(&mut window)
+            .expect("the replacement's announcement");
+        assert!(fresh.tree.is_none());
+        assert!(
+            fresh
+                .nodes
+                .iter()
+                .any(|(_, node)| node.role() == accesskit::Role::Status
+                    && node.label() == Some("New"))
+        );
+        assert!(reader.after_frame(&mut window).is_none());
+
+        generation.fetch_add(1, Ordering::AcqRel);
+        assert!(reader.delivery.event(
+            window.app(),
+            &reader.projection,
+            &generation,
+            2,
+            WindowEvent::InitialTreeRequested
+        ));
+        let again = reader
+            .publish(&mut window)
+            .expect("each activation needs a full tree");
+        assert!(again.tree.is_some());
+        assert_eq!(again.focus, button);
+    }
+
+    #[cfg(feature = "a11y")]
+    #[test]
+    fn a_link_losing_its_indexed_stop_cannot_keep_fallback_focus() {
+        use smudge_core::element::Element;
+        use smudge_core::geometry::Rect;
+        use smudge_core::input::Key;
+        use smudge_core::paint::PaintOp;
+        use smudge_core::reactive::{RwSignal, prelude::*};
+        use smudge_core::semantics::{Semantics, TextRun};
+        use smudge_core::style::px;
+        use smudge_core::tree::Dirty;
+        use smudge_core::widget::{PaintCx, Widget};
+        use std::time::Duration;
+        struct Link(bool);
+        struct Change;
+        impl Widget for Link {
+            fn paint(&self, _: &PaintCx<'_>, _: &mut Vec<PaintOp>) {}
+            fn focus_stops(&self) -> usize {
+                usize::from(self.0)
+            }
+            fn semantics(&self) -> Option<Semantics> {
+                Some(Semantics {
+                    links: std::iter::once(0..1).collect(),
+                    text_runs: vec![TextRun {
+                        start: 0,
+                        text: "A".to_owned(),
+                        character_lengths: vec![1],
+                        word_starts: vec![0],
+                        character_positions: vec![0.0],
+                        character_widths: vec![8.0],
+                        bounds: Rect::new(0.0, 0.0, 8.0, 10.0),
+                        right_to_left: false,
+                        continues_line: false,
+                    }],
+                    ..Semantics::new(Role::Label)
+                })
+            }
+        }
+        let enabled = RwSignal::new(true);
+        let read = enabled.clone();
+        let mut window = Harness::new(60.0, 20.0, 1.0, || {
+            panel()
+                .row()
+                .child(
+                    Element::new(Link(true))
+                        .width(px(20.0))
+                        .height(px(20.0))
+                        .bind(
+                            Change,
+                            move || read.get(),
+                            |link, enabled| {
+                                link.0 = enabled;
+                                Dirty::Paint
+                            },
+                        ),
+                )
+                .child(
+                    panel()
+                        .focusable()
+                        .role(Role::Button)
+                        .width(px(20.0))
+                        .height(px(20.0)),
+                )
+                .child(animation())
+        });
+        let mut reader = Reader::new(&mut window);
+        let step = Duration::from_millis(16);
+        window.advance(step);
+        let root = reader.after_frame(&mut window).expect("initial tree").focus;
+        window.press_key(Key::Tab);
+        window.advance(step);
+        let _ = reader.after_frame(&mut window);
+        window.advance(step);
+        let link = reader.after_frame(&mut window).expect("link focus").focus;
+        assert!(reader.projection.link_target(link).is_some());
+        window.press_key(Key::Tab);
+        let button = focused(&mut window);
+        enabled.set(false);
+        window.advance(step);
+        let update = reader.after_frame(&mut window).expect("link update");
+        assert!(reader.projection.link_target(link).is_some());
+        assert!(
+            update
+                .nodes
+                .iter()
+                .any(|(id, node)| *id == link && !node.supports_action(accesskit::Action::Focus))
+        );
+        assert_eq!(update.focus, root);
+        window.advance(step);
+        assert_eq!(
+            reader.after_frame(&mut window).expect("button focus").focus,
+            button
+        );
+    }
+}

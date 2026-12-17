@@ -535,6 +535,7 @@ impl WidgetTree {
             self.set_bit(old, Interaction::KEYBOARD_FOCUS, false);
         }
         self.focused = point;
+        self.focus_revision = self.focus_revision.wrapping_add(1);
         if old != new
             && let Some(new) = new
         {

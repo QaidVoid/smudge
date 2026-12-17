@@ -1247,6 +1247,16 @@ impl App {
         self.tree.focused()
     }
 
+    /// Returns a counter that advances whenever the keyboard focus changes
+    /// widget or indexed stop, including when focus is cleared. Comparing
+    /// two readings detects a departure and return to the same point even
+    /// when [`App::focused`] and [`App::focused_stop`] still match.
+    /// Requesting the current point again leaves the counter unchanged.
+    /// The counter wraps after [`u64::MAX`].
+    pub fn focus_revision(&self) -> u64 {
+        self.tree.focus_revision
+    }
+
     /// Returns the owner and zero-based index of the focused widget stop.
     /// An ordinary focused widget has no indexed stop. Accessibility
     /// projections use this to focus a widget's virtual child.
@@ -1691,9 +1701,15 @@ impl App {
     /// and is not reported. Stale and
     /// hidden ids drop out, and a frame that changed too much sets
     /// [`A11yChanges::reset`] instead of listing every node, so a backend can
-    /// rebuild from scratch. Take these only when no frame is pending: a
-    /// node that changes again while it waits for a frame is not queued
-    /// twice, so changes taken before that frame miss what it does.
+    /// rebuild from scratch.
+    ///
+    /// Wait for the current changes to settle before taking them. A node
+    /// that changes again while it waits for a frame is not queued twice,
+    /// so reading too early can miss its final state. Messages waiting
+    /// for the next frame can keep [`App::needs_frame`] true even after
+    /// the current frame settles. During continuous motion a backend can
+    /// send the current tree while deferring a new focus until a later
+    /// frame confirms it.
     pub fn take_a11y_changes(&mut self) -> A11yChanges {
         self.tree.take_a11y_changes()
     }

@@ -23,7 +23,9 @@ A reader can move the caret and set the selection of a text input or area. Where
 
 A selection made in a [selection scope](./text-and-input#selecting-text) reaches a reader block by block: each label or rich text the selection covers reports the part of its text that is selected. Blocks a virtual list has not mounted report nothing. On Linux a block that does not hold focus may not announce selection changes, though a reader can still ask what is selected.
 
-Bounds, keyboard focus and the press action are reported too, and each frame sends only what changed since the last one.
+Smudge also reports bounds, keyboard focus and the press action. A screen reader receives focus changes even when a click changes no pixels. A newly active reader gets a complete tree as soon as the view is ready, even if painting wakes a binding. For later changes in an otherwise idle window, Smudge waits up to two frames for those bindings to settle. Further consecutive wakes count as continuous updates, whether they come from messages, timers or repeated input. Animation, ticks and scripted input count as continuous updates from the start.
+
+During continuous updates, the reader still receives tree changes and announcements. If painting wakes a binding, Smudge checks a new focus again on the next frame. If that frame updates the focused widget, Smudge checks once more. It then reports the target if it has held focus throughout, even if the widget keeps changing. Until then, the reader keeps its previous focus if available, or focuses the window. Leaving a target and returning to it starts a new check.
 
 The projection is on by default through the `a11y` feature of `smudge`, which forwards to `smudge-platform` and reaches the platform accessibility APIs on Windows, macOS and Linux. Building with the feature off drops the projection, and the screen reader sees nothing. It has no effect on the web: see [Known limits](/reference/limits).
 

@@ -922,6 +922,8 @@ pub(crate) struct WidgetTree {
     early_release: EarlyRelease,
     /// The node that holds the keyboard focus, when one does.
     focused: Option<FocusPoint>,
+    /// Distinguishes separate visits to the same keyboard focus point.
+    pub(crate) focus_revision: u64,
     /// The node the focus fell off of because it became disabled or hidden.
     ///
     /// The next key event still bubbles from that node, so a shortcut above a
@@ -1106,6 +1108,7 @@ impl WidgetTree {
             file_hover: None,
             early_release: EarlyRelease::None,
             focused: None,
+            focus_revision: 0,
             stale_focus: None,
             keyboard_nav: false,
             pending_autofocus: Vec::new(),
@@ -1505,6 +1508,7 @@ impl WidgetTree {
         self.end_holds_of(&order);
         if let Some(focused) = self.focused().filter(|focused| order.contains(focused)) {
             self.focused = None;
+            self.focus_revision = self.focus_revision.wrapping_add(1);
             self.run_focus_within(Some(focused), None, &order);
         }
         if self.stale_focus.is_some_and(|stale| order.contains(&stale)) {

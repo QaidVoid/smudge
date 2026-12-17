@@ -45,8 +45,14 @@ fn synthetic_id(serial: u32) -> NodeId {
 
 /// Builds the AccessKit tree updates for one app.
 ///
-/// Keep one projection per window. Call [`Projection::update`] once per
-/// frame, after the frame has run, and hand the result to the adapter.
+/// Keep one projection per window. Call [`Projection::update`] after a
+/// frame settles and hand the result to the adapter. Messages queued for
+/// the next frame do not delay that update. Between frames, send pending
+/// [semantic changes](App::has_a11y_changes) once the reactive and visual
+/// work from input settles. Focus alone can change without a repaint.
+/// During continuous motion the native window can send the tree and
+/// announcements while it confirms focus separately. See
+/// [`Projection::update_with_focus_invalidation`].
 pub struct Projection {
     /// The window title, which names the window root.
     title: String,
@@ -147,9 +153,44 @@ impl Projection {
         scale: f32,
         full: bool,
     ) -> TreeUpdate {
-        let mut changes = app.take_a11y_changes();
+        let changes = app.take_a11y_changes();
+        self.build_update(app, (surface_width, surface_height), scale, full, changes)
+    }
+
+    /// Builds the same update as [`Projection::update`] and reports whether
+    /// the app marked the focused widget for projection or reset the tree.
+    ///
+    /// When focus is on a link, its containing widget is the one checked.
+    /// A repaint can trigger a binding without changing the widget's
+    /// accessible description. The flag includes these invalidations even
+    /// when the incremental update omits the widget. A backend can use the
+    /// flag to defer reporting a new focus while paint wakes bindings.
+    pub fn update_with_focus_invalidation(
+        &mut self,
+        app: &mut App,
+        surface_width: f64,
+        surface_height: f64,
+        scale: f32,
+        full: bool,
+    ) -> (TreeUpdate, bool) {
+        let changes = app.take_a11y_changes();
+        let invalidated = changes.reset
+            || app
+                .focused()
+                .is_some_and(|id| changes.changed.contains(&id));
+        let update = self.build_update(app, (surface_width, surface_height), scale, full, changes);
+        (update, invalidated)
+    }
+
+    fn build_update(
+        &mut self,
+        app: &App,
+        surface: (f64, f64),
+        scale: f32,
+        full: bool,
+        mut changes: smudge_core::semantics::A11yChanges,
+    ) -> TreeUpdate {
         let announcements = std::mem::take(&mut changes.announcements);
-        let surface = (surface_width, surface_height);
         let mut update = if full || changes.reset {
             self.build_full(app, surface, scale)
         } else {
@@ -599,7 +640,7 @@ fn digest(
     for coordinate in [bounds.x0, bounds.y0, bounds.x1, bounds.y1, scale] {
         coordinate.to_bits().hash(&mut hasher);
     }
-    (node.focusable, node.disabled, node.focused, node.pressable).hash(&mut hasher);
+    (node.focusable, node.disabled, node.pressable).hash(&mut hasher);
     node.description.hash(&mut hasher);
     (node.selected, node.expanded).hash(&mut hasher);
     node.invalid.hash(&mut hasher);

@@ -4,6 +4,8 @@ use std::num::NonZeroU32;
 use std::ops::ControlFlow as ScriptFlow;
 use std::rc::Rc;
 use std::sync::Arc;
+#[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use smudge_core::app::{App, AppConfig, FrameOutput, FrameStats, RepaintMode};
 #[cfg(not(target_arch = "wasm32"))]
@@ -92,7 +94,7 @@ pub(crate) enum PlatformEvent {
     /// tree, an action a user ran in an assistive tool, or a notice that the
     /// platform stopped reading the tree.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-    A11y(accesskit_winit::Event),
+    A11y(usize, accesskit_winit::Event),
     /// The portal reported its initial appearance or a later change.
     #[cfg(all(
         unix,
@@ -130,9 +132,55 @@ pub(crate) enum PlatformEvent {
 }
 
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-impl From<accesskit_winit::Event> for PlatformEvent {
-    fn from(event: accesskit_winit::Event) -> PlatformEvent {
-        PlatformEvent::A11y(event)
+#[derive(Clone)]
+struct A11yHandler {
+    window_id: WindowId,
+    generation: Arc<AtomicUsize>,
+    proxy: winit::event_loop::EventLoopProxy<UserEvent>,
+}
+
+#[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+impl A11yHandler {
+    fn send(&self, generation: usize, window_event: accesskit_winit::WindowEvent) {
+        let event = accesskit_winit::Event {
+            window_id: self.window_id,
+            window_event,
+        };
+        let _ = self
+            .proxy
+            .send_event(PlatformEvent::A11y(generation, event));
+    }
+}
+
+#[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+impl accesskit::ActivationHandler for A11yHandler {
+    fn request_initial_tree(&mut self) -> Option<accesskit::TreeUpdate> {
+        let next = self
+            .generation
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
+        self.send(next, accesskit_winit::WindowEvent::InitialTreeRequested);
+        None
+    }
+}
+
+#[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+impl accesskit::ActionHandler for A11yHandler {
+    fn do_action(&mut self, request: accesskit::ActionRequest) {
+        self.send(
+            self.generation.load(Ordering::Acquire),
+            accesskit_winit::WindowEvent::ActionRequested(request),
+        );
+    }
+}
+
+#[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+impl accesskit::DeactivationHandler for A11yHandler {
+    fn deactivate_accessibility(&mut self) {
+        self.send(
+            self.generation.load(Ordering::Acquire),
+            accesskit_winit::WindowEvent::AccessibilityDeactivated,
+        );
     }
 }
 
@@ -1086,26 +1134,26 @@ struct WindowState {
     /// the next frame presents even when nothing in it changed.
     #[cfg(feature = "_devtools")]
     toggled: bool,
-    /// Whether a signal write woke the app since the last frame, so the
-    /// frame is the app's own and the devtools record it, even when the
-    /// write left the tree no work it can see yet.
-    #[cfg(feature = "_devtools")]
+    /// A signal write can wake a binding before the tree sees its work.
+    /// Accessibility waits for that frame and the devtools record it.
+    #[cfg(any(
+        feature = "_devtools",
+        all(feature = "a11y", not(target_arch = "wasm32"))
+    ))]
     app_woke: Rc<std::cell::Cell<bool>>,
     /// The bridge that maps the app's accessibility projection onto the
     /// platform's, when the platform builds with accessibility.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
     adapter: accesskit_winit::Adapter,
+    /// Advances synchronously when a reader requests its initial tree.
+    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+    reader_generation: Arc<AtomicUsize>,
     /// The projection that builds the updates the adapter sends.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
     a11y: smudge_a11y::Projection,
-    /// Whether the accessibility backend has asked for the tree and has not
-    /// stopped reading it since. While it is false, no projection work runs.
+    /// Pending accessibility delivery for the current reader.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-    a11y_active: bool,
-    /// Whether the next update must carry the whole tree, because the
-    /// backend asked for it or the scale moved every node's bounds.
-    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-    a11y_full: bool,
+    delivery: A11yDelivery,
 }
 
 impl<E, B> Platform<E, B>
@@ -1211,11 +1259,22 @@ where
         ))]
         let created = Instant::now();
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-        let adapter = accesskit_winit::Adapter::with_event_loop_proxy(
-            event_loop,
-            &window,
-            self.proxy.clone(),
-        );
+        let (adapter, reader_generation) = {
+            let generation = Arc::new(AtomicUsize::new(0));
+            let handler = A11yHandler {
+                window_id: window.id(),
+                generation: Arc::clone(&generation),
+                proxy: self.proxy.clone(),
+            };
+            let adapter = accesskit_winit::Adapter::with_direct_handlers(
+                event_loop,
+                &window,
+                handler.clone(),
+                handler.clone(),
+                handler,
+            );
+            (adapter, generation)
+        };
         // On macOS the creation attribute positions the content, not the frame.
         #[cfg(target_os = "macos")]
         if let Some(point) = self.options.position.filter(|_| position.is_some()) {
@@ -1400,12 +1459,21 @@ where
         }
 
         let weak = Arc::downgrade(&window);
-        #[cfg(feature = "_devtools")]
+        #[cfg(any(
+            feature = "_devtools",
+            all(feature = "a11y", not(target_arch = "wasm32"))
+        ))]
         let app_woke = Rc::new(std::cell::Cell::new(false));
-        #[cfg(feature = "_devtools")]
+        #[cfg(any(
+            feature = "_devtools",
+            all(feature = "a11y", not(target_arch = "wasm32"))
+        ))]
         let woke = Rc::clone(&app_woke);
         app.set_wake_callback(move || {
-            #[cfg(feature = "_devtools")]
+            #[cfg(any(
+                feature = "_devtools",
+                all(feature = "a11y", not(target_arch = "wasm32"))
+            ))]
             woke.set(true);
             if let Some(window) = weak.upgrade() {
                 window.request_redraw();
@@ -1531,16 +1599,19 @@ where
             devtools,
             #[cfg(feature = "_devtools")]
             toggled: false,
-            #[cfg(feature = "_devtools")]
+            #[cfg(any(
+                feature = "_devtools",
+                all(feature = "a11y", not(target_arch = "wasm32"))
+            ))]
             app_woke,
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
             adapter,
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+            reader_generation,
+            #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
             a11y: smudge_a11y::Projection::new(self.options.title.clone()),
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-            a11y_active: false,
-            #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-            a11y_full: false,
+            delivery: A11yDelivery::default(),
         })
     }
 
@@ -1580,7 +1651,7 @@ where
             .set_viewport(logical_size(physical, scale), scale);
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         if state.scale != scale {
-            state.a11y_full = true;
+            state.delivery.full = true;
         }
         debug_assert_eq!(
             state.app.surface_size(),
@@ -1641,7 +1712,12 @@ where
         // a frame, which wakes the overlay, would ask for the next.
         #[cfg(feature = "_devtools")]
         let app_wanted =
-            state.app_woke.take() || state.app.needs_frame() || paced || state.app.is_animating();
+            state.app_woke.get() || state.app.needs_frame() || paced || state.app.is_animating();
+        #[cfg(any(
+            feature = "_devtools",
+            all(feature = "a11y", not(target_arch = "wasm32"))
+        ))]
+        state.app_woke.set(false);
         #[cfg(feature = "_devtools")]
         let driven = driven && !std::mem::take(&mut state.toggled);
         #[cfg(feature = "_devtools")]
@@ -1649,6 +1725,8 @@ where
         let started = Instant::now();
         state.next_frame = None;
         let output = state.app.frame();
+        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+        let woke_during_frame = state.app_woke.get();
         state.rendered = true;
         #[cfg(feature = "_devtools")]
         if state.devtools.is_open() {
@@ -1716,7 +1794,10 @@ where
         }
         state.update_ime(true);
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-        state.update_a11y();
+        {
+            state.apply_window_title();
+            state.update_a11y(woke_during_frame, false);
+        }
         // A spring the frame set moving keeps the frames coming, and one
         // that arrived in it lets the window go idle. A transition the frame
         // mounted starts the watcher now, before its first motion.
@@ -1789,11 +1870,7 @@ where
                 return;
             }
         }
-        if state.app.has_tick()
-            || state.on_event.is_some()
-            || state.script.is_some()
-            || state.is_animating()
-        {
+        if state.driven() {
             let decision = wait_decision(state.next_frame, Instant::now());
             if decision == WaitDecision::Now {
                 state.next_frame = None;
@@ -1886,46 +1963,20 @@ where
         let _ = build;
     }
 
-    /// Answers an event the accessibility adapter posted.
-    ///
-    /// The first request for the tree is answered with a full update, which
-    /// is also what turns the projection on: until the backend asks, no
-    /// frame spends any work on it. A request that arrives while a frame is
-    /// pending waits for that frame, so the tree it gets has been laid out
-    /// and every later change is queued after it. An action presses or
-    /// focuses the widget the request names, through the same paths a
-    /// pointer press and a keyboard focus change take, and a press on a link
-    /// inside text runs that link through [`App::press_link`]. When the
-    /// platform stops reading the tree, the projection goes quiet until the
-    /// backend asks again.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-    fn handle_a11y_event(&mut self, event: accesskit_winit::Event) {
-        let Some(state) = self.state.as_mut() else {
-            return;
-        };
-        match event.window_event {
-            accesskit_winit::WindowEvent::InitialTreeRequested => {
-                // The full tree that follows covers every change queued while
-                // no reader listened, and the announcements among them are
-                // stale by now.
-                let _ = state.app.take_a11y_changes();
-                state.a11y_active = true;
-                state.a11y_full = true;
-                if state.app.needs_frame() {
-                    state.window.request_redraw();
-                } else {
-                    state.update_a11y();
-                }
-            }
-            accesskit_winit::WindowEvent::ActionRequested(request) => {
-                crate::a11y_actions::dispatch(&mut state.app, &state.a11y, request);
-                if state.needs_frame() {
-                    state.window.request_redraw();
-                }
-            }
-            accesskit_winit::WindowEvent::AccessibilityDeactivated => {
-                state.a11y_active = false;
-            }
+    fn handle_a11y_event(&mut self, generation: usize, event: accesskit_winit::Event) {
+        if let Some(state) = self.state.as_mut()
+            && event.window_id == state.window.id()
+            && state.delivery.event(
+                &mut state.app,
+                &state.a11y,
+                &state.reader_generation,
+                generation,
+                event.window_event,
+            )
+            && state.needs_frame()
+        {
+            state.window.request_redraw();
         }
     }
 }
@@ -1983,7 +2034,7 @@ where
             ))]
             PlatformEvent::WaylandDataDevice => {}
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-            PlatformEvent::A11y(event) => self.handle_a11y_event(event),
+            PlatformEvent::A11y(generation, event) => self.handle_a11y_event(generation, event),
             #[cfg(all(feature = "hot-reload", target_os = "linux"))]
             PlatformEvent::HotPatch(patch) => self.hot_patch(event_loop, patch),
             #[cfg(all(feature = "hot-reload", target_os = "linux"))]
@@ -2231,7 +2282,204 @@ where
         if let Some(state) = self.state.as_mut() {
             state.apply_window_commands(event_loop);
             state.update_cursor();
+            #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+            state.update_a11y(state.app_woke.get(), true);
         }
+    }
+}
+
+#[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum A11yWork {
+    Idle,
+    Publish,
+    Redraw,
+}
+
+#[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+#[derive(Default)]
+struct A11yDelivery {
+    generation: usize,
+    active: bool,
+    full: bool,
+    /// The current window root, always available after a full update.
+    root: Option<accesskit::NodeId>,
+    /// The focus last sent to this reader.
+    sent: Option<accesskit::NodeId>,
+    /// A tentative target, its focus visit and whether its owner changed
+    /// again on recheck.
+    pending: Option<(accesskit::NodeId, u64, bool)>,
+    /// Consecutive frames held while a paint wake settles.
+    held: u8,
+}
+
+#[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+impl A11yDelivery {
+    /// The full tree covers changes from before activation. Announcements
+    /// from that time are stale.
+    fn activate(app: &mut App) -> Self {
+        let _ = app.take_a11y_changes();
+        Self {
+            active: true,
+            full: true,
+            ..Self::default()
+        }
+    }
+
+    /// Starts a reader once, even when a pending update reached the new
+    /// reader before its request reached the event loop.
+    fn start(&mut self, app: &mut App, generation: usize) -> bool {
+        if self.active && self.generation == generation {
+            return false;
+        }
+        *self = Self::activate(app);
+        self.generation = generation;
+        true
+    }
+
+    /// Returns whether the event can have left frame work. Stale requests
+    /// must not operate on a later reader's tree.
+    fn event(
+        &mut self,
+        app: &mut App,
+        projection: &smudge_a11y::Projection,
+        current: &AtomicUsize,
+        generation: usize,
+        event: accesskit_winit::WindowEvent,
+    ) -> bool {
+        use accesskit_winit::WindowEvent;
+        if generation != current.load(Ordering::Acquire) {
+            return false;
+        }
+        match event {
+            WindowEvent::InitialTreeRequested => self.start(app, generation),
+            WindowEvent::ActionRequested(request) => {
+                if !self.active || generation != self.generation {
+                    return false;
+                }
+                crate::a11y_actions::dispatch(app, projection, request);
+                true
+            }
+            WindowEvent::AccessibilityDeactivated => {
+                *self = Self::default();
+                false
+            }
+        }
+    }
+
+    /// The initial tree is due at the first frame. After that a paint
+    /// wake already requested the next frame. Outside a paced run, give
+    /// the binding and a resulting repaint a chance to settle.
+    /// Further consecutive wakes count as continuous motion too, whether
+    /// they come from timers, queued messages or repeated input.
+    fn work(&mut self, app: &App, app_woke: bool, before_wait: bool, driven: bool) -> A11yWork {
+        if !self.active || before_wait && app_woke {
+            return A11yWork::Idle;
+        }
+        if !app_woke {
+            self.held = 0;
+        } else if self.root.is_some() && !driven && self.held < 2 {
+            self.held += 1;
+            return A11yWork::Idle;
+        }
+        if !(self.full || self.pending.is_some() || app.has_a11y_changes()) {
+            A11yWork::Idle
+        } else if before_wait && app.needs_frame() {
+            A11yWork::Redraw
+        } else {
+            A11yWork::Publish
+        }
+    }
+
+    /// Check the generation while the adapter accepts the update. A reader
+    /// that arrived during projection needs its own full tree, even when
+    /// the queued activation and deactivation events have not run yet.
+    fn accept(
+        &mut self,
+        current: &AtomicUsize,
+        prepared: accesskit::TreeUpdate,
+        projection: &mut smudge_a11y::Projection,
+        app: &mut App,
+        (size, scale): ((u32, u32), f32),
+        app_woke: bool,
+    ) -> accesskit::TreeUpdate {
+        if self.start(app, current.load(Ordering::Acquire)) {
+            self.project(projection, app, size, scale, app_woke)
+        } else {
+            prepared
+        }
+    }
+
+    fn update(
+        &mut self,
+        projection: &mut smudge_a11y::Projection,
+        app: &mut App,
+        size: (u32, u32),
+        scale: f32,
+        app_woke: bool,
+    ) -> Option<accesskit::TreeUpdate> {
+        let before = self.sent;
+        let update = self.project(projection, app, size, scale, app_woke);
+        (before != self.sent || !update.nodes.is_empty() || update.tree.is_some()).then_some(update)
+    }
+
+    /// Let the tree and announcements progress while a newly focused
+    /// widget might still withdraw itself. A paint wake defers the focus
+    /// until the next frame. If that frame invalidates its owner, allow
+    /// the resulting binding to run as well. Further invalidations of
+    /// the same target are indistinguishable from continuous motion, so
+    /// report the target if it still holds focus.
+    fn project(
+        &mut self,
+        projection: &mut smudge_a11y::Projection,
+        app: &mut App,
+        (width, height): (u32, u32),
+        scale: f32,
+        app_woke: bool,
+    ) -> accesskit::TreeUpdate {
+        let full = std::mem::take(&mut self.full);
+        let (width, height) = (f64::from(width), f64::from(height));
+        let (mut update, invalidated) = if app_woke && self.pending.is_some() {
+            projection.update_with_focus_invalidation(app, width, height, scale, full)
+        } else {
+            (projection.update(app, width, height, scale, full), false)
+        };
+        if let Some(tree) = &update.tree {
+            self.root = Some(tree.root);
+        }
+        let focus = update.focus;
+        let revision = app.focus_revision();
+        let previous = self
+            .pending
+            .take()
+            .filter(|&(id, visit, _)| id == focus && visit == revision);
+        if app_woke
+            && Some(focus) != self.sent
+            && Some(focus) != self.root
+            && previous.is_none_or(|(_, _, rechecked)| invalidated && !rechecked)
+        {
+            self.pending = Some((focus, revision, previous.is_some()));
+            let valid = self.sent.filter(|&id| {
+                let owner = if let Some((owner, index)) = projection.link_target(id) {
+                    if index >= app.focus_stops(owner) {
+                        return false;
+                    }
+                    owner
+                } else {
+                    smudge_core::tree::WidgetId::from_u64(id.0)
+                };
+                app.is_projected(owner)
+                    && !update
+                        .nodes
+                        .iter()
+                        .any(|(node_id, node)| *node_id == id && node.is_disabled())
+            });
+            if let Some(fallback) = valid.or(self.root) {
+                update.focus = fallback;
+            }
+        }
+        self.sent = Some(update.focus);
+        update
     }
 }
 
@@ -2303,6 +2551,13 @@ impl WindowState {
         }
     }
 
+    fn driven(&self) -> bool {
+        self.app.has_tick()
+            || self.on_event.is_some()
+            || self.script.is_some()
+            || self.is_animating()
+    }
+
     /// Returns whether a spring of the app, or of the devtools overlay
     /// while it shows, is moving, or the devtools' paint flashes are still
     /// fading, so the window keeps drawing frames.
@@ -2313,6 +2568,17 @@ impl WindowState {
             return true;
         }
         self.app.is_animating()
+    }
+
+    fn apply_window_title(&mut self) {
+        if let Some(title) = self.app.take_window_title() {
+            self.window.set_title(&title);
+            #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+            {
+                self.a11y.set_title(title);
+                self.delivery.full = true;
+            }
+        }
     }
 
     /// Applies the window commands the app queued since the last event.
@@ -2329,15 +2595,6 @@ impl WindowState {
     /// no handler, because the app ignores the release of a press it ended.
     /// On the web a close does nothing, like the other commands there.
     fn apply_window_commands(&mut self, event_loop: &ActiveEventLoop) {
-        if let Some(title) = self.app.take_window_title() {
-            self.window.set_title(&title);
-            #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-            {
-                self.a11y.set_title(title);
-                self.a11y_full = true;
-                self.update_a11y();
-            }
-        }
         if let Some(icon) = self.app.take_window_icon() {
             self.window
                 .set_window_icon(icon.as_ref().and_then(window_icon));
@@ -2375,6 +2632,7 @@ impl WindowState {
                 _ => {}
             }
         }
+        self.apply_window_title();
     }
 
     /// Shows the cursor the app asks for, and locks or frees the pointer as
@@ -2498,23 +2756,44 @@ impl WindowState {
     /// Sends the accessibility projection to the adapter when the backend is
     /// reading the tree and something changed.
     ///
-    /// This runs after every frame. The update is whole when the backend
-    /// asked for the tree or the scale changed, and it is also whole when
-    /// the changes say a frame changed too much to describe one node at a
-    /// time. While the backend is not reading, or while nothing projected
-    /// changed, this builds nothing, and the adapter calls the closure that
-    /// builds an update only while an assistive technology listens.
+    /// This runs after a frame or before the event loop sleeps. A request
+    /// for the tree, a new title, a scale change or too many changes for an
+    /// incremental update sends the whole tree.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-    fn update_a11y(&mut self) {
-        if !self.a11y_active || !(self.a11y_full || self.app.has_a11y_changes()) {
-            return;
+    fn update_a11y(&mut self, app_woke: bool, before_wait: bool) {
+        match self.delivery.work(
+            &self.app,
+            app_woke,
+            before_wait,
+            !before_wait && app_woke && self.driven(),
+        ) {
+            A11yWork::Idle => {}
+            A11yWork::Redraw => {
+                if self.rendered && !self.driven() {
+                    self.window.request_redraw();
+                }
+            }
+            A11yWork::Publish => {
+                if let Some(update) = self.delivery.update(
+                    &mut self.a11y,
+                    &mut self.app,
+                    self.physical,
+                    self.scale,
+                    app_woke,
+                ) {
+                    self.adapter.update_if_active(|| {
+                        self.delivery.accept(
+                            &self.reader_generation,
+                            update,
+                            &mut self.a11y,
+                            &mut self.app,
+                            (self.physical, self.scale),
+                            app_woke,
+                        )
+                    });
+                }
+            }
         }
-        let full = std::mem::take(&mut self.a11y_full);
-        let (width, height) = self.physical;
-        let (projection, app, scale) = (&mut self.a11y, &mut self.app, self.scale);
-        self.adapter.update_if_active(|| {
-            projection.update(app, f64::from(width), f64::from(height), scale, full)
-        });
     }
 
     /// Returns whether the script or the window's present limit is complete.
