@@ -156,10 +156,16 @@ pub trait FieldExt {
     /// describes the control to a screen reader. The field leaves any invalid
     /// state or description the control already sets alone, but still shows
     /// the reason in the message line.
+    ///
+    /// A reactive `reason` callback may read signals and memos but must not
+    /// write signals, flush, or clean up owners, even indirectly.
     fn error(self, reason: impl Into<Value<String>>) -> Self;
 
     /// Sets the help text shown and given as the accessible description while
     /// there is no error. A description set on the control takes precedence.
+    ///
+    /// A reactive `hint` callback may read signals and memos but must not
+    /// write signals, flush, or clean up owners, even indirectly.
     fn hint(self, hint: impl Into<Value<String>>) -> Self;
 }
 

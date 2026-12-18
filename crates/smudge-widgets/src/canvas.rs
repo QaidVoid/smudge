@@ -387,6 +387,9 @@ impl CanvasExt for Element<Canvas> {
 
 /// Creates a canvas that draws what `draw` paints, in its own coordinates.
 ///
+/// The `draw` callback may read signals and memos but must not write
+/// signals, flush, or clean up owners, even indirectly.
+///
 /// `draw` runs with a [`Painter`] whose origin is the top left of the
 /// canvas's content box, and draws again whenever a signal it read
 /// changes, the canvas moves or resizes, or the theme, color or font

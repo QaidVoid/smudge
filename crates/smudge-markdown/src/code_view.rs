@@ -30,6 +30,9 @@ pub struct CodeView {
 
 /// Shows source code in a selectable, vertically virtualized view.
 ///
+/// A reactive `source` callback may read signals and memos but must not
+/// write signals, flush, or clean up owners, even indirectly.
+///
 /// Pass a string or a reactive closure for `source`. The language name or
 /// extension selects syntax colors when the `syntax-highlighting` feature
 /// is enabled. An empty or unknown language displays plain monospace text.

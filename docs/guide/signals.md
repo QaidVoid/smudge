@@ -81,6 +81,8 @@ let counted = matches.clone();
 let summary = label(move || format!("{} matches", counted.get()));
 ```
 
+Writing signals, flushing, or cleaning up owners from a memo computation, directly or through cleanup it triggers, is a logic error with unspecified results that preserve memory safety.
+
 Use a memo when several bindings read the same derived value, or when an expensive computation should only run when its inputs really changed.
 
 ## If a binding panics
@@ -333,7 +335,7 @@ An effect created while the interface is being built belongs to the widget being
 
 ## Ownership and cleanup
 
-For values held by signals or memos, `PartialEq`, `Clone` and `Drop` must not write signals, call `flush`, or clean up owners, even indirectly through cleanup they trigger. Doing so is a logic error. The behavior is unspecified and can include stale values, missed updates, leaks or a panic. Memory safety is preserved. Effect bodies, memo computations and cleanup callbacks can still reenter the runtime.
+For values held by signals or memos, `PartialEq`, `Clone` and `Drop` must not write signals, call `flush`, or clean up owners, even indirectly through cleanup they trigger. Doing so is a logic error. The behavior is unspecified and can include stale values, missed updates, leaks or a panic. Memory safety is preserved. Effect bodies and cleanup callbacks can still reenter the runtime.
 
 Each application starts its own owner tree. Creating two apps inside the same `Owner::with` gives each its own context and redraw callback. Cleaning the surrounding owner leaves both apps running. A signal shared explicitly between apps still wakes the apps whose bindings read it. If an effect constructs, configures or remounts an app, services created in the build or setup belong to the entered app. Direct signal reads there still track the calling effect.
 
@@ -347,7 +349,7 @@ The widget tree creates an `Owner` for each mounted subtree. When `show` or `for
 
 Cleanup requests never nest on a thread. If a callback requests cleanup, or releases the last handle to another owner, that request joins the thread’s queue and returns immediately. The outermost cleanup finishes the current subtree, then drains requests in the order they arrived, skipping owners already cleaned. A queued owner can still accept registrations until its teardown begins.
 
-Repeated cleanup does nothing. The runtime releases its borrow before running user code or dropping a user value. For each owner it disconnects all local nodes, releases their captures in creation order, runs the callbacks, then releases contexts in insertion order. If a running binding or memo disposes itself, its reads and writes finish tracking before its captures drop. A context replacement is visible before the old value drops. A nested flush resets the wake flags and keeps any redraw requests that the current write still has to deliver.
+Repeated cleanup does nothing. The runtime releases its borrow before running user code or dropping a user value. For each owner it disconnects all local nodes, releases their captures in creation order, runs the callbacks, then releases contexts in insertion order. If a running binding disposes itself, its reads and writes finish tracking before its captures drop. A context replacement is visible before the old value drops. A nested flush resets the wake flags and keeps any redraw requests that the current write still has to deliver.
 
 On builds that unwind, cleanup finishes the remaining releases, callbacks and owners before propagating the first panic. Earlier writes stand. A panic from a destructor or clone that follows the value trait rules leaves its bookkeeping, subscriptions, queues and versions consistent. The value involved and other values released by that step may leak. If a user destructor panics during an existing unwind, Rust aborts the process. During thread exit the arena releases its remaining nodes and effect handles skip removal from the retiring arena.
 

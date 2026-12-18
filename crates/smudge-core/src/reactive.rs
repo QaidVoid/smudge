@@ -70,12 +70,13 @@
 //!
 //! ## Value trait implementations
 //!
-//! A signal or memo value's [`PartialEq`], [`Clone`] and [`Drop`] implementations
-//! must not write signals, flush, or clean up owners, directly or through
-//! cleanup they trigger. Violating this rule is a logic error. The behavior
-//! is unspecified and may include stale values, missed updates, leaks or a
-//! panic. Memory safety is preserved. Effect bodies, memo computations and
-//! cleanup callbacks can reenter the runtime under their documented rules.
+//! Memo computations must be pure. They may read signals and other memos.
+//! Neither a memo computation nor a signal or memo value's [`PartialEq`],
+//! [`Clone`] or [`Drop`] implementation may write signals, flush, or clean
+//! up owners, directly or through cleanup it triggers. Violating this rule
+//! is a logic error. Results are unspecified and may include stale values,
+//! missed updates, leaks or a panic. Memory safety is preserved. Effect bodies
+//! and cleanup callbacks can reenter the runtime under their documented rules.
 
 use std::any::TypeId;
 use std::cell::{Cell, RefCell};
@@ -492,6 +493,11 @@ pub fn signal_local<T: 'static>(value: T) -> (ReadSignal<T>, WriteSignal<T>) {
 /// stops propagation when the new value compares equal to the old one, so
 /// effects that already received that value do not rerun.
 ///
+/// Its computation must be pure. It may read signals and other memos.
+/// Writing signals, flushing, or cleaning up owners, directly or through
+/// cleanup the computation triggers, is a logic error with unspecified
+/// results. Memory safety is preserved.
+///
 /// The memo is disposed when the current owner is cleaned up. Handles that
 /// outlive it keep the last value readable. With no current owner nothing
 /// disposes it, so its computation stays in the runtime until the thread
@@ -516,8 +522,12 @@ pub struct Memo<T> {
 impl<T: 'static> Memo<T> {
     /// Creates a memo that computes its value with `compute`.
     ///
-    /// The first computation runs at once, tracking the signals it reads into
-    /// the effect or memo that is running, if any.
+    /// `compute` may read signals and memos but must not write signals, flush,
+    /// or clean up owners, even indirectly.
+    ///
+    /// The first computation runs synchronously and records its inputs as
+    /// dependencies of the new memo. An enclosing effect or memo subscribes
+    /// to the new memo when it makes a tracked read of it.
     ///
     /// The value type needs [`PartialEq`] so the memo can recognize an
     /// unchanged value and stop propagation.
@@ -603,7 +613,10 @@ impl<T: 'static> Read<T> for Memo<T> {
 ///
 /// With no live current owner, including inside a cleaned owner's
 /// [`Owner::with`] block, the returned handle owns the effect. Dropping
-/// it unsubscribes the effect and releases its closure.
+/// it unsubscribes the effect and releases its closure. A disposed effect
+/// has no pending work. Repeatedly queuing and disposing effects before a
+/// flush keeps queue storage bounded and preserves the wake order of the
+/// surviving effects.
 ///
 /// Keep the handle on the creating thread. Dropping an unowned effect
 /// removes its node from that thread's runtime.
@@ -841,6 +854,7 @@ impl Owner {
             parent: parent.as_ref().map(Rc::downgrade),
             scope,
             cleaned: Cell::new(false),
+            cleanup_queued: Cell::new(false),
             state: RefCell::new(OwnerState::default()),
             dead_children: Cell::new(0),
             timer_book: RefCell::new(None),
@@ -908,7 +922,8 @@ impl Owner {
     /// Dropping the last owner handle also requests cleanup. While a cleanup
     /// is running on this thread, further requests queue and return immediately.
     /// The outermost call finishes its subtree and processes queued requests
-    /// in order before returning. An owner already cleaned is skipped.
+    /// in order before returning. Repeated requests for a pending owner keep
+    /// its first position. An owner already cleaned is skipped.
     ///
     /// # Panics
     ///

@@ -120,6 +120,8 @@ pub(crate) struct OwnerData {
     pub(crate) scope: Rc<Scope>,
     /// Whether [`cleanup`](OwnerData::cleanup) already ran.
     pub(crate) cleaned: Cell<bool>,
+    /// Whether the thread's cleanup queue holds a reference to this owner.
+    pub(super) cleanup_queued: Cell<bool>,
     /// What the owner holds, taken out while cleanup runs user code.
     pub(crate) state: RefCell<OwnerState>,
     /// How many children were freed since the last sweep, which is at least
@@ -270,7 +272,9 @@ impl OwnerData {
             {
                 let mut slot = pending.borrow_mut();
                 if let Some(queue) = slot.as_mut() {
-                    queue.push_back(Rc::clone(self));
+                    if !self.cleanup_queued.replace(true) {
+                        queue.push_back(Rc::clone(self));
+                    }
                     return Ok(());
                 }
                 **slot = Some(VecDeque::new());
@@ -282,6 +286,7 @@ impl OwnerData {
                     pending.borrow_mut().take();
                     return result;
                 };
+                owner.cleanup_queued.set(false);
                 result = first_panic(result, owner.cleanup_tree());
                 result = first_panic(result, release(owner));
             }
@@ -325,6 +330,7 @@ impl OwnerData {
             parent: Some(Rc::downgrade(self)),
             scope: Rc::clone(&self.scope),
             cleaned: Cell::new(false),
+            cleanup_queued: Cell::new(false),
             state: RefCell::new(OwnerState::default()),
             dead_children: Cell::new(0),
             timer_book: RefCell::new(None),
@@ -633,6 +639,29 @@ pub(crate) struct Runtime {
     /// What the devtools record of the graph.
     #[cfg(feature = "devtools")]
     trace: trace::Trace,
+}
+
+/// Compacts retired IDs before growing either flush queue. After a sweep,
+/// leave room for at least half a buffer of arrivals before the next sweep.
+fn push_effect(queue: &mut VecDeque<NodeId>, arena: &SlotMap<NodeId, Node>, id: NodeId) {
+    let capacity = queue.capacity();
+    if queue.len() == capacity {
+        queue.retain(|key| arena.contains_key(*key));
+        if queue.len() > capacity / 2 {
+            queue.reserve(capacity);
+        }
+    }
+    queue.push_back(id);
+}
+
+fn has_live_effect(queue: &mut VecDeque<NodeId>, arena: &SlotMap<NodeId, Node>) -> bool {
+    while let Some(&id) = queue.front() {
+        if arena.contains_key(id) {
+            return true;
+        }
+        queue.pop_front();
+    }
+    false
 }
 
 thread_local! {
@@ -1093,7 +1122,7 @@ impl Runtime {
         let was_empty = queued.0 == 0;
         queued.0 |= causes.0;
         if was_empty {
-            self.queue.push_back(id);
+            push_effect(&mut self.queue, &self.arena, id);
         }
         #[cfg(feature = "devtools")]
         self.trace.woken(id);
@@ -1338,23 +1367,12 @@ impl Runtime {
         }
     }
 
-    #[cfg(feature = "devtools")]
-    fn has_deferred_effect(&mut self) -> bool {
-        while let Some(&id) = self.deferred.front() {
-            if self.arena.contains_key(id) {
-                return true;
-            }
-            self.deferred.pop_front();
-        }
-        false
-    }
-
     /// Finds the segment whose front is the oldest eligible effect. A
     /// different inspector can serve the deferred prefix in place.
     #[cfg(feature = "devtools")]
     fn eligible_queue(&mut self, excluded: &Rc<Scope>) -> Option<&mut VecDeque<NodeId>> {
         if self.deferred_scope.as_ptr() != Rc::as_ptr(excluded) {
-            if self.has_deferred_effect() {
+            if has_live_effect(&mut self.deferred, &self.arena) {
                 return Some(&mut self.deferred);
             }
             self.deferred_scope = Rc::downgrade(excluded);
@@ -1364,25 +1382,11 @@ impl Runtime {
                 if !Rc::ptr_eq(scope, excluded) {
                     return Some(&mut self.queue);
                 }
-                self.defer_effect(id);
+                push_effect(&mut self.deferred, &self.arena, id);
             }
             self.queue.pop_front();
         }
         None
-    }
-
-    /// Retired IDs hold no user state. Sweep them before growing the buffer,
-    /// leaving room for at least half a buffer of arrivals between sweeps.
-    #[cfg(feature = "devtools")]
-    fn defer_effect(&mut self, id: NodeId) {
-        let capacity = self.deferred.capacity();
-        if self.deferred.len() == capacity {
-            self.deferred.retain(|key| self.arena.contains_key(*key));
-            if self.deferred.len() > capacity / 2 {
-                self.deferred.reserve(capacity);
-            }
-        }
-        self.deferred.push_back(id);
     }
 
     /// Reports that an effect was processed by the current flush.
@@ -1634,7 +1638,7 @@ impl Drop for ReaderUnwind {
             Some(Node::Effect { interrupted, .. }) => {
                 *interrupted = true;
                 if self.checking {
-                    runtime.queue.push_back(self.id);
+                    push_effect(&mut runtime.queue, &runtime.arena, self.id);
                 }
             }
             _ => {}
@@ -1833,11 +1837,14 @@ pub(crate) fn current_trigger() -> Trigger {
 /// Whether a new flush could run effects left by layout or an update.
 pub(crate) fn has_pending_effects() -> bool {
     with_runtime(|runtime| {
+        if runtime.flushing {
+            return false;
+        }
         #[cfg(feature = "devtools")]
-        if !runtime.flushing && runtime.has_deferred_effect() {
+        if has_live_effect(&mut runtime.deferred, &runtime.arena) {
             return true;
         }
-        !runtime.flushing && !runtime.queue.is_empty()
+        has_live_effect(&mut runtime.queue, &runtime.arena)
     })
 }
 
@@ -2092,7 +2099,7 @@ fn recompute_memo(id: NodeId) {
     }
 }
 
-/// Runs the first computation of a fresh memo under the current observer.
+/// Runs the first computation with the new memo as the observer.
 #[inline(never)]
 pub(crate) fn compute_new_memo(id: NodeId) {
     recompute_memo(id);

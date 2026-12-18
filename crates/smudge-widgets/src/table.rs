@@ -157,6 +157,9 @@ impl<K: Eq + Hash + Clone + 'static> IntoElement for TableView<K> {
 /// Creates a table of `columns` over `rows`, whose rows the `key` function
 /// identifies and whose cells the `cell` function builds.
 ///
+/// The `rows` and `key` callbacks may read signals and memos but must not
+/// write signals, flush, or clean up owners, even indirectly.
+///
 /// The body is a keyed virtual list in a scroll view that also scrolls
 /// sideways, so a table whose columns add up wider than the table scrolls
 /// sideways under a header that stays in view: the header sits above the

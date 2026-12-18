@@ -160,35 +160,44 @@ fn cleanup_stops_local_observers_before_callbacks() {
     let parent = Owner::new();
     let child = parent.child();
     let events = Rc::new(RefCell::new(Vec::new()));
-    for (owner, name) in [(&parent, "parent"), (&child, "child")] {
+    for (owner, run, cleanup, value) in [
+        (&parent, "parent effect", "parent cleanup", 3),
+        (&child, "child effect", "child cleanup", 2),
+    ] {
         let events = events.clone();
         let input = source.clone();
         owner.with(|| {
             let runs = events.clone();
             let read = input.clone();
             drop(RenderEffect::new(move || {
-                read.get();
-                runs.borrow_mut().push("run");
+                runs.borrow_mut().push((run, read.get()));
             }));
             let local = RwSignal::new(0);
             let memo = Memo::new(move || local.get() + input.get());
             let write = source.clone();
             Owner::on_cleanup(move || {
-                events.borrow_mut().push(name);
-                if name == "parent" {
-                    write.set(2);
-                    reactive::flush();
-                    assert_eq!(memo.get(), 0);
-                }
+                events.borrow_mut().push((cleanup, value));
+                write.set(value);
+                reactive::flush();
+                assert_eq!(memo.get(), 0);
             });
         });
     }
     source.set(1);
     parent.cleanup();
     parent.cleanup();
-    source.set(3);
+    source.set(4);
     assert!(!reactive::flush());
-    assert_eq!(*events.borrow(), ["run", "run", "child", "parent"]);
+    assert_eq!(
+        *events.borrow(),
+        [
+            ("parent effect", 0),
+            ("child effect", 0),
+            ("child cleanup", 2),
+            ("parent effect", 2),
+            ("parent cleanup", 3),
+        ]
+    );
 }
 
 #[test]
@@ -331,17 +340,28 @@ fn a_cleanup_callback_cannot_reopen_its_owner() {
 #[test]
 fn children_created_after_cleanup_have_independent_wakes() {
     let owner = setup();
-    let wakes = Rc::new(Cell::new(0));
-    let seen = wakes.clone();
-    owner.set_wake_callback(move || seen.set(seen.get() + 1));
+    let wakes = Rc::new(RefCell::new(Vec::new()));
     owner.cleanup();
-    for child in [owner.child(), owner.with(Owner::new)] {
-        let (input, write) = child.with(|| signal_local(0));
-        child.with(|| drop(RenderEffect::new(move || input.get())));
-        write.set(1);
-        assert!(reactive::flush());
-        assert_eq!(wakes.get(), 0);
-    }
+    let first = owner.child();
+    let second = owner.with(Owner::new);
+    let bind = |child: &Owner, name| {
+        let log = wakes.clone();
+        child.set_wake_callback(move || log.borrow_mut().push(name));
+        child.with(|| {
+            let (input, write) = signal_local(0);
+            drop(RenderEffect::new(move || input.get()));
+            write
+        })
+    };
+    let write_first = bind(&first, "first");
+    let write_second = bind(&second, "second");
+    let log = wakes.clone();
+    owner.set_wake_callback(move || log.borrow_mut().push("cleaned"));
+    write_first.set(1);
+    assert_eq!(*wakes.borrow(), ["first"]);
+    write_second.set(1);
+    assert_eq!(*wakes.borrow(), ["first", "second"]);
+    assert!(reactive::flush());
 }
 
 #[test]
@@ -518,14 +538,39 @@ fn thread_exit_releases_an_effect_held_by_an_unowned_memo() {
     check_in_subprocess(
         "thread_exit_releases_an_effect_held_by_an_unowned_memo",
         || {
-            let owner = Owner::new();
-            owner.cleanup();
-            owner.with(|| {
-                let effect = RenderEffect::new(|| ());
-                drop(Memo::new(move || {
-                    let _held = &effect;
-                }));
-            });
+            use std::sync::Arc;
+            use std::sync::atomic::{AtomicUsize, Ordering};
+
+            let (effect_releases, memo_releases) = std::thread::spawn(|| {
+                let effect_releases = Arc::new(AtomicUsize::new(0));
+                let memo_releases = Arc::new(AtomicUsize::new(0));
+                let marker = |count: &Arc<AtomicUsize>| {
+                    let count = count.clone();
+                    OnDrop(Some(move || {
+                        count.fetch_add(1, Ordering::Relaxed);
+                    }))
+                };
+
+                let owner = Owner::new();
+                owner.cleanup();
+                owner.with(|| {
+                    let effect_marker = marker(&effect_releases);
+                    let effect = RenderEffect::new(move || {
+                        let _held = &effect_marker;
+                    });
+                    let memo_marker = marker(&memo_releases);
+                    drop(Memo::new(move || {
+                        let _held = (&effect, &memo_marker);
+                    }));
+                });
+                assert_eq!(effect_releases.load(Ordering::Relaxed), 0);
+                assert_eq!(memo_releases.load(Ordering::Relaxed), 0);
+                (effect_releases, memo_releases)
+            })
+            .join()
+            .expect("reactive thread exited normally");
+            assert_eq!(effect_releases.load(Ordering::Relaxed), 1);
+            assert_eq!(memo_releases.load(Ordering::Relaxed), 1);
         },
     );
 }
@@ -609,21 +654,30 @@ fn releasing_an_effect_body_can_flush_after_all_local_nodes_disconnect() {
     let (read, write) = signal_local(0);
     let runs = Rc::new(Cell::new(0));
     let seen = runs.clone();
+    let events = Rc::new(RefCell::new(Vec::new()));
     owner.with(|| {
+        let log = events.clone();
         let release = OnDrop(Some(move || {
+            log.borrow_mut().push("first");
             write.set(1);
             reactive::flush();
         }));
         drop(RenderEffect::new(move || {
             let _held = &release;
         }));
+        let log = events.clone();
+        let second = OnDrop(Some(move || log.borrow_mut().push("second")));
         drop(RenderEffect::new(move || {
+            let _held = &second;
             read.get();
             seen.set(seen.get() + 1);
         }));
+        let log = events.clone();
+        Owner::on_cleanup(move || log.borrow_mut().push("cleanup"));
     });
     owner.cleanup();
     assert_eq!(runs.get(), 1);
+    assert_eq!(*events.borrow(), ["first", "second", "cleanup"]);
 }
 
 #[test]
@@ -678,10 +732,8 @@ fn retaining_an_ancestor_after_its_last_drop_does_not_cancel_cleanup() {
 }
 
 #[test]
-fn releasing_a_self_disposed_memo_tracks_reads_in_the_enclosing_effect() {
+fn releasing_a_memo_in_a_read_callback_tracks_reads_in_the_enclosing_effect() {
     let owner = Owner::root();
-    let close = owner.clone();
-    let (on, enable) = signal_local(false);
     let (source, write) = signal_local(0);
     let memo = owner.with(|| {
         let capture = OnDrop(Some(move || {
@@ -689,20 +741,16 @@ fn releasing_a_self_disposed_memo_tracks_reads_in_the_enclosing_effect() {
         }));
         Memo::new(move || {
             let _held = &capture;
-            if on.get() {
-                close.cleanup();
-            }
         })
     });
-    enable.set(true);
     let runs = Rc::new(Cell::new(0));
     let seen = runs.clone();
     let _effect = RenderEffect::new(move || {
-        memo.get();
+        memo.read(|_| owner.cleanup());
         seen.set(seen.get() + 1);
     });
     write.set(1);
-    reactive::flush();
+    assert!(reactive::flush());
     assert_eq!(runs.get(), 2);
 }
 
@@ -2133,30 +2181,39 @@ fn root_owner_values_outlive_the_owner_current_at_creation() {
 }
 
 #[test]
-fn a_nested_flush_can_replace_the_sources_of_a_memo_being_checked() {
-    let _owner = setup();
+fn a_flush_in_a_read_callback_switches_the_memos_tracked_branch() {
+    let owner = setup();
     let (active, select) = signal_local(false);
-    let (input, write) = signal_local(0);
-    let (tick, start) = signal_local(false);
-    let old = Memo::new(move || {
-        if tick.get() {
-            select.set(true);
-            reactive::flush();
-        }
-        0
-    });
-    let flag = active.clone();
-    let outer = Memo::new(move || if flag.get() { input.get() } else { old.get() });
-    let read = outer.clone();
-    let _effect = RenderEffect::new(move || {
+    let (first, write_first) = signal_local(3);
+    let (second, write_second) = signal_local(12);
+    let memo = Memo::new(move || {
         if active.get() {
-            assert_eq!(read.read(|n| *n), 0);
-            write.set(12);
+            second.get()
+        } else {
+            first.get()
         }
     });
-    start.set(true);
-    assert_eq!(outer.get(), 12);
+    let read = memo.clone();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let log = seen.clone();
+    let _effect = RenderEffect::new(move || log.borrow_mut().push(read.get()));
+
+    memo.read(|previous| {
+        select.set(true);
+        assert!(reactive::flush());
+        assert_eq!(*previous, 3);
+        assert_eq!(*seen.borrow(), [3, 12]);
+    });
+    let wakes = Rc::new(Cell::new(0));
+    let count = wakes.clone();
+    owner.set_wake_callback(move || count.set(count.get() + 1));
+    write_first.set(4);
+    assert_eq!(wakes.get(), 0);
     assert!(!reactive::flush());
+    write_second.set(13);
+    assert_eq!(wakes.get(), 1);
+    assert!(reactive::flush());
+    assert_eq!(*seen.borrow(), [3, 12, 13]);
 }
 
 #[cfg(feature = "devtools")]
@@ -2349,4 +2406,35 @@ fn a_failed_flush_only_rearms_wakes_for_trees_it_served() {
         panel.set(3);
         assert_eq!(wakes.get(), 2);
     }
+}
+
+#[test]
+fn constructing_a_memo_tracks_its_inputs_on_the_memo() {
+    let owner = Owner::root();
+    owner.with(|| {
+        let (source, write) = signal_local(4);
+        let made = Rc::new(Cell::new(0));
+        let computed = Rc::new(Cell::new(0));
+        let slot = Rc::new(RefCell::new(None));
+        let store = slot.clone();
+        let constructors = made.clone();
+        let computations = computed.clone();
+        let _builder = RenderEffect::new(move || {
+            constructors.set(constructors.get() + 1);
+            let read = source.clone();
+            let calls = computations.clone();
+            store.replace(Some(Memo::new(move || {
+                calls.set(calls.get() + 1);
+                read.get()
+            })));
+        });
+        assert_eq!((made.get(), computed.get()), (1, 1));
+        let seen = Rc::new(Cell::new(0));
+        let record = seen.clone();
+        let memo = slot.borrow().as_ref().unwrap().clone();
+        let _reader = RenderEffect::new(move || record.set(memo.get()));
+        write.set(5);
+        assert!(reactive::flush());
+        assert_eq!((made.get(), computed.get(), seen.get()), (1, 2, 5));
+    });
 }

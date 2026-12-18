@@ -462,6 +462,7 @@ fn a_failed_effect_constructor_removes_only_its_own_pending_run() {
         );
     };
     fail();
+    assert!(super::with_runtime(|runtime| runtime.queue.is_empty()));
     assert!(!super::has_pending_effects());
     let (live, change) = signal_local(0);
     let seen = Rc::new(Cell::new(0));
@@ -497,4 +498,137 @@ fn a_failed_effect_constructor_retires_its_deferred_run() {
         Some(&"constructor")
     );
     assert!(super::with_runtime(|runtime| runtime.deferred.is_empty()));
+}
+
+#[test]
+fn repeated_cleanup_requests_keep_one_reference_and_the_first_position() {
+    use crate::reactive::Owner;
+    use std::{cell::RefCell, rc::Rc};
+
+    let outer = Owner::root();
+    let first = Owner::root();
+    let second = Owner::root();
+    let order = Rc::new(RefCell::new(Vec::new()));
+    let log = order.clone();
+    second.with(|| Owner::on_cleanup(move || log.borrow_mut().push(2)));
+    let log = order.clone();
+    outer.with(|| {
+        Owner::on_cleanup(move || {
+            let refs = Rc::strong_count(first.data());
+            first.cleanup();
+            assert_eq!(Rc::strong_count(first.data()), refs + 1);
+            second.cleanup();
+            for _ in 0..128 {
+                first.cleanup();
+            }
+            assert_eq!(Rc::strong_count(first.data()), refs + 1);
+            first.with(|| Owner::on_cleanup(move || log.borrow_mut().push(1)));
+        });
+    });
+    outer.cleanup();
+    assert_eq!(*order.borrow(), [1, 2]);
+}
+
+#[test]
+fn dropping_queued_effects_bounds_storage_and_preserves_wake_order() {
+    use crate::reactive::{Owner, RenderEffect, prelude::*, signal_local};
+    use std::{cell::RefCell, rc::Rc};
+
+    let stale = Owner::root();
+    stale.cleanup();
+    let (input, write) = signal_local(0);
+    let churn = || {
+        for value in 1..=128 {
+            let read = input.clone();
+            let effect = stale.with(|| RenderEffect::new(move || read.get()));
+            write.set(value);
+            drop(effect);
+        }
+    };
+    churn();
+    assert!(!super::has_pending_effects());
+
+    let order = Rc::new(RefCell::new(Vec::new()));
+    let queue_live = |label| {
+        let (read, write) = signal_local(false);
+        let log = order.clone();
+        let effect = RenderEffect::new(move || {
+            if read.get() {
+                log.borrow_mut().push(label);
+            }
+        });
+        write.set(true);
+        effect
+    };
+    let retired = queue_live(0);
+    let _first = queue_live(1);
+    churn();
+    let _second = queue_live(2);
+    churn();
+    let capacity = super::with_runtime(|runtime| runtime.queue.capacity());
+    for _ in 0..8 {
+        churn();
+    }
+    assert_eq!(
+        super::with_runtime(|runtime| runtime.queue.capacity()),
+        capacity
+    );
+    drop(retired);
+    assert!(super::has_pending_effects());
+    assert!(super::flush());
+    assert_eq!(*order.borrow(), [1, 2]);
+    assert!(!super::has_pending_effects());
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn disposing_deferred_inspector_effects_bounds_storage_and_preserves_wake_order() {
+    use crate::reactive::{Owner, RenderEffect, prelude::*, signal_local};
+    use std::{cell::RefCell, rc::Rc};
+
+    let inspector = Owner::root();
+    let scope = &inspector.data().scope;
+    let order = Rc::new(RefCell::new(Vec::new()));
+    let queue_live = |owner: &Owner, label| {
+        owner.with(|| {
+            let (read, write) = signal_local(false);
+            let log = order.clone();
+            drop(RenderEffect::new(move || {
+                if read.get() {
+                    log.borrow_mut().push(label);
+                }
+            }));
+            write.set(true);
+        });
+    };
+    let (source, write) = signal_local(0);
+    let churn = |count| {
+        for value in 1..=count {
+            let child = inspector.child();
+            let read = source.clone();
+            child.with(|| drop(RenderEffect::new(move || read.get())));
+            write.set(value);
+            assert!(!super::flush_except(scope));
+            child.cleanup();
+        }
+    };
+    churn(1);
+    assert!(!super::has_pending_effects());
+    let retired = inspector.child();
+    queue_live(&retired, 0);
+    queue_live(&inspector, 1);
+    churn(32);
+    queue_live(&inspector, 2);
+    churn(32);
+    let capacity = super::with_runtime(|runtime| runtime.deferred.capacity());
+    churn(512);
+    assert_eq!(
+        super::with_runtime(|runtime| runtime.deferred.capacity()),
+        capacity
+    );
+    retired.cleanup();
+    assert!(super::has_pending_effects());
+    assert!(super::flush());
+    assert_eq!(*order.borrow(), [1, 2]);
+    assert!(!super::has_pending_effects());
 }

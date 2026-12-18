@@ -191,6 +191,9 @@ impl Default for ListScroll {
 
 /// Creates a keyed virtual list with reactive scroll readings and seeks.
 ///
+/// The `items` callback may read signals and memos but must not write
+/// signals, flush, or clean up owners, even indirectly.
+///
 /// This behaves as [`virtual_list_keyed`], attaching `scroll` to its owned
 /// offset and estimated extent instead of replacing its offset binding.
 /// Do not call [`ScrollExt::offset`] on the returned view. An optional
@@ -251,6 +254,9 @@ pub fn virtual_list_keyed_with_scroll<
 
 /// Creates a list of keyed rows of different heights inside a scroll view,
 /// with only the rows near the viewport mounted.
+///
+/// The `items` callback may read signals and memos but must not write
+/// signals, flush, or clean up owners, even indirectly.
 ///
 /// The returned element is the scroll view; give it a height, either directly
 /// or through a parent that sizes it. It scrolls with the wheel like any
@@ -374,6 +380,9 @@ pub fn virtual_list_keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoEle
 
 /// Creates a keyed virtual list that brings a requested item into view.
 ///
+/// The `items` callback may read signals and memos but must not write
+/// signals, flush, or clean up owners, even indirectly.
+///
 /// This behaves as [`virtual_list_keyed`] does, with an additional `reveal`
 /// signal. Writing `Some(key)` scrolls the least distance needed to show
 /// that row, mounting it even when it was outside the mounted window. A row
@@ -431,6 +440,9 @@ pub fn virtual_list_keyed_revealing<T: 'static, K: Eq + Hash + Clone + 'static, 
 /// A scroll view that mounts only the rows near its viewport, as
 /// [`virtual_list_keyed`] does, for content that is not a list.
 ///
+/// The `items` callback may read signals and memos but must not write
+/// signals, flush, or clean up owners, even indirectly.
+///
 /// It behaves as [`virtual_list_keyed`] does in every way but one: the
 /// accessibility tree sees no list and no list items, only the rows' own
 /// content, so a screen reader reads a document built from it as a document
@@ -472,6 +484,9 @@ pub fn virtual_column_keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoE
 /// A [`virtual_column_keyed`] that brings the row whose key `reveal` holds
 /// into view, as [`virtual_list_keyed_revealing`] does, mounting it first
 /// when it is far from the viewport.
+///
+/// The `items` callback may read signals and memos but must not write
+/// signals, flush, or clean up owners, even indirectly.
 ///
 /// # Panics
 ///

@@ -203,6 +203,10 @@ impl LineHeights {
 
 /// Shows text lines whose height follows the font.
 ///
+/// The `line_height` callback and, when `content_width` is `None`, the
+/// `count` callback may read signals and memos but must not write signals,
+/// flush, or clean up owners, even indirectly.
+///
 /// `line_height` reads the current height of one line in logical pixels.
 /// With a content width, pass a stride or [`LineHeights`] and the view
 /// scrolls on both axes, as in [`virtual_list_with_width`]. Without one,

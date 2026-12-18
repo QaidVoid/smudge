@@ -562,39 +562,26 @@ fn app_entry_routes_services_locally_and_tracks_each_read_in_the_caller() {
 }
 
 #[test]
-fn a_memo_reentered_during_another_apps_setup_uses_its_creation_owner() {
-    use smudge_core::reactive::Memo;
+fn a_memo_recomputed_during_another_apps_setup_uses_its_creation_owner() {
+    use smudge_core::reactive::{Memo, provide_context};
 
-    let mut app = App::new(config(), panel);
-    let (phase, set_phase) = signal_local(0);
-    let slot = Rc::new(RefCell::new(None::<Memo<()>>));
-    let received = Rc::new(RefCell::new(Vec::new()));
-    app.configure(|_| {
-        let nested = slot.clone();
-        let advance = set_phase.clone();
-        let received = received.clone();
-        let memo = Memo::new(move || match phase.get() {
-            1 => {
-                let mut other = App::new(config(), panel);
-                other.configure(|_| {
-                    advance.set(2);
-                    nested.borrow().as_ref().unwrap().read(|_| ());
-                });
-            }
-            2 => {
-                let received = received.clone();
-                channel::channel(move |n| received.borrow_mut().push(n))
-                    .send(7)
-                    .unwrap();
-            }
-            _ => {}
-        });
-        slot.replace(Some(memo));
+    let mut first = App::new(config(), panel);
+    let mut second = App::new(config(), panel);
+    let (revision, advance) = signal_local(0);
+    let mut memo = None;
+    first.configure(|_| {
+        provide_context("first");
+        memo = Some(Memo::new(move || {
+            let root = Owner::app_root().unwrap();
+            (revision.get(), root.local_context::<&str>().unwrap())
+        }));
     });
-    set_phase.set(1);
-    slot.borrow().as_ref().unwrap().read(|_| ());
-    app.frame();
-    assert_eq!(*received.borrow(), [7]);
+    let memo = memo.unwrap();
+    advance.set(1);
+    second.configure(|_| {
+        provide_context("second");
+        assert_eq!(memo.get(), (1, "first"));
+    });
 }
 
 #[test]

@@ -147,6 +147,9 @@ impl<K: Eq + Hash + Clone + 'static> IntoElement for TreeView<K> {
 /// while the user unfolds them, inside a scroll view that mounts only the
 /// rows near the viewport.
 ///
+/// The `roots`, `children`, and `key` callbacks may read signals and memos
+/// but must not write signals, flush, or clean up owners, even indirectly.
+///
 /// Each node is keyed by `key`, which must return a unique, cheap and
 /// stable id, exactly as the keyed virtual list requires. `row` builds a
 /// row from its node and its depth, from zero for a root, which an
