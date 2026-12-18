@@ -73,7 +73,7 @@ pub(crate) struct OwnerState {
     /// The owners created under this one.
     pub(crate) children: Vec<Weak<OwnerData>>,
     /// The functions registered to run at cleanup.
-    pub(crate) cleanups: Vec<Box<dyn FnOnce()>>,
+    pub(crate) cleanups: Vec<Cleanup>,
     /// The nodes created under this owner, disposed at cleanup.
     pub(crate) nodes: Vec<NodeId>,
     /// The context values, one per type.
@@ -86,6 +86,30 @@ pub(crate) struct OwnerState {
     /// which numbers the next one.
     #[cfg(all(feature = "hot-reload", target_os = "linux"))]
     pub(crate) ordinals: Vec<((&'static str, TypeId), u32)>,
+}
+
+/// An owner's cleanup callbacks keep their registration order when a channel retires.
+pub(crate) struct Cleanup {
+    id: u64,
+    run: Box<dyn FnOnce()>,
+}
+
+impl OwnerState {
+    /// Registers a callback and returns its key in this owner's ordered list.
+    pub(crate) fn add_cleanup(&mut self, run: Box<dyn FnOnce()>) -> u64 {
+        let id = self.cleanups.last().map_or(0, |entry| entry.id + 1);
+        self.cleanups.push(Cleanup { id, run });
+        id
+    }
+
+    /// Detaches a completed channel's callback for release outside the state borrow.
+    pub(crate) fn remove_cleanup(&mut self, id: u64) -> Option<Box<dyn FnOnce()>> {
+        let index = self
+            .cleanups
+            .binary_search_by_key(&id, |entry| entry.id)
+            .ok()?;
+        Some(self.cleanups.remove(index).run)
+    }
 }
 
 /// The data of one owner: its parent, its scope and everything it holds.
@@ -284,7 +308,7 @@ impl OwnerData {
         }
         result = first_panic(result, dispose_nodes(&state.nodes));
         for cleanup in state.cleanups {
-            result = first_panic(result, attempt(cleanup));
+            result = first_panic(result, attempt(cleanup.run));
         }
         for (_, value) in state.contexts {
             result = first_panic(result, release(value));

@@ -1,15 +1,18 @@
-//! Mount and unmount cycles must not grow the heap.
+//! Repeated mount cycles and completed channel requests must keep the warmed heap flat.
 //!
 //! This file is its own test binary so that its counting allocator sees no
 //! other test's allocations while it measures.
 
 use smudge_core::app::{App, AppConfig, RepaintMode};
+use smudge_core::channel::channel;
 use smudge_core::element::show;
 use smudge_core::geometry::{Color, Size};
 use smudge_core::reactive::{self, prelude::*, signal_local};
 use smudge_core::style::px;
 use smudge_core::widget::panel;
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The live byte count, grown by every allocation and shrunk by every deallocation.
@@ -60,6 +63,11 @@ fn config() -> AppConfig {
 }
 
 #[test]
+fn repeated_lifetimes_do_not_grow_the_heap() {
+    mount_and_unmount_cycles_do_not_grow_the_heap();
+    completed_channels_release_their_registration();
+}
+
 fn mount_and_unmount_cycles_do_not_grow_the_heap() {
     reactive::init();
     let (visible, set_visible) = signal_local(true);
@@ -124,4 +132,38 @@ fn mount_and_unmount_cycles_do_not_grow_the_heap() {
         "1000 more mount and unmount cycles left {after} live bytes, which is \
          more than the {settled} the first 100 cycles settled at"
     );
+}
+
+fn completed_channels_release_their_registration() {
+    let mut app = App::new(config(), panel);
+    let mut owner = None;
+    app.configure(|_| owner = Some(reactive::Owner::new()));
+    let owner = owner.expect("configure created the channel owner");
+    let idle = owner.with(|| channel(|_: ()| {}));
+    let received = Rc::new(Cell::new(0));
+    let mut deliver = |count| {
+        for _ in 0..count {
+            let next = received.clone();
+            let sender = owner.with(|| {
+                channel(move |value| {
+                    assert_eq!(next.get(), value);
+                    next.set(value + 1);
+                })
+            });
+            sender.send(received.get()).expect("the owner is live");
+            drop(sender);
+            app.frame();
+            app.take_a11y_changes();
+        }
+    };
+    deliver(64);
+    let warm = live_heap_bytes();
+    for batch in 1..=2 {
+        deliver(10_000);
+        let after = live_heap_bytes();
+        assert_eq!(received.get(), 64 + batch * 10_000);
+        assert_eq!(after, warm, "completed channels retained heap storage");
+    }
+    owner.cleanup();
+    assert!(idle.send(()).is_err());
 }

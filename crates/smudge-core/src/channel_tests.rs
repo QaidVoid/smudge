@@ -346,3 +346,33 @@ fn handler_unwinding_discards_queued_values_with_the_queue_unlocked() {
         "cleanup never drops a value again"
     );
 }
+
+#[test]
+fn only_live_receivers_keep_an_owner_cleanup() {
+    let mut app = App::new(config(), panel);
+    let owner = app.root().child();
+    let data = owner.with(|| super::runtime::running_owner().unwrap());
+    let delivered = Rc::new(Cell::new(0));
+    let idle = owner.with(|| channel::channel(|_: ()| {}));
+    let active = owner.with(|| {
+        let count = delivered.clone();
+        channel::channel(move |_: ()| {
+            let next = count.clone();
+            channel::channel(move |_: ()| next.set(next.get() + 1))
+                .send(())
+                .unwrap();
+        })
+    });
+    let live = data.state.borrow().cleanups.len();
+    for expected in 1..=8 {
+        active.send(()).unwrap();
+        app.frame();
+        assert_eq!(delivered.get(), expected);
+        assert_eq!(data.state.borrow().cleanups.len(), live);
+    }
+    active.send(()).unwrap();
+    owner.cleanup();
+    assert!(idle.send(()).is_err());
+    assert!(active.send(()).is_err());
+    assert!(!app.needs_frame());
+}

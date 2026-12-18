@@ -947,7 +947,7 @@ impl Owner {
         let Some(owner) = runtime::current_owner() else {
             return;
         };
-        owner.state.borrow_mut().cleanups.push(Box::new(fun));
+        owner.state.borrow_mut().add_cleanup(Box::new(fun));
     }
 
     /// Runs the wake callback of this owner's tree, when one is set.

@@ -97,7 +97,10 @@ const WAKER_POISONED: &str = "a channel waker lock is poisoned, although it \
 /// [`window`](crate::window) functions find their application. The handler
 /// runs inside that owner, and cleaning it up stops the channel. Dropping
 /// every sender also ends the channel once the values already sent are
-/// delivered, which frees the handler.
+/// delivered. A drain that finds the queue empty and every sender gone
+/// releases both the handler and its owner cleanup registration. A long-lived
+/// owner can reuse its registration storage across requests. Dropping an idle
+/// sender by itself does not schedule a frame.
 ///
 /// The handler runs on the application's thread at the start of the next
 /// frame, once per value, in send order. A frame delivers at most the values
@@ -200,39 +203,32 @@ pub fn channel<T: Send + 'static>(handler: impl FnMut(T) + 'static) -> UiSender<
         }
     });
 
-    let id = {
-        let mut book = book.borrow_mut();
-        let id = book.next_id;
-        book.next_id += 1;
-        book.receivers.push(Rc::new(Receiver {
-            id,
-            owner: Rc::downgrade(&owner),
-            run: RefCell::new(Some(run)),
-            channel: Arc::clone(&shared) as Arc<dyn ErasedChannel>,
-        }));
-        id
-    };
-
     let weak_book = Rc::downgrade(&book);
-    // Weak, so a channel whose senders and receiver are gone frees its
-    // queue even while the owner lives on.
+    let mut book = book.borrow_mut();
+    let id = book.next_id;
+    book.next_id += 1;
     let closing: ArcWeak<dyn ErasedChannel> = Arc::downgrade(&shared) as ArcWeak<dyn ErasedChannel>;
-    // Registered on the owner found above rather than the current one,
-    // because a binding's rerun runs with no owner current.
-    owner.state.borrow_mut().cleanups.push(Box::new(move || {
+    let cleanup = owner.state.borrow_mut().add_cleanup(Box::new(move || {
         if let Some(closing) = closing.upgrade() {
             closing.close();
         }
         if let Some(book) = weak_book.upgrade() {
-            // Removed under the borrow and dropped after it, because the
-            // handler may reach the book as it drops.
             let removed = {
                 let mut book = book.borrow_mut();
-                let at = book.receivers.iter().position(|other| other.id == id);
-                at.map(|at| book.receivers.remove(at))
+                book.receivers
+                    .binary_search_by_key(&id, |other| other.id)
+                    .ok()
+                    .map(|at| book.receivers.remove(at))
             };
             drop(removed);
         }
+    }));
+    book.receivers.push(Rc::new(Receiver {
+        id,
+        cleanup,
+        owner: Rc::downgrade(&owner),
+        run: RefCell::new(Some(run)),
+        channel: Arc::clone(&shared) as Arc<dyn ErasedChannel>,
     }));
 
     UiSender { shared }
@@ -407,6 +403,8 @@ impl<T> ErasedChannel for Shared<T> {
 struct Receiver {
     /// The receiver's id, which the cleanup that removes it matches.
     id: u64,
+    /// The key of this channel's close callback in its owner's cleanup list.
+    cleanup: u64,
     /// The owner the channel was created under. The handler runs inside it,
     /// and its cleanup removes the receiver and closes the channel.
     owner: Weak<OwnerData>,
@@ -500,6 +498,10 @@ pub(crate) fn drain_all(book: &Rc<RefCell<ChannelBook>>) {
         let Some(finished) = finished else {
             break;
         };
+        if let Some(owner) = finished.owner.upgrade() {
+            let cleanup = owner.state.borrow_mut().remove_cleanup(finished.cleanup);
+            drop(cleanup);
+        }
         drop(finished);
     }
 }
