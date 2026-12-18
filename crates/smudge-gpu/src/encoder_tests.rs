@@ -374,3 +374,25 @@ fn encoding_fonts_with_corrupt_color_tables_never_panics() {
         encode(&mut encoder, &glyphs_of(font, 1000 + id as u64));
     }
 }
+
+#[test]
+fn an_opacity_layer_keeps_its_geometry_under_a_fractional_clip() {
+    let mut encoder = Encoder::new(SURFACE);
+    let mut geometry = |use_group| {
+        let mut list = DisplayList::new();
+        list.push_clip(Rect::new(0.5, 1.25, 16.0, 24.0));
+        if use_group {
+            list.push_group(0.5);
+            list.pop_group();
+        } else {
+            let side = SURFACE as f32;
+            list.push_clip(Rect::new(0.0, 0.0, side, side));
+            list.pop_clip();
+        }
+        list.pop_clip();
+        list.finish();
+        encode(&mut encoder, &list);
+        encoder.scene().encoding().path_data.clone()
+    };
+    assert_eq!(geometry(true), geometry(false));
+}

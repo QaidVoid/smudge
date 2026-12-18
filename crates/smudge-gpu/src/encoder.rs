@@ -118,8 +118,12 @@ impl Encoder {
     /// Adds `frame`'s display list to the scene over what it already
     /// holds, for a surface of `width` by `height` physical pixels, as a
     /// list drawn over another one, such as the devtools overlay, needs.
+    ///
+    /// Opacity layers cover the physical surface. Each enclosing clip
+    /// supplies its own edge coverage when the layers are composited.
     pub(crate) fn append(&mut self, frame: &FrameOutput<'_>, width: u32, height: u32) {
         self.visibility.reset(frame.scale, (width, height));
+        let surface = self.visibility.visible;
         let mut groups = 0usize;
         for item in frame.list.items() {
             match item {
@@ -156,7 +160,7 @@ impl Encoder {
                         BlendMode::default(),
                         opacity,
                         Affine::IDENTITY,
-                        &self.visibility.visible,
+                        &surface,
                     );
                 }
                 DisplayItem::PopGroup if groups > 0 => {

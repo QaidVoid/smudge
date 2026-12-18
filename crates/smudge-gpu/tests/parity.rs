@@ -538,6 +538,90 @@ fn invalid_or_zero_blur_shadows_match_rounded_fills() {
     }
 }
 
+#[test]
+fn opacity_groups_apply_each_fractional_clip_once() {
+    use smudge_core::app::FrameOutput;
+    use smudge_core::geometry::{PixelRect, Rect};
+    use smudge_core::paint::{DisplayList, ExternalTable, PaintOp};
+
+    let Some((device, queue, _)) = headless_device() else {
+        return;
+    };
+    let side = 48;
+    let mut gpu = GpuRenderer::new(device, queue, side, side).expect("the test extent is valid");
+    let mut cpu = CpuRenderer::new(side, side);
+    let fill = |rect| PaintOp::FillRect {
+        rect,
+        radius: Corners::ZERO,
+        color: Color::WHITE,
+    };
+    for (scale, offset, left, edge) in [(1.0, 0.0, 0.5, 0), (1.5, 1.0, 0.0, 1)] {
+        let clip = Rect::new(left, 0.0, 16.0, 16.0);
+        let mut list = DisplayList::new();
+        list.push_offset(Point { x: offset, y: 0.0 });
+        list.push_clip(clip);
+        list.push_group(0.5);
+        list.push_op(fill(Rect::new(-1.0, 0.0, 24.0, 10.0)));
+        list.push_op(fill(Rect::new(4.0, 0.0, 12.0, 10.0)));
+        list.push_clip(clip);
+        list.push_group(0.5);
+        list.push_op(fill(Rect::new(-1.0, 10.0, 24.0, 14.0)));
+        list.pop_group();
+        list.pop_clip();
+        list.push_op(fill(Rect::new(-1.0, 14.0, 24.0, 16.0)));
+        list.pop_group();
+        list.pop_clip();
+        list.pop_offset();
+        list.push_clip(Rect::new(0.0, 20.0, 5.0, 24.0));
+        list.push_clip(Rect::new(6.0, 20.0, 12.0, 24.0));
+        list.push_group(0.5);
+        list.push_op(fill(Rect::new(0.0, 20.0, 12.0, 24.0)));
+        list.pop_group();
+        list.pop_clip();
+        list.pop_clip();
+        list.push_op(fill(Rect::new(8.0, 26.0, 12.0, 30.0)));
+        list.finish();
+
+        let frame = FrameOutput {
+            list: &list,
+            externals: &ExternalTable::default(),
+            damage: &[PixelRect {
+                x: 0,
+                y: 0,
+                width: side,
+                height: side,
+            }],
+            full: true,
+            clear_color: Color::TRANSPARENT,
+            scale,
+        };
+        cpu.render(&frame);
+        gpu.render(&frame);
+        let readback = gpu.read_pixels().expect("GPU readback succeeded");
+        for (backend, pixels) in [("CPU", cpu.pixels()), ("GPU", &readback[..])] {
+            let physical = |logical: u32| (logical as f32 * scale) as u32;
+            for (x, y, expected) in [
+                (edge, physical(8), 64),
+                (physical(8), physical(8), 128),
+                (physical(20), physical(8), 0),
+                (edge, physical(12), 16),
+                (physical(8), physical(12), 64),
+                (edge, physical(15), 64),
+                (physical(8), physical(15), 128),
+                (physical(2), physical(22), 0),
+                (physical(8), physical(22), 0),
+                (physical(10), physical(28), 255),
+            ] {
+                let alpha = pixels[((y * side + x) * 4 + 3) as usize];
+                assert!(
+                    alpha.abs_diff(expected) <= 1,
+                    "{backend} at scale {scale}, ({x},{y}): expected {expected}, got {alpha}"
+                );
+            }
+        }
+    }
+}
+
 /// A scene of square clips whose edges fall inside pixels at scales 1.25
 /// and 1.5, drawn through both renderers.
 ///
