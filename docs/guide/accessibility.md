@@ -17,6 +17,8 @@ Every widget that has a meaning reports a role, and a name or a value:
 | `virtual_column_keyed` | Scroll view | None by default. The rows report only their own content, with no list around them. |
 | The window | Window | The window title |
 
+When an `Element::bind` callback updates a custom widget, Smudge compares its role before and after the write. When it gains a role, its exposed children move under it. When it loses the role, those children return to the nearest exposed ancestor, or to the window if there is none. A focused child keeps focus. An explicit element role keeps the widget exposed in both states. These changes work with paint-only bindings and require no layout pass. At the next incremental reader update, Smudge combines pending repaints and role changes for each widget and checks its parent against the settled tree once.
+
 A link inside a `rich_text` paragraph, and so inside markdown, is a link of its own to a screen reader, named by its text, which the reader can focus and activate. Keyboard focus is reported on the link itself, not on its paragraph. Neighbouring spans that share one handler are one link.
 
 A reader can move the caret and set the selection of a text input or area. Where the desktop adapter sends a whole-value edit, the field applies it as one undo step. Smudge also handles the AccessKit action for replacing just the selection, but its current native desktop adapters do not forward that action. A password field exposes only its mask bullets, not the underlying text. The field declines text-editing requests while an input method is composing.

@@ -983,13 +983,17 @@ pub(crate) struct WidgetTree {
     accent_system: Option<Color>,
     more_contrast: bool,
     /// The nodes whose projected accessibility state may have changed, in the
-    /// order the changes arrived.
+    /// order the changes arrived. Membership changes also invalidate the
+    /// projected parent in the tree the reader receives.
     ///
     /// Duplicates are allowed and removed when the changes are taken. When
     /// the list outgrows [`A11Y_DIRTY_CAP`], it is cleared and
     /// [`WidgetTree::a11y_reset`] is raised, which makes the next projection
     /// rebuild from scratch instead.
     a11y_dirty: Vec<WidgetId>,
+    /// Dirty widgets whose projected parent must also be checked, whichever
+    /// change for the widget is consumed first.
+    a11y_membership: HashSet<WidgetId>,
     /// Whether the next projection must be rebuilt from scratch.
     a11y_reset: bool,
     /// The top nodes a screen reader reached when the accessibility changes
@@ -1132,6 +1136,7 @@ impl WidgetTree {
             accent_system: None,
             more_contrast: false,
             a11y_dirty: Vec::new(),
+            a11y_membership: HashSet::new(),
             a11y_reset: false,
             a11y_tops: Vec::new(),
             announcements: Vec::new(),
@@ -1647,6 +1652,7 @@ impl WidgetTree {
         self.hover_retarget = HoverRetarget::None;
         self.pending_press_hover = None;
         self.a11y_dirty.clear();
+        self.a11y_membership.clear();
         self.a11y_reset = true;
     }
 
@@ -2133,34 +2139,49 @@ impl WidgetTree {
     ///
     /// A stale id does nothing.
     pub(crate) fn mark(&mut self, id: WidgetId, dirty: Dirty) {
+        if self.mark_render(id, dirty) && (dirty == Dirty::Layout || self.has_role(id)) {
+            self.push_a11y(id);
+        }
+    }
+
+    fn mark_render(&mut self, id: WidgetId, dirty: Dirty) -> bool {
         let Some(node) = self.nodes.get_mut(id) else {
-            return;
+            return false;
         };
         if node.dirty >= dirty {
-            return;
+            return false;
         }
-        let was_clean = node.dirty == Dirty::Clean;
-        let taffy = node.taffy;
+        if node.dirty == Dirty::Clean {
+            self.paint_queue.push(id);
+        }
         node.dirty = dirty;
         if dirty == Dirty::Layout {
             node.measures.clear();
-        }
-        // A repaint changes what the projection shows only through the
-        // node's own semantics, so a node the projection leaves out, such as
-        // a blinking caret, queues nothing for it. A layout change can move
-        // the bounds of the projected nodes around it.
-        let projected = dirty == Dirty::Layout || Self::effective_role(node).is_some();
-        if was_clean {
-            self.paint_queue.push(id);
-        }
-        if projected && (was_clean || dirty == Dirty::Layout) {
-            self.push_a11y(id);
-        }
-        if dirty == Dirty::Layout {
             self.layout_dirty = true;
             self.taffy
-                .mark_dirty(taffy)
+                .mark_dirty(node.taffy)
                 .expect("every widget node has a live layout node");
+        }
+        true
+    }
+
+    /// Returns whether the element or widget supplies a role, regardless of visibility.
+    pub(crate) fn has_role(&self, id: WidgetId) -> bool {
+        self.nodes.get(id).and_then(Self::effective_role).is_some()
+    }
+
+    /// Marks the rendering work requested by a widget binding. A departing
+    /// node resolves to its projected parent when changes are taken. A new
+    /// member needs both its own description and its parent's child list.
+    pub(crate) fn mark_bound_widget(&mut self, id: WidgetId, dirty: Dirty, was_projected: bool) {
+        let projected = self.has_role(id);
+        let raised = self.mark_render(id, dirty);
+        if was_projected != projected {
+            if self.a11y_membership.insert(id) {
+                self.push_a11y(id);
+            }
+        } else if raised && (dirty == Dirty::Layout || projected) {
+            self.push_a11y(id);
         }
     }
 
@@ -2859,6 +2880,7 @@ impl WidgetTree {
             ..A11yChanges::default()
         };
         let dirty = std::mem::take(&mut self.a11y_dirty);
+        let mut memberships = std::mem::take(&mut self.a11y_membership);
         if !self.a11y_tops().eq(self.a11y_tops.iter().copied()) {
             // A dialog opening or closing moves where the reader's reach
             // starts. What it hid comes back with nodes the projection
@@ -2877,21 +2899,22 @@ impl WidgetTree {
         }
         let mut seen = HashSet::new();
         for id in dirty {
-            if !seen.insert(id)
+            let membership_changed = memberships.remove(&id);
+            let first = seen.insert(id);
+            if (!first && !membership_changed)
                 || !self.is_present(id)
                 || !self.a11y_tops.contains(&self.a11y_top_of(id))
             {
                 continue;
             }
-            let projected = if self.nodes.get(id).and_then(Self::effective_role).is_some() {
-                Some(id)
-            } else {
-                self.nearest_projected_ancestor(id)
-            };
-            match projected {
-                Some(projected) if projected == id || seen.insert(projected) => {
-                    changes.changed.push(projected);
+            if first && self.has_role(id) {
+                changes.changed.push(id);
+                if !membership_changed {
+                    continue;
                 }
+            }
+            match self.nearest_projected_ancestor(id) {
+                Some(parent) if seen.insert(parent) => changes.changed.push(parent),
                 Some(_) => {}
                 None => changes.roots_changed = true,
             }
@@ -2924,6 +2947,7 @@ impl WidgetTree {
     pub(crate) fn push_a11y(&mut self, id: WidgetId) {
         if self.a11y_dirty.len() >= A11Y_DIRTY_CAP {
             self.a11y_dirty.clear();
+            self.a11y_membership.clear();
             self.a11y_reset = true;
             return;
         }

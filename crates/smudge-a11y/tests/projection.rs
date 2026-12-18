@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use smudge_a11y::Projection;
 use smudge_core::app::{App, AppConfig, RepaintMode};
-use smudge_core::element::{Element, for_each, show};
+use smudge_core::element::{Element, IntoElement, for_each, show};
 use smudge_core::geometry::{Color, Size};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::RwSignal;
@@ -40,8 +40,8 @@ impl Widget for Text {
     }
 }
 
-/// An app whose root is a group holding the widgets one window needs.
-fn app_with(build: impl FnOnce() -> Element<Panel>) -> App {
+/// Builds a headless app at the surface size used by the projection tests.
+fn app_with<E: IntoElement>(build: impl FnOnce() -> E) -> App {
     App::new(
         AppConfig {
             viewport: Size {
@@ -2435,6 +2435,212 @@ fn assert_matches_fresh_projection(app: &mut App, retained: &Tree) {
         true,
     );
     assert_eq!(reachable(retained), reachable(&fresh));
+}
+
+struct ConditionalLabel(bool);
+
+impl Widget for ConditionalLabel {
+    fn paint(&self, _cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {}
+
+    fn semantics(&self) -> Option<Semantics> {
+        self.0.then(|| Semantics::new(Role::Label))
+    }
+}
+
+fn bound_label(flag: RwSignal<bool>) -> Element<ConditionalLabel> {
+    let paint = flag.clone();
+    Element::new(ConditionalLabel(false))
+        .bind(
+            (),
+            move || flag.get(),
+            |label, enabled| {
+                label.0 = enabled;
+                smudge_core::tree::Dirty::Paint
+            },
+        )
+        .child(
+            Element::new(Panel)
+                .role(Role::Button)
+                .focusable()
+                .background(move || {
+                    ColorValue::from(if paint.get() {
+                        Color::BLACK
+                    } else {
+                        Color::WHITE
+                    })
+                }),
+        )
+}
+
+#[test]
+fn a_bound_role_reparents_the_focused_descendant_in_each_direction() {
+    for top_level in [false, true] {
+        let flag = RwSignal::new(false);
+        let label = bound_label(flag.clone());
+        let mut app = app_with(|| {
+            if top_level {
+                label.into_any()
+            } else {
+                Element::new(Panel)
+                    .role(Role::Group)
+                    .child(Element::new(Panel).child(label))
+                    .into_any()
+            }
+        });
+        let mut projection = Projection::new("Smudge");
+        let initial = update_after_frame(&mut app, &mut projection, true);
+        let button = id_with_role(&initial, AccessKitRole::Button);
+        let parent = if top_level {
+            WINDOW_ROOT
+        } else {
+            id_with_role(&initial, AccessKitRole::Group)
+        };
+        let mut retained = Tree::new(initial, true);
+        assert!(app.request_focus(smudge_core::tree::WidgetId::from_u64(button.0)));
+        let focus = update_after_frame(&mut app, &mut projection, false);
+        retained.update_and_process_changes(focus, &mut Ignore);
+
+        for enabled in [true, false, true] {
+            flag.set(enabled);
+            app.frame();
+            assert!(!app.stats().layout_ran);
+            assert!(app.has_a11y_changes());
+            let delta = projection.update(&mut app, 400.0, 200.0, 2.0, false);
+            assert!(delta.tree.is_none());
+            assert_eq!(delta.focus, button);
+            assert!(delta.nodes.iter().all(|(id, _)| *id != button));
+            let owner = delta
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == parent)
+                .expect("the projected parent receives its new child list");
+            if enabled {
+                let label = id_with_role(&delta, AccessKitRole::Label);
+                assert_eq!(owner.1.children(), &[label]);
+                assert_eq!(
+                    node_with_role(&delta, AccessKitRole::Label).children(),
+                    &[button]
+                );
+            } else {
+                assert_eq!(owner.1.children(), &[button]);
+            }
+            retained.update_and_process_changes(delta, &mut Ignore);
+            assert_matches_fresh_projection(&mut app, &retained);
+        }
+    }
+}
+
+#[test]
+fn revealing_a_root_that_gained_a_role_updates_the_settled_window() {
+    let flag = RwSignal::new(false);
+    let hidden = RwSignal::new(false);
+    let visibility = hidden.clone();
+    let mut app = app_with(|| bound_label(flag.clone()).hidden(move || visibility.get()));
+    let mut projection = Projection::new("Smudge");
+    let initial = update_after_frame(&mut app, &mut projection, true);
+    let mut retained = Tree::new(initial, true);
+    hidden.set(true);
+    app.frame();
+    flag.set(true);
+    app.frame();
+    hidden.set(false);
+    let delta = update_after_frame(&mut app, &mut projection, false);
+    let label = id_with_role(&delta, AccessKitRole::Label);
+    assert_eq!(
+        node_with_role(&delta, AccessKitRole::Window).children(),
+        &[label]
+    );
+    retained.update_and_process_changes(delta, &mut Ignore);
+    assert_matches_fresh_projection(&mut app, &retained);
+}
+
+#[test]
+fn repeated_bound_role_changes_check_the_settled_parent_once() {
+    struct Wrapper(std::rc::Rc<std::cell::Cell<usize>>);
+
+    impl Widget for Wrapper {
+        fn paint(&self, _cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {}
+
+        fn role(&self) -> Option<Role> {
+            self.0.set(self.0.get() + 1);
+            None
+        }
+    }
+
+    fn checks_after(initial_role: bool, toggles: usize, repaint_first: bool) -> usize {
+        let flag = RwSignal::new(initial_role);
+        let tint = RwSignal::new(Color::WHITE);
+        let paint = tint.clone();
+        let checks = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut app = app_with(|| {
+            Element::new(Panel).role(Role::Group).child(
+                Element::new(Wrapper(checks.clone())).child(
+                    bound_label(flag.clone()).background(move || ColorValue::from(paint.get())),
+                ),
+            )
+        });
+        let mut projection = Projection::new("Smudge");
+        let initial = update_after_frame(&mut app, &mut projection, true);
+        let mut retained = Tree::new(initial, true);
+        if repaint_first {
+            tint.set(Color::BLACK);
+            app.frame();
+        }
+        for index in 0..toggles {
+            flag.set(initial_role ^ (index % 2 == 0));
+            app.frame();
+        }
+        checks.set(0);
+        let delta = projection.update(&mut app, 400.0, 200.0, 2.0, false);
+        let count = checks.get();
+        retained.update_and_process_changes(delta, &mut Ignore);
+        assert_matches_fresh_projection(&mut app, &retained);
+        count
+    }
+
+    for initial_role in [false, true] {
+        let once = checks_after(initial_role, 1, false);
+        assert_eq!(checks_after(initial_role, 101, false), once);
+        assert_eq!(checks_after(initial_role, 1, true), once);
+    }
+}
+
+#[test]
+fn a_bound_role_restored_before_projection_keeps_the_window_child_list() {
+    let flag = RwSignal::new(false);
+    let mut app = app_with(|| bound_label(flag.clone()));
+    let mut projection = Projection::new("Smudge");
+    let initial = update_after_frame(&mut app, &mut projection, true);
+    let mut retained = Tree::new(initial, true);
+    flag.set(true);
+    app.frame();
+    flag.set(false);
+    let delta = update_after_frame(&mut app, &mut projection, false);
+    assert!(delta.nodes.is_empty());
+    retained.update_and_process_changes(delta, &mut Ignore);
+    assert_matches_fresh_projection(&mut app, &retained);
+}
+
+#[test]
+fn an_element_role_keeps_the_same_parent_through_a_bound_role_change() {
+    let flag = RwSignal::new(false);
+    let mut app =
+        app_with(|| Element::new(Panel).child(bound_label(flag.clone()).role(Role::Group)));
+    let mut projection = Projection::new("Smudge");
+    let initial = update_after_frame(&mut app, &mut projection, true);
+    assert_eq!(
+        node_with_role(&initial, AccessKitRole::Group).children(),
+        &[id_with_role(&initial, AccessKitRole::Button)]
+    );
+    let mut retained = Tree::new(initial, true);
+    for enabled in [true, false] {
+        flag.set(enabled);
+        let delta = update_after_frame(&mut app, &mut projection, false);
+        assert!(delta.tree.is_none());
+        assert!(delta.nodes.is_empty());
+        retained.update_and_process_changes(delta, &mut Ignore);
+        assert_matches_fresh_projection(&mut app, &retained);
+    }
 }
 
 #[test]

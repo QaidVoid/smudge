@@ -1158,11 +1158,12 @@ impl Binding {
                     let value = get();
                     let queue = queue.clone();
                     queue.push(Box::new(move |tree| {
-                        let dirty = match tree.widget_mut::<W>(id) {
-                            Some(widget) => apply(widget, value),
-                            None => return,
+                        let was_projected = tree.has_role(id);
+                        let Some(widget) = tree.widget_mut::<W>(id) else {
+                            return;
                         };
-                        tree.mark(id, dirty);
+                        let dirty = apply(widget, value);
+                        tree.mark_bound_widget(id, dirty, was_projected);
                     }));
                 })
             }),
@@ -4491,8 +4492,10 @@ impl<W: Widget> Element<W> {
     /// `apply` writes the value into the widget and returns how much of the
     /// node the write invalidated. A write that changes what the widget
     /// measures returns [`Dirty::Layout`], and the node is laid out and painted
-    /// again. Any other write returns [`Dirty::Paint`] and only repaints the
-    /// node.
+    /// again. A paint-only write returns [`Dirty::Paint`]. If the write adds
+    /// or removes the widget's role, the accessibility tree also updates the
+    /// parent of its exposed children. An explicit [`Element::role`] keeps
+    /// the widget in the accessibility tree throughout.
     ///
     /// ```
     /// use smudge_core::element::Element;

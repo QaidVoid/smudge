@@ -229,9 +229,11 @@ impl Projection {
             if changes.roots_changed || surface != self.surface {
                 let roots = app.semantics_roots();
                 let roots = node_ids(&roots);
-                let previous = std::mem::replace(&mut self.roots, roots.clone());
-                self.forget_dropped(app, &previous, &roots);
-                nodes.push((WINDOW_ROOT, self.window_node(roots, surface)));
+                if roots != self.roots || surface != self.surface {
+                    let previous = std::mem::replace(&mut self.roots, roots.clone());
+                    self.forget_dropped(app, &previous, &roots);
+                    nodes.push((WINDOW_ROOT, self.window_node(roots, surface)));
+                }
             }
             TreeUpdate {
                 nodes,
@@ -615,7 +617,6 @@ fn digest(
         }
     }
     node.id.as_u64().hash(&mut hasher);
-    node.parent.map(WidgetId::as_u64).hash(&mut hasher);
     for child in &node.children {
         child.as_u64().hash(&mut hasher);
     }
