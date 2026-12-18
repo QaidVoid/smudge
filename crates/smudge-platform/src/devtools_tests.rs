@@ -564,6 +564,28 @@ fn a_smaller_window_pulls_the_panel_inside() {
 }
 
 #[test]
+fn recording_runs_the_timeline_bindings_in_the_overlay_frame() {
+    let (mut app, mut devtools, _) = apps(true);
+    app.set_frame_inspector(&devtools.app);
+    app.set_tick(|_| {});
+    app.frame();
+    let idle_rounds = app.stats().flush_rounds;
+    assert_eq!(idle_rounds, 1);
+
+    for frame in 1..=3 {
+        let record = smudge_devtools::FrameRecord {
+            presented: true,
+            ..Default::default()
+        };
+        devtools.record(record, true);
+        app.frame();
+        assert_eq!(app.stats().flush_rounds, idle_rounds);
+        devtools.app.frame();
+        assert!(inspector_shows(&devtools, &format!("0 of {frame}")));
+    }
+}
+
+#[test]
 fn a_frame_recorded_while_the_window_paces_itself_requests_no_redraw() {
     let (_app, mut devtools, _) = apps(true);
     let wakes = Rc::new(Cell::new(0u32));

@@ -14,8 +14,8 @@
 //! A wake is reported to the callback set by [`set_wake_callback`], which is
 //! how the platform learns that the next frame has work to do. The callback
 //! belongs to the owner tree it was set under, so two apps on one thread each
-//! get their own redraw requests. It runs on the first wake of its tree after
-//! a flush and not again until the next flush ends. A write inside a flush
+//! get their own redraw requests. One wake stays outstanding until a flush
+//! serving that tree ends, including by unwinding. A write inside a flush
 //! that wakes a tree the flush already serves asks for nothing, and one that
 //! wakes another tree asks that tree for a redraw. While an app runs the
 //! part of its frame that flushes until no effect is left, its tree asks for
@@ -116,7 +116,8 @@ pub fn init() {
 /// call, so the return value covers everything that write set off.
 ///
 /// Does nothing and returns `false` when called from inside a running flush,
-/// because that flush already drains the queue.
+/// leaving the running flush in control of delivery. If that flush is an
+/// application frame that skips the inspector, the inspector stays pending.
 ///
 /// # Panics
 ///
@@ -164,8 +165,9 @@ pub fn flush() -> bool {
 /// the thread's default scope. Replaces any previous callback of that scope.
 ///
 /// The callback runs on the first wake of its tree after a flush and not
-/// again until the next flush ends, so a frame that writes many signals
-/// requests one redraw. A wake that arrives during a flush asks for nothing
+/// again until a flush serving the tree ends, including by unwinding. An application frame
+/// that defers its inspector keeps that inspector's wake outstanding.
+/// A frame that writes many signals requests one redraw. A wake that arrives during a flush asks for nothing
 /// when the tree already has an effect in that flush, because the flush
 /// applies the write itself.
 ///

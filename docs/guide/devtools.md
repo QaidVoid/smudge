@@ -33,6 +33,10 @@ The panel has six tabs, and each starts with a line that says what it is for.
 
 The panel records the frames the app draws while the panel is open. Frames that only redraw the panel are left out, so a still app records none, and the tab says so until you hover, type or scroll in the app. The tiles at the top sum up the last 240 frames: the newest, the average, the slowest, and how many took longer than 16.7 ms, the budget of a frame at 60 frames a second.
 
+The window leaves the panel's pending effects for its next visible overlay frame, even if you close the panel before that redraw. Pending panel effects alone do not make the application need a frame. A frame that skips the panel leaves its wake outstanding, including when application work or cleanup panics. Recording adds no flush round to a settled application tick. The next overlay frame updates the timeline, including on the one redraw an idle window requests to show its last sample.
+
+Flush time and rounds measure the work the application frame performs. Effects outside both trees can run there. A memo shared between the trees can be evaluated by its first reader. Calling `reactive::flush()` when no flush is running drains pending effects across the thread. A nested call returns `false` and leaves delivery to the running flush.
+
 The timeline below them draws a bar per frame, newest at the right. Each bar stacks the stages of its frame in their colors, and the dashed line marks the budget, so a bar that crosses it missed 60 frames a second. A gap is a frame that presented nothing.
 
 The card under the timeline is its legend. It names each stage in its color with what it took on average: running the effects, layout, paint, the display list, damage, drawing, waiting for a buffer, and presenting. Hover a bar, and the card breaks down that frame instead, with how many nodes it painted and how much damage it had.

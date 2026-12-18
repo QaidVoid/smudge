@@ -2158,3 +2158,195 @@ fn a_nested_flush_can_replace_the_sources_of_a_memo_being_checked() {
     assert_eq!(outer.get(), 12);
     assert!(!reactive::flush());
 }
+
+#[cfg(feature = "devtools")]
+#[test]
+fn an_inspected_frame_preserves_pending_reader_order_and_public_flush() {
+    let mut app = App::new(config(), panel);
+    let mut inspector = App::new(config(), panel);
+    app.set_frame_inspector(&inspector);
+    let mut other = App::new(config(), panel);
+    let value = RwSignal::new(0);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let subscribe = |tree: &mut App, name| {
+        let read = value.clone();
+        let log = Rc::clone(&seen);
+        tree.configure(|_| {
+            RenderEffect::new(move || log.borrow_mut().push((name, read.get())));
+        });
+    };
+    subscribe(&mut inspector, "panel one");
+    subscribe(&mut app, "app");
+    subscribe(&mut inspector, "panel two");
+    subscribe(&mut other, "other");
+    app.frame();
+    inspector.frame();
+    seen.borrow_mut().clear();
+
+    value.set(1);
+    app.frame();
+    assert_eq!(*seen.borrow(), [("app", 1), ("other", 1)]);
+    assert!(reactive::flush());
+    assert_eq!(
+        *seen.borrow(),
+        [("app", 1), ("other", 1), ("panel one", 1), ("panel two", 1)]
+    );
+    assert!(!reactive::flush());
+
+    value.set(2);
+    app.frame();
+    seen.borrow_mut().clear();
+    other.set_frame_inspector(&app);
+    other.frame();
+    assert_eq!(*seen.borrow(), [("panel one", 2), ("panel two", 2)]);
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn a_failed_app_flush_preserves_the_inspector_and_the_unread_tail() {
+    let mut app = App::new(config(), panel);
+    let mut inspector = App::new(config(), panel);
+    app.set_frame_inspector(&inspector);
+    let value = RwSignal::new(false);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    for (name, tree) in [("panel", &mut inspector), ("failing", &mut app)] {
+        let read = value.clone();
+        let log = Rc::clone(&seen);
+        tree.configure(|_| {
+            RenderEffect::new(move || {
+                if read.get() {
+                    log.borrow_mut().push(name);
+                    assert_ne!(name, "failing");
+                }
+            });
+        });
+    }
+    let read = value.clone();
+    let log = Rc::clone(&seen);
+    app.configure(|_| {
+        RenderEffect::new(move || {
+            if read.get() {
+                log.borrow_mut().push("tail");
+            }
+        });
+    });
+    value.set(true);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        app.frame();
+    }));
+    assert!(result.is_err());
+    assert!(reactive::flush());
+    assert_eq!(*seen.borrow(), ["failing", "panel", "tail"]);
+}
+
+#[cfg(all(feature = "devtools", not(debug_assertions)))]
+#[test]
+fn hidden_inspector_work_does_not_request_an_app_frame_for_a_missing_clear_color() {
+    let mut app = App::new(
+        AppConfig {
+            clear_color: smudge_core::theme::ColorToken("missing").into(),
+            ..config()
+        },
+        panel,
+    );
+    let mut inspector = App::new(config(), panel);
+    app.set_frame_inspector(&inspector);
+    let value = RwSignal::new(0);
+    let read = value.clone();
+    inspector.configure(|_| {
+        RenderEffect::new(move || read.get());
+    });
+
+    inspector.frame();
+    assert_eq!(app.frame().clear_color, Color::rgb(255, 0, 255));
+    value.set(1);
+    assert!(!app.needs_frame());
+    app.frame();
+    assert!(!app.needs_frame());
+    assert!(reactive::flush());
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn an_inspector_wake_stays_pending_until_its_readers_run() {
+    for through_memo in [false, true] {
+        let mut app = App::new(config(), panel);
+        let mut inspector = App::new(config(), panel);
+        app.set_frame_inspector(&inspector);
+        let input = RwSignal::new(0);
+        let read = input.clone();
+        let seen = Rc::new(Cell::new(0));
+        let log = Rc::clone(&seen);
+        inspector.configure(|_| {
+            if through_memo {
+                let memo = Memo::new(move || read.get());
+                RenderEffect::new(move || log.set(memo.get()));
+            } else {
+                RenderEffect::new(move || log.set(read.get()));
+            }
+        });
+        app.frame();
+        inspector.frame();
+        let wakes = Rc::new(Cell::new(0));
+        let count = Rc::clone(&wakes);
+        inspector.set_wake_callback(move || count.set(count.get() + 1));
+        input.set(1);
+        app.frame();
+        input.set(2);
+        assert_eq!(wakes.get(), 1);
+        assert_eq!(seen.get(), 0);
+        inspector.frame();
+        assert_eq!(seen.get(), 2);
+        input.set(3);
+        assert_eq!(wakes.get(), 2);
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn a_failed_flush_only_rearms_wakes_for_trees_it_served() {
+    for panic_on_release in [false, true] {
+        let mut app = App::new(config(), panel);
+        let mut inspector = App::new(config(), panel);
+        app.set_frame_inspector(&inspector);
+        let panel = RwSignal::new(0);
+        let read = panel.clone();
+        let seen = Rc::new(Cell::new(0));
+        let log = Rc::clone(&seen);
+        inspector.configure(|_| {
+            RenderEffect::new(move || log.set(read.get()));
+        });
+        let wakes = Rc::new(Cell::new(0));
+        let count = Rc::clone(&wakes);
+        inspector.set_wake_callback(move || count.set(count.get() + 1));
+
+        let owner = Owner::root();
+        let (trigger, write) = signal_local(false);
+        owner.with(|| {
+            RenderEffect::new(move || {
+                if trigger.get() {
+                    assert!(panic_on_release, "body");
+                }
+            });
+        });
+        let captured = OnDrop(Some(move || assert!(!panic_on_release, "release")));
+        owner.set_wake_callback(move || {
+            let _held = &captured;
+        });
+        panel.set(1);
+        write.set(true);
+        if panic_on_release {
+            drop(owner);
+        }
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            app.frame();
+        }));
+        assert!(result.is_err());
+        panel.set(2);
+        assert_eq!(wakes.get(), 1);
+        inspector.frame();
+        assert_eq!(seen.get(), 2);
+        panel.set(3);
+        assert_eq!(wakes.get(), 2);
+    }
+}

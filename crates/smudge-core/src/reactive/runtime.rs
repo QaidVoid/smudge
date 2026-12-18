@@ -42,7 +42,7 @@ const MAX_RUNS_PER_FLUSH: u32 = 16;
 pub(crate) struct Scope {
     /// The callback that the first wake between flushes runs.
     pub(crate) wake: RefCell<Option<Rc<dyn Fn()>>>,
-    /// Whether the callback ran since the last flush ended.
+    /// Whether the tree already requested the redraw that will serve its effects.
     ///
     /// Kept per scope, so one app's pending redraw never hides another app's
     /// wake.
@@ -603,6 +603,15 @@ pub(crate) struct Runtime {
     pub(crate) arena: SlotMap<NodeId, Node>,
     /// The effects woken since the last flush started draining.
     queue: VecDeque<NodeId>,
+    /// The oldest pending effects, already identified as inspector work.
+    #[cfg(feature = "devtools")]
+    deferred: VecDeque<NodeId>,
+    /// The inspector that owned these generational IDs when they were queued.
+    #[cfg(feature = "devtools")]
+    deferred_scope: Weak<Scope>,
+    /// A wake that is still outstanding because the last flush skipped its tree.
+    #[cfg(feature = "devtools")]
+    deferred_wake: Weak<Scope>,
     /// Whether a flush is draining the queue.
     flushing: bool,
     trigger: Trigger,
@@ -792,6 +801,12 @@ impl Runtime {
         Runtime {
             arena: SlotMap::with_key(),
             queue: VecDeque::new(),
+            #[cfg(feature = "devtools")]
+            deferred: VecDeque::new(),
+            #[cfg(feature = "devtools")]
+            deferred_scope: Weak::new(),
+            #[cfg(feature = "devtools")]
+            deferred_wake: Weak::new(),
             flushing: false,
             trigger: Trigger::External,
             read_causes: None,
@@ -1059,8 +1074,7 @@ impl Runtime {
         }
     }
 
-    /// Queues an effect for the next flush, once, and reports the wake when
-    /// the effect's scope was not woken since the last flush ended.
+    /// Queues an effect once and reports its scope's first outstanding wake.
     ///
     /// Every effect a flush runs woke its scope when it was queued, so a write
     /// made inside a flush stays silent for the scopes that flush already
@@ -1309,7 +1323,66 @@ impl Runtime {
 
     /// Pops the next effect to run, if the queue holds one.
     fn pop_effect(&mut self) -> Option<NodeId> {
+        #[cfg(feature = "devtools")]
+        if let Some(id) = self.deferred.pop_front() {
+            return Some(id);
+        }
         self.queue.pop_front()
+    }
+
+    #[cfg(feature = "devtools")]
+    fn effect_scope(&self, id: NodeId) -> Option<&Rc<Scope>> {
+        match self.arena.get(id) {
+            Some(Node::Effect { scope, .. }) => Some(scope),
+            _ => None,
+        }
+    }
+
+    #[cfg(feature = "devtools")]
+    fn has_deferred_effect(&mut self) -> bool {
+        while let Some(&id) = self.deferred.front() {
+            if self.arena.contains_key(id) {
+                return true;
+            }
+            self.deferred.pop_front();
+        }
+        false
+    }
+
+    /// Finds the segment whose front is the oldest eligible effect. A
+    /// different inspector can serve the deferred prefix in place.
+    #[cfg(feature = "devtools")]
+    fn eligible_queue(&mut self, excluded: &Rc<Scope>) -> Option<&mut VecDeque<NodeId>> {
+        if self.deferred_scope.as_ptr() != Rc::as_ptr(excluded) {
+            if self.has_deferred_effect() {
+                return Some(&mut self.deferred);
+            }
+            self.deferred_scope = Rc::downgrade(excluded);
+        }
+        while let Some(&id) = self.queue.front() {
+            if let Some(scope) = self.effect_scope(id) {
+                if !Rc::ptr_eq(scope, excluded) {
+                    return Some(&mut self.queue);
+                }
+                self.defer_effect(id);
+            }
+            self.queue.pop_front();
+        }
+        None
+    }
+
+    /// Retired IDs hold no user state. Sweep them before growing the buffer,
+    /// leaving room for at least half a buffer of arrivals between sweeps.
+    #[cfg(feature = "devtools")]
+    fn defer_effect(&mut self, id: NodeId) {
+        let capacity = self.deferred.capacity();
+        if self.deferred.len() == capacity {
+            self.deferred.retain(|key| self.arena.contains_key(*key));
+            if self.deferred.len() > capacity / 2 {
+                self.deferred.reserve(capacity);
+            }
+        }
+        self.deferred.push_back(id);
     }
 
     /// Reports that an effect was processed by the current flush.
@@ -1340,6 +1413,10 @@ impl Runtime {
     /// queue, so they still run, in the next flush.
     fn end_flush(&mut self) -> Vec<Rc<Scope>> {
         self.flushing = false;
+        #[cfg(feature = "devtools")]
+        if let Some(scope) = std::mem::take(&mut self.deferred_wake).upgrade() {
+            scope.woken.set(false);
+        }
         for scope in &self.woken {
             scope.woken.set(false);
         }
@@ -1504,13 +1581,13 @@ impl Drop for CurrentOwnerGuard {
     }
 }
 
-/// An interrupted flush clears every scope's wake, including those
+/// An interrupted flush rearms the trees it served, including readers
 /// behind the failed check. Rearm propagation without losing pending
 /// causes. A waiting reader can detach before pulling a recovering memo,
 /// so include its possible external publication in the usual mixed check.
-struct FlushGuard;
+struct FlushGuard<'a>(&'a dyn Fn(&mut Runtime) -> Vec<Rc<Scope>>);
 
-impl Drop for FlushGuard {
+impl Drop for FlushGuard<'_> {
     #[cold]
     fn drop(&mut self) {
         let woken = with_runtime(|runtime| {
@@ -1531,7 +1608,7 @@ impl Drop for FlushGuard {
                     _ => {}
                 }
             }
-            runtime.end_flush()
+            (self.0)(runtime)
         });
         finish_cleanup(release_wakes(woken));
     }
@@ -1580,6 +1657,8 @@ impl Drop for DisposeOnUnwind {
         if self.armed {
             let owner = with_runtime(|runtime| {
                 runtime.queue.retain(|&id| id != self.node);
+                #[cfg(feature = "devtools")]
+                runtime.deferred.retain(|&id| id != self.node);
                 runtime.creation_owner(self.node)
             });
             if let Some(owner) = owner {
@@ -1753,7 +1832,40 @@ pub(crate) fn current_trigger() -> Trigger {
 
 /// Whether a new flush could run effects left by layout or an update.
 pub(crate) fn has_pending_effects() -> bool {
-    with_runtime(|runtime| !runtime.flushing && !runtime.queue.is_empty())
+    with_runtime(|runtime| {
+        #[cfg(feature = "devtools")]
+        if !runtime.flushing && runtime.has_deferred_effect() {
+            return true;
+        }
+        !runtime.flushing && !runtime.queue.is_empty()
+    })
+}
+
+/// Whether the application frame can still run an effect outside the inspector.
+#[cfg(feature = "devtools")]
+pub(crate) fn has_pending_except(excluded: &Rc<Scope>) -> bool {
+    with_runtime(|runtime| !runtime.flushing && runtime.eligible_queue(excluded).is_some())
+}
+
+/// Drains other effects in wake order, leaving the inspector's for its frame.
+#[cfg(feature = "devtools")]
+pub(crate) fn flush_except(excluded: &Rc<Scope>) -> bool {
+    drain(
+        |runtime| {
+            runtime
+                .eligible_queue(excluded)
+                .and_then(VecDeque::pop_front)
+        },
+        |runtime| {
+            let outstanding = excluded.woken.get();
+            let woken = runtime.end_flush();
+            if outstanding {
+                excluded.woken.set(true);
+                runtime.deferred_wake = Rc::downgrade(excluded);
+            }
+            woken
+        },
+    )
 }
 
 /// Runs the flush loop and returns whether any effect ran.
@@ -1762,23 +1874,30 @@ pub(crate) fn has_pending_effects() -> bool {
 /// A call from inside a running flush does nothing and returns `false`.
 #[inline(never)]
 pub(crate) fn flush() -> bool {
+    drain(Runtime::pop_effect, Runtime::end_flush)
+}
+
+fn drain(
+    mut next: impl FnMut(&mut Runtime) -> Option<NodeId>,
+    finish: impl Fn(&mut Runtime) -> Vec<Rc<Scope>>,
+) -> bool {
     if !with_runtime(|runtime| runtime.begin_flush()) {
         return false;
     }
-    let guard = FlushGuard;
-    while let Some(id) = with_runtime(|runtime| runtime.pop_effect()) {
+    let guard = FlushGuard(&finish);
+    while let Some(id) = with_runtime(&mut next) {
         run_effect(id);
     }
     std::mem::forget(guard);
-    let (ran, woken) = with_runtime(|runtime| (runtime.flush_ran(), runtime.end_flush()));
+    let (ran, woken) = with_runtime(|runtime| (runtime.flush_ran(), finish(runtime)));
     if let Err(payload) = release_wakes(woken) {
         resume_unwind(payload);
     }
     ran
 }
 
-/// A wake callback's captures can flush again as they drop. Reset all
-/// wake flags before release and preserve work queued by that nested flush.
+/// A wake callback's captures can flush again as they drop. Finish wake
+/// accounting before release and preserve work queued by that nested flush.
 fn release_wakes(mut woken: Vec<Rc<Scope>>) -> std::thread::Result<()> {
     let mut result = Ok(());
     for scope in woken.drain(..) {

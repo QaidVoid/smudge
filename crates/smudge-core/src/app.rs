@@ -166,6 +166,9 @@ pub struct FrameStats {
 /// assert!(empty, "a frame with no changes damages nothing");
 /// ```
 pub struct App {
+    /// The separate inspector whose effects this app leaves for its own frame.
+    #[cfg(feature = "devtools")]
+    inspector: std::rc::Weak<Scope>,
     /// The widget tree the frame lays out and paints.
     tree: WidgetTree,
     /// The updates that reactive effects have queued.
@@ -361,6 +364,8 @@ impl App {
             ime_reset: false,
             build_owner,
             root: lifetime,
+            #[cfg(feature = "devtools")]
+            inspector: std::rc::Weak::new(),
             clipboard: None,
         }
     }
@@ -967,9 +972,8 @@ impl App {
     /// Sets the callback that a wake in this app's tree runs to request a
     /// redraw.
     ///
-    /// A write that queues this app's first effect since the last flush runs
-    /// the callback once, so the platform learns that the next frame has work
-    /// to do. Every binding of this app reports its wake here, and an app on
+    /// The first wake after a flush serves this app runs the callback once,
+    /// so the platform learns that the next frame has work to do. Every binding of this app reports its wake here, and an app on
     /// another part of the thread neither sees this app's wakes nor hides
     /// them. A write made while [`App::frame`] runs its timers, its tick and
     /// its updates or layout runs no callback, because the frame settles the
@@ -1134,7 +1138,7 @@ impl App {
             return true;
         }
         if let ColorValue::Token(token) = self.config.clear_color
-            && reactive::runtime::has_pending_effects()
+            && self.has_pending_effects()
             && self.tree.root_theme().try_color(token).is_none()
         {
             return true;
@@ -1429,7 +1433,7 @@ impl App {
         loop {
             rounds += 1;
             let flush_start = Instant::now();
-            let flushed = reactive::flush();
+            let flushed = self.flush_effects();
             let applied = self.queue.apply(&mut self.tree);
             self.stats.flush += flush_start.elapsed();
 
@@ -1446,7 +1450,7 @@ impl App {
                     && !applied
                     && !self.tree.layout_is_dirty()
                     && !self.queue.has_pending()
-                    && !reactive::runtime::has_pending_effects()
+                    && !self.has_pending_effects()
                 {
                     settled = true;
                     break;
@@ -1542,6 +1546,35 @@ impl App {
             clear_color: self.resolved_clear,
             scale: self.config.scale,
         }
+    }
+
+    /// Leaves the separate inspector's effects for its own frame. This
+    /// applies to both [`App::frame`] and [`App::needs_frame`]. Other
+    /// pending effects keep their relative order. A wake for the inspector
+    /// stays outstanding until a flush serves it. When no flush is running,
+    /// [`reactive::flush`] drains pending effects across the thread.
+    ///
+    /// The window calls this once when it installs its inspector.
+    /// The association does not keep the inspector alive.
+    #[cfg(feature = "devtools")]
+    pub fn set_frame_inspector(&mut self, inspector: &App) {
+        self.inspector = Rc::downgrade(&inspector.root.owner.data().scope);
+    }
+
+    fn has_pending_effects(&self) -> bool {
+        #[cfg(feature = "devtools")]
+        if let Some(scope) = self.inspector.upgrade() {
+            return reactive::runtime::has_pending_except(&scope);
+        }
+        reactive::runtime::has_pending_effects()
+    }
+
+    fn flush_effects(&self) -> bool {
+        #[cfg(feature = "devtools")]
+        if let Some(scope) = self.inspector.upgrade() {
+            return reactive::runtime::flush_except(&scope);
+        }
+        reactive::flush()
     }
 
     /// Returns the timings and counts of the last frame.

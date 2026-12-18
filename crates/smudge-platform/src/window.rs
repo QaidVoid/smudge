@@ -1513,6 +1513,7 @@ where
         #[cfg(feature = "_devtools")]
         let devtools = {
             let mut devtools = crate::devtools::Devtools::new(logical_size(physical, scale), scale);
+            app.set_frame_inspector(&devtools.app);
             devtools.start_repaint(self.options.repaint);
             let weak = Arc::downgrade(&window);
             devtools.set_wake(move || {

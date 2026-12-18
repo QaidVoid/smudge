@@ -472,3 +472,29 @@ fn a_failed_effect_constructor_removes_only_its_own_pending_run() {
     assert!(super::flush());
     assert_eq!(seen.get(), 1);
 }
+
+#[cfg(feature = "devtools")]
+#[test]
+fn a_failed_effect_constructor_retires_its_deferred_run() {
+    use crate::reactive::{Owner, RenderEffect, prelude::*, signal_local};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let inspector = Owner::new();
+    let scope = inspector.data().scope.clone();
+    let (read, write) = signal_local(0);
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        inspector.with(|| {
+            RenderEffect::new(move || {
+                write.set(read.get() + 1);
+                super::flush_except(&scope);
+                assert_eq!(super::with_runtime(|runtime| runtime.deferred.len()), 1);
+                panic!("constructor");
+            });
+        });
+    }));
+    assert_eq!(
+        result.unwrap_err().downcast_ref::<&str>(),
+        Some(&"constructor")
+    );
+    assert!(super::with_runtime(|runtime| runtime.deferred.is_empty()));
+}
