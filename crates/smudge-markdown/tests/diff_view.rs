@@ -281,6 +281,55 @@ fn wrapping_breaks_a_long_token_and_keeps_the_next_diff_row_below_it() {
     }
 }
 
+/// The deletion of one line of Rust, with `stamp` after both file names.
+fn deletion(stamp: &str) -> String {
+    format!("--- a/code.rs{stamp}\n+++ /dev/null{stamp}\n@@ -7 +0,0 @@\n-let n = 1;\n")
+}
+
+#[test]
+fn a_timestamped_deletion_keeps_its_text_and_line_numbers() {
+    let patch = deletion("\t2026-01-02 03:04:05 +0000");
+    let mut harness = mount(|| diff_view_from_unified(&patch).expect("valid unified diff"));
+    let nodes = labels(&mut harness);
+    let row = label(&nodes, "− let n = 1;");
+    assert_eq!(label(&nodes, "7").bounds.y0, row.bounds.y0);
+}
+
+#[cfg(feature = "syntax-highlighting")]
+#[test]
+fn a_timestamped_deletion_paints_the_same_syntax_colors_as_a_plain_one() {
+    let paint = |patch: &str, language: Option<&str>| -> Vec<(usize, Color)> {
+        let mut harness = mount(|| {
+            let view = diff_view_from_unified(patch).expect("valid unified diff");
+            match language {
+                Some(language) => view.language(language),
+                None => view,
+            }
+        });
+        let row = label(&labels(&mut harness), "− let n = 1;").bounds;
+        harness
+            .app()
+            .display_list()
+            .items()
+            .iter()
+            .filter_map(|item| match item {
+                DisplayItem::Op(PaintOp::Glyphs(run)) if run.glyphs[0].y >= row.y0 => {
+                    Some((run.glyphs.len(), run.color))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let stamped = deletion("\t2026-01-02 03:04:05 +0000");
+    let colors = paint(&stamped, None);
+    let number = Theme::light().color(ColorToken::CODE_NUMBER);
+    assert!(colors.contains(&(1, number)), "{colors:?}");
+    assert_eq!(colors, paint(&deletion(""), None));
+
+    let plain = paint(&stamped, Some("not-a-language"));
+    assert!(plain.iter().all(|(_, color)| *color != number), "{plain:?}");
+}
+
 #[test]
 fn loading_a_truncated_hunk_reports_where_parsing_failed() {
     let Err(error) = diff_view_from_unified("@@ -1 +1 @@\n-old\n") else {

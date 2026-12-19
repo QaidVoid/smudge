@@ -79,8 +79,10 @@ pub fn diff_view(old: &str, new: &str) -> DiffView {
 
 /// Shows the hunks in a unified diff without comparing the original files.
 ///
-/// File headers and hunk headings appear as their own rows. When a file
-/// header includes a recognized extension, it chooses the syntax grammar.
+/// File headers and hunk headings appear as their own rows. The extension of
+/// the new file's name chooses the syntax grammar, or that of the old name when
+/// the patch deletes the file. A timestamp after a tab is not part of the name.
+/// [`DiffView::language`] overrides the choice.
 /// The `diff-view`, `diff-line` and `diff-line-number` names and classes are
 /// the same as for [`diff_view`], with `.file` for file header rows.
 ///
@@ -370,13 +372,14 @@ impl SyntaxRows {
         for (index, line) in lines.iter().enumerate() {
             match line.kind {
                 DiffKind::File if language.is_none() => {
-                    if let Some(path) = line
-                        .text
-                        .strip_prefix("+++ ")
-                        .filter(|p| *p != "/dev/null")
-                        .or_else(|| line.text.strip_prefix("--- "))
+                    let path = |mark| {
+                        let path = line.text.strip_prefix(mark)?;
+                        Some(path.split_once('\t').map_or(path, |(path, _)| path))
+                    };
+                    if let Some(path) = path("+++ ")
+                        .filter(|path| *path != "/dev/null")
+                        .or_else(|| path("--- "))
                     {
-                        let path = path.split_once('\t').map_or(path, |(path, _)| path);
                         inferred = std::path::Path::new(path)
                             .extension()
                             .and_then(|ext| ext.to_str());

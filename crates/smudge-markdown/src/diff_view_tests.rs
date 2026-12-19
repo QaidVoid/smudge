@@ -39,6 +39,67 @@ fn explicit_language_overrides_file_headers() {
     );
 }
 
+/// The rows of `patch` with the language its file headers name.
+fn inferred_rows(patch: &str) -> Vec<CodeLine> {
+    let view = diff_view_from_unified(patch).unwrap();
+    let mut syntax = SyntaxRows::new(&view.lines, None);
+    (0..view.lines.len())
+        .map(|index| syntax.row(&view.lines, index))
+        .collect()
+}
+
+#[cfg(feature = "syntax-highlighting")]
+#[test]
+fn a_timestamp_on_the_null_destination_keeps_the_deleted_files_language() {
+    for (old, new) in [
+        ("a/code.rs", "/dev/null"),
+        (
+            "a/code.rs\t2026-01-02 03:04:05.000000000 +0000",
+            "/dev/null\t1970-01-01 00:00:00.000000000 +0000",
+        ),
+        ("a/my old code.rs\t2026-01-02", "/dev/null\t"),
+    ] {
+        let rows = inferred_rows(&format!(
+            "--- {old}\n+++ {new}\n@@ -1 +0,0 @@\n-let n = 1;\n"
+        ));
+        assert_color(&rows[3], "1", ColorToken::CODE_NUMBER);
+    }
+}
+
+#[cfg(feature = "syntax-highlighting")]
+#[test]
+fn the_destination_names_the_language_of_an_added_or_renamed_file() {
+    for (old, new) in [
+        ("/dev/null\t1970-01-01", "b/code.rs\t2026-01-02"),
+        ("a/code\t2026-01-02", "b/my new code.rs\t2026-01-02"),
+        ("a/notes.txt", "b/code.rs"),
+    ] {
+        let rows = inferred_rows(&format!(
+            "--- {old}\n+++ {new}\n@@ -0,0 +1 @@\n+let n = 1;\n"
+        ));
+        assert_color(&rows[3], "1", ColorToken::CODE_NUMBER);
+    }
+}
+
+#[test]
+fn a_file_after_a_deletion_starts_without_its_language() {
+    let deletion =
+        "--- a/code.rs\t2026-01-02\n+++ /dev/null\t1970-01-01\n@@ -1 +0,0 @@\n-let n = 1;\n";
+    for (old, new) in [
+        ("a/LICENSE\t2026-01-02", "b/LICENSE\t2026-01-02"),
+        ("a/LICENSE\t2026-01-02", "/dev/null\t1970-01-01"),
+        ("/dev/null\t1970-01-01", "b/LICENSE\t2026-01-02"),
+        ("a/code.rs\t2026-01-02", "b/LICENSE\t2026-01-02"),
+    ] {
+        let rows = inferred_rows(&format!(
+            "{deletion}--- {old}\n+++ {new}\n@@ -1 +1 @@\n-let n = 1;\n+let n = 2;\n"
+        ));
+        for row in &rows[7..] {
+            assert!(row.iter().all(|span| span.style.color.is_none()));
+        }
+    }
+}
+
 #[test]
 fn calculated_hunks_keep_both_number_columns_and_mark_the_missing_newline() {
     let view = diff_view("a\nb", "a\nb\n");

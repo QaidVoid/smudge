@@ -260,12 +260,16 @@ let _review = diff_view_from_unified(patch)
     .height(px(240.0));
 ```
 
-With `syntax-highlighting`, patches can get their grammar from the file
-headers. Set `.language("rust")` to select one explicitly. Each hunk starts
-with fresh syntax state because the patch may omit preceding lines. Without a
-recognized grammar or with highlighting disabled, the text stays monochrome.
-Highlighting starts when a row mounts. A jump into a previously unseen hunk
-also colors the preceding lines of that hunk to recover its syntax state.
+With `syntax-highlighting`, each file in a patch gets its grammar from the
+extension in its headers. The new name decides, and a deletion, whose new name
+is `/dev/null`, uses the old one. A timestamp after a tab is not part of the
+name. A file whose name has no extension stays monochrome. Set
+`.language("rust")` to use one grammar for the whole patch and ignore the
+headers. Each hunk starts with fresh syntax state because the patch may omit
+preceding lines. Without a recognized grammar or with highlighting disabled,
+the text stays monochrome. Highlighting starts when a row mounts. A jump into
+a previously unseen hunk also colors the preceding lines of that hunk to
+recover its syntax state.
 
 Give the view a bounded height. Only rows near the viewport mount. By
 default, long lines scroll sideways in the same viewport, including the
