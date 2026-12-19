@@ -4,11 +4,28 @@
 //! matches what a running application shows. [`Harness`] runs an [`App`] and a
 //! [`CpuRenderer`] together without a window, and draws every frame into a
 //! window buffer through an [`XrgbRenderer`] as well.
+//!
+//! # Failure images
+//!
+//! A failed surface comparison writes both images to
+//! `smudge-test-failures/<project>/<test name>/` in the target directory of
+//! the project that runs the test, and its panic names the full path. The
+//! target directory is the `CARGO_TARGET_DIR` the test process sees, taken
+//! from its working directory when it is relative, and `target` in the working
+//! directory when it is unset or empty. Cargo runs tests in the directory of
+//! their package. A target directory set through Cargo's configuration or its
+//! command line does not reach the test process, so it is not used.
+//!
+//! `<project>` is the name of the working directory with a hash of its full
+//! path, so projects that share a target directory keep separate images.
+//! `<test name>` is the name of the thread that compares, which the standard
+//! test runner names after the test.
 
 #![forbid(unsafe_code)]
 
 use std::cell::Cell;
 use std::fmt::Write as _;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -676,9 +693,9 @@ impl Harness {
     ///
     /// Panics at the first pixel whose bytes differ, naming the pixel, both
     /// values and the damage of the last frame. It also writes the damaged and
-    /// the full image under `target/smudge-test-failures/<test name>/`, where
-    /// the test name is the name of the thread that runs the test. A
-    /// difference in the window buffer panics the same way, without images.
+    /// the full image to the directory the [crate documentation](crate#failure-images)
+    /// describes. A difference in the window buffer panics the same way,
+    /// without images.
     ///
     /// Also panics when no frame has run yet, because there is nothing to
     /// compare.
@@ -744,8 +761,8 @@ impl Harness {
     ///
     /// Panics at the first pixel whose bytes differ, naming the pixel, both
     /// values and the damage of the last frame of `self`. It also writes both
-    /// images under `target/smudge-test-failures/<test name>/`, where the test
-    /// name is the name of the thread that runs the test.
+    /// images to the directory the [crate documentation](crate#failure-images)
+    /// describes.
     ///
     /// Also panics when either harness has not run a frame yet, because there
     /// is nothing to compare, or when the two surfaces differ in size, because
@@ -802,9 +819,9 @@ impl Harness {
 /// Panics when the two surfaces differ, at the first pixel that does.
 ///
 /// The panic names the pixel, both values and `damage`, which is the damage of
-/// the frame that produced `damaged`, and writes both images under
-/// `target/smudge-test-failures/<test name>/` with the damaged image called
-/// `damaged.png` and the expected one `expected_name`.
+/// the frame that produced `damaged`, and writes both images to
+/// [`failure_directory`] with the damaged image called `damaged.png` and the
+/// expected one `expected_name`.
 fn assert_surfaces_equal(
     damaged: &CpuRenderer,
     expected: &CpuRenderer,
@@ -836,8 +853,8 @@ fn assert_surfaces_equal(
     );
 }
 
-/// Writes both surfaces under `target/smudge-test-failures/<test name>/` and
-/// returns a sentence describing the result, for the panic message.
+/// Writes both surfaces to [`failure_directory`] and returns a sentence
+/// describing the result, for the panic message.
 fn write_failure_images(
     damaged: &CpuRenderer,
     expected: &CpuRenderer,
@@ -858,28 +875,28 @@ fn write_failure_images(
 }
 
 /// Returns the directory that holds the images of a failed comparison for the
-/// test that is running.
-///
-/// The directory sits in the workspace's `target` directory, which the build
-/// keeps out of version control.
+/// test that is running, as the crate documentation describes it.
 fn failure_directory() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("target")
+    let project = std::env::current_dir().unwrap_or_default();
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .filter(|target| !target.is_empty())
+        .unwrap_or_else(|| "target".into());
+    let mut hasher = DefaultHasher::new();
+    project.hash(&mut hasher);
+    let name = project.file_name().unwrap_or_default().to_string_lossy();
+    let caller = format!("{}-{:016x}", path_component(&name), hasher.finish());
+    project
+        .join(target)
         .join("smudge-test-failures")
-        .join(current_test_name())
+        .join(caller)
+        .join(path_component(
+            std::thread::current().name().unwrap_or("unknown"),
+        ))
 }
 
-/// Returns the name of the running test as one path component.
-///
-/// The test harness names each test's thread after the test, and a test name
-/// can hold characters that a path cannot.
-fn current_test_name() -> String {
-    let name = std::thread::current()
-        .name()
-        .unwrap_or("unknown")
-        .to_owned();
+/// Returns `name` as one path component, with every character that a path
+/// might not hold replaced.
+fn path_component(name: &str) -> String {
     name.chars()
         .map(|character| {
             if character.is_ascii_alphanumeric() || character == '_' || character == '-' {

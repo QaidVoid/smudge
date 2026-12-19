@@ -1,4 +1,5 @@
 /target
+/crates/*/target
 /fuzz/target
 /fuzz/corpus
 /fuzz/artifacts

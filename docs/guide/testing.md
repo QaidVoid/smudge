@@ -159,6 +159,23 @@ let png = renderer.encode_png();     // for snapshot files
 
 The renderer repaints only each frame's damage onto the previous pixels, exactly like the window does, so rendering every frame in order gives the same image a window would show. The surface size is in physical pixels: multiply the viewport by the scale.
 
+## Failure images
+
+`Harness` from [`smudge-test`](/reference/crates) runs an app and the CPU renderer together. Its `assert_matches` compares the surface with that of a second harness, and `assert_matches_full_repaint` compares it with a full repaint of the last frame. When a comparison finds a pixel that differs, it panics with that pixel's position and both values. If the surfaces differ, it also writes both as PNG files, and the panic ends with the directory they are in:
+
+```
+target/smudge-test-failures/<project>/<test name>/
+```
+
+`damaged.png` is the surface under test. The other image is `expected.png` or `full.png`, after the comparison that failed. A comparison that passes writes nothing, and if the images cannot be written, the panic still reports the pixel and adds the reason. `assert_matches_full_repaint` also checks the window buffer, and a difference only there panics without images.
+
+The harness finds the target directory while the test runs:
+
+- `CARGO_TARGET_DIR` names it when the test process has that variable. A relative path starts at the process's working directory.
+- Otherwise it is `target` in the working directory. `cargo test` runs each test in the directory of its package, so in a workspace this is a `target` directory inside the member. Add it to your ignore file.
+
+A target directory set in Cargo's configuration file or with `--target-dir` does not reach the test process, so the harness does not see it. `<project>` is the name of the working directory followed by a hash of its path, which keeps the images of projects that share one target directory apart.
+
 ## Window commands
 
 Headless, nothing applies the window commands a handler queues, so they wait in the app for a test to take. `App::take_window_commands` returns them in the order the handlers queued them and empties the queue:
