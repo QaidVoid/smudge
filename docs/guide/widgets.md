@@ -156,6 +156,10 @@ animated PNG and animated WebP play while a mounted widget's image binding
 reads the source, and stop after the number of plays the file asks for.
 If a binding returns `None` without reading the source, its pending timer
 can fire once. Other widgets reading the same source keep playing.
+Clones of one source share its playback position. Each app that shows the
+source advances it with one timer, however many of its widgets display it,
+and follows its own reduced motion setting. Load the image again when a copy
+should play on its own. The two sources still share the decoded frames.
 Reduced motion shows the still image and pauses playback. For an animated
 PNG that is its default image, which may lie outside the animation, and for
 the other formats it is the first frame. An ICO file holds several sizes of one icon, and the

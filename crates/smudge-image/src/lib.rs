@@ -150,6 +150,12 @@ impl Error for ImageError {}
 /// service owner selected at the call, including during an effect rerun.
 /// Cleaning up that owner stops delivery. Other loads in the same app
 /// share its cache.
+///
+/// Clones of an animated source share its playback position. The widgets of
+/// one app that display them share the timer that advances it, and each app
+/// follows its own reduced motion setting. Load the image again for a source
+/// that plays on its own. It still shares the decoded frames through the
+/// cache.
 #[derive(Clone)]
 pub struct ImageSource(Option<Rc<Source>>);
 
@@ -159,6 +165,8 @@ struct Source {
     live: Weak<()>,
     #[cfg(any(feature = "gif", feature = "png", feature = "webp"))]
     position: RwSignal<usize>,
+    #[cfg(any(feature = "gif", feature = "png", feature = "webp"))]
+    advances: animation::Advances,
 }
 
 impl ImageSource {
@@ -513,6 +521,8 @@ impl Source {
         Rc::new(Self {
             #[cfg(any(feature = "gif", feature = "png", feature = "webp"))]
             position: owner.with(|| RwSignal::new(0)),
+            #[cfg(any(feature = "gif", feature = "png", feature = "webp"))]
+            advances: animation::Advances::default(),
             owner,
             state,
             live: weak,

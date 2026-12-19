@@ -136,13 +136,73 @@ fn frame_buffer(count: usize) -> Result<Vec<Frame>, ImageError> {
     Ok(frames)
 }
 
-#[derive(Default)]
-struct Pending(RefCell<Vec<Scheduled>>);
+#[cfg(test)]
+thread_local! {
+    /// How many frame advances this thread has put on an app's timers.
+    pub(super) static SCHEDULED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
-struct Scheduled {
+/// The advances a widget waits for. Cleaning up the widget drops them.
+#[derive(Default)]
+struct Pending(RefCell<Vec<Rc<Advance>>>);
+
+/// Identifies an app by a value its root owner holds.
+#[derive(Clone, Default)]
+struct AppId(Rc<()>);
+
+/// The advances apps have scheduled for one source. Each is alive while a
+/// widget waits for it.
+#[derive(Default)]
+pub(super) struct Advances(RefCell<Vec<Weak<Advance>>>);
+
+/// One scheduled step past `position`, shared by the widgets of an app that
+/// show the source. Dropping the last reference cancels its timer.
+struct Advance {
+    app: AppId,
     source: Weak<Source>,
     position: usize,
-    _timer: TimerHandle,
+    timer: RefCell<Option<TimerHandle>>,
+}
+
+impl Advance {
+    fn new(
+        root: &Owner,
+        app: AppId,
+        source: &Rc<Source>,
+        position: usize,
+        (next, delay): (usize, Duration),
+    ) -> Rc<Self> {
+        let advance = Rc::new(Self {
+            app,
+            source: Rc::downgrade(source),
+            position,
+            timer: RefCell::new(None),
+        });
+        let weak = Rc::downgrade(&advance);
+        let timer = root.with(|| {
+            timer::after_cancellable(delay, move || {
+                let Some(advance) = weak.upgrade() else {
+                    return;
+                };
+                advance.timer.take();
+                if let Some(source) = advance.source.upgrade()
+                    && source.live.strong_count() != 0
+                    && source.position.read(|&current| current == position)
+                    && !window::reduced_motion()
+                {
+                    source.position.set(next);
+                }
+            })
+        });
+        #[cfg(test)]
+        SCHEDULED.with(|count| count.set(count.get() + 1));
+        advance.timer.replace(Some(timer));
+        advance
+    }
+
+    fn is_pending(&self) -> bool {
+        self.timer.borrow().is_some()
+    }
 }
 
 fn schedule(owner: &Owner, source: &Rc<Source>, position: usize, next: Option<(usize, Duration)>) {
@@ -153,43 +213,37 @@ fn schedule(owner: &Owner, source: &Rc<Source>, position: usize, next: Option<(u
         Some(pending)
     });
     let Some(pending) = pending else { return };
-    let mut scheduled = pending.0.borrow_mut();
-    scheduled.retain(|timer| timer.source.strong_count() != 0);
-    let weak = Rc::downgrade(source);
-    if let Some(index) = scheduled
+    let mut waiting = pending.0.borrow_mut();
+    waiting.retain(|advance| advance.is_pending() && advance.source.strong_count() != 0);
+    if let Some(index) = waiting
         .iter()
-        .position(|timer| timer.source.ptr_eq(&weak))
+        .position(|advance| std::ptr::eq(advance.source.as_ptr(), Rc::as_ptr(source)))
     {
-        if next.is_some() && scheduled[index].position == position {
+        if next.is_some() && waiting[index].position == position {
             return;
         }
-        scheduled.swap_remove(index);
+        waiting.swap_remove(index);
     }
-    let Some((next, delay)) = next else { return };
-    let notify = weak.clone();
-    let timers = Rc::downgrade(&pending);
-    let handle = owner.with(|| {
-        timer::after_cancellable(delay, move || {
-            if let Some(pending) = timers.upgrade() {
-                pending
-                    .0
-                    .borrow_mut()
-                    .retain(|timer| !timer.source.ptr_eq(&notify));
-            }
-            if let Some(source) = notify.upgrade()
-                && source.live.strong_count() != 0
-                && source.position.read(|&current| current == position)
-                && !window::reduced_motion()
-            {
-                source.position.set(next);
-            }
-        })
+    let Some(next) = next else { return };
+    let Some(root) = Owner::app_root() else {
+        return;
+    };
+    let app = root.local_context::<AppId>().unwrap_or_else(|| {
+        let app = AppId::default();
+        root.with(|| provide_context(app.clone()));
+        app
     });
-    scheduled.push(Scheduled {
-        source: weak,
-        position,
-        _timer: handle,
-    });
+    let mut advances = source.advances.0.borrow_mut();
+    advances.retain(|advance| advance.upgrade().is_some_and(|live| live.is_pending()));
+    let shared = advances
+        .iter()
+        .filter_map(Weak::upgrade)
+        .find(|advance| advance.position == position && Rc::ptr_eq(&advance.app.0, &app.0));
+    waiting.push(shared.unwrap_or_else(|| {
+        let advance = Advance::new(&root, app, source, position, next);
+        advances.push(Rc::downgrade(&advance));
+        advance
+    }));
 }
 
 /// Counts GIF descriptors without decoding pixels, then composites and retains snapshots.
