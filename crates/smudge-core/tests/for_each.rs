@@ -300,6 +300,17 @@ impl std::hash::Hash for CountedKey {
 }
 
 #[test]
+fn remount_before_the_first_frame_skips_hashing_discarded_row_keys() {
+    let mut harness = Harness::new(100.0, 80.0, 1.0, || {
+        for_each(|| vec![1, 2], |item| CountedKey(*item), |_| panel())
+    });
+
+    KEY_HASHES.set(0);
+    harness.app().remount(panel);
+    assert_eq!(KEY_HASHES.get(), 0);
+}
+
+#[test]
 fn appending_to_a_long_list_hashes_and_clones_only_the_new_key() {
     let (items, set_items) = signal_local((0..2000u64).collect::<Vec<_>>());
     let builds = Rc::new(Cell::new(0u32));
