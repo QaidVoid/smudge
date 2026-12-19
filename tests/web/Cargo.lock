@@ -1757,7 +1757,7 @@ dependencies = [
 
 [[package]]
 name = "smudge"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "smudge-core",
  "smudge-platform",
@@ -1767,7 +1767,7 @@ dependencies = [
 
 [[package]]
 name = "smudge-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "js-sys",
  "rustix 1.1.5",
@@ -1780,7 +1780,7 @@ dependencies = [
 
 [[package]]
 name = "smudge-cpu"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bytemuck",
  "png",
@@ -1791,7 +1791,7 @@ dependencies = [
 
 [[package]]
 name = "smudge-platform"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "arboard",
  "objc2-app-kit 0.3.2",
@@ -1811,7 +1811,7 @@ dependencies = [
 
 [[package]]
 name = "smudge-text"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "crop",
  "fontique",
@@ -1837,7 +1837,7 @@ dependencies = [
 
 [[package]]
 name = "smudge-widgets"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "smudge-core",
  "smudge-text",
