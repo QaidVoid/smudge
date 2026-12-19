@@ -3,7 +3,8 @@
 //! Start a load inside the application, for example in its view builder or
 //! an input handler. Native builds read and decode on a small worker pool.
 //! On wasm, only bytes are supported and decoding runs on the UI thread,
-//! one queued image per application frame. Results reach the view during
+//! one queued image per application frame. Loads whose sources are all gone
+//! are dropped without taking a frame. Results reach the view during
 //! the application's frame processing.
 //!
 //! The default feature is `png`. Enable `jpeg`, `gif`, `webp` or `ico` to
@@ -643,7 +644,27 @@ enum Job {
 }
 
 impl Job {
+    /// Whether a source still waits for the result. When none does, the
+    /// cache forgets the load, so the job must be dropped and a later
+    /// request for the same image starts over.
+    fn is_live(&self) -> bool {
+        match self {
+            Self::Bytes(cache, key, ..) => cache.needed(key),
+            #[cfg(feature = "svg")]
+            Self::SvgBytes(cache, key, ..) => cache.needed(key),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::File(.., waiter) => waiter.is_live(),
+            #[cfg(target_arch = "wasm32")]
+            Self::UnsupportedPath(waiter) => waiter.is_live(),
+            #[cfg(test)]
+            Self::Test(_, waiter) => waiter.is_live(),
+        }
+    }
+
     fn run(self) {
+        if !self.is_live() {
+            return;
+        }
         match self {
             Self::Bytes(cache, key, bytes, mode) => {
                 decode_bytes(cache, key, &bytes, |bytes| mode.raster(bytes));
@@ -659,11 +680,7 @@ impl Job {
             #[cfg(target_arch = "wasm32")]
             Self::UnsupportedPath(waiter) => waiter.deliver(Err(ImageError::Unreadable)),
             #[cfg(test)]
-            Self::Test(run, waiter) => {
-                if waiter.is_live() {
-                    waiter.deliver(catch_decode(run));
-                }
-            }
+            Self::Test(run, waiter) => waiter.deliver(catch_decode(run)),
         }
     }
 
@@ -687,10 +704,8 @@ fn decode_bytes(
     bytes: &[u8],
     decode: impl FnOnce(&[u8]) -> Result<Decoded, ImageError>,
 ) {
-    if cache.needed(&key) {
-        let result = catch_decode(|| decode(bytes));
-        cache.finish(key, result, true);
-    }
+    let result = catch_decode(|| decode(bytes));
+    cache.finish(key, result, true);
 }
 
 fn catch_decode(run: impl FnOnce() -> Result<Decoded, ImageError>) -> LoadResult {

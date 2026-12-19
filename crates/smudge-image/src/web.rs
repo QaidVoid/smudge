@@ -30,12 +30,21 @@ pub(super) fn submit(root: &Owner, job: Job) {
     });
 }
 
+/// Serves the queue in the next round of timers. A turn drops every load no
+/// source waits for and runs the oldest of the rest. The message it sends
+/// itself holds the following turn back until a frame has run.
 fn arm(queue: Rc<Queue>) {
     timer::after(Duration::ZERO, move || {
-        let job = queue.pending.borrow_mut().pop_front();
-        if let Some(job) = job {
-            job.run();
-        }
+        let job = {
+            let mut pending = queue.pending.borrow_mut();
+            pending.retain(Job::is_live);
+            pending.pop_front()
+        };
+        let Some(job) = job else {
+            queue.busy.set(false);
+            return;
+        };
+        job.run();
         let kick = queue.kick.get_or_init(|| {
             let weak = Rc::downgrade(&queue);
             channel(move |()| {
@@ -51,3 +60,7 @@ fn arm(queue: Rc<Queue>) {
         let _ = kick.send(());
     });
 }
+
+#[cfg(test)]
+#[path = "web_tests.rs"]
+mod tests;

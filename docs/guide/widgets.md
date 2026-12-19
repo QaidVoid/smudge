@@ -216,7 +216,10 @@ In the browser, pass raster or SVG bytes from a bundled asset or data your
 app fetches. The loader does not fetch URLs or read local paths, so
 `load_svg` reports `Unreadable` there. Use `load_svg_bytes` instead. The
 browser processes one queued decode or SVG render per frame on the UI
-thread. Each animated image is one queued decode, including all its frames.
+thread, in the order you requested them. Each animated image is one queued
+decode, including all its frames. Requests whose sources are all dropped
+before their turn, such as thumbnails scrolled out of view, are discarded
+together with their bytes and take no frame from the images still wanted.
 
 ### Drawing and sizing
 
