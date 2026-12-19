@@ -213,7 +213,8 @@ the decoded pixel dimensions divided by the window scale. With only one
 axis fixed it keeps the aspect ratio, and with both fixed it stretches.
 A column with `align_items(Align::Start)` keeps the image's natural size
 instead of stretching it across the column. `corner_radius` and
-`corner_radii` round the image's corners.
+`corner_radii` round the image within its content box. The pixels stretch
+over the same rectangle, and rounding changes only the coverage at the corners.
 
 For pixels you supply yourself, use `smudge::core::image::Image`. Pass an
 `Option<Image>` or a reactive closure returning one. Use

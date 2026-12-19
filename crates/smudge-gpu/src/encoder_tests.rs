@@ -163,6 +163,32 @@ fn an_evicted_image_is_cached_again_under_its_own_id() {
 }
 
 #[test]
+fn repeated_rounded_draws_reference_the_same_image_upload() {
+    use vello::low_level::vello_encoding::Patch;
+
+    let source = image();
+    let mut encoder = Encoder::new(SURFACE);
+    let mut upload_id = |radius| {
+        let mut list = DisplayList::new();
+        list.push_op(PaintOp::Image {
+            rect: Rect::new(0.5, 0.0, 16.5, 16.0),
+            radius: Corners::all(radius),
+            image: source.clone(),
+            tint: None,
+        });
+        list.finish();
+        encode(&mut encoder, &list);
+        let encoding = encoder.scene().encoding();
+        assert_eq!(encoding.n_paths, 1, "the image has one boundary");
+        let [Patch::Image { image, .. }] = encoding.resources.patches.as_slice() else {
+            panic!("the scene must reference one image upload");
+        };
+        image.data.id()
+    };
+    assert_eq!(upload_id(2.0), upload_id(4.0));
+}
+
+#[test]
 fn the_brush_shares_the_image_pixels_instead_of_copying_them() {
     let image = image();
     let mut encoder = Encoder::new(8192);

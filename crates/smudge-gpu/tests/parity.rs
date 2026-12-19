@@ -539,6 +539,97 @@ fn invalid_or_zero_blur_shadows_match_rounded_fills() {
 }
 
 #[test]
+fn rounded_images_apply_edge_coverage_once_and_keep_their_samples() {
+    use smudge_core::app::FrameOutput;
+    use smudge_core::geometry::{PixelRect, Rect};
+    use smudge_core::image::Image;
+    use smudge_core::paint::{DisplayList, ExternalTable, PaintOp};
+
+    let pattern = Image::from_straight_rgba(
+        2,
+        2,
+        vec![
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+        ],
+    )
+    .expect("four pixels fill the buffer");
+    let translucent = Image::from_straight_rgba(1, 1, vec![255, 255, 255, 128])
+        .expect("one pixel fills the buffer");
+    let rect = Rect::new(0.5, 0.0, 16.5, 16.0);
+    let radius = Corners::all(2.0);
+    let tint = Color::rgba(255, 0, 0, 128);
+    let mut list = DisplayList::new();
+    for (x, image, corners, tint, clipped) in [
+        (0.0, &pattern, radius, None, false),
+        (20.0, &pattern, Corners::ZERO, None, false),
+        (40.0, &translucent, radius, None, false),
+        (60.0, &translucent, radius, Some(tint), false),
+        (80.0, &pattern, radius, None, true),
+    ] {
+        list.push_offset(Point { x, y: 0.0 });
+        if clipped {
+            list.push_clip(rect);
+        }
+        list.push_op(PaintOp::Image {
+            rect,
+            radius: corners,
+            image: image.clone(),
+            tint,
+        });
+        if clipped {
+            list.pop_clip();
+        }
+        list.pop_offset();
+    }
+    list.finish();
+    let frame = FrameOutput {
+        list: &list,
+        externals: &ExternalTable::default(),
+        damage: &[PixelRect {
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 16,
+        }],
+        full: true,
+        clear_color: Color::TRANSPARENT,
+        scale: 1.0,
+    };
+    let check = |backend: &str, pixels: &[u8]| {
+        let at = |x: usize, y: usize| pixels.as_chunks::<4>().0[y * 100 + x];
+        let rounded = at(0, 8)[3];
+        let square = at(20, 8)[3];
+        eprintln!("{backend} straight-edge alpha: rounded {rounded}, square {square}");
+        assert!(rounded.abs_diff(square) <= 1);
+        assert!(at(0, 0)[3] < at(20, 0)[3]);
+        for (x, expected) in [(0, 128), (20, 128), (40, 64), (60, 32), (68, 64), (80, 64)] {
+            let alpha = at(x, 8)[3];
+            assert!(
+                alpha.abs_diff(expected) <= 1,
+                "{backend} at ({x},8): {alpha}"
+            );
+        }
+        assert_eq!(at(3, 3), [255, 0, 0, 255]);
+        assert_eq!(at(13, 3), [0, 255, 0, 255]);
+        assert_eq!(at(3, 13), [0, 0, 255, 255]);
+        for y in 2..14 {
+            for x in 2..15 {
+                assert_eq!(at(x, y), at(20 + x, y), "{backend} sample at ({x},{y})");
+            }
+        }
+    };
+    let mut cpu = CpuRenderer::new(100, 16);
+    cpu.render(&frame);
+    check("CPU", cpu.pixels());
+    let Some((device, queue, _)) = headless_device() else {
+        return;
+    };
+    let mut gpu = GpuRenderer::new(device, queue, 100, 16).expect("the test extent is valid");
+    gpu.render(&frame);
+    check("GPU", &gpu.read_pixels().expect("GPU readback succeeded"));
+}
+
+#[test]
 fn opacity_groups_apply_each_fractional_clip_once() {
     use smudge_core::app::FrameOutput;
     use smudge_core::geometry::{PixelRect, Rect};

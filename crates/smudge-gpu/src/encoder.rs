@@ -457,15 +457,18 @@ fn draw_brush(
 ) {
     let sx = f64::from(rect.width()) / f64::from(brush.image.width);
     let sy = f64::from(rect.height()) / f64::from(brush.image.height);
-    let local = transform
-        * Affine::translate((f64::from(rect.x0), f64::from(rect.y0)))
+    let placement = Affine::translate((f64::from(rect.x0), f64::from(rect.y0)))
         * Affine::scale_non_uniform(sx, sy);
-    if radius != Corners::ZERO {
-        scene.push_clip_layer(Fill::NonZero, transform, &rounded(rect, radius));
-    }
-    scene.draw_image(brush, local);
-    if radius != Corners::ZERO {
-        scene.pop_layer();
+    if radius == Corners::ZERO {
+        scene.draw_image(brush, transform * placement);
+    } else {
+        scene.fill(
+            Fill::NonZero,
+            transform,
+            brush,
+            Some(placement),
+            &rounded(rect, radius),
+        );
     }
 }
 
