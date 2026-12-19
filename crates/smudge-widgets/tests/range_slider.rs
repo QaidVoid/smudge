@@ -1083,3 +1083,32 @@ fn rtl_range_thumbs_follow_a_physical_press_drag_and_arrow() {
     assert_eq!((low.get(), high.get()), (35.0, 90.0));
     harness.assert_matches_full_repaint();
 }
+
+#[test]
+fn small_steps_move_both_thumbs_and_stop_at_an_off_step_thumb() {
+    let (low, high) = (RwSignal::new(0.0), RwSignal::new(2.4e-10));
+    let (bound_low, bound_high) = (low.clone(), high.clone());
+    let mut harness = slider_window(move || {
+        range_slider(bound_low.clone(), bound_high.clone(), 0.0..=1e-8).step(1e-10)
+    });
+    harness.press_key(Key::Tab);
+    for expected in [1e-10, 2e-10, 2.4e-10] {
+        harness.press_key(Key::ArrowUp);
+        assert_eq!(low.get(), expected);
+    }
+    harness.frame();
+    assert_eq!(
+        named(&mut harness, "maximum").range.map(|range| range.min),
+        Some(2.4e-10)
+    );
+    harness.press_key(Key::Tab);
+    for (key, expected) in [
+        (Key::ArrowUp, 3e-10),
+        (Key::ArrowUp, 4e-10),
+        (Key::ArrowDown, 3e-10),
+    ] {
+        harness.press_key(key);
+        assert_eq!(high.get(), expected);
+    }
+    assert_eq!(low.get(), 2.4e-10);
+}

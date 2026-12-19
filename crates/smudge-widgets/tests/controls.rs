@@ -821,3 +821,56 @@ fn rtl_slider_keys_move_the_thumb_toward_the_pressed_arrow() {
     assert!(thumb_left(&mut harness) < before);
     harness.assert_matches_full_repaint();
 }
+
+#[test]
+fn a_slider_takes_steps_smaller_than_a_billionth() {
+    let value = RwSignal::new(0.0);
+    let bound = value.clone();
+    let mut harness = window(move || slider(bound.clone(), 0.0..=1e-8, 1e-10).width(px(204.0)));
+    harness.press_key(Key::Tab);
+    harness.press_key(Key::ArrowUp);
+    assert_eq!(value.get(), 1e-10);
+    harness.frame();
+    assert_eq!(
+        with_role(&mut harness, Role::Slider)
+            .range
+            .map(|range| range.value),
+        Some(1e-10)
+    );
+    harness.press_key(Key::ArrowDown);
+    assert_eq!(value.get(), 0.0);
+}
+
+#[test]
+fn a_press_at_a_tiny_minimum_stays_inside_the_range() {
+    let value = RwSignal::new(0.5);
+    let bound = value.clone();
+    let mut harness = window(move || slider(bound.clone(), 1e-10..=1.0, 0.1).width(px(204.0)));
+    let y = middle(&with_role(&mut harness, Role::Slider)).y;
+    harness.click(Point { x: 10.0, y });
+    assert_eq!(value.get(), 1e-10);
+}
+
+#[test]
+fn a_number_field_takes_steps_smaller_than_a_billionth() {
+    let value = RwSignal::new(0.0);
+    let bound = value.clone();
+    let mut harness = window(move || {
+        column()
+            .width(px(120.0))
+            .child(number_field("Size", bound.clone(), 0.0..=1e-8, 1e-10))
+    });
+    let field = with_role(&mut harness, Role::SpinButton);
+    harness.click(middle(&field));
+    harness.press_key(Key::ArrowUp);
+    harness.press_key(Key::ArrowUp);
+    harness.press_key(Key::ArrowUp);
+    harness.frame();
+    assert_eq!(value.get(), 3e-10);
+    assert_eq!(
+        with_role(&mut harness, Role::SpinButton).value.as_deref(),
+        Some("0.0000000003")
+    );
+    harness.press_key(Key::Enter);
+    assert_eq!(value.get(), 3e-10);
+}

@@ -2,6 +2,7 @@
 //! slider, a range slider, a number field, a progress bar and a spinner.
 
 use std::cell::{Cell, RefCell};
+use std::io::Write;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -101,6 +102,12 @@ pub fn switch(text: impl Into<String>, on: RwSignal<bool>) -> Element<Panel> {
 /// `range`, counting the steps from the range's start, or from zero when
 /// the range has no finite start.
 ///
+/// The start is always a step, and so is an end that lies a whole number
+/// of steps away but for rounding error. Both come back exactly as the
+/// range holds them. Rounding error counts as a few of the last digits the
+/// range's numbers hold and at most a sixteenth of a step, so steps stay apart at
+/// any size and a real half step is never taken for an error.
+///
 /// A NaN end of the range counts as no bound, an end below the start as
 /// the start, and a NaN value as the start. A step that is not finite and
 /// positive leaves the value where it is, inside the range.
@@ -114,38 +121,54 @@ fn snap(value: f64, range: &RangeInclusive<f64>, step: f64) -> f64 {
     };
     let origin = if min.is_finite() { min } else { 0.0 };
     let value = if value.is_nan() { origin } else { value };
+    let clamped = value.clamp(min, max);
     if !(step.is_finite() && step > 0.0) {
-        return value.clamp(min, max);
+        return clamped;
     }
-    let on_step = |count: f64| {
-        let stepped = origin + count * step;
-        // Adding steps up leaves a trace of float error, which would show as
-        // digits the step never had.
-        if stepped.abs() < 1e6 {
-            (stepped * 1e9).round() / 1e9
-        } else {
-            stepped
-        }
+    let hair = |size: f64| (size * f64::EPSILON * 4.0).min(step / 16.0);
+    let steps_to_end = (max - origin) / step;
+    let whole = steps_to_end.round();
+    let reaches_end = (origin + whole * step - max).abs() <= hair(origin.abs().max(max.abs()));
+    let first = if min.is_finite() { 0.0 } else { min };
+    let last = if reaches_end {
+        whole
+    } else {
+        steps_to_end.floor()
     };
-    // A division can leave the count a hair under its whole number: 0.3
-    // in steps of 0.03 is ten steps, not nine. That hair rounds up.
-    let whole_count = |count: f64| {
-        let whole = count.round();
-        // The hair stays under half a step, so a real half is never
-        // rounding error.
-        let hair = (count.abs() * f64::EPSILON * 8.0).min(0.25);
-        if count != whole && (count - whole).abs() <= hair {
-            whole
-        } else {
-            count
-        }
-    };
-    let first = on_step(whole_count((min - origin) / step).ceil());
-    let last = on_step(whole_count((max - origin) / step).floor());
-    if first.is_nan() || last.is_nan() || first > last {
-        return value.clamp(min, max);
+    let count = ((value - origin) / step).round().clamp(first, last);
+    if !count.is_finite() {
+        return clamped;
     }
-    on_step(((value - origin) / step).round()).clamp(first, last)
+    if count == 0.0 {
+        return origin;
+    }
+    if reaches_end && count == last {
+        return max;
+    }
+    let offset = count * step;
+    let stepped = origin + offset;
+    if stepped.fract() == 0.0 {
+        return stepped.clamp(min, max);
+    }
+    let size = origin.abs().max(offset.abs());
+    short_decimal(stepped, size)
+        .filter(|short| (short - stepped).abs() <= hair(size))
+        .unwrap_or(stepped)
+        .clamp(min, max)
+}
+
+/// Returns `value` rounded to the decimals that fourteen digits of a number
+/// of `size` leave, which drops the digits that adding up decimal steps
+/// makes up. Zero comes back without a sign. Returns `None` for a number too
+/// long to write.
+fn short_decimal(value: f64, size: f64) -> Option<f64> {
+    let decimals = (14.0 - size.log10().ceil()).max(0.0) as usize;
+    let mut digits = [0_u8; 64];
+    let mut rest = &mut digits[..];
+    write!(rest, "{value:.decimals$}").ok()?;
+    let written = 64 - rest.len();
+    let short: f64 = std::str::from_utf8(&digits[..written]).ok()?.parse().ok()?;
+    Some(short + 0.0)
 }
 
 /// How far the wheel turns for one step of a number field, a line of a
@@ -230,9 +253,10 @@ fn value_share(value: &RwSignal<f64>, range: &RangeInclusive<f64>) -> f32 {
 /// thumb in their physical direction. Down steps the value down and Up
 /// steps it up, Page Up and Page Down step it by ten steps, and Home and
 /// End go to the minimum and maximum whatever the step divides.
-/// Every number it sets lies on a step and inside the range, a negative
-/// step counts as its size, and the steps count from the range's start. A
-/// screen reader hears a slider with its number and range. Give it a name
+/// Every other number it sets lies on a step and inside the range, a
+/// negative step counts as its size, and the steps count from the range's
+/// start. A step can be as small as the numbers of the range can tell
+/// apart. A screen reader hears a slider with its number and range. Give it a name
 /// with [`accessible_label`](Element::accessible_label).
 ///
 /// The `slider` contains a `slider-track` with a `slider-fill`, and a
