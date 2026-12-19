@@ -18,10 +18,10 @@
 //! wasm, use bytes because local paths are unavailable.
 //!
 //! Each application shares a decoded image cache across its loads. Identical
-//! byte loads reuse cached pixels immediately, and file loads check the path
-//! and modification time on a worker before reusing pixels. Concurrent loads
-//! share the decode. The cache retains up to 64 MiB of decoded pixels by
-//! default. Use [`set_cache_capacity`] to change the budget.
+//! byte loads reuse cached pixels immediately. File loads open the file on a
+//! worker and reuse pixels only if its metadata matches the cached revision.
+//! Concurrent loads share the decode. The cache retains up to 64 MiB of
+//! decoded pixels by default. Use [`set_cache_capacity`] to change the budget.
 //!
 //! # Examples
 //!
@@ -107,9 +107,11 @@ pub enum LoadState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ImageError {
-    /// The requested file does not exist.
+    /// The requested file does not exist, or the path is a symbolic link whose
+    /// target is missing.
     NotFound,
-    /// The file could not be opened or read. On wasm, where no path can be
+    /// The file could not be opened or read, or what opened is not a regular
+    /// file. On wasm, where no path can be
     /// read, use [`load_image_bytes`] or, for SVG, `load_svg_bytes`.
     Unreadable,
     /// The format is unknown, disabled, or not supported by the decoder.
@@ -226,19 +228,29 @@ impl From<ImageSource> for Value<Option<Image>> {
 /// Starts loading a local file in the current application.
 ///
 /// Call from a view builder or handler. See the [module example](self).
-/// File metadata checks, reading, and decoding run on background workers.
-/// The source starts in [`LoadState::Loading`] even on a cache hit. The worker
-/// checks the file's path, modification time, and size before reusing pixels.
-/// Paths are not watched or canonicalized. Edits that preserve size and
-/// modification time can reuse old pixels.
+/// Opening, checking, reading and decoding the file run on background
+/// workers. The source starts in [`LoadState::Loading`] even on a cache hit.
+///
+/// The path must lead to a regular file. The worker opens it first and then
+/// checks the open file, so the file it checks is the one it reads. A target
+/// that opens but is not a regular file, such as a named pipe, fails with
+/// [`ImageError::Unreadable`]. A missing target, including that of a dangling
+/// symbolic link, fails with [`ImageError::NotFound`].
+///
+/// On Unix, opening a named pipe does not wait for a writer. On other systems
+/// an open can block. A blocked open or a slow read holds up a worker and
+/// other queued loads, but not the UI thread.
+///
+/// Pixels are reused when the path and the metadata of the open file match an
+/// earlier load. On Unix the metadata is the device, inode, size,
+/// modification time and change time. On other systems it is only the size and
+/// modification time, so an edit that preserves both can reuse old pixels.
+/// Paths are not watched or canonicalized, so load the image again to pick up
+/// an edit.
 ///
 /// On wasm, where local paths are unavailable, an in-app call reports
 /// [`ImageError::Unreadable`]. A call without an application owner reports
 /// [`ImageError::NoApp`].
-///
-/// Pass paths to regular files. The loader checks the path before opening
-/// it, but replacing it with a named pipe during that interval can block
-/// the worker that opens it. It does not block the UI thread.
 pub fn load_image(path: impl AsRef<Path>) -> ImageSource {
     load_raster(path, LoadResolution::Full)
 }

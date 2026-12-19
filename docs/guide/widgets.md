@@ -185,15 +185,18 @@ let build = || image(load_svg("assets/save.svg", 24.0))
 
 Desktop workers read files and decode images. A file load starts in
 `Loading` even when cached. The worker opens the path and checks that the
-handle names a regular file. On Unix it opens without waiting for a FIFO
-writer. It uses the same handle to read the bytes and checks the file again
+handle names a regular file. A target that opens but is not a regular file,
+such as a named pipe, reports `Unreadable`. A missing target, including that
+of a dangling symbolic link, reports `NotFound`. On Unix it opens without waiting for a FIFO
+writer. On other systems an open can block, which holds up that worker but
+not the UI thread. It uses the same handle to read the bytes and checks the file again
 after reading. If it detects a change, it does not cache the result.
 
 On Unix the cache compares the device, inode, size, modification time and
 change time, including subsecond timestamps when the filesystem supplies
 them. These checks usually catch a replacement by rename or a rewrite with the old
-size and modification time. On Windows the cache compares only size and
-modification time, so an edit that preserves both may reuse old pixels.
+size and modification time. On other systems, such as Windows, the cache
+compares only size and modification time, so an edit that preserves both may reuse old pixels.
 The loader does not watch files. A byte cache hit is ready immediately.
 Every byte load hashes its full input, so keep and clone one source for a
 large asset you show repeatedly.
