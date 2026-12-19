@@ -451,8 +451,12 @@ fn start_bytes(
 /// live sources or renderers. Least recently used images that no source holds
 /// are discarded first. New images do not displace held entries. When an
 /// image cannot fit in the cache, a live source keeps its pixels and can
-/// still share them with new loads. A capacity of zero keeps only this
-/// sharing and does not retain unused images.
+/// still share them with new loads.
+///
+/// Lowering the capacity trims the cache at once. Images that a source holds
+/// go last, and the cache stops retaining them too if the new budget requires
+/// it. Their sources keep the pixels and still share them. A capacity of zero
+/// keeps only this sharing and does not retain unused images.
 pub fn set_cache_capacity(bytes: usize) {
     if let Some(root) = Owner::app_root() {
         app_cache(&root).set_capacity(bytes);

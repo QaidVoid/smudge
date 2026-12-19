@@ -201,6 +201,13 @@ Concurrent requests for the same image share one decode. It retains up to
 configure callback. The budget does not count pixels still held outside the
 cache by a live source or renderer.
 
+When the cache is full, a new image replaces the least recently used images
+that no source holds, and never one that a source still holds. Lowering the
+budget trims the cache at once in the same order, and then releases held
+images too if the budget requires it. Their sources keep the pixels, and new
+loads of the same image still share them. With a budget of zero, images are
+shared only while a source holds them.
+
 In the browser, pass raster or SVG bytes from a bundled asset or data your
 app fetches. The loader does not fetch URLs or read local paths, so
 `load_svg` reports `Unreadable` there. Use `load_svg_bytes` instead. The

@@ -47,6 +47,8 @@ struct State {
     capacity: usize,
     retained_bytes: usize,
     clock: u64,
+    #[cfg(test)]
+    visits: std::cell::Cell<usize>,
 }
 
 impl Default for State {
@@ -56,6 +58,8 @@ impl Default for State {
             capacity: 64 * 1024 * 1024,
             retained_bytes: 0,
             clock: 0,
+            #[cfg(test)]
+            visits: std::cell::Cell::new(0),
         }
     }
 }
@@ -188,36 +192,72 @@ impl State {
         );
     }
 
+    /// Releases retained images until at most `bytes` remain, or as far as
+    /// that goes without releasing held ones unless `include_held` is set.
+    /// One victim takes one pass and no allocation. Any further ones are
+    /// collected and ordered together in a second pass.
     fn trim_to(&mut self, bytes: usize, include_held: bool) {
         if self.retained_bytes <= bytes {
             return;
         }
-        while self.retained_bytes > bytes {
-            let oldest = self
-                .entries
-                .values_mut()
-                .filter_map(|entry| match entry {
-                    Entry::Ready(ready) if ready.retained.is_some() => Some(ready),
-                    _ => None,
-                })
-                .filter_map(|ready| {
-                    let held = ready.image.strong_count() > 1;
-                    (include_held || !held).then_some(((held, ready.recent), ready))
-                })
-                .min_by_key(|(order, _)| *order)
-                .map(|(_, ready)| ready);
-            let Some(image) = oldest.and_then(|ready| ready.retained.take()) else {
-                break;
-            };
-            self.retained_bytes -= image.bytes();
+        let oldest = self
+            .candidates(include_held)
+            .min_by_key(|(order, _)| *order)
+            .and_then(|(_, ready)| ready.retained.take());
+        let released = oldest.map_or(0, |image| image.bytes());
+        self.retained_bytes -= released;
+        if released != 0 && self.retained_bytes > bytes {
+            let mut retained_bytes = self.retained_bytes;
+            let mut victims: Vec<_> = self.candidates(include_held).collect();
+            if bytes != 0 {
+                victims.sort_unstable_by_key(|(order, _)| *order);
+            }
+            for (_, ready) in victims {
+                if retained_bytes <= bytes {
+                    break;
+                }
+                if let Some(image) = ready.retained.take() {
+                    retained_bytes -= image.bytes();
+                }
+            }
+            self.retained_bytes = retained_bytes;
         }
         self.prune();
     }
 
+    /// Visits every entry and yields the retained images that may be released,
+    /// with the order they leave in.
+    fn candidates(
+        &mut self,
+        include_held: bool,
+    ) -> impl Iterator<Item = ((bool, u64), &mut Ready)> {
+        #[cfg(test)]
+        let visits = &self.visits;
+        self.entries.values_mut().filter_map(move |entry| {
+            #[cfg(test)]
+            visits.update(|count| count + 1);
+            match entry {
+                Entry::Ready(ready) if ready.retained.is_some() => {
+                    let held = ready.image.strong_count() > 1;
+                    (include_held || !held).then_some(((held, ready.recent), ready))
+                }
+                _ => None,
+            }
+        })
+    }
+
     fn prune(&mut self) {
-        self.entries.retain(|_, entry| match entry {
-            Entry::Loading(_) => true,
-            Entry::Ready(ready) => ready.image.strong_count() != 0,
+        self.entries.retain(|_, entry| {
+            #[cfg(test)]
+            self.visits.update(|count| count + 1);
+            match entry {
+                Entry::Loading(_) => true,
+                Entry::Ready(ready) => ready.image.strong_count() != 0,
+            }
         });
     }
 }
+
+#[cfg(test)]
+#[path = "cache_tests.rs"]
+mod tests;
