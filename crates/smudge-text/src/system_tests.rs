@@ -1,8 +1,8 @@
 //! Behavior tests for the per-thread text system.
 //!
 //! Every test installs a bundled-only system first, so no layout depends on
-//! the fonts installed on the machine running the tests. The one test that
-//! reads the host's fonts says so in its name and gates on them.
+//! the fonts installed on the machine running the tests. A test that reads the
+//! host's fonts says so in its name and gates on them.
 
 use crate::layout::TextLayout;
 use crate::style::TextStyle;
@@ -488,49 +488,133 @@ fn missing_glyphs(layout: &TextLayout) -> usize {
         .count()
 }
 
+/// The family every fallback test lays its text out in.
+const PRIMARY: &str = "Noto Sans";
+
+/// The style of the fallback tests, which names [`PRIMARY`] alone.
+fn primary_style() -> TextStyle {
+    TextStyle {
+        family: FontFamily::named(PRIMARY).into_owned(),
+        ..TextStyle::default()
+    }
+}
+
+/// Whether a family of `system` other than [`PRIMARY`] has a loadable default
+/// face that maps `symbol`, read from the faces and not from a layout.
+fn another_family_maps(system: &mut TextSystem, symbol: char) -> bool {
+    let collection = &mut system.fonts.collection;
+    let names: Vec<String> = collection.family_names().map(str::to_owned).collect();
+    names.iter().filter(|name| *name != PRIMARY).any(|name| {
+        let family = system.fonts.collection.family_by_name(name);
+        family
+            .and_then(|family| family.default_font().cloned())
+            .and_then(|font| {
+                let blob = font.load(Some(&mut system.fonts.source_cache))?;
+                let face = skrifa::FontRef::from_index(blob.as_ref(), font.index()).ok()?;
+                skrifa::MetadataProvider::charmap(&face).map(symbol)
+            })
+            .is_some()
+    })
+}
+
+/// Installs a system that holds [`PRIMARY`] and `others` and no font of the
+/// host.
+fn install_primary_and(others: &[&'static [u8]]) {
+    let mut system = TextSystem::empty();
+    let primary: &[u8] = include_bytes!("../assets/fonts/NotoSans-Regular.ttf");
+    for font in std::iter::once(&primary).chain(others) {
+        system.register_font(*font).expect("the fixture is a font");
+    }
+    system.install();
+}
+
+/// The bundled mono, which maps an arrow the bundled sans lacks.
+const MONO: &[u8] = include_bytes!("../assets/fonts/NotoSansMono-Regular.ttf");
+
+#[test]
+fn a_symbol_the_primary_family_lacks_draws_from_the_family_that_maps_it() {
+    let style = primary_style();
+    let cases: [(&str, char, &'static [u8]); 2] = [
+        ("1.0 \u{2192} 2.0", '\u{2192}', MONO),
+        ("with \u{2764} inside", '\u{2764}', smudge_test::COLR_FONT),
+    ];
+    for (text, symbol, secondary) in cases {
+        install_primary_and(&[]);
+        assert!(!TextSystem::with(|system| another_family_maps(
+            system, symbol
+        )));
+        assert_eq!(
+            missing_glyphs(&TextLayout::new(text, &style, None)),
+            1,
+            "{symbol:?} is missing from the primary family alone"
+        );
+
+        install_primary_and(&[MONO, smudge_test::COLR_FONT]);
+        assert!(TextSystem::with(|system| another_family_maps(
+            system, symbol
+        )));
+        let layout = TextLayout::new(text, &style, None);
+        assert_eq!(missing_glyphs(&layout), 0, "{text:?} draws every glyph");
+        let fonts: Vec<FontBlob> = layout
+            .glyph_runs_at(Point { x: 0.0, y: 0.0 }, Color::BLACK)
+            .into_iter()
+            .map(|run| run.font)
+            .collect();
+        let data = |font: &FontBlob| -> Vec<u8> { (*font.data).as_ref().to_vec() };
+        assert_eq!(fonts.len(), 3, "the symbol splits the text into three runs");
+        assert!(
+            data(&fonts[1]) == secondary,
+            "{symbol:?} draws from its face"
+        );
+        assert_eq!(fonts[0], fonts[2], "the text around it keeps one face");
+        assert!(data(&fonts[0]) != secondary, "and that face is the primary");
+    }
+}
+
+#[test]
+fn one_available_symbol_says_nothing_about_the_others() {
+    install_primary_and(&[MONO]);
+    let style = primary_style();
+    for (text, symbol, available) in [
+        ("1.0 \u{2192} 2.0", '\u{2192}', true),
+        ("done \u{2713}", '\u{2713}', false),
+        ("warning \u{26a0}", '\u{26a0}', false),
+        ("\u{27a4} go", '\u{27a4}', false),
+    ] {
+        assert_eq!(
+            TextSystem::with(|system| another_family_maps(system, symbol)),
+            available,
+            "{symbol:?}"
+        );
+        assert_eq!(
+            missing_glyphs(&TextLayout::new(text, &style, None)),
+            usize::from(!available),
+            "{text:?}"
+        );
+    }
+}
+
 /// A symbol the bundled sans lacks draws from an installed font that has
 /// it, even beside Latin text, whose script the symbol takes on.
 ///
-/// A machine with no installed font carrying the arrow has nothing to
-/// check, so the test leaves early there.
+/// Each symbol is checked only when a face other than the primary maps it. The
+/// test prints the ones this machine has no face for.
 #[cfg(feature = "system-fonts")]
 #[test]
 fn a_symbol_the_bundled_sans_lacks_falls_back_to_a_system_font() {
     TextSystem::with_system_fonts().install();
-    let host_has_arrow = TextSystem::with(|system| {
-        let names: Vec<String> = system
-            .fonts
-            .collection
-            .family_names()
-            .map(str::to_owned)
-            .collect();
-        names.iter().any(|name| {
-            system
-                .fonts
-                .collection
-                .family_by_name(name)
-                .and_then(|family| family.default_font().cloned())
-                .and_then(|font| {
-                    let blob = font.load(Some(&mut system.fonts.source_cache))?;
-                    let face = skrifa::FontRef::from_index(blob.as_ref(), font.index()).ok()?;
-                    skrifa::MetadataProvider::charmap(&face).map('\u{2192}')
-                })
-                .is_some()
-        })
-    });
-    if !host_has_arrow {
-        return;
-    }
-
     let style = TextStyle::default();
-    let texts = [
-        "1.0 \u{2192} 2.0",
-        "done \u{2713}",
-        "warning \u{26a0}",
-        "Output \u{25be}",
-        "\u{27a4} go",
-    ];
-    for text in texts {
+    for (text, symbol) in [
+        ("1.0 \u{2192} 2.0", '\u{2192}'),
+        ("done \u{2713}", '\u{2713}'),
+        ("warning \u{26a0}", '\u{26a0}'),
+        ("Output \u{25be}", '\u{25be}'),
+        ("\u{27a4} go", '\u{27a4}'),
+    ] {
+        if !TextSystem::with(|system| another_family_maps(system, symbol)) {
+            eprintln!("skipped {symbol:?}: no available face maps it");
+            continue;
+        }
         let layout = TextLayout::new(text, &style, None);
         assert_eq!(
             missing_glyphs(&layout),
