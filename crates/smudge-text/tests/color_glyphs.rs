@@ -205,3 +205,251 @@ fn a_sweep_gradient_turns_counter_clockwise_from_the_right() {
     assert!(b > r + 150, "straight down, at the end, is blue: {r} {b}");
     assert_binary_snapshot!(".png", harness.png());
 }
+
+#[test]
+fn short_reveal_follows_the_pixels_of_a_layered_color_glyph() {
+    use smudge_core::element::RevealOrder;
+    use smudge_text::{RichText, Span, rich_text};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let mut system = TextSystem::bundled_only();
+    system
+        .register_font(smudge_test::COLR_ALPHA_OVERLAP_FONT)
+        .unwrap();
+    system.install();
+    let measured = Rc::new(Cell::new(None));
+    let found = measured.clone();
+    let mut harness = Harness::new(160.0, 160.0, 1.0, move || {
+        rich_text(Rc::from([Span::new("❤", Default::default())]))
+            .font_family(FontFamily::named(smudge_test::COLR_FAMILY))
+            .font_size(100.0)
+            .reveal_measured(move || {
+                let found = found.clone();
+                Some((RevealOrder::now(), move |text: &RichText, _| {
+                    found.set(RichText::text_run_bounds(|| Some(0))(text, 1.0));
+                    None
+                }))
+            })
+    });
+    harness.frame();
+    let pixels = harness.ink_bounds().unwrap();
+    let bounds = measured.get().unwrap();
+    assert!(
+        (bounds.y0 - pixels.y0).abs() < 0.5 && (bounds.y1 - pixels.y1).abs() < 0.5,
+        "measured {bounds:?}, rendered {pixels:?}"
+    );
+}
+
+#[test]
+fn measured_reveal_keeps_the_selected_strike_or_outline_in_view() {
+    let mut system = TextSystem::bundled_only();
+    system
+        .register_font(smudge_test::MONO_STRIKES_FONT)
+        .unwrap();
+    system.install();
+    for (size, scale, height) in [
+        (16.0, 1.0, 12.0),
+        (16.0, 1.25, 20.0),
+        (16.004, 1.0, 18.0),
+        (8.0, 2.0, 6.0),
+        (10.0, 2.0, 11.0),
+    ] {
+        check_measured_reveal(size, scale, height);
+    }
+}
+
+#[test]
+fn grayscale_strikes_leave_the_fallback_outline_in_view() {
+    for (width, color_type, crc) in [(48u32, 0, 0x01d1_618du32), (24, 4, 0xd239_b5fe)] {
+        let original = smudge_test::MONO_STRIKES_FONT;
+        let sbix = smudge_test::table(original, b"sbix").unwrap();
+        let start = sbix.as_ptr() as usize - original.as_ptr() as usize;
+        let mut font = original.to_vec();
+        let sbix = &mut font[start..start + sbix.len()];
+        let offsets = 12 + 4;
+        sbix.copy_within(offsets + 5 * 4..offsets + 6 * 4, offsets + 4 * 4);
+        let png = sbix.windows(4).position(|tag| tag == b"png ").unwrap() + 4;
+        sbix[png - 6..png - 4].copy_from_slice(&12i16.to_be_bytes());
+        sbix[png + 16..png + 20].copy_from_slice(&width.to_be_bytes());
+        sbix[png + 25] = color_type;
+        sbix[png + 29..png + 33].copy_from_slice(&crc.to_be_bytes());
+
+        let mut system = TextSystem::bundled_only();
+        system.register_font(font).unwrap();
+        system.install();
+        check_measured_reveal(20.0, 1.0, 22.0);
+    }
+}
+
+fn check_measured_reveal(size: f32, scale: f32, height: f32) {
+    use smudge_core::element::RevealOrder;
+    use smudge_core::style::Overflow;
+    use smudge_core::widget::panel;
+    use smudge_text::{RichText, Span, rich_text};
+    use std::rc::Rc;
+
+    let scene = |height: f32, reveal: bool| {
+        let mut view = Harness::new(64.0, height, scale, move || {
+            panel()
+                .column()
+                .height(px(height))
+                .overflow(Overflow::Scroll)
+                .on_reveal(|offset| assert!(offset.y > 0.0))
+                .child(panel().height(px(40.0)).shrink(0.0))
+                .child(
+                    rich_text(Rc::from([Span::new(STAR, Default::default())]))
+                        .font_family(FontFamily::named("Smudge Monochrome Test"))
+                        .font_size(size)
+                        .shrink(0.0)
+                        .reveal_measured(move || {
+                            reveal.then(|| {
+                                (RevealOrder::now(), RichText::text_run_bounds(|| Some(0)))
+                            })
+                        }),
+                )
+                .child(panel().height(px(40.0)).shrink(0.0))
+        });
+        view.frame();
+        view
+    };
+    let full = scene(128.0, false);
+    let ink = full
+        .ink_bounds()
+        .expect("the full viewport shows the glyph");
+    if size * scale == 16.0 {
+        assert_eq!(ink.height(), 12.0, "native strike at {scale}");
+    } else {
+        assert!(ink.height() > 15.0, "the outline draws: {ink:?}");
+    }
+    let short = scene(height, true);
+    let visible = short
+        .ink_bounds()
+        .expect("the reveal brings the glyph into view");
+    assert_eq!(
+        visible.height(),
+        ink.height(),
+        "scale {scale}: {visible:?} versus {ink:?}"
+    );
+    for y in 0..ink.height() as u32 {
+        for x in 0..(64.0 * scale) as u32 {
+            assert_eq!(
+                short.pixel(x, visible.y0 as u32 + y),
+                full.pixel(x, ink.y0 as u32 + y),
+                "scale {scale}, pixel ({x}, {y})"
+            );
+        }
+    }
+}
+
+#[test]
+fn short_reveal_shows_the_colrv1_fill_inside_a_loose_clip() {
+    let original = smudge_test::COLR_FONT;
+    let colr = smudge_test::table(original, b"COLR").unwrap();
+    let start = colr.as_ptr() as usize - original.as_ptr() as usize;
+    let mut font = original.to_vec();
+    let colr = &mut font[start..start + colr.len()];
+    let list = u32::from_be_bytes(colr[22..26].try_into().unwrap()) as usize;
+    let record = list + 5 + 2 * 7;
+    colr[record..record + 4].copy_from_slice(&[0, 19, 0, 19]);
+    let offset = &colr[record + 4..record + 7];
+    let clip = list + u32::from_be_bytes([0, offset[0], offset[1], offset[2]]) as usize;
+    colr[clip + 7..clip + 9].copy_from_slice(&2600i16.to_be_bytes());
+
+    check_sweep_reveal(font, 1.0, 44.0, 32.0);
+}
+
+#[test]
+fn short_reveal_shows_the_unclipped_colrv1_fill_at_fractional_scale() {
+    check_sweep_reveal(smudge_test::COLR_FONT.to_vec(), 1.25, 32.0, 40.0);
+}
+
+fn check_sweep_reveal(font: Vec<u8>, scale: f32, short_height: f32, expected_rows: f32) {
+    use smudge_core::clipboard::MemoryClipboard;
+    use smudge_core::element::RevealOrder;
+    use smudge_core::style::Overflow;
+    use smudge_core::widget::panel;
+    use smudge_text::{RichText, Span, rich_text};
+    use std::rc::Rc;
+
+    let mut system = TextSystem::bundled_only();
+    system
+        .register_font(font)
+        .expect("the sweep test font registers");
+    system.install();
+    for height in [200.0, short_height] {
+        let mut view = Harness::new(240.0, height, scale, || {
+            panel()
+                .column()
+                .overflow(Overflow::Scroll)
+                .on_reveal(|_| {})
+                .child(panel().height(px(250.0)).shrink(0.0))
+                .child(
+                    rich_text(Rc::from([Span::new(SWEEP, Default::default())]))
+                        .font_family(FontFamily::named(smudge_test::COLR_FAMILY))
+                        .font_size(40.0)
+                        .shrink(0.0)
+                        .reveal_measured(|| {
+                            Some((RevealOrder::now(), RichText::text_run_bounds(|| Some(0))))
+                        }),
+                )
+                .child(panel().height(px(200.0)).shrink(0.0))
+        });
+        view.app()
+            .set_clipboard(Box::new(MemoryClipboard::default()));
+        let rows = |view: &Harness| view.ink_bounds().map_or(0.0, |ink| ink.height());
+        view.frame();
+        assert_eq!(rows(&view), expected_rows, "first frame at height {height}");
+        view.settle();
+        assert_eq!(rows(&view), expected_rows, "settled at height {height}");
+    }
+}
+
+#[test]
+fn short_reveal_shows_the_clipped_tip_of_a_colrv1_triangle() {
+    check_sweep_reveal(clipped_sweep_font(900, true), 1.0, 15.0, 8.0);
+}
+
+#[test]
+fn short_reveal_shows_the_clipped_side_of_a_colrv1_curve() {
+    check_sweep_reveal(clipped_sweep_font(500, false), 1.0, 22.0, 20.0);
+}
+
+/// Replaces the square with three points. Making its middle vertex a
+/// control point turns the diagonal and bottom edge into a quadratic arc.
+fn clipped_sweep_font(left: i16, middle_on_curve: bool) -> Vec<u8> {
+    let original = smudge_test::COLR_FONT;
+    let table_offset = |tag| {
+        smudge_test::table(original, tag)
+            .expect("the sweep font has the requested table")
+            .as_ptr() as usize
+            - original.as_ptr() as usize
+    };
+    let mut font = original.to_vec();
+    let colr = table_offset(b"COLR");
+    let list = colr
+        + u32::from_be_bytes(
+            font[colr + 22..colr + 26]
+                .try_into()
+                .expect("a ClipList offset is four bytes"),
+        ) as usize;
+    let record = list + 5 + 2 * 7;
+    font[record..record + 4].copy_from_slice(&[0, 19, 0, 19]);
+    let clip = list
+        + u32::from_be_bytes([0, font[record + 4], font[record + 5], font[record + 6]]) as usize;
+    let write_words = |bytes: &mut [u8], words: &[i16]| {
+        for (pair, value) in bytes.as_chunks_mut::<2>().0.iter_mut().zip(words) {
+            *pair = value.to_be_bytes();
+        }
+    };
+    write_words(&mut font[clip + 1..clip + 9], &[left, 0, 1102, 1000]);
+    let loca = table_offset(b"loca") + 19 * 2;
+    let start =
+        table_offset(b"glyf") + 2 * u16::from_be_bytes([font[loca], font[loca + 1]]) as usize;
+    let glyph = &mut font[start..start + 26];
+    glyph.fill(0);
+    write_words(&mut glyph[..14], &[1, 102, 0, 1102, 1000, 2, 0]);
+    glyph[14..18].copy_from_slice(&[0x33, 0x20 | u8::from(middle_on_curve), 0x01, 102]);
+    write_words(&mut glyph[18..24], &[1000, -1000, 1000]);
+    font
+}

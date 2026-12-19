@@ -351,8 +351,16 @@ numbered in the order they first show, which for a whole document is the
 order they are first referred to. The definitions show at
 the end of the document, after a rule, in that order, each with its number
 and ending with a `^` link back to its first reference. A press on a
-reference brings its definition into view, and a press on `^` brings the
-reference back. Only the first definition of a label can show. A reference
+reference brings its definition into view. Pressing `^` brings the first
+displayed superscript for that note into view, even in a wide table or beside
+a tall inline image. If the paragraph is off screen, the view mounts it and
+uses the marker's wrapped line at the current width. If the font box is
+taller than the scroll view, the jump uses the height of the digit ink.
+A jump can reach a
+reference inside another note while paragraphs are still arriving. Once the
+marker is visible, scrolling can move it out of view again.
+
+Only the first definition of a label can show. A reference
 in its body counts once that definition is reachable from ordinary text,
 including through other visible notes. A cycle of notes stays hidden until
 a visible reference reaches it.
@@ -381,7 +389,19 @@ Each interpretation numbers the references it shows. With math enabled,
 `$x[^n]$` is TeX, even when the formula displays its source while an image
 is unavailable. A definition for `n` appears only if another reference to
 it is visible outside the formula. Its backlink leads to the first such
-reference. A default view of the same source counts the reference between
+reference and scrolls its displayed marker into view after layout. A later
+focus gesture, handled wheel event, or selection in the same app supersedes
+a pending backlink, even before its row mounts. This includes selecting
+text in a sibling document. Escape supersedes the jump when it clears a
+selection. When two documents request jumps before a frame, the app checks
+the mounted views after pending focus moves, scrolls, layout changes and
+their handlers settle. A hidden, removed, or exiting view yields to an earlier
+eligible jump, as does a document that lost its reference. The app accepts
+the jump when the view successfully prepares its destination. The row can
+still be offscreen at that point. Hiding the view, losing its owner or
+withdrawing its destination after acceptance ends delivery. Mounting the
+row again does not repeat a completed jump.
+A default view of the same source counts the reference between
 the dollar signs. Clearing the source restarts numbering in both views.
 
 ## Math

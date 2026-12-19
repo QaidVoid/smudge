@@ -99,8 +99,9 @@ pub use rich_text::{
     InlineImage, RichText, RichTextExt, RichTextWrapExt, Span, SpanStyle, rich_text,
 };
 pub use selection::{
-    SelectableExt, SelectionKeys, selectable_rich_text_with_reveal, selection_scope,
-    selection_scope_appending, selection_scope_appending_revealing, selection_scope_revealing,
+    SelectableExt, SelectionKeys, begin_selection_scope_reveal, selectable_rich_text_with_reveal,
+    selection_scope, selection_scope_appending, selection_scope_appending_revealing,
+    selection_scope_revealing,
 };
 pub use style::TextStyle;
 pub use system::{FontError, TextSystem};

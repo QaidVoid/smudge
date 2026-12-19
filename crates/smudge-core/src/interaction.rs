@@ -15,6 +15,7 @@ use std::rc::Rc;
 
 use crate::animation::ClipCorners;
 use crate::dropped_file::DroppedFile;
+use crate::element::GestureOrder;
 use crate::geometry::{Corners, Point, Rect};
 use crate::input::{ButtonEvent, ClipboardAction, Drag, Handled, Key, KeyEvent, PointerButton};
 use crate::reactive::{RwSignal, prelude::*};
@@ -614,6 +615,7 @@ impl WidgetTree {
     /// takes it hears the button's moves and release. A secondary press that
     /// no button handler took asks the chain for its context menu.
     pub(crate) fn pointer_down(&mut self, position: Point, button: PointerButton) {
+        let order = GestureOrder::now();
         self.pointer = position;
         self.pointer_presence = PointerPresence::Inside;
         self.acknowledge_painted_clip_footprints();
@@ -667,6 +669,7 @@ impl WidgetTree {
                 .is_some_and(|node| node.interaction.has(Interaction::KEEPS_FOCUS))
         });
         if !outside_trap && !keeps_focus {
+            self.activate_reveal(order);
             let previous = self.focused();
             let focus = target.and_then(|id| self.press_focus_target(id));
             self.set_focus(focus);
@@ -1000,6 +1003,7 @@ impl WidgetTree {
         let Some(target) = self.hover_target(self.pointer) else {
             return;
         };
+        let order = GestureOrder::now();
         let delta = if self.modifiers.shift && delta.x == 0.0 {
             Point { x: delta.y, y: 0.0 }
         } else {
@@ -1027,6 +1031,7 @@ impl WidgetTree {
                 }
             });
             if handled == Handled::Yes {
+                self.reserve_reveal_order(order);
                 return;
             }
         }

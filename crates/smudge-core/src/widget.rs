@@ -109,6 +109,13 @@ pub trait Widget: Any + type_name::TypeName {
         None
     }
 
+    /// Returns the height the containing virtual list currently uses for this
+    /// row, including its estimate before the first measurement arrives.
+    /// Measured reveals use it to keep the row mounted until its index updates.
+    fn indexed_row_height(&self) -> Option<f32> {
+        None
+    }
+
     /// Receives this node's new rectangle and content box before paint.
     ///
     /// Both are in the paint coordinates of [`Widget::paint`], so a pure
@@ -120,6 +127,39 @@ pub trait Widget: Any + type_name::TypeName {
     /// The default does nothing. This hook is independent of any
     /// [`Element::on_layout`](crate::element::Element::on_layout) handler.
     fn laid_out(&mut self, _rect: Rect, _content: Rect) {}
+
+    /// Limits the scroll range to the first returned number of direct children
+    /// and opts in to layout notifications through [`Self::scroll_end_laid_out`].
+    /// Hidden and absolutely positioned children within that prefix are ignored.
+    /// Use `usize::MAX` to include all children. By default, follow and reveal
+    /// measure all children on demand and layout skips the range notification.
+    /// This is a property of the widget and can be queried outside its owner.
+    fn scroll_range_child_limit(&self) -> Option<usize> {
+        None
+    }
+
+    /// Returns whether layout can scroll the widget horizontally and vertically,
+    /// respectively. Follow and reveal use a zero range on each disabled axis.
+    fn scroll_axes(&self) -> (bool, bool) {
+        (true, true)
+    }
+
+    /// Receives the vertical offset chosen by an active layout follow pin,
+    /// including when the view was already at that offset.
+    fn follow_pinned(&self, _offset: f32) {}
+
+    /// Receives the end of the scroll range after each layout pass when this
+    /// node has an [`on_reveal`](crate::element::Element::on_reveal) handler,
+    /// for the children selected by [`Self::scroll_range_child_limit`].
+    /// Offsets use logical pixels along physical axes. The x component is
+    /// negative for leftward overflow in a right-to-left view.
+    /// Return the scroll offset to use within that range, or `None` to keep
+    /// the current one. It applies before follow and reveal offsets, so both
+    /// start from geometry inside the range. Pure scrolling and painting skip
+    /// this hook. The default returns `None`.
+    fn scroll_end_laid_out(&self, _end: Point) -> Option<Point> {
+        None
+    }
 
     /// Notifies the widget of its effective writing direction at mount and
     /// when that direction changes. The direction includes subtree overrides.

@@ -990,10 +990,10 @@ fn a_focus_path_recovers_from_a_removed_stop() {
     assert!(!tree.request_focus_stop(widget, 3));
     assert_eq!(tree.focused_stop(), Some((widget, 2)));
     let path = tree.focus_path().expect("focused stop has a restore path");
-    tree.clear_focus();
+    tree.clear_focus(crate::element::GestureOrder::now());
     assert!(tree.restore_focus(&path));
     assert_eq!(tree.focused_stop(), Some((widget, 2)));
-    tree.clear_focus();
+    tree.clear_focus(crate::element::GestureOrder::now());
     count.set(1);
     assert!(tree.restore_focus(&path));
     assert_eq!(tree.focused_stop(), Some((widget, 0)));
@@ -1079,4 +1079,81 @@ fn an_explicit_ordinary_focus_request_leaves_the_indexed_stop() {
     assert!(tree.request_focus(owner));
     assert_eq!(tree.focused(), Some(owner));
     assert_eq!(tree.focused_stop(), None);
+}
+
+#[test]
+fn a_stale_measured_request_preserves_the_live_target() {
+    let mut tree = WidgetTree::new();
+    let root = tree.insert(None, Box::new(Empty), fixed(30.0, 30.0));
+    let stale = focusable_child(&mut tree, root);
+    tree.remove(stale);
+    let live = focusable_child(&mut tree, root);
+    let seen = Rc::new(Cell::new(false));
+    let found = seen.clone();
+    tree.request_measured_reveal(
+        live,
+        crate::element::RevealOrder::now(),
+        Box::new(move |_, _| {
+            found.set(true);
+            None
+        }),
+    );
+    tree.request_measured_reveal(
+        stale,
+        crate::element::RevealOrder::now(),
+        Box::new(|_, _| None),
+    );
+    let mut end = tree.order_reveals(usize::MAX);
+    let mut fixed = end;
+    tree.deliver_reveals(&mut fixed, &mut end);
+    assert!(seen.get());
+}
+
+#[test]
+fn a_removed_destination_cannot_replay_or_consume_another_preparation() {
+    use crate::element::{PreparationFlag, RevealOrder};
+
+    let mut tree = WidgetTree::new();
+    let root = tree.insert(None, Box::new(Empty), fixed(30.0, 30.0));
+    let stale = focusable_child(&mut tree, root);
+    tree.remove(stale);
+    let live = focusable_child(&mut tree, root);
+    let order = RevealOrder::now();
+    let stale_order = RevealOrder::now();
+    let prepared = Rc::new(Cell::new(false));
+    let ran = prepared.clone();
+    tree.prepare_reveal(
+        order.gesture,
+        PreparationFlag::new(&order),
+        Rc::downgrade(tree.owner(root).unwrap().data()),
+        None,
+        Box::new(move || {
+            ran.set(true);
+            true
+        }),
+    );
+    tree.request_measured_reveal(stale, stale_order.clone(), Box::new(|_, _| None));
+    let mut end = tree.order_reveals(usize::MAX);
+    let mut fixed = end;
+    tree.deliver_reveals(&mut fixed, &mut end);
+    assert!(prepared.get());
+    let seen = Rc::new(Cell::new(false));
+    let found = seen.clone();
+    tree.request_measured_reveal(
+        live,
+        order,
+        Box::new(move |_, _| {
+            found.set(true);
+            None
+        }),
+    );
+    tree.request_measured_reveal(
+        live,
+        stale_order,
+        Box::new(|_, _| panic!("retired reveal replayed")),
+    );
+    let mut end = tree.order_reveals(usize::MAX);
+    let mut fixed = end;
+    tree.deliver_reveals(&mut fixed, &mut end);
+    assert!(seen.get());
 }

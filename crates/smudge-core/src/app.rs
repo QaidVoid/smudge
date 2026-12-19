@@ -24,8 +24,14 @@ use crate::theme::{ColorScheme, ColorValue, Theme};
 use crate::timer::{self, Clock, TimerBook};
 use crate::tree::{WidgetId, WidgetTree};
 
-/// How many flush and apply rounds a frame runs before it reports a cycle.
+/// How many flush and apply rounds can run without settling or reducing a rejected batch.
 const MAX_FLUSH_ROUNDS: u32 = 16;
+
+enum RevealSettlement {
+    Settled,
+    Pending,
+    Rejected,
+}
 
 /// How much of the surface a frame repaints.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -121,7 +127,7 @@ pub struct FrameStats {
     /// Together with [`FrameStats::damage_pixels`] this shows what the merge
     /// step traded: rectangles for area.
     pub damage_pixels_before_merge: u64,
-    /// How many flush and apply rounds the frame ran.
+    /// How many flush and apply rounds the frame ran, saturating at `u32::MAX`.
     pub flush_rounds: u32,
     /// How many times the layout pass asked a widget for its size, counting
     /// a question it answered from the sizes the widget gave before.
@@ -557,6 +563,7 @@ impl App {
             .get_or_insert_with(|| self.tree.externals().clone());
         self.tree.unmount_root();
         self.build_owner.cleanup();
+        self.tree.retire_stale_reveals();
         self.build_owner = self.root.owner.child();
         #[cfg(all(feature = "hot-reload", target_os = "linux"))]
         {
@@ -1467,7 +1474,9 @@ impl App {
     /// 7. Damage conversion and merging, then the output.
     ///
     /// Work from channel handlers, timers, the tick and layout that settles
-    /// before paint does not request a redundant frame.
+    /// before paint does not request a redundant frame. A batch of rejected
+    /// reveals can drain before paint. New submissions use the ordinary
+    /// frame budget even when a rejection caused them indirectly.
     ///
     /// The output borrows the app until it is dropped, so read [`App::stats`]
     /// either before the output is kept or after it is let go.
@@ -1475,8 +1484,8 @@ impl App {
     /// # Panics
     ///
     /// Panics in debug builds when the update queue does not settle within a
-    /// fixed number of rounds, which means applying updates keeps waking a
-    /// binding: a mounted child or a widget's bind function writes a signal
+    /// fixed number of rounds without progress, which can happen when a
+    /// mounted child or a widget's bind function writes a signal
     /// that leads back to the same update. A layout hook can also write back
     /// to the layout that called it. Release builds carry on with the state
     /// they reached and request a later frame for any pending work.
@@ -1499,55 +1508,87 @@ impl App {
         }
 
         let mut rounds = 0u32;
-        let mut settled = false;
+        let mut rounds_left = MAX_FLUSH_ROUNDS;
+        let mut drain_rounds = 0;
+        self.tree.reveals_ordered = false;
+        let mut fixed_end = usize::MAX;
+        let mut after_rejection = None;
         let mut prepared = false;
         self.stats.layout_ran = false;
         self.stats.flush = Duration::ZERO;
         self.stats.layout = Duration::ZERO;
-        loop {
-            rounds += 1;
-            let flush_start = Instant::now();
-            let flushed = self.flush_effects();
-            let applied = self.queue.apply(&mut self.tree);
-            self.stats.flush += flush_start.elapsed();
+        let settled = loop {
+            rounds = rounds.saturating_add(1);
+            let updated = after_rejection
+                .take()
+                .unwrap_or_else(|| self.flush_and_apply());
 
-            if (!flushed && !applied) || rounds >= MAX_FLUSH_ROUNDS {
+            if self.tree.draining_before.is_none() {
+                drain_rounds = 0;
+            }
+            let budget = if drain_rounds > 0 {
+                &mut drain_rounds
+            } else {
+                &mut rounds_left
+            };
+            *budget = budget.saturating_sub(1);
+            let deadline = *budget == 0;
+            if !updated || deadline {
                 if !prepared {
                     self.tree.finish_exits();
                     prepared = true;
                 }
                 self.tree.finish_kept_moves();
-                let layout_start = Instant::now();
-                self.stats.layout_ran |= self.tree.layout_round(self.config.viewport);
-                self.stats.layout += layout_start.elapsed();
-                if !flushed
-                    && !applied
-                    && !self.tree.layout_is_dirty()
-                    && !self.queue.has_pending()
-                    && !self.has_pending_effects()
+                if self.tree.has_staged_destinations()
+                    && !self.tree.take_ordinary_batch()
+                    && !updated
+                    && !self.has_pending_updates()
                 {
-                    settled = true;
-                    break;
+                    self.tree.retire_stale_reveals();
+                    if self.has_pending_updates() {
+                        if !deadline {
+                            continue;
+                        }
+                    } else {
+                        self.tree.take_ordinary_batch();
+                    }
+                }
+                let layout_start = Instant::now();
+                if self.tree.layout_round(self.config.viewport) {
+                    self.stats.layout_ran = true;
+                    fixed_end = usize::MAX;
+                }
+                self.stats.layout += layout_start.elapsed();
+                if !updated && !self.tree.layout_is_dirty() && !self.has_pending_updates() {
+                    match self.settle_reveals(&mut fixed_end) {
+                        RevealSettlement::Settled => break true,
+                        RevealSettlement::Pending => {}
+                        RevealSettlement::Rejected => {
+                            after_rejection = Some(self.flush_and_apply());
+                            if self.tree.draining_before.is_some() {
+                                drain_rounds = MAX_FLUSH_ROUNDS;
+                                continue;
+                            }
+                        }
+                    }
                 }
             }
-            if rounds >= MAX_FLUSH_ROUNDS {
+            if deadline {
                 #[cfg(feature = "devtools")]
                 reactive::runtime::trace_round_cycle(&self.root.owner);
                 debug_assert!(
-                    rounds < MAX_FLUSH_ROUNDS,
+                    !deadline,
                     "the update queue did not settle in {MAX_FLUSH_ROUNDS} rounds, \
                      so applying updates or layout keeps waking a binding in a cycle"
                 );
-                break;
+                break false;
             }
-        }
+        };
         self.stats.flush_rounds = rounds;
         self.stats.measure_queries = self.tree.take_measure_queries();
-        if settled {
-            self.tree.finish_reveals();
-        }
+        let retry_reveal = self.tree.finish_frame_layout(settled);
         drop(quiet);
-        if !settled {
+        if !settled || retry_reveal {
             self.root.owner.wake();
         }
 
@@ -1633,6 +1674,45 @@ impl App {
     #[cfg(feature = "devtools")]
     pub fn set_frame_inspector(&mut self, inspector: &App) {
         self.inspector = Rc::downgrade(&inspector.root.owner.data().scope);
+    }
+
+    fn settle_reveals(&mut self, fixed_end: &mut usize) -> RevealSettlement {
+        self.tree.finish_layout_reveals();
+        if !self.tree.has_deferred_reveals() {
+            return RevealSettlement::Settled;
+        }
+        *fixed_end = self.tree.order_reveals(*fixed_end);
+        let mut fixed = *fixed_end;
+        while !self.has_pending_updates() {
+            let more = self.tree.deliver_reveals(&mut fixed, fixed_end);
+            self.tree.run_layout_handlers();
+            if self.tree.layout_is_dirty() || self.has_pending_updates() {
+                if more {
+                    return RevealSettlement::Rejected;
+                }
+                break;
+            }
+            if !more {
+                self.tree.finish_measured_reveal();
+                if !self.has_pending_updates() {
+                    return RevealSettlement::Settled;
+                }
+                break;
+            }
+        }
+        RevealSettlement::Pending
+    }
+
+    fn flush_and_apply(&mut self) -> bool {
+        let start = Instant::now();
+        let flushed = self.flush_effects();
+        let applied = self.queue.apply(&mut self.tree);
+        self.stats.flush += start.elapsed();
+        flushed || applied
+    }
+
+    fn has_pending_updates(&self) -> bool {
+        self.queue.has_pending() || self.has_pending_effects()
     }
 
     fn has_pending_effects(&self) -> bool {
@@ -2010,7 +2090,7 @@ impl App {
     /// holds the app, and behaves the same way, including inside an active
     /// focus trap.
     pub fn clear_focus(&mut self) {
-        self.tree.clear_focus();
+        self.tree.clear_focus(crate::element::GestureOrder::now());
     }
 }
 

@@ -263,6 +263,42 @@ fn an_autofocused_row_below_the_fold_shows_on_its_first_frame() {
 }
 
 #[test]
+fn autofocus_releases_following_only_when_the_row_is_above_the_pin() {
+    for initial in [300.0, 0.0] {
+        for position in [0.0, 60.0, 220.0, 370.0] {
+            let following = RwSignal::new(true);
+            let offset = RwSignal::new(initial);
+            let (pin, down) = (following.clone(), offset.clone());
+            let mut harness = Harness::new(180.0, 100.0, 1.0, move || {
+                scroll(
+                    panel()
+                        .height(px(400.0))
+                        .column()
+                        .shrink(0.0)
+                        .child(spacer(position))
+                        .child(panel().height(px(30.0)).shrink(0.0).focusable().autofocus()),
+                )
+                .offset(down)
+                .follow_end(pin)
+            });
+            let pinned = position == 370.0;
+            harness.frame();
+            for settled in [false, true] {
+                if settled {
+                    harness.settle();
+                }
+                assert_eq!(
+                    (top_of(&mut harness, 30.0), following.get()),
+                    (if pinned { 70.0 } else { 0.0 }, pinned),
+                    "initial {initial}, position {position}, settled {settled}"
+                );
+            }
+            assert_eq!(offset.get(), position.min(300.0));
+        }
+    }
+}
+
+#[test]
 fn a_focus_style_that_grows_an_autofocused_row_still_ends_in_view() {
     let mut harness = Harness::new(120.0, 200.0, 1.0, || {
         panel().column().child(
@@ -485,4 +521,146 @@ fn a_reveal_that_scrolls_up_releases_following() {
         0.0,
         "the top of the row after an append"
     );
+}
+
+#[test]
+fn focusing_a_row_when_a_hidden_following_view_returns_releases_the_pin() {
+    use smudge_core::element::FocusTarget;
+
+    let hidden = RwSignal::new(false);
+    let height = RwSignal::new(400.0);
+    let following = RwSignal::new(true);
+    let offset = RwSignal::new(0.0);
+    let focus = FocusTarget::default();
+    let (hide, read, pin, down, target) = (
+        hidden.clone(),
+        height.clone(),
+        following.clone(),
+        offset.clone(),
+        focus.clone(),
+    );
+    let mut harness = Harness::new(180.0, 100.0, 1.0, move || {
+        scroll(
+            panel()
+                .height(move || px(read.get()))
+                .column()
+                .child(spacer(220.0))
+                .child(plain_c().focus_target(&target)),
+        )
+        .hidden(move || hide.get())
+        .follow_end(pin)
+        .offset(down)
+    });
+    harness.settle();
+    hidden.set(true);
+    harness.settle();
+    height.set(800.0);
+    hidden.set(false);
+    focus.request_focus(None);
+    harness.frame();
+    assert_eq!((top_of(&mut harness, 42.0), following.get()), (0.0, false));
+    harness.settle();
+    assert_eq!(offset.get(), 220.0);
+}
+
+#[test]
+fn focusing_a_keyed_row_above_the_resized_pin_uses_its_laid_out_position() {
+    use smudge_core::element::FocusTarget;
+    use smudge_core::geometry::Size;
+    use smudge_widgets::{ListScroll, virtual_list_keyed_with_scroll};
+
+    for focused in 4..8 {
+        let focus = FocusTarget::default();
+        let following = RwSignal::new(true);
+        let index = ListScroll::new();
+        let (target, pin, down) = (focus.clone(), following.clone(), index.clone());
+        let mut harness = Harness::new(180.0, 200.0, 1.0, move || {
+            virtual_list_keyed_with_scroll(
+                || (0..8).collect(),
+                |key| *key,
+                50.0,
+                move |key| {
+                    if *key == focused {
+                        panel()
+                            .height(px(50.0))
+                            .shrink(0.0)
+                            .child(plain_c().focus_target(&target))
+                    } else {
+                        spacer(50.0)
+                    }
+                },
+                None,
+                &down,
+            )
+            .follow_end(pin)
+        });
+        harness.settle();
+        assert_eq!(index.offset(), 200.0);
+        harness.app().set_viewport(Size::new(180.0, 100.0), 1.0);
+        focus.request_focus(None);
+        harness.frame();
+        for settled in [false, true] {
+            if settled {
+                harness.settle();
+            }
+            let top = top_of(&mut harness, 42.0);
+            assert!(
+                (0.0..=58.0).contains(&top),
+                "row {focused} at {top}, settled {settled}"
+            );
+            assert_eq!(following.get(), focused >= 6);
+        }
+    }
+}
+
+#[test]
+fn autofocus_releases_a_new_pin_only_when_the_reveal_moves_up() {
+    use smudge_core::semantics::Role;
+    for initial in [0.0, 300.0] {
+        for top in [220.0, 0.0, 60.0, 370.0] {
+            let following = RwSignal::new(false);
+            let offset = RwSignal::new(initial);
+            let (pin, trigger, down) = (following.clone(), following.clone(), offset.clone());
+            let mut view = Harness::new(100.0, 100.0, 1.0, move || {
+                scroll(
+                    column().height(px(400.0)).child(spacer(top)).child(
+                        spacer(30.0)
+                            .role(Role::Button)
+                            .focusable()
+                            .autofocus()
+                            .on_focus(move |on| {
+                                if on {
+                                    trigger.set(true);
+                                }
+                            }),
+                    ),
+                )
+                .offset(down)
+                .follow_end(pin)
+            });
+            view.frame();
+            for settled in [false, true] {
+                if settled {
+                    view.settle();
+                }
+                let focus = view
+                    .app()
+                    .semantics_nodes()
+                    .into_iter()
+                    .find(|node| node.focused)
+                    .unwrap();
+                assert_eq!(focus.role, Role::Button);
+                assert_eq!(
+                    (focus.bounds.y0, following.get()),
+                    (top - top.min(300.0), top == 370.0)
+                );
+                let expected = if top == 370.0 && !settled {
+                    initial
+                } else {
+                    top.min(300.0)
+                };
+                assert_eq!(offset.get(), expected);
+            }
+        }
+    }
 }

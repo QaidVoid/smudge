@@ -8,6 +8,7 @@
 
 use taffy::{
     AvailableSpace as TaffySpace, LayoutInput, LayoutOutput, ResolveOrZero, Size as TaffySize,
+    TraversePartialTree,
 };
 
 use crate::geometry::{Corners, Point, Rect, Size};
@@ -18,8 +19,8 @@ use crate::widget::{AvailableSpace, MeasureInput};
 use super::overlay::Placement;
 use super::paint_pass::inner_radii;
 use super::{
-    ClipCauses, ClipRetest, Dirty, HoverResponseChanges, HoverRetarget, Interaction, PaintedBounds,
-    WidgetId, WidgetTree, retain_inset_clip_outer,
+    ClipCauses, ClipRetest, Dirty, HoverResponseChanges, HoverRetarget, Interaction,
+    MeasuredBounds, Node, PaintedBounds, WidgetId, WidgetTree, retain_inset_clip_outer,
 };
 
 /// Converts the engine's space variant to the type a widget's measure sees.
@@ -123,6 +124,7 @@ impl WidgetTree {
                 // A pinned child goes back to its place with the sizes this
                 // pass gave its siblings, so no frame shows a grown child over
                 // the next.
+                self.apply_range_offsets();
                 self.resolve_pins();
                 // A following node pins its offset here, after the pass laid
                 // its content out and before the frame paints, so a frame
@@ -154,11 +156,17 @@ impl WidgetTree {
             self.drop_invalid_focus();
         }
         self.resolve_focus_target();
+        if self.wrapped_focus && !self.has_deferred_reveals() {
+            self.wrapped_focus = false;
+            self.reveal_focus = true;
+            self.reveal_pending = true;
+        }
         let reveal = ran || self.reveal_pending;
-        let indexed = self.reveal_focus && self.focused.is_some_and(|point| point.stop.is_some());
+        let needs_layout_handlers =
+            self.reveal_focus && self.focused.is_some_and(|point| point.stop.is_some());
         if reveal {
             self.reveal_pending = false;
-            if !indexed {
+            if !needs_layout_handlers {
                 self.resolve_reveal();
             }
         }
@@ -181,9 +189,10 @@ impl WidgetTree {
             // do nothing. When one moves, the hover it refreshes may carry a
             // layout patch that waits for a later pass, so the passes a frame
             // runs stay bounded at two.
+            self.apply_range_offsets();
             self.resolve_pins();
             self.resolve_follow();
-            if !indexed {
+            if !needs_layout_handlers {
                 self.resolve_reveal();
             }
         }
@@ -198,8 +207,8 @@ impl WidgetTree {
         {
             self.hover_layout_pinned = true;
         }
-        let indexed_reveal = indexed && (reveal || settled);
-        if indexed_reveal {
+        let indexed_focus = needs_layout_handlers && (reveal || settled);
+        if indexed_focus {
             self.run_layout_handlers();
             self.resolve_reveal();
         }
@@ -218,7 +227,13 @@ impl WidgetTree {
                 );
             }
         }
-        if !indexed_reveal {
+        if (ran || settled)
+            && let Some((_, _, geometry)) = &mut self.measured_reveal
+            && matches!(geometry.bounds, MeasuredBounds::Applied { .. })
+        {
+            geometry.bounds = MeasuredBounds::Reflowed;
+        }
+        if !indexed_focus || self.has_deferred_reveals() {
             self.run_layout_handlers();
         }
         ran || settled
@@ -303,11 +318,30 @@ impl WidgetTree {
         }
     }
 
-    /// Drops the reveals only once the frame has settled their geometry.
-    pub(crate) fn finish_reveals(&mut self) {
-        self.reveal_pending = false;
+    /// Retires the layout's scroll requests before a deferred action can
+    /// change layout again. A later focus move issues its own request.
+    pub(crate) fn finish_layout_reveals(&mut self) {
         self.reveal_focus = false;
-        self.clear_reveal_request();
+        self.retire_nearest_reveals();
+        self.fixed_reveal = None;
+    }
+
+    /// Returns whether a measured request remains for the next frame.
+    pub(crate) fn finish_frame_layout(&mut self, settled: bool) -> bool {
+        if settled {
+            self.fixed_reveal = None;
+        }
+        self.measured_reveal.is_some()
+    }
+
+    /// Retains the settled destination while it needs another paint retry.
+    /// Dropping a finished query can post updates in its captured owners.
+    pub(crate) fn finish_measured_reveal(&mut self) {
+        if let Some(mut request) = self.measured_reveal.take()
+            && self.continue_measured_reveal(request.0, &mut request.2)
+        {
+            self.measured_reveal = Some(request);
+        }
     }
 
     /// Runs an isolated whole layout for low-level tests, retaining a new
@@ -319,19 +353,20 @@ impl WidgetTree {
         if self.focused == focus_before {
             self.reveal_focus = false;
         }
-        self.clear_reveal_request();
+        self.measured_reveal = None;
+        self.finish_frame_layout(true);
+        self.retire_nearest_reveals();
         ran
     }
 
     /// Delivers this layout round's geometry changes in current tree order.
     /// Intermediate changes that lead back to the old geometry do not notify.
-    fn run_layout_handlers(&mut self) {
+    pub(crate) fn run_layout_handlers(&mut self) {
         if self.laid_out.is_empty() {
             return;
         }
-        let mut changes = std::mem::take(&mut self.laid_out);
         let mut previous = std::mem::take(&mut self.layout_previous);
-        for (id, rect, content) in changes.drain(..) {
+        for (id, rect, content) in self.laid_out.drain(..) {
             previous.entry(id).or_insert((rect, content));
         }
         if let Some(root) = self.root {
@@ -343,7 +378,6 @@ impl WidgetTree {
         }
         previous.clear();
         self.layout_previous = previous;
-        self.laid_out = changes;
     }
 
     /// Walks even hidden descendants, which receive a change to an empty box.
@@ -401,8 +435,12 @@ impl WidgetTree {
     /// was restored before this pass or taken by an autofocus during it. A
     /// press before that frame drops the reveal as usual.
     pub(crate) fn layout_ahead(&mut self, viewport: Size) {
+        if !self.take_ordinary_batch() {
+            self.retire_stale_reveals();
+            self.take_ordinary_batch();
+        }
         self.layout_round(viewport);
-        self.reveal_request = None;
+        self.fixed_reveal = None;
         self.layout_dirty = true;
     }
 
@@ -434,6 +472,17 @@ impl WidgetTree {
         node.scroll_offset = offset;
         let parent = node.parent;
         let position = node.resolved.layout.position;
+        if let Some((target, _, geometry)) = &self.measured_reveal
+            && matches!(
+                geometry.bounds,
+                MeasuredBounds::Applied { moved: false, .. }
+            )
+            && self.is_within(*target, id)
+            && let Some((_, _, geometry)) = &mut self.measured_reveal
+            && let MeasuredBounds::Applied { moved, .. } = &mut geometry.bounds
+        {
+            *moved = true;
+        }
         let Some(viewport) = self.viewport else {
             return;
         };
@@ -525,6 +574,19 @@ impl WidgetTree {
         }
     }
 
+    /// The flowing child and requested position that can pin this column.
+    pub(super) fn active_pin(&self, id: WidgetId) -> Option<(WidgetId, f32)> {
+        let node = self.nodes.get(id)?;
+        let (index, y) = node.pin?;
+        let child = *node.children.get(index)?;
+        let layout = &self.nodes.get(child)?.resolved.layout;
+        (!node.resolved.layout.hidden
+            && !layout.hidden
+            && layout.position != Position::Absolute
+            && y.is_finite())
+        .then_some((child, y))
+    }
+
     /// Moves the children of `id` so its pinned child sits where the pin
     /// says, through the node's scroll offset.
     ///
@@ -537,25 +599,11 @@ impl WidgetTree {
     /// Panics when the node or the pinned child has no live layout node,
     /// which is an internal invariant for ids the caller took from the tree.
     fn apply_pin(&mut self, id: WidgetId) {
-        let Some(node) = self.nodes.get(id) else {
+        let Some((child, y)) = self.active_pin(id) else {
             return;
         };
-        let Some((index, y)) = node.pin else {
-            return;
-        };
-        if node.resolved.layout.hidden {
-            return;
-        }
-        let Some(child) = node
-            .children
-            .get(index)
-            .and_then(|child| self.nodes.get(*child))
-        else {
-            return;
-        };
-        if child.resolved.layout.position == Position::Absolute || child.resolved.layout.hidden {
-            return;
-        }
+        let node = &self.nodes[id];
+        let child = &self.nodes[child];
         let layout = self
             .taffy
             .layout(node.taffy)
@@ -613,6 +661,7 @@ impl WidgetTree {
             let Some(end) = self.scroll_end_offset(id) else {
                 continue;
             };
+            node.with_widget(|widget| widget.follow_pinned(end.y));
             self.set_scroll_offset(
                 id,
                 Point {
@@ -621,6 +670,16 @@ impl WidgetTree {
                 },
             );
         }
+    }
+
+    /// Moves each widget that chose an offset for its new range, before a
+    /// pin overrides that offset or a reveal reads its geometry.
+    fn apply_range_offsets(&mut self) {
+        for at in 0..self.range_offsets.len() {
+            let (id, offset) = self.range_offsets[at];
+            self.set_bound_scroll_offset(id, offset);
+        }
+        self.range_offsets.clear();
     }
 
     /// Returns the furthest offset the flowing content of `id` reaches on
@@ -638,40 +697,8 @@ impl WidgetTree {
     /// an internal invariant for ids the caller took from the tree.
     pub(super) fn scroll_end_offset(&self, id: WidgetId) -> Option<Point> {
         let node = self.nodes.get(id)?;
-        let layout = finite(
-            *self
-                .taffy
-                .layout(node.taffy)
-                .expect("every node has a live layout node"),
-        );
-        let top = layout.border.top + layout.padding.top;
-        let left = layout.border.left + layout.padding.left;
-        let mut min_x = left;
-        let (mut right, mut bottom) = (0.0f32, 0.0f32);
-        for &child in &node.children {
-            let child = &self.nodes[child];
-            if child.resolved.layout.hidden || child.resolved.layout.position == Position::Absolute
-            {
-                continue;
-            }
-            let child_layout = finite(
-                *self
-                    .taffy
-                    .layout(child.taffy)
-                    .expect("every node has a live layout node"),
-            );
-            min_x = min_x.min(child_layout.location.x);
-            bottom = bottom.max(child_layout.location.y + child_layout.size.height);
-            right = right.max(child_layout.location.x + child_layout.size.width);
-        }
-        Some(Point {
-            x: if node.resolved_direction == WritingDirection::RightToLeft {
-                min_x - left
-            } else {
-                (right - left - node.content.width()).max(0.0)
-            },
-            y: (bottom - top - node.content.height()).max(0.0),
-        })
+        let limit = node.widget.scroll_range_child_limit().unwrap_or(usize::MAX);
+        Some(scroll_end(&self.taffy, node, limit))
     }
 
     /// Runs the layout engine once when anything needs it, and returns whether
@@ -803,7 +830,15 @@ impl WidgetTree {
         let rects_changed = self.place_overlays(true) || rects_changed;
 
         self.layout_dirty = false;
-        for node in self.nodes.values_mut() {
+        for (id, node) in &mut self.nodes {
+            if node.handlers.on_reveal.is_some()
+                && !node.owner.data().cleaned.get()
+                && let Some(limit) = node.widget.scroll_range_child_limit()
+            {
+                let end = scroll_end(&self.taffy, node, limit);
+                let offset = node.with_widget(|widget| widget.scroll_end_laid_out(end));
+                self.range_offsets.extend(offset.map(|offset| (id, offset)));
+            }
             if node.dirty == Dirty::Layout {
                 node.dirty = Dirty::Paint;
             }
@@ -1221,6 +1256,51 @@ impl WidgetTree {
             || (with_layout != without_layout
                 && with_layout.to_taffy(node.resolved_direction, &node.theme)
                     != without_layout.to_taffy(node.resolved_direction, &node.theme))
+    }
+}
+
+/// The end of a view's flowing content. Its paint-space viewport keeps the
+/// same dimensions when an enclosing scroll translates it in the window.
+fn scroll_end(taffy: &taffy::TaffyTree<WidgetId>, node: &Node, limit: usize) -> Point {
+    let layout = finite(
+        *taffy
+            .layout(node.taffy)
+            .expect("every node has a live layout node"),
+    );
+    let top = layout.border.top + layout.padding.top;
+    let left = layout.border.left + layout.padding.left;
+    let mut min_x = left;
+    let (mut right, mut bottom) = (0.0f32, 0.0f32);
+    for child in taffy.child_ids(node.taffy).take(limit) {
+        let style = taffy
+            .style(child)
+            .expect("every child has a live layout node");
+        if style.display == taffy::Display::None || style.position == taffy::Position::Absolute {
+            continue;
+        }
+        let child_layout = finite(
+            *taffy
+                .layout(child)
+                .expect("every node has a live layout node"),
+        );
+        min_x = min_x.min(child_layout.location.x);
+        bottom = bottom.max(child_layout.location.y + child_layout.size.height);
+        right = right.max(child_layout.location.x + child_layout.size.width);
+    }
+    let (horizontal, vertical) = node.with_widget(|widget| widget.scroll_axes());
+    Point {
+        x: if !horizontal {
+            0.0
+        } else if node.resolved_direction == WritingDirection::RightToLeft {
+            min_x - left
+        } else {
+            (right - left - node.paint_content.width()).max(0.0)
+        },
+        y: if vertical {
+            (bottom - top - node.paint_content.height()).max(0.0)
+        } else {
+            0.0
+        },
     }
 }
 

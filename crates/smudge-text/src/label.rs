@@ -219,13 +219,16 @@ impl Widget for Label {
         if !content.is_empty()
             && let Some(reveal) = &self.reveal
         {
-            reveal.measured();
+            reveal.measured(content.width());
         }
     }
 
     fn writing_direction_changed(&mut self, direction: WritingDirection) {
         if self.direction != direction {
             self.direction = direction;
+            if let Some(reveal) = &self.reveal {
+                reveal.set_direction(direction);
+            }
             self.invalidate_layout();
         }
     }
@@ -357,7 +360,7 @@ impl Widget for Label {
         self.layout
             .with(|layout| self.paint_layout(layout, cx, out));
         if let Some(reveal) = &self.reveal {
-            reveal.painted();
+            reveal.painted(width);
         }
     }
 }
@@ -573,12 +576,19 @@ pub(crate) fn wrap_width(space: AvailableSpace) -> Option<f32> {
     }
 }
 
+/// Moves a measured RTL line's right edge to the settled content width.
+/// The measured offset includes any hanging whitespace.
+pub(crate) fn rtl_line_shift(metrics: &parley::layout::LineMetrics, width: f32) -> f32 {
+    width - metrics.advance - metrics.offset
+}
+
 /// Moves the label's layout into `shared`, which its selection reads, so a
 /// drag over the label can find the character under the pointer.
 pub(crate) fn share_layout(
     label: &mut Label,
     (shared, reveal): (Rc<RefCell<LabelLayout>>, crate::selection::BlockReveal),
 ) -> Dirty {
+    reveal.set_direction(label.direction);
     label.reveal = Some(reveal);
     if let LayoutSlot::Own(layout) = &mut label.layout {
         *shared.borrow_mut() = std::mem::take(layout.get_mut());

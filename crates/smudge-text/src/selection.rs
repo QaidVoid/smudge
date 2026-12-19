@@ -19,14 +19,13 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::ops::Range;
-use std::rc::Rc;
-use std::time::Duration;
+use std::rc::{Rc, Weak};
 
 use icu_segmenter::GraphemeClusterSegmenter;
 use parley::editing::Selection as ParagraphSelection;
 use parley::layout::{Affinity, Cluster};
 use parley::{Brush, Cursor};
-use smudge_core::element::{Element, IntoElement, Value, show};
+use smudge_core::element::{Element, FocusTarget, GestureOrder, IntoElement, Value, show};
 use smudge_core::geometry::{Color, Corners, Point, Rect};
 use smudge_core::input::{ClipboardAction, Drag, Handled, Key, KeyEvent};
 use smudge_core::paint::PaintOp;
@@ -35,12 +34,11 @@ use smudge_core::reactive::{
 };
 use smudge_core::semantics::{TextAffinity, TextOffset, TextSelection};
 use smudge_core::style::{Part, WritingDirection, px};
-use smudge_core::timer::{TimerHandle, after_cancellable};
 use smudge_core::widget::{PaintCx, Panel, panel};
 use web_time::Instant;
 
 use crate::chrome::{DOUBLE_CLICK_DISTANCE, DOUBLE_CLICK_TIME};
-use crate::label::{Label, LabelLayout};
+use crate::label::{Label, LabelLayout, rtl_line_shift};
 use crate::layout::{
     CutPlacement, RichLayout, TextLayout, aligned_rtl, caret_rect, cursor_at_point,
     rtl_cluster_edge, rtl_line_index, rtl_logical_end,
@@ -412,12 +410,9 @@ fn scope_affinity(cursor: Cursor) -> TextAffinity {
     }
 }
 
-/// The signal of where the keyboard last moved the selection's moving end
-/// inside a mounted block: the offset, and whether the caret sits at the end
-/// of the line before it rather than the start of the line it begins. A
-/// signal notifies on every write, so the block shows the same place again
-/// when the end comes back to it.
-type RevealAt = (usize, bool);
+/// The caret byte offset, its upstream affinity, and the gesture that moved it.
+/// A newly mounted block keeps all three through its first measurement and paint.
+type RevealAt = (usize, bool, GestureOrder);
 type RevealSignal = RwSignal<Option<RevealAt>>;
 
 type RevealKey<K> = Box<dyn Fn(&K) -> bool>;
@@ -430,9 +425,11 @@ pub(crate) struct BlockReveal {
 }
 
 struct RevealRetry {
+    /// Remeasurement can replace the lines without changing this content width.
+    width: Cell<Option<f32>>,
+    rtl: Cell<bool>,
     waiting: Cell<bool>,
-    after_first_paint: Cell<Option<RevealAt>>,
-    next_frame: RefCell<Option<TimerHandle>>,
+    current: Cell<Option<RevealAt>>,
 }
 
 impl BlockReveal {
@@ -441,73 +438,87 @@ impl BlockReveal {
         Self {
             requested,
             retry: Rc::new(RevealRetry {
+                width: Cell::new(None),
+                rtl: Cell::new(false),
                 waiting: Cell::new(false),
-                after_first_paint: Cell::new(initial),
-                next_frame: RefCell::new(None),
+                current: Cell::new(initial),
             }),
         }
     }
 
-    fn rect(&self, nav: &dyn Nav) -> Option<Rect> {
+    fn query(
+        &self,
+        nav: &Rc<dyn Nav>,
+        explicit: Option<Rect>,
+    ) -> Option<(Option<GestureOrder>, impl Fn() -> Option<Rect> + use<>)> {
         let request = self.requested.get();
-        let rect = request.and_then(|(offset, upstream)| nav.caret(offset, upstream));
-        self.retry.waiting.set(rect.is_none() && request.is_some());
-        if rect.is_some() {
+        let order = if explicit.is_some() {
+            self.clear();
+            None
+        } else {
+            let (_, _, order) = request?;
             self.requested.set(None);
-        }
-        rect
+            Some(order)
+        };
+        let nav = nav.clone();
+        let retry = self.retry.clone();
+        Some((order, move || {
+            explicit.or_else(|| {
+                let (offset, upstream, gesture) = retry.current.get()?;
+                if Some(gesture) != order {
+                    return None;
+                }
+                let rect = if retry.rtl.get() {
+                    retry
+                        .width
+                        .get()
+                        .and_then(|width| nav.caret(offset, upstream, Some(width)))
+                } else {
+                    nav.caret(offset, upstream, None)
+                };
+                retry.waiting.set(rect.is_none());
+                rect
+            })
+        }))
     }
 
     fn clear(&self) {
+        self.retry.current.set(None);
         self.retry.waiting.set(false);
-        self.retry.after_first_paint.set(None);
-        self.retry.next_frame.borrow_mut().take();
         if self.requested.read(Option::is_some) {
             self.requested.set(None);
         }
     }
 
-    fn request(&self, offset: usize, upstream: bool) {
-        self.retry.after_first_paint.set(None);
-        self.retry.next_frame.borrow_mut().take();
-        self.requested.set(Some((offset, upstream)));
+    fn request(&self, request: RevealAt) {
+        self.retry.current.set(Some(request));
+        self.requested.set(Some(request));
     }
 
-    /// Retries a request whose first read found no layout. A deeply clipped
-    /// leaf may measure but never paint; schedule the row-height retry for the
-    /// next frame in that case, after the virtual row's own paint.
-    pub(crate) fn measured(&self) {
+    /// Only a forced RTL paragraph places its lines against the content edge.
+    pub(crate) fn set_direction(&self, direction: WritingDirection) {
+        self.retry
+            .rtl
+            .set(direction == WritingDirection::RightToLeft);
+    }
+
+    /// Remembers settled geometry even while the block is clipped before paint.
+    pub(crate) fn measured(&self, width: f32) {
+        self.retry.width.set(Some(width));
+        self.retry();
+    }
+
+    /// Resubmits a caret whose query ran before the block had a usable layout.
+    fn retry(&self) {
         if self.retry.waiting.replace(false) {
-            let request = self.requested.read(|request| *request);
-            self.requested.set(request);
-        }
-        if self.retry.after_first_paint.get().is_some() && self.retry.next_frame.borrow().is_none()
-        {
-            let retry = Rc::downgrade(&self.retry);
-            let requested = self.requested.clone();
-            *self.retry.next_frame.borrow_mut() =
-                Some(after_cancellable(Duration::ZERO, move || {
-                    if let Some(retry) = retry.upgrade() {
-                        retry.after_row_paint(&requested);
-                    }
-                }));
+            self.requested.set(self.retry.current.get());
         }
     }
 
-    /// Retries the initial caret after the virtual row publishes its measured
-    /// height. Before that, the list may clamp it to an estimated extent.
-    pub(crate) fn painted(&self) {
-        self.retry.after_row_paint(&self.requested);
-    }
-}
-
-impl RevealRetry {
-    fn after_row_paint(&self, requested: &RevealSignal) {
-        self.next_frame.borrow_mut().take();
-        if let Some(request) = self.after_first_paint.take()
-            && requested.read(Option::is_none)
-        {
-            requested.set(Some(request));
+    /// Paint can provide the first usable layout of a newly mounted row.
+    pub(crate) fn painted(&self, width: f32) {
+        if self.retry.waiting.get() {
+            self.measured(width);
         }
     }
 }
@@ -583,7 +594,7 @@ pub(crate) trait Nav {
 
     /// Returns the caret at `offset`, at the end of the line before it when
     /// `upstream` is set, relative to the block's content box.
-    fn caret(&self, offset: usize, upstream: bool) -> Option<Rect>;
+    fn caret(&self, offset: usize, upstream: bool, rtl_width: Option<f32>) -> Option<Rect>;
 
     /// Returns whether the block's text runs right to left, or `None` before
     /// it has a layout.
@@ -715,56 +726,51 @@ fn len_in<B: Brush>(layout: &parley::Layout<B>) -> usize {
 
 /// Returns the caret at `offset` in `layout`, at the end of the line before
 /// it when `upstream` is set.
-fn caret_in<B: Brush>(layout: &parley::Layout<B>, offset: usize, upstream: bool) -> Rect {
+fn caret_in<B: Brush>(
+    layout: &parley::Layout<B>,
+    offset: usize,
+    upstream: bool,
+    rtl_width: Option<f32>,
+    cut: Option<(usize, CutPlacement)>,
+) -> Rect {
     let affinity = if upstream {
         Affinity::Upstream
     } else {
         Affinity::Downstream
     };
-    caret_rect(
-        layout,
-        Cursor::from_byte_index(layout, offset, affinity),
-        1.0,
-        aligned_rtl(layout),
-    )
-}
-
-/// Projects the source caret into the cut label before asking a scroll
-/// view to reveal it. Keyboard movement still sees the whole source.
-fn label_caret(layout: &TextLayout, offset: usize, upstream: bool) -> Rect {
-    let source = &layout.layout;
-    if source.is_rtl()
-        && let Some((last, cut)) = layout.last_cut()
-    {
-        let affinity = if upstream {
-            Affinity::Upstream
-        } else {
-            Affinity::Downstream
-        };
-        let cursor = Cursor::from_byte_index(source, offset, affinity);
-        let caret = caret_rect(source, cursor, 1.0, true);
-        let index = rtl_line_index(source, cursor).unwrap_or(last);
-        if index < last {
-            return caret;
-        }
-        let x = if index == last {
-            caret.x0.max(cut.edge)
-        } else {
-            cut.edge
-        } + cut.shift;
-        let (top, bottom) = if index > last
-            && let Some(line) = source.get(last)
-        {
-            (
-                line.metrics().block_min_coord,
-                line.metrics().block_max_coord,
-            )
-        } else {
-            (caret.y0, caret.y1)
-        };
-        return Rect::new(x, top, x + caret.width(), bottom);
+    let cursor = Cursor::from_byte_index(layout, offset, affinity);
+    let project = layout.is_rtl() && (rtl_width.is_some() || cut.is_some());
+    let mut caret = caret_rect(layout, cursor, 1.0, project || aligned_rtl(layout));
+    if !project {
+        return caret;
     }
-    caret_in(source, offset, upstream)
+    let Some(row) = rtl_line_index(layout, cursor) else {
+        return caret;
+    };
+    let visible = cut.map_or(row, |(last, _)| last.min(row));
+    let Some(line) = layout.get(visible) else {
+        return caret;
+    };
+    let metrics = line.metrics();
+    let mut x = caret.x0;
+    if let Some((last, cut)) = cut
+        && row >= last
+    {
+        if row > last {
+            x = cut.edge;
+            caret.y0 = metrics.block_min_coord;
+            caret.y1 = metrics.block_max_coord;
+        } else {
+            x = x.max(cut.edge);
+        }
+        if rtl_width.is_none() {
+            x += cut.shift;
+        }
+    }
+    if let Some(width) = rtl_width {
+        x += rtl_line_shift(metrics, width);
+    }
+    Rect::new(x, caret.y0, x + 1.0, caret.y1)
 }
 
 /// Returns the offset `step` reaches from `offset` in `text`, a block with
@@ -776,7 +782,7 @@ pub(crate) fn step_text(text: &str, offset: usize, step: Step) -> Option<usize> 
     let before = &text[..offset];
     let after = &text[offset..];
     let moved = match step {
-        Step::Left => before.char_indices().next_back().map(|(at, _)| at),
+        Step::Left => before.char_indices().next_back().map(|(at, ..)| at),
         Step::Right => after.chars().next().map(|c| offset + c.len_utf8()),
         Step::WordLeft => {
             let trimmed = before.trim_end();
@@ -813,6 +819,13 @@ struct Block {
     nav: Rc<dyn Nav>,
 }
 
+/// A caret awaiting its block. Releasing the flag withdraws the mount.
+struct CaretMount<K> {
+    at: Endpoint<K>,
+    order: GestureOrder,
+    retired: Rc<Cell<bool>>,
+}
+
 /// The selection a scope holds, shared with its blocks through reactive
 /// context.
 pub(crate) struct Scope<K> {
@@ -823,11 +836,13 @@ pub(crate) struct Scope<K> {
     /// The text of any block, for copy.
     text_of: Box<dyn Fn(&K) -> String>,
     /// Puts an unmounted block in the list's viewport before revealing its caret.
-    mount_request: Option<RwSignal<Option<K>>>,
+    mount: Option<(FocusTarget, RevealKey<K>)>,
     /// Keeps a live view from following the tail while the keyboard moves its selection.
     following: Option<RwSignal<bool>>,
     /// The latest keyboard reveal waiting for its block to mount.
-    pending_reveal: RefCell<Option<(Endpoint<K>, bool)>>,
+    pending_reveal: RefCell<Option<CaretMount<K>>>,
+    /// Withdraws a document jump when selection navigation takes over.
+    cancel_jump: RefCell<Option<Weak<dyn Fn()>>>,
     /// The end the selection started from.
     anchor: RefCell<Option<Endpoint<K>>>,
     /// The end the pointer moves.
@@ -971,20 +986,18 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
             .ends_in(&order)
             .and_then(|(start, end)| self.selection_in_block(&order, &start, &end, key));
         let range = RwSignal::new(range);
-        let request = {
-            let mut pending = self.pending_reveal.borrow_mut();
-            if pending
-                .as_ref()
-                .is_some_and(|(at, _)| &at.key == key && self.focus.borrow().as_ref() == Some(at))
-            {
-                pending.take().map(|(at, upstream)| (at.offset, upstream))
-            } else {
-                None
-            }
-        };
-        if request.is_some() {
-            self.clear_mount_request();
-        }
+        let request = self
+            .pending_reveal
+            .borrow_mut()
+            .take_if(|pending| &pending.at.key == key)
+            .filter(|pending| !pending.retired.get())
+            .map(|pending| {
+                (
+                    pending.at.offset,
+                    pending.at.affinity == TextAffinity::Upstream,
+                    pending.order,
+                )
+            });
         let reveal = BlockReveal::new(RwSignal::new(request));
         let id = self.next_block.get();
         self.next_block.set(id + 1);
@@ -1016,7 +1029,11 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
     /// Starts a selection where the press found a block, selecting the word
     /// there on a double click, or clears it when the press found none.
     fn press(&self, at: Point) {
-        self.clear_reveal();
+        if self.over.borrow().is_some() || self.ends_in(&self.order.borrow()).is_some() {
+            self.selection_changed();
+        } else {
+            self.clear_caret_reveal();
+        }
         self.pressing.set(true);
         let now = smudge_core::timer::now();
         let double = self.last_press.get().is_some_and(|(then, there)| {
@@ -1063,7 +1080,7 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
             if self.order.borrow().position(&anchor.key).is_none() {
                 return Handled::No;
             }
-            self.clear_reveal();
+            self.selection_changed();
             *self.anchor.borrow_mut() = Some(anchor.clone());
             *self.focus.borrow_mut() = Some(anchor);
             *self.stepped.borrow_mut() = None;
@@ -1095,7 +1112,7 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
                 cursor.map(|cursor| (at.key.clone(), (ParagraphSelection::from(cursor), None)));
         }
         if moved {
-            self.clear_reveal();
+            self.selection_changed();
             *self.focus.borrow_mut() = Some(at);
             self.update();
         }
@@ -1104,7 +1121,7 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
     /// Handles a key event the scope's focus received: select all,
     /// clear, and the moves of the selection's moving end. Answers whether
     /// it took the event.
-    fn key(&self, event: &KeyEvent) -> Handled {
+    fn key(self: &Rc<Self>, event: &KeyEvent) -> Handled {
         if !event.pressed {
             return Handled::No;
         }
@@ -1117,9 +1134,11 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
             return Handled::Yes;
         }
         if event.key == Key::Escape {
-            self.clear_reveal();
             let order = Rc::clone(&self.order.borrow());
             let selected = self.ends_in(&order).is_some();
+            if selected {
+                self.selection_changed();
+            }
             *self.anchor.borrow_mut() = None;
             *self.focus.borrow_mut() = None;
             *self.stepped.borrow_mut() = None;
@@ -1127,7 +1146,7 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
             return if selected { Handled::Yes } else { Handled::No };
         }
         let whole = modifiers.control || modifiers.meta;
-        if self.mount_request.is_some()
+        if self.mount.is_some()
             && whole
             && !modifiers.shift
             && !modifiers.alt
@@ -1161,7 +1180,6 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
 
     /// Selects every block of the scope.
     fn select_all(&self) {
-        self.clear_reveal();
         let order = Rc::clone(&self.order.borrow());
         let Some((first, last)) = order
             .keys
@@ -1169,15 +1187,26 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
         else {
             return;
         };
+        let end = self.text_len(&last);
+        if first != last
+            || end != 0
+            || self
+                .focus
+                .borrow()
+                .as_ref()
+                .is_some_and(|at| at.key != last || at.offset != end)
+        {
+            self.selection_changed();
+        }
         self.pause_follow();
         *self.anchor.borrow_mut() = Some(Endpoint {
-            key: first.clone(),
+            key: first,
             offset: 0,
             affinity: TextAffinity::Downstream,
         });
         *self.focus.borrow_mut() = Some(Endpoint {
-            key: last.clone(),
-            offset: self.text_len(&last),
+            key: last,
+            offset: end,
             affinity: TextAffinity::Downstream,
         });
         *self.stepped.borrow_mut() = None;
@@ -1202,7 +1231,7 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
 
     /// Moves the selection's moving end to the start or the end of the whole
     /// scope.
-    fn move_focus_to_edge(&self, end: bool, collapse: bool) -> Handled {
+    fn move_focus_to_edge(self: &Rc<Self>, end: bool, collapse: bool) -> Handled {
         let order = Rc::clone(&self.order.borrow());
         let key = order
             .keys
@@ -1263,18 +1292,20 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
         moved
     }
 
-    /// Keeps a pending reveal only while its key still holds the moving end.
+    /// Tracks changes to the moving end. After an unhandled Escape the
+    /// keyboard anchor is clear, but its last reveal can still mount.
     fn reconcile_pending_reveal(&self) {
         let mut pending = self.pending_reveal.borrow_mut();
-        if let Some((target, upstream)) = pending.as_mut() {
+        if let Some(request) = pending.as_mut() {
+            let target = &mut request.at;
             if let Some(focus) = self.focus.borrow().as_ref()
                 && focus.key == target.key
             {
                 target.clone_from(focus);
-                *upstream = focus.affinity == TextAffinity::Upstream;
-            } else {
+            } else if self.focus.borrow().is_some()
+                || self.order.borrow().position(&target.key).is_none()
+            {
                 pending.take();
-                self.clear_mount_request();
             }
         }
     }
@@ -1282,7 +1313,7 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
     /// Moves the selection's moving end by `step`, inside its block through
     /// the block's own layout when it is mounted and through its text when it
     /// is not, and into the next block in that direction at an edge.
-    fn move_focus(&self, step: Step) {
+    fn move_focus(self: &Rc<Self>, step: Step) {
         let Some(focus) = self.focus.borrow().clone() else {
             return;
         };
@@ -1368,8 +1399,8 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
 
     /// Puts the selection's moving end at `at`, and has the block that holds
     /// it show it, at the end of the line before it when `upstream` is set.
-    fn set_focus(&self, at: Endpoint<K>, upstream: bool) {
-        self.clear_reveal();
+    fn set_focus(self: &Rc<Self>, at: Endpoint<K>, upstream: bool) {
+        let order = self.selection_changed();
         self.pause_follow();
         *self.focus.borrow_mut() = Some(at.clone());
         let mounted = self.blocks.borrow().get(&at.key).map(|blocks| {
@@ -1380,12 +1411,23 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
         });
         if let Some(reveals) = mounted {
             for reveal in reveals {
-                reveal.request(at.offset, upstream);
+                reveal.request((at.offset, upstream, order));
             }
-        } else if let Some(mount_request) = &self.mount_request {
-            let key = at.key.clone();
-            *self.pending_reveal.borrow_mut() = Some((at, upstream));
-            mount_request.set(Some(key));
+        } else if let Some((view, _)) = &self.mount {
+            let weak = Rc::downgrade(self);
+            let retired = order.prepare_caret(view, move || {
+                let Some(scope) = weak.upgrade() else {
+                    return false;
+                };
+                let key = scope
+                    .pending_reveal
+                    .borrow()
+                    .as_ref()
+                    .filter(|pending| pending.order == order)
+                    .map(|pending| pending.at.key.clone());
+                key.is_some_and(|key| scope.mount.as_ref().is_some_and(|(_, mount)| mount(&key)))
+            });
+            *self.pending_reveal.borrow_mut() = Some(CaretMount { at, order, retired });
         }
         self.update();
     }
@@ -1398,18 +1440,23 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
         }
     }
 
-    fn clear_mount_request(&self) {
-        if let Some(request) = &self.mount_request
-            && request.read(Option::is_some)
-        {
-            request.set(None);
-        }
+    fn selection_changed(&self) -> GestureOrder {
+        let order = GestureOrder::selection_changed();
+        self.clear_reveal();
+        order
     }
 
-    /// Withdraws an older caret reveal before moving the selection elsewhere.
+    /// Withdraws the local document and caret reveals.
     fn clear_reveal(&self) {
+        let cancel = self.cancel_jump.take();
+        if let Some(cancel) = cancel.and_then(|cancel| cancel.upgrade()) {
+            cancel();
+        }
+        self.clear_caret_reveal();
+    }
+
+    fn clear_caret_reveal(&self) {
         self.pending_reveal.borrow_mut().take();
-        self.clear_mount_request();
         let previous = self.focus.borrow().as_ref().map(|at| at.key.clone());
         if let Some(key) = previous
             && let Some(blocks) = self.blocks.borrow().get(&key)
@@ -1870,9 +1917,10 @@ fn selection_scope_with<K: Clone + Eq + Hash + 'static, E: IntoElement>(
         keys: Box::new(keys),
         order: RefCell::new(first),
         text_of: Box::new(smudge_core::hot::wrap1_ref(text_of)),
-        mount_request: reveal_key.as_ref().map(|_| RwSignal::new(None)),
+        mount: reveal_key.map(|mount| (FocusTarget::default(), mount)),
         following,
         pending_reveal: RefCell::new(None),
+        cancel_jump: RefCell::new(None),
         anchor: RefCell::new(None),
         focus: RefCell::new(None),
         over: RefCell::new(None),
@@ -1887,20 +1935,6 @@ fn selection_scope_with<K: Clone + Eq + Hash + 'static, E: IntoElement>(
         let scope = Rc::clone(&scope);
         RenderEffect::new(move || scope.refresh());
     }
-    if let (Some(reveal_key), Some(mount_request)) = (reveal_key, scope.mount_request.clone()) {
-        let scope = Rc::clone(&scope);
-        RenderEffect::new(move || {
-            if mount_request.with(Option::is_some)
-                && let Some(key) = mount_request.update(Option::take)
-                && !reveal_key(&key)
-            {
-                let mut pending = scope.pending_reveal.borrow_mut();
-                if pending.as_ref().is_some_and(|(at, _)| at.key == key) {
-                    pending.take();
-                }
-            }
-        });
-    }
     let content = smudge_core::hot::wrap(content);
     let body = Rc::clone(&scope);
     let down = Rc::clone(&scope);
@@ -1908,7 +1942,12 @@ fn selection_scope_with<K: Clone + Eq + Hash + 'static, E: IntoElement>(
     let ended = Rc::clone(&scope);
     let keys = Rc::clone(&scope);
     let clipboard = Rc::clone(&scope);
-    panel()
+    let panel = panel();
+    let panel = match &scope.mount {
+        Some((view, _)) if Owner::current().is_some() => panel.focus_target(view),
+        _ => panel,
+    };
+    panel
         .column()
         .cursor(smudge_core::window::Cursor::Text)
         .on_pointer_down(move |at| down.press(at))
@@ -1994,8 +2033,16 @@ impl Nav for LabelNav {
         }
     }
 
-    fn caret(&self, offset: usize, upstream: bool) -> Option<Rect> {
-        Some(label_caret(self.0.borrow().as_ref()?, offset, upstream))
+    fn caret(&self, offset: usize, upstream: bool, rtl_width: Option<f32>) -> Option<Rect> {
+        let slot = self.0.borrow();
+        let layout = slot.as_ref()?;
+        Some(caret_in(
+            &layout.layout,
+            offset,
+            upstream,
+            rtl_width,
+            layout.last_cut(),
+        ))
     }
 
     fn rtl(&self) -> Option<bool> {
@@ -2050,8 +2097,16 @@ impl Nav for RichNav {
         .unwrap_or(Stepped::NoLayout)
     }
 
-    fn caret(&self, offset: usize, upstream: bool) -> Option<Rect> {
-        self.with(|layout| caret_in(&layout.layout, layout.shaped_offset(offset), upstream))
+    fn caret(&self, offset: usize, upstream: bool, rtl_width: Option<f32>) -> Option<Rect> {
+        self.with(|layout| {
+            caret_in(
+                &layout.layout,
+                layout.shaped_offset(offset),
+                upstream,
+                rtl_width,
+                None,
+            )
+        })
     }
 
     fn rtl(&self) -> Option<bool> {
@@ -2087,7 +2142,7 @@ impl SelectableExt for Element<Label> {
             crate::label::share_layout,
         )
         .bind(SelectedKey, move || range.get(), crate::label::set_selected)
-        .reveal(move || reveal.rect(nav.as_ref()))
+        .reveal_ordered(move || reveal.query(&nav, None))
         .on_drag_origin(move |at| {
             if let Some(layout) = origin_layout.borrow().as_ref() {
                 *origin_scope.origin.borrow_mut() =
@@ -2105,6 +2160,40 @@ impl SelectableExt for Element<Label> {
 impl SelectableExt for Element<RichText> {
     fn selectable<K: Clone + Eq + Hash + 'static>(self, key: K) -> Self {
         selectable_paragraph(self, key, None)
+    }
+}
+
+/// Starts an explicit document reveal from within a selection scope keyed by
+/// `K`. Withdraws its previous reveal without moving the selection, and calls
+/// `cancel` once when another scope reveal or selection gesture supersedes it.
+/// The scope borrows the callback weakly. Keep it in the document to allow
+/// cancellation after the initiating row unmounts. Once its owner drops
+/// the callback, later gestures skip it. Outside a matching scope this
+/// has no effect.
+///
+/// # Panics
+///
+/// Propagates a panic from the previous request's cancellation callback.
+///
+/// # Examples
+///
+/// ```
+/// use smudge_core::reactive::{RwSignal, prelude::*};
+/// use smudge_core::widget::panel;
+/// use smudge_text::begin_selection_scope_reveal;
+///
+/// let row = RwSignal::new(None::<usize>);
+/// let pending = row.clone();
+/// let cancel: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(move || pending.set(None));
+/// let link = panel().on_press(move || {
+///     begin_selection_scope_reveal::<usize>(&cancel);
+///     row.set(Some(12));
+/// });
+/// ```
+pub fn begin_selection_scope_reveal<K: Clone + Eq + Hash + 'static>(cancel: &Rc<dyn Fn()>) {
+    if let Some(scope) = use_context::<Rc<Scope<K>>>() {
+        scope.clear_reveal();
+        *scope.cancel_jump.borrow_mut() = Some(Rc::downgrade(cancel));
     }
 }
 
@@ -2147,15 +2236,7 @@ fn selectable_paragraph<K: Clone + Eq + Hash + 'static>(
         move || range.get(),
         crate::rich_text::set_selected,
     )
-    .reveal(move || {
-        let caret = reveal.rect(nav.as_ref());
-        if let Some(explicit) = other_reveal.as_ref().and_then(|other| other()) {
-            reveal.clear();
-            Some(explicit)
-        } else {
-            caret
-        }
-    })
+    .reveal_ordered(move || reveal.query(&nav, other_reveal.as_ref().and_then(|other| other())))
     .on_drag_origin(move |at| {
         *origin_scope.origin.borrow_mut() = origin(at).map(|hit| hit.at);
     })

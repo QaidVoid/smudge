@@ -1,22 +1,25 @@
 //! The widget that shows a [`MarkdownSource`].
 
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::rc::{Rc, Weak};
 
 use pulldown_cmark::Alignment;
 
-use smudge_core::element::{AnyElement, Element, IntoElement, Slot, for_each};
+use smudge_core::element::{
+    AnyElement, Element, FocusTarget, IntoElement, RevealOrder, Slot, for_each,
+};
 use smudge_core::geometry::{Point, Rect, Size};
 use smudge_core::path::{LineCap, LineJoin, Path, Stroke};
 use smudge_core::reactive::{Memo, Owner, RenderEffect, RwSignal, prelude::*};
 use smudge_core::semantics::{Announcer, Politeness, Role};
 use smudge_core::style::{Align, Display, EdgeValues, Justify, Track, TrackSize, lh, pct, px};
-use smudge_core::widget::{Panel, panel};
+use smudge_core::widget::{Panel, Widget, panel};
 use smudge_core::window;
 use smudge_image::ImageSource;
 use smudge_text::{
-    FontWeight, InlineImage, RichText, SelectableExt, Span, SpanStyle, label, rich_text,
-    selectable_rich_text_with_reveal, selection_scope_appending,
+    FontWeight, InlineImage, RichText, SelectableExt, Span, SpanStyle,
+    begin_selection_scope_reveal, label, rich_text, selection_scope_appending,
     selection_scope_appending_revealing,
 };
 use smudge_widgets::{
@@ -26,7 +29,7 @@ use smudge_widgets::{
 
 use crate::document::Footnotes;
 use crate::highlight::{CodeLine, CodeSyntaxes};
-use crate::model::{CodeText, Inline, MathStyle, Node};
+use crate::model::{CodeText, Inline, MathStyle, Node, Place};
 use crate::source::{
     BlockKey, Leaf, MarkdownSource, NOTES, children_at, inlines_at, leaf_at, node_at, node_start,
     run_text,
@@ -334,16 +337,11 @@ pub fn markdown(source: &MarkdownSource, options: MarkdownOptions) -> Element<Pa
     let reveal = RwSignal::new(None);
     let reveal_row = reveal.clone();
     let reveal_source = source.clone();
-    let jumps = Jumps::new(source, math, Some(reveal.clone()));
-    let footnotes = Rc::clone(&jumps);
     let follow = options.follow.clone();
     let view = selection_scope_appending_revealing(
         move || keys.leaves(math),
         move |leaf: &Leaf| texts.leaf_text_in(leaf, math),
         move |leaf: &Leaf| {
-            if footnotes.row_pending() {
-                return false;
-            }
             let Some(row) = reveal_source.row_for_leaf(leaf, math) else {
                 return false;
             };
@@ -354,15 +352,20 @@ pub fn markdown(source: &MarkdownSource, options: MarkdownOptions) -> Element<Pa
         move || {
             let keys = rows.clone();
             let blocks = rows.clone();
-            let jumps = Rc::clone(&jumps);
+            let jumps = Jumps::new(&rows, math, Some(reveal.clone()));
+            let view = jumps.view.clone();
             let built = Rc::clone(&options);
             let column = virtual_column_keyed_revealing(
                 move || keys.keys(math),
                 |key| *key,
                 ESTIMATE,
-                move |key| block_view(&blocks, *key, &built, &jumps),
+                move |key| {
+                    jumps.mount(*key);
+                    block_view(&blocks, *key, &built, &jumps)
+                },
                 reveal.clone(),
             )
+            .focus_target(&view)
             .width(pct(100.0))
             .grow(1.0);
             match &options.follow {
@@ -450,11 +453,13 @@ pub fn markdown_blocks(source: &MarkdownSource, options: MarkdownOptions) -> Ele
             let blocks = rows.clone();
             let options = Rc::clone(&options);
             let jumps = Jumps::new(&rows, math, None);
+            let view = jumps.view.clone();
             for_each(
                 move || keys.keys(math).to_vec(),
                 |key| *key,
                 move |key| block_view(&blocks, key, &options, &jumps),
             )
+            .focus_target(&view)
             .column()
             .width(pct(100.0))
             .shrink(0.0)
@@ -501,26 +506,98 @@ enum Jump {
     Reference(u32),
 }
 
-#[derive(Clone, Copy)]
-struct JumpRequest {
+impl Jump {
+    fn destination(self, notes: &Footnotes) -> Option<Destination> {
+        let (Self::Definition(number) | Self::Reference(number)) = self;
+        let note = notes.notes.iter().find(|note| note.number == number)?;
+        Some(match self {
+            Self::Definition(_) => Destination::Definition(number),
+            Self::Reference(_) => Destination::Marker(note.reference.0, note.reference.1),
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Destination {
+    Definition(u32),
+    Marker(usize, Place),
+}
+
+impl Destination {
+    fn row(self, source: &MarkdownSource, math: bool) -> Option<BlockKey> {
+        let generation = source.generation();
+        match self {
+            Self::Definition(_) => Some(BlockKey {
+                generation,
+                start: NOTES,
+            }),
+            Self::Marker(_, (at, cell)) => source.row_for_leaf(
+                &Leaf {
+                    generation,
+                    at,
+                    cell,
+                    line: None,
+                },
+                math,
+            ),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Press {
     jump: Jump,
-    count: u64,
-    row: BlockKey,
+    generation: u32,
+    order: RevealOrder,
+    checked: Option<Rc<OnceCell<Weak<Offer>>>>,
+}
+
+type Offer = Cell<Option<Press>>;
+type Bindings = RefCell<HashMap<(u32, Destination), Weak<Offer>>>;
+
+#[derive(Default)]
+struct Targets {
+    bindings: Weak<Bindings>,
+    accepted: Option<BlockKey>,
+    mounting: Option<Press>,
+    query: RefCell<Weak<(Destination, Press)>>,
+}
+
+impl Targets {
+    fn pending(&self) -> Option<(BlockKey, Press)> {
+        let row = self.accepted?;
+        let press = self
+            .mounting
+            .clone()
+            .or_else(|| self.query.borrow().upgrade().map(|active| active.1.clone()))?;
+        Some((row, press))
+    }
+
+    fn cancel(&mut self) -> Option<BlockKey> {
+        self.mounting = None;
+        *self.query.get_mut() = Weak::new();
+        self.accepted.take()
+    }
 }
 
 /// The footnotes one view shows and the jumps between them.
 struct Jumps {
+    owner: Owner,
+    /// The column that stays mounted when its virtual rows change.
+    view: FocusTarget,
+    /// Cancellation shared weakly with the enclosing selection scope.
+    cancel: Rc<dyn Fn()>,
     /// The source the view shows.
     source: MarkdownSource,
     /// The footnotes that show.
     footnotes: RwSignal<Rc<Footnotes>>,
     /// Whether row lookup uses the math interpretation.
     math: bool,
-    /// The jump asked for last, with how many were asked for by then, so
-    /// a row that mounts later does not take an old jump again.
-    target: RwSignal<Option<JumpRequest>>,
-    /// The count of the last jump a widget brought into view.
-    served: Cell<u64>,
+    /// Virtual rows still in the column, including rows outside the viewport.
+    mounted: RefCell<HashSet<BlockKey>>,
+    targets: RwSignal<Targets>,
+    /// The live destination until a widget in the accepted row supplies bounds.
+    accepted_destination: Memo<Option<Destination>>,
     /// The row the view's virtual column brings into view, when it has
     /// one, since the jump's widget may not be mounted.
     rows: Option<RwSignal<Option<BlockKey>>>,
@@ -534,82 +611,247 @@ impl Jumps {
         math: bool,
         rows: Option<RwSignal<Option<BlockKey>>>,
     ) -> Rc<Jumps> {
-        Rc::new(Jumps {
+        let targets = RwSignal::new(Targets::default());
+        let footnotes = source.footnotes(math);
+        let accepted_destination = Memo::new({
+            let source = source.clone();
+            let targets = targets.clone();
+            let notes = footnotes.clone();
+            move || {
+                let (row, press) = targets.with(Targets::pending)?;
+                if source.generation() != row.generation {
+                    return None;
+                }
+                let destination = notes.with(|notes| press.jump.destination(notes))?;
+                (destination.row(&source, math) == Some(row)).then_some(destination)
+            }
+        });
+        RenderEffect::new({
+            let targets = targets.clone();
+            let destination = accepted_destination.clone();
+            move || {
+                if destination.get().is_none() && targets.with(|state| state.accepted.is_some()) {
+                    targets.update(Targets::cancel);
+                }
+            }
+        });
+        Rc::new_cyclic(|weak: &Weak<Self>| Jumps {
+            owner: Owner::current().expect("the selection content has a mounted owner"),
+            view: FocusTarget::default(),
+            cancel: {
+                let weak = weak.clone();
+                Rc::new(move || {
+                    if let Some(jumps) = weak.upgrade() {
+                        jumps.cancel();
+                    }
+                })
+            },
             source: source.clone(),
-            footnotes: source.footnotes(math),
+            footnotes,
             math,
-            target: RwSignal::new(None),
-            served: Cell::new(0),
+            mounted: RefCell::default(),
+            targets,
+            accepted_destination,
             rows,
         })
     }
 
-    /// Gives an explicit jump priority only while the list's row request
-    /// is in flight. The list also consumes requests for rows that vanished.
-    fn row_pending(&self) -> bool {
-        let Some(rows) = &self.rows else {
-            return false;
-        };
-        let Some(target) = self.target.read(|target| *target) else {
-            return false;
-        };
-        self.unserved(target) && rows.read(|row| *row == Some(target.row))
+    fn mount(self: &Rc<Self>, row: BlockKey) {
+        self.mounted.borrow_mut().insert(row);
+        let jumps = Rc::downgrade(self);
+        Owner::on_cleanup(move || {
+            if let Some(jumps) = jumps.upgrade() {
+                jumps.mounted.borrow_mut().remove(&row);
+            }
+        });
     }
 
-    fn unserved(&self, target: JumpRequest) -> bool {
-        target.row.generation == self.source.generation() && target.count > self.served.get()
+    fn destination(&self, jump: Jump, generation: u32) -> Option<Destination> {
+        if generation != self.source.generation() {
+            return None;
+        }
+        self.footnotes.read(|notes| jump.destination(notes))
     }
 
     /// Brings the place `jump` names into view.
-    fn go(&self, jump: Jump) {
-        let row = self.footnotes.with(|footnotes| {
-            footnotes
-                .notes
-                .iter()
-                .find(|note| match jump {
-                    Jump::Definition(number) | Jump::Reference(number) => note.number == number,
-                })
-                .and_then(|note| match jump {
-                    Jump::Definition(_) => Some(BlockKey {
-                        generation: self.source.generation(),
-                        start: NOTES,
-                    }),
-                    Jump::Reference(_) => {
-                        let (at, cell) = note.reference.1;
-                        self.source.row_for_leaf(
-                            &Leaf {
-                                generation: self.source.generation(),
-                                at,
-                                cell,
-                                line: None,
-                            },
-                            self.math,
-                        )
-                    }
-                })
-        });
-        let Some(row) = row else {
+    fn go(self: &Rc<Self>, jump: Jump, generation: u32) {
+        if generation != self.source.generation() {
             return;
-        };
-        if let Some(rows) = &self.rows {
-            rows.set(Some(row));
         }
-        let count = self
-            .target
-            .read(|target| target.map_or(0, |target| target.count))
-            + 1;
-        self.target.set(Some(JumpRequest { jump, count, row }));
+        let row_request = self
+            .rows
+            .as_ref()
+            .map(|rows| (rows.clone(), RevealOrder::now()));
+        let checked = (row_request.is_some() && matches!(jump, Jump::Definition(_)))
+            .then(|| Rc::new(OnceCell::<Weak<Offer>>::new()));
+        let press = Press {
+            jump,
+            generation,
+            order: RevealOrder::now(),
+            checked: checked.clone(),
+        };
+        let route = RevealOrder::now();
+        let bindings = self
+            .targets
+            .read(|state| state.bindings.upgrade())
+            .unwrap_or_else(|| {
+                let bindings = Rc::new(Bindings::default());
+                self.targets
+                    .update(|state| state.bindings = Rc::downgrade(&bindings));
+                bindings
+            });
+        self.owner.with(|| {
+            let jumps = Rc::clone(self);
+            if let Some((rows, order)) = row_request {
+                let bindings = Rc::clone(&bindings);
+                let jumps = Rc::clone(self);
+                let activation = order.clone();
+                order.prepare(Some(&self.view), move || {
+                    let Some(destination) = jumps.destination(jump, generation) else {
+                        return false;
+                    };
+                    let Some(row) = destination.row(&jumps.source, jumps.math) else {
+                        return false;
+                    };
+                    if jumps.mounted.borrow().contains(&row) {
+                        let Some(binding) = checked.as_ref().and_then(|check| check.get()) else {
+                            return false;
+                        };
+                        if !bindings
+                            .borrow()
+                            .get(&(generation, destination))
+                            .is_some_and(|live| live.ptr_eq(binding) && live.strong_count() != 0)
+                        {
+                            return false;
+                        }
+                    }
+                    begin_selection_scope_reveal::<Leaf>(&jumps.cancel);
+                    rows.set(Some(row));
+                    jumps.targets.update(|state| {
+                        state.accepted = Some(row);
+                        state.mounting = Some(Press {
+                            jump,
+                            generation,
+                            order: activation.clone(),
+                            checked: None,
+                        });
+                    });
+                    true
+                });
+            }
+            route.prepare(Some(&self.view), move || {
+                let Some(destination) = jumps.destination(jump, generation) else {
+                    return false;
+                };
+                if let Some(offer) = bindings
+                    .borrow()
+                    .get(&(generation, destination))
+                    .and_then(Weak::upgrade)
+                {
+                    jumps.targets.update(|_| offer.set(Some(press.clone())));
+                }
+                false
+            });
+        });
     }
 
-    /// The rectangle a widget that `holds` the place of a jump brings into
-    /// view, once for each jump to it, which tracks the jumps.
-    fn reveal(&self, holds: impl Fn(Jump) -> bool) -> Option<Rect> {
-        let target = self.target.get()?;
-        if !self.unserved(target) || !holds(target.jump) {
-            return None;
+    fn cancel(&self) {
+        if self
+            .targets
+            .read(|state| state.query.borrow().strong_count() != 0 || state.accepted.is_some())
+        {
+            let pending = self.targets.update(Targets::cancel);
+            if let Some(row) = pending
+                && let Some(rows) = &self.rows
+                && rows.read(|value| *value == Some(row))
+            {
+                rows.set(None);
+            }
         }
-        self.served.set(target.count);
-        Some(Rect::new(0.0, 0.0, 1.0, 1.0))
+    }
+
+    fn bind<W: Widget, F>(
+        self: Rc<Self>,
+        element: Element<W>,
+        destination: Destination,
+        generation: u32,
+        bounds: impl Fn(Jump) -> F + 'static,
+    ) -> Element<W>
+    where
+        F: Fn(&W, f32) -> Option<Rect> + 'static,
+    {
+        let offer = OnceCell::<Rc<Offer>>::new();
+        element.reveal_measured(move || {
+            let active = self.targets.with(|state| {
+                if let Some(bindings) = state.bindings.upgrade() {
+                    let offer = offer.get_or_init(Rc::default);
+                    bindings
+                        .borrow_mut()
+                        .insert((generation, destination), Rc::downgrade(offer));
+                }
+                state.query.borrow().upgrade()
+            });
+            let press = offer.get().and_then(|offer| offer.take());
+            let first = Cell::new(press.is_some());
+            let active = match press {
+                Some(press) => Rc::new((destination, press)),
+                None => self.delivery(destination, generation, active)?,
+            };
+            let binding = offer.get().map(Rc::downgrade).unwrap_or_default();
+            let order = active.1.order.clone();
+            let query = bounds(active.1.jump);
+            let jumps = Rc::clone(&self);
+            Some((order, move |widget: &W, height| {
+                let press = &active.1;
+                if jumps.destination(press.jump, generation)? != destination {
+                    return None;
+                }
+                let rect = query(widget, height)?;
+                if let Some(check) = &press.checked {
+                    check.get_or_init(|| binding.clone());
+                    return None;
+                }
+                if first.replace(false) {
+                    jumps
+                        .owner
+                        .with(|| begin_selection_scope_reveal::<Leaf>(&jumps.cancel));
+                    jumps
+                        .targets
+                        .read(|state| state.query.replace(Rc::downgrade(&active)));
+                } else if jumps.targets.read(|state| {
+                    state.accepted.is_some() && state.query.borrow().as_ptr() == Rc::as_ptr(&active)
+                }) {
+                    jumps.targets.update(|state| state.accepted = None);
+                }
+                Some(rect)
+            }))
+        })
+    }
+
+    fn delivery(
+        &self,
+        destination: Destination,
+        generation: u32,
+        active: Option<Rc<(Destination, Press)>>,
+    ) -> Option<Rc<(Destination, Press)>> {
+        if let Some(active) = active
+            && active.0 == destination
+            && active.1.generation == generation
+        {
+            return Some(active);
+        }
+        if let Some((row, press)) = self.targets.read(Targets::pending)
+            && row.generation == generation
+            && self.accepted_destination.get() == Some(destination)
+        {
+            let active = Rc::new((destination, press));
+            self.targets.update(|state| {
+                state.mounting = None;
+                *state.query.get_mut() = Rc::downgrade(&active);
+            });
+            return Some(active);
+        }
+        None
     }
 }
 
@@ -679,8 +921,7 @@ fn notes_view(
                 jumps: Rc::clone(&jumps),
             };
             let back = Rc::clone(&jumps);
-            let reveal = Rc::clone(&jumps);
-            row()
+            let note = row()
                 .width(pct(100.0))
                 .style_name("footnote")
                 .child(label(format!("{number}.")).min_width(px(22.0)).shrink(0.0))
@@ -688,7 +929,9 @@ fn notes_view(
                 .child(
                     rich_text(move || {
                         let back = Rc::clone(&back);
-                        Rc::from([Span::link(BACK, move || back.go(Jump::Reference(number)))])
+                        Rc::from([Span::link(BACK, move || {
+                            back.go(Jump::Reference(number), key.generation)
+                        })])
                     })
                     .class("code-chips")
                     .shrink(0.0)
@@ -698,8 +941,15 @@ fn notes_view(
                         start: 0.0,
                         end: SCROLLBAR_WIDTH,
                     }),
+                );
+            jumps
+                .clone()
+                .bind(
+                    note,
+                    Destination::Definition(number),
+                    key.generation,
+                    |_| |_: &Panel, _| Some(Rect::new(0.0, 0.0, 1.0, 1.0)),
                 )
-                .reveal(move || reveal.reveal(|jump| jump == Jump::Definition(number)))
                 .into_any()
         },
     )
@@ -1221,25 +1471,60 @@ impl View {
             maths: RefCell::new(Vec::new()),
             jumps: Rc::clone(&self.jumps),
         };
-        let text = rich_text(move || runs.with(|runs| inlines.spans(runs))).class("code-chips");
+        let shown = runs.clone();
+        let generation = self.block.generation;
+        let text = rich_text(move || shown.with(|runs| inlines.spans(runs, generation)))
+            .class("code-chips");
         let Some(key) = key else {
             return text;
         };
         let jumps = Rc::clone(&self.jumps);
         let place = (key.at, key.cell);
         let start = self.block.start;
-        selectable_rich_text_with_reveal(text, key, move || {
-            jumps.reveal(|jump| match jump {
-                Jump::Reference(number) => jumps.footnotes.with(|footnotes| {
-                    footnotes
-                        .notes
-                        .iter()
-                        .any(|note| note.number == number && note.reference == (start, place))
-                }),
-                Jump::Definition(_) => false,
-            })
-        })
+        let notes = jumps.footnotes.clone();
+        jumps.bind(
+            text.selectable(key),
+            Destination::Marker(start, place),
+            generation,
+            move |jump| {
+                let runs = runs.clone();
+                let notes = notes.clone();
+                RichText::text_run_bounds(move || {
+                    let Jump::Reference(number) = jump else {
+                        return None;
+                    };
+                    notes.read(|notes| runs.read(|runs| marker_position(runs, notes, number)))
+                })
+            },
+        )
     }
+}
+
+/// The byte where the first displayed marker for this note begins.
+fn marker_position(runs: &[Inline], footnotes: &Footnotes, number: u32) -> Option<usize> {
+    let mut offset = 0;
+    for run in runs {
+        if let Some(shown) = run
+            .footnote
+            .as_deref()
+            .and_then(|label| footnotes.number(label))
+        {
+            if shown == number {
+                return Some(offset);
+            }
+            let mut digits = shown;
+            loop {
+                offset += if matches!(digits % 10, 1..=3) { 2 } else { 3 };
+                digits /= 10;
+                if digits == 0 {
+                    break;
+                }
+            }
+        } else {
+            offset += run.text.len();
+        }
+    }
+    None
 }
 
 /// How a paragraph turns its runs into spans.
@@ -1335,7 +1620,7 @@ impl Inlines {
     /// footnote that shows takes the press, rather than the link. Math that has
     /// rendered shows as its image, and otherwise as its source in the
     /// inline code style.
-    fn spans(&self, runs: &[Inline]) -> Rc<[Span]> {
+    fn spans(&self, runs: &[Inline], generation: u32) -> Rc<[Span]> {
         let mut current: Option<(u32, Rc<dyn Fn()>)> = None;
         let footnotes = runs
             .iter()
@@ -1345,7 +1630,7 @@ impl Inlines {
             .iter()
             .map(|run| {
                 if let Some(footnotes) = &footnotes
-                    && let Some(span) = self.footnote(run, footnotes)
+                    && let Some(span) = self.footnote(run, footnotes, generation)
                 {
                     return span;
                 }
@@ -1421,11 +1706,11 @@ impl Inlines {
 
     /// The link of the footnote reference `run`, or `None` when the run is
     /// not one or its footnote does not show, and it shows as its text.
-    fn footnote(&self, run: &Inline, footnotes: &Footnotes) -> Option<Span> {
+    fn footnote(&self, run: &Inline, footnotes: &Footnotes, generation: u32) -> Option<Span> {
         let number = footnotes.number(run.footnote.as_deref()?)?;
         let jumps = Rc::clone(&self.jumps);
         Some(Span::link(run_text(run, footnotes), move || {
-            jumps.go(Jump::Definition(number))
+            jumps.go(Jump::Definition(number), generation)
         }))
     }
 

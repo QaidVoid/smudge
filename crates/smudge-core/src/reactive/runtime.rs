@@ -696,6 +696,20 @@ fn with_runtime<R>(f: impl FnOnce(&mut Runtime) -> R) -> R {
     RUNTIME.with_borrow_mut(f)
 }
 
+impl<T> super::RwSignal<T> {
+    /// Returns this signal's write revision without subscribing the caller.
+    /// Every published write advances the revision, including an equal value.
+    /// The counter wraps after `u32::MAX`. A disposed signal returns `None`.
+    pub fn write_revision(&self) -> Option<u32> {
+        write_revision(self.data.node.get())
+    }
+}
+
+#[inline(never)]
+fn write_revision(id: NodeId) -> Option<u32> {
+    with_runtime(|runtime| runtime.version_of(id))
+}
+
 /// Creates the thread's runtime, when it does not exist yet.
 #[inline(never)]
 pub(crate) fn init() {

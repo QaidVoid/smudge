@@ -12,37 +12,85 @@ fn revealing_a_caret_in_a_cut_rtl_label_uses_the_painted_edge() {
     TextSystem::bundled_only().install();
     let style = TextStyle::default();
     let text = "שלום\nעוד";
-    let mut layout = TextLayout::new(text, &style, None);
-    layout.truncate(text, Some(1), None, &style);
-    let (_, cut) = layout.last_cut().expect("the first row is cut");
-    let runs = text_runs(
-        &layout.layout,
+    for width in [None, Some(120.0)] {
+        let mut layout = TextLayout::new(text, &style, None);
+        layout.truncate(text, Some(1), None, &style);
+        let caret = |offset, upstream| {
+            super::caret_in(&layout.layout, offset, upstream, width, layout.last_cut())
+        };
+        let start = caret(0, false);
+        let inside = caret('ש'.len_utf8(), false);
+        let hidden = caret(text.len(), true);
+        if let Some(width) = width {
+            crate::layout::break_rtl(&mut layout.layout, None, width);
+        }
+        let (_, cut) = layout.last_cut().expect("the first row is cut");
+        let runs = text_runs(
+            &layout.layout,
+            text,
+            Point::default(),
+            Some(Hidden {
+                kept_lines: 1,
+                cut: Some(cut),
+            }),
+            &[],
+        );
+        let visible = &runs[0];
+        assert!((start.x0 - visible.bounds.x1).abs() < 0.01);
+        assert!(
+            start.y0 < visible.bounds.y1,
+            "the reading start is on the first row"
+        );
+
+        let after_first_glyph = visible.bounds.x1 - visible.character_widths[0];
+        assert!((inside.x0 - after_first_glyph).abs() < 0.01);
+
+        assert!((hidden.x0 - visible.bounds.x0).abs() < 0.01);
+        assert!(
+            hidden.y1 <= visible.bounds.y1,
+            "reveal stays on the visible row"
+        );
+    }
+}
+
+#[test]
+fn revealing_a_wrapped_rtl_caret_preserves_drag_hits_and_wrap_affinity() {
+    use super::{Nav, RichNav, drag_hit};
+    use crate::layout::{RichLayout, RichLayoutOptions};
+    use crate::{TextStyle, TextSystem};
+    use smudge_core::geometry::Point;
+    use smudge_core::style::WritingDirection;
+    use std::cell::RefCell;
+
+    TextSystem::bundled_only().install();
+    let text = "שלום   עולם";
+    let layout = RichLayout::new(
         text,
-        Point::default(),
-        Some(Hidden {
-            kept_lines: 1,
-            cut: Some(cut),
-        }),
-        &[],
+        &TextStyle::default(),
+        &[(0..text.len(), Default::default())],
+        Some(48.0),
+        RichLayoutOptions {
+            direction: WritingDirection::RightToLeft,
+            ..Default::default()
+        },
     );
-    let visible = &runs[0];
-    let start = super::label_caret(&layout, 0, false);
-    assert!((start.x0 - visible.bounds.x1).abs() < 0.01);
-    assert!(
-        start.y0 < visible.bounds.y1,
-        "the reading start is on the first row"
-    );
-
-    let after_first_glyph = visible.bounds.x1 - visible.character_widths[0];
-    let inside = super::label_caret(&layout, 'ש'.len_utf8(), false);
-    assert!((inside.x0 - after_first_glyph).abs() < 0.01);
-
-    let hidden = super::label_caret(&layout, text.len(), true);
-    assert!((hidden.x0 - visible.bounds.x0).abs() < 0.01);
-    assert!(
-        hidden.y1 <= visible.bounds.y1,
-        "reveal stays on the visible row"
-    );
+    let shared = Rc::new(RefCell::new(Some(layout)));
+    let nav = RichNav(Rc::new(RefCell::new(Some(shared))));
+    let hit = drag_hit(nav.0.clone(), ());
+    let point = Point { x: 15.0, y: 6.0 };
+    let before = hit(point).unwrap().at;
+    let boundary = "שלום   ".len();
+    let previous = nav.caret(boundary, true, Some(120.0)).unwrap();
+    let next = nav.caret(boundary, false, Some(120.0)).unwrap();
+    assert_eq!(hit(point).unwrap().at, before);
+    assert!(previous.y0 < next.y0);
+    assert!((next.x0 - 120.0).abs() < 0.01);
+    let runs = nav
+        .with(|rich| crate::a11y::text_runs(&rich.layout, text, Point::default(), None, &[]))
+        .unwrap();
+    let first = &runs[0];
+    assert_eq!(first.text, &text[..boundary]);
+    assert!((previous.x0 - (120.0 - first.bounds.width())).abs() < 0.01);
 }
 
 /// An end in the block of `key` at `offset`.
@@ -285,4 +333,114 @@ fn appending_from_a_lazy_snapshot_iterator_keeps_reads_available() {
     keys.extend((0..2).map(|at| snapshot.to_vec()[at] + 1));
     assert_eq!(snapshot.to_vec(), [10, 20]);
     assert_eq!(keys.to_vec(), [10, 20, 11, 21]);
+}
+
+#[test]
+fn escape_preserves_empty_selection_gestures_and_clearing_or_withdrawal_cancels_mounts() {
+    use crate::{SelectableExt, TextSystem, label, selection_scope_revealing};
+    use smudge_core::element::show;
+    use smudge_core::geometry::Point;
+    use smudge_core::input::{Handled, Key, Modifiers};
+    use smudge_core::reactive::{RwSignal, prelude::*};
+    use smudge_core::style::{Overflow, px};
+    use smudge_core::widget::panel;
+    use std::cell::Cell;
+
+    TextSystem::bundled_only().install();
+    for action in [
+        "offscreen",
+        "mounted",
+        "clear",
+        "mounted-clear",
+        "remove",
+        "hide",
+    ] {
+        let shown = RwSignal::new(true);
+        let mounted = shown.clone();
+        let hidden = RwSignal::new(false);
+        let hide = hidden.clone();
+        let last = RwSignal::new(action.starts_with("mounted"));
+        let last_row = last.clone();
+        let mount_last = last.clone();
+        let escaped = Rc::new(Cell::new(false));
+        let bubble = escaped.clone();
+        let mounts = Rc::new(Cell::new(0));
+        let calls = mounts.clone();
+        let offset = Rc::new(Cell::new(0.0));
+        let write = offset.clone();
+        let mut view = smudge_test::Harness::new(200.0, 80.0, 1.0, move || {
+            show(
+                move || mounted.get(),
+                move || {
+                    let calls = calls.clone();
+                    let last_row = last_row.clone();
+                    let write = write.clone();
+                    let hide = hide.clone();
+                    let mount_last = mount_last.clone();
+                    selection_scope_revealing(
+                        || Rc::from([0u32, 1]),
+                        u32::to_string,
+                        move |_| {
+                            calls.set(calls.get() + 1);
+                            mount_last.set(true);
+                            true
+                        },
+                        None,
+                        move || {
+                            let last_row = last_row.clone();
+                            let write = write.clone();
+                            panel()
+                                .column()
+                                .height(px(80.0))
+                                .overflow(Overflow::Scroll)
+                                .on_reveal(move |p| write.set(p.y))
+                                .child(label("0").selectable(0u32))
+                                .child(panel().height(px(300.0)).shrink(0.0))
+                                .child(show(move || last_row.get(), || label("1").selectable(1u32)))
+                        },
+                    )
+                    .hidden(move || hide.get())
+                },
+            )
+            .on_key(move |event| {
+                if event.key == Key::Escape && event.pressed {
+                    bubble.set(true);
+                }
+                Handled::No
+            })
+        });
+        view.settle();
+        view.click(Point { x: 1.0, y: 8.0 });
+        view.settle();
+        assert!(view.app().focused().is_some());
+        view.press_key_with(
+            Key::End,
+            Modifiers {
+                control: true,
+                shift: !matches!(action, "offscreen" | "mounted"),
+                ..Default::default()
+            },
+        );
+        match action {
+            "clear" | "mounted-clear" | "offscreen" | "mounted" => view.press_key(Key::Escape),
+            "remove" => shown.set(false),
+            _ => hidden.set(true),
+        }
+        view.settle();
+        assert_eq!(
+            escaped.get(),
+            matches!(action, "offscreen" | "mounted"),
+            "{action}"
+        );
+        assert_eq!(mounts.get(), usize::from(action == "offscreen"), "{action}");
+        if matches!(action, "offscreen" | "mounted") {
+            assert!(offset.get() > 220.0, "{action}");
+            continue;
+        }
+        hidden.set(false);
+        shown.set(true);
+        last.set(true);
+        view.settle();
+        assert_eq!(offset.get(), 0.0, "{action}");
+    }
 }

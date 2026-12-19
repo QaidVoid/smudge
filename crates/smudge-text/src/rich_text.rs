@@ -33,8 +33,8 @@ use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Widget};
 use smudge_core::window::Cursor;
 
 use crate::a11y::{projected_text_runs, scope_range, scope_selection};
-use crate::glyphs::rich_glyph_runs;
-use crate::label::wrap_width;
+use crate::glyphs::{include_edges, include_positioned_ink, rich_glyph_runs};
+use crate::label::{rtl_line_shift, wrap_width};
 use crate::layout::{RichLayout, RichLayoutOptions, SpanFont, break_rtl, caret_rect};
 use crate::style::TextStyle;
 use crate::system::TextSystem;
@@ -760,6 +760,123 @@ impl RichText {
     }
 }
 
+impl RichText {
+    /// Creates a measured reveal query for the styled span containing a source byte.
+    /// The query reads the byte at delivery, so edits can move its destination.
+    /// On the byte's line, the content-relative bounds include the span's
+    /// horizontal advance and estimated ink across positioned font runs. The
+    /// query reads outline metrics, color layers or clip boxes, and strike
+    /// dimensions at the current window scale. Resampling margins, transparent
+    /// pixels and renderer fallback can affect how closely these estimates
+    /// fit the visible glyph.
+    /// The bounds also include ascent and descent unless the combined vertical box
+    /// exceeds the available scroll height. In that case the query uses the
+    /// ink height. Glyphs with unavailable bounds still contribute their run's
+    /// ascent and descent, even when the run has zero advance.
+    /// A cluster spanning a style boundary supplies the line. Only glyph runs
+    /// belonging to the requested source span on that line contribute bounds.
+    /// A span with no run there has no bounds. Extra line spacing is excluded.
+    /// Bytes in image descriptions, bytes outside the paragraph and text awaiting
+    /// measurement have no bounds. Returning no byte skips the reveal.
+    ///
+    /// # Panics
+    ///
+    /// A panic from the byte callback propagates when the query runs.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::rc::Rc;
+    /// use smudge_core::element::RevealOrder;
+    /// use smudge_text::{RichText, Span, rich_text};
+    ///
+    /// let text = rich_text(Rc::from([Span::link("¹", || {})]));
+    /// let marker = text.reveal_measured(|| {
+    ///     Some((RevealOrder::now(), RichText::text_run_bounds(|| Some(0))))
+    /// });
+    /// ```
+    pub fn text_run_bounds(
+        byte: impl Fn() -> Option<usize>,
+    ) -> impl Fn(&Self, f32) -> Option<Rect> {
+        let coords = RefCell::new(Vec::new());
+        move |text, height| {
+            let byte = byte()?;
+            let span = text.ranges.partition_point(|range| range.end <= byte);
+            if text.spans.get(span)?.image.is_some() {
+                return None;
+            }
+            text.layout.borrow().as_ref()?.text_run_bounds(
+                byte,
+                u32::try_from(span).ok()?,
+                height,
+                text.content_width.get().filter(|width| {
+                    text.direction == WritingDirection::RightToLeft
+                        && text.aligned_width.get() != Some(*width)
+                }),
+                &mut coords.borrow_mut(),
+            )
+        }
+    }
+}
+
+impl RichLayout {
+    /// Bounds of the source span’s glyph runs on the line containing the byte.
+    pub(crate) fn text_run_bounds(
+        &self,
+        byte: usize,
+        span: u32,
+        height: f32,
+        rtl_width: Option<f32>,
+        coords: &mut Vec<skrifa::instance::NormalizedCoord>,
+    ) -> Option<Rect> {
+        if byte >= self.source_offset(self.layout.text_len()) {
+            return None;
+        }
+        let index = self.shaped_offset(byte + 1).checked_sub(1)?;
+        let cluster = parley::layout::Cluster::from_byte_index(&self.layout, index)?;
+        let source = cluster.text_range();
+        if !(self.source_offset(source.start)..self.source_offset(source.end)).contains(&byte) {
+            return None;
+        }
+        let line = cluster.line();
+        let mut bounds = None;
+        let mut ink = None;
+        for item in line.items() {
+            let parley::PositionedLayoutItem::GlyphRun(run) = item else {
+                continue;
+            };
+            if run.style().brush != span {
+                continue;
+            }
+            let font = run.run().font_metrics();
+            let advance = Rect::new(
+                run.offset(),
+                run.baseline() - font.ascent,
+                run.offset() + run.advance(),
+                run.baseline() + font.descent,
+            );
+            bounds = Some(bounds.map_or(advance, |bounds| include_edges(bounds, advance)));
+            include_positioned_ink(&run, coords, advance, &mut ink);
+        }
+        let mut bounds = bounds?;
+        if let Some(ink) = ink {
+            bounds = include_edges(bounds, ink);
+            if bounds.height() > height {
+                bounds.y0 = ink.y0;
+                bounds.y1 = ink.y1;
+            }
+        }
+        if let Some(width) = rtl_width
+            && self.layout.is_rtl()
+        {
+            let shift = rtl_line_shift(line.metrics(), width);
+            bounds.x0 += shift;
+            bounds.x1 += shift;
+        }
+        Some(bounds)
+    }
+}
+
 impl Widget for RichText {
     fn measured_parts(&self) -> &'static [Part] {
         &[Part::Code]
@@ -808,13 +925,16 @@ impl Widget for RichText {
         if !content.is_empty()
             && let Some(reveal) = &self.reveal
         {
-            reveal.measured();
+            reveal.measured(content.width());
         }
     }
 
     fn writing_direction_changed(&mut self, direction: WritingDirection) {
         if self.direction != direction {
             self.direction = direction;
+            if let Some(reveal) = &self.reveal {
+                reveal.set_direction(direction);
+            }
             self.invalidate_layout();
         }
     }
@@ -945,7 +1065,7 @@ impl Widget for RichText {
             return;
         };
         if let Some(reveal) = &self.reveal {
-            reveal.painted();
+            reveal.painted(cx.content.width());
         }
         let base = cx.text().color;
         let origin = cx.content.origin();
@@ -1507,6 +1627,7 @@ pub(crate) fn share_layout(
     rich: &mut RichText,
     (sink, reveal): (LayoutSink, crate::selection::BlockReveal),
 ) -> Dirty {
+    reveal.set_direction(rich.direction);
     rich.reveal = Some(reveal);
     *sink.borrow_mut() = Some(Rc::clone(&rich.layout));
     Dirty::Clean

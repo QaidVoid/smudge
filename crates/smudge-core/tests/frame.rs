@@ -763,3 +763,391 @@ fn a_scroll_frame_repaints_no_node_but_rebuilds_the_list() {
         "the list carries the new offset, so renderers move the content"
     );
 }
+
+#[cfg(not(debug_assertions))]
+#[test]
+fn ordinary_reveal_follows_the_last_layout_write_across_the_round_limit() {
+    use smudge_core::style::Overflow;
+
+    let height = RwSignal::new(120.0);
+    let read = height.clone();
+    let write = height.clone();
+    let request = RwSignal::new(None);
+    let target = request.clone();
+    let offset = Rc::new(Cell::new(0.0));
+    let scrolled = offset.clone();
+    let mut config = config(RepaintMode::Damage);
+    config.viewport.height = 120.0;
+    let mut app = App::new(config, || {
+        panel()
+            .column()
+            .overflow(Overflow::Scroll)
+            .on_reveal(move |p| scrolled.set(p.y))
+            .child(
+                panel()
+                    .height(move || px(read.get()))
+                    .shrink(0.0)
+                    .on_layout(move |r| {
+                        if (121.0..145.0).contains(&r.height()) {
+                            write.set(r.height() + 1.0);
+                        }
+                    }),
+            )
+            .child(
+                panel()
+                    .height(px(10.0))
+                    .shrink(0.0)
+                    .reveal(move || target.get()),
+            )
+    });
+    app.frame();
+    height.set(121.0);
+    request.set(Some(Rect::new(0.0, 0.0, 10.0, 10.0)));
+    app.frame();
+    assert_eq!(app.stats().flush_rounds, 16);
+    for _ in 0..8 {
+        app.frame();
+        if app.stats().flush_rounds < 16 {
+            break;
+        }
+    }
+    assert_eq!(height.get(), 145.0);
+    assert_eq!(offset.get(), 35.0);
+    assert!(!app.needs_frame());
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+fn ordinary_reveal_scrolls_before_paint_at_the_round_limit() {
+    use smudge_core::style::Overflow;
+
+    for mixed in [false, true] {
+        let count = RwSignal::new(0);
+        let read = count.clone();
+        let write = count.clone();
+        let target = count.clone();
+        let measured = count.clone();
+        let offset = Rc::new(Cell::new(0.0));
+        let scrolled = offset.clone();
+        let mut config = config(RepaintMode::Damage);
+        config.viewport.height = 120.0;
+        let mut app = App::new(config, || {
+            panel()
+                .column()
+                .overflow(Overflow::Scroll)
+                .on_reveal(move |p| scrolled.set(p.y))
+                .child(
+                    Element::new(Writer(Rc::new(move |n| write.set(n))))
+                        .height(px(700.0))
+                        .shrink(0.0)
+                        .bind(
+                            WriterKey,
+                            move || read.get(),
+                            |writer, n| {
+                                if (1..16).contains(&n) {
+                                    (writer.0)(n + 1);
+                                }
+                                Dirty::Paint
+                            },
+                        )
+                        .reveal(move || {
+                            (target.get() == 16).then_some(Rect::new(0.0, 680.0, 8.0, 700.0))
+                        })
+                        .reveal_measured(move || {
+                            (mixed && measured.get() == 16).then(|| {
+                                (smudge_core::element::RevealOrder::now(), |_: &Writer, _| {
+                                    None
+                                })
+                            })
+                        }),
+                )
+        });
+        app.frame();
+        count.set(1);
+        app.frame();
+        assert_eq!(app.stats().flush_rounds, 16);
+        assert_eq!(offset.get(), if mixed { 0.0 } else { 580.0 });
+        app.frame();
+        assert_eq!(offset.get(), 580.0);
+    }
+}
+
+#[test]
+fn a_late_rejection_settles_focus_before_delivering_the_live_fallback() {
+    use smudge_core::element::{FocusTarget, RevealOrder};
+    use smudge_core::reactive::Owner;
+
+    for end in 1..=15 {
+        let count = RwSignal::new(0);
+        let read = count.clone();
+        let write = count.clone();
+        let owner = Cell::new(None);
+        let target = FocusTarget::default();
+        let mut app = App::new(config(RepaintMode::Damage), || {
+            owner.set(Owner::current());
+            let writer = Writer(Rc::new(move |n| {
+                if (1..end).contains(&n) {
+                    write.set(n + 1);
+                }
+            }));
+            panel()
+                .child(panel().hidden(true).focusable().focus_target(&target))
+                .child(Element::new(writer).bind(
+                    WriterKey,
+                    move || read.get(),
+                    |writer, n| {
+                        (writer.0)(n);
+                        Dirty::Paint
+                    },
+                ))
+        });
+        app.frame();
+        let called = Rc::new(Cell::new(false));
+        let live = called.clone();
+        count.set(1);
+        owner.take().unwrap().with(|| {
+            RevealOrder::now().prepare(None, move || {
+                live.set(true);
+                true
+            });
+            RevealOrder::now().prepare(None, move || {
+                target.request_focus(None);
+                false
+            });
+        });
+        app.frame();
+        assert!(called.get(), "fallback was skipped with end={end}");
+        assert!(!app.stats().layout_ran);
+        assert!(!app.needs_frame());
+    }
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+fn a_rejection_that_replaces_itself_yields_and_wakes_at_the_round_limit() {
+    use smudge_core::element::RevealOrder;
+
+    fn submit(calls: Rc<Cell<u32>>) {
+        RevealOrder::now().prepare(None, move || {
+            calls.set(calls.get() + 1);
+            if calls.get() < 20 {
+                submit(calls.clone());
+            }
+            false
+        });
+    }
+
+    let calls = Rc::new(Cell::new(0));
+    let mut app = App::new(config(RepaintMode::Damage), || {
+        submit(calls.clone());
+        panel()
+    });
+    let wakes = Rc::new(Cell::new(0));
+    let wake = wakes.clone();
+    app.set_wake_callback(move || wake.set(wake.get() + 1));
+    app.frame();
+    assert_eq!(app.stats().flush_rounds, 16);
+    assert!((1..20).contains(&calls.get()));
+    assert_eq!(wakes.get(), 1);
+    assert!(app.needs_frame());
+    for _ in 0..20 {
+        if !app.needs_frame() {
+            break;
+        }
+        app.frame();
+    }
+    assert_eq!(calls.get(), 20);
+    assert!(!app.needs_frame());
+}
+
+#[test]
+fn a_layout_submitted_reveal_batch_drains_before_paint() {
+    use smudge_core::element::{FocusTarget, RevealOrder};
+    use smudge_core::reactive::Owner;
+
+    let height = RwSignal::new(10.0);
+    let read = height.clone();
+    let hidden = FocusTarget::default();
+    let calls = Rc::new(Cell::new(0));
+    let rejected = calls.clone();
+    let fallback = RwSignal::new(false);
+    let accepted = fallback.clone();
+    let owner = Cell::new(None);
+    let mut app = App::new(config(RepaintMode::Damage), || {
+        owner.set(Owner::current());
+        panel()
+            .column()
+            .child(panel().hidden(true).focusable().focus_target(&hidden))
+            .child(
+                panel()
+                    .height(move || px(read.get()))
+                    .on_layout(move |rect| {
+                        if rect.height() > 15.0 {
+                            let accepted = accepted.clone();
+                            RevealOrder::now().prepare(None, move || {
+                                accepted.set(true);
+                                true
+                            });
+                            for _ in 0..100 {
+                                let hidden = hidden.clone();
+                                let rejected = rejected.clone();
+                                RevealOrder::now().prepare(None, move || {
+                                    rejected.set(rejected.get() + 1);
+                                    hidden.request_focus(None);
+                                    false
+                                });
+                            }
+                        }
+                    }),
+            )
+            .background(move || {
+                if fallback.get() {
+                    Color::BLACK
+                } else {
+                    Color::WHITE
+                }
+                .into()
+            })
+    });
+    app.frame();
+    owner.take().unwrap().with(|| {
+        RevealOrder::now().prepare(None, move || {
+            height.set(25.0);
+            false
+        })
+    });
+    let output = app.frame();
+    assert_eq!(calls.get(), 100);
+    assert!(output.list.items().iter().any(|item| matches!(item,
+        DisplayItem::Op(PaintOp::FillRect { color, .. }) if *color == Color::BLACK)));
+    assert!(!app.needs_frame());
+}
+
+#[test]
+fn layout_replacing_a_rejected_reveal_obeys_the_round_cap() {
+    use smudge_core::element::RevealOrder;
+
+    let height = RwSignal::new(10.0);
+    let read = height.clone();
+    let calls = Rc::new(Cell::new(0));
+    let seen = calls.clone();
+    let mut app = App::new(config(RepaintMode::Damage), || {
+        panel().column().child(
+            panel()
+                .shrink(0.0)
+                .height(move || px(read.get()))
+                .on_layout(move |_| {
+                    let seen = seen.clone();
+                    let write = height.clone();
+                    RevealOrder::now().prepare(None, move || {
+                        seen.set(seen.get() + 1);
+                        if seen.get() < 100 {
+                            write.set(10.0 + seen.get() as f32);
+                        }
+                        false
+                    });
+                }),
+        )
+    });
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        app.frame();
+    }));
+    assert!((1..100).contains(&calls.get()));
+    if cfg!(debug_assertions) {
+        let panic = result.expect_err("a self-replacing reveal reaches the round cap");
+        assert!(
+            panic
+                .downcast_ref::<String>()
+                .is_some_and(|s| s.contains("did not settle"))
+        );
+    } else {
+        result.unwrap();
+        assert!(app.needs_frame());
+        for _ in 0..100 {
+            if !app.needs_frame() {
+                break;
+            }
+            app.frame();
+        }
+        assert_eq!(calls.get(), 100);
+        assert!(!app.needs_frame());
+    }
+}
+
+#[test]
+fn rejected_routes_drain_their_reserved_queries_before_paint() {
+    use smudge_core::element::RevealOrder;
+    use smudge_core::reactive::Owner;
+
+    let owner = Cell::new(None);
+    let request = RwSignal::new(None);
+    let read = request.clone();
+    let queries = Rc::new(Cell::new(0));
+    let seen = queries.clone();
+    let mut app = App::new(config(RepaintMode::Damage), || {
+        owner.set(Owner::current());
+        panel().reveal_measured(move || {
+            let order = read.get()?;
+            let seen = seen.clone();
+            Some((order, move |_: &Panel, _| {
+                seen.set(seen.get() + 1);
+                None
+            }))
+        })
+    });
+    app.frame();
+    let live = Rc::new(Cell::new(false));
+    let accepted = live.clone();
+    owner.take().unwrap().with(|| {
+        RevealOrder::now().prepare(None, move || {
+            accepted.set(true);
+            true
+        });
+        for _ in 0..100 {
+            let order = RevealOrder::now();
+            let request = request.clone();
+            RevealOrder::now().prepare(None, move || {
+                request.set(Some(order.clone()));
+                false
+            });
+        }
+    });
+    app.frame();
+    assert_eq!(queries.get(), 100);
+    assert!(live.get());
+    assert!(!app.stats().layout_ran);
+    assert!(!app.needs_frame());
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+fn a_measured_query_that_posts_a_fresh_activation_obeys_the_round_limit() {
+    use smudge_core::element::RevealOrder;
+
+    let count = RwSignal::new(0);
+    let updates = count.clone();
+    let mut app = App::new(config(RepaintMode::Damage), || {
+        panel().reveal_measured(move || {
+            let n = updates.get();
+            let next = updates.clone();
+            (n < 20).then(|| {
+                (RevealOrder::now(), move |_: &Panel, _| {
+                    next.set(n + 1);
+                    None
+                })
+            })
+        })
+    });
+    app.frame();
+    assert_eq!(app.stats().flush_rounds, 16);
+    assert!((1..20).contains(&count.get()));
+    assert!(app.needs_frame());
+    for _ in 0..20 {
+        if !app.needs_frame() {
+            break;
+        }
+        app.frame();
+    }
+    assert_eq!(count.get(), 20);
+    assert!(!app.needs_frame());
+}

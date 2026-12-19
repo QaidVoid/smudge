@@ -678,6 +678,119 @@ fn scrolled_tree() -> (WidgetTree, WidgetId, WidgetId, WidgetId, WidgetId) {
 }
 
 #[test]
+fn overlay_scroll_range_tracks_flowing_content_once_per_live_layout() {
+    use crate::reactive::{provide_context, use_context};
+    use crate::tree::overlay::{Layer, Opening, Placement};
+
+    struct ReportRange(Option<usize>);
+    impl Widget for ReportRange {
+        fn scroll_range_child_limit(&self) -> Option<usize> {
+            self.0
+        }
+
+        fn scroll_end_laid_out(&self, end: Point) -> Option<Point> {
+            use_context::<Rc<RefCell<Vec<Point>>>>()
+                .expect("the range callback runs in the live overlay owner")
+                .borrow_mut()
+                .push(end);
+            None
+        }
+
+        fn paint(&self, _cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {}
+    }
+
+    let mut tree = WidgetTree::new();
+    let root = tree.insert(None, Box::new(Empty), Style::default());
+    let open = tree.owner(root).unwrap().with(|| RwSignal::new(true));
+    let view = tree.insert_overlay(
+        root,
+        None,
+        Box::new(ReportRange(Some(usize::MAX))),
+        fixed(80.0, 40.0),
+        Opening {
+            placement: Placement::TopLeft,
+            open,
+            passes_pointer: false,
+            layer: Layer::Popup,
+        },
+    );
+    let ends = Rc::new(RefCell::new(Vec::<Point>::new()));
+    let owner = tree.owner(view).unwrap().clone();
+    owner.with(|| provide_context(ends.clone()));
+    tree.nodes[view].handlers.on_reveal = Some(Box::new(|_| {}));
+    let child = tree.insert(Some(view), Box::new(ReportRange(None)), fixed(80.0, 100.0));
+    tree.nodes[child].handlers.on_reveal = Some(Box::new(|_| {}));
+
+    tree.layout(SCROLL_VIEWPORT);
+    assert_eq!(*ends.borrow(), [Point { x: 0.0, y: 60.0 }]);
+
+    tree.set_scroll_offset(view, Point { x: 0.0, y: 10.0 });
+    tree.set_overlay_placement(view, Placement::BottomLeft);
+    assert_eq!(ends.borrow().len(), 1);
+
+    tree.apply_layout(child, |layout| layout.height = Length::px(140.0));
+    tree.layout(SCROLL_VIEWPORT);
+    assert_eq!(
+        *ends.borrow(),
+        [Point { x: 0.0, y: 60.0 }, Point { x: 0.0, y: 100.0 }]
+    );
+    tree.mark(view, Dirty::Paint);
+    assert!(!tree.layout(SCROLL_VIEWPORT));
+    assert_eq!(ends.borrow().len(), 2);
+
+    owner.cleanup();
+    tree.mark(root, Dirty::Layout);
+    assert!(tree.layout(SCROLL_VIEWPORT));
+    assert_eq!(ends.borrow().len(), 2);
+}
+
+#[test]
+fn scroll_hooks_read_the_context_of_the_widgets_owner() {
+    use crate::reactive::{provide_context, use_context};
+
+    #[derive(Clone, Default)]
+    struct Seen(Rc<Cell<bool>>, Rc<Cell<f32>>);
+    struct Sideways;
+    impl Widget for Sideways {
+        fn scroll_axes(&self) -> (bool, bool) {
+            let seen = use_context::<Seen>();
+            if let Some(Seen(asked, _)) = &seen {
+                asked.set(true);
+            }
+            (seen.is_none(), true)
+        }
+
+        fn follow_pinned(&self, offset: f32) {
+            if let Some(Seen(_, pinned)) = use_context::<Seen>() {
+                pinned.set(offset);
+            }
+        }
+
+        fn paint(&self, _cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {}
+    }
+
+    let mut tree = WidgetTree::new();
+    let root = tree.insert(None, Box::new(Empty), Style::default());
+    let view = tree.insert(Some(root), Box::new(Sideways), fixed(80.0, 40.0));
+    tree.insert(Some(view), Box::new(Empty), fixed(200.0, 100.0));
+    let seen = Seen::default();
+    let owner = tree.owner(view).unwrap().clone();
+    let pin = owner.with(|| {
+        provide_context(seen.clone());
+        RwSignal::new(true)
+    });
+    tree.set_follow(view, pin);
+    tree.layout(SCROLL_VIEWPORT);
+
+    assert!(seen.0.get());
+    assert_eq!(seen.1.get(), 60.0);
+    assert_eq!(
+        tree.scroll_end_offset(view),
+        Some(Point { x: 0.0, y: 60.0 })
+    );
+}
+
+#[test]
 fn a_scroll_offset_moves_flowing_children_without_running_layout() {
     let (mut tree, _, scrolled, flowing, absolute) = scrolled_tree();
     let runs = tree.layout_runs();

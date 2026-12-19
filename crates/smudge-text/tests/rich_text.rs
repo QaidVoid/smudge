@@ -1498,3 +1498,163 @@ fn revealing_an_rtl_link_after_reshaping_uses_its_current_alignment() {
     );
     assert!(offset.get() > 250.0);
 }
+
+fn revealed_height(marker: Element<RichText>, width: f32, height: f32, scale: f32) -> f32 {
+    use smudge_core::clipboard::MemoryClipboard;
+    use smudge_core::element::RevealOrder;
+    use smudge_core::style::Overflow;
+
+    let mut harness = Harness::new(width, height, scale, || {
+        panel()
+            .column()
+            .height(px(height))
+            .overflow(Overflow::Scroll)
+            .on_reveal(|_| {})
+            .child(panel().height(px(250.0)).shrink(0.0))
+            .child(marker.shrink(0.0).reveal_measured(|| {
+                Some((RevealOrder::now(), RichText::text_run_bounds(|| Some(0))))
+            }))
+            .child(panel().height(px(200.0)).shrink(0.0))
+    });
+    harness
+        .app()
+        .set_clipboard(Box::new(MemoryClipboard::default()));
+    harness.frame();
+    harness
+        .ink_bounds()
+        .expect("the first frame paints the marker")
+        .height()
+}
+
+#[test]
+fn short_viewport_reveals_the_full_emboldened_superscript() {
+    TextSystem::bundled_only().install();
+    for (text, italic, scale) in [("¹", false, 1.0), ("²³", true, 1.25)] {
+        let visible = |height| {
+            let marker = rich_text(Rc::<[Span]>::from([Span::new(
+                text,
+                SpanStyle {
+                    italic,
+                    monospace: true,
+                    weight: Some(FontWeight::BOLD),
+                    ..Default::default()
+                },
+            )]))
+            .font_size(96.0);
+            revealed_height(marker, 240.0, height, scale)
+        };
+        let full = visible(200.0);
+        let height = ((full + 1.0) / scale).ceil();
+        assert_eq!(visible(height), full, "{text}");
+    }
+}
+
+fn check_curved_marker(text: &'static str, style: SpanStyle) {
+    let mut system = TextSystem::bundled_only();
+    system
+        .register_font(smudge_test::COLR_ALPHA_OVERLAP_FONT)
+        .expect("the test font registers");
+    system.install();
+    let visible = |height| {
+        let marker = rich_text(Rc::from([Span::new(text, style.clone())]))
+            .font_family(smudge_core::style::FontFamily::named(
+                smudge_test::COLR_FAMILY,
+            ))
+            .font_size(512.0);
+        revealed_height(marker, 800.0, height, 1.0)
+    };
+    let full = visible(900.0);
+    assert_eq!(visible(full), full);
+}
+
+#[test]
+fn short_viewport_reveals_the_full_curved_outline() {
+    check_curved_marker("⭐", SpanStyle::default());
+}
+
+#[test]
+fn short_viewport_reveals_the_full_curved_color_layers() {
+    check_curved_marker(
+        "❤",
+        SpanStyle {
+            weight: Some(FontWeight::BOLD),
+            ..Default::default()
+        },
+    );
+}
+
+/// Returns the first frame's horizontal reveal offset and painted ink.
+fn reveal_mono_run(text: &'static str, italic: bool, left: f32, width: f32) -> (f32, Rect) {
+    use smudge_core::clipboard::MemoryClipboard;
+    use smudge_core::element::RevealOrder;
+    use smudge_core::style::{Edges, Overflow};
+
+    let offset = Rc::new(Cell::new(0.0));
+    let applied = Rc::clone(&offset);
+    let mut harness = Harness::new(width, 180.0, 1.0, || {
+        let marker = rich_text(Rc::<[Span]>::from([Span::new(
+            text,
+            SpanStyle {
+                monospace: true,
+                italic,
+                ..Default::default()
+            },
+        )]))
+        .font_size(100.0)
+        .width(px(240.0))
+        .margin_edges(Edges {
+            left,
+            ..Edges::all(0.0)
+        })
+        .reveal_measured(|| Some((RevealOrder::now(), RichText::text_run_bounds(|| Some(0)))));
+        panel()
+            .column()
+            .overflow(Overflow::Scroll)
+            .on_reveal(move |point| applied.set(point.x))
+            .child(marker)
+            .child(panel().width(px(480.0)).height(px(1.0)))
+    });
+    harness
+        .app()
+        .set_clipboard(Box::new(MemoryClipboard::default()));
+    harness.frame();
+    (
+        offset.get(),
+        harness.ink_bounds().expect("the marker draws ink"),
+    )
+}
+
+#[test]
+fn visible_slanted_superscript_keeps_its_horizontal_position() {
+    TextSystem::bundled_only().install();
+    let (offset, full) = reveal_mono_run("⁴", true, 2.0, 320.0);
+    assert_eq!(offset, 0.0);
+    assert!(full.x1 <= 64.0);
+    assert_eq!(reveal_mono_run("⁴", true, 2.0, 64.0), (0.0, full));
+}
+
+#[test]
+fn horizontal_reveal_exposes_the_slanted_run_without_overscrolling() {
+    TextSystem::bundled_only().install();
+    const LEFT: f32 = 96.0;
+    for text in [
+        "⁴", "⁰", "¹", "²", "³", "⁵", "⁶", "⁷", "⁸", "⁹", "²³", "A", "4",
+    ] {
+        for italic in [true, false] {
+            let (_, full) = reveal_mono_run(text, italic, LEFT, 320.0);
+            let advance = 60.0 * text.chars().count() as f32;
+            let right = full.x1.max(LEFT + advance);
+            let width = right - LEFT + 3.0;
+            let (offset, ink) = reveal_mono_run(text, italic, LEFT, width);
+            assert!(
+                (offset - (right - width)).abs() <= 1.0,
+                "{text}, italic {italic}, offset {offset}"
+            );
+            assert_eq!(
+                ink,
+                full.translated(Point { x: -offset, y: 0.0 }),
+                "{text}, italic {italic}"
+            );
+        }
+    }
+}

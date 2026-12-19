@@ -976,17 +976,23 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
                 let report_key = item_key.clone();
                 let report_signal = reported.clone();
                 let report_cell = Rc::clone(&pending);
-                let report = move |height: f32| {
+                let report = move |height: Option<f32>| {
+                    let Some(height) = height else {
+                        let state = report_state.borrow();
+                        let at = state.index.position(&report_key)?;
+                        return Some(state.index.height(at));
+                    };
                     let height = height.max(0.0);
                     if report_state.borrow().measured.get(&report_key) != Some(&height) {
                         report_cell.borrow_mut().push((report_key.clone(), height));
                         report_signal.update(|count| *count += 1);
                     }
+                    None
                 };
                 // A column stretches the row's content to the list's width,
                 // as any column does with its children.
                 let measured = Element::new(MeasureRow {
-                    report: Rc::new(report),
+                    report: Box::new(report),
                 })
                 .column()
                 .shrink(0.0);
@@ -1287,7 +1293,12 @@ pub fn reorderable_list<T: Clone + 'static, K: Eq + Hash + Clone + 'static, E: I
                 let height = Rc::new(Cell::new(f32::INFINITY));
                 let report_height = Rc::clone(&height);
                 Element::new(MeasureRow {
-                    report: Rc::new(move |measured| report_height.set(measured.max(0.0))),
+                    report: Box::new(move |measured| {
+                        if let Some(measured) = measured {
+                            report_height.set(measured.max(0.0));
+                        }
+                        None
+                    }),
                 })
                 .column()
                 .shrink(0.0)
@@ -1493,13 +1504,17 @@ fn drop_line<K: Eq + Clone + 'static>(
 /// A row wrapper that reports its laid-out height when it paints, the way the
 /// scroll view reports its viewport.
 struct MeasureRow {
-    /// Receives the wrapper's laid-out height.
-    report: Rc<dyn Fn(f32)>,
+    /// Reports a measurement, or reads the indexed height when called without one.
+    report: Box<dyn Fn(Option<f32>) -> Option<f32>>,
 }
 
 impl Widget for MeasureRow {
+    fn indexed_row_height(&self) -> Option<f32> {
+        (self.report)(None)
+    }
+
     fn paint(&self, cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {
-        (self.report)(cx.rect.height());
+        (self.report)(Some(cx.rect.height()));
     }
 }
 

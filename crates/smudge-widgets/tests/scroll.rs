@@ -933,6 +933,63 @@ fn an_append_while_following_shows_the_new_row_in_the_same_frame() {
 }
 
 #[test]
+fn following_publishes_the_grown_end_one_frame_after_showing_it() {
+    let height = RwSignal::new(400.0);
+    let offset = RwSignal::new(0.0);
+    let (read, down) = (height.clone(), offset.clone());
+    let mut harness = Harness::new(180.0, 100.0, 1.0, move || {
+        scroll(panel().height(move || px(read.get())).shrink(0.0))
+            .follow_end(RwSignal::new(true))
+            .offset(down)
+    });
+    harness.settle();
+    assert_eq!(offset.get(), 300.0);
+    height.set(800.0);
+    for expected in [300.0, 700.0] {
+        harness.frame();
+        let bottom = nodes(&mut harness)
+            .into_iter()
+            .find(|node| node.name == "Panel" && node.rect.height() == 800.0)
+            .unwrap()
+            .rect
+            .y1;
+        assert_eq!((bottom, offset.get()), (100.0, expected));
+    }
+}
+
+#[test]
+fn following_a_shorter_viewport_shows_the_end_before_publishing_it() {
+    let mut offsets = Vec::new();
+    for (viewport, resized, height, final_height) in
+        [(120.0, 100.0, 180.0, 180.0), (100.0, 80.0, 200.0, 250.0)]
+    {
+        let content = RwSignal::new(height);
+        let offset = RwSignal::new(0.0);
+        let (read, down) = (content.clone(), offset.clone());
+        let mut harness = Harness::new(100.0, viewport, 1.0, move || {
+            scroll(panel().height(move || px(read.get())).shrink(0.0))
+                .follow_end(RwSignal::new(true))
+                .offset(down)
+        });
+        harness.settle();
+        if final_height != height {
+            content.set(final_height);
+        }
+        harness.app().set_viewport(Size::new(100.0, resized), 1.0);
+        for _ in 0..2 {
+            harness.frame();
+            let child = nodes(&mut harness)
+                .into_iter()
+                .find(|node| node.name == "Panel" && node.rect.height() == final_height)
+                .unwrap();
+            assert_eq!(child.rect.y1, resized);
+            offsets.push(offset.get());
+        }
+    }
+    assert_eq!(offsets, [60.0, 80.0, 100.0, 170.0]);
+}
+
+#[test]
 fn scrolling_up_releases_following_and_a_later_append_does_not_move_the_view() {
     let following = RwSignal::new(true);
     let heights = RwSignal::new(vec![60, 61, 62]);
@@ -1743,4 +1800,287 @@ fn content_that_grows_under_a_thumb_drag_keeps_the_view_following() {
     harness.settle();
     assert_eq!(offset.get(), 1900.0, "a move further down keeps the end");
     assert!(following.get(), "and keeps following it");
+}
+
+#[test]
+fn a_measured_reveal_in_a_flowing_sibling_survives_writeback() {
+    use smudge_core::element::RevealOrder;
+
+    let offset = RwSignal::new(0.0);
+    let request = RwSignal::new(None);
+    let hidden = RwSignal::new(false);
+    let (down, read, hide) = (offset.clone(), request.clone(), hidden.clone());
+    let mut harness = Harness::new(180.0, 100.0, 1.0, move || {
+        scroll(panel().height(px(100.0)).shrink(0.0))
+            .offset(down)
+            .child(
+                panel()
+                    .height(px(100.0))
+                    .shrink(0.0)
+                    .hidden(move || hide.get())
+                    .reveal_measured(move || {
+                        Some((read.get()?, |_: &Panel, _| {
+                            Some(Rect::new(0.0, 70.0, 10.0, 80.0))
+                        }))
+                    }),
+            )
+    });
+    let marker_bottom = |harness: &mut Harness| {
+        nodes(harness)
+            .iter()
+            .find(|node| {
+                node.depth == 1
+                    && node.name == "Panel"
+                    && node.rect.size() == Size::new(180.0, 100.0)
+            })
+            .unwrap()
+            .rect
+            .y0
+            + 80.0
+    };
+    harness.frame();
+    harness.settle();
+    assert_eq!(marker_bottom(&mut harness), 180.0);
+    for _ in 0..2 {
+        request.set(Some(RevealOrder::now()));
+        harness.frame();
+        assert_eq!((offset.get(), marker_bottom(&mut harness)), (80.0, 100.0));
+        harness.settle();
+        assert_eq!((offset.get(), marker_bottom(&mut harness)), (80.0, 100.0));
+    }
+    harness.app().set_viewport(Size::new(180.0, 200.0), 1.0);
+    harness.settle();
+    assert_eq!((offset.get(), marker_bottom(&mut harness)), (0.0, 180.0));
+    harness.app().set_viewport(Size::new(180.0, 100.0), 1.0);
+    harness.settle();
+    request.set(Some(RevealOrder::now()));
+    harness.settle();
+    assert_eq!(offset.get(), 80.0);
+    harness.app().set_viewport(Size::new(180.0, 150.0), 1.0);
+    harness.settle();
+    assert_eq!((offset.get(), marker_bottom(&mut harness)), (50.0, 130.0));
+    hidden.set(true);
+    harness.settle();
+    assert_eq!(offset.get(), 0.0, "hiding the sibling removes the overflow");
+}
+
+#[test]
+fn removing_an_autofocused_flowing_sibling_clamps_its_first_frame_offset() {
+    use smudge_core::element::show;
+
+    let mounted = RwSignal::new(true);
+    let offset = RwSignal::new(0.0);
+    let (shown, down) = (mounted.clone(), offset.clone());
+    let mut harness = Harness::new(100.0, 100.0, 1.0, move || {
+        scroll(panel().height(px(100.0)).shrink(0.0))
+            .offset(down)
+            .child(
+                show(
+                    move || shown.get(),
+                    || panel().height(px(40.0)).focusable().autofocus(),
+                )
+                .shrink(0.0),
+            )
+    });
+    harness.frame();
+    assert_eq!(offset.get(), 40.0);
+    mounted.set(false);
+    harness.frame();
+    assert_eq!(offset.get(), 0.0);
+}
+
+#[test]
+fn a_sibling_reveal_survives_a_shrinking_wrapper_and_scrolls_back() {
+    use smudge_core::element::RevealOrder;
+
+    for (old, new, sibling, bottom) in [(200.0, 100.0, 100.0, 80.0), (500.0, 200.0, 300.0, 20.0)] {
+        let wrapper = RwSignal::new(old);
+        let request = RwSignal::new(None);
+        let offset = RwSignal::new(0.0);
+        let (height, show, down) = (wrapper.clone(), request.clone(), offset.clone());
+        let mut harness = Harness::new(100.0, 100.0, 1.0, move || {
+            let read = show.clone();
+            scroll(panel().height(move || px(height.get())).shrink(0.0))
+                .offset(down)
+                .child(
+                    panel()
+                        .height(px(sibling))
+                        .shrink(0.0)
+                        .hidden(move || show.get().is_none())
+                        .reveal_measured(move || {
+                            Some((read.get()?, move |_: &Panel, _| {
+                                Some(Rect::new(0.0, bottom - 10.0, 10.0, bottom))
+                            }))
+                        }),
+                )
+        });
+        harness.settle();
+        wrapper.set(new);
+        request.set(Some(RevealOrder::now()));
+        let revealed = new + bottom - 100.0;
+        harness.frame();
+        assert_eq!(offset.get(), revealed);
+        harness.settle();
+        assert_eq!(offset.get(), revealed);
+        harness.move_to(Point { x: 50.0, y: 50.0 });
+        wheel(&mut harness, -10.0);
+        harness.settle();
+        assert_eq!(offset.get(), revealed - 10.0);
+        offset.set(f32::MAX);
+        harness.settle();
+        assert_eq!(offset.get(), new + sibling - 100.0);
+    }
+}
+
+#[test]
+fn ordinary_scrolling_reaches_a_flowing_sibling_and_clamps_when_it_hides() {
+    let hidden = RwSignal::new(false);
+    let offset = RwSignal::new(0.0);
+    let (hide, down) = (hidden.clone(), offset.clone());
+    let mut harness = Harness::new(100.0, 100.0, 1.0, move || {
+        scroll(panel().height(px(100.0)).shrink(0.0))
+            .offset(down)
+            .child(
+                panel()
+                    .height(px(200.0))
+                    .shrink(0.0)
+                    .hidden(move || hide.get()),
+            )
+            .child(panel().absolute().height(px(500.0)))
+    });
+    harness.settle();
+    harness.click(Point { x: 98.0, y: 90.0 });
+    harness.settle();
+    assert_eq!(offset.get(), 100.0);
+    offset.set(f32::MAX);
+    harness.settle();
+    assert_eq!(offset.get(), 200.0);
+    harness.move_to(Point { x: 50.0, y: 50.0 });
+    wheel(&mut harness, -10.0);
+    assert!(!harness.frame().layout_ran);
+    assert_eq!(harness.settle(), 0);
+    assert_eq!(offset.get(), 190.0);
+    hidden.set(true);
+    harness.settle();
+    assert_eq!(offset.get(), 0.0);
+}
+
+#[test]
+fn ordinary_offset_during_layout_uses_the_previously_painted_range_on_growth() {
+    let height = RwSignal::new(200.0);
+    let offset = RwSignal::new(0.0);
+    let (read, down) = (height.clone(), offset.clone());
+    let mut harness = Harness::new(100.0, 100.0, 1.0, move || {
+        let write = down.clone();
+        scroll(
+            panel()
+                .height(move || px(read.get()))
+                .shrink(0.0)
+                .on_layout(move |rect| {
+                    if rect.height() == 400.0 {
+                        write.set(250.0);
+                    }
+                }),
+        )
+        .offset(down)
+    });
+    harness.settle();
+    height.set(400.0);
+    harness.settle();
+    assert_eq!(offset.get(), 100.0);
+    offset.set(250.0);
+    harness.settle();
+    assert_eq!(offset.get(), 250.0);
+}
+
+#[test]
+fn a_shrink_preserves_an_offset_written_during_paint_until_the_next_frame() {
+    for written in [175.0, 250.0] {
+        let offset = RwSignal::new(250.0);
+        let (write, down) = (offset.clone(), offset.clone());
+        let mut harness = Harness::new(180.0, 100.0, 1.0, move || {
+            smudge_widgets::canvas(move |painter| {
+                if painter.size().height == 300.0 {
+                    write.set(written);
+                    write.set(written);
+                }
+            })
+            .column()
+            .child(scroll(panel().height(px(400.0))).grow(1.0).offset(down))
+        });
+        harness.settle();
+        assert_eq!(offset.get(), 250.0);
+        harness.app().set_viewport(Size::new(180.0, 300.0), 1.0);
+        harness.frame();
+        assert_eq!(offset.get(), written);
+        harness.frame();
+        assert_eq!(offset.get(), 100.0);
+    }
+}
+
+#[test]
+fn a_direct_follow_pin_preserves_the_offset_signal_and_accepts_writes_between_layouts() {
+    let offset = RwSignal::new(0.0);
+    let pin = RwSignal::new(true);
+    let (down, follow) = (offset.clone(), pin.clone());
+    let mut view = Harness::new(100.0, 120.0, 1.0, move || {
+        scroll(panel().height(px(400.0)).shrink(0.0))
+            .follow(follow)
+            .offset(down)
+    });
+    let check = |view: &mut Harness, bottom, signal| {
+        view.frame();
+        for settled in [false, true] {
+            if settled {
+                view.settle();
+            }
+            let content = nodes(view)
+                .into_iter()
+                .find(|node| node.name == "Panel" && node.rect.height() == 400.0)
+                .unwrap();
+            assert_eq!((content.rect.y1, offset.get()), (bottom, signal));
+        }
+    };
+    check(&mut view, 120.0, 0.0);
+    view.app().set_viewport(Size::new(100.0, 100.0), 1.0);
+    check(&mut view, 100.0, 0.0);
+    offset.set(75.0);
+    check(&mut view, 325.0, 75.0);
+    view.app().set_viewport(Size::new(100.0, 120.0), 1.0);
+    check(&mut view, 120.0, 75.0);
+    offset.set(75.0);
+    check(&mut view, 325.0, 75.0);
+    pin.set(false);
+    check(&mut view, 325.0, 75.0);
+    offset.set(100.0);
+    check(&mut view, 300.0, 100.0);
+}
+
+#[test]
+fn a_nested_scroll_range_is_independent_of_the_parent_translation() {
+    let offset = RwSignal::new(60.06173);
+    let down = offset.clone();
+    let outer = RwSignal::new(31.06196);
+    let parent = outer.clone();
+    let mut view = Harness::new(100.0, 86.0, 1.0, move || {
+        let rows = (0..5).fold(column(), |col, _| {
+            col.child(panel().height(px(30.0)).shrink(0.0))
+        });
+        scroll(
+            rows.child(
+                scroll((0..3).fold(column(), |col, _| {
+                    col.child(panel().height(px(20.0)).shrink(0.0))
+                }))
+                .offset(down)
+                .height(px(40.0))
+                .shrink(0.0),
+            ),
+        )
+        .offset(parent)
+    });
+    view.settle();
+    outer.set(104.0);
+    view.settle();
+    assert_eq!(outer.get(), 104.0);
+    assert_eq!(offset.get(), 20.0);
 }

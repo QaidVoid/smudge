@@ -16,10 +16,15 @@ use parley::FontData;
 use parley::PositionedLayoutItem;
 use skrifa::GlyphId;
 use skrifa::MetadataProvider;
-use skrifa::bitmap::{BitmapData, BitmapFormat, BitmapStrikes, Origin};
-use skrifa::color::{ColorGlyphCollection, ColorGlyphFormat};
+use skrifa::bitmap::{BitmapData, BitmapFormat, BitmapGlyph, BitmapStrikes, Origin};
+use skrifa::color::{
+    Brush, ColorGlyphCollection, ColorGlyphFormat, ColorPainter, CompositeMode, Transform,
+};
 use skrifa::instance::{LocationRef, NormalizedCoord, Size};
+use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::raw::TableProvider;
+use skrifa::raw::model::glyph::outline::TransformSink;
+use skrifa::raw::types::{BoundingBox, Point as FontPoint};
 use smudge_core::geometry::{Color, Point, Rect};
 use smudge_core::paint::{EMBOLDEN_MITER_LIMIT, FontBlob, GlyphRun, PositionedGlyph};
 
@@ -482,46 +487,712 @@ impl<'a> ColorExtents<'a> {
         {
             claim(x_min, y_min, x_max, y_max);
         }
-        let all = self.strikes.iter().flatten().flat_map(|table| {
-            let baseline_adjusted =
-                self.baseline_adjusted && table.format() == Some(BitmapFormat::Sbix);
-            table.iter().map(move |strike| (strike, baseline_adjusted))
-        });
-        for (strike, baseline_adjusted) in all {
-            let Some(bitmap) = strike.get(glyph) else {
-                continue;
-            };
-            if !bitmap.ppem_y.is_finite() || bitmap.ppem_y <= 0.0 {
+        for (format, bitmap) in self.bitmaps(glyph) {
+            let rect = self.bitmap_bounds(format, &bitmap, 0.0);
+            claim(rect.x0, rect.y0, rect.x1, rect.y1);
+        }
+    }
+
+    fn bitmaps(&self, glyph: GlyphId) -> impl Iterator<Item = (BitmapFormat, BitmapGlyph<'a>)> {
+        self.strikes.iter().flatten().flat_map(move |table| {
+            let format = table.format();
+            table.iter().filter_map(move |strike| {
+                let b = strike.get(glyph)?;
+                (b.ppem_y > 0.0 && (!matches!(b.data, BitmapData::Mask(_)) || b.ppem_x > 0.0))
+                    .then_some((format?, b))
+            })
+        })
+    }
+
+    /// Damage covers the filter margin on both axes. A reveal at the native
+    /// pixel size needs only the bitmap edges on that axis.
+    fn bitmap_bounds(&self, format: BitmapFormat, bitmap: &BitmapGlyph<'_>, physical: f32) -> Rect {
+        let scale_y = self.size / bitmap.ppem_y;
+        let ppem_x = if matches!(bitmap.data, BitmapData::Mask(_)) {
+            bitmap.ppem_x
+        } else {
+            bitmap.ppem_y
+        };
+        let scale_x = self.size / ppem_x;
+        let (outer_x, outer_y) = if self.baseline_adjusted && format == BitmapFormat::Sbix {
+            (0.0, -self.size / 8.0)
+        } else {
+            (bitmap.bearing_x * self.units, bitmap.bearing_y * self.units)
+        };
+        let left = outer_x + scale_x * bitmap.inner_bearing_x;
+        let mut top = outer_y + scale_y * bitmap.inner_bearing_y;
+        if bitmap.placement_origin == Origin::BottomLeft {
+            top += scale_y * bitmap.height as f32;
+        }
+        let bottom = top - scale_y * bitmap.height as f32;
+        let right = left + scale_x * bitmap.width as f32;
+        let reach_x = if physical == ppem_x {
+            0.0
+        } else {
+            scale_x * 0.5
+        };
+        let reach_y = if physical == bitmap.ppem_y {
+            0.0
+        } else {
+            scale_y * 0.5
+        };
+        Rect::new(
+            left - reach_x,
+            bottom - reach_y,
+            right + reach_x,
+            top + reach_y,
+        )
+    }
+
+    /// Selects by format and physical ppem without sorting or decoding images.
+    fn selected_bitmap(
+        &self,
+        glyph: GlyphId,
+        scale: f32,
+        has_outline: impl FnOnce() -> bool,
+    ) -> Option<Rect> {
+        let physical = self.size * scale;
+        let mut best = None;
+        for (format, bitmap) in self.bitmaps(glyph) {
+            let mask = matches!(bitmap.data, BitmapData::Mask(_));
+            let native = bitmap.ppem_x == physical && bitmap.ppem_y == physical;
+            if !usable_bitmap(format, &bitmap) {
                 continue;
             }
-            let scale_y = self.size / bitmap.ppem_y;
-            let scale_x = if matches!(bitmap.data, BitmapData::Mask(_)) {
-                if !bitmap.ppem_x.is_finite() || bitmap.ppem_x <= 0.0 {
-                    continue;
-                }
-                self.size / bitmap.ppem_x
+            let target = if mask {
+                physical.ceil()
             } else {
-                scale_y
+                (physical * 64.0).round() / 64.0
             };
-            let (outer_x, outer_y) = if baseline_adjusted {
-                (0.0, -self.size / 8.0)
-            } else {
-                (bitmap.bearing_x * self.units, bitmap.bearing_y * self.units)
+            let rank = |ppem: f32| {
+                let value = ppem as i32;
+                (ppem < target, if ppem < target { -value } else { value })
             };
-            let left = outer_x + scale_x * bitmap.inner_bearing_x;
-            let mut top = outer_y + scale_y * bitmap.inner_bearing_y;
-            if bitmap.placement_origin == Origin::BottomLeft {
-                top += scale_y * bitmap.height as f32;
-            }
-            let bottom = top - scale_y * bitmap.height as f32;
-            let right = left + scale_x * bitmap.width as f32;
-            let (reach_x, reach_y) = (scale_x * 0.5, scale_y * 0.5);
-            claim(
-                left - reach_x,
-                bottom - reach_y,
-                right + reach_x,
-                top + reach_y,
+            let key = (
+                mask,
+                !mask && format != BitmapFormat::Sbix,
+                mask && !native,
+                rank(bitmap.ppem_y),
+                if mask {
+                    rank(bitmap.ppem_x)
+                } else {
+                    (false, 0)
+                },
             );
+            if best.as_ref().is_none_or(|(prior, _)| key < *prior) {
+                best = Some((key, self.bitmap_bounds(format, &bitmap, physical)));
+            }
+        }
+        let ((_, _, nonnative_mask, _, _), bounds) = best?;
+        (!(nonnative_mask && has_outline())).then_some(bounds)
+    }
+}
+
+/// Rejects unsupported forms and inconsistent dimensions using only metadata.
+/// PNG chunk checksums and image data are checked during rendering.
+fn usable_bitmap(format: BitmapFormat, bitmap: &BitmapGlyph<'_>) -> bool {
+    let (w, h) = (bitmap.width, bitmap.height);
+    if w == 0 || h == 0 || w > 4096 || h > 4096 {
+        return false;
+    }
+    match &bitmap.data {
+        BitmapData::Mask(mask) => {
+            let row = w * u32::from(mask.bpp);
+            if mask.is_packed {
+                mask.data.len() >= (row * h).div_ceil(8) as usize
+            } else {
+                mask.data.len() == (row.div_ceil(8) * h) as usize
+            }
+        }
+        BitmapData::Bgra(data) => {
+            format != BitmapFormat::Ebdt && data.len() == (w * h * 4) as usize
+        }
+        BitmapData::Png(data) => {
+            format != BitmapFormat::Ebdt
+                && data.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+                && data.get(16..20) == Some(&w.to_be_bytes())
+                && data.get(20..24) == Some(&h.to_be_bytes())
+                && matches!(
+                    data.get(24..33),
+                    Some([8 | 16, 2 | 6, 0, 0, 0 | 1, ..] | [1 | 2 | 4 | 8, 3, 0, 0, 0 | 1, ..])
+                )
+        }
+    }
+}
+
+/// Includes all four edges even when a run's advance is zero.
+pub(crate) fn include_edges(a: Rect, b: Rect) -> Rect {
+    Rect::new(
+        a.x0.min(b.x0),
+        a.y0.min(b.y0),
+        a.x1.max(b.x1),
+        a.y1.max(b.y1),
+    )
+}
+
+/// Bounds along one axis of a cubic, including its interior extrema.
+fn cubic_range(start: f32, first: f32, second: f32, end: f32) -> (f32, f32) {
+    let mut low = start.min(end);
+    let mut high = start.max(end);
+    if first.min(second) < low || first.max(second) > high {
+        let c = first - start;
+        let b = second - first - c;
+        let a = end - second - (second - first) - b;
+        let discriminant = b * b - a * c;
+        if discriminant >= 0.0 {
+            let q = -b - discriminant.sqrt().copysign(b);
+            for t in [q / a, c / q] {
+                if t > 0.0 && t < 1.0 {
+                    let v = start + t * (3.0 * c + t * (3.0 * b + t * a));
+                    low = low.min(v);
+                    high = high.max(v);
+                }
+            }
+        }
+    }
+    (low, high)
+}
+
+/// Measures a closed outline after synthetic weight and slant are applied.
+/// Smooth edges lie within one stroke radius. Only an outer miter can
+/// reach farther, and only at its own join.
+struct OutlineInk {
+    radius: f32,
+    slope: f32,
+    bounds: Rect,
+    start: FontPoint<f32>,
+    at: FontPoint<f32>,
+    first_direction: Option<FontPoint<f32>>,
+    incoming: Option<FontPoint<f32>>,
+}
+
+impl OutlineInk {
+    fn new(radius: f32, slope: f32) -> Self {
+        Self {
+            radius,
+            slope,
+            bounds: NO_POINTS,
+            start: FontPoint::default(),
+            at: FontPoint::default(),
+            first_direction: None,
+            incoming: None,
+        }
+    }
+
+    fn join(&mut self, outgoing: FontPoint<f32>) {
+        let Some(incoming) = self.incoming else {
+            self.first_direction = Some(outgoing);
+            return;
+        };
+        let dot = incoming.x * outgoing.x + incoming.y * outgoing.y;
+        if 1.0 + dot >= 2.0 / EMBOLDEN_MITER_LIMIT.powi(2) {
+            let turn = incoming.x * outgoing.y - incoming.y * outgoing.x;
+            let sum = incoming + outgoing;
+            let tip = self.at
+                + FontPoint::new(sum.y, -sum.x) * (self.radius.copysign(turn) / (1.0 + dot));
+            let x = tip.x + self.slope * tip.y;
+            self.bounds = include_edges(self.bounds, Rect::new(x, tip.y, x, tip.y));
+        }
+    }
+
+    fn segment(&mut self, first: FontPoint<f32>, second: FontPoint<f32>, end: FontPoint<f32>) {
+        let start = self.at;
+        let direction = |from, toward: [FontPoint<f32>; 3]| {
+            let delta = toward.into_iter().find(|p| *p != from)? - from;
+            Some(delta / (delta.x * delta.x + delta.y * delta.y).sqrt())
+        };
+        let Some(outgoing) = direction(start, [first, second, end]) else {
+            return;
+        };
+        self.join(outgoing);
+        self.incoming = direction(end, [second, first, start]).map(|d| -d);
+        self.at = end;
+
+        let x = |p: FontPoint<f32>| p.x + self.slope * p.y;
+        let (left, right) = cubic_range(x(start), x(first), x(second), x(end));
+        let (low, high) = cubic_range(start.y, first.y, second.y, end.y);
+        let dx = self.radius * (1.0 + self.slope * self.slope).sqrt();
+        self.bounds = include_edges(
+            self.bounds,
+            Rect::new(left - dx, low - self.radius, right + dx, high + self.radius),
+        );
+    }
+}
+
+impl OutlinePen for OutlineInk {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.start = FontPoint::new(x, y);
+        self.at = self.start;
+        self.first_direction = None;
+        self.incoming = None;
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        let end = FontPoint::new(x, y);
+        self.segment(self.at, end, end);
+    }
+
+    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+        let control = FontPoint::new(cx, cy);
+        let end = FontPoint::new(x, y);
+        self.segment(
+            self.at + (control - self.at) * (2.0 / 3.0),
+            end + (control - end) * (2.0 / 3.0),
+            end,
+        );
+    }
+
+    fn curve_to(&mut self, cx: f32, cy: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        self.segment(
+            FontPoint::new(cx, cy),
+            FontPoint::new(cx1, cy1),
+            FontPoint::new(x, y),
+        );
+    }
+
+    fn close(&mut self) {
+        self.line_to(self.start.x, self.start.y);
+        if let Some(first) = self.first_direction {
+            self.join(first);
+        }
+    }
+}
+
+/// The traversal pushes at most one clip and one transform per level,
+/// in addition to the initial state and the root clip.
+const PAINT_STACK: usize = skrifa::raw::limits::MAX_RECURSION_DEPTH + 2;
+
+type InkPoint = FontPoint<f32>;
+
+fn cross(a: InkPoint, b: InkPoint) -> f32 {
+    a.x * b.y - a.y * b.x
+}
+
+fn add_point(bounds: &mut Rect, p: InkPoint) {
+    *bounds = include_edges(*bounds, Rect::new(p.x, p.y, p.x, p.y));
+}
+
+const NO_POINTS: Rect = Rect::new(
+    f32::INFINITY,
+    f32::INFINITY,
+    f32::NEG_INFINITY,
+    f32::NEG_INFINITY,
+);
+
+#[derive(Clone, Copy)]
+enum Clip {
+    Box(BoundingBox<f32>),
+    Glyph(GlyphId),
+}
+
+const MAX_CORNERS: usize = PAINT_STACK * 4;
+
+fn box_corners(b: BoundingBox<f32>, transform: Transform) -> [InkPoint; 4] {
+    let point = |x, y| {
+        let (x, y) = transform.transform(x, y);
+        InkPoint::new(x, y)
+    };
+    let mut corners = [
+        point(b.x_min, b.y_min),
+        point(b.x_max, b.y_min),
+        point(b.x_max, b.y_max),
+        point(b.x_min, b.y_max),
+    ];
+    if cross(corners[1] - corners[0], corners[3] - corners[0]) < 0.0 {
+        corners.swap(1, 3);
+    }
+    corners
+}
+
+/// Cuts a counterclockwise convex polygon at the directed edge from a to b.
+fn cut_polygon(points: &mut [InkPoint], count: usize, a: InkPoint, b: InkPoint) -> usize {
+    let side = |p| cross(b - a, p - a);
+    let poly = &mut points[..count];
+    let inside = |p| side(p) > 0.0;
+    let Some(outside) = poly.iter().position(|&p| !inside(p)) else {
+        return count;
+    };
+    poly.rotate_left(outside);
+    let Some(first) = poly.iter().position(|&p| inside(p)) else {
+        return 0;
+    };
+    poly.rotate_left(first);
+    let kept = poly.iter().take_while(|&&p| inside(p)).count();
+    let crossing = |p, q| p + (q - p) * (side(p) / (side(p) - side(q)));
+    let enter = crossing(poly[count - 1], poly[0]);
+    let leave = crossing(poly[kept - 1], poly[kept]);
+    points[kept] = leave;
+    points[kept + 1] = enter;
+    kept + 2
+}
+
+/// The boundary of the intersection consists of outline segments inside the
+/// convex clip and clip edges inside the nonzero winding fill. Their extrema
+/// occur on the clipped segments or at enclosed clip vertices.
+struct ClippedOutline<'a> {
+    corners: &'a [InkPoint],
+    winding: &'a mut [i32],
+    bounds: Rect,
+    start: InkPoint,
+    at: InkPoint,
+}
+
+impl ClippedOutline<'_> {
+    fn line(&mut self, end: InkPoint) {
+        let start = self.at;
+        self.at = end;
+        if start == end {
+            return;
+        }
+        let delta = end - start;
+        let (mut enter, mut leave) = (0.0f32, 1.0f32);
+        let mut previous = self.corners.last().copied().unwrap_or_default();
+        for (&corner, winding) in self.corners.iter().zip(&mut *self.winding) {
+            let side = cross(delta, corner - start);
+            if start.y <= corner.y && end.y > corner.y && side > 0.0 {
+                *winding += 1;
+            } else if end.y <= corner.y && start.y > corner.y && side < 0.0 {
+                *winding -= 1;
+            }
+            let edge = corner - previous;
+            let from = cross(edge, start - previous);
+            let to = cross(edge, end - previous);
+            if from < 0.0 && to < 0.0 {
+                leave = -1.0;
+            } else if from < 0.0 {
+                enter = enter.max(from / (from - to));
+            } else if to < 0.0 {
+                leave = leave.min(from / (from - to));
+            }
+            previous = corner;
+        }
+        if enter <= leave {
+            add_point(&mut self.bounds, start + delta * enter);
+            add_point(&mut self.bounds, start + delta * leave);
+        }
+    }
+}
+
+impl OutlinePen for ClippedOutline<'_> {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.start = InkPoint::new(x, y);
+        self.at = self.start;
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.line(InkPoint::new(x, y));
+    }
+
+    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+        let control = InkPoint::new(cx, cy);
+        let end = InkPoint::new(x, y);
+        let a = self.at + (control - self.at) * (2.0 / 3.0);
+        let b = end + (control - end) * (2.0 / 3.0);
+        self.curve_to(a.x, a.y, b.x, b.y, x, y);
+    }
+
+    fn curve_to(&mut self, cx: f32, cy: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        let start = self.at;
+        let a = InkPoint::new(cx, cy);
+        let b = InkPoint::new(cx1, cy1);
+        let end = InkPoint::new(x, y);
+        if start == a && a == b && b == end {
+            return;
+        }
+        let mut previous = self.corners.last().copied().unwrap_or_default();
+        if self.corners.iter().all(|&corner| {
+            let edge = corner - previous;
+            previous = corner;
+            [start, a, b, end]
+                .iter()
+                .all(|&p| cross(edge, p - corner) >= 0.0)
+        }) {
+            let (left, right) = cubic_range(start.x, a.x, b.x, end.x);
+            let (low, high) = cubic_range(start.y, a.y, b.y, end.y);
+            self.bounds = include_edges(self.bounds, Rect::new(left, low, right, high));
+            self.line(end);
+            return;
+        }
+        let extent = |p: InkPoint| p.x.abs().max(p.y.abs());
+        let bend = extent(start - a * 2.0 + b).max(extent(a - b * 2.0 + end));
+        let steps = (96.0 * bend).sqrt().ceil().clamp(1.0, 256.0) as u32;
+        for step in 1..steps {
+            let t = step as f32 / steps as f32;
+            let u = 1.0 - t;
+            self.line(
+                start * (u * u * u)
+                    + a * (3.0 * u * u * t)
+                    + b * (3.0 * u * t * t)
+                    + end * (t * t * t),
+            );
+        }
+        self.line(end);
+    }
+
+    fn close(&mut self) {
+        self.line(self.start);
+    }
+}
+
+/// Measures the union of clipped fills in slanted, scaled font coordinates.
+struct ColorInk<'a> {
+    outlines: &'a skrifa::OutlineGlyphCollection<'a>,
+    location: LocationRef<'a>,
+    transforms: [Transform; PAINT_STACK],
+    transform: usize,
+    clips: [(Clip, usize); PAINT_STACK],
+    clip: usize,
+    bounds: Rect,
+    missing: bool,
+}
+
+impl<'a> ColorInk<'a> {
+    fn new(
+        outlines: &'a skrifa::OutlineGlyphCollection<'a>,
+        location: LocationRef<'a>,
+        units: f32,
+        slope: f32,
+    ) -> Self {
+        let base = Transform::from_elements([units, 0.0, slope * units, units, 0.0, 0.0]);
+        Self {
+            outlines,
+            location,
+            transforms: [base; PAINT_STACK],
+            transform: 0,
+            clips: [(Clip::Glyph(GlyphId::new(0)), 0); PAINT_STACK],
+            clip: 0,
+            bounds: Rect::default(),
+            missing: false,
+        }
+    }
+
+    fn push_clip(&mut self, clip: Clip) {
+        self.clips[self.clip] = (clip, self.transform);
+        self.clip += 1;
+    }
+
+    fn fill_bounds(&self) -> Option<Rect> {
+        let clips = &self.clips[..self.clip];
+        let mut points = [InkPoint::default(); MAX_CORNERS];
+        let mut count = 0;
+        for &(clip, index) in clips {
+            let Clip::Box(b) = clip else { continue };
+            let corners = box_corners(b, self.transforms[index]);
+            if !corners.iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
+                return None;
+            }
+            if b.x_min >= b.x_max
+                || b.y_min >= b.y_max
+                || cross(corners[1] - corners[0], corners[3] - corners[0]) == 0.0
+            {
+                return Some(Rect::default());
+            }
+            if count == 0 {
+                points[..4].copy_from_slice(&corners);
+                count = 4;
+            } else {
+                for i in 0..4 {
+                    count = cut_polygon(&mut points, count, corners[i], corners[(i + 1) % 4]);
+                    if count < 3 {
+                        return Some(Rect::default());
+                    }
+                }
+            }
+        }
+        let corners = &points[..count];
+        let mut bounds = None;
+        for &(clip, index) in clips {
+            let Clip::Glyph(id) = clip else { continue };
+            let outline = self.outlines.get(id)?;
+            let settings = DrawSettings::unhinted(Size::unscaled(), self.location);
+            let transform = self.transforms[index];
+            let mut winding = [0; MAX_CORNERS];
+            let pen = ClippedOutline {
+                corners,
+                winding: &mut winding[..count],
+                start: InkPoint::default(),
+                at: InkPoint::default(),
+                bounds: NO_POINTS,
+            };
+            let mut pen = TransformSink::new(pen, transform);
+            outline.draw(settings, &mut pen).ok()?;
+            let mut b = pen.into_inner().bounds;
+            for (&corner, &w) in corners.iter().zip(&winding) {
+                if w != 0 {
+                    add_point(&mut b, corner);
+                }
+            }
+            bounds = Some(bounds.map_or(b, |prior: Rect| prior.intersect(b)));
+        }
+        bounds.or_else(|| {
+            let mut b = NO_POINTS;
+            for &p in corners {
+                add_point(&mut b, p);
+            }
+            (!corners.is_empty()).then_some(b)
+        })
+    }
+}
+
+impl ColorPainter for ColorInk<'_> {
+    fn push_transform(&mut self, transform: Transform) {
+        let next = self.transforms[self.transform] * transform;
+        self.missing |= !next.elements().into_iter().all(f32::is_finite);
+        self.transform += 1;
+        self.transforms[self.transform] = next;
+    }
+
+    fn pop_transform(&mut self) {
+        self.transform -= 1;
+    }
+
+    fn push_clip_glyph(&mut self, glyph: GlyphId) {
+        self.push_clip(Clip::Glyph(glyph));
+    }
+
+    fn push_clip_box(&mut self, b: BoundingBox<f32>) {
+        self.push_clip(Clip::Box(b));
+    }
+
+    fn pop_clip(&mut self) {
+        self.clip -= 1;
+    }
+
+    fn fill(&mut self, _: Brush<'_>) {
+        match self.fill_bounds() {
+            Some(b) if b.is_empty() => {}
+            Some(b) if [b.x0, b.y0, b.x1, b.y1].into_iter().all(f32::is_finite) => {
+                self.bounds = self.bounds.union(b);
+            }
+            _ => self.missing = true,
+        }
+    }
+
+    fn push_layer(&mut self, _: CompositeMode) {}
+}
+
+/// Includes positioned outline, color and bitmap bounds, using the run's
+/// font metrics when bounds are unavailable. Empty outlines add no ink.
+pub(crate) fn include_positioned_ink(
+    run: &parley::GlyphRun<'_, u32>,
+    location: &mut Vec<NormalizedCoord>,
+    fallback: Rect,
+    ink: &mut Option<Rect>,
+) {
+    let mut include = |rect| *ink = Some(ink.map_or(rect, |bounds| include_edges(bounds, rect)));
+    let shaped = run.run();
+    let font = shaped.font();
+    let Ok(face) = skrifa::FontRef::from_index(font.data.as_ref(), font.index) else {
+        include(fallback);
+        return;
+    };
+    let coords = shaped.normalized_coords();
+    location.clear();
+    if coords.iter().any(|coord| coord.to_bits() != 0) {
+        location.extend(
+            coords
+                .iter()
+                .map(|coord| NormalizedCoord::from_bits(coord.to_bits())),
+        );
+    }
+    let location = LocationRef::new(location);
+    let size = Size::new(shaped.font_size());
+    let metrics = face.glyph_metrics(size, location);
+    let scale = smudge_core::window::scale();
+    let synthesis = shaped.synthesis();
+    let slope = synthesis.skew().unwrap_or_default().to_radians().tan();
+    let radius = if synthesis.embolden() {
+        (shaped.font_size() * EMBOLDEN_SHARE).min(smudge_core::paint::MAX_EMBOLDEN)
+    } else {
+        0.0
+    };
+    let colors = ColorExtents::new(&face, shaped.font_size());
+    if colors.units <= 0.0 {
+        include(fallback);
+        return;
+    }
+    let colr = face
+        .colr()
+        .ok()
+        .filter(|_| skrifa::color::ColorPalettes::new(&face).get(0).is_some());
+    let outlines = face.outline_glyphs();
+    for glyph in run.positioned_glyphs() {
+        let mut claim = |left: f32, low: f32, right: f32, high: f32, slope: f32| {
+            if high <= low || right <= left {
+                return;
+            }
+            let left = left + (low * slope).min(high * slope);
+            let right = right + (low * slope).max(high * slope);
+            let rect = Rect::new(
+                glyph.x + (left * scale).floor() / scale,
+                glyph.y - (high * scale).ceil() / scale,
+                glyph.x + (right * scale).ceil() / scale,
+                glyph.y - (low * scale).floor() / scale,
+            );
+            if [rect.x0, rect.x1, rect.y0, rect.y1]
+                .iter()
+                .all(|v| v.is_finite())
+            {
+                include(rect);
+            } else {
+                include(fallback);
+            }
+        };
+        let id = GlyphId::new(glyph.id);
+        if colr.is_some()
+            && let Some(v1) = colors.colors.get_with_format(id, ColorGlyphFormat::ColrV1)
+        {
+            let mut painter = ColorInk::new(&outlines, location, colors.units, slope);
+            let painted = v1.paint(location, &mut painter);
+            let b = painter.bounds;
+            claim(b.x0, b.y0, b.x1, b.y1, 0.0);
+            if painted.is_err() || painter.missing {
+                include(fallback);
+            }
+            continue;
+        }
+        let mut claim_outline = |id, radius| {
+            if let Some(path) = outlines.get(id) {
+                let mut pen = OutlineInk::new(radius, slope);
+                path.draw(DrawSettings::unhinted(size, location), &mut pen)
+                    .ok()?;
+                let b = pen.bounds;
+                if b.x0 <= b.x1 {
+                    claim(b.x0, b.y0, b.x1, b.y1, 0.0);
+                    return Some(());
+                }
+            }
+            let b = metrics.bounds(id)?;
+            claim(b.x_min, b.y_min, b.x_max, b.y_max, slope);
+            Some(())
+        };
+        if let Some(colr) = &colr
+            && let Some(layers) = colr.v0_base_glyph(id)
+        {
+            let mut missing = layers.is_empty();
+            for layer in layers {
+                if colr
+                    .v0_layer(layer)
+                    .and_then(|(id, _)| claim_outline(id.into(), 0.0))
+                    .is_none()
+                {
+                    missing = true;
+                }
+            }
+            if missing {
+                include(fallback);
+            }
+            continue;
+        }
+        if let Some(b) = colors.selected_bitmap(id, scale, || {
+            metrics
+                .bounds(id)
+                .is_some_and(|b| b.x_max > b.x_min && b.y_max > b.y_min)
+                && outlines.get(id).is_some()
+        }) {
+            claim(b.x0, b.y0, b.x1, b.y1, slope);
+        } else if claim_outline(id, radius).is_none() {
+            include(fallback);
         }
     }
 }

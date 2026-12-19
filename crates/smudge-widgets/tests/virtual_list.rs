@@ -410,3 +410,146 @@ fn a_growing_list_in_a_column_takes_the_space_left_and_mounts_only_what_shows() 
          not {mounted}"
     );
 }
+
+#[test]
+fn list_controls_stop_at_the_list_extent_with_an_extra_child() {
+    use smudge_core::semantics::Role;
+    use smudge_widgets::{virtual_list_keyed, virtual_list_with_width};
+
+    for kind in ["fixed", "wide", "lines", "wide lines", "keyed"] {
+        let count = RwSignal::new(20);
+        let read = count.clone();
+        let mut view = Harness::new(100.0, 100.0, 1.0, move || {
+            let count = move || read.get();
+            let item = |_| panel().height(px(10.0)).width(px(100.0));
+            match kind {
+                "fixed" => virtual_list(count, 10.0, item),
+                "wide" => virtual_list_with_width(count, 10.0, px(200.0), item),
+                "lines" => virtual_lines(count, || 10.0, None, item),
+                "wide lines" => virtual_lines(count, || 10.0, Some(px(200.0).into()), item),
+                _ => virtual_list_keyed(
+                    move || (0..count()).collect(),
+                    |i| *i,
+                    10.0,
+                    move |i| item(*i),
+                ),
+            }
+            .child(panel().height(px(300.0)).width(px(100.0)).shrink(0.0))
+        });
+        view.settle();
+        view.move_to(Point { x: 50.0, y: 50.0 });
+        for (rows, end) in [(20, 100.0), (15, 50.0)] {
+            count.set(rows);
+            view.settle();
+            for delta in [Point { x: 0.0, y: 600.0 }, Point { x: 600.0, y: 0.0 }] {
+                view.event(InputEvent::Wheel { delta });
+                view.settle();
+            }
+            let list = view
+                .app()
+                .semantics_nodes()
+                .into_iter()
+                .find(|node| node.role == Role::List)
+                .unwrap();
+            let x = if kind.starts_with("wide") {
+                -100.0
+            } else {
+                0.0
+            };
+            assert_eq!(
+                (list.bounds.x0, list.bounds.y0),
+                (x, -end),
+                "{kind}, {rows} rows"
+            );
+        }
+    }
+}
+
+#[test]
+fn initial_focus_and_follow_stop_at_the_fixed_list_end_before_paint() {
+    use smudge_core::semantics::Role;
+
+    for pin in [false, true] {
+        let mut view = Harness::new(100.0, 100.0, 1.0, move || {
+            let extra = panel().height(px(300.0)).shrink(0.0);
+            virtual_list(|| 20, 10.0, |_| panel().height(px(10.0)))
+                .follow_end(RwSignal::new(pin))
+                .child(if pin {
+                    extra
+                } else {
+                    extra.focusable().autofocus()
+                })
+        });
+        view.frame();
+        for settled in [false, true] {
+            if settled {
+                view.settle();
+            }
+            let list = view
+                .app()
+                .semantics_nodes()
+                .into_iter()
+                .find(|node| node.role == Role::List)
+                .unwrap();
+            assert_eq!(list.bounds.y0, -100.0, "pin {pin}, settled {settled}");
+        }
+    }
+}
+
+#[test]
+fn a_list_clamps_only_to_the_final_viewport_height() {
+    use smudge_core::semantics::Role;
+    use smudge_widgets::{virtual_list_keyed, virtual_list_with_width};
+
+    for kind in ["keyed", "fixed", "wide", "lines", "wide lines"] {
+        let height = RwSignal::new(100.0);
+        let (read, restore) = (height.clone(), height.clone());
+        let temporary = RwSignal::new(true);
+        let transient = temporary.clone();
+        let mut view = Harness::new(180.0, 240.0, 1.0, move || {
+            let item = |_| panel().height(px(50.0)).shrink(0.0);
+            let list = match kind {
+                "keyed" => virtual_list_keyed(|| (0..8).collect(), |i| *i, 50.0, move |i| item(*i)),
+                "fixed" => virtual_list(|| 8, 50.0, item),
+                "wide" => virtual_list_with_width(|| 8, 50.0, px(400.0), item),
+                "lines" => virtual_lines(|| 8, || 50.0, None, item),
+                _ => virtual_lines(|| 8, || 50.0, Some(px(400.0).into()), item),
+            };
+            panel()
+                .column()
+                .child(
+                    list.height(move || px(read.get()))
+                        .shrink(0.0)
+                        .on_layout(move |r| {
+                            if r.height() == 200.0 && transient.get() {
+                                restore.set(100.0);
+                            }
+                        }),
+                )
+        });
+        view.settle();
+        view.move_to(Point { x: 50.0, y: 50.0 });
+        wheel(&mut view, 250.0);
+        view.settle();
+        for (transient, expected) in [(true, -250.0), (false, -200.0)] {
+            temporary.set(transient);
+            height.set(200.0);
+            view.frame();
+            for settled in [false, true] {
+                if settled {
+                    view.settle();
+                }
+                let list = view
+                    .app()
+                    .semantics_nodes()
+                    .into_iter()
+                    .find(|n| n.role == Role::List)
+                    .unwrap();
+                assert_eq!(
+                    list.bounds.y0, expected,
+                    "{kind}, transient {transient}, settled {settled}"
+                );
+            }
+        }
+    }
+}

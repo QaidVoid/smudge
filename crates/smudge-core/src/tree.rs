@@ -12,16 +12,17 @@
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use slotmap::{Key, SlotMap, new_key_type};
 use web_time::Instant;
 
 use crate::animation::{ClipCorners, ClipSource, Presence, Spring, Transition};
 use crate::damage::DamageAccumulator;
-use crate::element::FocusTarget;
+use crate::element::{FocusTarget, GestureOrder, PreparationFlag};
 use crate::geometry::{Color, Corners, Point, Rect, Size};
 use crate::paint::{ExternalTable, PaintOp};
+use crate::reactive::runtime::OwnerData;
 use crate::reactive::{Owner, RwSignal};
 use crate::semantics::{
     A11yChanges, Announcement, Checked, Role, Semantics, SemanticsNode, SortDirection, ValueRange,
@@ -837,6 +838,94 @@ enum PointerPresence {
     Outside,
 }
 
+pub(crate) enum RevealCandidate {
+    Fixed(Rect),
+    Measured {
+        caret: bool,
+        query: Box<RevealQuery>,
+        origin: Option<RevealOrigin>,
+    },
+}
+
+pub(crate) struct RevealOrigin {
+    owner: Weak<OwnerData>,
+    view: Option<WidgetId>,
+}
+
+type RevealPreparation = (
+    GestureOrder,
+    PreparationFlag,
+    RevealOrigin,
+    Box<dyn FnOnce() -> bool>,
+);
+type RevealQuery = dyn Fn(&dyn Widget, f32) -> Option<Rect>;
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct RevealDistance {
+    /// Scroll distance still needed through the containing views on each axis.
+    clipped: Point,
+    /// The part of that distance beyond those views' current scroll limits.
+    beyond: Point,
+}
+
+#[derive(Default)]
+enum MeasuredBounds {
+    #[default]
+    Pending,
+    Applied {
+        rect: Rect,
+        /// An enclosing offset changed after delivery, possibly moving a viewport.
+        moved: bool,
+        /// Some requested movement exceeded a limit or a binding rejected it.
+        partial: bool,
+    },
+    /// A layout after delivery invalidated the bounds used for it.
+    Reflowed,
+}
+
+struct ViewScroll {
+    view: WidgetId,
+    /// Limit at the paint preceding this attempt, retained across bound writes.
+    painted_limit: Option<Point>,
+    /// Expected local offset after accounting for clamps and reveals.
+    offset: Point,
+    /// Expected translation through this view and its flowing descendants.
+    shift: Point,
+    /// Combined positions of the pinned rows inside this view.
+    rows: f32,
+}
+
+#[derive(Default)]
+pub(crate) struct MeasuredReveal {
+    /// Origin carried from preparation until the last delivery attempt.
+    origin: Option<RevealOrigin>,
+    /// Height of the containing pinned row or widget at the previous paint.
+    previous_height: f32,
+    /// Bounds used for this frame's delivery, in widget coordinates.
+    bounds: MeasuredBounds,
+    /// Last settled scroll translation and shortest observed distances.
+    last: Option<(Point, RevealDistance)>,
+    /// Scroll translations before a bound offset change or a retry across paint.
+    views: Vec<ViewScroll>,
+    /// Whether the offsets still describe the current attempt.
+    tracking_offsets: bool,
+    /// Destination at the previous attempt, before scroll translations.
+    position: Point,
+}
+
+impl MeasuredReveal {
+    fn tracked_view(&mut self, id: WidgetId) -> Option<&mut ViewScroll> {
+        if !self.tracking_offsets {
+            return None;
+        }
+        self.views.iter_mut().find(|view| view.view == id)
+    }
+
+    fn reaches_new_height(&self, bottom: f32, bounds: Rect) -> bool {
+        bounds.height() > self.previous_height && bottom > bounds.y0 + self.previous_height
+    }
+}
+
 /// The retained tree of widgets.
 ///
 /// A tree has at most one root. Removing the root leaves the tree empty.
@@ -878,11 +967,14 @@ pub(crate) struct WidgetTree {
     /// since the last frame, and the subtrees a child reorder restacked.
     pending_damage: Vec<PaintedBounds>,
     /// Nodes whose rectangle or content box a layout changed, with the
-    /// geometry before each change. The first entry for a node is the round's
-    /// baseline, even when later passes also moved it.
+    /// geometry before each change. Layout handlers use the first unreported
+    /// change for each node as the round's baseline.
     laid_out: Vec<(WidgetId, Rect, Rect)>,
     /// Reused map of geometry before the current layout round.
     layout_previous: HashMap<WidgetId, (Rect, Rect)>,
+    /// Offsets widgets chose for the ranges of the last layout pass, until
+    /// the round applies them. Kept for its storage.
+    range_offsets: Vec<(WidgetId, Point)>,
     /// The viewport the last layout pass ran for, or `None` before the first.
     viewport: Option<Size>,
     /// The scale the next layout pass measures at. A widget that sizes itself
@@ -976,20 +1068,48 @@ pub(crate) struct WidgetTree {
     /// The last focused descendant of each mounted focus destination.
     focus_targets: HashMap<WidgetId, Option<FocusPoint>>,
     /// The latest programmatic focus request waiting for layout.
-    pub(crate) pending_focus_target: Option<(FocusTarget, Option<FocusTarget>)>,
+    pub(crate) pending_focus_target: Option<(FocusTarget, Option<FocusTarget>, GestureOrder)>,
     /// Every live node that asked for the focus when it mounted, so an
     /// overlay that shows again asks again.
     autofocused: Vec<WidgetId>,
     /// Whether a focus move asked the next frame to scroll the focused node
     /// into view. The layout of that frame resolves it and clears it.
     reveal_focus: bool,
+    /// A Tab that stayed on the same stop scrolls only if no destination wins.
+    wrapped_focus: bool,
+    /// Newest activation competing with a measured request in this tree.
+    reveal_order: Option<GestureOrder>,
+    /// A live query supplied bounds for the current activation.
+    reveal_accepted: bool,
+    /// A rejected candidate can yield to a one-shot query reserved before it.
+    pub(crate) draining_before: Option<GestureOrder>,
+    /// The remaining candidates still have their settled order.
+    pub(crate) reveals_ordered: bool,
+    /// Fixed candidates examined while settling competing destinations.
+    #[cfg(test)]
+    pub(crate) fixed_candidate_checks: usize,
+    /// Navigation or removal may have retired candidates in the sorted queues.
+    recheck_reveals: bool,
+    /// Scratch for stable gesture ordering across both queues.
+    reveal_sort: Vec<(bool, GestureOrder, usize)>,
+    /// Rectangles and measured queries awaiting a choice after updates settle.
+    staged_reveals: Vec<(WidgetId, GestureOrder, RevealCandidate)>,
+    /// Latest fixed rectangle or caret per binding when the batch includes carets.
+    caret_submissions: HashMap<WidgetId, usize>,
+    /// Preparations awaiting owner and navigation checks in this update batch.
+    reveal_preparations: Vec<RevealPreparation>,
+    /// Accepted preparation awaiting a destination. Submission takes its origin.
+    prepared_reveal: Option<(PreparationFlag, RevealOrigin)>,
     /// A reveal has not yet been applied in this round of the frame.
     reveal_pending: bool,
     /// A rectangle a node asked to show, relative to the node's rectangle,
-    /// until the frame's passes have applied it.
-    reveal_request: Option<(WidgetId, Rect)>,
+    /// until the frame's passes have applied it. Layout activates the order
+    /// when present. A rectangle chosen at settlement has already won.
+    fixed_reveal: Option<(WidgetId, Rect, Option<GestureOrder>)>,
+    /// The accepted query and its delivery state through a paint retry.
+    measured_reveal: Option<(WidgetId, Box<RevealQuery>, MeasuredReveal)>,
     /// Independent reveal requests limited to their nearest scroll view.
-    nearest_reveals: Vec<(WidgetId, Rect)>,
+    nearest_reveals: Vec<(WidgetId, Rect, GestureOrder)>,
     /// The mounted focus traps, oldest first.
     ///
     /// The last mounted trap wins, and removing a node ends every trap it
@@ -1107,6 +1227,7 @@ impl WidgetTree {
             pending_damage: Vec::new(),
             laid_out: Vec::new(),
             layout_previous: HashMap::new(),
+            range_offsets: Vec::new(),
             viewport: None,
             scale: 1.0,
             layout_runs: 0,
@@ -1153,8 +1274,22 @@ impl WidgetTree {
             pending_focus_target: None,
             autofocused: Vec::new(),
             reveal_focus: false,
+            wrapped_focus: false,
+            reveal_order: None,
+            reveal_accepted: false,
+            draining_before: None,
+            reveals_ordered: false,
+            #[cfg(test)]
+            fixed_candidate_checks: 0,
+            recheck_reveals: false,
+            reveal_sort: Vec::new(),
+            staged_reveals: Vec::new(),
+            caret_submissions: HashMap::new(),
+            reveal_preparations: Vec::new(),
+            prepared_reveal: None,
             reveal_pending: false,
-            reveal_request: None,
+            fixed_reveal: None,
+            measured_reveal: None,
             nearest_reveals: Vec::new(),
             focus_traps: Vec::new(),
             following: Vec::new(),
@@ -1584,8 +1719,10 @@ impl WidgetTree {
         // Deepest node first, so every taffy node is still attached to a live
         // parent when it is removed, and so an owner's bindings stop before
         // the owners above it dispose the signals they read.
+        self.recheck_reveals = true;
         let mut removed_taffy = Vec::new();
         for current in order.into_iter().rev() {
+            self.measured_reveal.take_if(|(id, _, _)| *id == current);
             let Some(node) = self.nodes.get_mut(current) else {
                 continue;
             };
@@ -1664,6 +1801,7 @@ impl WidgetTree {
         if let Some(root) = self.root {
             self.remove_subtree(root, false);
         }
+        self.staged_reveals.clear();
         self.finish_kept_moves();
         self.hovered = None;
         self.hover_hit = None;

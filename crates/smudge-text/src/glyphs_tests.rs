@@ -242,3 +242,154 @@ fn a_link_span_underlines_its_runs_before_the_hanging_whitespace() {
         "the first line's underline ends before the hanging whitespace: {widest}"
     );
 }
+
+#[test]
+fn only_png_headers_that_expand_to_rgba_can_supply_reveal_bounds() {
+    use skrifa::GlyphId;
+    use skrifa::bitmap::{BitmapData, BitmapFormat, BitmapStrikes};
+
+    let face = skrifa::FontRef::new(smudge_test::MONO_STRIKES_FONT).unwrap();
+    let strikes = BitmapStrikes::with_format(&face, BitmapFormat::Sbix).unwrap();
+    let bitmap = strikes.get(0).unwrap().get(GlyphId::new(4)).unwrap();
+    let BitmapData::Png(png) = bitmap.data else {
+        panic!("the sbix fixture contains a PNG");
+    };
+    let mut header = png[..33].to_vec();
+    let usable = |header: &[u8]| {
+        super::usable_bitmap(
+            BitmapFormat::Sbix,
+            &skrifa::bitmap::BitmapGlyph {
+                data: BitmapData::Png(header),
+                ..bitmap
+            },
+        )
+    };
+    for (depth, kind) in [
+        (1, 3),
+        (2, 3),
+        (4, 3),
+        (8, 3),
+        (8, 2),
+        (16, 2),
+        (8, 6),
+        (16, 6),
+    ] {
+        header[24..29].copy_from_slice(&[depth, kind, 0, 0, 1]);
+        assert!(usable(&header), "depth {depth}, color type {kind}");
+    }
+    let rejected = [
+        [8, 0, 0, 0, 0],
+        [8, 4, 0, 0, 0],
+        [8, 5, 0, 0, 0],
+        [16, 3, 0, 0, 0],
+        [4, 2, 0, 0, 0],
+        [4, 6, 0, 0, 0],
+        [8, 6, 1, 0, 0],
+        [8, 6, 0, 1, 0],
+        [8, 6, 0, 0, 2],
+    ];
+    for fields in rejected {
+        header[24..29].copy_from_slice(&fields);
+        assert!(!usable(&header), "unsupported IHDR fields {fields:?}");
+    }
+    header[24..29].copy_from_slice(&[8, 6, 0, 0, 0]);
+    assert!(!usable(&header[..32]), "truncated IHDR");
+}
+
+#[test]
+fn transformed_color_fills_follow_the_outline_and_active_clip() {
+    use skrifa::color::{Brush, ColorGlyphFormat, ColorPainter, Transform};
+    use skrifa::instance::LocationRef;
+    use skrifa::raw::types::BoundingBox;
+    use skrifa::{GlyphId, MetadataProvider};
+    use smudge_core::geometry::Rect;
+
+    let face = skrifa::FontRef::new(smudge_test::COLR_FONT).unwrap();
+    let outlines = face.outline_glyphs();
+    let location = LocationRef::default();
+    let square = GlyphId::new(19);
+    let color = face
+        .color_glyphs()
+        .get_with_format(square, ColorGlyphFormat::ColrV1)
+        .unwrap();
+    let mut ink = super::ColorInk::new(&outlines, location, 0.125, 0.5);
+    ink.push_transform(Transform {
+        dy: 100.0,
+        ..Default::default()
+    });
+    ink.push_transform(Transform::from_elements([0.0, 1.0, -1.0, 0.0, 0.0, 0.0]));
+    color.paint(location, &mut ink).unwrap();
+
+    let rotated = Rect::new(
+        (-819.0 + 101.0) / 8.0,
+        202.0 / 8.0,
+        510.5 / 8.0,
+        1021.0 / 8.0,
+    );
+    assert_eq!(ink.bounds, rotated);
+    ink.pop_transform();
+    ink.pop_transform();
+
+    ink.push_clip_box(BoundingBox {
+        x_min: 500.0,
+        y_min: 0.0,
+        x_max: 700.0,
+        y_max: 50.0,
+    });
+    ink.fill_glyph(
+        square,
+        Some(Transform {
+            dy: 4000.0,
+            ..Default::default()
+        }),
+        Brush::Solid {
+            palette_index: 0,
+            alpha: 1.0,
+        },
+    );
+    ink.pop_clip();
+    assert_eq!(
+        ink.bounds,
+        rotated.union(Rect::new(62.5, 0.0, 725.0 / 8.0, 6.25))
+    );
+}
+
+#[test]
+fn nested_rectangular_clips_reveal_only_the_enclosed_part_of_an_outline() {
+    use skrifa::color::{Brush, ColorPainter, Transform};
+    use skrifa::raw::types::BoundingBox;
+    use skrifa::{GlyphId, MetadataProvider};
+    use smudge_core::geometry::Rect;
+
+    let face = skrifa::FontRef::new(smudge_test::COLR_FONT).unwrap();
+    let outlines = face.outline_glyphs();
+    for right in [350.0, 400.0] {
+        let mut ink = super::ColorInk::new(&outlines, Default::default(), 1.0, 0.0);
+        ink.push_clip_glyph(GlyphId::new(19));
+        ink.push_clip_box(BoundingBox {
+            x_min: 300.0,
+            y_min: 100.0,
+            x_max: right,
+            y_max: 200.0,
+        });
+        ink.push_transform(Transform::from_elements([
+            -1.0, 1.0, 1.0, 1.0, 450.0, 100.0,
+        ]));
+        ink.push_clip_box(BoundingBox {
+            x_min: 0.0,
+            y_min: 0.0,
+            x_max: 100.0,
+            y_max: 100.0,
+        });
+        ink.fill(Brush::Solid {
+            palette_index: 0,
+            alpha: 1.0,
+        });
+        let expected = if right == 350.0 {
+            Rect::default()
+        } else {
+            Rect::new(350.0, 150.0, 400.0, 200.0)
+        };
+        assert_eq!(ink.bounds, expected);
+    }
+}

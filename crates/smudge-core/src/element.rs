@@ -79,6 +79,229 @@ pub use focus_target::{FocusTarget, clear_focus};
 pub use keep_alive::KeepAlive;
 pub(crate) use keep_alive::{KeptContent, KeptPlacement};
 
+/// The order of a navigation gesture, captured by its initiating handler.
+///
+/// Use the same order when delivering a delayed selection rectangle to
+/// [`Element::reveal_ordered`] in the same app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct GestureOrder(u64);
+
+impl GestureOrder {
+    #[inline(never)]
+    pub(crate) fn now() -> Self {
+        thread_local! {
+            static LAST: Cell<u64> = const { Cell::new(0) };
+        }
+        LAST.with(|last| {
+            let next = last.get().checked_add(1).expect("reveal order exhausted");
+            last.set(next);
+            Self(next)
+        })
+    }
+
+    /// Records a selection gesture in the current app. It supersedes older
+    /// measured reveals and ordered carets even when the selection has no
+    /// caret to scroll to.
+    /// The returned order follows its caret through mounting and paint retries.
+    /// Outside an app owner only the order is recorded.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the thread exhausts its 64-bit activation counter.
+    ///
+    /// ```
+    /// use smudge_core::element::GestureOrder;
+    /// use smudge_core::widget::panel;
+    ///
+    /// let selection = panel().on_press(|| { GestureOrder::selection_changed(); });
+    /// ```
+    pub fn selection_changed() -> Self {
+        let order = Self::now();
+        if let Some((owner, queue)) =
+            crate::reactive::runtime::app_service(|root| &root.update_queue)
+        {
+            let scope = Rc::clone(&owner.scope);
+            drop(owner);
+            UpdateQueue(queue).push(Box::new(move |tree| {
+                tree.reserve_reveal_order(order);
+            }));
+            focus_target::wake(&scope);
+        }
+        order
+    }
+
+    /// Brings an offscreen caret into the mounted tree after layout and pending
+    /// navigation settle. Runs only while this selection is current in the
+    /// initiating app and its containing view is live. Return true when the
+    /// view accepts the mount. Its eventual caret uses this same order. Keep
+    /// the returned cancellation flag until the caret mounts. Dropping its
+    /// last caller-held copy before preparation skips the callback. Dropping
+    /// it after acceptance ends the wait for delivery. Discard the pending
+    /// caret if the flag is set. A discarded preparation sets the flag even
+    /// when its callback never ran.
+    ///
+    /// # Panics
+    ///
+    /// A panic from the callback propagates from the frame that runs it.
+    pub fn prepare_caret(
+        self,
+        view: &FocusTarget,
+        prepare: impl Fn() -> bool + 'static,
+    ) -> Rc<Cell<bool>> {
+        let retired = Rc::new(Cell::new(false));
+        let flag = PreparationFlag {
+            retired: Rc::downgrade(&retired),
+            caret: true,
+        };
+        flag.queue(self, Some(view), Box::new(crate::hot::wrap(prepare)));
+        retired
+    }
+}
+
+/// The activation order of a measured reveal on the UI thread.
+///
+/// Capture this in the initiating handler when a reactive binding or a
+/// later mount will deliver the request. Each app compares only its own
+/// navigation. See [`Element::reveal_measured`] for an example.
+/// Clones refer to the same activation. Use an activation in a single app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RevealOrder {
+    pub(crate) gesture: GestureOrder,
+    pub(crate) retired: Rc<Cell<bool>>,
+}
+
+/// Follows one preparation from queueing through acceptance. Discarding a
+/// caret preparation notifies its caller, even when its callback never ran.
+/// Measured orders can also have independent claims on the same activation.
+pub(crate) struct PreparationFlag {
+    pub(crate) retired: Weak<Cell<bool>>,
+    pub(crate) caret: bool,
+}
+
+impl PreparationFlag {
+    pub(crate) fn new(order: &RevealOrder) -> Self {
+        Self {
+            retired: Rc::downgrade(&order.retired),
+            caret: false,
+        }
+    }
+
+    pub(crate) fn retire(&self) {
+        if let Some(flag) = self.retired.upgrade() {
+            flag.set(true);
+        }
+    }
+
+    pub(crate) fn waiting(&self) -> bool {
+        self.retired.upgrade().is_some_and(|flag| !flag.get())
+    }
+
+    fn queue(
+        self,
+        order: GestureOrder,
+        view: Option<&FocusTarget>,
+        prepare: Box<dyn FnOnce() -> bool>,
+    ) {
+        let Some((owner, queue)) = crate::reactive::runtime::app_service(|root| &root.update_queue)
+        else {
+            return;
+        };
+        let scope = Rc::clone(&owner.scope);
+        let view = match view {
+            Some(target) => {
+                let Some((id, _)) = target.mounted().filter(|(_, app)| Rc::ptr_eq(app, &scope))
+                else {
+                    self.retire();
+                    return;
+                };
+                Some(id)
+            }
+            None => None,
+        };
+        let weak = Rc::downgrade(&owner);
+        drop(owner);
+        UpdateQueue(queue).push(Box::new(move |tree| {
+            tree.prepare_reveal(order, self, weak, view, prepare);
+        }));
+        focus_target::wake(&scope);
+    }
+}
+
+impl Drop for PreparationFlag {
+    fn drop(&mut self) {
+        if self.caret {
+            self.retire();
+        }
+    }
+}
+
+impl RevealOrder {
+    /// Records a new activation. Call this in the binding when the binding
+    /// itself initiates the request.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the thread exhausts its 64-bit activation counter.
+    pub fn now() -> Self {
+        Self {
+            gesture: GestureOrder::now(),
+            retired: Rc::new(Cell::new(false)),
+        }
+    }
+
+    /// Queues the step that brings a destination into the mounted tree.
+    /// The app runs it in the initiating owner after pending navigation, layout
+    /// and their handlers settle, if the request is still current and live.
+    /// A callback runs at most once. On success, deliver the measured
+    /// destination with this same order after it mounts. The queue keeps a copy
+    /// of the order until the callback runs. The callback must check that the
+    /// destination is still available and return false if it is gone. After
+    /// acceptance, dropping the last destination-side copy ends the wait for delivery.
+    /// Returning true accepts the jump and supersedes earlier activations,
+    /// even if its destination is later withdrawn. Returning false retires
+    /// this activation. The app settles any updates from the callback before
+    /// considering an earlier live request.
+    /// Pass a target attached to the containing view to require that mount
+    /// to remain eligible, even while the destination itself is offscreen.
+    /// With no target, only the initiating owner is required.
+    /// Queuing the callback does not keep its owner alive. Outside a live
+    /// app the callback is discarded.
+    ///
+    /// # Panics
+    ///
+    /// A panic from the callback propagates from the frame that runs it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use smudge_core::element::{FocusTarget, RevealOrder};
+    /// use smudge_core::reactive::{RwSignal, prelude::*};
+    /// use smudge_core::widget::panel;
+    ///
+    /// let view = FocusTarget::default();
+    /// let row = RwSignal::new(None);
+    /// let document = panel().focus_target(&view).on_press(move || {
+    ///     let row = row.clone();
+    ///     RevealOrder::now().prepare(Some(&view), move || {
+    ///         row.set(Some(3));
+    ///         true
+    ///     });
+    /// });
+    /// ```
+    pub fn prepare(&self, view: Option<&FocusTarget>, prepare: impl Fn() -> bool + 'static) {
+        let retired = self.retired.clone();
+        let prepare = crate::hot::wrap(prepare);
+        PreparationFlag::new(self).queue(
+            self.gesture,
+            view,
+            Box::new(move || {
+                let _order = retired;
+                prepare()
+            }),
+        );
+    }
+}
+
 type BindingUpdate = Box<dyn FnOnce(&mut WidgetTree)>;
 
 /// One change to the widget tree, applied by the frame's apply step.
@@ -600,6 +823,7 @@ enum Prop {
     Cursor,
     Pin,
     Reveal,
+    MeasuredReveal,
 }
 
 impl Prop {
@@ -650,7 +874,8 @@ impl Prop {
             | Self::Invalid
             | Self::Cursor
             | Self::Pin
-            | Self::Reveal => return None,
+            | Self::Reveal
+            | Self::MeasuredReveal => return None,
         })
     }
 }
@@ -743,13 +968,12 @@ impl Binding {
             install: Box::new(move |id, queue| {
                 let queue = queue.clone();
                 RenderEffect::new_unwrapped(move || {
-                    let wanted = get();
-                    let queue = queue.clone();
-                    queue.push(Box::new(move |tree| {
-                        if wanted {
-                            tree.request_focus(id);
-                        }
-                    }));
+                    if get() {
+                        let order = GestureOrder::now();
+                        queue.push(Box::new(move |tree| {
+                            tree.request_ordered_focus(id, order);
+                        }));
+                    }
                 })
             }),
         }
@@ -1058,7 +1282,7 @@ impl Binding {
                     let value = get();
                     let queue = queue.clone();
                     queue.push(Box::new(move |tree| {
-                        tree.set_scroll_offset(id, value);
+                        tree.set_bound_scroll_offset(id, value);
                     }));
                 })
             }),
@@ -1083,23 +1307,27 @@ impl Binding {
     }
 
     /// A binding that asks the tree to show a rectangle of the node.
-    fn reveal(get: Rc<dyn Fn() -> Option<Rect>>, nearest_only: bool) -> Binding {
+    fn reveal(get: impl Fn() -> Option<Rect> + 'static, nearest_only: bool) -> Binding {
         Binding {
             key: Some(Key::Style(Prop::Reveal)),
             install: Box::new(move |id, queue| {
                 let queue = queue.clone();
                 let mut requested = false;
                 RenderEffect::new_unwrapped(move || {
+                    let request = get();
                     if nearest_only {
-                        let rect = get();
-                        if rect.is_some() || requested {
+                        let request = request.map(|rect| (rect, GestureOrder::now()));
+                        if request.is_some() || requested {
                             queue.push(Box::new(move |tree| {
-                                tree.request_nearest_reveal(id, rect);
+                                tree.request_nearest_reveal(id, request);
                             }));
                         }
-                        requested = rect.is_some();
-                    } else if let Some(rect) = get() {
-                        queue.push(Box::new(move |tree| tree.request_reveal(id, rect)));
+                        requested = request.is_some();
+                    } else if let Some(rect) = request {
+                        let order = GestureOrder::now();
+                        queue.push(Box::new(move |tree| {
+                            tree.request_rect_reveal(id, rect, order)
+                        }));
                     }
                 })
             }),
@@ -2017,7 +2245,166 @@ impl<W: Widget> Element<W> {
     pub fn reveal(mut self, rect: impl Fn() -> Option<Rect> + 'static) -> Self {
         self.replace_binding(Prop::Reveal);
         self.bindings
-            .push(Binding::reveal(Rc::new(crate::hot::wrap(rect)), false));
+            .push(Binding::reveal(crate::hot::wrap(rect), false));
+        self
+    }
+
+    /// Requests a caret from the settled layout for a selection gesture.
+    /// The binding captures the position to reveal. Its query reads the
+    /// bounds after layout while the gesture is current in this app.
+    /// Once a live query supplies bounds, its gesture is spent. Delivery can
+    /// still retry after reflow or paint. A fresh gesture can request another caret.
+    /// With no gesture, the binding reads the rectangle immediately as in
+    /// [`Self::reveal`]. Returning no request asks for nothing.
+    ///
+    /// # Panics
+    ///
+    /// Propagates a panic from either callback. A fresh request panics if
+    /// the UI thread exhausts its 64-bit activation counter.
+    ///
+    /// ```
+    /// use smudge_core::element::GestureOrder;
+    /// use smudge_core::geometry::Rect;
+    /// use smudge_core::reactive::{RwSignal, prelude::*};
+    /// use smudge_core::widget::panel;
+    ///
+    /// let caret = RwSignal::new(None);
+    /// let read = caret.clone();
+    /// let text = panel().reveal_ordered(move || {
+    ///     let (gesture, y) = read.get()?;
+    ///     Some((Some(gesture), move || Some(Rect::new(0.0, y, 1.0, y + 20.0))))
+    /// }).on_press(move || caret.set(Some((GestureOrder::selection_changed(), 40.0))));
+    /// ```
+    pub fn reveal_ordered<F>(
+        mut self,
+        request: impl Fn() -> Option<(Option<GestureOrder>, F)> + 'static,
+    ) -> Self
+    where
+        F: Fn() -> Option<Rect> + 'static,
+    {
+        self.replace_binding(Prop::Reveal);
+        let request = crate::hot::wrap(request);
+        self.bindings.push(Binding {
+            key: Some(Key::Style(Prop::Reveal)),
+            install: Box::new(move |id, queue| {
+                let queue = queue.clone();
+                RenderEffect::new_unwrapped(move || {
+                    let Some((gesture, query)) = request() else {
+                        return;
+                    };
+                    let (order, bounds) = if let Some(order) = gesture {
+                        let query = crate::hot::wrap(query);
+                        (
+                            order,
+                            crate::tree::RevealCandidate::Measured {
+                                caret: true,
+                                origin: None,
+                                query: Box::new(move |_, _| query()),
+                            },
+                        )
+                    } else {
+                        let Some(rect) = query() else { return };
+                        (
+                            GestureOrder::now(),
+                            crate::tree::RevealCandidate::Fixed(rect),
+                        )
+                    };
+                    queue.push(Box::new(move |tree| {
+                        tree.stage_ordered_reveal(id, order, bounds)
+                    }));
+                })
+            }),
+        });
+        self
+    }
+
+    /// Requests a scroll to geometry computed from the widget after layout.
+    /// The binding reads reactive inputs. For each request it returns a query
+    /// that reads the mounted widget in its owner, in content coordinates.
+    /// The second argument is the smallest content height of the enclosing
+    /// scroll views that can reveal this widget, or infinity if there are none.
+    /// The app chooses the newest eligible request before paint, after layout,
+    /// focus moves, local scrolls and their handlers settle. A direct request
+    /// wins when its mounted widget can accept input and supplies bounds.
+    /// If its query returns no bounds, an earlier eligible request can win.
+    /// A successful [preparation](RevealOrder::prepare) with a live origin
+    /// has already accepted its jump. Missing bounds after acceptance or on
+    /// a carried retry end delivery and leave earlier scrolling in place.
+    /// Returning no query withdraws the binding's request. Submission spends
+    /// the order even if the request is withdrawn or its query finds no bounds.
+    /// A newer focus move or reveal in the same app supersedes an older
+    /// measured request, even when its destination mounts later. A partially
+    /// applied request can continue across paint while more of the target
+    /// becomes reachable. If layout changes during delivery, the app
+    /// queries the settled bounds before deciding whether to retry.
+    /// It ends on delivery, removal, withdrawal, or independent scrolling.
+    /// A handled wheel or a pointer focus gesture supersedes an older request.
+    /// Reusing its order after a remount cannot repeat the scroll. Capture a
+    /// fresh order to reveal the same destination again.
+    ///
+    /// This binding can accompany [`Self::reveal`].
+    ///
+    /// # Panics
+    ///
+    /// Propagates a panic from the request or geometry callback when it runs.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use smudge_core::element::{Element, RevealOrder};
+    /// use smudge_core::reactive::{RwSignal, prelude::*};
+    /// use smudge_core::widget::Widget;
+    ///
+    /// fn reveal_stop<W: Widget>(
+    ///     element: Element<W>,
+    ///     stop: RwSignal<Option<(RevealOrder, usize)>>,
+    /// ) -> Element<W> {
+    ///     element.reveal_measured(move || {
+    ///         let (order, index) = stop.get()?;
+    ///         Some((order, move |widget: &W, _| widget.stop_rect(index)))
+    ///     })
+    /// }
+    /// ```
+    pub fn reveal_measured<F>(
+        mut self,
+        request: impl Fn() -> Option<(RevealOrder, F)> + 'static,
+    ) -> Self
+    where
+        F: Fn(&W, f32) -> Option<Rect> + 'static,
+    {
+        self.replace_binding(Prop::MeasuredReveal);
+        let request = crate::hot::wrap(request);
+        self.bindings.push(Binding {
+            key: Some(Key::Style(Prop::MeasuredReveal)),
+            install: Box::new(move |id, queue| {
+                let queue = queue.clone();
+                let mut active = None;
+                RenderEffect::new_unwrapped(move || {
+                    if let Some((order, query)) = request() {
+                        let previous = active.replace(order.gesture);
+                        let query = crate::hot::wrap2_ref(query);
+                        queue.push(Box::new(move |tree| {
+                            if let Some(previous) =
+                                previous.filter(|gesture| *gesture != order.gesture)
+                            {
+                                tree.withdraw_reveal(id, previous);
+                            }
+                            tree.request_measured_reveal(
+                                id,
+                                order,
+                                Box::new(move |widget, height| {
+                                    (widget as &dyn std::any::Any)
+                                        .downcast_ref::<W>()
+                                        .and_then(|widget| query(widget, height))
+                                }),
+                            );
+                        }));
+                    } else if let Some(previous) = active.take() {
+                        queue.push(Box::new(move |tree| tree.withdraw_reveal(id, previous)));
+                    }
+                })
+            }),
+        });
         self
     }
 
@@ -2031,7 +2418,7 @@ impl<W: Widget> Element<W> {
     pub fn reveal_in_nearest_view(mut self, rect: impl Fn() -> Option<Rect> + 'static) -> Self {
         self.replace_binding(Prop::Reveal);
         self.bindings
-            .push(Binding::reveal(Rc::new(crate::hot::wrap(rect)), true));
+            .push(Binding::reveal(crate::hot::wrap(rect), true));
         self
     }
 

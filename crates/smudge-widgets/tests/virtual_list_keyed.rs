@@ -14,15 +14,18 @@ use std::rc::Rc;
 
 use proptest::prelude::*;
 use proptest::test_runner::FileFailurePersistence;
-use smudge_core::geometry::{Point, Size};
+use smudge_core::element::RevealOrder;
+use smudge_core::geometry::{Point, Rect, Size};
 use smudge_core::input::InputEvent;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::px;
-use smudge_core::widget::panel;
+use smudge_core::widget::{Panel, panel};
 use smudge_test::Harness;
 use smudge_text::{TextSystem, label};
 
-use smudge_widgets::{ScrollExt, virtual_list_keyed};
+use smudge_widgets::{
+    ListScroll, ScrollExt, scroll, virtual_list_keyed, virtual_list_keyed_with_scroll,
+};
 
 /// The height of the list, in logical pixels.
 const VIEWPORT_HEIGHT: f32 = 480.0;
@@ -245,6 +248,85 @@ fn expected_rows(keys: &[u64], height: impl Fn(u64) -> f32, offset: f32) -> Vec<
     (start..=end)
         .map(|at| (tops[at] - offset, height(keys[at])))
         .collect()
+}
+
+#[test]
+fn measured_reveal_shows_a_deep_target_in_a_grown_overscan_row() {
+    TextSystem::bundled_only().install();
+    for (target_key, offset, target_y) in [
+        (25, 0.0, 3900.0),
+        (197, 4000.0, 80.0),
+        (499, 9500.0, 3900.0),
+    ] {
+        let height = RwSignal::new(20.0);
+        let request = RwSignal::new(None::<RevealOrder>);
+        let outer = RwSignal::new(0.0);
+        let index = ListScroll::new();
+        let mut harness = Harness::new(WINDOW.width, WINDOW.height, 1.0, {
+            let height = height.clone();
+            let request = request.clone();
+            let outer = outer.clone();
+            let index = index.clone();
+            move || {
+                let list = virtual_list_keyed_with_scroll(
+                    || Rc::from((0..500).collect::<Vec<_>>()),
+                    |key| *key,
+                    20.0,
+                    move |&key| {
+                        if key != target_key {
+                            return panel().height(px(20.0));
+                        }
+                        let height = height.clone();
+                        let request = request.clone();
+                        panel()
+                            .height(move || px(height.get()))
+                            .reveal_measured(move || {
+                                Some((request.get()?, move |_: &Panel, _| {
+                                    Some(Rect::new(0.0, target_y, 10.0, target_y + 20.0))
+                                }))
+                            })
+                    },
+                    None,
+                    &index,
+                )
+                .height(px(VIEWPORT_HEIGHT))
+                .shrink(0.0);
+                scroll(
+                    panel()
+                        .column()
+                        .child(list)
+                        .child(panel().height(px(VIEWPORT_HEIGHT)).shrink(0.0)),
+                )
+                .offset(outer)
+            }
+        });
+        harness.frame();
+        harness.settle();
+        index.seek(offset);
+        harness.settle();
+        let top = target_key as f32 * 20.0 - offset;
+        assert!(row_rects(&harness).contains(&(top, 20.0)));
+        height.set(30.0);
+        harness.settle();
+        assert_eq!(index.extent(), 10_010.0);
+        outer.set(VIEWPORT_HEIGHT);
+        harness.settle();
+        height.set(4000.0);
+        harness.settle();
+        assert!(row_rects(&harness).iter().any(|&(_, h)| h == 4000.0));
+
+        assert_eq!(index.extent(), 10_010.0);
+        request.set(Some(RevealOrder::now()));
+        harness.settle();
+        assert!(
+            row_rects(&harness).iter().any(|&(top, height)| {
+                height == 4000.0
+                    && top + target_y >= 0.0
+                    && top + target_y + 20.0 <= VIEWPORT_HEIGHT - outer.get()
+            }),
+            "the measured target in row {target_key} must be visible after the list settles"
+        );
+    }
 }
 
 #[test]
@@ -1002,6 +1084,47 @@ fn following_list(count: u64, total: u64) -> Following {
         items,
         heights,
         following,
+    }
+}
+
+#[test]
+fn a_following_list_shows_a_resized_last_row_in_the_frame_the_viewport_changes() {
+    for viewport in [100.0, 200.0, 230.0] {
+        for full in [30.0, 70.0, 140.0, 280.0] {
+            let height = RwSignal::new(50.0);
+            let index = ListScroll::new();
+            let (read, down) = (height.clone(), index.clone());
+            let mut harness = Harness::new(180.0, 200.0, 1.0, move || {
+                virtual_list_keyed_with_scroll(
+                    || Rc::from((0..8).collect::<Vec<_>>()),
+                    |key| *key,
+                    50.0,
+                    move |&key| {
+                        let height = read.clone();
+                        panel()
+                            .height(move || px(if key == 7 { height.get() } else { 50.0 }))
+                            .shrink(0.0)
+                    },
+                    None,
+                    &down,
+                )
+                .follow_end(RwSignal::new(true))
+            });
+            harness.settle();
+            assert_eq!(index.offset(), 200.0);
+            height.set(full);
+            harness.app().set_viewport(Size::new(180.0, viewport), 1.0);
+            for expected in [200.0f32.min(400.0 - viewport), 350.0 + full - viewport] {
+                harness.frame();
+                assert_eq!(
+                    (last_bottom(&harness), index.offset()),
+                    (viewport, expected),
+                    "viewport {viewport}, last row {full}"
+                );
+            }
+            harness.settle();
+            assert_eq!(last_bottom(&harness), viewport);
+        }
     }
 }
 

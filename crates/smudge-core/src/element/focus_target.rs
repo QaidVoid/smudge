@@ -6,7 +6,7 @@ use crate::reactive::Owner;
 use crate::reactive::runtime::Scope;
 use crate::tree::WidgetId;
 
-use super::{Update, UpdateQueue};
+use super::{GestureOrder, Update, UpdateQueue};
 
 /// A focus destination that follows an element across mounts.
 ///
@@ -63,11 +63,12 @@ pub fn clear_focus() {
     };
     let scope = Rc::clone(&owner.scope);
     drop(owner);
-    UpdateQueue(queue).push(Box::new(|tree| tree.clear_focus()));
+    let order = GestureOrder::now();
+    UpdateQueue(queue).push(Box::new(move |tree| tree.clear_focus(order)));
     wake(&scope);
 }
 
-fn wake(scope: &Scope) {
+pub(super) fn wake(scope: &Scope) {
     if !scope.quiet.get() {
         let wake = scope.wake.borrow().clone();
         if let Some(wake) = wake {
@@ -95,9 +96,10 @@ impl FocusTarget {
         else {
             return;
         };
+        let order = GestureOrder::now();
         let (primary, fallback) = (self.clone(), fallback.cloned());
         UpdateQueue(queue).push(Box::new(move |tree| {
-            tree.pending_focus_target = Some((primary, fallback));
+            tree.pending_focus_target = Some((primary, fallback, order));
         }));
         wake(&scope);
     }

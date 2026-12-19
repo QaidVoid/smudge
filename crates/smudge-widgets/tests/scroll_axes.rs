@@ -453,6 +453,99 @@ fn tabbing_to_a_cell_past_the_right_edge_scrolls_it_into_view() {
 }
 
 #[test]
+fn focus_above_the_resized_end_releases_following_in_the_resize_frame() {
+    use smudge_core::geometry::Size;
+    use smudge_core::input::Key;
+    use smudge_core::semantics::Role;
+
+    for tabs in [4, 3, 1] {
+        let following = RwSignal::new(true);
+        let offset = RwSignal::new(0.0);
+        let (follow, down) = (following.clone(), offset.clone());
+        let mut harness = Harness::new(240.0, 300.0, 1.0, move || {
+            scroll(column().children((0..10).map(|_| {
+                panel()
+                    .height(px(30.0))
+                    .shrink(0.0)
+                    .focusable()
+                    .role(Role::Button)
+            })))
+            .follow_end(follow)
+            .offset(down)
+        });
+        harness.settle();
+        for _ in 0..tabs {
+            harness.press_key(Key::Tab);
+        }
+        harness.app().set_viewport(Size::new(240.0, 100.0), 1.0);
+        harness.frame();
+        for settled in [false, true] {
+            if settled {
+                harness.settle();
+            }
+            let cell = focused_rect(&mut harness);
+            assert_eq!((cell.y0, cell.y1), (0.0, 30.0), "{tabs} Tabs");
+            assert_eq!(offset.get(), 30.0 * (tabs - 1) as f32);
+            assert!(!following.get());
+        }
+    }
+}
+
+#[test]
+fn a_focus_reveal_uses_the_resized_view_on_both_axes() {
+    use smudge_core::geometry::Size;
+    use smudge_core::input::Key;
+    use smudge_core::style::WritingDirection::{LeftToRight, RightToLeft};
+
+    for direction in [LeftToRight, RightToLeft] {
+        for external in [false, true] {
+            let (down, across) = (RwSignal::new(0.0), RwSignal::new(0.0));
+            let (vertical, horizontal) = (down.clone(), across.clone());
+            let mut harness = Harness::new(600.0, 300.0, 1.0, move || {
+                let view = scroll(
+                    column()
+                        .child(panel().height(px(200.0)))
+                        .child(focusable_strip(10, 60.0)),
+                )
+                .axis(ScrollAxis::Both);
+                if external {
+                    view.offset(vertical).horizontal_offset(horizontal)
+                } else {
+                    view
+                }
+            });
+            harness.app().set_writing_direction(direction);
+            harness.settle();
+            for _ in 0..6 {
+                harness.press_key(Key::Tab);
+            }
+            harness.app().set_viewport(Size::new(200.0, 100.0), 1.0);
+            harness.frame();
+            let cell = focused_rect(&mut harness);
+            assert!(
+                cell.x0 >= 0.0 && cell.x1 <= 200.0,
+                "{direction:?}: {cell:?}"
+            );
+            assert_eq!(cell.y1, 100.0);
+            if external {
+                assert_eq!((across.get(), down.get()), (160.0, 130.0));
+                across.set(900.0);
+                down.set(25.0);
+                harness.frame();
+                assert_eq!((across.get(), down.get()), (400.0, 25.0));
+            }
+
+            harness.app().set_viewport(Size::new(600.0, 300.0), 1.0);
+            harness.settle();
+            assert_eq!(focused_rect(&mut harness).y0, 200.0);
+            if external {
+                assert_eq!((across.get(), down.get()), (0.0, 0.0));
+            }
+        }
+    }
+}
+
+#[test]
 fn tabbing_to_a_cell_past_both_edges_scrolls_both_axes() {
     let (mut harness, down, across) = view(ScrollAxis::Both, || {
         column()
@@ -757,20 +850,34 @@ fn a_drag_past_a_strip_and_below_the_page_scrolls_both() {
 
 #[test]
 fn a_reveal_leaves_a_view_that_does_not_scroll_sideways_at_its_left() {
+    use smudge_core::reactive::RenderEffect;
+    use std::{cell::Cell, rc::Rc};
+
+    let down = RwSignal::new(0.0);
+    let offset = down.clone();
+    let reads = Rc::new(Cell::new(0));
+    let count = Rc::clone(&reads);
+    let _watch = RenderEffect::new(move || {
+        down.get();
+        count.set(count.get() + 1);
+    });
     // An app's own alignment lets the content run wider than the view.
-    let mut harness = Harness::new(300.0, 200.0, 1.0, || {
+    let mut harness = Harness::new(300.0, 200.0, 1.0, move || {
         panel().child(
             scroll(focusable_strip(10, 60.0))
+                .offset(offset)
                 .align_items(smudge_core::style::Align::Start)
                 .width(px(200.0))
                 .height(px(100.0)),
         )
     });
     harness.settle();
+    let settled_reads = reads.get();
     for _ in 0..6 {
         harness.press_key(smudge_core::input::Key::Tab);
     }
     harness.settle();
+    assert_eq!(reads.get(), settled_reads);
     let mut lefts = Vec::new();
     harness.app().visit_nodes(|_, type_name, rect: Rect| {
         if type_name.ends_with("Panel") && rect.width() == 60.0 && rect.height() == 30.0 {
@@ -1201,21 +1308,17 @@ fn an_rtl_focus_reveal_along_the_bottom_keeps_vertical_following() {
     let down = RwSignal::new(0.0);
     let follow = RwSignal::new(true);
     let (horizontal, vertical, following) = (across.clone(), down.clone(), follow.clone());
-    let mut harness = Harness::new(300.0, 200.0, 1.0, move || {
-        panel().child(
-            scroll(
-                column()
-                    .child(panel().height(px(200.0)).width(px(10.0)))
-                    .child(focusable_strip(10, 60.0)),
-            )
-            .axis(ScrollAxis::Both)
-            .writing_direction(RightToLeft)
-            .horizontal_offset(horizontal)
-            .offset(vertical)
-            .follow_end(following)
-            .width(px(200.0))
-            .height(px(100.0)),
+    let mut harness = Harness::new(200.0, 100.0, 1.0, move || {
+        scroll(
+            column()
+                .child(panel().height(px(200.0)).width(px(10.0)))
+                .child(focusable_strip(10, 60.0)),
         )
+        .axis(ScrollAxis::Both)
+        .writing_direction(RightToLeft)
+        .horizontal_offset(horizontal)
+        .offset(vertical)
+        .follow_end(following)
     });
     harness.settle();
     assert_eq!(down.get(), 130.0);
@@ -1225,4 +1328,1107 @@ fn an_rtl_focus_reveal_along_the_bottom_keeps_vertical_following() {
     harness.settle();
     assert_eq!((across.get(), down.get()), (100.0, 130.0));
     assert!(follow.get());
+
+    harness.press_key(Key::Tab);
+    harness
+        .app()
+        .set_viewport(smudge_core::geometry::Size::new(200.0, 160.0), 1.0);
+    harness.frame();
+    assert_eq!((across.get(), down.get()), (160.0, 70.0));
+    assert!(follow.get());
+    harness.settle();
+    assert_eq!((across.get(), down.get()), (160.0, 70.0));
+    assert!(follow.get());
+}
+
+#[test]
+fn a_measured_reveal_in_a_flowing_sibling_respects_reading_direction() {
+    use smudge_core::element::RevealOrder;
+    use smudge_core::style::WritingDirection::{LeftToRight, RightToLeft};
+
+    for direction in [LeftToRight, RightToLeft] {
+        let offset = RwSignal::new(0.0);
+        let request = RwSignal::new(None);
+        let (across, read) = (offset.clone(), request.clone());
+        let mut harness = Harness::new(100.0, 100.0, 1.0, move || {
+            scroll(panel().width(px(100.0)).shrink(0.0))
+                .axis(ScrollAxis::Horizontal)
+                .horizontal_offset(across)
+                .child(
+                    panel()
+                        .width(px(100.0))
+                        .shrink(0.0)
+                        .reveal_measured(move || {
+                            Some((read.get()?, move |_: &Panel, _| {
+                                let left = if direction == LeftToRight { 70.0 } else { 20.0 };
+                                Some(Rect::new(left, 0.0, left + 10.0, 10.0))
+                            }))
+                        }),
+                )
+        });
+        harness.app().set_writing_direction(direction);
+        harness.settle();
+        request.set(Some(RevealOrder::now()));
+        harness.frame();
+        for settled in [false, true] {
+            if settled {
+                harness.settle();
+            }
+            let mut marker_edge = None;
+            harness.app().visit_nodes(|depth, name, rect| {
+                if depth == 1 && name.ends_with("Panel") && rect.width() == 100.0 {
+                    marker_edge = Some(if direction == LeftToRight {
+                        rect.x0 + 80.0
+                    } else {
+                        rect.x0 + 20.0
+                    });
+                }
+            });
+            let edge = if direction == LeftToRight { 100.0 } else { 0.0 };
+            assert_eq!(
+                (offset.get(), marker_edge),
+                (80.0, Some(edge)),
+                "{direction:?}"
+            );
+        }
+        harness.move_to(Point { x: 50.0, y: 50.0 });
+        wheel(&mut harness, -10.0, 0.0);
+        harness.settle();
+        assert_eq!(offset.get(), 70.0, "{direction:?}");
+
+        for (written, expected) in [(80.0, 80.0), (200.0, 100.0)] {
+            request.set(Some(RevealOrder::now()));
+            harness.settle();
+            assert_eq!(offset.get(), 80.0);
+            offset.set(written);
+            harness.settle();
+            assert_eq!(offset.get(), expected, "{direction:?}, wrote {written}");
+        }
+    }
+}
+
+#[test]
+fn revealing_a_flowing_sibling_keeps_following_only_at_the_document_end() {
+    use smudge_core::element::RevealOrder;
+    use smudge_core::geometry::Size;
+
+    let mut observed = Vec::new();
+    let marker = Rect::new(0.0, 80.0, 10.0, 180.0);
+    for height in [180.0, 280.0] {
+        let following = RwSignal::new(true);
+        let offset = RwSignal::new(0.0);
+        let request = RwSignal::new(None);
+        let (follow, down, read) = (following.clone(), offset.clone(), request.clone());
+        let mut harness = Harness::new(100.0, 120.0, 1.0, move || {
+            scroll(panel().width(px(100.0)).height(px(100.0)))
+                .axis(ScrollAxis::Both)
+                .offset(down)
+                .follow_end(follow)
+                .child(
+                    panel()
+                        .width(px(100.0))
+                        .height(px(height))
+                        .shrink(0.0)
+                        .reveal_measured(move || {
+                            Some((read.get()?, move |_: &Panel, _| Some(marker)))
+                        }),
+                )
+        });
+        harness.settle();
+        request.set(Some(RevealOrder::now()));
+        harness.app().set_viewport(Size::new(100.0, 100.0), 1.0);
+        harness.frame();
+        for settled in [false, true] {
+            if settled {
+                harness.settle();
+            }
+            let mut target = None;
+            harness.app().visit_nodes(|depth, _, rect| {
+                if depth == 1 && rect.height() == height {
+                    target = Some(marker.translated(rect.origin()));
+                }
+            });
+            let target = target.unwrap();
+            assert_eq!((target.y0, target.y1), (0.0, 100.0));
+            assert!(target.x0 >= 0.0 && target.x1 <= 100.0);
+            observed.push((offset.get(), following.get()));
+        }
+    }
+    assert_eq!(
+        observed,
+        [(60.0, true), (80.0, true), (80.0, false), (80.0, false)]
+    );
+}
+
+#[test]
+fn a_following_view_keeps_the_sibling_end_when_horizontal_overflow_shrinks() {
+    let resized = RwSignal::new(false);
+    let (wide, tall) = (resized.clone(), resized.clone());
+    let mut harness = Harness::new(100.0, 100.0, 1.0, move || {
+        scroll(panel().width(px(100.0)).height(px(100.0)))
+            .axis(ScrollAxis::Both)
+            .follow_end(RwSignal::new(true))
+            .child(
+                panel()
+                    .width(move || px(if wide.get() { 100.0 } else { 200.0 }))
+                    .height(move || px(if tall.get() { 400.0 } else { 200.0 }))
+                    .shrink(0.0),
+            )
+    });
+    harness.settle();
+    resized.set(true);
+    harness.frame();
+    let mut bottom = None;
+    harness.app().visit_nodes(|depth, _, rect| {
+        if depth == 1 && rect.height() == 400.0 {
+            bottom = Some(rect.y1);
+        }
+    });
+    assert_eq!(bottom, Some(100.0));
+}
+
+#[test]
+fn following_keeps_the_growing_sibling_at_the_bottom_with_minimum_thumbs() {
+    let resized = RwSignal::new(false);
+    let (wide, tall) = (resized.clone(), resized.clone());
+    let offset = RwSignal::new(0.0);
+    let down = offset.clone();
+    let mut harness = Harness::new(100.0, 100.0, 1.0, move || {
+        scroll(panel().width(px(100.0)).height(px(100.0)))
+            .axis(ScrollAxis::Both)
+            .follow_end(RwSignal::new(true))
+            .offset(down)
+            .child(
+                panel()
+                    .width(move || px(if wide.get() { 1900.0 } else { 2000.0 }))
+                    .height(move || px(if tall.get() { 800.0 } else { 400.0 }))
+                    .shrink(0.0),
+            )
+    });
+    harness.settle();
+    resized.set(true);
+    harness.frame();
+    for settled in [false, true] {
+        if settled {
+            harness.settle();
+        }
+        let mut bottom = None;
+        harness.app().visit_nodes(|depth, _, rect| {
+            if depth == 1 && rect.height() == 800.0 {
+                bottom = Some(rect.y1);
+            }
+        });
+        assert_eq!(bottom, Some(100.0));
+        assert_eq!(offset.get(), if settled { 700.0 } else { 300.0 });
+    }
+}
+
+#[test]
+fn an_intermediate_shrink_preserves_the_offset_on_each_axis() {
+    let size = RwSignal::new(400.0);
+    let restore = RwSignal::new(true);
+    let (width, height, write, transient) =
+        (size.clone(), size.clone(), size.clone(), restore.clone());
+    let (x, y) = (RwSignal::new(250.0), RwSignal::new(250.0));
+    let (across, down) = (x.clone(), y.clone());
+    let mut harness = Harness::new(100.0, 100.0, 1.0, move || {
+        scroll(
+            panel()
+                .width(move || px(width.get()))
+                .height(move || px(height.get()))
+                .shrink(0.0)
+                .on_layout(move |rect| {
+                    if rect.height() == 200.0 && transient.get() {
+                        write.set(400.0);
+                    }
+                }),
+        )
+        .axis(ScrollAxis::Both)
+        .horizontal_offset(across)
+        .offset(down)
+    });
+    harness.settle();
+    for (restored, expected) in [(true, 250.0), (false, 100.0)] {
+        restore.set(restored);
+        size.set(200.0);
+        harness.frame();
+        for settled in [false, true] {
+            if settled {
+                harness.settle();
+            }
+            let mut origin = None;
+            harness.app().visit_nodes(|_, name, rect| {
+                if name.ends_with("Panel") && rect.width() == size.get() {
+                    origin = Some((rect.x0, rect.y0));
+                }
+            });
+            assert_eq!(
+                (x.get(), y.get(), origin),
+                (expected, expected, Some((-expected, -expected)))
+            );
+        }
+    }
+}
+
+#[test]
+fn a_focus_reveal_preserves_the_painted_limit_for_a_write_on_the_other_axis() {
+    use smudge_core::element::FocusTarget;
+    use smudge_core::semantics::Role;
+
+    for sideways in [true, false] {
+        let size = RwSignal::new(500.0);
+        let length = size.clone();
+        let (x, y) = (RwSignal::new(0.0), RwSignal::new(0.0));
+        let (across, down) = (x.clone(), y.clone());
+        let focus = FocusTarget::default();
+        let target = focus.clone();
+        let (width, height) = if sideways {
+            (100.0, 400.0)
+        } else {
+            (400.0, 100.0)
+        };
+        let mut harness = Harness::new(width, height, 1.0, move || {
+            let growing = move || px(length.get());
+            let (content, write) = if sideways {
+                (column().width(px(400.0)).height(growing), down.clone())
+            } else {
+                (column().width(growing).height(px(400.0)), across.clone())
+            };
+            scroll(
+                content
+                    .on_layout(move |rect| {
+                        if rect.height() == 700.0 || rect.width() == 700.0 {
+                            write.set(250.0);
+                        }
+                    })
+                    .child(panel().height(px(if sideways { 280.0 } else { 300.0 })))
+                    .child(
+                        row()
+                            .child(panel().width(px(if sideways { 300.0 } else { 280.0 })))
+                            .child(
+                                panel()
+                                    .width(px(20.0))
+                                    .height(px(30.0))
+                                    .focusable()
+                                    .role(Role::Button)
+                                    .focus_target(&target),
+                            ),
+                    ),
+            )
+            .axis(ScrollAxis::Both)
+            .horizontal_offset(across)
+            .offset(down)
+        });
+        harness.settle();
+        size.set(700.0);
+        focus.request_focus(None);
+        harness.frame();
+        for settled in [false, true] {
+            if settled {
+                harness.settle();
+            }
+            let rect = focused_rect(&mut harness);
+            let expected = if sideways {
+                (220.0, 100.0, 80.0, 180.0)
+            } else {
+                (100.0, 230.0, 180.0, 70.0)
+            };
+            assert_eq!((x.get(), y.get(), rect.x0, rect.y0), expected);
+        }
+    }
+}
+
+#[test]
+fn a_reveal_preserves_the_other_axis_across_a_temporary_shrink() {
+    use smudge_core::element::{FocusTarget, RevealOrder};
+    use smudge_core::semantics::Role;
+    use smudge_core::style::WritingDirection::{LeftToRight, RightToLeft};
+
+    for direction in [LeftToRight, RightToLeft] {
+        for sideways in [true, false] {
+            for (marker, retained) in [(280.0, 250.0), (230.0, 230.0)] {
+                for measured in [false, true] {
+                    let size = RwSignal::new(400.0);
+                    let (read, restore) = (size.clone(), size.clone());
+                    let x = RwSignal::new(if sideways { 0.0 } else { 250.0 });
+                    let y = RwSignal::new(if sideways { 250.0 } else { 0.0 });
+                    let (across, down) = (x.clone(), y.clone());
+                    let focus = FocusTarget::default();
+                    let target = focus.clone();
+                    let request = RwSignal::new(None);
+                    let order = request.clone();
+                    let mut harness = Harness::new(100.0, 100.0, 1.0, move || {
+                        let length = move || px(read.get());
+                        let content = if sideways {
+                            column().width(px(400.0)).height(length)
+                        } else {
+                            column().width(length).height(px(400.0))
+                        };
+                        let control = panel()
+                            .width(px(20.0))
+                            .height(px(20.0))
+                            .role(Role::Button)
+                            .focusable()
+                            .focus_target(&target)
+                            .reveal_measured(move || {
+                                Some((order.get()?, |_: &Panel, _| {
+                                    Some(Rect::new(0.0, 0.0, 20.0, 20.0))
+                                }))
+                            });
+                        let (left, top) = if sideways {
+                            (300.0, marker)
+                        } else {
+                            (marker, 300.0)
+                        };
+                        scroll(
+                            content
+                                .on_layout(move |rect| {
+                                    if rect.width() == 330.0 || rect.height() == 330.0 {
+                                        restore.set(400.0);
+                                    }
+                                })
+                                .child(panel().height(px(top)))
+                                .child(row().child(panel().width(px(left))).child(control)),
+                        )
+                        .axis(ScrollAxis::Both)
+                        .horizontal_offset(across)
+                        .offset(down)
+                    });
+                    harness.app().set_writing_direction(direction);
+                    harness.settle();
+                    size.set(330.0);
+                    if measured {
+                        request.set(Some(RevealOrder::now()));
+                    } else {
+                        focus.request_focus(None);
+                    }
+                    harness.frame();
+                    for settled in [false, true] {
+                        if settled {
+                            harness.settle();
+                        }
+                        let rect = harness
+                            .app()
+                            .semantics_nodes()
+                            .into_iter()
+                            .find(|node| node.role == Role::Button)
+                            .unwrap()
+                            .bounds;
+                        let leading = if direction == LeftToRight {
+                            rect.x0
+                        } else {
+                            100.0 - rect.x1
+                        };
+                        let expected = if sideways {
+                            (220.0, retained, 80.0, marker - retained)
+                        } else {
+                            (retained, 220.0, marker - retained, 80.0)
+                        };
+                        assert_eq!(
+                            (x.get(), y.get(), leading, rect.y0),
+                            expected,
+                            "{direction:?}, sideways {sideways}, marker {marker}, measured {measured}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn first_paint_clamps_remembered_offsets_with_or_without_a_reveal() {
+    for (reveal, initial) in [500.0, 1e12, f32::MAX]
+        .into_iter()
+        .flat_map(|initial| [(true, initial), (false, initial)])
+    {
+        let x = RwSignal::new(initial);
+        let y = RwSignal::new(initial);
+        let (across, down) = (x.clone(), y.clone());
+        let mut harness = Harness::new(100.0, 100.0, 1.0, move || {
+            let content = panel().width(px(200.0)).height(px(200.0)).shrink(0.0);
+            let content = if reveal {
+                content.reveal(|| Some(Rect::new(199.0, 199.0, 200.0, 200.0)))
+            } else {
+                content
+            };
+            scroll(content)
+                .axis(ScrollAxis::Both)
+                .horizontal_offset(across)
+                .offset(down)
+        });
+        harness.frame();
+        for settled in [false, true] {
+            if settled {
+                harness.settle();
+            }
+            let mut corner = None;
+            harness.app().visit_nodes(|_, name, rect| {
+                if name.ends_with("Panel") && rect.width() == 200.0 {
+                    corner = Some((rect.x1, rect.y1));
+                }
+            });
+            assert_eq!(
+                (x.get(), y.get(), corner),
+                (100.0, 100.0, Some((100.0, 100.0)))
+            );
+        }
+    }
+}
+
+#[test]
+fn a_first_reveal_shows_its_target_from_any_remembered_offset() {
+    use smudge_core::semantics::Role;
+    use smudge_core::style::WritingDirection::{LeftToRight, RightToLeft};
+
+    for direction in [LeftToRight, RightToLeft] {
+        for focus in [false, true] {
+            for initial in [0.0, 500.0, 1e12, f32::MAX] {
+                for start in [0.0, 60.0, 100.0, 150.0, 190.0] {
+                    let (x, y) = (RwSignal::new(initial), RwSignal::new(initial));
+                    let (across, down) = (x.clone(), y.clone());
+                    let mut view = Harness::new(100.0, 100.0, 1.0, move || {
+                        let marker = panel()
+                            .width(px(10.0))
+                            .height(px(10.0))
+                            .shrink(0.0)
+                            .role(Role::Button);
+                        let marker = if focus {
+                            marker.focusable().autofocus()
+                        } else {
+                            marker.reveal(|| Some(Rect::new(0.0, 0.0, 10.0, 10.0)))
+                        };
+                        scroll(
+                            column()
+                                .width(px(200.0))
+                                .height(px(200.0))
+                                .shrink(0.0)
+                                .child(panel().height(px(start)).shrink(0.0))
+                                .child(
+                                    row()
+                                        .child(panel().width(px(start)).shrink(0.0))
+                                        .child(marker),
+                                ),
+                        )
+                        .axis(ScrollAxis::Both)
+                        .horizontal_offset(across)
+                        .offset(down)
+                    });
+                    view.app().set_writing_direction(direction);
+                    let expected = if initial == 0.0 {
+                        (start - 90.0f32).max(0.0)
+                    } else {
+                        start.min(100.0)
+                    };
+                    view.frame();
+                    for settled in [false, true] {
+                        if settled {
+                            view.settle();
+                        }
+                        let rect = view
+                            .app()
+                            .semantics_nodes()
+                            .into_iter()
+                            .find(|node| node.role == Role::Button)
+                            .unwrap()
+                            .bounds;
+                        let leading = if direction == LeftToRight {
+                            rect.x0
+                        } else {
+                            100.0 - rect.x1
+                        };
+                        assert_eq!(
+                            (x.get(), y.get(), leading, rect.y0),
+                            (expected, expected, start - expected, start - expected),
+                            "{direction:?}, focus {focus}, initial {initial}, start {start}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn first_paint_after_a_focus_move_uses_the_final_range() {
+    use smudge_core::element::FocusTarget;
+    use smudge_core::semantics::Role;
+
+    for sideways in [false, true] {
+        for marker_end in [400.0, 150.0] {
+            let size = RwSignal::new(200.0);
+            let (length, restore) = (size.clone(), size.clone());
+            let offset = RwSignal::new(0.0);
+            let write = offset.clone();
+            let focus = FocusTarget::default();
+            let target = focus.clone();
+            let mut harness = Harness::new(100.0, 100.0, 1.0, move || {
+                let edge = move || px(length.get());
+                let control = panel()
+                    .width(px(20.0))
+                    .height(px(20.0))
+                    .shrink(0.0)
+                    .focusable()
+                    .role(Role::Button)
+                    .focus_target(&target);
+                let (content, spacer) = if sideways {
+                    (
+                        panel().row().width(edge),
+                        panel().width(px(marker_end - 20.0)),
+                    )
+                } else {
+                    (
+                        panel().column().height(edge),
+                        panel().height(px(marker_end - 20.0)),
+                    )
+                };
+                let content = content
+                    .shrink(0.0)
+                    .on_layout(move |rect| {
+                        if rect.width() == 400.0 || rect.height() == 400.0 {
+                            restore.set(200.0);
+                        }
+                    })
+                    .child(if marker_end == 400.0 {
+                        panel().grow(1.0)
+                    } else {
+                        spacer
+                    })
+                    .child(control);
+                if sideways {
+                    scroll(content)
+                        .axis(ScrollAxis::Horizontal)
+                        .horizontal_offset(write)
+                } else {
+                    scroll(content).offset(write)
+                }
+            });
+            harness.settle();
+            size.set(400.0);
+            focus.request_focus(None);
+            harness.frame();
+            for settled in [false, true] {
+                if settled {
+                    harness.settle();
+                }
+                let rect = focused_rect(&mut harness);
+                let end = if sideways { rect.x1 } else { rect.y1 };
+                assert_eq!((offset.get(), end), (marker_end.min(200.0) - 100.0, 100.0));
+            }
+        }
+    }
+}
+
+#[test]
+fn first_paint_keeps_a_direct_follow_pin_through_growth() {
+    let height = RwSignal::new(200.0);
+    let pin = RwSignal::new(true);
+    let offset = RwSignal::new(0.0);
+    let (read, follow, down) = (height.clone(), pin.clone(), offset.clone());
+    let mut harness = Harness::new(100.0, 100.0, 1.0, move || {
+        scroll(panel().height(move || px(read.get())).shrink(0.0))
+            .follow(follow)
+            .offset(down)
+    });
+    for (resize, bottom) in [
+        (Some(200.0), 100.0),
+        (Some(400.0), 100.0),
+        (None, 370.0),
+        (Some(300.0), 270.0),
+    ] {
+        if let Some(size) = resize {
+            height.set(size);
+        } else {
+            pin.set(false);
+            offset.set(30.0);
+        }
+        harness.frame();
+        for settled in [false, true] {
+            if settled {
+                harness.settle();
+            }
+            let mut edge = None;
+            harness.app().visit_nodes(|_, name, rect| {
+                if name.ends_with("Panel") && rect.height() == height.get() {
+                    edge = Some(rect.y1);
+                }
+            });
+            assert_eq!(edge, Some(bottom));
+        }
+    }
+}
+
+#[test]
+fn initial_offsets_are_sanitized_for_geometry_before_signal_writeback() {
+    use smudge_core::semantics::Role;
+    use std::cell::OnceCell;
+    use std::rc::Rc;
+
+    for axis in [
+        ScrollAxis::Vertical,
+        ScrollAxis::Horizontal,
+        ScrollAxis::Both,
+    ] {
+        let vertical = axis != ScrollAxis::Horizontal;
+        let horizontal = axis != ScrollAxis::Vertical;
+        for initial in [-10.0_f32, f32::NAN, f32::INFINITY, 250.0] {
+            let (x, y) = (RwSignal::new(initial), RwSignal::new(initial));
+            let (across, down) = (x.clone(), y.clone());
+            let seen = Rc::new(OnceCell::new());
+            let first = Rc::clone(&seen);
+            let mut view = Harness::new(100.0, 100.0, 1.0, move || {
+                let (read_x, read_y) = (across.clone(), down.clone());
+                scroll(
+                    panel()
+                        .role(Role::Button)
+                        .width(px(200.0))
+                        .height(px(200.0))
+                        .shrink(0.0),
+                )
+                .axis(axis)
+                .horizontal_offset(across)
+                .offset(down)
+                .on_layout(move |_| {
+                    first.get_or_init(|| (read_x.get().to_bits(), read_y.get().to_bits()));
+                })
+            });
+            let signals = |value: f32| {
+                (
+                    if horizontal { value } else { initial }.to_bits(),
+                    if vertical { value } else { 0.0 }.to_bits(),
+                )
+            };
+            view.frame();
+            assert_eq!(seen.get(), Some(&signals(initial)), "{axis:?}, {initial}");
+            let end = if initial == 250.0 { 100.0 } else { 0.0 };
+            let painted = if initial == 250.0 { end } else { initial };
+            for expected in [painted, end] {
+                assert_eq!((x.get().to_bits(), y.get().to_bits()), signals(expected));
+                let rect = view
+                    .app()
+                    .semantics_nodes()
+                    .into_iter()
+                    .find(|n| n.role == Role::Button)
+                    .unwrap()
+                    .bounds;
+                assert_eq!(
+                    (rect.x0, rect.y0),
+                    (
+                        if horizontal { -end } else { 0.0 },
+                        if vertical { -end } else { 0.0 }
+                    )
+                );
+                view.settle();
+            }
+        }
+    }
+}
+
+fn panel_origin(view: &mut Harness, height: f32) -> (f32, f32) {
+    let mut origin = None;
+    view.app().visit_nodes(|_, name, rect| {
+        if name.ends_with("Panel") && rect.height() == height {
+            origin = Some((rect.x0, rect.y0));
+        }
+    });
+    origin.expect("the scroll content has the requested height")
+}
+
+#[test]
+fn a_direct_pin_accepts_offset_writes_while_the_painted_range_is_pending() {
+    for (initial, write, sideways) in [
+        (75.0, None, false),
+        (75.0, Some(75.0), false),
+        (0.0, Some(0.0), false),
+        (75.0, Some(35.0), true),
+        (75.0, None, true),
+    ] {
+        let height = RwSignal::new(800.0);
+        let offset = RwSignal::new(initial);
+        let horizontal = RwSignal::new(0.0);
+        let pin = RwSignal::new(true);
+        let (read, down, across, follow) = (
+            height.clone(),
+            offset.clone(),
+            horizontal.clone(),
+            pin.clone(),
+        );
+        let mut view = Harness::new(100.0, 100.0, 1.0, move || {
+            scroll(
+                panel()
+                    .width(px(400.0))
+                    .height(move || px(read.get()))
+                    .shrink(0.0),
+            )
+            .axis(if sideways {
+                ScrollAxis::Both
+            } else {
+                ScrollAxis::Vertical
+            })
+            .offset(down)
+            .horizontal_offset(across)
+            .follow(follow)
+        });
+        view.settle();
+        height.set(1200.0);
+        view.frame();
+        assert_eq!(panel_origin(&mut view, 1200.0), (0.0, -1100.0));
+        if sideways {
+            horizontal.set(50.0);
+        }
+        if let Some(value) = write {
+            offset.set(value);
+        }
+        let expected = (if sideways { -50.0 } else { 0.0 }, -write.unwrap_or(1100.0));
+        view.frame();
+        assert_eq!(panel_origin(&mut view, 1200.0), expected);
+        view.settle();
+        assert_eq!(panel_origin(&mut view, 1200.0), expected);
+        pin.set(false);
+        view.frame();
+        assert_eq!(panel_origin(&mut view, 1200.0), expected);
+        offset.set(90.0);
+        offset.set(initial);
+        view.frame();
+        assert_eq!(panel_origin(&mut view, 1200.0), (expected.0, -initial));
+        view.settle();
+        assert_eq!(panel_origin(&mut view, 1200.0), (expected.0, -initial));
+    }
+}
+
+#[test]
+fn a_direct_pin_restores_the_unsupported_axis_on_a_diagonal_reveal() {
+    use smudge_core::element::FocusTarget;
+    use smudge_core::style::Align;
+
+    for focus in [false, true] {
+        let request = RwSignal::new(None);
+        let read = request.clone();
+        let target = FocusTarget::default();
+        let control = target.clone();
+        let mut view = Harness::new(100.0, 100.0, 1.0, move || {
+            scroll(
+                panel()
+                    .width(px(400.0))
+                    .height(px(600.0))
+                    .shrink(0.0)
+                    .reveal(move || read.get())
+                    .row()
+                    .align_items(Align::Start)
+                    .child(panel().width(px(390.0)))
+                    .child(
+                        panel()
+                            .width(px(10.0))
+                            .height(px(10.0))
+                            .focusable()
+                            .focus_target(&control),
+                    ),
+            )
+            .align_items(Align::Start)
+            .offset(RwSignal::new(0.0))
+            .follow(RwSignal::new(true))
+        });
+        view.settle();
+        if focus {
+            target.request_focus(None);
+        } else {
+            request.set(Some(Rect::new(390.0, 0.0, 400.0, 10.0)));
+        }
+        view.frame();
+        for settled in [false, true] {
+            if settled {
+                view.settle();
+            }
+            assert_eq!(
+                panel_origin(&mut view, 600.0),
+                (0.0, 0.0),
+                "focus {focus}, settled {settled}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_horizontal_pin_keeps_growing_content_at_the_top() {
+    use smudge_core::style::Align;
+    for sibling in [true, false] {
+        for bare in [false, true] {
+            let height = RwSignal::new(100.0);
+            let offset = RwSignal::new(0.0);
+            let (read, down) = (height.clone(), offset.clone());
+            let mut view = Harness::new(100.0, 100.0, 1.0, move || {
+                let growing = panel()
+                    .width(px(200.0))
+                    .height(move || px(read.get()))
+                    .shrink(0.0);
+                let view = if sibling {
+                    scroll(panel().width(px(200.0)).height(px(100.0)).shrink(0.0)).child(growing)
+                } else {
+                    scroll(growing)
+                }
+                .axis(ScrollAxis::Horizontal)
+                .align_items(Align::Start)
+                .offset(down);
+                let pin = RwSignal::new(true);
+                if bare {
+                    view.follow(pin)
+                } else {
+                    view.follow_end(pin)
+                }
+            });
+            view.settle();
+            height.set(300.0);
+            view.frame();
+            assert_eq!((panel_origin(&mut view, 300.0).1, offset.get()), (0.0, 0.0));
+            view.settle();
+            assert_eq!((panel_origin(&mut view, 300.0).1, offset.get()), (0.0, 0.0));
+        }
+    }
+}
+
+/// A directly pinned view with 300 pixels of range on both axes, settled at
+/// its bottom with the pointer inside. Its thumbs travel 68 pixels.
+struct Pinned {
+    view: Harness,
+    offset: RwSignal<f32>,
+    target: RwSignal<Option<Rect>>,
+    pin: RwSignal<bool>,
+    /// The width of an absolute child, which lays out without moving the range.
+    aside: RwSignal<f32>,
+}
+
+fn pinned_view(initial: f32) -> Pinned {
+    let offset = RwSignal::new(initial);
+    let target = RwSignal::new(None);
+    let pin = RwSignal::new(true);
+    let aside = RwSignal::new(1.0);
+    let (down, read, follow, width) = (offset.clone(), target.clone(), pin.clone(), aside.clone());
+    let mut view = Harness::new(100.0, 100.0, 1.0, move || {
+        scroll(
+            panel()
+                .width(px(400.0))
+                .height(px(400.0))
+                .shrink(0.0)
+                .on_press(|| {})
+                .reveal(move || read.get()),
+        )
+        .axis(ScrollAxis::Both)
+        .offset(down)
+        .follow(follow)
+        .child(
+            panel()
+                .absolute()
+                .width(move || px(width.get()))
+                .height(px(1.0)),
+        )
+    });
+    view.settle();
+    view.move_to(Point { x: 50.0, y: 50.0 });
+    Pinned {
+        view,
+        offset,
+        target,
+        pin,
+        aside,
+    }
+}
+
+/// The vertical position on screen and the top of the vertical thumb.
+fn vertical_position(view: &mut Harness) -> (f32, f32) {
+    let top = panel_origin(view, 400.0).1;
+    let thumb = thumbs(view).0.expect("the vertical thumb shows");
+    (-top, thumb.y0)
+}
+
+#[test]
+fn controls_start_from_the_position_a_direct_pin_shows() {
+    let reveal = Rect::new(390.0, 350.0, 400.0, 360.0);
+    for initial in [0.0, 75.0] {
+        for sideways in [false, true] {
+            let settled = || {
+                let Pinned {
+                    mut view,
+                    offset,
+                    target,
+                    ..
+                } = pinned_view(initial);
+                if sideways {
+                    target.set(Some(reveal));
+                    view.settle();
+                    assert_eq!(panel_origin(&mut view, 400.0).0, -300.0);
+                }
+                assert_eq!(vertical_position(&mut view), (300.0, 68.0));
+                assert_eq!(offset.get(), initial, "the pin leaves the signal alone");
+                (view, offset)
+            };
+
+            let (mut view, offset) = settled();
+            wheel(&mut view, 0.0, -30.0);
+            view.settle();
+            assert_eq!(vertical_position(&mut view), (270.0, 61.0));
+            assert_eq!(offset.get(), 270.0);
+
+            let (mut view, offset) = settled();
+            wheel(&mut view, 0.0, -30.0);
+            wheel(&mut view, 0.0, -30.0);
+            view.settle();
+            assert_eq!(offset.get(), 240.0, "steps before a frame add up");
+            assert_eq!(vertical_position(&mut view).0, 240.0);
+
+            let (mut view, offset) = settled();
+            view.click(Point { x: 98.0, y: 10.0 });
+            view.settle();
+            assert_eq!(offset.get(), 200.0, "a press on the track pages");
+            assert_eq!(vertical_position(&mut view).0, 200.0);
+
+            let (mut view, offset) = settled();
+            drag(
+                &mut view,
+                Point { x: 98.0, y: 80.0 },
+                Point { x: 0.0, y: -34.0 },
+            );
+            assert_eq!(offset.get(), 150.0, "the thumb follows the pointer");
+            assert_eq!(vertical_position(&mut view), (150.0, 34.0));
+
+            let (mut view, offset) = settled();
+            view.button_down(Point { x: 50.0, y: 50.0 });
+            view.move_to(Point { x: 50.0, y: -10.0 });
+            view.advance(std::time::Duration::from_millis(16));
+            view.button_up(Point { x: 50.0, y: -10.0 });
+            view.settle();
+            assert!((250.0..300.0).contains(&offset.get()));
+            assert_eq!(vertical_position(&mut view).0, offset.get());
+        }
+    }
+}
+
+#[test]
+fn a_newer_offset_write_supersedes_a_direct_pin_until_the_next_layout() {
+    let Pinned {
+        mut view,
+        offset,
+        pin,
+        aside,
+        ..
+    } = pinned_view(75.0);
+    offset.set(75.0);
+    wheel(&mut view, 0.0, 10.0);
+    view.settle();
+    assert_eq!(offset.get(), 85.0, "a step adds to the pending write");
+    assert_eq!(vertical_position(&mut view), (85.0, 19.0));
+
+    aside.set(2.0);
+    view.settle();
+    assert_eq!(offset.get(), 85.0);
+    assert_eq!(vertical_position(&mut view), (300.0, 68.0));
+
+    pin.set(false);
+    aside.set(3.0);
+    view.settle();
+    assert_eq!(vertical_position(&mut view), (300.0, 68.0));
+    wheel(&mut view, 0.0, -30.0);
+    view.settle();
+    assert_eq!(offset.get(), 270.0);
+    assert_eq!(vertical_position(&mut view), (270.0, 61.0));
+    aside.set(4.0);
+    view.settle();
+    assert_eq!(vertical_position(&mut view), (270.0, 61.0));
+}
+
+#[test]
+fn a_released_direct_pin_keeps_its_position_through_range_changes() {
+    for (hide, pinned) in [(true, false), (false, false), (true, true), (false, true)] {
+        let height = RwSignal::new(400.0);
+        let hidden = RwSignal::new(false);
+        let pin = RwSignal::new(true);
+        let offset = RwSignal::new(75.0);
+        let (read, restore, hides) = (height.clone(), height.clone(), hidden.clone());
+        let (follow, down) = (pin.clone(), offset.clone());
+        let mut view = Harness::new(100.0, 100.0, 1.0, move || {
+            panel().child(
+                scroll(
+                    panel()
+                        .height(move || px(read.get()))
+                        .shrink(0.0)
+                        .on_layout(move |rect| {
+                            if rect.height() == 200.0 {
+                                restore.set(400.0);
+                            }
+                        }),
+                )
+                .width(px(100.0))
+                .height(px(100.0))
+                .hidden(move || hides.get())
+                .offset(down)
+                .follow(follow),
+            )
+        });
+        view.settle();
+        assert_eq!(vertical_position(&mut view), (300.0, 75.0));
+        pin.set(pinned);
+        if hide {
+            hidden.set(true);
+            view.settle();
+            hidden.set(false);
+        } else {
+            height.set(200.0);
+        }
+        view.frame();
+        assert_eq!(panel_origin(&mut view, 400.0).1, -300.0);
+        view.settle();
+        assert_eq!(vertical_position(&mut view), (300.0, 75.0));
+        assert_eq!(offset.get(), 75.0);
+
+        pin.set(false);
+        height.set(250.0);
+        view.settle();
+        assert_eq!(panel_origin(&mut view, 250.0).1, -150.0);
+        height.set(400.0);
+        view.settle();
+        assert_eq!(
+            vertical_position(&mut view),
+            (150.0, 38.0),
+            "a painted clamp is the new position"
+        );
+        offset.set(75.0);
+        view.settle();
+        assert_eq!(vertical_position(&mut view), (75.0, 19.0));
+    }
+}
+
+#[test]
+fn revealing_the_bound_offset_from_a_direct_pin_moves_the_thumb() {
+    let Pinned {
+        mut view,
+        offset,
+        target,
+        ..
+    } = pinned_view(0.0);
+    target.set(Some(Rect::new(0.0, 0.0, 10.0, 10.0)));
+    assert!(!view.frame().layout_ran);
+    assert_eq!(offset.get(), 0.0);
+    assert_eq!(vertical_position(&mut view), (0.0, 0.0));
+}
+
+#[test]
+fn releasing_follow_after_growth_keeps_the_thumb_with_the_content() {
+    let height = RwSignal::new(400.0);
+    let following = RwSignal::new(true);
+    let (read, pin) = (height.clone(), following.clone());
+    let mut view = Harness::new(100.0, 100.0, 1.0, move || {
+        scroll(panel().height(move || px(read.get())).shrink(0.0)).follow_end(pin)
+    });
+    view.settle();
+    height.set(600.0);
+    view.frame();
+    assert_eq!(panel_origin(&mut view, 600.0).1, -500.0);
+    following.set(false);
+    view.frame();
+    for settled in [false, true] {
+        if settled {
+            view.settle();
+        }
+        let thumb = thumbs(&mut view).0.expect("the vertical thumb shows");
+        assert_eq!((panel_origin(&mut view, 600.0).1, thumb.y0), (-300.0, 46.0));
+    }
 }

@@ -11,13 +11,11 @@
 //! moves to a node inside the view by any means but a pointer press, the view
 //! scrolls to show that node, as [`Element::on_reveal`] describes.
 //!
-//! The view learns its own size and its content's size when the two paint,
-//! and writes them to signals its bindings read. A size-driven change,
-//! such as a thumb that follows a resize, therefore lands one frame after the
-//! resize that caused it, which keeps layout out of the paint pass. The
-//! follow pin is the one exception: the core applies it after each layout
-//! pass with the extent that pass just measured, so a frame that grows the
-//! content never shows the end out of view.
+//! Layout measures the range of the view's visible flowing children. The
+//! view publishes that range when it paints, so ordinary writes during
+//! growth still clamp to the last painted end. A reveal uses the range of
+//! the layout that placed its target. The core also pins a following view
+//! before paint.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -118,6 +116,81 @@ pub(crate) struct Viewport {
     outer_width: f32,
 }
 
+/// Scroll limits from layout. A list that supplies its own extent combines
+/// it with the measured viewport height and leaves the vertical end at zero.
+/// Publishing that end as well caused 188 redundant notifications to the
+/// paint and offset bindings and 376 allocations per view over 196 pushes.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct ScrollRange {
+    end: Point,
+    visible_height: Option<f32>,
+}
+
+impl ScrollRange {
+    fn limit(self, along: Along, extent: Option<f32>) -> Option<f32> {
+        let height = self.visible_height?;
+        Some(match along {
+            Along::X => self.end.x,
+            Along::Y => self.vertical_end(height, extent),
+        })
+    }
+
+    fn vertical_end(self, height: f32, extent: Option<f32>) -> f32 {
+        extent.map_or(self.end.y, |total| (total - height).max(0.0))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ScrollContentOwner {
+    View,
+    DockStrip,
+    List { vertical_only: bool },
+}
+
+/// A caller's offset and the write accepted for the current frame.
+struct BoundOffset {
+    signal: RefCell<RwSignal<f32>>,
+    bound: Cell<f32>,
+    revision: Cell<Option<u32>>,
+    /// A reveal can reach beyond the painted range until the next publication.
+    revealed: Cell<bool>,
+}
+
+impl BoundOffset {
+    fn new(signal: RwSignal<f32>) -> Self {
+        Self {
+            signal: RefCell::new(signal),
+            bound: Cell::default(),
+            revision: Cell::default(),
+            revealed: Cell::default(),
+        }
+    }
+
+    fn reveal(&self, offset: f32) {
+        let signal = self.signal.borrow();
+        if signal.get() != offset {
+            signal.set(offset);
+        }
+        self.bound.set(offset);
+        self.revision.set(signal.write_revision());
+        self.revealed.set(true);
+    }
+
+    fn confirm_clamp(&self, end: f32) {
+        self.revealed.set(false);
+        if self.bound.get() > end
+            && let Some(consumed) = self.revision.get()
+        {
+            let signal = self.signal.borrow();
+            if signal.write_revision() == Some(consumed) {
+                signal.set(end);
+                self.bound.set(end);
+                self.revision.set(signal.write_revision());
+            }
+        }
+    }
+}
+
 /// The reactive state one scroll view shares between its widgets, its wheel
 /// handler and its bindings.
 struct ScrollChrome {
@@ -125,45 +198,62 @@ struct ScrollChrome {
     /// view is built.
     axis: Cell<ScrollAxis>,
     direction: RwSignal<WritingDirection>,
-    /// Whether the view is a virtual list's, which scrolls up and down only,
-    /// whatever axis it is given.
-    list: bool,
+    owner: ScrollContentOwner,
     /// The signal whose value is the vertical scroll offset. It starts as one
     /// the view created itself, and [`ScrollExt::offset`] swaps in one of the
     /// user's while the view is built.
-    offset: RefCell<RwSignal<f32>>,
+    offset: BoundOffset,
     /// The signal whose value is the horizontal scroll offset, which
     /// [`ScrollExt::horizontal_offset`] swaps the same way.
-    horizontal: RefCell<RwSignal<f32>>,
+    horizontal: BoundOffset,
     /// The signal that reports and sets whether the view follows the end of
     /// its content, when [`ScrollExt::follow_end`] set one. It sits in a
     /// signal of its own, so a list that lays its content out differently
     /// while the view follows learns of a follow signal installed after it
     /// was built.
     following: RwSignal<Option<RwSignal<bool>>>,
-    /// The height of the content, once the content has painted.
-    content_height: RwSignal<Option<f32>>,
-    /// The width of the content, measured in layout for strips that reveal
-    /// tabs immediately and during paint for normal scroll views.
-    content_width: RwSignal<Option<f32>>,
-    /// A dock strip must clamp reveal writeback to the width of this layout,
-    /// not the viewport it painted before a tab opened or the strip resized.
-    layout_visible_width: Option<RwSignal<Option<f32>>>,
-    /// The height the content takes in the coming layout, when the view's
-    /// owner knows it before the content paints. It stands in for
-    /// `content_height`, which lags it by a frame.
+    /// The logical scroll limits published to the controls.
+    range: RwSignal<ScrollRange>,
+    /// The limits from the current layout. A change invalidates the view's
+    /// paint even if the view kept its size and only a sibling moved.
+    layout_range: RwSignal<ScrollRange>,
+    /// A virtual list can publish a new extent before its rows paint.
     content_extent: Option<RwSignal<f32>>,
-    /// The sizes of the view, once the view has painted.
     viewport: RwSignal<Option<Viewport>>,
-    /// A count whose change runs the offset binding again, after a reveal
-    /// moved a view sideways that does not scroll that way.
-    realign: RwSignal<u32>,
+    /// The logical offset the core applied last, which only [`Self::place`]
+    /// writes.
+    position: Cell<Point>,
+    /// The vertical offset a layout pin chose, before a smaller range clamps
+    /// it. It stands in for the offset signal until a write to that signal or
+    /// a reveal moves the view. Paint lowers it to the clamped position.
+    pinned: Cell<Option<f32>>,
     /// The visible height of the view, once the view has painted, reported to
     /// a virtual list that computes its rows from it.
     visible_height: RwSignal<Option<f32>>,
 }
 
 impl ScrollChrome {
+    /// Records the offset the core applies and the pin it came from. The
+    /// thumb and the offset binding read a direct pin's position, which no
+    /// signal carries, so a change to it wakes them through the range.
+    fn place(&self, position: Point, pinned: Option<f32>) {
+        let before = self.direct_pin();
+        self.position.set(position);
+        self.pinned.set(pinned);
+        if self.direct_pin() != before {
+            self.range.update(|_| {});
+        }
+    }
+
+    /// Returns the vertical position a pin without [`ScrollExt::follow_end`]
+    /// holds, which the offset signal does not follow.
+    fn direct_pin(&self) -> Option<f32> {
+        self.pinned
+            .get()
+            .filter(|_| self.following.read(Option::is_none))
+            .map(|_| self.position.get().y)
+    }
+
     fn rtl(&self) -> bool {
         self.direction.get() == WritingDirection::RightToLeft
     }
@@ -175,49 +265,107 @@ impl ScrollChrome {
     /// Returns the current vertical offset signal, whichever one
     /// [`ScrollExt::offset`] installed.
     fn signal(&self) -> RwSignal<f32> {
-        self.offset.borrow().clone()
+        self.offset.signal.borrow().clone()
     }
 
     /// Returns the current horizontal offset signal, whichever one
     /// [`ScrollExt::horizontal_offset`] installed.
     fn horizontal_signal(&self) -> RwSignal<f32> {
-        self.horizontal.borrow().clone()
+        self.horizontal.signal.borrow().clone()
     }
 
-    /// Returns the furthest the view can scroll sideways, zero for a view
-    /// that does not scroll sideways, or `None` before both the view and its
-    /// content have painted. Reading it tracks both widths.
     fn max_offset_x(&self) -> Option<f32> {
         if !self.axis.get().horizontal() {
             return Some(0.0);
         }
-        let content = self.content_width.get()?;
-        let visible_width = match &self.layout_visible_width {
-            Some(width) => width.get()?,
-            None => self.viewport.get()?.visible_width,
-        };
-        Some((content - visible_width).max(0.0))
+        self.range.get().limit(Along::X, None)
     }
 
-    /// Returns the furthest the view can scroll, or `None` before both the
-    /// view and its content have painted. Reading it tracks both heights.
     fn max_offset(&self) -> Option<f32> {
         if !self.axis.get().vertical() {
             return Some(0.0);
         }
-        let content = self.content()?;
-        let viewport = self.viewport.get()?;
-        Some((content - viewport.visible).max(0.0))
+        let range = self.range.get();
+        let height = range.visible_height?;
+        Some(range.vertical_end(height, self.extent()))
     }
 
-    /// Returns the height of the content: the extent the owner gave, or the
-    /// painted height, which is `None` before the content has painted.
-    /// Reading it tracks the signal it comes from.
-    fn content(&self) -> Option<f32> {
-        match &self.content_extent {
-            Some(extent) => Some(finite(extent.get()).max(0.0)),
-            None => self.content_height.get(),
+    fn extent(&self) -> Option<f32> {
+        self.content_extent
+            .as_ref()
+            .map(|extent| finite(extent.get()))
+    }
+
+    fn publish_range(&self) -> Option<Point> {
+        let range = self.layout_range.get();
+        let height = range.visible_height?;
+        let end = Point {
+            x: range.end.x,
+            y: range.vertical_end(height, self.extent()),
+        };
+        if self.range.read(|old| *old != range) {
+            self.range.set(range);
         }
+        Some(end)
+    }
+
+    /// Binds the caller's offset to its position in the current layout.
+    fn bind_offset(&self, along: Along, following: bool) -> f32 {
+        let state = match along {
+            Along::X => &self.horizontal,
+            Along::Y => &self.offset,
+        };
+        let signal = state.signal.borrow();
+        let desired = signal.get();
+        let revision = signal.write_revision();
+        let written = state.revision.replace(revision) != revision;
+        if following || written {
+            state.revealed.set(false);
+        }
+        if along == Along::Y && !following && (written || self.following.read(Option::is_some)) {
+            self.pinned.set(None);
+        }
+        let requested = finite(desired).max(0.0);
+        if along == Along::Y && !self.axis.get().vertical() {
+            if desired != 0.0 {
+                signal.set(0.0);
+            }
+            state.bound.set(0.0);
+            return 0.0;
+        }
+        let painted = self.range.get();
+        let layout = self.layout_range.read(|range| *range);
+        if painted.visible_height.is_none() && layout.visible_height.is_none() {
+            state.bound.set(requested);
+            return requested;
+        }
+        let extent = match along {
+            Along::Y => self.extent(),
+            Along::X => None,
+        };
+        let bound = if let Some(end) = painted.limit(along, extent) {
+            let offset = if following {
+                end
+            } else if state.revealed.get() {
+                requested
+            } else {
+                requested.min(end)
+            };
+            if offset != desired {
+                signal.set(offset);
+                state.revision.set(signal.write_revision());
+            }
+            offset
+        } else {
+            requested
+        };
+        state.bound.set(bound);
+        if along == Along::Y && self.pinned.get().is_some() {
+            return self.position.get().y;
+        }
+        layout
+            .limit(along, extent)
+            .map_or(bound, |end| bound.min(end))
     }
 
     /// Returns the follow signal, when [`ScrollExt::follow_end`] set one.
@@ -240,11 +388,66 @@ pub struct ScrollView {
 
 impl Widget for ScrollView {
     fn laid_out(&mut self, rect: Rect, content: Rect) {
-        if !rect.is_empty()
-            && let Some(width) = &self.chrome.layout_visible_width
-        {
-            report(width, finite(content.width()));
+        let chrome = &self.chrome;
+        let range = chrome.layout_range.get();
+        let visible_height = (!rect.is_empty()).then(|| content.height());
+        if visible_height != range.visible_height {
+            chrome.layout_range.set(ScrollRange {
+                visible_height,
+                ..range
+            });
         }
+        if matches!(self.chrome.owner, ScrollContentOwner::DockStrip) {
+            self.chrome.publish_range();
+        }
+    }
+
+    fn scroll_range_child_limit(&self) -> Option<usize> {
+        Some(match self.chrome.owner {
+            ScrollContentOwner::View => usize::MAX,
+            ScrollContentOwner::List { .. } | ScrollContentOwner::DockStrip => 1,
+        })
+    }
+
+    fn scroll_axes(&self) -> (bool, bool) {
+        let axis = self.chrome.axis.get();
+        (axis.horizontal(), axis.vertical())
+    }
+
+    fn follow_pinned(&self, offset: f32) {
+        let x = self.chrome.position.get().x;
+        self.chrome.place(Point { x, y: offset }, Some(offset));
+    }
+
+    fn scroll_end_laid_out(&self, end: Point) -> Option<Point> {
+        let chrome = &self.chrome;
+        let position = chrome.position.get();
+        let pinned = chrome.pinned.get();
+        let y = pinned.unwrap_or(chrome.offset.bound.get());
+        let applied = Point {
+            x: chrome.horizontal.bound.get().min(end.x.abs()),
+            y: y.min(end.y),
+        };
+        chrome.place(applied, pinned);
+        let previous = chrome.layout_range.get();
+        let measured = Point {
+            x: end.x.abs(),
+            y: if chrome.content_extent.is_none() {
+                end.y
+            } else {
+                0.0
+            },
+        };
+        if previous.end != measured {
+            chrome.layout_range.set(ScrollRange {
+                end: measured,
+                ..previous
+            });
+        }
+        (applied != position).then(|| Point {
+            x: chrome.horizontal_physical(applied.x),
+            y: applied.y,
+        })
     }
 
     fn writing_direction_changed(&mut self, direction: WritingDirection) {
@@ -272,33 +475,24 @@ impl Widget for ScrollView {
                 outer_width: finite(cx.rect.width()),
             },
         );
+        if let Some(end) = self.chrome.publish_range() {
+            self.chrome.horizontal.confirm_clamp(end.x);
+            self.chrome.offset.confirm_clamp(end.y);
+            let shown = self.chrome.position.get().y;
+            self.chrome
+                .pinned
+                .set(self.chrome.pinned.get().and(Some(shown)));
+        }
         report(&self.chrome.visible_height, visible);
         Panel.paint(cx, out);
     }
 }
 
-/// The wrapper around the user's content, whose paint reports the content
-/// height.
-///
-/// It paints nothing: the content paints itself, one node below.
-struct ScrollContent {
-    /// The state shared with the wheel handler and the bindings.
-    chrome: Rc<ScrollChrome>,
-}
+/// Groups the supplied content in a non-shrinking column.
+struct ScrollContent;
 
 impl Widget for ScrollContent {
-    fn laid_out(&mut self, rect: Rect, _content: Rect) {
-        if !rect.is_empty() && self.chrome.layout_visible_width.is_some() {
-            report(&self.chrome.content_width, finite(rect.width()));
-        }
-    }
-
-    fn paint(&self, cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {
-        report(&self.chrome.content_height, finite(cx.rect.height()));
-        if self.chrome.layout_visible_width.is_none() {
-            report(&self.chrome.content_width, finite(cx.rect.width()));
-        }
-    }
+    fn paint(&self, _: &PaintCx<'_>, _: &mut Vec<PaintOp>) {}
 }
 
 /// Returns `value`, or zero when it is not a number.
@@ -393,7 +587,11 @@ fn clamp_offset(desired: f32, max: f32) -> f32 {
 /// offset.set(f32::MAX);
 /// ```
 ///
-/// Once the view and its content have painted, it writes the clamped offset
+/// The scroll range includes the positions and sizes of every visible child
+/// in the flow, including children appended with [`Element::child`].
+/// Absolute and hidden children do not extend it.
+///
+/// Once the view has painted, it writes the clamped offset
 /// back to the signal, so the signal always reads the position on screen.
 /// Before that, it applies any offset that is not negative as it is, which
 /// lets a view mount at a remembered position.
@@ -404,8 +602,7 @@ pub fn scroll(content: impl IntoElement) -> Element<ScrollView> {
         crate::signal(None),
         None,
         crate::signal(None),
-        false,
-        false,
+        ScrollContentOwner::View,
     )
 }
 
@@ -417,8 +614,7 @@ pub(crate) fn scroll_with_layout_width(content: impl IntoElement) -> Element<Scr
         crate::signal(None),
         None,
         crate::signal(None),
-        false,
-        true,
+        ScrollContentOwner::DockStrip,
     )
 }
 
@@ -437,23 +633,23 @@ pub(crate) fn scroll_with_layout_width(content: impl IntoElement) -> Element<Scr
 ///
 /// The view writes the signal [`ScrollExt::follow_end`] installs to
 /// `following`, so a list that reads the slot learns whether the view
-/// follows its end. A view built for a virtual `list` scrolls up and down
-/// only, whatever [`ScrollExt::axis`] it is given.
+/// follows its end. Each list measures only its content wrapper. When
+/// `vertical_only` is set, the view keeps scrolling up and down even if
+/// [`ScrollExt::axis`] is called.
 #[track_caller]
 pub(crate) fn scroll_with_visible_height(
     content: impl IntoElement,
     visible_height: RwSignal<Option<f32>>,
     content_extent: Option<RwSignal<f32>>,
     following: RwSignal<Option<RwSignal<bool>>>,
-    list: bool,
+    vertical_only: bool,
 ) -> Element<ScrollView> {
     build_scroll(
         content,
         visible_height,
         content_extent,
         following,
-        list,
-        false,
+        ScrollContentOwner::List { vertical_only },
     )
 }
 
@@ -463,20 +659,16 @@ fn build_scroll(
     visible_height: RwSignal<Option<f32>>,
     content_extent: Option<RwSignal<f32>>,
     following: RwSignal<Option<RwSignal<bool>>>,
-    list: bool,
-    measure_width_in_layout: bool,
+    owner: ScrollContentOwner,
 ) -> Element<ScrollView> {
-    let content_height = crate::signal(None);
-    let content_width = crate::signal(None);
+    let range = crate::signal(ScrollRange::default());
+    let layout_range = crate::signal(ScrollRange::default());
     let viewport = crate::signal(None);
-    // A remount after a hot patch can hand these the measurements of the
-    // old build's layout, which say nothing of the new one, and would clamp
-    // a carried offset before the new view measured itself.
-    if content_height.read(Option::is_some) {
-        content_height.set(None);
+    if range.read(|value| *value != ScrollRange::default()) {
+        range.set(ScrollRange::default());
     }
-    if content_width.read(Option::is_some) {
-        content_width.set(None);
+    if layout_range.read(|range| *range != ScrollRange::default()) {
+        layout_range.set(ScrollRange::default());
     }
     if viewport.read(Option::is_some) {
         viewport.set(None);
@@ -492,14 +684,14 @@ fn build_scroll(
     let chrome = Rc::new(ScrollChrome {
         axis: Cell::new(ScrollAxis::Vertical),
         direction: crate::signal(WritingDirection::LeftToRight),
-        list,
-        realign: crate::signal(0),
-        offset: RefCell::new(crate::signal(0.0)),
-        horizontal: RefCell::new(crate::signal(0.0)),
+        owner,
+        layout_range: layout_range.clone(),
+        position: Cell::default(),
+        pinned: Cell::default(),
+        offset: BoundOffset::new(crate::signal(0.0)),
+        horizontal: BoundOffset::new(crate::signal(0.0)),
         following,
-        content_height,
-        content_width,
-        layout_visible_width: measure_width_in_layout.then(|| crate::signal(None)),
+        range,
         content_extent,
         viewport,
         visible_height,
@@ -507,7 +699,6 @@ fn build_scroll(
 
     let wheel_chrome = Rc::clone(&chrome);
     let offset_chrome = Rc::clone(&chrome);
-    let content_chrome = Rc::clone(&chrome);
     let track_chrome = Rc::clone(&chrome);
     let reveal_chrome = Rc::clone(&chrome);
     let drag_chrome = Rc::clone(&chrome);
@@ -518,6 +709,7 @@ fn build_scroll(
     Element::new(ScrollView {
         chrome: Rc::clone(&chrome),
     })
+    .bind(RangeKey, move || layout_range.get(), publish_layout_range)
     .style_name("scroll-view")
     .default_stylesheet(crate::default_stylesheet())
     // A view that scrolls sideways lays its content out in a row, at the
@@ -591,48 +783,14 @@ fn build_scroll(
         Handled::Yes
     })
     .scroll_offset(move || {
-        let _ = offset_chrome.realign.get();
-        let axis = offset_chrome.axis.get();
-        let x = if axis.horizontal() {
-            let signal = offset_chrome.horizontal_signal();
-            match offset_chrome.max_offset_x() {
-                Some(max) => {
-                    let desired = signal.get();
-                    let clamped = clamp_offset(desired, max);
-                    if clamped != desired {
-                        signal.set(clamped);
-                    }
-                    clamped
-                }
-                None => finite(signal.get()).max(0.0),
-            }
+        let following = offset_chrome.following().is_some_and(|signal| signal.get());
+        let x = if offset_chrome.axis.get().horizontal() {
+            offset_chrome.bind_offset(Along::X, false)
         } else {
             0.0
         };
-        let signal = offset_chrome.signal();
-        let following = offset_chrome.following().is_some_and(|signal| signal.get());
-        let applied = match offset_chrome.max_offset() {
-            // While the view follows, the end is the offset, whatever the
-            // signal held: the core pins the node with the heights the last
-            // layout pass wrote, which the painted ones the signal
-            // round-trips through lag by a frame. The read is tracked, so a
-            // write from the application is overwritten in the next flush.
-            Some(max) if following => {
-                if signal.get() != max {
-                    signal.set(max);
-                }
-                max
-            }
-            Some(max) => {
-                let desired = signal.get();
-                let clamped = clamp_offset(desired, max);
-                if clamped != desired {
-                    signal.set(clamped);
-                }
-                clamped
-            }
-            None => finite(signal.get()).max(0.0),
-        };
+        let applied = offset_chrome.bind_offset(Along::Y, following);
+        offset_chrome.place(Point { x, y: applied }, offset_chrome.pinned.get());
         Point {
             x: offset_chrome.horizontal_physical(x),
             y: applied,
@@ -733,54 +891,44 @@ fn build_scroll(
             Handled::No
         }
     })
-    // The core already moved the view to show the focused node. The signal
-    // takes the offset, so the binding above applies the same one, and a
-    // view pinned to its end lets go of it, because the core only moves a
-    // pinned view up from the end.
     .on_reveal(move |revealed| {
-        let signal = reveal_chrome.signal();
-        let previous_y = signal.read(|offset| *offset);
-        if previous_y != revealed.y {
-            signal.set(revealed.y);
-        }
-        let sideways = reveal_chrome.horizontal_signal();
-        if reveal_chrome.axis.get().horizontal() {
-            let logical = reveal_chrome.horizontal_physical(revealed.x);
-            if sideways.read(|offset| *offset != logical) {
-                sideways.set(logical);
-            }
-        } else if revealed.x != 0.0 {
-            // Content wider than a view that does not scroll sideways, as
-            // under an app's own alignment, can still lead the core to move
-            // it sideways. The offset binding runs again and puts it back.
-            reveal_chrome
-                .realign
-                .update(|count| *count = count.wrapping_add(1));
-        }
-        if revealed.y < previous_y
-            && let Some(following) = reveal_chrome.following()
-            && following.read(|active| *active)
+        let logical = Point {
+            x: reveal_chrome.horizontal_physical(revealed.x),
+            y: revealed.y,
+        };
+        let previous = reveal_chrome.position.get();
+        let pinned = reveal_chrome.pinned.get();
+        reveal_chrome.place(logical, pinned.filter(|_| logical.y == previous.y));
+        let axis = reveal_chrome.axis.get();
+        if axis.vertical()
+            && logical.y < previous.y
+            && let Some(follow) = reveal_chrome.following()
+            && follow.get()
         {
-            following.set(false);
+            follow.set(false);
+        }
+        if axis.horizontal() && logical.x != previous.x {
+            reveal_chrome.horizontal.reveal(logical.x);
+        }
+        if axis.vertical() && logical.y != previous.y {
+            reveal_chrome.offset.reveal(logical.y);
         }
     })
     .child(
-        Element::new(ScrollContent {
-            chrome: content_chrome,
-        })
-        .column()
-        .shrink(0.0)
         // A view that scrolls sideways lays its content out in a row, at
         // the content's own width, and at least the view's, so narrow
         // content still fills it.
-        .min_width(move || {
-            if sizing_chrome.axis.get().horizontal() {
-                pct(100.0)
-            } else {
-                Length::Auto
-            }
-        })
-        .child(content),
+        Element::new(ScrollContent)
+            .column()
+            .shrink(0.0)
+            .min_width(move || {
+                if sizing_chrome.axis.get().horizontal() {
+                    pct(100.0)
+                } else {
+                    Length::Auto
+                }
+            })
+            .child(content),
     )
     .child(thumb(Rc::clone(&track_chrome), Along::Y))
     .child(thumb(track_chrome, Along::X))
@@ -854,30 +1002,18 @@ thread_local! {
 
 /// Scrolls the view by `step` from where it is, held to its range, as a
 /// wheel step, a page or a thumb drag does, and engages following when a
-/// step down lands within `slack` of the end. Does nothing before the view
-/// and its content have painted.
+/// step down lands within `slack` of the end. Does nothing until the range is known.
 fn scroll_by(chrome: &ScrollChrome, step: f32, slack: f32) {
-    let Some(max) = chrome.max_offset() else {
+    let (Some(max), Some(current)) = (chrome.max_offset(), current_offset(chrome)) else {
         return;
     };
     let follow_signal = chrome.following();
-    // The signal, not the offset the binding last applied, is where a step
-    // starts: several steps can arrive before the next flush, and each must
-    // add to the one before it. While the view follows it sits at the end,
-    // so the step starts there even when the signal has not caught up with
-    // the pin yet.
     let following = follow_signal
         .as_ref()
         .is_some_and(|signal| signal.read(|active| *active));
-    let signal = chrome.signal();
-    let current = if following {
-        max
-    } else {
-        clamp_offset(signal.read(|offset| *offset), max)
-    };
     let next = clamp_offset(current + step, max);
     if next != current {
-        signal.set(next);
+        chrome.signal().set(next);
     }
     // Any step that moves the view up releases the pin, so small steps add
     // up instead of each one snapping back. The slack applies only to a step
@@ -896,7 +1032,7 @@ fn scroll_by(chrome: &ScrollChrome, step: f32, slack: f32) {
 /// end: a view that follows stays there, and one that does not is not
 /// pinned by landing near the end.
 fn scroll_aside(chrome: &ScrollChrome, step: f32) {
-    let Some(max) = chrome.max_offset() else {
+    let (Some(max), Some(current)) = (chrome.max_offset(), current_offset(chrome)) else {
         return;
     };
     if chrome
@@ -905,16 +1041,14 @@ fn scroll_aside(chrome: &ScrollChrome, step: f32) {
     {
         return;
     }
-    let signal = chrome.signal();
-    let current = clamp_offset(signal.read(|offset| *offset), max);
     let next = clamp_offset(current + step, max);
     if next != current {
-        signal.set(next);
+        chrome.signal().set(next);
     }
 }
 
 /// Scrolls the view sideways by `step` from where it is, held to its range.
-/// Does nothing before the view and its content have painted.
+/// Does nothing until the range is known.
 fn scroll_x_by(chrome: &ScrollChrome, step: f32) {
     let Some(max) = chrome.max_offset_x() else {
         return;
@@ -927,18 +1061,25 @@ fn scroll_x_by(chrome: &ScrollChrome, step: f32) {
     }
 }
 
-/// Returns where the view is scrolled to, the end while it follows, or
-/// `None` before the view and its content have painted.
+/// Returns where a control starts from, or `None` before the range is known:
+/// the end while the view follows it, and the position on screen while a
+/// direct pin holds it. Otherwise it is the offset signal, whose latest write
+/// may still wait for a flush, so steps that arrive before one add up.
 fn current_offset(chrome: &ScrollChrome) -> Option<f32> {
     let max = chrome.max_offset()?;
-    let pinned = chrome
-        .following()
-        .is_some_and(|signal| signal.read(|on| *on));
-    Some(if pinned {
+    let signal = chrome.signal();
+    let offset = signal.get();
+    let following = chrome.following.read(|slot| {
+        slot.as_ref()
+            .is_some_and(|following| following.read(|on| *on))
+    });
+    let written = signal.write_revision() != chrome.offset.revision.get();
+    let current = if following {
         max
     } else {
-        clamp_offset(chrome.signal().read(|offset| *offset), max)
-    })
+        chrome.direct_pin().filter(|_| !written).unwrap_or(offset)
+    };
+    Some(clamp_offset(current, max))
 }
 
 /// Returns whether the view of `chrome` can scroll toward `past`: up while
@@ -975,7 +1116,7 @@ fn can_scroll_x(chrome: &ScrollChrome, past: f32) -> bool {
 /// that reaches the end does not pin the view to it again, unlike a wheel
 /// step, so a selection that stops there stays where the user left it.
 fn auto_scroll(chrome: &ScrollChrome, by: f32) {
-    let Some(max) = chrome.max_offset() else {
+    let (Some(max), Some(current)) = (chrome.max_offset(), current_offset(chrome)) else {
         return;
     };
     let following = chrome.following();
@@ -985,15 +1126,9 @@ fn auto_scroll(chrome: &ScrollChrome, by: f32) {
     if pinned && by >= 0.0 {
         return;
     }
-    let signal = chrome.signal();
-    let current = if pinned {
-        max
-    } else {
-        clamp_offset(signal.read(|offset| *offset), max)
-    };
     let next = clamp_offset(current + by, max);
     if next != current {
-        signal.set(next);
+        chrome.signal().set(next);
     }
     if pinned && let Some(following) = following {
         following.set(false);
@@ -1113,6 +1248,22 @@ pub trait ScrollExt: Sized {
     fn horizontal_offset(self, signal: RwSignal<f32>) -> Self;
 }
 
+/// Invalidates viewport paint when layout changes the scroll range.
+struct RangeKey;
+
+/// Dock strips use their width during layout. Other controls learn the range at paint.
+fn publish_layout_range(view: &mut ScrollView, range: ScrollRange) -> Dirty {
+    let chrome = &view.chrome;
+    if range.visible_height.is_none() {
+        return Dirty::Clean;
+    }
+    if matches!(chrome.owner, ScrollContentOwner::DockStrip) {
+        chrome.publish_range();
+        return Dirty::Clean;
+    }
+    Dirty::Paint
+}
+
 /// The key of a view's offset signal binding.
 struct OffsetKey;
 
@@ -1140,7 +1291,12 @@ impl ScrollExt for Element<ScrollView> {
 
     fn axis(self, axis: ScrollAxis) -> Self {
         self.bind(AxisKey, Value::Static(axis), |view, axis| {
-            if !view.chrome.list {
+            if !matches!(
+                view.chrome.owner,
+                ScrollContentOwner::List {
+                    vertical_only: true
+                }
+            ) {
                 view.chrome.axis.set(axis);
             }
             Dirty::Clean
@@ -1149,7 +1305,7 @@ impl ScrollExt for Element<ScrollView> {
 
     fn horizontal_offset(self, signal: RwSignal<f32>) -> Self {
         self.bind(HorizontalKey, Value::Static(signal), |view, signal| {
-            *view.chrome.horizontal.borrow_mut() = signal;
+            *view.chrome.horizontal.signal.borrow_mut() = signal;
             Dirty::Clean
         })
     }
@@ -1160,7 +1316,7 @@ impl ScrollExt for Element<ScrollView> {
 /// This runs while the view is built, before any of its bindings has read the
 /// signal it replaces.
 fn use_offset_signal(view: &mut ScrollView, signal: RwSignal<f32>) -> Dirty {
-    *view.chrome.offset.borrow_mut() = signal;
+    *view.chrome.offset.signal.borrow_mut() = signal;
     Dirty::Clean
 }
 
@@ -1210,8 +1366,8 @@ impl Along {
     }
 }
 
-/// Returns the furthest the view can scroll along `along`, or `None` before
-/// the view and its content have painted.
+/// Returns the furthest the view can scroll along `along`, or `None` until
+/// the range is known.
 fn max_offset_along(chrome: &ScrollChrome, along: Along) -> Option<f32> {
     match along {
         Along::Y => chrome.max_offset(),
@@ -1226,10 +1382,7 @@ fn current_along(chrome: &ScrollChrome, along: Along) -> Option<f32> {
         Along::Y => current_offset(chrome),
         Along::X => {
             let max = chrome.max_offset_x()?;
-            Some(clamp_offset(
-                chrome.horizontal_signal().read(|offset| *offset),
-                max,
-            ))
+            Some(clamp_offset(chrome.horizontal_signal().get(), max))
         }
     }
 }
@@ -1458,13 +1611,9 @@ fn thumb_track(chrome: &ScrollChrome, along: Along) -> Option<Track> {
     }
     let max_offset = max_offset_along(chrome, along)?;
     let viewport = chrome.viewport.get()?;
-    let (content, visible, track) = match along {
-        Along::Y => (chrome.content()?, viewport.visible, viewport.track),
-        Along::X => (
-            chrome.content_width.get()?,
-            viewport.visible_width,
-            viewport.track_width,
-        ),
+    let (visible, track) = match along {
+        Along::Y => (viewport.visible, viewport.track),
+        Along::X => (viewport.visible_width, viewport.track_width),
     };
     let track = if corner(chrome, along) {
         (track - BAR).max(0.0)
@@ -1476,7 +1625,7 @@ fn thumb_track(chrome: &ScrollChrome, along: Along) -> Option<Track> {
     }
     // The layout rounds the length to whole pixels, so the start is computed
     // from the length the thumb is actually drawn with.
-    let length = (track * visible / content)
+    let length = (track * visible / (visible + max_offset))
         .clamp(MIN_THUMB_LENGTH.min(track), track)
         .round();
     Some(Track {
@@ -1491,12 +1640,7 @@ fn thumb_track(chrome: &ScrollChrome, along: Along) -> Option<Track> {
 /// while the thumb is hidden.
 fn exact_top(chrome: &ScrollChrome, along: Along) -> Option<f32> {
     let track = thumb_track(chrome, along)?;
-    let signal = match along {
-        Along::Y => chrome.signal(),
-        Along::X => chrome.horizontal_signal(),
-    };
-    let offset = clamp_offset(signal.get(), track.max_offset);
-    let share = offset / track.max_offset;
+    let share = current_along(chrome, along)? / track.max_offset;
     let physical = if along.reversed(chrome) {
         1.0 - share
     } else {

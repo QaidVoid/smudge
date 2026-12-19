@@ -491,3 +491,309 @@ fn memoized_unwrapped_width_follows_a_new_font_preference() {
     });
     assert!(width.get() > before);
 }
+
+#[test]
+fn a_styled_span_reveals_both_fallback_font_runs() {
+    let mut system = TextSystem::bundled_only();
+    system
+        .register_font(include_bytes!("../tests/assets/SmudgeWordsOnly.ttf"))
+        .unwrap();
+    system
+        .register_font(include_bytes!("../tests/assets/SmudgeFullStopOnly.ttf"))
+        .unwrap();
+    system.install();
+    let style = TextStyle::from(&smudge_core::style::ComputedText {
+        family: Some(
+            vec![
+                smudge_core::style::FontFamily::named("Smudge Words Only"),
+                smudge_core::style::FontFamily::named("Smudge Full Stop Only"),
+            ]
+            .into(),
+        ),
+        ..Default::default()
+    });
+    let font = span_font(&Span::new("", Default::default()));
+    let layout = RichLayout::new("a.", &style, &[(0..2, font)], None, Default::default());
+    let line = layout.layout.lines().next().unwrap();
+    let runs: Vec<_> = line
+        .items()
+        .filter_map(|item| match item {
+            parley::PositionedLayoutItem::GlyphRun(run) => Some(run),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(runs.len(), 2);
+    assert_ne!(runs[0].run().font(), runs[1].run().font());
+    for byte in [0, 1] {
+        let rect = layout
+            .text_run_bounds(byte, 0, f32::INFINITY, None, &mut Vec::new())
+            .unwrap();
+        let ink = layout
+            .text_run_bounds(byte, 0, 1.0, None, &mut Vec::new())
+            .unwrap();
+        assert_eq!((ink.x0, ink.x1), (rect.x0, rect.x1));
+        assert!(ink.height() < rect.height());
+        assert_eq!(rect.x0, runs[0].offset());
+        assert_eq!(rect.x1, runs[1].offset() + runs[1].advance());
+    }
+}
+
+#[test]
+fn zero_advance_mark_reveals_its_origin_and_fitting_font_metrics() {
+    TextSystem::bundled_only().install();
+    let mark = "\u{301}";
+    let layout = RichLayout::new(
+        mark,
+        &TextStyle {
+            size: 40.0,
+            ..Default::default()
+        },
+        &[(0..mark.len(), Default::default())],
+        None,
+        Default::default(),
+    );
+    let bounds = |height| {
+        layout
+            .text_run_bounds(0, 0, height, None, &mut Vec::new())
+            .unwrap()
+    };
+    let full = bounds(120.0);
+    let tight = bounds(1.0);
+    assert!(
+        full.y0 < tight.y0 && full.y1 > tight.y1,
+        "full {full:?}, tight {tight:?}"
+    );
+    assert!(tight.x0 < 0.0);
+    assert_eq!(tight.x1, 0.0);
+    assert_eq!((full.x0, full.x1), (tight.x0, tight.x1));
+}
+
+#[test]
+fn measured_span_includes_italic_ink_at_both_edges() {
+    TextSystem::bundled_only().install();
+    let text = "j⁷";
+    let font = span_font(&Span::new(
+        text,
+        SpanStyle {
+            italic: true,
+            size: Some(60.0),
+            ..Default::default()
+        },
+    ));
+    let layout = RichLayout::new(
+        text,
+        &TextStyle::default(),
+        &[(0..text.len(), font)],
+        None,
+        Default::default(),
+    );
+    let (runs, _) = crate::glyphs::rich_glyph_runs(&layout, Default::default(), &[]);
+    let ink = runs
+        .iter()
+        .map(|run| run.ink_bounds)
+        .reduce(smudge_core::geometry::Rect::union)
+        .unwrap();
+    for height in [1.0, f32::INFINITY] {
+        let bounds = layout
+            .text_run_bounds(0, 0, height, None, &mut Vec::new())
+            .unwrap();
+        assert!(
+            bounds.x0 <= ink.x0 + 1.0 && bounds.x1 >= ink.x1 - 1.0,
+            "{bounds:?} around {ink:?}"
+        );
+    }
+}
+
+#[test]
+fn combining_mark_at_a_span_boundary_reveals_its_source_span() {
+    TextSystem::bundled_only().install();
+    let mut text = super::RichText::new(
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+    );
+    super::set_spans(&mut text, spans("prefix a", "\u{301} suffix", None).into());
+    text.style.size = 40.0;
+    text.shape_and_break(None);
+    let bounds = |byte| super::RichText::text_run_bounds(|| Some(byte))(&text, 1.0);
+    let mark = bounds(8).unwrap();
+    assert_eq!(mark, bounds(11).unwrap());
+    assert!(mark.x0 > bounds(7).unwrap().x0);
+    assert_eq!(bounds(usize::MAX), None);
+}
+
+#[test]
+fn a_period_keeps_the_color_glyph_in_the_revealed_ink() {
+    use smudge_core::clipboard::MemoryClipboard;
+    use smudge_core::element::RevealOrder;
+    use smudge_core::style::{FontFamilies, FontFamily};
+    use std::cell::Cell;
+    for (font, family) in [
+        (smudge_test::COLR_FONT, smudge_test::COLR_FAMILY),
+        (smudge_test::CBDT_FONT, smudge_test::CBDT_FAMILY),
+    ] {
+        let mut system = TextSystem::bundled_only();
+        system.register_font(font).unwrap();
+        system.install();
+        let measured = Rc::new(Cell::new(None));
+        let found = measured.clone();
+        let mut harness = smudge_test::Harness::new(120.0, 100.0, 1.0, move || {
+            let families: FontFamilies =
+                Rc::from([FontFamily::named(family), FontFamily::named("Noto Sans")]);
+            super::rich_text(Rc::from([Span::new("😀.", Default::default())]))
+                .font_family(families)
+                .font_size(40.0)
+                .reveal_measured(move || {
+                    let found = found.clone();
+                    Some((RevealOrder::now(), move |text: &super::RichText, _| {
+                        found.set(super::RichText::text_run_bounds(|| Some(0))(text, 1.0));
+                        None
+                    }))
+                })
+        });
+        harness
+            .app()
+            .set_clipboard(Box::new(MemoryClipboard::default()));
+        harness.frame();
+        let pixels = harness.ink_bounds().unwrap();
+        let bounds = measured.get().unwrap();
+        assert!(pixels.height() > 30.0, "{family}: {pixels:?}");
+        let (above, below) = if family == smudge_test::CBDT_FAMILY {
+            (3.0, 4.0)
+        } else {
+            (0.0, 0.0)
+        };
+        assert_eq!(
+            (bounds.y0.round(), bounds.y1.round()),
+            (pixels.y0 - above, pixels.y1 + below),
+            "{family}: {bounds:?} around painted rows {pixels:?}"
+        );
+    }
+}
+
+#[test]
+fn short_reveal_keeps_zero_advance_fallback_metrics() {
+    use smudge_core::style::{ComputedText, FontFamily};
+
+    let mut system = TextSystem::bundled_only();
+    system.register_font(smudge_test::VARIABLE_FONT).unwrap();
+    system.install();
+    let style = TextStyle::from(&ComputedText {
+        family: Some(
+            vec![
+                FontFamily::named(smudge_test::VARIABLE_FAMILY),
+                FontFamily::named("Noto Sans"),
+            ]
+            .into(),
+        ),
+        size: 40.0,
+        ..Default::default()
+    });
+    for text in ["\u{200b}⁷", "⁷\u{200b}"] {
+        let layout = RichLayout::new(
+            text,
+            &style,
+            &[(0..text.len(), Default::default())],
+            None,
+            Default::default(),
+        );
+        let line = layout.layout.lines().next().unwrap();
+        let space = line
+            .items()
+            .find_map(|item| match item {
+                parley::PositionedLayoutItem::GlyphRun(run) if run.advance() == 0.0 => Some(run),
+                _ => None,
+            })
+            .unwrap();
+        let metrics = space.run().font_metrics();
+        let bounds = layout
+            .text_run_bounds(0, 0, 1.0, None, &mut Vec::new())
+            .unwrap();
+        assert_eq!(
+            (bounds.y0, bounds.y1),
+            (
+                space.baseline() - metrics.ascent,
+                space.baseline() + metrics.descent
+            )
+        );
+        assert_eq!((bounds.x0, bounds.x1), (0.0, line.metrics().advance));
+    }
+}
+
+#[test]
+fn short_reveal_keeps_measured_layers_and_uses_metrics_for_unavailable_geometry() {
+    let original = smudge_test::COLR_FONT;
+    let table = smudge_test::table(original, b"COLR").unwrap();
+    let start = table.as_ptr() as usize - original.as_ptr() as usize;
+    for loose_clip in [false, true] {
+        for (last_format, last_glyph) in [(10, 0u16), (10, u16::MAX), (255, 0)] {
+            let mut font = original.to_vec();
+            let colr = &mut font[start..start + table.len()];
+            colr[0x5c..0x62].copy_from_slice(&[1, 2, 0, 0, 0, 13]);
+            colr[0x1f9..0x1fb].copy_from_slice(&19u16.to_be_bytes());
+            colr[0x20f..0x213].copy_from_slice(&(1024i32 << 16).to_be_bytes());
+            colr[0x213] = last_format;
+            colr[0x217..0x219].copy_from_slice(&last_glyph.to_be_bytes());
+            if loose_clip {
+                colr[0x252..0x256].copy_from_slice(&[0, 19, 0, 19]);
+                colr[0x272..0x274].copy_from_slice(&3000i16.to_be_bytes());
+            }
+            let mut system = TextSystem::bundled_only();
+            system.register_font(font).unwrap();
+            system.install();
+            let style = TextStyle {
+                family: parley::FontFamily::named(smudge_test::COLR_FAMILY),
+                size: 40.0,
+                ..Default::default()
+            };
+            let text = "\u{e000}";
+            let layout = RichLayout::new(
+                text,
+                &style,
+                &[(0..text.len(), Default::default())],
+                None,
+                Default::default(),
+            );
+            let line = layout.layout.lines().next().unwrap();
+            let parley::PositionedLayoutItem::GlyphRun(run) = line.items().next().unwrap() else {
+                panic!("expected the color glyph");
+            };
+            let metrics = run.run().font_metrics();
+            let bounds = layout
+                .text_run_bounds(0, 0, 1.0, None, &mut Vec::new())
+                .unwrap();
+            let expected_bottom = if last_format == 10 && last_glyph == 0 {
+                run.baseline() - 40.0
+            } else {
+                run.baseline() + metrics.descent
+            };
+            assert_eq!(
+                (bounds.y0, bounds.y1),
+                (run.baseline() - 72.0, expected_bottom),
+                "loose clip {loose_clip}, layer format {last_format}, glyph {last_glyph}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_remeasured_rtl_span_reveals_where_it_will_paint() {
+    TextSystem::bundled_only().install();
+    let mut text = super::RichText::new(
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+    );
+    text.direction = super::WritingDirection::RightToLeft;
+    super::set_spans(&mut text, spans("אב ", "גד", None).into());
+    text.shape_and_break(Some(120.0));
+    text.update_content_width(120.0);
+    super::set_spans(&mut text, spans("א ", "גד", None).into());
+    text.shape_and_break(Some(120.0));
+    let query = super::RichText::text_run_bounds(|| Some("א ".len()));
+    let measured = query(&text, 12.0).unwrap();
+    text.update_content_width(120.0);
+    assert_eq!(measured, query(&text, 12.0).unwrap());
+}

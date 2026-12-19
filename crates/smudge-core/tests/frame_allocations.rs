@@ -12,13 +12,14 @@ use smudge_core::animation::Spring;
 use smudge_core::app::{App, AppConfig, RepaintMode};
 use smudge_core::channel;
 use smudge_core::element::{Element, Layer, Placement};
-use smudge_core::geometry::{Color, Size};
+use smudge_core::geometry::{Color, Point, Size};
+use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::Role;
 use smudge_core::style::px;
 use smudge_core::stylesheet::Stylesheet;
 use smudge_core::theme::ColorToken;
-use smudge_core::widget::{Panel, panel};
+use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use smudge_test::Harness;
 
 /// How many allocations have been made.
@@ -95,6 +96,7 @@ fn frame_allocations_do_not_grow_for_idle_channels_or_layout_roots() {
     );
     assert_eq!(holder.borrow().len(), 3, "the senders stay alive");
     a_layout_pass_does_not_allocate_a_root_list();
+    correcting_a_scroll_range_reuses_its_storage();
     idle_covers_sharing_a_clipped_color_source_do_not_allocate();
     accessible_label_changes_reuse_reachability_storage();
 }
@@ -127,6 +129,39 @@ fn a_layout_pass_does_not_allocate_a_root_list() {
         with_layout, without_layout,
         "a warmed layout needs no extra allocations"
     );
+}
+
+/// Compares warmed resizes of views that keep and correct their offsets.
+fn correcting_a_scroll_range_reuses_its_storage() {
+    struct View(bool);
+    impl Widget for View {
+        fn scroll_range_child_limit(&self) -> Option<usize> {
+            Some(usize::MAX)
+        }
+
+        fn scroll_end_laid_out(&self, end: Point) -> Option<Point> {
+            self.0.then_some(end)
+        }
+
+        fn paint(&self, _: &PaintCx<'_>, _: &mut Vec<PaintOp>) {}
+    }
+
+    let [kept, corrected] = [false, true].map(|corrects| {
+        let mut app = App::new(config(), move || {
+            Element::new(View(corrects))
+                .on_reveal(|_| {})
+                .child(panel().height(px(200.0)).shrink(0.0))
+        });
+        let mut before = 0;
+        for round in 0..6 {
+            let viewport = Size::new(100.0 + (round % 2) as f32, 60.0);
+            app.set_viewport(viewport, 1.0);
+            before = ALLOCATIONS.load(Ordering::Relaxed);
+            app.frame();
+        }
+        ALLOCATIONS.load(Ordering::Relaxed) - before
+    });
+    assert_eq!(corrected, kept);
 }
 
 fn idle_covers_sharing_a_clipped_color_source_do_not_allocate() {
