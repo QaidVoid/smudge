@@ -4,8 +4,8 @@
 //! Every case builds a random tree of panels and text, applies a random
 //! sequence of edits, and checks the surface after every frame three ways. The
 //! comparison with a full repaint of the same display list fails when the
-//! damage misses pixels. The comparison with a fresh app built from the final
-//! value of every signal fails when the display list itself is stale, which a
+//! damage misses pixels. The comparison with a fresh app built from the values
+//! the signals hold fails when the display list itself is stale, which a
 //! missed invalidation causes and the first comparison cannot see. The check
 //! that no work is left pending after a frame fails when the tree would need
 //! another frame to settle, which the second layout pass after a hover
@@ -19,10 +19,13 @@
 //! widths, visibility, hidden state and the viewport, which change geometry,
 //! along with disabled toggles and the edits that only repaint. The second
 //! applies events, disabled toggles and the edits that only repaint.
-//! Every event of the second segment therefore meets the same tree the fresh
-//! mount replays it on, which is what lets the mount reproduce the
-//! interaction state by replaying the same events and disabled toggles on the
-//! final tree, and the comparison to stay exact.
+//! Two of those edits still decide which node an event reaches: a disabled
+//! toggle takes a node out of hit testing, and a corner radius shapes the clip
+//! of a node that clips its children. The fresh mount therefore starts both at
+//! the values they held before the first event, and replays their edits along
+//! with the events in the original order and frames. Every event then meets the
+//! same hit geometry in both scenes, which lets the mount reproduce the
+//! interaction state and the comparison stay exact.
 //!
 //! The root also mounts a keyed list through `for_each`, whose rows show one
 //! color and size per key, and whose rows with an even key overlap out of the
@@ -210,6 +213,42 @@ struct NodeSpec {
     bind_disabled: bool,
     /// Whether the node paints an image instead of a panel or text.
     image: bool,
+}
+
+impl NodeSpec {
+    /// A childless panel in the flow with no variants and nothing bound.
+    fn plain_panel() -> NodeSpec {
+        NodeSpec {
+            children: 0,
+            width: Length::Auto,
+            height: Length::Auto,
+            padding: 2.0,
+            gap: 2.0,
+            direction: Direction::Row,
+            background: None,
+            border: 0.0,
+            border_color: Color::BLACK,
+            radius: 0.0,
+            clip: false,
+            absolute: false,
+            inset: Edges::all(Length::Auto),
+            bind_width: false,
+            bind_background: false,
+            bind_radius: false,
+            bind_hidden: false,
+            show: false,
+            text: false,
+            bind_text: false,
+            bind_glyph_color: false,
+            hover_variant: false,
+            hover_layout: false,
+            pressed_variant: false,
+            focused_variant: false,
+            disabled_variant: false,
+            bind_disabled: false,
+            image: false,
+        }
+    }
 }
 
 /// A node's layout properties.
@@ -439,36 +478,7 @@ impl SceneData {
             Some(offset) => offset + 1,
             None => {
                 let index = nodes.len();
-                nodes.push(NodeSpec {
-                    children: 0,
-                    width: Length::Auto,
-                    height: Length::Auto,
-                    padding: 2.0,
-                    gap: 2.0,
-                    direction: Direction::Row,
-                    background: None,
-                    border: 0.0,
-                    border_color: Color::BLACK,
-                    radius: 0.0,
-                    clip: false,
-                    absolute: false,
-                    inset: Edges::all(Length::Auto),
-                    bind_width: false,
-                    bind_background: false,
-                    bind_radius: false,
-                    bind_hidden: false,
-                    show: false,
-                    text: false,
-                    bind_text: false,
-                    bind_glyph_color: false,
-                    hover_variant: false,
-                    hover_layout: false,
-                    pressed_variant: false,
-                    focused_variant: false,
-                    disabled_variant: false,
-                    bind_disabled: false,
-                    image: false,
-                });
+                nodes.push(NodeSpec::plain_panel());
                 children[0].push(index);
                 children.push(Vec::new());
                 index
@@ -941,19 +951,23 @@ enum Values<'a> {
     /// scene reads.
     Signals,
     /// The values another scene holds now, which is what a fresh mount of it
-    /// reads, except for the disabled bits and the scroll offsets. Those come
-    /// from the [`Replayed`] values, the ones the scene held when its first
-    /// event ran, because the mount replays the toggles that followed and
-    /// the presses on a scrollbar that moved a view.
+    /// reads, except for the disabled bits, the corner radii and the scroll
+    /// offsets. Those come from the [`Replayed`] values, the ones the scene
+    /// held when its first event ran, because the mount replays the toggles
+    /// and radius edits that followed and the presses on a scrollbar that
+    /// moved a view.
     Current(&'a Scene, &'a Replayed),
 }
 
-/// The values a fresh mount starts from that events change, as the reactive
-/// scene held them before its first event, so replaying the events brings
-/// the mount to the state the scene reached.
+/// The values a fresh mount starts from that events change or that decide what
+/// an event reaches, as the reactive scene held them before its first event,
+/// so replaying the event segment brings the mount to the state the scene
+/// reached.
 struct Replayed {
     /// The disabled bit of every node that binds one.
     disabled: Vec<bool>,
+    /// The corner radius of every node that binds one.
+    radii: Vec<f32>,
     /// The outer view's scroll offset.
     scroll: f32,
     /// The inner view's scroll offset.
@@ -964,7 +978,16 @@ impl Replayed {
     /// The values `scene` holds now.
     fn of(scene: &Scene) -> Replayed {
         Replayed {
-            disabled: scene.disabled_values(),
+            disabled: scene
+                .disableds
+                .iter()
+                .map(|disabled| disabled.value.get())
+                .collect(),
+            radii: scene
+                .radii
+                .iter()
+                .map(|radius| radius.value.get())
+                .collect(),
             scroll: scene.scroll.value(),
             inner_scroll: scene.inner_scroll.value(),
         }
@@ -1041,10 +1064,10 @@ impl Scene {
     /// property holds the value `from`'s property has at this moment, and the
     /// viewport and scale are copied from it.
     ///
-    /// The disabled bits and the scroll offsets are the exception. They come
-    /// from `replayed`, the values `from` held when its first event ran, so
-    /// that replaying the events and toggles since then brings the mount to
-    /// the state the reactive scene reached.
+    /// The disabled bits, the corner radii and the scroll offsets are the
+    /// exception. They come from `replayed`, the values `from` held when its
+    /// first event ran, so that replaying the events, toggles and radius edits
+    /// since then brings the mount to the state the reactive scene reached.
     fn fresh(data: &SceneData, from: &Scene, replayed: &Replayed) -> Scene {
         Scene::build(
             data,
@@ -1052,14 +1075,6 @@ impl Scene {
             from.viewport.get(),
             from.scale.get(),
         )
-    }
-
-    /// Returns the disabled bits the scene shows now.
-    fn disabled_values(&self) -> Vec<bool> {
-        self.disableds
-            .iter()
-            .map(|disabled| disabled.value.get())
-            .collect()
     }
 
     /// Creates a scene whose bound properties come from `values`.
@@ -1139,9 +1154,7 @@ impl Scene {
             let radius = if spec.bind_radius {
                 let value = match values {
                     Values::Signals => Tracked::reactive(spec.radius),
-                    Values::Current(from, _) => {
-                        Tracked::static_value(from.radii[radius].value.get())
-                    }
+                    Values::Current(_, start) => Tracked::reactive(start.radii[radius]),
                 };
                 radius += 1;
                 let get = value.get.clone();
@@ -1653,22 +1666,24 @@ impl Edit {
         }
     }
 
-    /// Replays the edit on the fresh mount of `scene`, when it is an event or
-    /// a disabled toggle.
+    /// Replays the edit on the fresh mount of `scene`, when it is an event, a
+    /// disabled toggle or a corner radius edit.
     ///
     /// The mount was built from the final value of every other property, so
     /// those edits have nothing left to change there. Its interaction state
-    /// comes from the events and the disabled toggles, which it receives in
-    /// the same order and in the same frame groups the reactive scene
-    /// received them.
+    /// comes from the events and from the toggles and radii that decide what
+    /// they reach, which it receives in the same order and in the same frame
+    /// groups the reactive scene received them.
     fn replay(&self, scene: &Scene, harness: &mut Harness) {
         match self {
-            Edit::Move(_) | Edit::DownAt(_) | Edit::UpAt(_) | Edit::Tab(_) | Edit::Disabled(_) => {
-                self.apply(scene, harness)
-            }
+            Edit::Move(_)
+            | Edit::DownAt(_)
+            | Edit::UpAt(_)
+            | Edit::Tab(_)
+            | Edit::Disabled(_)
+            | Edit::Radius(..) => self.apply(scene, harness),
             Edit::Color(..)
             | Edit::Width(..)
-            | Edit::Radius(..)
             | Edit::Show(_)
             | Edit::Hidden(_)
             | Edit::Text(..)
@@ -1953,18 +1968,18 @@ fn settle(harness: &mut Harness) {
     panic!("the scene still woke the app after four frames, so it never settles");
 }
 
-/// Requires the surface of `harness` to match a fresh mount of the final state
-/// of `data`, byte for byte.
+/// Requires the surface of `harness` to match a fresh mount of the current
+/// state of `data`, byte for byte.
 ///
-/// The fresh mount reads no signal but its disabled bits: every other bound
-/// property is the value the reactive scene holds right now, which is what
-/// [`Tracked`] and [`TextTracked`] keep. The disabled bits start at
-/// `disabled`, the values they held before the first event. `applied_events`
+/// The disabled bits, the corner radii and the scroll offsets of the mount
+/// start at `replayed`, the values they held before the first event. Every
+/// other bound property is fixed at the value the reactive scene holds right
+/// now, which is what [`Tracked`] and [`TextTracked`] keep. `applied_events`
 /// are the event groups the reactive scene has run so far, and the mount
-/// receives their events and disabled toggles in the same order, one frame per
-/// group, after a first frame that lays the final values out. A difference
-/// means the incremental frames left the screen stale, which the full-repaint
-/// comparison cannot see because it repaints the same stale list.
+/// receives their events, disabled toggles and radius edits in the same order,
+/// one frame per group, after a first frame that lays the starting values out.
+/// A difference means the incremental frames left the screen stale, which the
+/// full-repaint comparison cannot see because it repaints the same stale list.
 ///
 /// The mount runs the same core through the same events, so a restyle that
 /// never happens is missed in both scenes alike. What the comparison catches
@@ -2005,13 +2020,21 @@ fn assert_matches_fresh_mount(
 ///
 /// The geometry segment runs first. All of its edits land before the first
 /// event, and none of them moves the pointer, so they reach the fresh mount
-/// through the final values alone. The event segment runs second, and the fresh mount
-/// replays its events and disabled toggles on the final tree, which meets the
-/// same nodes the reactive scene's events met.
+/// through the values the scene holds alone. The event segment runs second, and
+/// the fresh mount replays its events, disabled toggles and radius edits, which
+/// meet the same nodes the reactive scene's events met.
 ///
 /// The first frame repaints the whole surface, so the comparison only starts
 /// to depend on the damage after the first edit.
-fn check_scene(scale: f32, data: &SceneData, geometry: &[Vec<Edit>], events: &[Vec<Edit>]) {
+///
+/// Returns the harness the scene ended in, so a caller can also check what the
+/// events reached.
+fn check_scene(
+    scale: f32,
+    data: &SceneData,
+    geometry: &[Vec<Edit>],
+    events: &[Vec<Edit>],
+) -> Harness {
     TextSystem::bundled_only().install();
     let scene = Rc::new(Scene::reactive(data, scale));
     let built = Rc::clone(&scene);
@@ -2064,6 +2087,7 @@ fn check_scene(scale: f32, data: &SceneData, geometry: &[Vec<Edit>], events: &[V
         settle(&mut harness);
         assert_matches_fresh_mount(&harness, &scene, data, &sheet, &replayed, &events[..=index]);
     }
+    harness
 }
 
 /// A case as the seeds of the regression file were recorded: no images, and
@@ -2297,6 +2321,154 @@ fn the_first_image_strategy_cases_match_a_full_repaint() {
             check_scene(scale, &data, &geometry, &events);
         }
     }
+}
+
+/// The background the panel of [`rounded_clip_scene`] shows unless it is
+/// pressed.
+const RELEASED: Color = Color::rgb(230, 240, 250);
+
+/// A root that clips to corners of `radius`, with no padding or border, and a
+/// 40 by 40 panel in its top left corner that restyles while it is pressed.
+///
+/// The point (3, 3) is inside a corner of radius 8 and outside one of 12.
+fn rounded_clip_scene(radius: f32) -> SceneData {
+    let root = NodeSpec {
+        children: 1,
+        padding: 0.0,
+        gap: 0.0,
+        direction: Direction::Column,
+        radius,
+        clip: true,
+        bind_radius: true,
+        ..NodeSpec::plain_panel()
+    };
+    let target = NodeSpec {
+        width: Length::px(40.0),
+        height: Length::px(40.0),
+        background: Some(RELEASED),
+        pressed_variant: true,
+        bind_disabled: true,
+        ..NodeSpec::plain_panel()
+    };
+    SceneData {
+        nodes: vec![root, target],
+        children: vec![vec![1], vec![]],
+    }
+}
+
+/// Runs `events` on [`rounded_clip_scene`], and requires the panel to show its
+/// pressed background after exactly the frames `pressed` flags.
+fn check_presses(radius: f32, geometry: &[Vec<Edit>], events: &[Vec<Edit>], pressed: &[bool]) {
+    assert_eq!(events.len(), pressed.len());
+    let data = rounded_clip_scene(radius);
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        for (index, &pressed) in pressed.iter().enumerate() {
+            let harness = check_scene(scale, &data, geometry, &events[..=index]);
+            let expected = if pressed {
+                pressed_background(1)
+            } else {
+                RELEASED
+            };
+            let at = (30.0 * scale) as u32;
+            assert_eq!(
+                harness.pixel(at, at),
+                Some([expected.r, expected.g, expected.b, 255]),
+                "frame {index} at scale {scale}"
+            );
+        }
+    }
+}
+
+/// The point inside a corner of radius 8 and outside one of radius 12.
+const CORNER: Point = Point { x: 3.0, y: 3.0 };
+
+#[test]
+fn a_press_keeps_its_target_when_the_clip_radius_grows_over_it() {
+    check_presses(
+        8.0,
+        &[],
+        &[
+            vec![Edit::DownAt(CORNER)],
+            vec![Edit::Radius(0, 12.0)],
+            vec![Edit::UpAt(CORNER)],
+        ],
+        &[true, true, false],
+    );
+}
+
+#[test]
+fn a_press_after_the_clip_radius_grew_misses_the_panel() {
+    check_presses(
+        8.0,
+        &[],
+        &[
+            vec![Edit::Radius(0, 12.0)],
+            vec![Edit::DownAt(CORNER)],
+            vec![Edit::Radius(0, 8.0)],
+            vec![Edit::UpAt(CORNER)],
+        ],
+        &[false, false, false, false],
+    );
+}
+
+#[test]
+fn a_radius_edit_in_the_frame_of_a_press_keeps_their_order() {
+    check_presses(
+        8.0,
+        &[],
+        &[
+            vec![Edit::DownAt(CORNER), Edit::Radius(0, 12.0)],
+            vec![Edit::UpAt(CORNER)],
+        ],
+        &[true, false],
+    );
+    check_presses(
+        12.0,
+        &[],
+        &[
+            vec![Edit::DownAt(CORNER), Edit::Radius(0, 8.0)],
+            vec![Edit::UpAt(CORNER)],
+        ],
+        &[false, false],
+    );
+}
+
+#[test]
+fn a_radius_edit_before_the_first_event_decides_what_a_press_reaches() {
+    let events = [
+        vec![Edit::DownAt(CORNER)],
+        vec![Edit::Radius(0, 10.0)],
+        vec![Edit::UpAt(CORNER)],
+    ];
+    check_presses(
+        12.0,
+        &[vec![Edit::Radius(0, 8.0)]],
+        &events,
+        &[true, true, false],
+    );
+    check_presses(
+        8.0,
+        &[vec![Edit::Radius(0, 12.0)]],
+        &events,
+        &[false, false, false],
+    );
+}
+
+#[test]
+fn a_disabled_toggle_and_a_radius_edit_replay_in_frame_order() {
+    check_presses(
+        8.0,
+        &[],
+        &[
+            vec![Edit::Disabled(0)],
+            vec![Edit::DownAt(CORNER)],
+            vec![Edit::Disabled(0), Edit::UpAt(CORNER)],
+            vec![Edit::DownAt(CORNER)],
+            vec![Edit::Radius(0, 12.0)],
+            vec![Edit::UpAt(CORNER)],
+        ],
+        &[false, false, false, true, true, false],
+    );
 }
 
 /// Each seed of the regression file: its text, its bytes, and the comment
