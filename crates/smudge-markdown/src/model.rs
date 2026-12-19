@@ -614,47 +614,66 @@ pub(crate) type Place = (usize, Option<(u32, u32)>);
 /// The footnote references and definitions of a block, in reading order.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Notes {
-    /// The label of each reference and where it sits.
-    pub(crate) references: Vec<(String, Place)>,
+    /// References in source order, including those inside definitions.
+    pub(crate) references: Vec<NoteReference>,
     /// The label of each definition and the path of its node.
     pub(crate) definitions: Vec<(String, Vec<u32>)>,
+}
+
+/// A reference and the definition body that must show for it to be visible.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct NoteReference {
+    /// The label as written.
+    pub(crate) label: String,
+    /// The selectable leaf containing the reference.
+    pub(crate) place: Place,
+    /// The index in this block's definitions, or none for ordinary text.
+    pub(crate) owner: Option<usize>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Number of note metadata walks on this test thread.
+    pub(crate) static NOTE_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Notes {
     /// The footnote references and definitions of `nodes`.
     pub(crate) fn of(nodes: &[Node]) -> Notes {
+        #[cfg(test)]
+        NOTE_WALKS.set(NOTE_WALKS.get() + 1);
         let mut notes = Notes::default();
-        notes.collect(nodes, &mut Vec::new());
+        notes.collect(nodes, &mut Vec::new(), None);
         notes
     }
 
     /// Adds the references and definitions of `nodes`, whose container is
     /// at `path`.
-    fn collect(&mut self, nodes: &[Node], path: &mut Vec<u32>) {
+    fn collect(&mut self, nodes: &[Node], path: &mut Vec<u32>, owner: Option<usize>) {
         for (index, node) in nodes.iter().enumerate() {
             path.push(index as u32);
             match node {
                 Node::Heading { at, text, .. }
                 | Node::Paragraph { at, text, .. }
-                | Node::Text { at, text, .. } => self.refer(text, (*at, None)),
+                | Node::Text { at, text, .. } => self.refer(text, (*at, None), owner),
                 Node::List { items, .. } => {
                     for (item, children) in items.iter().enumerate() {
                         path.push(item as u32);
-                        self.collect(&children.blocks, path);
+                        self.collect(&children.blocks, path, owner);
                         path.pop();
                     }
                 }
-                Node::Quote { children, .. } => self.collect(children, path),
+                Node::Quote { children, .. } => self.collect(children, path, owner),
                 Node::Footnote {
                     label, children, ..
                 } => {
                     self.definitions.push((label.clone(), path.clone()));
-                    self.collect(children, path);
+                    self.collect(children, path, Some(self.definitions.len() - 1));
                 }
                 Node::Table { at, head, rows, .. } => {
                     for (row, cells) in std::iter::once(head).chain(rows).enumerate() {
                         for (column, cell) in cells.iter().enumerate() {
-                            self.refer(cell, (*at, Some((row as u32, column as u32))));
+                            self.refer(cell, (*at, Some((row as u32, column as u32))), owner);
                         }
                     }
                 }
@@ -665,10 +684,14 @@ impl Notes {
     }
 
     /// Adds the references among `runs`, which sit at `place`.
-    fn refer(&mut self, runs: &[Inline], place: Place) {
+    fn refer(&mut self, runs: &[Inline], place: Place, owner: Option<usize>) {
         for run in runs {
             if let Some(label) = &run.footnote {
-                self.references.push((label.clone(), place));
+                self.references.push(NoteReference {
+                    label: label.clone(),
+                    place,
+                    owner,
+                });
             }
         }
     }

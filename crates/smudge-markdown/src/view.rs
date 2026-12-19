@@ -334,17 +334,17 @@ pub fn markdown(source: &MarkdownSource, options: MarkdownOptions) -> Element<Pa
     let reveal = RwSignal::new(None);
     let reveal_row = reveal.clone();
     let reveal_source = source.clone();
-    let jumps = Jumps::new(source, Some(reveal.clone()));
+    let jumps = Jumps::new(source, math, Some(reveal.clone()));
     let footnotes = Rc::clone(&jumps);
     let follow = options.follow.clone();
     let view = selection_scope_appending_revealing(
-        move || keys.leaves(),
+        move || keys.leaves(math),
         move |leaf: &Leaf| texts.leaf_text_in(leaf, math),
         move |leaf: &Leaf| {
             if footnotes.row_pending() {
                 return false;
             }
-            let Some(row) = reveal_source.row_for_leaf(leaf) else {
+            let Some(row) = reveal_source.row_for_leaf(leaf, math) else {
                 return false;
             };
             reveal_row.set(Some(row));
@@ -357,7 +357,7 @@ pub fn markdown(source: &MarkdownSource, options: MarkdownOptions) -> Element<Pa
             let jumps = Rc::clone(&jumps);
             let built = Rc::clone(&options);
             let column = virtual_column_keyed_revealing(
-                move || keys.keys(),
+                move || keys.keys(math),
                 |key| *key,
                 ESTIMATE,
                 move |key| block_view(&blocks, *key, &built, &jumps),
@@ -443,15 +443,15 @@ pub fn markdown_blocks(source: &MarkdownSource, options: MarkdownOptions) -> Ele
         ..options
     });
     let view = selection_scope_appending(
-        move || keys.leaves(),
+        move || keys.leaves(math),
         move |leaf: &Leaf| texts.leaf_text_in(leaf, math),
         move || {
             let keys = rows.clone();
             let blocks = rows.clone();
             let options = Rc::clone(&options);
-            let jumps = Jumps::new(&rows, None);
+            let jumps = Jumps::new(&rows, math, None);
             for_each(
-                move || keys.keys().to_vec(),
+                move || keys.keys(math).to_vec(),
                 |key| *key,
                 move |key| block_view(&blocks, key, &options, &jumps),
             )
@@ -514,6 +514,8 @@ struct Jumps {
     source: MarkdownSource,
     /// The footnotes that show.
     footnotes: RwSignal<Rc<Footnotes>>,
+    /// Whether row lookup uses the math interpretation.
+    math: bool,
     /// The jump asked for last, with how many were asked for by then, so
     /// a row that mounts later does not take an old jump again.
     target: RwSignal<Option<JumpRequest>>,
@@ -527,10 +529,15 @@ struct Jumps {
 impl Jumps {
     /// The jumps of a view of `source` whose column brings the row `rows`
     /// holds into view, if it is virtual.
-    fn new(source: &MarkdownSource, rows: Option<RwSignal<Option<BlockKey>>>) -> Rc<Jumps> {
+    fn new(
+        source: &MarkdownSource,
+        math: bool,
+        rows: Option<RwSignal<Option<BlockKey>>>,
+    ) -> Rc<Jumps> {
         Rc::new(Jumps {
             source: source.clone(),
-            footnotes: source.footnotes(),
+            footnotes: source.footnotes(math),
+            math,
             target: RwSignal::new(None),
             served: Cell::new(0),
             rows,
@@ -562,17 +569,27 @@ impl Jumps {
                 .find(|note| match jump {
                     Jump::Definition(number) | Jump::Reference(number) => note.number == number,
                 })
-                .map(|note| match jump {
-                    Jump::Definition(_) => NOTES,
-                    Jump::Reference(_) => note.reference.0,
+                .and_then(|note| match jump {
+                    Jump::Definition(_) => Some(BlockKey {
+                        generation: self.source.generation(),
+                        start: NOTES,
+                    }),
+                    Jump::Reference(_) => {
+                        let (at, cell) = note.reference.1;
+                        self.source.row_for_leaf(
+                            &Leaf {
+                                generation: self.source.generation(),
+                                at,
+                                cell,
+                                line: None,
+                            },
+                            self.math,
+                        )
+                    }
                 })
         });
-        let Some(start) = row else {
+        let Some(row) = row else {
             return;
-        };
-        let row = BlockKey {
-            generation: self.source.generation(),
-            start,
         };
         if let Some(rows) = &self.rows {
             rows.set(Some(row));

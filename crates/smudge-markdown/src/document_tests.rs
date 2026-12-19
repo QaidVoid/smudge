@@ -628,9 +628,9 @@ fn a_later_definition_links_a_closed_reference_without_parsing_it_again() {
     let mut document = Document::default();
     document.push("One[^a].\n\nTwo.\n\n");
     let referring = Rc::clone(&document.blocks()[0].nodes);
-    assert_eq!(document.footnotes().number("a"), None);
+    assert_eq!(document.footnotes(false).number("a"), None);
     document.push("[^a]: The note.\n");
-    assert_eq!(document.footnotes().number("A"), Some(1));
+    assert_eq!(document.footnotes(false).number("A"), Some(1));
     assert!(
         Rc::ptr_eq(&document.blocks()[0].nodes, &referring),
         "the referring block keeps its parse"
@@ -641,10 +641,10 @@ fn a_later_definition_links_a_closed_reference_without_parsing_it_again() {
 fn a_footnote_keeps_its_number_when_an_earlier_reference_is_defined_later() {
     let mut document = Document::default();
     document.push("[^late] then [^early].\n\n[^early]: First defined.\n\n");
-    assert_eq!(document.footnotes().number("early"), Some(1));
+    assert_eq!(document.footnotes(false).number("early"), Some(1));
     document.push("[^late]: Defined after.\n");
-    assert_eq!(document.footnotes().number("early"), Some(1));
-    assert_eq!(document.footnotes().number("late"), Some(2));
+    assert_eq!(document.footnotes(false).number("early"), Some(1));
+    assert_eq!(document.footnotes(false).number("late"), Some(2));
 }
 
 #[test]
@@ -665,5 +665,85 @@ fn a_footnote_with_a_long_label_defined_in_another_block_links() {
         3,
         "the reference and the definition sit apart"
     );
-    assert_eq!(document.footnotes().number(&label), Some(1));
+    assert_eq!(document.footnotes(false).number(&label), Some(1));
+}
+
+#[test]
+fn enabling_math_tracks_links_exposed_after_a_formula() {
+    let mut document = Document::default();
+    document.push("$x`$ [late] `end\n\nTail.\n\n");
+    let plain = Rc::clone(&document.blocks()[0].nodes);
+    document.parse_math();
+    document.push("[late]: /arrived\n");
+    assert!(Rc::ptr_eq(&plain, &document.blocks()[0].nodes));
+    let Node::Paragraph { text, .. } = &document.blocks()[0].math_nodes[0] else {
+        panic!("the first block is a paragraph");
+    };
+    assert!(
+        text.iter()
+            .any(|run| run.link.as_deref() == Some("/arrived"))
+    );
+}
+
+#[test]
+fn a_hidden_chain_gets_its_first_backlink_from_a_visible_mention() {
+    let mut document = Document::default();
+    document.parse_math();
+    let chain = "$x[^a]$\n\n[^a]: See [^b].\n\n[^b]: See [^c].\n\n[^c]: End.\n\n";
+    document.push(chain);
+    assert_eq!(document.footnotes(false).number("c"), Some(3));
+    assert!(document.footnotes(true).notes.is_empty());
+    document.push("Now [^B].\n");
+    let notes = document.footnotes(true);
+    assert_eq!(notes.number("a"), None);
+    assert_eq!(notes.number("c"), Some(1));
+    assert_eq!(notes.number("b"), Some(2));
+    assert_eq!(notes.notes[1].reference.1, (chain.len(), None));
+}
+
+#[test]
+fn cycles_need_a_visible_root_and_duplicate_definitions_supply_no_edges() {
+    let mut document = Document::default();
+    document.push("[^a]: See [^b].\n[^b]: See [^A].\n[^A]: See [^extra].\n[^extra]: Unused.\n\n");
+    assert!(document.footnotes(false).notes.is_empty());
+    document.push("Root[^a].");
+    let notes = document.footnotes(false);
+    assert_eq!(notes.number("B"), Some(1));
+    assert_eq!(notes.number("a"), Some(2));
+    assert_eq!(notes.number("extra"), None);
+}
+
+#[test]
+fn a_late_link_definition_reuses_unchanged_math_note_metadata() {
+    let walks = |text: &str, math| {
+        let mut document = Document::default();
+        if math {
+            document.parse_math();
+        }
+        document.push(text);
+        let before = model::NOTE_WALKS.get();
+        document.push("[id]: /link\n");
+        model::NOTE_WALKS.get() - before
+    };
+    for text in [
+        "$[link][id]$ and [^b].\n\nTail.\n\n",
+        "$[link][id] [^a]$ and [^b].\n\nTail.\n\n",
+    ] {
+        assert_eq!(walks(text, true), walks(text, false));
+    }
+}
+
+#[test]
+fn changing_a_link_definition_inside_tex_updates_only_plain_references() {
+    let mut document = Document::default();
+    document.parse_math();
+    document.push("$[link][id]([^b])$ and [^c].\n\n[^b]: B.\n[^c]: C.\n\n");
+    for (chunk, number) in [("", None), ("[id]: /dest", Some(2)), (" junk", None)] {
+        document.push(chunk);
+        assert_eq!(document.footnotes(false).number("b"), number, "{chunk:?}");
+        assert_eq!(document.footnotes(true).number("b"), None);
+        for math in [false, true] {
+            assert_eq!(document.footnotes(math).number("c"), Some(1));
+        }
+    }
 }

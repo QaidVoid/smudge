@@ -352,7 +352,10 @@ order they are first referred to. The definitions show at
 the end of the document, after a rule, in that order, each with its number
 and ending with a `^` link back to its first reference. A press on a
 reference brings its definition into view, and a press on `^` brings the
-reference back. A definition that nothing refers to does not show.
+reference back. Only the first definition of a label can show. A reference
+in its body counts once that definition is reachable from ordinary text,
+including through other visible notes. A cycle of notes stays hidden until
+a visible reference reaches it.
 Selecting and copying the whole document gives the footnotes last, as they
 show.
 
@@ -373,6 +376,13 @@ references to it, and turns them into links when it does. A footnote keeps
 the number it first showed with, so a definition that arrives later for a
 reference written earlier takes the next number rather than renumbering
 the footnotes already shown.
+
+Each interpretation numbers the references it shows. With math enabled,
+`$x[^n]$` is TeX, even when the formula displays its source while an image
+is unavailable. A definition for `n` appears only if another reference to
+it is visible outside the formula. Its backlink leads to the first such
+reference. A default view of the same source counts the reference between
+the dollar signs. Clearing the source restarts numbering in both views.
 
 ## Math
 

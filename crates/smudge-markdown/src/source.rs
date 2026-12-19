@@ -1,7 +1,7 @@
 //! The growing markdown document a view shows, with the signals its rows
 //! read.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -53,8 +53,11 @@ struct Shared {
     /// the rows of a view that shows math read.
     math_nodes: RefCell<Vec<RwSignal<Rc<[Node]>>>>,
     /// The footnotes that show, which footnote references read.
-    footnotes: RwSignal<Rc<Footnotes>>,
-    /// The leaves of each block, in the same order.
+    footnotes: ShownNotes,
+    /// Row and selection state for views that enable math.
+    math: OnceCell<Box<MathRows>>,
+    /// Math changes inline runs within a leaf, so both interpretations share
+    /// leaf keys and paths, including those inside footnote definitions.
     paths: RefCell<Vec<Vec<Leaf>>>,
     /// The path of each leaf of a block, by block, made when a copy first
     /// asks for one and dropped when the block changes.
@@ -69,6 +72,21 @@ struct Shared {
     /// How many selectable leaves this source constructed.
     #[cfg(test)]
     leaf_builds: Cell<usize>,
+}
+
+/// A math view shares the plain keys and selection order until they differ.
+struct MathRows {
+    footnotes: ShownNotes,
+    keys: RwSignal<Option<Rc<[BlockKey]>>>,
+    leaves: RwSignal<Option<SelectionKeys<Leaf>>>,
+}
+
+/// The visible notes and their indices sorted by definition block, so a
+/// reparse can compare selectable positions only in the affected bodies.
+struct ShownNotes {
+    signal: RwSignal<Rc<Footnotes>>,
+    /// A math view needs this index only while it has its own selection order.
+    by_block: RefCell<Vec<usize>>,
 }
 
 /// The path of each leaf of one block, by leaf.
@@ -133,7 +151,7 @@ impl MarkdownSource {
                 }])),
                 RwSignal::new(SelectionKeys::new(Vec::new())),
                 RwSignal::new(0),
-                RwSignal::new(Rc::default()),
+                ShownNotes::new(),
             )
         });
         MarkdownSource {
@@ -145,6 +163,7 @@ impl MarkdownSource {
                 nodes: RefCell::new(vec![first]),
                 math_nodes: RefCell::new(vec![first_math]),
                 footnotes,
+                math: OnceCell::new(),
                 paths: RefCell::new(vec![Vec::new()]),
                 lookups: RefCell::new(vec![None]),
                 keys,
@@ -204,73 +223,178 @@ impl MarkdownSource {
                 .set(self.shared.leaf_builds.get() + added.len());
             paths[append.block].extend(added.iter().cloned());
             if !added.is_empty() {
+                if let Some(math) = self.shared.math.get()
+                    && math.leaves.read(Option::is_some)
+                {
+                    math.leaves.update(|order| {
+                        if let Some(order) = order {
+                            order.extend(added.iter().cloned());
+                        }
+                    });
+                }
                 self.shared.leaves.update(|leaves| leaves.extend(added));
             }
             return;
         }
-        let footnotes = self
-            .shared
-            .footnotes
-            .read(|shown| !Rc::ptr_eq(shown, document.footnotes()));
-        let mut leaves_changed = changes.opened > 0 || footnotes;
+        let mut leaves_changed = changes.opened > 0;
+        let mut plain_body_changed = false;
+        let mut math_body_changed = false;
         for &index in &changes.changed {
             let block = &blocks[index];
-            if nodes[index].read(|shown| !Rc::ptr_eq(shown, &block.nodes)) {
+            let previous = nodes[index].read(Rc::clone);
+            if !Rc::ptr_eq(&previous, &block.nodes) {
+                lookups[index] = None;
+                let leaves = leaves_of(self.generation(), &block.nodes);
+                #[cfg(test)]
+                self.shared
+                    .leaf_builds
+                    .set(self.shared.leaf_builds.get() + leaves.len());
+                if leaves != paths[index] {
+                    paths[index] = leaves;
+                    leaves_changed = true;
+                } else if !leaves_changed {
+                    let math = self
+                        .shared
+                        .math
+                        .get()
+                        .filter(|math| !math_body_changed && math.leaves.read(Option::is_some));
+                    let plain = (!plain_body_changed).then_some(&self.shared.footnotes);
+                    let mut plain = plain
+                        .into_iter()
+                        .flat_map(|notes| notes.paths_in(block.start))
+                        .peekable();
+                    let mut math = math
+                        .into_iter()
+                        .flat_map(|math| math.footnotes.paths_in(block.start))
+                        .peekable();
+                    while let Some(path) =
+                        plain.peek().into_iter().chain(math.peek()).min().cloned()
+                    {
+                        let in_plain = plain.next_if_eq(&path).is_some();
+                        let in_math = math.next_if_eq(&path).is_some();
+                        if (in_plain && !plain_body_changed || in_math && !math_body_changed)
+                            && !same_body_keys(
+                                children_at(&previous, &path).unwrap_or_default(),
+                                children_at(&block.nodes, &path).unwrap_or_default(),
+                            )
+                        {
+                            plain_body_changed |= in_plain;
+                            math_body_changed |= in_math;
+                        }
+                    }
+                }
                 nodes[index].set(Rc::clone(&block.nodes));
             }
             if math_nodes[index].read(|shown| !Rc::ptr_eq(shown, &block.math_nodes)) {
                 math_nodes[index].set(Rc::clone(&block.math_nodes));
             }
-            lookups[index] = None;
-            let leaves = leaves_of(self.shared.generation.get(), &block.nodes);
-            #[cfg(test)]
+        }
+        let notes = document.footnotes(false);
+        let (row_changed, order_changed) = self.shared.footnotes.update(notes);
+        if order_changed {
+            self.shared.footnotes.index_by_block(notes);
+        }
+        if changes.opened > 0 || row_changed {
+            self.shared.keys.set(self.block_keys(&document, false));
+        }
+        if leaves_changed || plain_body_changed || order_changed {
             self.shared
-                .leaf_builds
-                .set(self.shared.leaf_builds.get() + leaves.len());
-            if leaves != paths[index] {
-                paths[index] = leaves;
-                leaves_changed = true;
-            }
+                .leaves
+                .set(self.selection_order(&document, &paths, notes));
         }
-        if footnotes {
-            self.shared.footnotes.set(Rc::clone(document.footnotes()));
+        if let Some(math) = self.shared.math.get() {
+            self.update_math_rows(
+                &document,
+                &paths,
+                math,
+                changes.opened > 0,
+                leaves_changed || math_body_changed,
+                order_changed,
+            );
         }
-        if changes.opened > 0 || footnotes {
-            let notes = !document.footnotes().notes.is_empty();
-            let keys: Rc<[BlockKey]> = blocks
-                .iter()
-                .map(|block| self.key(block.start))
-                .chain(notes.then(|| self.key(NOTES)))
-                .collect();
-            if self.shared.keys.read(|shown| *shown != keys) {
-                self.shared.keys.set(keys);
-            }
+        if changes.opened > 0 {
+            self.complete_up_to(blocks_len(self) - 1);
         }
-        if leaves_changed {
-            let mut all: Vec<Leaf> = paths
-                .iter()
-                .flat_map(|leaves| leaves.iter().cloned())
-                .collect();
-            for note in &document.footnotes().notes {
-                let (start, path) = &note.definition;
-                if let Some(index) = document.index_of(*start)
-                    && let Some(Node::Footnote { children, .. }) =
-                        node_at(&blocks[index].nodes, path)
-                {
-                    let mut path = path.to_vec();
+    }
+
+    fn block_keys(&self, document: &Document, math: bool) -> Rc<[BlockKey]> {
+        document
+            .blocks()
+            .iter()
+            .map(|block| self.key(block.start))
+            .chain((!document.footnotes(math).notes.is_empty()).then(|| self.key(NOTES)))
+            .collect()
+    }
+
+    fn selection_order(
+        &self,
+        document: &Document,
+        paths: &[Vec<Leaf>],
+        notes: &Footnotes,
+    ) -> SelectionKeys<Leaf> {
+        let mut all: Vec<Leaf> = paths
+            .iter()
+            .flat_map(|leaves| leaves.iter().cloned())
+            .collect();
+        for note in &notes.notes {
+            let (start, path) = &note.definition;
+            if let Some(index) = document.index_of(*start) {
+                let block = &document.blocks()[index];
+                if let Some(Node::Footnote { children, .. }) = node_at(&block.nodes, path) {
                     collect_leaves(
-                        self.shared.generation.get(),
+                        self.generation(),
                         children,
-                        &mut path,
-                        true,
+                        &mut path.to_vec(),
+                        false,
                         &mut |leaf, _| all.push(leaf),
                     );
                 }
             }
-            self.shared.leaves.set(SelectionKeys::new(all));
         }
-        if changes.opened > 0 {
-            self.complete_up_to(blocks_len(self) - 1);
+        SelectionKeys::new(all)
+    }
+
+    fn update_math_rows(
+        &self,
+        document: &Document,
+        paths: &[Vec<Leaf>],
+        math: &MathRows,
+        opened: bool,
+        leaves_changed: bool,
+        plain_order_changed: bool,
+    ) {
+        let notes = document.footnotes(true);
+        let plain = document.footnotes(false);
+        let (row_changed, order_changed) = math.footnotes.update(notes);
+        if opened || plain_order_changed || order_changed {
+            if notes.notes.is_empty() != plain.notes.is_empty() {
+                if opened || row_changed || math.keys.read(Option::is_none) {
+                    math.keys.set(Some(self.block_keys(document, true)));
+                }
+            } else if math.keys.read(Option::is_some) {
+                math.keys.set(None);
+            }
+        }
+        if !leaves_changed && !plain_order_changed && !order_changed {
+            return;
+        }
+        let had_order = math.leaves.read(Option::is_some);
+        let needs_order = if plain_order_changed || order_changed {
+            !notes.same_definitions(plain)
+        } else {
+            had_order
+        };
+        if needs_order {
+            if !had_order || order_changed {
+                math.footnotes.index_by_block(notes);
+            }
+            if !had_order || leaves_changed || order_changed {
+                math.leaves
+                    .set(Some(self.selection_order(document, paths, notes)));
+            }
+        } else if had_order {
+            *math.footnotes.by_block.borrow_mut() = Vec::new();
+            math.leaves.set(None);
         }
     }
 
@@ -308,11 +432,16 @@ impl MarkdownSource {
         }
         *self.shared.nodes.borrow_mut() = vec![first];
         *self.shared.math_nodes.borrow_mut() = vec![first_math];
-        self.shared.footnotes.set(Rc::default());
+        self.shared.footnotes.clear();
         *self.shared.paths.borrow_mut() = vec![Vec::new()];
         *self.shared.lookups.borrow_mut() = vec![None];
         self.shared.keys.set(Rc::from([self.key(0)]));
         self.shared.leaves.set(SelectionKeys::new(Vec::new()));
+        if let Some(math) = self.shared.math.get() {
+            math.footnotes.clear();
+            math.keys.set(None);
+            math.leaves.set(None);
+        }
         self.shared.complete.set(0);
     }
 
@@ -322,7 +451,10 @@ impl MarkdownSource {
     }
 
     /// The key of every block, which tracks the signal the list reads.
-    pub(crate) fn keys(&self) -> Rc<[BlockKey]> {
+    pub(crate) fn keys(&self, math: bool) -> Rc<[BlockKey]> {
+        if math && let Some(keys) = self.shared.math.get().and_then(|rows| rows.keys.get()) {
+            return keys;
+        }
         self.shared.keys.get()
     }
 
@@ -345,6 +477,19 @@ impl MarkdownSource {
 
     /// Parses every block with math too, for a view that shows it.
     pub(crate) fn parse_math(&self) {
+        if self.shared.math.get().is_some() {
+            return;
+        }
+        let math = self.shared.math.get_or_init(|| {
+            self.shared.owner.with(|| {
+                Box::new(MathRows {
+                    footnotes: ShownNotes::new(),
+                    keys: RwSignal::new(None),
+                    leaves: RwSignal::new(None),
+                })
+            })
+        });
+        let paths = self.shared.paths.borrow();
         let changed = self.shared.document.borrow_mut().parse_math();
         let document = self.shared.document.borrow();
         let math_nodes = self.shared.math_nodes.borrow();
@@ -355,39 +500,41 @@ impl MarkdownSource {
                 signal.set(Rc::clone(&block.math_nodes));
             }
         }
+        self.update_math_rows(&document, &paths, math, true, true, true);
     }
 
     /// The footnotes that show, which tracks the signal they sit in.
-    pub(crate) fn footnotes(&self) -> RwSignal<Rc<Footnotes>> {
-        self.shared.footnotes.clone()
+    pub(crate) fn footnotes(&self, math: bool) -> RwSignal<Rc<Footnotes>> {
+        if math && let Some(rows) = self.shared.math.get() {
+            return rows.footnotes.signal.clone();
+        }
+        self.shared.footnotes.signal.clone()
     }
 
     /// The virtual row containing a selection leaf.
-    pub(crate) fn row_for_leaf(&self, leaf: &Leaf) -> Option<BlockKey> {
+    pub(crate) fn row_for_leaf(&self, leaf: &Leaf, math: bool) -> Option<BlockKey> {
         if leaf.generation != self.generation() {
             return None;
         }
-        let index = self.shared.document.borrow().index_holding(leaf.at)?;
-        let ordinary = self
-            .shared
-            .paths
-            .borrow()
-            .get(index)
-            .is_some_and(|leaves| leaves.contains(leaf));
-        self.shared.keys.read(|keys| {
-            if ordinary {
-                keys.get(index).copied()
-            } else {
-                keys.last().copied().filter(|key| key.start == NOTES)
-            }
-        })
+        let document = self.shared.document.borrow();
+        let index = document.index_holding(leaf.at)?;
+        if self.shared.paths.borrow().get(index)?.contains(leaf) {
+            Some(self.key(document.blocks()[index].start))
+        } else {
+            (!document.footnotes(math).notes.is_empty()).then(|| self.key(NOTES))
+        }
     }
 
     /// The text of the block at `index`, its leaves joined by line feeds,
     /// or an empty string when there is no such block, as a view that shows
     /// math when `math` is set reads it.
     pub(crate) fn block_text(&self, index: usize, math: bool) -> String {
-        if let Some(nodes) = self.shared.nodes.borrow().get(index)
+        let nodes = if math {
+            &self.shared.math_nodes
+        } else {
+            &self.shared.nodes
+        };
+        if let Some(nodes) = nodes.borrow().get(index)
             && let Some(mut text) = nodes.read(|nodes| match nodes.as_ref() {
                 [Node::Code { text, .. }] => Some(text.text()),
                 _ => None,
@@ -398,13 +545,10 @@ impl MarkdownSource {
             }
             return text;
         }
-        let leaves = self
-            .shared
-            .paths
-            .borrow()
-            .get(index)
-            .cloned()
-            .unwrap_or_default();
+        let paths = self.shared.paths.borrow();
+        let Some(leaves) = paths.get(index) else {
+            return String::new();
+        };
         let texts: Vec<String> = leaves
             .iter()
             .filter_map(|leaf| {
@@ -416,7 +560,10 @@ impl MarkdownSource {
     }
 
     /// Every selectable leaf, which tracks the signal the selection reads.
-    pub(crate) fn leaves(&self) -> SelectionKeys<Leaf> {
+    pub(crate) fn leaves(&self, math: bool) -> SelectionKeys<Leaf> {
+        if math && let Some(leaves) = self.shared.math.get().and_then(|rows| rows.leaves.get()) {
+            return leaves;
+        }
         self.shared.leaves.get()
     }
 
@@ -466,31 +613,30 @@ impl MarkdownSource {
         {
             return text;
         }
-        let mut lookups = self.shared.lookups.borrow_mut();
-        let Some(lookup) = lookups.get_mut(index) else {
-            return String::new();
-        };
         nodes.read(|nodes| {
-            let lookup = lookup.get_or_insert_with(|| {
-                let mut lookup = HashMap::new();
-                collect_leaves(
-                    leaf.generation,
-                    nodes,
-                    &mut Vec::new(),
-                    true,
-                    &mut |leaf, path| {
-                        lookup.entry(leaf).or_insert_with(|| Rc::from(path));
-                    },
-                );
-                lookup
-            });
-            let Some(inlines) = lookup.get(leaf).and_then(|path| inlines_at(nodes, path)) else {
+            let path = self.shared.lookups.borrow_mut()[index]
+                .get_or_insert_with(|| {
+                    let mut lookup = HashMap::new();
+                    collect_leaves(
+                        leaf.generation,
+                        nodes,
+                        &mut Vec::new(),
+                        true,
+                        &mut |leaf, path| {
+                            lookup.entry(leaf).or_insert_with(|| Rc::from(path));
+                        },
+                    );
+                    lookup
+                })
+                .get(leaf)
+                .cloned();
+            let Some(inlines) = path.and_then(|path| inlines_at(nodes, &path)) else {
                 return String::new();
             };
             if inlines.iter().all(|inline| inline.footnote.is_none()) {
                 return inlines.iter().map(|inline| inline.text.as_str()).collect();
             }
-            self.shared.footnotes.with(|footnotes| {
+            self.footnotes(math).with(|footnotes| {
                 inlines
                     .iter()
                     .map(|inline| run_text(inline, footnotes))
@@ -498,6 +644,109 @@ impl MarkdownSource {
             })
         })
     }
+}
+
+impl ShownNotes {
+    fn new() -> Self {
+        Self {
+            signal: RwSignal::new(Rc::default()),
+            by_block: RefCell::default(),
+        }
+    }
+
+    fn clear(&self) {
+        self.signal.set(Rc::default());
+        *self.by_block.borrow_mut() = Vec::new();
+    }
+
+    /// Publishes changed link targets and reports changes to the note row
+    /// and the order of its definitions.
+    fn update(&self, notes: &Rc<Footnotes>) -> (bool, bool) {
+        let previous = self.signal.read(Rc::clone);
+        if Rc::ptr_eq(&previous, notes) {
+            return (false, false);
+        }
+        let order_changed = !previous.same_definitions(notes);
+        self.signal.set(Rc::clone(notes));
+        (
+            previous.notes.is_empty() != notes.notes.is_empty(),
+            order_changed,
+        )
+    }
+
+    fn index_by_block(&self, notes: &Footnotes) {
+        let mut indices = self.by_block.borrow_mut();
+        indices.clear();
+        indices.extend(0..notes.notes.len());
+        indices.sort_unstable_by_key(|&index| &notes.notes[index].definition);
+    }
+
+    /// Sorted paths let two selection orders compare a shared definition once.
+    fn paths_in(&self, start: usize) -> impl Iterator<Item = Rc<[u32]>> + '_ {
+        let indices = self.by_block.borrow();
+        let notes = self.signal.read(Rc::clone);
+        let first = indices.partition_point(|&i| notes.notes[i].definition.0 < start);
+        (first..indices.len()).map_while(move |i| {
+            let (block, path) = &notes.notes[indices[i]].definition;
+            (*block == start).then(|| Rc::clone(path))
+        })
+    }
+}
+
+/// Only the positions emitted by `collect_leaves` contribute to a note's
+/// selection order. Nested definitions contribute under their own paths.
+fn same_body_keys(old: &[Node], new: &[Node]) -> bool {
+    let selectable = |node: &&Node| !matches!(node, Node::Rule | Node::Footnote { .. });
+    let mut after = new.iter().filter(selectable);
+    old.iter().filter(selectable).all(|before| {
+        let Some(after) = after.next() else {
+            return false;
+        };
+        match (before, after) {
+            (
+                Node::Heading { at, .. }
+                | Node::Paragraph { at, .. }
+                | Node::Text { at, .. }
+                | Node::Html { at, .. },
+                Node::Heading { at: next, .. }
+                | Node::Paragraph { at: next, .. }
+                | Node::Text { at: next, .. }
+                | Node::Html { at: next, .. },
+            ) => at == next,
+            (
+                Node::Code { at, text, .. },
+                Node::Code {
+                    at: next,
+                    text: other,
+                    ..
+                },
+            ) => at == next && text.lines_len() == other.lines_len(),
+            (
+                Node::Table { at, head, rows, .. },
+                Node::Table {
+                    at: next,
+                    head: header,
+                    rows: body,
+                    ..
+                },
+            ) => {
+                at == next
+                    && head.len() == header.len()
+                    && rows.iter().map(Vec::len).eq(body.iter().map(Vec::len))
+            }
+            (Node::List { items, .. }, Node::List { items: next, .. }) => {
+                items.len() == next.len()
+                    && items
+                        .iter()
+                        .zip(next)
+                        .all(|(item, next)| same_body_keys(&item.blocks, &next.blocks))
+            }
+            (Node::Quote { children, .. }, Node::Quote { children: next, .. }) => {
+                same_body_keys(children, next)
+            }
+            _ => false,
+        }
+    }) && after.next().is_none()
 }
 
 /// The text `run` shows: a footnote reference's number in superscript

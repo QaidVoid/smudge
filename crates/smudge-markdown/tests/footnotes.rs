@@ -7,19 +7,37 @@ use smudge_core::geometry::{Point, Rect};
 use smudge_core::input::{Key, Modifiers};
 use smudge_core::semantics::Role;
 use smudge_core::style::{pct, px};
-use smudge_markdown::{MarkdownOptions, MarkdownSource, markdown};
+use smudge_markdown::{MarkdownOptions, MarkdownSource, markdown, markdown_blocks};
 use smudge_test::Harness;
 use smudge_text::TextSystem;
 
 /// A harness of `width` by `height` showing `source` in a view that fills
 /// it, with a memory clipboard installed.
 fn view_of(source: &MarkdownSource, width: f32, height: f32) -> (Harness, MemoryClipboard) {
+    view_with(source, width, height, false, false)
+}
+
+fn view_with(
+    source: &MarkdownSource,
+    width: f32,
+    height: f32,
+    math: bool,
+    fixed: bool,
+) -> (Harness, MemoryClipboard) {
     TextSystem::bundled_only().install();
     let shown = source.clone();
     let mut harness = Harness::new(width, height, 1.0, move || {
-        markdown(&shown, MarkdownOptions::default())
-            .width(pct(100.0))
-            .height(px(height))
+        let options = if math {
+            MarkdownOptions::default().math(|_, _| None)
+        } else {
+            MarkdownOptions::default()
+        };
+        let view = if fixed {
+            markdown_blocks(&shown, options)
+        } else {
+            markdown(&shown, options)
+        };
+        view.width(pct(100.0)).height(px(height))
     });
     let clipboard = MemoryClipboard::default();
     harness.app().set_clipboard(Box::new(clipboard.clone()));
@@ -162,15 +180,7 @@ fn copying_a_document_reads_the_numbers_and_the_notes_last() {
         y: (first.y0 + first.y1) / 2.0,
     });
     harness.frame();
-    let command = Modifiers {
-        control: !cfg!(target_os = "macos"),
-        meta: cfg!(target_os = "macos"),
-        ..Modifiers::default()
-    };
-    harness.press_key_with(Key::Character(String::from("a")), command);
-    harness.frame();
-    harness.press_key_with(Key::Character(String::from("c")), command);
-    harness.frame();
+    select_and_copy_all(&mut harness);
     assert_eq!(
         clipboard.get().as_deref(),
         Some("Text¹ here.\nAfter.\nThe note.")
@@ -347,4 +357,306 @@ fn a_footnote_removed_before_paint_cannot_block_later_keyboard_navigation() {
     let first = bounds_of(&mut harness, "Paragraph 0 fills the page.")
         .expect("Ctrl+Home still remounts the first paragraph");
     assert!(in_view(first, HEIGHT));
+}
+
+fn command_key(harness: &mut Harness, key: &str) {
+    let command = Modifiers {
+        control: !cfg!(target_os = "macos"),
+        meta: cfg!(target_os = "macos"),
+        ..Modifiers::default()
+    };
+    harness.press_key_with(Key::Character(String::from(key)), command);
+    harness.frame();
+}
+
+fn select_and_copy_all(harness: &mut Harness) {
+    command_key(harness, "a");
+    command_key(harness, "c");
+}
+
+#[test]
+fn shared_views_copy_and_number_only_their_own_footnotes() {
+    let chunks = [
+        "$x[^n]$\n\n",
+        "Next[^M].\n\n",
+        "[^n]: Hidden in math. See [^child].\n\n",
+        "[^m]: Visible.\n\n[^M]: Duplicate.\n[^child]: Child.\n",
+    ];
+    for fixed in [false, true] {
+        for math_first in [false, true] {
+            for streamed in [false, true] {
+                let source = MarkdownSource::new();
+                if !streamed {
+                    source.push(&chunks.concat());
+                }
+                let first = view_with(&source, 400.0, 600.0, math_first, fixed);
+                let second = view_with(&source, 400.0, 600.0, !math_first, fixed);
+                let (mut plain, mut math) = if math_first {
+                    (second, first)
+                } else {
+                    (first, second)
+                };
+                if streamed {
+                    for chunk in chunks {
+                        source.push(chunk);
+                        plain.0.settle();
+                        math.0.settle();
+                    }
+                }
+                source.finish();
+                for (view, labels, copied) in [
+                    (
+                        &mut plain,
+                        vec![
+                            "$x¹$",
+                            "Next².",
+                            "1.",
+                            "Hidden in math. See ³.",
+                            "^",
+                            "2.",
+                            "Visible.",
+                            "^",
+                            "3.",
+                            "Child.",
+                            "^",
+                        ],
+                        "$x¹$\nNext².\nHidden in math. See ³.\nVisible.\nChild.",
+                    ),
+                    (
+                        &mut math,
+                        vec!["$x[^n]$", "Next¹.", "1.", "Visible.", "^"],
+                        "$x[^n]$\nNext¹.\nVisible.",
+                    ),
+                ] {
+                    view.0.settle();
+                    assert_eq!(texts(&mut view.0), labels);
+                    let first = bounds_of(&mut view.0, labels[0]).unwrap();
+                    view.0.click(Point {
+                        x: first.x0 + 1.0,
+                        y: (first.y0 + first.y1) / 2.0,
+                    });
+                    view.0.frame();
+                    select_and_copy_all(&mut view.0);
+                    assert_eq!(view.1.get().as_deref(), Some(copied));
+                }
+                source.clear();
+                source.push("Again[^fresh].\n\n[^fresh]: New.\n");
+                for view in [&mut plain, &mut math] {
+                    view.0.settle();
+                    assert_eq!(texts(&mut view.0), ["Again¹.", "1.", "New.", "^"]);
+                    view.1.set(String::from("after clear"));
+                    command_key(&mut view.0, "c");
+                    assert_eq!(view.1.get().as_deref(), Some("after clear"));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn closing_math_removes_the_last_reference_and_its_note() {
+    for fixed in [false, true] {
+        let source = MarkdownSource::new();
+        let (mut view, mut clipboard) = view_with(&source, 400.0, 600.0, true, fixed);
+        source.push("[^n]: Note.\n\n$x[^n]");
+        view.settle();
+        assert_eq!(texts(&mut view), ["$x¹", "1.", "Note.", "^"]);
+        let open = bounds_of(&mut view, "$x¹").unwrap();
+        view.click(Point {
+            x: open.x0 + 1.0,
+            y: (open.y0 + open.y1) / 2.0,
+        });
+        view.frame();
+        select_and_copy_all(&mut view);
+        assert_eq!(clipboard.get().as_deref(), Some("$x¹\nNote."));
+        source.push("$");
+        view.settle();
+        assert_eq!(texts(&mut view), ["$x[^n]$"]);
+        let formula = view
+            .app()
+            .semantics_nodes()
+            .into_iter()
+            .find(|node| node.value.as_deref() == Some("$x[^n]$"))
+            .unwrap();
+        assert!(formula.links.is_empty());
+        let app = view.app();
+        app.visit_tree(|entry| {
+            let name = app.node_details(entry.id).unwrap().styles.name;
+            assert!(!matches!(name, Some("footnotes" | "thematic-break")));
+        });
+        command_key(&mut view, "c");
+        assert_eq!(clipboard.get().as_deref(), Some("$x[^n]$"));
+        source.push("\n\nSee[^N].");
+        view.settle();
+        assert_eq!(texts(&mut view), ["$x[^n]$", "See¹.", "1.", "Note.", "^"]);
+        select_and_copy_all(&mut view);
+        assert_eq!(clipboard.get().as_deref(), Some("$x[^n]$\nSee¹.\nNote."));
+    }
+}
+
+#[test]
+fn math_backlink_reveals_the_first_reference_outside_tex() {
+    const HEIGHT: f32 = 120.0;
+    let source = MarkdownSource::new();
+    let page = "Filler paragraph.\n\n".repeat(40);
+    source.push(&format!(
+        "Begin $x[^N]$.\n\n{page}See[^n].\n\n{page}[^N]: The final note.\n"
+    ));
+    let (mut view, _) = view_with(&source, 400.0, HEIGHT, true, false);
+    let intro = bounds_of(&mut view, "Begin $x[^N]$.").unwrap();
+    view.click(Point {
+        x: intro.x0 + 2.0,
+        y: (intro.y0 + intro.y1) / 2.0,
+    });
+    view.frame();
+    view.press_key_with(
+        Key::End,
+        Modifiers {
+            control: true,
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
+    view.settle();
+    for (label, target) in [("^", "See¹."), ("See¹.", "The final note.")] {
+        let link = view
+            .app()
+            .semantics_nodes()
+            .into_iter()
+            .find(|node| node.value.as_deref() == Some(label))
+            .unwrap();
+        assert!(view.app().press_link(link.id, 0));
+        view.settle();
+        assert!(
+            bounds_of(&mut view, target).is_some_and(|rect| in_view(rect, HEIGHT)),
+            "{target} should be in view"
+        );
+    }
+}
+
+fn copy_from(view: &mut (Harness, MemoryClipboard), first_label: &str) -> String {
+    view.0.settle();
+    let first = bounds_of(&mut view.0, first_label).expect("the first paragraph is visible");
+    view.0.click(Point {
+        x: first.x0 + 1.0,
+        y: (first.y0 + first.y1) / 2.0,
+    });
+    view.0.frame();
+    select_and_copy_all(&mut view.0);
+    view.1.get().expect("the selection copied text")
+}
+
+fn copied_table_note(header: &str) -> [String; 2] {
+    let source = MarkdownSource::new();
+    source.push(&format!(
+        "Root[^a].\n\n[^b]: B.\n\n[^a]:\n    | {header} | Tail |\n"
+    ));
+    let mut views = [
+        view_of(&source, 400.0, 600.0),
+        view_with(&source, 400.0, 600.0, true, false),
+    ];
+    for view in &mut views {
+        assert!(copy_from(view, "Root¹.").contains("| Tail |"));
+    }
+    source.push("    | --- | --- |");
+    views.each_mut().map(|view| copy_from(view, "Root¹."))
+}
+
+#[test]
+fn streamed_note_cells_copy_in_distinct_selection_orders() {
+    assert_eq!(
+        copied_table_note("$x[^b]$"),
+        ["Root¹.\n$x²$\nTail\nB.", "Root¹.\n$x[^b]$\nTail"]
+    );
+}
+
+#[test]
+fn streamed_note_cells_copy_in_a_shared_selection_order() {
+    assert_eq!(
+        copied_table_note("H $x$ [^b]"),
+        ["Root¹.\nH $x$ ²\nTail\nB."; 2]
+    );
+}
+
+#[test]
+fn streamed_note_cells_copy_without_a_nested_reference() {
+    assert_eq!(copied_table_note("H $x$"), ["Root¹.\nH $x$\nTail"; 2]);
+}
+
+#[test]
+fn appended_note_paragraphs_copy_before_and_after_clear() {
+    let source = MarkdownSource::new();
+    let mut views = [
+        view_of(&source, 400.0, 600.0),
+        view_with(&source, 400.0, 600.0, true, false),
+    ];
+    for prefix in ["", "[^unused]: Hidden.\n\n"] {
+        source.push(prefix);
+        source.push("A[^n].\n\n[^n]: One.\n");
+        for view in &mut views {
+            assert_eq!(copy_from(view, "A¹."), "A¹.\nOne.");
+        }
+        source.push("\n    Two.\n");
+        for view in &mut views {
+            assert_eq!(copy_from(view, "A¹."), "A¹.\nOne.\nTwo.");
+        }
+        source.clear();
+    }
+}
+
+#[test]
+fn virtual_views_copy_offscreen_notes_and_reveal_a_reference_inside_a_note() {
+    const HEIGHT: f32 = 120.0;
+    let source = MarkdownSource::new();
+    let continuation = "\n    More.\n".repeat(12);
+    let more = "\nMore.".repeat(12);
+    let paragraphs = "Filler.\n\n".repeat(80);
+    source.push(&format!(
+        "$x[^b]$ and [^a].\n\n[^a]: See [^b].\n{continuation}\n{paragraphs}[^b]: B.\n"
+    ));
+    let mut plain = view_of(&source, 400.0, HEIGHT);
+    let mut math = view_with(&source, 400.0, HEIGHT, true, false);
+    for (view, intro, suffix) in [
+        (&mut plain, "$x¹$ and ².", format!("B.\nSee ¹.{more}")),
+        (&mut math, "$x[^b]$ and ¹.", format!("See ².{more}\nB.")),
+    ] {
+        assert!(bounds_of(&mut view.0, "B.").is_none());
+        let first = bounds_of(&mut view.0, intro).unwrap();
+        view.0.click(Point {
+            x: first.x0 + 1.0,
+            y: (first.y0 + first.y1) / 2.0,
+        });
+        view.0.frame();
+        select_and_copy_all(&mut view.0);
+        let expected = format!("{intro}\n{}{suffix}", "Filler.\n".repeat(80));
+        assert_eq!(view.1.get().as_deref(), Some(expected.as_str()));
+    }
+
+    for (label, occurrence, target) in [
+        ("$x[^b]$ and ¹.", 0, "See ²."),
+        ("See ².", 0, "B."),
+        ("^", 1, "See ²."),
+    ] {
+        if label == "^" {
+            let reference = bounds_of(&mut math.0, "See ².").unwrap();
+            assert!(
+                reference.y1 <= 0.0 || reference.y0 >= HEIGHT,
+                "{reference:?}"
+            );
+        }
+        let link = math
+            .0
+            .app()
+            .semantics_nodes()
+            .into_iter()
+            .filter(|node| node.value.as_deref() == Some(label))
+            .nth(occurrence)
+            .unwrap();
+        assert!(math.0.app().press_link(link.id, 0));
+        math.0.settle();
+        assert!(
+            bounds_of(&mut math.0, target).is_some_and(|rect| in_view(rect, HEIGHT)),
+            "activating {label} should reveal {target}"
+        );
+    }
 }

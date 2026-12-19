@@ -1,6 +1,7 @@
 //! A markdown source that grows, divided into blocks that each parse again
 //! only while they are open or when the definitions they read change.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
@@ -29,16 +30,31 @@ pub(crate) struct Document {
     /// Document-level parses, excluding the splitter's boundary probes.
     #[cfg(test)]
     parses: usize,
-    /// Whether blocks also parse with math, for a view that shows it.
-    math: bool,
+    /// Numbering with dollar signs read as prose.
+    plain: Numbering,
+    /// Footnote state created when the first view enables math.
+    math: Option<Box<MathNotes>>,
+    /// Whether the last push ended in a carriage return, whose line feed,
+    /// if one comes, is part of the same line ending.
+    after_return: bool,
+}
+
+/// Numbering history and currently visible footnotes for one interpretation.
+#[derive(Debug, Default)]
+struct Numbering {
     /// The labels of the footnotes that have shown, by number from 1. A
     /// number, once given, stays its label's.
     numbered: Vec<UniCase<String>>,
     /// The footnotes that show, as the blocks last gave them.
     footnotes: Rc<Footnotes>,
-    /// Whether the last push ended in a carriage return, whose line feed,
-    /// if one comes, is part of the same line ending.
-    after_return: bool,
+}
+
+/// Only blocks whose math parse reports different footnotes need another entry.
+#[derive(Debug, Default)]
+struct MathNotes {
+    blocks: HashMap<usize, Notes>,
+    numbering: Numbering,
+    changed: bool,
 }
 
 /// One block of the source.
@@ -124,6 +140,14 @@ pub(crate) struct Footnote {
 }
 
 impl Footnotes {
+    /// Whether selecting the notes visits the same definitions in the same order.
+    pub(crate) fn same_definitions(&self, other: &Self) -> bool {
+        self.notes
+            .iter()
+            .map(|note| &note.definition)
+            .eq(other.notes.iter().map(|note| &note.definition))
+    }
+
     /// The number the footnote `label` shows as, or `None` when it does
     /// not show and its references show their source.
     pub(crate) fn number(&self, label: &str) -> Option<u32> {
@@ -158,9 +182,8 @@ impl Default for Document {
             fence: None,
             #[cfg(test)]
             parses: 0,
-            math: false,
-            numbered: Vec::new(),
-            footnotes: Rc::default(),
+            plain: Numbering::default(),
+            math: None,
             after_return: false,
         }
     }
@@ -179,32 +202,52 @@ impl Document {
 
     /// Whether blocks also parse with math.
     pub(crate) fn math(&self) -> bool {
-        self.math
+        self.math.is_some()
     }
 
     /// The footnotes that show.
-    pub(crate) fn footnotes(&self) -> &Rc<Footnotes> {
-        &self.footnotes
+    pub(crate) fn footnotes(&self, math: bool) -> &Rc<Footnotes> {
+        if math && let Some(state) = &self.math {
+            return &state.numbering.footnotes;
+        }
+        &self.plain.footnotes
     }
 
     /// Parses every block with math too from now on, and returns the index
     /// of each block whose math nodes changed.
     pub(crate) fn parse_math(&mut self) -> Vec<usize> {
-        if std::mem::replace(&mut self.math, true) {
+        if self.math.is_some() {
             return Vec::new();
         }
+        let mut state = MathNotes::default();
         let mut changed = Vec::new();
         for index in 0..self.blocks.len() {
             if self.block_text(index).contains('$') {
                 let after = self.blocks[index].definitions_end;
                 let parsed = self.parse(index, after, true);
                 let block = &mut self.blocks[index];
+                for label in parsed.labels {
+                    if self
+                        .readers
+                        .entry(UniCase::new(label.clone()))
+                        .or_default()
+                        .insert(index)
+                    {
+                        block.labels.push(label);
+                    }
+                }
                 if *parsed.nodes != *block.nodes {
+                    let notes = Notes::of(&parsed.nodes);
+                    if notes != block.notes {
+                        state.blocks.insert(index, notes);
+                    }
                     block.math_nodes = Rc::from(parsed.nodes);
                     changed.push(index);
                 }
             }
         }
+        state.update(&self.blocks);
+        self.math = Some(Box::new(state));
         changed
     }
 
@@ -336,11 +379,17 @@ impl Document {
         self.fence = self.open_fence();
         changed.sort_unstable();
         changed.dedup();
-        if changed
+        let plain_changed = changed
             .iter()
-            .any(|&index| self.blocks[index].notes_changed)
+            .any(|&index| self.blocks[index].notes_changed);
+        if plain_changed {
+            self.plain
+                .update(self.blocks.iter().map(|block| (block.start, &block.notes)));
+        }
+        if let Some(math) = &mut self.math
+            && std::mem::take(&mut math.changed)
         {
-            self.number_footnotes();
+            math.update(&self.blocks);
         }
         for &index in &changed {
             self.blocks[index].notes_changed = false;
@@ -349,60 +398,6 @@ impl Document {
             opened,
             changed,
             code_append: None,
-        }
-    }
-
-    /// Numbers each label first both referred to and defined, in the order
-    /// of its first reference, after the labels numbered before, and
-    /// gathers the footnotes that show, replacing the shared list only when
-    /// they changed.
-    fn number_footnotes(&mut self) {
-        let mut definitions: HashMap<UniCase<&str>, (&str, usize, &[u32])> = HashMap::new();
-        let mut references: Vec<(UniCase<&str>, usize, Place)> = Vec::new();
-        for block in &self.blocks {
-            for (label, path) in &block.notes.definitions {
-                definitions.entry(UniCase::new(label.as_str())).or_insert((
-                    label.as_str(),
-                    block.start,
-                    path.as_slice(),
-                ));
-            }
-            for (label, place) in &block.notes.references {
-                let key = UniCase::new(label.as_str());
-                if !references.iter().any(|(known, _, _)| *known == key) {
-                    references.push((key, block.start, *place));
-                }
-            }
-        }
-        for (key, _, _) in &references {
-            if definitions.contains_key(key)
-                && !self
-                    .numbered
-                    .iter()
-                    .any(|known| UniCase::new(known.as_str()) == *key)
-            {
-                self.numbered.push(UniCase::new(key.to_string()));
-            }
-        }
-        let notes = self
-            .numbered
-            .iter()
-            .zip(1..)
-            .filter_map(|(label, number)| {
-                let key = UniCase::new(label.as_str());
-                let (label, block, path) = definitions.get(&key)?;
-                let (_, start, place) = references.iter().find(|(known, _, _)| *known == key)?;
-                Some(Footnote {
-                    number,
-                    label: (*label).to_owned(),
-                    definition: (*block, Rc::from(*path)),
-                    reference: (*start, *place),
-                })
-            })
-            .collect();
-        let footnotes = Footnotes { notes };
-        if footnotes != *self.footnotes {
-            self.footnotes = Rc::new(footnotes);
         }
     }
 
@@ -445,7 +440,7 @@ impl Document {
             self.parses += 1;
         }
         let mut parsed = self.parse(index, after, false);
-        let math = (self.math && self.block_text(index).contains('$')).then(|| {
+        let math = (self.math.is_some() && self.block_text(index).contains('$')).then(|| {
             let math = self.parse(index, after, true);
             parsed.labels.extend(math.labels);
             math.nodes
@@ -468,25 +463,62 @@ impl Document {
         }
         block.labels = parsed.labels;
         block.definitions = parsed.definitions;
+        let plain_changed = *block.nodes != *parsed.nodes;
         let same_math = match &math {
             Some(math) => *block.math_nodes == **math,
-            None => Rc::ptr_eq(&block.math_nodes, &block.nodes),
+            None => !plain_changed && Rc::ptr_eq(&block.math_nodes, &block.nodes),
         };
-        if *block.nodes == *parsed.nodes && same_math {
+        if !plain_changed && same_math {
             return false;
         }
-        if *block.nodes != *parsed.nodes {
-            block.nodes = Rc::from(parsed.nodes);
-            let notes = Notes::of(&block.nodes);
-            if notes != block.notes {
-                block.notes = notes;
-                block.notes_changed = true;
-            }
-        }
+        let plain_notes = plain_changed
+            .then(|| {
+                block.nodes = Rc::from(parsed.nodes);
+                Notes::of(&block.nodes)
+            })
+            .filter(|notes| *notes != block.notes);
         block.math_nodes = match math {
-            Some(math) if *math != *block.nodes => Rc::from(math),
+            Some(math) if *math != *block.nodes => {
+                if same_math {
+                    Rc::clone(&block.math_nodes)
+                } else {
+                    Rc::from(math)
+                }
+            }
             _ => Rc::clone(&block.nodes),
         };
+        if let Some(state) = &mut self.math {
+            let previous = state.blocks.get(&index);
+            if same_math {
+                if let Some(plain) = &plain_notes {
+                    if previous.is_none() {
+                        state.blocks.insert(index, std::mem::take(&mut block.notes));
+                    } else if previous == Some(plain) {
+                        state.blocks.remove(&index);
+                    }
+                }
+            } else {
+                let plain = plain_notes.as_ref().unwrap_or(&block.notes);
+                let notes = (!Rc::ptr_eq(&block.nodes, &block.math_nodes))
+                    .then(|| Notes::of(&block.math_nodes))
+                    .filter(|notes| notes != plain);
+                if previous != notes.as_ref() {
+                    state.changed |=
+                        previous.unwrap_or(&block.notes) != notes.as_ref().unwrap_or(plain);
+                    if let Some(notes) = notes {
+                        state.blocks.insert(index, notes);
+                    } else {
+                        state.blocks.remove(&index);
+                    }
+                } else if previous.is_none() {
+                    state.changed |= plain_notes.is_some();
+                }
+            }
+        }
+        if let Some(notes) = plain_notes {
+            block.notes = notes;
+            block.notes_changed = true;
+        }
         true
     }
 
@@ -515,6 +547,102 @@ impl Document {
             return None;
         }
         Some(fence)
+    }
+}
+
+impl MathNotes {
+    fn update(&mut self, blocks: &[Block]) {
+        self.numbering.update(
+            blocks.iter().enumerate().map(|(index, block)| {
+                (block.start, self.blocks.get(&index).unwrap_or(&block.notes))
+            }),
+        );
+    }
+}
+
+impl Numbering {
+    /// Extends numbering in source order of the first visible references.
+    /// References inside a definition become visible when ordinary text
+    /// reaches it, possibly through other first definitions.
+    fn update<'a>(&mut self, blocks: impl Iterator<Item = (usize, &'a Notes)>) {
+        let mut definitions: HashMap<UniCase<&str>, (&str, usize, &[u32])> = HashMap::new();
+        let mut references = HashMap::new();
+        let mut labels = Vec::new();
+        let mut nested = HashMap::<_, Vec<_>>::new();
+        for (start, notes) in blocks {
+            for (label, path) in &notes.definitions {
+                definitions.entry(UniCase::new(label.as_str())).or_insert((
+                    label.as_str(),
+                    start,
+                    path.as_slice(),
+                ));
+            }
+            for (index, reference) in notes.references.iter().enumerate() {
+                let key = UniCase::new(reference.label.as_str());
+                let position = (start, index, reference.place);
+                if let Some(owner) = reference.owner {
+                    let (label, path) = &notes.definitions[owner];
+                    let owner = UniCase::new(label.as_str());
+                    let (_, first_start, first_path) = definitions[&owner];
+                    if first_start == start && first_path == path {
+                        nested.entry(owner).or_default().push((key, position));
+                    }
+                } else if let Entry::Vacant(entry) = references.entry(key) {
+                    entry.insert(position);
+                    labels.push(key);
+                }
+            }
+        }
+        if !nested.is_empty() {
+            let mut next = 0;
+            while let Some(&owner) = labels.get(next) {
+                next += 1;
+                if let Some(body) = nested.remove(&owner) {
+                    for (key, position) in body {
+                        references
+                            .entry(key)
+                            .and_modify(|first| {
+                                *first = position.min(*first);
+                            })
+                            .or_insert_with(|| {
+                                labels.push(key);
+                                position
+                            });
+                    }
+                }
+            }
+            labels.sort_unstable_by_key(|key| references[key]);
+        }
+        for key in labels {
+            if definitions.contains_key(&key)
+                && !self
+                    .numbered
+                    .iter()
+                    .any(|known| UniCase::new(known.as_str()) == key)
+            {
+                self.numbered.push(UniCase::new(key.to_string()));
+            }
+        }
+        let notes = self
+            .numbered
+            .iter()
+            .zip(1..)
+            .filter_map(|(label, number)| {
+                let key = UniCase::new(label.as_str());
+                let (label, block, path) = definitions.get(&key)?;
+                let (start, _, place) = references.get(&key)?;
+                Some(Footnote {
+                    number,
+                    label: (*label).to_owned(),
+                    definition: (*block, Rc::from(*path)),
+                    reference: (*start, *place),
+                })
+            })
+            .collect();
+        let footnotes = Footnotes { notes };
+        if footnotes != *self.footnotes {
+            self.footnotes = Rc::new(footnotes);
+        }
     }
 }
 
