@@ -151,6 +151,89 @@ fn mounted_gif_obeys_both_delays_and_damages_only_its_image() {
 
 #[cfg(feature = "gif")]
 #[test]
+fn conditional_gif_resumes_after_its_timer_expires_under_reduced_motion() {
+    let mut harness = Harness::new(20.0, 20.0, 1.0, panel);
+    let source = load_animation(&mut harness, &timed_gif(1, 2, Some(Repeat::Infinite)));
+    let (visible, set_visible) = signal_local(true);
+    let draw = source.clone();
+    harness
+        .app()
+        .remount(|| image(move || if visible.get() { draw.image() } else { None }));
+    harness.frame();
+    assert_eq!(harness.pixel(0, 0), Some(RED));
+    set_visible.set(false);
+    harness.frame();
+    harness.app().set_reduced_motion(true);
+    harness.advance(ms(50));
+    assert_eq!(harness.app().next_deadline(), None);
+    harness.app().set_reduced_motion(false);
+    harness.frame();
+    assert_eq!(&source.image().expect("paused GIF").pixels()[..4], &RED);
+    assert_eq!(harness.app().next_deadline(), None);
+    set_visible.set(true);
+    harness.frame();
+    for _ in 0..2 {
+        for (color, delay) in [(RED, 10), (BLUE, 20)] {
+            assert_eq!(harness.pixel(0, 0), Some(color));
+            assert_eq!(
+                harness.app().next_deadline(),
+                Some(harness.app().now() + ms(delay))
+            );
+            harness.advance(ms(delay - 1));
+            assert_eq!(harness.pixel(0, 0), Some(color));
+            harness.advance(ms(1));
+        }
+    }
+    assert_eq!(harness.pixel(0, 0), Some(RED));
+}
+
+#[cfg(feature = "gif")]
+#[test]
+fn conditional_gif_keeps_playing_until_the_last_reader_stops() {
+    let mut harness = Harness::new(20.0, 20.0, 1.0, panel);
+    let source = load_animation(&mut harness, &timed_gif(1, 2, Some(Repeat::Infinite)));
+    let first = source.clone();
+    let second = source.clone();
+    let (first_visible, show_first) = signal_local(true);
+    let (second_visible, show_second) = signal_local(true);
+    harness.app().remount(|| {
+        panel()
+            .child(image(move || {
+                if first_visible.get() {
+                    first.image()
+                } else {
+                    None
+                }
+            }))
+            .child(image(move || {
+                if second_visible.get() {
+                    second.image()
+                } else {
+                    None
+                }
+            }))
+    });
+    harness.frame();
+    harness.advance(ms(4));
+    show_first.set(false);
+    harness.frame();
+    assert_eq!(
+        harness.app().next_deadline(),
+        Some(harness.app().now() + ms(6))
+    );
+    harness.advance(ms(6));
+    assert_eq!(&source.image().expect("playing GIF").pixels()[..4], &BLUE);
+    harness.advance(ms(20));
+    assert_eq!(&source.image().expect("playing GIF").pixels()[..4], &RED);
+    show_second.set(false);
+    harness.frame();
+    harness.advance(ms(10));
+    assert_eq!(harness.app().next_deadline(), None);
+    assert!(harness.advance(ms(100)).damage.is_empty());
+}
+
+#[cfg(feature = "gif")]
+#[test]
 fn closure_playback_stops_on_unmount_even_if_the_source_survives() {
     let mut harness = Harness::new(20.0, 20.0, 1.0, panel);
     let source = load_animation(&mut harness, &timed_gif(1, 9, Some(Repeat::Infinite)));

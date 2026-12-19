@@ -167,8 +167,15 @@ fn schedule(owner: &Owner, source: &Rc<Source>, position: usize, next: Option<(u
     }
     let Some((next, delay)) = next else { return };
     let notify = weak.clone();
+    let timers = Rc::downgrade(&pending);
     let handle = owner.with(|| {
         timer::after_cancellable(delay, move || {
+            if let Some(pending) = timers.upgrade() {
+                pending
+                    .0
+                    .borrow_mut()
+                    .retain(|timer| !timer.source.ptr_eq(&notify));
+            }
             if let Some(source) = notify.upgrade()
                 && source.live.strong_count() != 0
                 && source.position.read(|&current| current == position)

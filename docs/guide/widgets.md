@@ -154,6 +154,8 @@ PNG is the default decoder of the loader. Enable `image-jpeg` for JPEG,
 `image-ico` for ICO icons, or `image-svg` for sized SVG. Animated GIF,
 animated PNG and animated WebP play while a mounted widget's image binding
 reads the source, and stop after the number of plays the file asks for.
+If a binding returns `None` without reading the source, its pending timer
+can fire once. Other widgets reading the same source keep playing.
 Reduced motion shows the still image and pauses playback. For an animated
 PNG that is its default image, which may lie outside the animation, and for
 the other formats it is the first frame. An ICO file holds several sizes of one icon, and the

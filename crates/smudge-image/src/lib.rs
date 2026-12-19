@@ -191,7 +191,9 @@ impl ImageSource {
 
     /// Reads and tracks the decoded image. Returns `None` while loading or
     /// after a failure. Reading an animated source in a mounted widget
-    /// property binding plays the animation. A read outside one observes
+    /// property binding plays the animation. If the binding skips the read,
+    /// its pending frame timer can fire once. Only another read schedules
+    /// the following frame. A read outside a mounted binding observes
     /// the current frame without starting a timer. Reduced motion shows
     /// the still image, which is an animated PNG's default image when it
     /// is not part of the animation and the first frame otherwise, and
