@@ -1,10 +1,10 @@
 //! A live window has one inotify reader, sleeping until an edit, the
-//! trailing deadline of a burst, or the closing of its shutdown pipe.
+//! trailing deadline of a burst, a byte on its pipe, or the closing of it.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
-use std::io::{self, PipeReader, PipeWriter};
+use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::mem::MaybeUninit;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
@@ -18,11 +18,12 @@ use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
 use rustix::io::Errno;
 use smudge_core::diagnostics::warn;
 
-/// The reader never holds the app or a window. Closing the write end of
-/// the pipe wakes even an idle poll before joining the reader.
+/// The reader never holds the app or a window. A byte on the pipe reports
+/// an edit that focus found. Closing the write end wakes even an idle poll
+/// before joining the reader.
 pub(super) struct Watcher {
     shared: Arc<Shared>,
-    stop: Option<PipeWriter>,
+    signal: Option<PipeWriter>,
     reader: Option<JoinHandle<()>>,
 }
 
@@ -44,12 +45,12 @@ impl Watcher {
             fd: inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK)?,
             state: Mutex::default(),
         });
-        let (stop, signal) = io::pipe()?;
+        let (receiver, signal) = io::pipe()?;
         let source = Arc::clone(&shared);
         let reader = std::thread::Builder::new()
             .name("smudge-theme".into())
             .spawn(move || {
-                if let Err(error) = source.listen(stop, wake) {
+                if let Err(error) = source.listen(receiver, wake) {
                     warn(&format!(
                         "desktop theme watch stopped, checking on focus instead: {error}"
                     ));
@@ -57,14 +58,17 @@ impl Watcher {
             })?;
         Ok(Self {
             shared,
-            stop: Some(signal),
+            signal: Some(signal),
             reader: Some(reader),
         })
     }
 
-    /// A window falls back to checking on focus if a watch failed.
-    pub(super) fn covers_all(&self) -> bool {
-        self.reader.as_ref().is_some_and(|r| !r.is_finished()) && !self.shared.lock().files.partial
+    /// Start or extend the quiet interval, as an edit the reader saw would.
+    /// Returns whether the reader is there to wake the window afterwards.
+    pub(super) fn report_edit(&self) -> bool {
+        self.signal
+            .as_ref()
+            .is_some_and(|mut signal| signal.write_all(&[0]).is_ok())
     }
 
     /// Arm new watches before reading. The reader sees no intermediate set
@@ -86,7 +90,7 @@ impl Watcher {
 
 impl Drop for Watcher {
     fn drop(&mut self) {
-        self.stop.take();
+        self.signal.take();
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
@@ -98,13 +102,13 @@ impl Shared {
         self.state.lock().unwrap_or_else(|error| error.into_inner())
     }
 
-    fn listen(&self, stop: PipeReader, wake: impl Fn()) -> io::Result<()> {
+    fn listen(&self, mut signal: PipeReader, wake: impl Fn()) -> io::Result<()> {
         let mut timeout = None;
         let mut buffer = [MaybeUninit::uninit(); 8192];
         let mut reader = inotify::Reader::new(&self.fd, &mut buffer);
         loop {
             let mut fds = [
-                PollFd::new(&stop, PollFlags::IN),
+                PollFd::new(&signal, PollFlags::IN),
                 PollFd::new(&self.fd, PollFlags::IN),
             ];
             match poll(&mut fds, timeout.as_ref()) {
@@ -112,14 +116,19 @@ impl Shared {
                 Err(error) => return Err(error.into()),
                 Ok(_) => {}
             }
-            if !fds[0].revents().is_empty() {
+            let [signaled, changed] = fds.map(|fd| fd.revents());
+            if signaled.intersects(!PollFlags::IN) {
                 return Ok(());
             }
+            let reported = !signaled.is_empty();
+            if reported {
+                let _ = signal.read(&mut [0; 64])?;
+            }
             let mut state = self.lock();
-            let edited = if fds[1].revents().is_empty() {
-                false
-            } else if fds[1].revents().contains(PollFlags::IN) {
-                state.files.read_batch(&self.fd, &mut reader)?
+            let edited = if changed.is_empty() {
+                reported
+            } else if changed.contains(PollFlags::IN) {
+                state.files.read_batch(&self.fd, &mut reader)? || reported
             } else {
                 return Err(io::Error::other("the theme notification descriptor closed"));
             };
@@ -156,7 +165,8 @@ impl Quiet {
 }
 
 /// Bound kernel subscriptions per load, not how many files an app reads.
-/// If a set cannot be covered the window also checks all stamps on focus.
+/// The window checks every stamp on focus, so a path left out of the set
+/// still updates then.
 const WATCH_LIMIT: usize = 1024;
 
 /// Linux follows at most forty links while resolving a pathname.

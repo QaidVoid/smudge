@@ -9,8 +9,8 @@
 //!
 //! Each file can import styles relative to its own directory. Replacing a
 //! load also removes old rules for files that disappeared. Linux follows
-//! edits live. Elsewhere native windows recheck files on focus. Web apps
-//! use application sheets instead of a desktop theme.
+//! edits live. Every native window also rechecks its files on focus. Web
+//! apps use application sheets instead of a desktop theme.
 
 mod files;
 pub(crate) mod watch;

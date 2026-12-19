@@ -165,8 +165,100 @@ mod live {
             rx.recv_timeout(Duration::from_millis(100)),
             Err(RecvTimeoutError::Timeout)
         );
-        assert!(theme.focused(h.app()));
+        assert!(!theme.focused(h.app()));
+        reload(&rx, &mut theme, &mut h);
         check(&mut h, [0, 0, 255]);
+    }
+
+    #[test]
+    fn focus_during_a_save_waits_for_the_finished_file() {
+        use std::io::Write as _;
+
+        for name in ["alias.css", "config/theme.css"] {
+            let dir = Directory::create(if name == "alias.css" {
+                "save-alias"
+            } else {
+                "save"
+            });
+            let config = dir.0.join("config");
+            fs::create_dir(&config).expect("config directory");
+            let root = config.join("theme.css");
+            fs::write(&root, "tile { background: red }").expect("theme");
+            fs::hard_link(&root, dir.0.join("alias.css")).expect("second name");
+            let mut h = window();
+            let (mut theme, rx) = start(locations(&config), &mut h);
+            check(&mut h, [255, 0, 0]);
+
+            let mut file = File::create(dir.0.join(name)).expect("truncate theme");
+            let focused = Instant::now();
+            assert!(!theme.focused(h.app()), "the empty file is not applied");
+            file.write_all(b"tile { background: blue }")
+                .expect("finish the save");
+            drop(file);
+            check(&mut h, [255, 0, 0]);
+            assert!(reload(&rx, &mut theme, &mut h) >= focused + Duration::from_millis(50));
+            check(&mut h, [0, 0, 255]);
+            assert!(!theme.focused(h.app()));
+            assert_eq!(
+                rx.recv_timeout(Duration::from_millis(100)),
+                Err(RecvTimeoutError::Timeout),
+                "one save reloads once"
+            );
+        }
+    }
+
+    #[test]
+    fn focus_shows_an_edit_through_another_hard_link_of_a_watched_file() {
+        for imported in [false, true] {
+            let dir = Directory::create(if imported { "alias-import" } else { "alias" });
+            let config = dir.0.join("config");
+            let elsewhere = dir.0.join("elsewhere");
+            for path in [&config, &elsewhere] {
+                fs::create_dir(path).expect("directory");
+            }
+            let root = config.join("theme.css");
+            let edited = if imported {
+                fs::write(&root, "@import 'palette.css';").expect("theme");
+                config.join("palette.css")
+            } else {
+                root.clone()
+            };
+            fs::write(&edited, "tile { background: red }").expect("rules");
+            let alias = elsewhere.join("alias.css");
+            fs::hard_link(&edited, &alias).expect("second name in an unwatched directory");
+
+            let mut h = window();
+            let (mut theme, rx) = start(locations(&config), &mut h);
+            check(&mut h, [255, 0, 0]);
+            assert!(!theme.focused(h.app()));
+
+            fs::write(&alias, "tile { background: blue; unknown: 1 }").expect("edit alias");
+            assert_eq!(
+                rx.recv_timeout(Duration::from_millis(100)),
+                Err(RecvTimeoutError::Timeout)
+            );
+            check(&mut h, [255, 0, 0]);
+            let before = Instant::now();
+            assert!(!theme.focused(h.app()));
+            assert!(reload(&rx, &mut theme, &mut h) >= before + Duration::from_millis(50));
+            check(&mut h, [0, 0, 255]);
+            #[cfg(feature = "_devtools")]
+            assert_eq!(h.app().desktop_theme_status().diagnostics.len(), 1);
+
+            assert!(!theme.focused(h.app()));
+            assert_eq!(
+                rx.recv_timeout(Duration::from_millis(100)),
+                Err(RecvTimeoutError::Timeout),
+                "an unchanged focus schedules no reload"
+            );
+            assert_eq!(h.frame().nodes_painted, 0, "an unchanged focus is idle");
+
+            let before = Instant::now();
+            fs::write(&edited, "tile { background: green }").expect("edit watched name");
+            assert!(reload(&rx, &mut theme, &mut h) >= before + Duration::from_millis(50));
+            check(&mut h, [0, 128, 0]);
+            assert!(!theme.focused(h.app()));
+        }
     }
 
     #[test]

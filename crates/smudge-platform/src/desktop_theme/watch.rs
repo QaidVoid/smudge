@@ -81,17 +81,26 @@ impl DesktopTheme {
         true
     }
 
-    /// Recheck location and import stamps on focus when not watched live.
+    /// Recheck location and import stamps on focus. Even a complete set of
+    /// directory watches needs this, because an edit through another hard link
+    /// touches no name in a watched directory.
+    ///
+    /// Return whether a new load applied. With a live watcher a change waits
+    /// for the same quiet interval as a watched edit, so a save in progress is
+    /// not read half written.
     pub(crate) fn focused(&mut self, app: &mut App) -> bool {
+        if self.files.iter().all(|(path, old)| stamp(path) == *old) {
+            return false;
+        }
         #[cfg(target_os = "linux")]
         if self
             .watcher
             .as_ref()
-            .is_some_and(linux::Watcher::covers_all)
+            .is_some_and(linux::Watcher::report_edit)
         {
             return false;
         }
-        self.files.iter().any(|(path, old)| stamp(path) != *old) && self.reload(app)
+        self.reload(app)
     }
 }
 

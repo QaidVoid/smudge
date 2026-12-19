@@ -109,10 +109,14 @@ Each window loads its rules before the first frame. Save a change to a
 file or one of its imports:
 
 - Linux watches for edits, creation, replacement and deletion. It reloads
-  after 50 milliseconds without a further change. If a watch fails or
-  the directory limit is reached, focus checks provide a fallback.
-- Other native desktops check modification time and length when the window
-  regains focus. An edit preserving both can go unnoticed.
+  after 50 milliseconds without a further change. The watches follow the
+  names the theme uses, so an edit made through another hard link of a file
+  shows when the window regains focus. The same check covers the files whose
+  watch failed or did not fit the directory limit.
+- Other native desktops check only when the window regains focus.
+
+The focus check compares modification time and length. An edit that preserves
+both goes unnoticed by it.
 
 Each load replaces the previous desktop rules. Deleting a file removes its
 rules. If a sheet contains a mistake, valid rules can still apply.
