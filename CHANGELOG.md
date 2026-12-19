@@ -1,4 +1,80 @@
 
+## [0.7.0](https://github.com/QaidVoid/smudge/compare/v0.6.0...v0.7.0) - 2026-12-19
+
+### ⛰️  Features
+
+- *(core)* [**breaking**] Inherit text styles through the cascade - ([d47b0b3](https://github.com/QaidVoid/smudge/commit/d47b0b36e415468e8cca3971ac7ba0d60687f181))
+- *(core)* [**breaking**] Scope theme tokens through stylesheets - ([a5b86de](https://github.com/QaidVoid/smudge/commit/a5b86de7865d1a9abcd6821611acd6af478b717b))
+- *(core)* [**breaking**] Expose dropped files on desktop and web - ([8530eff](https://github.com/QaidVoid/smudge/commit/8530eff859d2097412529e05b0091ec09d4ad6db))
+- *(core)* Cascade registered stylesheets - ([01adc8d](https://github.com/QaidVoid/smudge/commit/01adc8d1a9586635a831a5a0b7a2de7288643630))
+- *(core)* [**breaking**] Track authored style properties - ([dabb7be](https://github.com/QaidVoid/smudge/commit/dabb7be8ce4aab4ca21cb076bcfdff604a261b47))
+- *(core)* Parse bounded stylesheets - ([f14f991](https://github.com/QaidVoid/smudge/commit/f14f991859d1b81ff2883f3ba4206a6393374b4c))
+- *(devtools)* Explain stylesheet provenance - ([f7921ac](https://github.com/QaidVoid/smudge/commit/f7921ac967f1449ff08c7d96df52e72f90398be6))
+- *(gpu)* Paint and cache color glyphs - ([6e78f47](https://github.com/QaidVoid/smudge/commit/6e78f475c406c03c5887be6cb594c1219ef97bdd))
+- *(layout)* [**breaking**] Support logical edges, popups, and dock rows - ([18b07af](https://github.com/QaidVoid/smudge/commit/18b07afe3eaae89024f61d2366b51e2a2f1acd62))
+- *(platform)* Show Wayland file paths during drag hover - ([4d69e57](https://github.com/QaidVoid/smudge/commit/4d69e57d07d7cbf806224d87a812c7b36a2a95e4))
+- *(platform)* Load and reload desktop themes - ([ec0a44c](https://github.com/QaidVoid/smudge/commit/ec0a44c87812bfefa914027e4b634fbfcd8354aa))
+- *(platform)* Share Wayland clipboard and drag data devices - ([744e78f](https://github.com/QaidVoid/smudge/commit/744e78f683f544fc0e466faf0f51a125df90044d))
+- *(text)* Make rich-text links keyboard focus stops - ([9e9f375](https://github.com/QaidVoid/smudge/commit/9e9f375dffe658fca50a2e65ccab88ca15e3eebe))
+- *(text)* [**breaking**] Route accessibility editing and caret actions - ([301c474](https://github.com/QaidVoid/smudge/commit/301c474021f39d54cb39399bc2c56bf5d6989c07))
+- *(text)* Style painted parts with pseudo-elements - ([243b8e8](https://github.com/QaidVoid/smudge/commit/243b8e8a78370478320aa741174b59bc75f3846e))
+- *(text)* Report missing and unknown font registrations - ([1d3dd20](https://github.com/QaidVoid/smudge/commit/1d3dd20d21ebdef8f3e397fcccf6336713c8e303))
+- *(text)* Render monochrome bitmap strikes - ([85d85c3](https://github.com/QaidVoid/smudge/commit/85d85c310ad14544ef712f87ec56e91cb69064f5))
+- *(text)* Fade color glyphs with text opacity - ([9e42997](https://github.com/QaidVoid/smudge/commit/9e429971ecd95b5d2af4b15692db9cb7c402d9a3))
+- *(text)* [**breaking**] Draw italic text with a variable slant axis - ([f171b92](https://github.com/QaidVoid/smudge/commit/f171b924a67507f5ff1ca9587fe086e173ebe6fa))
+- *(text)* Theme text and Markdown through default sheets - ([3a6ec09](https://github.com/QaidVoid/smudge/commit/3a6ec0949732ab8e074fadcc2918df180636d445))
+- *(theme)* Add theming reference and examples - ([a96444b](https://github.com/QaidVoid/smudge/commit/a96444b90db1f07be0ded559272aa3bd392c9d2f))
+- *(theme)* Follow system accent and contrast preferences - ([8808c6f](https://github.com/QaidVoid/smudge/commit/8808c6f6b8e6f3c56faeef9ac84924e049126788))
+- *(widgets)* Theme controls with default stylesheets - ([d6c563b](https://github.com/QaidVoid/smudge/commit/d6c563b97d03ea0d31fa854f312847a6f22801f4))
+- *(widgets)* Theme data widgets and reuse CPU surfaces - ([80e684b](https://github.com/QaidVoid/smudge/commit/80e684b857b6157cad9831bbe088805e6adcc71b))
+
+### 🐛 Bug Fixes
+
+- *(a11y)* Refresh child lists when bound roles change - ([82b4dba](https://github.com/QaidVoid/smudge/commit/82b4dba529f24cfe2e3708d9712150857823203b))
+- *(a11y)* Retain announcements in posting order - ([e43ba95](https://github.com/QaidVoid/smudge/commit/e43ba95d6c22b743eb588fa6fd97b69ed4220692))
+- *(a11y)* Keep root visibility and modal lookup in sync - ([b2693f1](https://github.com/QaidVoid/smudge/commit/b2693f14662b6c8d2a07db580596689480a705db))
+- *(bench)* Distinguish raster area from application damage - ([365d046](https://github.com/QaidVoid/smudge/commit/365d0467def24bed1aaf4a5cb7a972174f41bf61))
+- *(bench)* Match window samples to scripted frames - ([147b79d](https://github.com/QaidVoid/smudge/commit/147b79ddd1df1748cd280dd4f9e2adb16dd42249))
+- *(core)* Resolve app services from one owner - ([ad3bdbd](https://github.com/QaidVoid/smudge/commit/ad3bdbd4d915ca4a571324176cc25da50cdac761))
+- *(core)* Bound pending cleanup and effect queues - ([cc4c6c3](https://github.com/QaidVoid/smudge/commit/cc4c6c35f3457a0f106a9ab33074315a594bd36c))
+- *(core)* Retire completed channel cleanup state - ([676a0d2](https://github.com/QaidVoid/smudge/commit/676a0d2e4c0ead71d4006d248d8fa3f4ee223501))
+- *(core)* Finish owner teardown after callback dispatch - ([926785a](https://github.com/QaidVoid/smudge/commit/926785ad3f6e802b331cde282b38631d12156037))
+- *(core)* Release abandoned structural update queues - ([ff457a6](https://github.com/QaidVoid/smudge/commit/ff457a60abb0478fd0a36c8dcd446e59f0ef7a69))
+- *(core)* Isolate app wake and teardown lifetimes - ([36a3514](https://github.com/QaidVoid/smudge/commit/36a35141521dd784fc982b61200144a029195dcd))
+- *(core)* [**breaking**] Stop observers before owner cleanup callbacks - ([8f6d024](https://github.com/QaidVoid/smudge/commit/8f6d0246f2c5fe958ce52e9555f0022519872f54))
+- *(core)* Recover queued effects after memo unwinding - ([f64ebb6](https://github.com/QaidVoid/smudge/commit/f64ebb6e0b5a686b4725dc3cb58404f98f3c643b))
+- *(core)* Enforce viewport bounds on the first root layout - ([08a543f](https://github.com/QaidVoid/smudge/commit/08a543f2d8e58e371890dc263e9c1ca11f1bf799))
+- *(core)* Reject direct input under withdrawn ancestors - ([3565b62](https://github.com/QaidVoid/smudge/commit/3565b627d4b1d4006025a1f3b1e41fbbda78ef38))
+- *(core)* Refresh hovered ancestors on disabled changes - ([d7c7b88](https://github.com/QaidVoid/smudge/commit/d7c7b887f4447f01fbf5106a04953f4e01b704de))
+- *(core)* Compose child styling across insertions - ([6d9ab7b](https://github.com/QaidVoid/smudge/commit/6d9ab7be85e27578bba65ec1518760a0a17f67d0))
+- *(core)* Let dropped channel values observe closure safely - ([e2c89c4](https://github.com/QaidVoid/smudge/commit/e2c89c49c91935cb7cc10648df720df9371b477f))
+- *(cpu)* Bound glyph mask promotions - ([6ce8ca1](https://github.com/QaidVoid/smudge/commit/6ce8ca1b1bc3fdbd218aaac84a136766684e5c29))
+- *(devtools)* Separate inspector effects from app flush costs - ([d0a458a](https://github.com/QaidVoid/smudge/commit/d0a458ab22d18a6686c92b758e13140b27dfbcd1))
+- *(dock)* Reveal selected tabs in the first frame - ([93e277e](https://github.com/QaidVoid/smudge/commit/93e277ee66f3b94f892a498d5e638540229b3813))
+- *(gpu)* Keep empty rectangles and clips empty - ([736cee6](https://github.com/QaidVoid/smudge/commit/736cee6d71c22db545047e05f613efd93918d70e))
+- *(gpu)* Avoid duplicate rounded image edge coverage - ([ab29434](https://github.com/QaidVoid/smudge/commit/ab29434e5db487966a4bd148ed695dd9f88dd986))
+- *(gpu)* Preserve fractional coverage inside opacity groups - ([368b8a9](https://github.com/QaidVoid/smudge/commit/368b8a90fae8df940dbc352a9b9eb4db8b29b350))
+- *(gpu)* Bound promoted color glyph cache entries - ([df57829](https://github.com/QaidVoid/smudge/commit/df57829efd894fd117d728f60eed97c34cd1df89))
+- *(image)* Resume conditional animation after skipped ticks - ([f572721](https://github.com/QaidVoid/smudge/commit/f572721996b60db3d9270f4712ab46eb899df61a))
+- *(image)* Validate file loads through the same handle - ([e813c8e](https://github.com/QaidVoid/smudge/commit/e813c8e6f643df60380b63e0cc8e13003b69830f))
+- *(markdown)* Resolve footnotes for each view mode - ([a238413](https://github.com/QaidVoid/smudge/commit/a2384132cb163f40ada1e9b565e3897462d1a5c8))
+- *(markdown)* Keep wide tables and code from widening a parent - ([b42a2c8](https://github.com/QaidVoid/smudge/commit/b42a2c82618efb8f376848569f873dd5eda151cd))
+- *(platform)* Deliver semantic focus without pixel changes - ([e633147](https://github.com/QaidVoid/smudge/commit/e633147ebace9e51748c682e555acb58cfe46b2c))
+- *(text)* Settle caret geometry before painting - ([bd6567a](https://github.com/QaidVoid/smudge/commit/bd6567ac3e82c7ce1203d7c9a37846ba0e383a75))
+- *(text)* Reveal keyboard selections in virtual rows - ([8bcf1d9](https://github.com/QaidVoid/smudge/commit/8bcf1d93bc9fe798a00d2b4ae4dff82446d2b936))
+- *(text)* Find truncation dots through font fallback - ([2884740](https://github.com/QaidVoid/smudge/commit/2884740d9dcfc4fac443d40d3e364f59fa8f2732))
+- *(web)* Require accepted transfer before deleting cut text - ([3206f21](https://github.com/QaidVoid/smudge/commit/3206f218b37b102946a47ceb8c2bf3b7435ea46c))
+- *(widgets)* Navigate tables in the current keyed order - ([a34bc58](https://github.com/QaidVoid/smudge/commit/a34bc587d97d97aa3c2fbf7837f1d95479cec74d))
+- *(widgets)* Restore partial table column widths - ([a03e982](https://github.com/QaidVoid/smudge/commit/a03e982a859b656a714ef712079dfbaf02450dde))
+
+### 📚 Documentation
+
+- Clarify file read ownership and retain implementation rationale - ([fb4c734](https://github.com/QaidVoid/smudge/commit/fb4c734249e1b3c08c13abe6b5742e463c1f290e))
+
+### 🧪 Testing
+
+- *(core)* Cover discarded rows on early remount - ([d1ffd76](https://github.com/QaidVoid/smudge/commit/d1ffd76ce6f839cbe12814bdab6ec447d53c427e))
+
 ## [0.6.0](https://github.com/QaidVoid/smudge/compare/v0.5.0...v0.6.0) - 2026-12-09
 
 ### ⛰️  Features
