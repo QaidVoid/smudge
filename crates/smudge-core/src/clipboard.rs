@@ -99,8 +99,7 @@ impl Clipboard for MemoryClipboard {
 /// an outer `with` call holds the clipboard already. The caller should then
 /// do nothing.
 pub fn with<R>(f: impl FnOnce(&mut dyn Clipboard) -> R) -> Option<R> {
-    let owner = runtime::current_owner()?;
-    let slot = clipboard_of(&owner)?;
+    let (_, slot) = runtime::app_service(|root| &root.clipboard)?;
     let mut slot = slot.try_borrow_mut().ok()?;
     Some(f(&mut **slot))
 }
@@ -111,20 +110,6 @@ pub(crate) type Slot = Rc<RefCell<Box<dyn Clipboard>>>;
 
 /// A weak view of a clipboard slot, as an owner holds it.
 pub(crate) type WeakSlot = Weak<RefCell<Box<dyn Clipboard>>>;
-
-/// Returns the clipboard of the app `owner` belongs to, walking up the owner
-/// chain to the root that holds it.
-fn clipboard_of(owner: &Rc<runtime::OwnerData>) -> Option<Slot> {
-    let mut current = Rc::clone(owner);
-    loop {
-        let slot = current.clipboard.borrow().as_ref().and_then(Weak::upgrade);
-        if slot.is_some() {
-            return slot;
-        }
-        let parent = current.parent.as_ref()?.upgrade()?;
-        current = parent;
-    }
-}
 
 /// Stores `clipboard` as the clipboard of the app whose root owner is
 /// `root`, replacing any clipboard it had.

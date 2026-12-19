@@ -372,7 +372,7 @@ impl WidgetTree {
                         .as_mut()
                         .and_then(|watchers| watchers.on_layout.as_mut())
                 {
-                    on_layout(rect);
+                    owner.with(|| on_layout(rect));
                 }
             });
         }
@@ -951,11 +951,10 @@ impl WidgetTree {
             shift,
         );
         if repaint {
-            self.mark(id, Dirty::Paint);
-        } else if moved && Self::effective_role(&self.nodes[id]).is_some() {
-            // A scroll moves a node without repainting it, and a screen
-            // reader still needs its bounds where it now is.
-            self.push_a11y(id);
+            self.mark_render(id, Dirty::Paint);
+        }
+        if moved || repaint {
+            self.mark_a11y(id, false);
         }
 
         let mut subtree_changed = changed;

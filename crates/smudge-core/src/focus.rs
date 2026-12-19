@@ -145,7 +145,7 @@ impl WidgetTree {
         if self
             .focused()
             .and_then(|id| self.nodes.get(id))
-            .is_some_and(|node| node.widget.composing())
+            .is_some_and(|node| node.with_widget(Widget::composing))
         {
             return Handled::No;
         }
@@ -262,7 +262,7 @@ impl WidgetTree {
                 if handled == Handled::No
                     && let Some(action) = clipboard_action
                 {
-                    handled = self.deliver_clipboard(id, action);
+                    handled = owner.with(|| self.deliver_clipboard(id, action));
                 }
             });
             if handled == Handled::Yes {
@@ -719,7 +719,7 @@ impl WidgetTree {
     pub(crate) fn focus_stops(&self, id: WidgetId) -> usize {
         self.nodes
             .get(id)
-            .map_or(0, |node| node.widget.focus_stops())
+            .map_or(0, |node| node.with_widget(Widget::focus_stops))
     }
 
     pub(crate) fn register_focus_target(&mut self, id: WidgetId) {
@@ -851,8 +851,7 @@ impl WidgetTree {
         }
         let node = self.nodes.get(focused)?;
         let shift = node.paint_shift;
-        let widget: &dyn Widget = node.widget.as_ref();
-        widget.ime_area().map(|area| {
+        node.with_widget(Widget::ime_area).map(|area| {
             area.translated(Point {
                 x: -shift.x,
                 y: -shift.y,
@@ -876,7 +875,7 @@ impl WidgetTree {
         self.nodes
             .get(focused)
             .map_or(crate::input::ImePurpose::Normal, |node| {
-                node.widget.ime_purpose()
+                node.with_widget(Widget::ime_purpose)
             })
     }
 
@@ -923,7 +922,9 @@ impl WidgetTree {
         if node.interaction.has(Interaction::FOCUSABLE) {
             order.push(FocusPoint::node(id));
         }
-        order.extend((0..node.widget.focus_stops()).map(|index| FocusPoint::indexed(id, index)));
+        order.extend(
+            (0..node.with_widget(Widget::focus_stops)).map(|index| FocusPoint::indexed(id, index)),
+        );
     }
 
     /// Appends all of the subtree's stops in paint order.
@@ -1519,8 +1520,7 @@ impl WidgetTree {
         match point.stop {
             None => Some(node.rect),
             Some(index) => node
-                .widget
-                .stop_rect(index)
+                .with_widget(|widget| widget.stop_rect(index))
                 .map(|rect| rect.translated(node.content.origin())),
         }
     }

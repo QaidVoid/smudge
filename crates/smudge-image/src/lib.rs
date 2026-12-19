@@ -146,8 +146,10 @@ impl Error for ImageError {}
 /// A cheap, clonable handle to a load on the application's UI thread.
 ///
 /// Clones observe the same request. An image widget accepts a source directly
-/// or through a closure that reads [`Self::image`]. If the owner that started
-/// the load is cleaned up before delivery, no result is applied to the source.
+/// or through a closure that reads [`Self::image`]. The load belongs to the
+/// service owner selected at the call, including during an effect rerun.
+/// Cleaning up that owner stops delivery. Other loads in the same app
+/// share its cache.
 #[derive(Clone)]
 pub struct ImageSource(Option<Rc<Source>>);
 
@@ -193,7 +195,9 @@ impl ImageSource {
     /// the current frame without starting a timer. Reduced motion shows
     /// the still image, which is an animated PNG's default image when it
     /// is not part of the animation and the first frame otherwise, and
-    /// pauses playback.
+    /// pauses playback in the displaying widget. A read from another app
+    /// uses that app's motion setting. Outside an app the source uses the
+    /// setting of the app that loaded it.
     pub fn image(&self) -> Option<Image> {
         match self.read(true) {
             LoadState::Ready(image) => Some(image),
@@ -239,10 +243,10 @@ pub fn load_image_preview(path: impl AsRef<Path>) -> ImageSource {
 }
 
 fn load_raster(path: impl AsRef<Path>, mode: LoadResolution) -> ImageSource {
-    let Some(root) = Owner::app_root() else {
+    let Some((parent, root)) = Owner::app_scope() else {
         return ImageSource(None);
     };
-    let source = Source::new(&root, None);
+    let source = Source::new(&parent, None);
     #[cfg(not(target_arch = "wasm32"))]
     let job = Job::File(
         app_cache(&root),
@@ -381,19 +385,19 @@ pub fn load_image_bytes_preview(bytes: impl AsRef<[u8]> + Into<Vec<u8>>) -> Imag
 }
 
 fn load_raster_bytes(bytes: impl AsRef<[u8]> + Into<Vec<u8>>, mode: LoadResolution) -> ImageSource {
-    let Some(root) = Owner::app_root() else {
+    let Some((parent, root)) = Owner::app_scope() else {
         return ImageSource(None);
     };
     let encoded = bytes.as_ref();
     if encoded.len() > MAX_INPUT_BYTES {
-        return ImageSource(Some(Source::new(&root, Some(Err(ImageError::TooLarge)))));
+        return ImageSource(Some(Source::new(&parent, Some(Err(ImageError::TooLarge)))));
     }
     let cache = app_cache(&root);
     let key = cache.bytes_key(encoded, mode);
     if let Some(image) = cache.get(&key) {
-        return ImageSource(Some(Source::new(&root, Some(Ok(image)))));
+        return ImageSource(Some(Source::new(&parent, Some(Ok(image)))));
     }
-    let source = Source::new(&root, None);
+    let source = Source::new(&parent, None);
     let bytes = bytes.into();
     if let Some(image) = start_bytes(
         &cache,
@@ -492,8 +496,8 @@ impl Decoded {
 type LoadResult = Result<Arc<Decoded>, ImageError>;
 
 impl Source {
-    fn new(root: &Owner, initial: Option<LoadResult>) -> Rc<Self> {
-        let owner = Owner::current().unwrap_or_else(|| root.clone()).child();
+    fn new(parent: &Owner, initial: Option<LoadResult>) -> Rc<Self> {
+        let owner = parent.child();
         let live = Arc::new(());
         let weak = Arc::downgrade(&live);
         let state = owner.with(|| {

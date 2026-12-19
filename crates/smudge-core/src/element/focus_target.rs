@@ -57,20 +57,14 @@ struct Mounted {
 /// });
 /// ```
 pub fn clear_focus() {
-    let Some(root) = Owner::app_root() else {
+    let Some((owner, queue)) = crate::reactive::runtime::app_service(|root| &root.update_queue)
+    else {
         return;
     };
-    let queue = root
-        .data()
-        .update_queue
-        .borrow()
-        .as_ref()
-        .and_then(Weak::upgrade);
-    let Some(queue) = queue else {
-        return;
-    };
+    let scope = Rc::clone(&owner.scope);
+    drop(owner);
     UpdateQueue(queue).push(Box::new(|tree| tree.clear_focus()));
-    wake(&root.data().scope);
+    wake(&scope);
 }
 
 fn wake(scope: &Scope) {

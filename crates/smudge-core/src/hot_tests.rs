@@ -278,19 +278,24 @@ mod hot {
         assert_eq!(find(Some(&table(&[(key, 0x2000)])), key), Some(0x2000));
     }
 
-    /// Wires `book` to `root` the way the app does, so registrations from
-    /// the owner chain under `root` find it.
-    fn with_book(root: &Owner, book: &Rc<RefCell<HotPatchBook>>) {
-        root.data()
-            .hot_patch_book
-            .replace(Some(Rc::downgrade(book)));
+    fn hook_app() -> (crate::App, Owner, Rc<RefCell<HotPatchBook>>) {
+        let config = crate::app::AppConfig {
+            viewport: Default::default(),
+            scale: 1.0,
+            clear_color: crate::geometry::Color::WHITE.into(),
+            repaint: crate::app::RepaintMode::Damage,
+        };
+        let app = crate::App::new(config, crate::widget::panel);
+        let root = app.root().clone();
+        let (_, book) = root
+            .with(|| crate::reactive::runtime::app_service(|root| &root.hot_patch_book))
+            .expect("the app installed its hooks");
+        (app, root, book)
     }
 
     #[test]
     fn a_hook_runs_once_per_round() {
-        let root = Owner::new();
-        let book = Rc::new(RefCell::new(HotPatchBook::new()));
-        with_book(&root, &book);
+        let (_app, root, book) = hook_app();
         let runs = Rc::new(Cell::new(0_u32));
         let count = Rc::clone(&runs);
         root.with(|| on_hot_patch(move || count.set(count.get() + 1)));
@@ -303,9 +308,7 @@ mod hot {
 
     #[test]
     fn patch_hooks_stop_when_a_hook_releases_the_owner() {
-        let root = Owner::new();
-        let book = Rc::new(RefCell::new(HotPatchBook::new()));
-        with_book(&root, &book);
+        let (_app, root, book) = hook_app();
         let owner = root.child();
         let last = Rc::new(Cell::new(Some(owner.clone())));
         let seen = Rc::new(RefCell::new(Vec::new()));
@@ -336,9 +339,7 @@ mod hot {
 
     #[test]
     fn retiring_a_nested_hook_can_register_on_a_live_owner() {
-        let root = Owner::new();
-        let book = Rc::new(RefCell::new(HotPatchBook::new()));
-        with_book(&root, &book);
+        let (_app, root, book) = hook_app();
         let retired = Owner::root();
         let fired = Rc::new(Cell::new(false));
         retired.with(|| {
@@ -362,9 +363,7 @@ mod hot {
 
     #[test]
     fn a_hook_released_by_pruning_retires_its_own_hooks_in_the_same_round() {
-        let root = Owner::new();
-        let book = Rc::new(RefCell::new(HotPatchBook::new()));
-        with_book(&root, &book);
+        let (_app, root, book) = hook_app();
         let marker = Rc::new(());
         let witness = Rc::downgrade(&marker);
         root.with(|| {
@@ -388,9 +387,7 @@ mod hot {
 
     #[test]
     fn a_hook_of_a_cleaned_owner_does_not_run() {
-        let root = Owner::new();
-        let book = Rc::new(RefCell::new(HotPatchBook::new()));
-        with_book(&root, &book);
+        let (_app, root, book) = hook_app();
         let ran = Rc::new(Cell::new(false));
         let flag = Rc::clone(&ran);
         let build = root.child();
@@ -408,14 +405,16 @@ mod hot {
 
     #[test]
     fn a_hook_with_no_owner_is_dropped() {
-        let book = Rc::new(RefCell::new(HotPatchBook::new()));
-
-        on_hot_patch(|| {});
-
-        assert!(
-            book.borrow().entries.is_empty(),
-            "code that belongs to no owner registers nothing"
-        );
+        let capture = Rc::new(());
+        let witness = Rc::downgrade(&capture);
+        let ran = Rc::new(Cell::new(false));
+        let called = Rc::clone(&ran);
+        on_hot_patch(move || {
+            let _ = &capture;
+            called.set(true);
+        });
+        assert!(witness.upgrade().is_none());
+        assert!(!ran.get());
     }
 }
 

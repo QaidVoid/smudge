@@ -11,6 +11,12 @@
 //! Accessibility for web and other wasm targets is not supported in this
 //! release: browsers expose their own accessibility trees, and projecting
 //! into them needs a different transport.
+//!
+//! Custom widgets follow the marking contract documented on
+//! [`Widget::semantics`] and [`Widget::role`] for incremental updates.
+//!
+//! [`Widget::semantics`]: smudge_core::widget::Widget::semantics
+//! [`Widget::role`]: smudge_core::widget::Widget::role
 
 #![forbid(unsafe_code)]
 
@@ -19,7 +25,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use smudge_core::app::App;
 use smudge_core::geometry::Rect;
-use smudge_core::semantics::SemanticsNode;
+use smudge_core::semantics::{Announcement, SemanticsNode};
 use smudge_core::semantics::{Checked, Politeness, Role, TextAffinity, TextOffset, TextRun};
 use smudge_core::tree::WidgetId;
 
@@ -56,6 +62,13 @@ fn synthetic_id(serial: u32) -> NodeId {
 pub struct Projection {
     /// The window title, which names the window root.
     title: String,
+    /// The focus named by the last update.
+    focus: NodeId,
+    /// The app's focus revision at the last successful update.
+    focus_revision: u64,
+    /// The full-request flag of an interrupted build. Either kind needs a
+    /// rebuild because the consumer may be missing nodes cached before the panic.
+    retry_full: Option<bool>,
     /// The surface size the window root's bounds were last sent with.
     surface: (f64, f64),
     /// Every node AccessKit holds, as it was last sent: a digest of the
@@ -111,6 +124,9 @@ impl Projection {
     pub fn new(title: impl Into<String>) -> Projection {
         Projection {
             title: title.into(),
+            focus: WINDOW_ROOT,
+            focus_revision: 0,
+            retry_full: None,
             surface: (0.0, 0.0),
             sent: HashMap::new(),
             roots: Vec::new(),
@@ -138,13 +154,21 @@ impl Projection {
     /// screen reader reports the nodes one update adds in no set order, so
     /// one node per politeness keeps the messages in order. The nodes stay
     /// until the next announcements replace them, so a reader that asks for
-    /// a node's name after the event still finds it.
+    /// a node's name after the event still finds it. Retrying an interrupted
+    /// incremental update keeps those nodes. A full request stays pending
+    /// across retries and clears the previous nodes on success.
     ///
     /// The update always carries the current focus, even when nothing else
     /// changed, and it always names a node AccessKit knows, because a tree
     /// update must name a focused node. An incremental update leaves out a
     /// changed node whose projection is the same as the one last sent, so a
     /// large text value is sent again only when the text changed.
+    ///
+    /// # Panics
+    ///
+    /// Widget query panics propagate. Pending changes and announcements remain
+    /// in the app. Retry the update to rebuild the consumer tree and resolve
+    /// the current focus before handling further accessibility actions.
     pub fn update(
         &mut self,
         app: &mut App,
@@ -153,8 +177,8 @@ impl Projection {
         scale: f32,
         full: bool,
     ) -> TreeUpdate {
-        let changes = app.take_a11y_changes();
-        self.build_update(app, (surface_width, surface_height), scale, full, changes)
+        self.update_with_focus_invalidation(app, surface_width, surface_height, scale, full)
+            .0
     }
 
     /// Builds the same update as [`Projection::update`] and reports whether
@@ -165,6 +189,10 @@ impl Projection {
     /// accessible description. The flag includes these invalidations even
     /// when the incremental update omits the widget. A backend can use the
     /// flag to defer reporting a new focus while paint wakes bindings.
+    ///
+    /// # Panics
+    ///
+    /// Widget queries can panic. Retry as described by [`Self::update`].
     pub fn update_with_focus_invalidation(
         &mut self,
         app: &mut App,
@@ -173,12 +201,35 @@ impl Projection {
         scale: f32,
         full: bool,
     ) -> (TreeUpdate, bool) {
-        let changes = app.take_a11y_changes();
-        let invalidated = changes.reset
-            || app
-                .focused()
-                .is_some_and(|id| changes.changed.contains(&id));
-        let update = self.build_update(app, (surface_width, surface_height), scale, full, changes);
+        let revision = app.focus_revision();
+        let recovering = self.retry_full.is_some();
+        let full = full || self.retry_full == Some(true);
+        let rebuild = full || recovering;
+        self.retry_full = Some(full);
+        let surface = (surface_width, surface_height);
+        let ((mut update, invalidated), announcements) =
+            app.with_a11y_projection(|app, changes| {
+                let invalidated = changes.reset
+                    || app
+                        .focused()
+                        .is_some_and(|id| changes.changed.contains(&id));
+                let full_tree = (rebuild || changes.reset).then(|| app.semantics_nodes());
+                let update = self.build_update(
+                    app,
+                    surface,
+                    scale,
+                    full_tree.as_deref(),
+                    changes,
+                    rebuild || invalidated || self.focus_revision != revision,
+                );
+                ((update, invalidated || recovering), full_tree)
+            });
+        if full {
+            self.announced.clear();
+        }
+        self.append_announcements(&mut update, announcements, surface);
+        self.focus_revision = revision;
+        self.retry_full = None;
         (update, invalidated)
     }
 
@@ -187,12 +238,12 @@ impl Projection {
         app: &App,
         surface: (f64, f64),
         scale: f32,
-        full: bool,
-        mut changes: smudge_core::semantics::A11yChanges,
+        full_tree: Option<&[SemanticsNode]>,
+        changes: smudge_core::semantics::A11yChanges,
+        refresh_focus: bool,
     ) -> TreeUpdate {
-        let announcements = std::mem::take(&mut changes.announcements);
-        let mut update = if full || changes.reset {
-            self.build_full(app, surface, scale)
+        let mut update = if let Some(projected) = full_tree {
+            self.build_full(app, surface, scale, projected)
         } else {
             let mut nodes: Vec<(NodeId, Node)> = Vec::new();
             for node in changes
@@ -226,14 +277,18 @@ impl Projection {
                 let send_runs = before.is_none_or(|(_, sent)| sent != runs);
                 self.push_node(&node, scale, editable, &geometry, send_runs, &mut nodes);
             }
-            if changes.roots_changed || surface != self.surface {
-                let roots = app.semantics_roots();
-                let roots = node_ids(&roots);
-                if roots != self.roots || surface != self.surface {
-                    let previous = std::mem::replace(&mut self.roots, roots.clone());
+            let mut send_window = surface != self.surface;
+            if changes.roots_changed {
+                let roots = node_ids(&app.semantics_roots());
+                if roots != self.roots {
+                    let previous = std::mem::take(&mut self.roots);
                     self.forget_dropped(app, &previous, &roots);
-                    nodes.push((WINDOW_ROOT, self.window_node(roots, surface)));
+                    self.roots = roots;
+                    send_window = true;
                 }
+            }
+            if send_window {
+                nodes.push((WINDOW_ROOT, self.window_node(self.roots.clone(), surface)));
             }
             TreeUpdate {
                 nodes,
@@ -243,16 +298,31 @@ impl Projection {
             }
         };
         self.surface = surface;
-        if full {
-            self.announced.clear();
+        if app
+            .focused()
+            .is_none_or(|id| !self.sent.contains_key(&NodeId(id.as_u64())))
+        {
+            self.focus = WINDOW_ROOT;
+        } else if refresh_focus {
+            self.focus = self.current_focus(app);
         }
+        update.focus = self.focus;
+        update
+    }
+
+    fn append_announcements(
+        &mut self,
+        update: &mut TreeUpdate,
+        mut announcements: Vec<Announcement>,
+        surface: (f64, f64),
+    ) {
         let window_sent = update.nodes.iter().any(|(id, _)| *id == WINDOW_ROOT);
         let mut fresh = false;
         for politeness in [Politeness::Assertive, Politeness::Polite] {
             let mut messages = announcements
-                .iter()
+                .iter_mut()
                 .filter(|announcement| announcement.politeness == politeness)
-                .map(|announcement| announcement.message.as_str());
+                .map(|announcement| &mut announcement.message);
             let Some(first) = messages.next() else {
                 continue;
             };
@@ -260,7 +330,7 @@ impl Projection {
                 self.announced.clear();
                 fresh = true;
             }
-            let mut label = first.to_owned();
+            let mut label = std::mem::take(first);
             for message in messages {
                 label.push('\n');
                 label.push_str(message);
@@ -283,8 +353,6 @@ impl Projection {
                 .nodes
                 .push((WINDOW_ROOT, self.window_node(children, surface)));
         }
-        update.focus = self.current_focus(app);
-        update
     }
 
     /// Resolves a focused stop only after its synthetic link was emitted.
@@ -299,15 +367,18 @@ impl Projection {
                 .filter(|id| self.link_targets.contains_key(id))
                 .unwrap_or(WINDOW_ROOT);
         }
-        app.focused()
-            .filter(|id| app.is_projected(*id))
-            .map_or(WINDOW_ROOT, |id| NodeId(id.as_u64()))
+        app.focused().map_or(WINDOW_ROOT, |id| NodeId(id.as_u64()))
     }
 
     /// Builds an update that carries the window root and every projected
     /// node.
-    fn build_full(&mut self, app: &App, surface: (f64, f64), scale: f32) -> TreeUpdate {
-        let projected = app.semantics_nodes();
+    fn build_full(
+        &mut self,
+        app: &App,
+        surface: (f64, f64),
+        scale: f32,
+        projected: &[SemanticsNode],
+    ) -> TreeUpdate {
         let roots: Vec<WidgetId> = projected
             .iter()
             .filter(|node| node.parent.is_none())
@@ -331,7 +402,7 @@ impl Projection {
                 .get(&NodeId(owner.as_u64()))
                 .is_some_and(|ids| ids.contains(link))
         });
-        for node in &projected {
+        for node in projected {
             let id = NodeId(node.id.as_u64());
             let focus_stops = app.focus_stops(node.id);
             let geometry = link_geometry(app, node, focus_stops);

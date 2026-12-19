@@ -52,6 +52,7 @@ fn target<T: Clone + 'static>(
     size: (f32, f32),
     dropped: Rc<Cell<Option<(T, Point)>>>,
 ) -> Element<Panel> {
+    let target_scale = smudge_core::window::scale();
     panel()
         .absolute()
         .width(px(size.0))
@@ -59,7 +60,7 @@ fn target<T: Clone + 'static>(
         .inset(at(top_left.x, top_left.y))
         .background(Color::rgb(30, 30, 30))
         .drop_target::<T>(
-            |_| true,
+            move |_| smudge_core::window::scale() == target_scale,
             move |payload, at| dropped.set(Some((payload, at))),
         )
 }
@@ -70,9 +71,12 @@ fn a_drag_past_the_threshold_reaches_a_target_of_its_type() {
     let ended: Ended = Rc::new(Cell::new(None));
     let dropped: Dropped = Rc::new(Cell::new(None));
     let (view_p, view_e, view_d) = (pressed.clone(), ended.clone(), dropped.clone());
-    let mut harness = Harness::new(200.0, 100.0, 1.0, move || {
+    let mut harness = Harness::new(200.0, 100.0, 3.0, move || {
         panel()
-            .child(source(view_p.clone(), view_e.clone()))
+            .child(
+                source(view_p.clone(), view_e.clone())
+                    .responds_at(|_| smudge_core::window::scale() == 3.0),
+            )
             .child(target::<u32>(
                 point(120.0, 40.0),
                 (60.0, 40.0),
@@ -81,13 +85,23 @@ fn a_drag_past_the_threshold_reaches_a_target_of_its_type() {
     });
     harness.frame();
 
-    harness.button_down(point(20.0, 20.0));
-    harness.move_to(point(21.0, 20.0));
-    harness.frame();
-    harness.move_to(point(150.0, 60.0));
-    harness.frame();
-    harness.button_up(point(150.0, 60.0));
-    harness.frame();
+    let mut other = Harness::new(20.0, 20.0, 2.0, panel);
+    other.app().configure(|_| {
+        smudge_core::reactive::RenderEffect::new(move || {
+            harness.button_down(point(20.0, 20.0));
+            harness.move_to(point(21.0, 20.0));
+            harness.frame();
+            harness.move_to(point(150.0, 60.0));
+            harness.frame();
+            harness.button_up(point(150.0, 60.0));
+            harness.frame();
+            assert_eq!(
+                harness.pixel(450, 180),
+                Some([30, 30, 30, 255]),
+                "the preview is gone when the drag ends"
+            );
+        });
+    });
 
     assert_eq!(
         dropped.get(),
@@ -96,11 +110,6 @@ fn a_drag_past_the_threshold_reaches_a_target_of_its_type() {
     );
     assert_eq!(ended.get(), Some(true), "the source hears it was taken");
     assert_eq!(pressed.get(), 0, "a drag is not a press");
-    assert_eq!(
-        harness.pixel(150, 60),
-        Some([30, 30, 30, 255]),
-        "the preview is gone when the drag ends"
-    );
 }
 
 #[test]

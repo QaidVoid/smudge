@@ -37,15 +37,25 @@ fn a_scaled_svg_keeps_its_aspect_ratio_and_reuses_pixels_at_a_previous_scale() {
 }
 
 #[test]
-fn a_second_app_uses_its_own_initial_scale() {
+fn svg_file_and_byte_requests_use_the_effects_scale_and_subtree_lifetime() {
     let file = TestImageFile::new(SVG);
     let mut outer = Harness::new(20.0, 20.0, 1.0, panel);
     let mut inner = in_app(&mut outer, || Harness::new(20.0, 20.0, 2.0, panel));
     let done = wake_when_done(&mut inner);
-    let source = in_app(&mut inner, || load_svg(&file.0, 8.0));
-    wait_for_images(&mut inner, &done, std::slice::from_ref(&source));
-    let image = source.image().expect("SVG ready in the nested app");
-    assert_eq!((image.width(), image.height()), (16, 8));
+    let parent = in_app(&mut inner, Owner::new);
+    let load = super::tests::effect_loader(&parent, move |_| {
+        [load_svg(&file.0, 8.0), load_svg_bytes(SVG, 8.0)]
+    });
+    let sources = in_app(&mut outer, || load(1));
+    wait_for_images(&mut inner, &done, &sources);
+    for source in &sources {
+        let image = source.image().unwrap();
+        assert_eq!((image.width(), image.height()), (16, 8));
+    }
+    parent.cleanup();
+    for source in sources {
+        assert_eq!(source.state(), LoadState::Failed(ImageError::NoApp));
+    }
 }
 
 #[test]
@@ -111,10 +121,13 @@ fn svg_bytes_respect_the_four_mib_cap() {
     let mut svg = SVG.to_vec();
     svg.resize(4 * 1024 * 1024 + 1, b' ');
     let mut harness = Harness::new(4.0, 4.0, 1.0, panel);
-    assert_eq!(
-        in_app(&mut harness, || load_svg_bytes(svg, 8.0)).state(),
-        LoadState::Failed(ImageError::TooLarge)
-    );
+    let parent = in_app(&mut harness, Owner::new);
+    let load = super::tests::effect_loader(&parent, move |_| load_svg_bytes(svg.as_slice(), 8.0));
+    let ambient = Owner::root();
+    let rejected = ambient.with(|| load(1));
+    assert_eq!(rejected.state(), LoadState::Failed(ImageError::TooLarge));
+    parent.cleanup();
+    assert_eq!(rejected.state(), LoadState::Failed(ImageError::NoApp));
 }
 
 #[test]

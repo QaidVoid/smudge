@@ -1024,7 +1024,9 @@ fn a_caret_blink_queues_no_accessibility_change() {
     let (mut harness, _value) = mounted("one\ntwo");
     focus(&mut harness);
     harness.settle();
-    harness.app().take_a11y_changes();
+    harness
+        .app()
+        .with_a11y_projection(|app, _| ((), Some(app.semantics_nodes())));
 
     harness.advance(BLINK);
     let changes = harness.app().take_a11y_changes();

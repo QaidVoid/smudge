@@ -7,12 +7,8 @@
 //! test that runs the app on a [`VirtualClock`] advances time by hand and
 //! observes the exact timers it expects, without sleeping.
 //!
-//! A timer is registered under the owner the creating code belongs to, which
-//! is what makes the app find it: every owner chain leads to a root, and the
-//! root holds the timer book. That is the current owner, or, when none is
-//! current, as in a binding's rerun, the owner the running effect or memo
-//! was created under. Code that belongs to no owner, such as a bare test,
-//! creates no timer at all.
+//! Timers and clock reads follow [`Owner::app_scope`](crate::reactive::Owner::app_scope).
+//! A timer ends with its selected owner. Calls outside a live app create no timer.
 //!
 //! ```
 //! use std::time::Duration;
@@ -59,7 +55,7 @@ use std::time::Duration;
 
 use web_time::Instant;
 
-use crate::reactive::runtime::{self, CallbackContext, OwnerData};
+use crate::reactive::runtime::{self, ContextGuard, OwnerData};
 
 /// The clock an [`App`](crate::App) and its timers read the time from.
 ///
@@ -250,11 +246,7 @@ fn register(
     delay: Duration,
     run: Box<dyn FnMut()>,
 ) -> Option<Rc<TimerEntry>> {
-    let owner = runtime::current_owner().or_else(runtime::observer_owner)?;
-    if owner.cleaned.get() {
-        return None;
-    }
-    let book = book_of(&owner)?;
+    let (owner, book) = runtime::app_service(|root| &root.timer_book)?;
     let next = book.borrow().clock.now().checked_add(delay)?;
     let entry = Rc::new(TimerEntry {
         period,
@@ -279,7 +271,7 @@ fn register(
 /// Retirement releases callbacks held only by the book in registration
 /// order, outside the book borrow. One compaction then removes dead
 /// entries, including earlier timers invalidated by those releases.
-pub(crate) fn fire_due(book: &Rc<RefCell<TimerBook>>) {
+pub(crate) fn fire_due(book: &RefCell<TimerBook>) {
     let mut round: Vec<_> = book.borrow().timers.clone();
     let mut fired = Vec::new();
     while fired.len() < round.len() {
@@ -359,7 +351,7 @@ fn due_entry<'a>(
 /// callback is somehow already running, or that another callback of the round
 /// canceled.
 fn run_entry(entry: &TimerEntry) -> bool {
-    let Some(context) = CallbackContext::enter(&entry.owner) else {
+    let Some(context) = ContextGuard::enter_live(&entry.owner) else {
         return false;
     };
     let Some(mut callback) = entry.run.take() else {
@@ -369,20 +361,6 @@ fn run_entry(entry: &TimerEntry) -> bool {
     callback();
     entry.run.replace(Some(callback));
     entry.period.is_some() && entry.active.get()
-}
-
-/// Returns the timer book of the app `owner` belongs to, walking up the owner
-/// chain to the root that holds it.
-fn book_of(owner: &Rc<OwnerData>) -> Option<Rc<RefCell<TimerBook>>> {
-    let mut current = Rc::clone(owner);
-    loop {
-        let book = current.timer_book.borrow().as_ref().and_then(Weak::upgrade);
-        if book.is_some() {
-            return book;
-        }
-        let parent = current.parent.as_ref()?.upgrade()?;
-        current = parent;
-    }
 }
 
 /// Returns the current time of the clock of the app that owns the code
@@ -395,11 +373,8 @@ fn book_of(owner: &Rc<OwnerData>) -> Option<Rc<RefCell<TimerBook>>> {
 /// app's time this way, which makes double click detection and other timing
 /// testable with a virtual clock.
 pub fn now() -> Instant {
-    let owner = runtime::current_owner().or_else(runtime::observer_owner);
-    match owner.as_ref().and_then(book_of) {
-        Some(book) => book.borrow().clock.now(),
-        None => Instant::now(),
-    }
+    runtime::app_service(|root| &root.timer_book)
+        .map_or_else(Instant::now, |(_, book)| book.borrow().clock.now())
 }
 
 /// Runs `fun` once, after `duration` has passed on the app's clock.

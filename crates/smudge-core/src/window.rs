@@ -59,7 +59,7 @@
 //! ```
 
 use std::cell::{Cell, RefCell};
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use crate::geometry::{Point, Size};
 use crate::reactive::{Owner, RwSignal, prelude::*, runtime};
@@ -388,12 +388,16 @@ pub fn writing_direction() -> WritingDirection {
 /// assert_eq!(angle(2.0), 2.0 * std::f64::consts::TAU);
 /// ```
 pub fn reduced_motion() -> bool {
-    let Some(book) = running_book() else {
-        return false;
-    };
+    try_reduced_motion().unwrap_or(false)
+}
+
+/// Reads and tracks the running app's motion preference, returning `None`
+/// when the caller has no live app.
+pub fn try_reduced_motion() -> Option<bool> {
+    let book = running_book()?;
     let book = book.borrow();
     book.read_reduced_motion.set(true);
-    book.reduced_motion.get()
+    Some(book.reduced_motion.get())
 }
 
 /// Reads the effective color scheme and reruns bindings when it changes.
@@ -405,13 +409,6 @@ pub fn color_scheme() -> ColorScheme {
     })
 }
 
-pub(crate) fn set_color_scheme(book: &Rc<RefCell<WindowBook>>, scheme: ColorScheme) {
-    let signal = book.borrow().color_scheme.clone();
-    if signal.read(|previous| *previous != scheme) {
-        signal.set(scheme);
-    }
-}
-
 /// Appends `command` to the command queue of the application the running
 /// code belongs to, or drops it when no live application is above the code.
 fn queue(command: WindowCommand) {
@@ -420,69 +417,19 @@ fn queue(command: WindowCommand) {
     }
 }
 
-/// Returns the window book of the application the running code belongs to.
-///
-/// A running effect or memo names its application through the owner it was
-/// created under, because its reruns run with no owner current. Other code,
-/// such as an input handler, names it through the current owner.
+/// Returns the window book selected by the shared app lookup.
 fn running_book() -> Option<Rc<RefCell<WindowBook>>> {
-    book_of(&runtime::running_owner()?)
+    runtime::app_service(|root| &root.window_book).map(|(_, book)| book)
 }
 
 /// Wakes only bindings whose window geometry values changed.
-pub(crate) fn set_state(book: &Rc<RefCell<WindowBook>>, state: WindowState) {
-    let (size, position, maximized) = {
+pub(crate) fn set_state(book: &RefCell<WindowBook>, state: WindowState) {
+    crate::reactive::DeferredWakes::run(|writes| {
         let book = book.borrow();
-        (
-            book.size.clone(),
-            book.position.clone(),
-            book.maximized.clone(),
-        )
-    };
-    if size.read(|value| *value) != state.size {
-        size.set(state.size);
-    }
-    if position.read(|value| *value) != state.position {
-        position.set(state.position);
-    }
-    if maximized.read(|value| *value) != state.maximized {
-        maximized.set(state.maximized);
-    }
-}
-
-/// Records whether the window holds the input focus for the application's
-/// [`focused`], but only when it changed, so an equal report wakes no
-/// binding.
-pub(crate) fn set_focused(book: &Rc<RefCell<WindowBook>>, focused: bool) {
-    let signal = book.borrow().focused.clone();
-    if signal.get() != focused {
-        signal.set(focused);
-    }
-}
-
-/// Records `reduced` in the book, for [`reduced_motion`] to read, but only
-/// when it changed, so an equal report wakes no binding.
-pub(crate) fn set_reduced_motion(book: &Rc<RefCell<WindowBook>>, reduced: bool) {
-    let signal = book.borrow().reduced_motion.clone();
-    if signal.get() != reduced {
-        signal.set(reduced);
-    }
-}
-
-/// Updates the app default without waking bindings on an equal report.
-pub(crate) fn set_writing_direction(book: &Rc<RefCell<WindowBook>>, direction: WritingDirection) {
-    let signal = book.borrow().direction.clone();
-    if signal.read(|previous| *previous != direction) {
-        signal.set(direction);
-    }
-}
-
-/// Records a scale change without waking bindings on same-scale resizes.
-pub(crate) fn set_scale(book: &Rc<RefCell<WindowBook>>, scale: f32) {
-    let signal = book.borrow().scale.clone();
-    if signal.read(|previous| previous.to_bits() != scale.to_bits()) {
-        signal.set(scale);
-    }
+        writes.set(&book.size, state.size);
+        writes.set(&book.position, state.position);
+        writes.set(&book.maximized, state.maximized);
+    });
 }
 
 /// Takes the title set since the windowing layer last looked, if any.
@@ -552,34 +499,17 @@ pub(crate) struct WindowBook {
     maximized: RwSignal<bool>,
     /// Whether the window held the input focus when the windowing layer
     /// last reported it.
-    focused: RwSignal<bool>,
+    pub(crate) focused: RwSignal<bool>,
     /// Whether animations of the application stand still, as
     /// [`App::set_reduced_motion`](crate::app::App::set_reduced_motion)
     /// last set it. A binding that reads it runs again when it flips.
-    reduced_motion: RwSignal<bool>,
-    color_scheme: RwSignal<ColorScheme>,
+    pub(crate) reduced_motion: RwSignal<bool>,
+    /// The effective scheme after applying the app override and system preference.
+    pub(crate) color_scheme: RwSignal<ColorScheme>,
     /// Whether a widget has read the reduced-motion preference.
     pub(crate) read_reduced_motion: Cell<bool>,
     /// The physical pixels per logical pixel the window last reported.
-    scale: RwSignal<f32>,
+    pub(crate) scale: RwSignal<f32>,
     /// The application default writing direction.
-    direction: RwSignal<WritingDirection>,
-}
-
-/// Returns the window book of the application `owner` belongs to, walking up
-/// the owner chain to the root that holds it.
-fn book_of(owner: &Rc<runtime::OwnerData>) -> Option<Rc<RefCell<WindowBook>>> {
-    let mut current = Rc::clone(owner);
-    loop {
-        let book = current
-            .window_book
-            .borrow()
-            .as_ref()
-            .and_then(Weak::upgrade);
-        if book.is_some() {
-            return book;
-        }
-        let parent = current.parent.as_ref()?.upgrade()?;
-        current = parent;
-    }
+    pub(crate) direction: RwSignal<WritingDirection>,
 }

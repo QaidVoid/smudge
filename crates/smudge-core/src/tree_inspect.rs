@@ -344,7 +344,7 @@ impl WidgetTree {
         }
         if node.handlers.takes_press()
             && !node.interaction.has(Interaction::DISABLED)
-            && Self::effective_role(node).is_none()
+            && !self.has_role(id)
         {
             out.push((id, node.rect));
         }

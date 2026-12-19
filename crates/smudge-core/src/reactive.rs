@@ -71,9 +71,11 @@
 //! ## Value trait implementations
 //!
 //! Memo computations must be pure. They may read signals and other memos.
-//! Neither a memo computation nor a signal or memo value's [`PartialEq`],
-//! [`Clone`] or [`Drop`] implementation may write signals, flush, or clean
-//! up owners, directly or through cleanup it triggers. Violating this rule
+//! Memo computations, a signal or memo value's [`PartialEq`], [`Clone`] or
+//! [`Drop`] implementation, a drag payload's [`Clone`] implementation, and
+//! caller-provided conversions such as [`Into`] and [`AsRef`] passed to library
+//! APIs must not write signals, flush, select another owner, or clean up
+//! owners, directly or through cleanup they trigger. Violating this rule
 //! is a logic error. Results are unspecified and may include stale values,
 //! missed updates, leaks or a panic. Memory safety is preserved. Effect bodies
 //! and cleanup callbacks can reenter the runtime under their documented rules.
@@ -88,7 +90,7 @@ pub(crate) mod runtime;
 #[cfg(all(feature = "hot-reload", target_os = "linux"))]
 pub(crate) mod carry;
 
-use runtime::{CurrentOwnerGuard, EffectCell, MemoData, NodeId, OwnerData, OwnerState, SignalData};
+use runtime::{ContextGuard, EffectCell, MemoData, NodeId, OwnerData, OwnerState, SignalData};
 
 /// Installs the runtime on the calling thread.
 ///
@@ -366,6 +368,41 @@ impl<T: 'static> With<T> for RwSignal<T> {
 impl<T: 'static> Read<T> for RwSignal<T> {
     fn read<U>(&self, fun: impl FnOnce(&T) -> U) -> U {
         fun(&self.data.value.borrow())
+    }
+}
+
+/// Stores related settings and invalidates their readers immediately. Widget
+/// notifications can pull fresh memos before redraw callbacks run. Only writes
+/// through this batch defer their wakes, including when dispatch unwinds.
+pub(crate) struct DeferredWakes(Option<runtime::Wakes>);
+
+impl DeferredWakes {
+    /// Delivers wakes from the batch after the update returns or unwinds.
+    pub(crate) fn run(update: impl FnOnce(&mut Self)) {
+        let mut batch = Self(None);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| update(&mut batch)));
+        runtime::publish_update(result, || {
+            if let Some(wakes) = batch.0 {
+                runtime::fire_wakes(wakes);
+            }
+        });
+    }
+
+    /// Stores a changed value and invalidates readers immediately, leaving
+    /// their redraw callbacks for the end of the batch.
+    #[cfg_attr(feature = "devtools", track_caller)]
+    pub(crate) fn set<T: Copy + PartialEq>(&mut self, signal: &RwSignal<T>, value: T) {
+        let mut stored = signal.data.value.borrow_mut();
+        if *stored != value {
+            *stored = value;
+            drop(stored);
+            let wakes = runtime::mark_written(
+                signal.data.node.get(),
+                #[cfg(feature = "devtools")]
+                std::panic::Location::caller(),
+            );
+            self.0.get_or_insert(wakes);
+        }
     }
 }
 
@@ -771,8 +808,9 @@ impl Owner {
     ///
     /// A dynamic value passed to [`Element::bind`](crate::element::Element::bind)
     /// sees its widget's owner on the first read and later reads. Use it to
-    /// scope work to the widget's lifetime. Returns `None` in event handlers,
-    /// ordinary effects and memo computations.
+    /// scope work to the widget's lifetime. A nested [`Owner::with`] block
+    /// hides the binding owner until it returns. Event handlers, ordinary
+    /// effects and memo computations also return `None` here.
     pub fn widget_binding() -> Option<Owner> {
         runtime::widget_binding_owner().map(|inner| Owner { inner })
     }
@@ -785,22 +823,19 @@ impl Owner {
     /// does not extend the application's lifetime. Dropping the application
     /// requests [cleanup](Owner::cleanup) even with saved handles.
     pub fn app_root() -> Option<Owner> {
-        let mut inner = runtime::running_owner()?;
-        loop {
-            if inner.cleaned.get() {
-                return None;
-            }
-            if inner
-                .channel_book
-                .borrow()
-                .as_ref()
-                .and_then(std::rc::Weak::upgrade)
-                .is_some()
-            {
-                return Some(Owner { inner });
-            }
-            inner = inner.parent.as_ref()?.upgrade()?;
-        }
+        Self::app_scope().map(|(_, root)| root)
+    }
+
+    /// Returns the owner supplying app services and its root. A reader uses its
+    /// live creation owner or falls back to the current owner. A nested
+    /// [`Owner::with`] selects its own owner.
+    ///
+    /// Attach requests to the first owner and shared state to the root.
+    /// A live subtree keeps access during cleanup of an earlier sibling.
+    /// Returns `None` outside a live app or once its root starts cleanup.
+    pub fn app_scope() -> Option<(Owner, Owner)> {
+        let (owner, root) = runtime::app_scope()?;
+        Some((Owner { inner: owner }, Owner { inner: root }))
     }
 
     /// Clones the context of type `T` provided directly on this owner.
@@ -897,19 +932,22 @@ impl Owner {
         self.inner.child()
     }
 
-    /// Makes this owner current until another one is set or a `with` block
-    /// restores the previous one. Setting a cleaned owner clears the
-    /// current owner.
+    /// Selects this owner for construction and app services. An enclosing
+    /// reader run or [`Owner::with`] restores its caller's selections on
+    /// return or unwind. Setting a cleaned owner clears the current owner.
     pub fn set(&self) {
         runtime::set_current(&self.inner);
     }
 
-    /// Runs `fun` with this owner current, restoring the previous one after.
+    /// Runs `fun` with this owner current, restoring the previous scope even
+    /// on unwind. Direct calls use this owner for app services, and signal
+    /// reads keep tracking the caller. An effect or memo run inside `fun`
+    /// uses its live creation owner for services until that run returns.
     ///
     /// If cleanup has started, `fun` still runs with no current owner.
     /// The outer owner stays hidden until the block ends.
     pub fn with<T>(&self, fun: impl FnOnce() -> T) -> T {
-        let _guard = CurrentOwnerGuard::enter(&self.inner);
+        let _guard = ContextGuard::owner(&self.inner);
         fun()
     }
 

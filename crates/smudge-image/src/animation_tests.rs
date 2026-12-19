@@ -201,25 +201,72 @@ fn ordinary_reads_including_handlers_and_effects_do_not_play_gif() {
 
 #[cfg(feature = "gif")]
 #[test]
-fn reduced_motion_shows_first_frame_and_cancels_the_pending_tick() {
+fn each_widget_displays_a_shared_animation_with_its_own_motion_setting() {
     let mut harness = Harness::new(20.0, 20.0, 1.0, panel);
-    let source = load_animation(&mut harness, &timed_gif(1, 2, Some(Repeat::Infinite)));
+    let mut source_app = Harness::new(20.0, 20.0, 1.0, panel);
+    let source = load_animation(&mut source_app, &timed_gif(1, 2, Some(Repeat::Infinite)));
     let draw = source.clone();
     harness.app().remount(|| image(draw));
     harness.frame();
+    assert_eq!(source_app.app().next_deadline(), None);
+    assert_eq!(
+        harness.app().next_deadline(),
+        Some(harness.app().now() + ms(10))
+    );
     harness.advance(ms(10));
+    source_app.app().remount(|| image(source.clone()));
+    source_app.frame();
+    assert_eq!(source_app.pixel(0, 0), Some(BLUE));
     assert_eq!(harness.pixel(0, 0), Some(BLUE));
     harness.app().set_reduced_motion(true);
     harness.frame();
     assert_eq!(harness.pixel(0, 0), Some(RED));
-    assert_eq!(&source.image().expect("GIF loaded").pixels()[..4], &RED);
     assert_eq!(harness.app().next_deadline(), None);
+    let still = in_app(&mut harness, || source.image().unwrap());
+    assert_eq!(&still.pixels()[..4], &RED);
+    assert_eq!(&source.image().unwrap().pixels()[..4], &BLUE);
+    source_app.advance(ms(20));
+    assert_eq!(source_app.pixel(0, 0), Some(RED));
+    source_app.advance(ms(10));
+    harness.frame();
+    assert_eq!(source_app.pixel(0, 0), Some(BLUE));
+    assert_eq!(harness.pixel(0, 0), Some(RED));
+
     assert!(harness.advance(ms(100)).damage.is_empty());
     harness.app().set_reduced_motion(false);
     harness.frame();
     assert_eq!(harness.pixel(0, 0), Some(BLUE));
     harness.advance(ms(20));
     assert_eq!(harness.pixel(0, 0), Some(RED));
+    harness.advance(ms(10));
+    source_app.app().set_reduced_motion(true);
+    source_app.frame();
+    assert_eq!(&source.image().expect("GIF loaded").pixels()[..4], &RED);
+    let (closing, mark_closing) = signal_local(false);
+    let earlier = in_app(&mut harness, Owner::new);
+    earlier.with(|| {
+        Owner::on_cleanup(move || {
+            mark_closing.set(true);
+            smudge_core::reactive::flush();
+        })
+    });
+    let (out, observed) = std::sync::mpsc::channel();
+    harness.app().remount(|| {
+        image(move || {
+            let LoadState::Ready(frame) = source.state() else {
+                panic!("loaded animation")
+            };
+            out.send((closing.get(), frame.pixels()[..4].to_vec()))
+                .unwrap();
+            Some(frame)
+        })
+    });
+    assert_eq!(observed.try_recv().unwrap(), (false, BLUE.to_vec()));
+    assert_eq!(harness.app().next_deadline(), None);
+    harness
+        .app()
+        .configure(|_| Owner::app_root().unwrap().cleanup());
+    assert_eq!(observed.try_recv().unwrap(), (true, RED.to_vec()));
 }
 
 #[cfg(feature = "gif")]

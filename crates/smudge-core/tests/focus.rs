@@ -222,9 +222,19 @@ fn a_key_bubbles_from_the_focused_child_to_a_parent() {
 
 #[test]
 fn clipboard_actions_follow_focus_and_unhandled_shortcuts() {
+    use smudge_core::clipboard::{self, Clipboard, MemoryClipboard};
+    let mut other = Harness::new(20.0, 20.0, 1.0, panel);
+    let mut other_clip = MemoryClipboard::default();
+    other_clip.set("other".into());
+    other.app().set_clipboard(Box::new(other_clip));
+    let mut foreign_owner = None;
+    other
+        .app()
+        .configure(|_| foreign_owner = reactive::Owner::app_root());
+    let foreign_owner = foreign_owner.unwrap();
     let (child, child_hit) = counter();
     let (parent, parent_hit) = counter();
-    let (keys, on_key) = key_counter(|event| event.key == Key::Character("v".into()));
+    let (keys, mut on_key) = key_counter(|event| event.key == Key::Character("v".into()));
     let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
         let (mut child_hit, mut parent_hit) = (child_hit, parent_hit);
         scene(
@@ -239,8 +249,13 @@ fn clipboard_actions_follow_focus_and_unhandled_shortcuts() {
                     panel()
                         .width(px(20.0))
                         .height(px(20.0))
-                        .on_key(on_key)
+                        .on_key(move |event| {
+                            foreign_owner.set();
+                            on_key(event)
+                        })
                         .on_clipboard(move |action| {
+                            let text = clipboard::with(|c| c.get()).flatten();
+                            assert_eq!(text.as_deref(), Some("focused"));
                             child_hit();
                             if action == ClipboardAction::Paste {
                                 Handled::Yes
@@ -251,6 +266,9 @@ fn clipboard_actions_follow_focus_and_unhandled_shortcuts() {
                 ),
         )
     });
+    let mut clipboard = MemoryClipboard::default();
+    clipboard.set("focused".into());
+    harness.app().set_clipboard(Box::new(clipboard));
     harness.frame();
     harness.click(Point { x: 5.0, y: 5.0 });
 
@@ -831,14 +849,17 @@ fn an_ime_preedit_goes_to_the_deepest_handler_in_the_focused_chain() {
 
 #[test]
 fn losing_the_window_focus_clears_the_composition() {
-    let (log, on_preedit) = preedit_log("input");
+    let (log, mut on_preedit) = preedit_log("input");
     let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
         scene(
             panel()
                 .width(px(40.0))
                 .height(px(20.0))
                 .focusable()
-                .on_ime_preedit(on_preedit),
+                .on_ime_preedit(move |text, cursor| {
+                    assert_eq!(window::focused(), !text.is_empty());
+                    on_preedit(text, cursor)
+                }),
         )
     });
     harness.frame();

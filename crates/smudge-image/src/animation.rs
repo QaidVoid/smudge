@@ -68,10 +68,14 @@ impl Animation {
     }
 
     pub(super) fn read(&self, source: &Rc<Source>, play: bool) -> Image {
-        let reduced = source.owner.with(window::reduced_motion);
+        let preference = window::try_reduced_motion();
+        let reduced = preference.unwrap_or_else(|| source.owner.with(window::reduced_motion));
         let position = source.position.get();
         let frame = &self.frames[position % self.frames.len()];
-        if play && let Some(owner) = Owner::widget_binding() {
+        if play
+            && preference.is_some()
+            && let Some(owner) = Owner::widget_binding()
+        {
             let next = if reduced { None } else { self.next(position) };
             schedule(
                 &owner,

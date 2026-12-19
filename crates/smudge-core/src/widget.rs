@@ -65,11 +65,25 @@ pub struct MeasureInput {
 ///
 /// A widget holds its own state and is the only place that state lives. The
 /// tree owns the widget and the [`Style`] that positions and paints it.
+/// When the tree calls a mounted widget, its methods run in the node's
+/// owner scope, including measurement, paint, input and semantics queries.
 ///
 /// Implementing this trait requires the type to be `'static`, because the tree
 /// downcasts to the concrete type when a binding updates a widget property.
 /// The `TypeName` bound is met by every type without any code, and supplies
 /// the name of the widget's type that diagnostics print.
+///
+/// # Panics during setting changes
+///
+/// The stored setting remains in effect if a widget callback or a deferred
+/// redraw wake panics. Pending redraw wakes run even when widget dispatch
+/// panics. A wake panic propagates if dispatch succeeded. If both panic,
+/// the widget panic takes precedence.
+///
+/// A widget panic can leave style resolution, layout updates and repaint
+/// invalidation incomplete
+/// until the effective setting or the affected styles change again. Reporting
+/// the same value or running another frame does not restart that work.
 pub trait Widget: Any + type_name::TypeName {
     /// Returns the size of this widget's content, or `None` to let the layout
     /// engine size the node from its style.
@@ -230,6 +244,8 @@ pub trait Widget: Any + type_name::TypeName {
     /// Returns the number of indexed keyboard stops this widget owns, in
     /// their reading order. A plain focusable widget has no indexed stops.
     /// The count must be available before layout for restoring focus.
+    ///
+    /// See [`Self::semantics`] for the accessibility state and marking contract.
     fn focus_stops(&self) -> usize {
         0
     }
@@ -295,6 +311,16 @@ pub trait Widget: Any + type_name::TypeName {
     /// sighted users alone. A widget that returns a description is projected
     /// with the role it reports, and an element can still override the role
     /// with [`Element::role`](crate::element::Element::role).
+    ///
+    /// The description, [role](Self::role) and [focus stops](Self::focus_stops)
+    /// derive from the widget's own state. Bind changing inputs, including
+    /// window settings and geometry, with [`Element::bind`](crate::element::Element::bind).
+    /// Store the input in the widget and return [`Dirty::Paint`]
+    /// or [`Dirty::Layout`] to mark it for accessibility.
+    /// A widget mark, a change in layout bounds or a part callback that requests
+    /// paint or layout queues one accessibility update for the widget, even while
+    /// paint is pending. The projection reconciles its parent or the window's
+    /// children when membership changes.
     fn semantics(&self) -> Option<Semantics> {
         None
     }
@@ -302,12 +328,11 @@ pub trait Widget: Any + type_name::TypeName {
     /// Returns the role [`Widget::semantics`] reports, or [`None`] when the
     /// widget leaves the projection.
     ///
-    /// The tree asks for the role on every change, to find the projected
-    /// node a change belongs to, whether or not a screen reader reads the
-    /// tree, and builds the whole description only for a reader. The
-    /// default builds the description and takes its role. A widget whose
-    /// description is costly, such as one that reports its text line by
-    /// line, answers here without building it.
+    /// Collection queries each marked widget's current role and reconciles
+    /// it with the previously projected membership. See
+    /// [`Self::semantics`] for the state and marking contract. The default
+    /// reads the description. A widget with an expensive description can
+    /// report its role here without building it.
     fn role(&self) -> Option<Role> {
         self.semantics().map(|semantics| semantics.role)
     }

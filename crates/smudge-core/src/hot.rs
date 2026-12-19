@@ -309,29 +309,22 @@ pub fn call<R, F: FnMut() -> R + 'static>(mut f: F) -> R {
 /// after it applied a patch and remounted.
 ///
 /// An app that spawned workers outside the build restarts them in the hook.
-/// The hook belongs to the owner that is current when it is registered,
-/// like a timer: a hook registered inside the build goes with the build,
-/// which is cleaned up and rebuilt on every patch, so the remount itself
-/// adds it no second time. A hook registered later in the app's own scope,
-/// for example in a timer callback, runs after every patch. Registration
-/// needs an owner that is current and reaches the app's book of hooks,
-/// which the app wires to its root owner as it starts: with no owner
-/// current, or before the app has started, the hook is dropped, as a timer
-/// in the same places creates none.
+/// Hooks follow the [timer owner](crate::timer). A build hook ends at remount.
+/// A hook registered directly in [`App::configure`](crate::App::configure)
+/// survives remount. Registration outside a live app drops the hook.
 ///
 /// With the `hot-reload` feature off, the hook is dropped.
 pub fn on_hot_patch<F: FnMut() + 'static>(f: F) {
     #[cfg(all(feature = "hot-reload", target_os = "linux"))]
     {
-        let Some(owner) = crate::reactive::runtime::current_owner()
-            .or_else(crate::reactive::runtime::observer_owner)
-        else {
-            return;
-        };
-        if owner.cleaned.get() {
-            return;
+        if let Some((owner, book)) =
+            crate::reactive::runtime::app_service(|root| &root.hot_patch_book)
+        {
+            book.borrow_mut().entries.push(Rc::new(HotPatchEntry {
+                owner: Rc::downgrade(&owner),
+                run: std::cell::RefCell::new(Some(Box::new(wrap_mut(f)))),
+            }));
         }
-        imp::register(Box::new(wrap_mut(f)), &owner);
     }
 
     #[cfg(not(all(feature = "hot-reload", target_os = "linux")))]
@@ -507,7 +500,7 @@ mod imp {
     use std::any::TypeId;
     use std::cell::RefCell;
     use std::mem::transmute_copy;
-    use std::rc::{Rc, Weak};
+    use std::rc::Rc;
     use std::sync::atomic::{AtomicPtr, Ordering};
 
     use subsecond::JumpTable;
@@ -520,7 +513,7 @@ mod imp {
     type Shim2Ref<A, B, R> = for<'a> fn(*const (), TypeId, &'a A, B) -> Result<R, B>;
 
     use super::{HotPatchBook, HotPatchEntry};
-    use crate::reactive::runtime::{CallbackContext, OwnerData};
+    use crate::reactive::runtime::ContextGuard;
 
     /// The table the thread that applies patches published for the app's
     /// own threads, or null while none was.
@@ -956,30 +949,6 @@ mod imp {
         shim(std::ptr::from_mut(env).cast(), id, arg).is_ok()
     }
 
-    /// Registers `run` under `owner`, in the book of the app the owner
-    /// belongs to.
-    pub(super) fn register(run: Box<dyn FnMut()>, owner: &Rc<OwnerData>) {
-        let mut current = Rc::clone(owner);
-        let book = loop {
-            let held = current
-                .hot_patch_book
-                .borrow()
-                .as_ref()
-                .and_then(Weak::upgrade);
-            if let Some(book) = held {
-                break book;
-            }
-            let Some(parent) = current.parent.as_ref().and_then(Weak::upgrade) else {
-                return;
-            };
-            current = parent;
-        };
-        book.borrow_mut().entries.push(Rc::new(HotPatchEntry {
-            run: RefCell::new(Some(run)),
-            owner: Rc::downgrade(owner),
-        }));
-    }
-
     /// Runs the live hooks of `book`, inside the owners they belong to.
     ///
     /// The entries are snapshotted first, so a hook that registers another
@@ -991,7 +960,7 @@ mod imp {
     pub(super) fn run_hooks(book: &RefCell<HotPatchBook>) {
         let mut entries = book.borrow().entries.clone();
         for entry in &entries {
-            let Some(context) = CallbackContext::enter(&entry.owner) else {
+            let Some(context) = ContextGuard::enter_live(&entry.owner) else {
                 continue;
             };
             let Some(mut hook) = entry.run.take() else {

@@ -20,8 +20,8 @@ pub(super) fn wake_when_done(harness: &mut Harness) -> Receiver<()> {
 }
 
 fn start_test(run: impl FnOnce() -> Result<Decoded, ImageError> + Send + 'static) -> ImageSource {
-    let root = Owner::app_root().expect("inside the app");
-    let source = Source::new(&root, None);
+    let (parent, root) = Owner::app_scope().expect("inside the app");
+    let source = Source::new(&parent, None);
     submit(&root, Job::Test(Box::new(run), source.waiter()));
     ImageSource(Some(source))
 }
@@ -598,7 +598,7 @@ fn pending_byte_loads_finish_for_other_owners_after_the_first_is_cleaned_up() {
         let root = Owner::app_root().expect("inside the app");
         let cache = app_cache(&root);
         let owner = root.child();
-        let source = owner.with(|| Source::new(&root, None));
+        let source = Source::new(&owner, None);
         let key = cache.bytes_key(&bytes, crate::LoadResolution::Full);
         assert!(matches!(
             cache.request(&key, source.waiter()),
@@ -838,4 +838,64 @@ fn a_nested_apps_wasm_queue_does_not_wait_for_the_outer_apps_frame() {
         LoadState::Failed(ImageError::UnsupportedFormat)
     );
     assert_eq!(outer_source.state(), LoadState::Loading);
+}
+
+/// Runs a load in the request owner's effect when the caller flushes it.
+#[cfg(any(feature = "png", all(feature = "svg", not(target_arch = "wasm32"))))]
+pub(super) fn effect_loader<T: 'static>(
+    owner: &Owner,
+    load: impl Fn(u32) -> T + 'static,
+) -> impl Fn(u32) -> T {
+    let (request, start) = signal_local(0);
+    let (send, result) = mpsc::channel();
+    owner.with(|| {
+        smudge_core::reactive::RenderEffect::new(move || {
+            let n = request.get();
+            if n != 0 {
+                assert!(send.send(load(n)).is_ok());
+            }
+        })
+    });
+    move |n| {
+        start.set(n);
+        smudge_core::reactive::flush();
+        result.try_recv().expect("the effect started the request")
+    }
+}
+
+#[cfg(feature = "png")]
+#[test]
+fn uncached_and_cached_loads_belong_to_the_effect_that_started_them() {
+    let mut harness = Harness::new(4.0, 4.0, 1.0, panel);
+    let done = wake_when_done(&mut harness);
+    let parent = in_app(&mut harness, Owner::new);
+    let bytes = png_bytes(1, 1, Some(&[9, 8, 7, 255]));
+    let sibling_bytes = bytes.clone();
+    let file = TestImageFile::new(&bytes);
+    let ambient = Owner::root();
+    let load = effect_loader(&parent, move |n| match n {
+        3 => load_image(&file.0),
+        4 => load_image_bytes(vec![0; MAX_INPUT_BYTES + 1]),
+        _ => load_image_bytes(bytes.as_slice()),
+    });
+    let source = ambient.with(|| load(1));
+    assert_eq!(source.state(), LoadState::Loading);
+    wait_for_images(&mut harness, &done, std::slice::from_ref(&source));
+    assert_eq!(source.image().unwrap().pixels(), &[9, 8, 7, 255]);
+    let hit = ambient.with(|| load(2));
+    let id = source.image().unwrap().id();
+    assert_eq!(hit.image().unwrap().id(), id);
+    let from_file = ambient.with(|| load(3));
+    wait_for_images(&mut harness, &done, std::slice::from_ref(&from_file));
+    assert_eq!(from_file.image().unwrap().pixels(), &[9, 8, 7, 255]);
+    let rejected = ambient.with(|| load(4));
+    assert_eq!(rejected.state(), LoadState::Failed(ImageError::TooLarge));
+    parent.cleanup();
+    assert_eq!(rejected.state(), LoadState::Failed(ImageError::NoApp));
+    assert_eq!(from_file.state(), LoadState::Failed(ImageError::NoApp));
+    assert_eq!(hit.state(), LoadState::Failed(ImageError::NoApp));
+    assert_eq!(source.state(), LoadState::Failed(ImageError::NoApp));
+    let sibling = in_app(&mut harness, Owner::new);
+    let shared = sibling.with(|| load_image_bytes(sibling_bytes));
+    assert_eq!(shared.image().unwrap().id(), id);
 }

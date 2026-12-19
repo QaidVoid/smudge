@@ -471,9 +471,11 @@ fn clamp_into(point: Point, rect: Rect) -> Point {
 fn in_region(node: &super::Node, position: Point) -> bool {
     node.handlers.responds_at.as_ref().is_none_or(|region| {
         let origin = node.rect.origin();
-        region(Point {
-            x: position.x - origin.x,
-            y: position.y - origin.y,
+        node.owner.with(|| {
+            region(Point {
+                x: position.x - origin.x,
+                y: position.y - origin.y,
+            })
         })
     })
 }
@@ -2392,7 +2394,7 @@ impl WidgetTree {
                     || self.local_position(target, self.pointer),
                     |sample| sample.local,
                 );
-            region(local)
+            node.owner.with(|| region(local))
         })
     }
 
@@ -2573,7 +2575,7 @@ impl WidgetTree {
                 }
                 if let Some(watchers) = handlers.watchers.as_deref_mut() {
                     for watcher in &mut watchers.hover {
-                        watcher(hovered);
+                        owner.with(|| watcher(hovered));
                     }
                 }
             });
@@ -2584,20 +2586,13 @@ impl WidgetTree {
     /// sees them, each inside its node's owner.
     fn run_press_watchers(&mut self, target: Option<WidgetId>) {
         for id in self.chain(target) {
-            let Some(owner) = self.owner(id).cloned() else {
-                continue;
-            };
-            owner.with(|| {
-                if let Some(watchers) = self
-                    .nodes
-                    .get_mut(id)
-                    .and_then(|node| node.handlers.watchers.as_deref_mut())
-                {
-                    for watcher in &mut watchers.press {
-                        watcher();
-                    }
+            if let Some(node) = self.nodes.get_mut(id)
+                && let Some(watchers) = node.handlers.watchers.as_deref_mut()
+            {
+                for watcher in &mut watchers.press {
+                    node.owner.with(watcher);
                 }
-            });
+            }
         }
     }
 
@@ -2681,7 +2676,7 @@ impl WidgetTree {
         if !self.can_receive_input(id) {
             return false;
         }
-        let Some(action) = self.nodes[id].widget.link_action(index) else {
+        let Some(action) = self.nodes[id].with_widget(|widget| widget.link_action(index)) else {
             return false;
         };
         let Some(owner) = self.owner(id).cloned() else {
@@ -2694,7 +2689,7 @@ impl WidgetTree {
     pub(crate) fn text_editable(&self, id: WidgetId) -> bool {
         self.nodes
             .get(id)
-            .is_some_and(|node| node.widget.text_editable())
+            .is_some_and(|node| node.with_widget(|widget| widget.text_editable()))
     }
 
     pub(crate) fn edit_accessible_text(
@@ -2706,7 +2701,7 @@ impl WidgetTree {
         let composing = |id| {
             self.nodes
                 .get(id)
-                .is_some_and(|node| node.widget.composing())
+                .is_some_and(|node| node.with_widget(|widget| widget.composing()))
         };
         if !self.text_editable(id)
             || self.behind_trap(id)
@@ -3181,7 +3176,7 @@ impl WidgetTree {
             if let Some(accepts) = accepts
                 && !node.interaction.has(Interaction::DISABLED)
                 && !node.withdrawn()
-                && accepts(payload)
+                && node.owner.with(|| accepts(payload))
             {
                 return Some(id);
             }

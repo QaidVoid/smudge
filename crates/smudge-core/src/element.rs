@@ -2841,6 +2841,9 @@ impl<W: Widget> Element<W> {
     /// node under the pointer, and the nearest accepting node around it,
     /// out through its ancestors, takes the drop.
     ///
+    /// The payload clone passed to `on_drop` must follow the
+    /// [value trait rules](../reactive/index.html#value-trait-implementations).
+    ///
     /// ```
     /// use std::cell::Cell;
     /// use std::rc::Rc;
@@ -3793,9 +3796,10 @@ impl<W: Widget> Element<W> {
     /// focus write `false` to `open`, which closes it. A press on this node
     /// itself is not outside an overlay placed against it, so a button that
     /// toggles `open` closes the overlay with its own press. `build` runs
-    /// untracked each time the overlay opens, inside an owner of its own
-    /// under this node's, so it sees this node's context, and keys inside
-    /// the overlay bubble on to this node and its ancestors, though never
+    /// each time the overlay opens, under a child owner that sees this node's
+    /// context. Reads in the builder can subscribe an enclosing effect and
+    /// leave the open and placement binding's dependencies unchanged. Keys
+    /// inside the overlay bubble on to this node and its ancestors, though never
     /// past a dialog. An overlay that takes the keyboard traps the focus
     /// with [`trap_focus`](Self::trap_focus), which gives it back to this
     /// node when the overlay closes, or where it was when this node cannot
@@ -4724,6 +4728,25 @@ impl IntoElement for AnyElement {
     }
 }
 
+/// Builds and mounts an app root under the same explicit parent on every build.
+pub(crate) fn mount_app_root<E: IntoElement>(
+    build: impl FnOnce() -> E,
+    tree: &mut WidgetTree,
+    queue: &UpdateQueue,
+    owner: &Owner,
+) {
+    owner.with(|| {
+        mount_named(
+            build().into_any(),
+            tree,
+            queue,
+            Attach::Child(None),
+            None,
+            Some(owner),
+        )
+    });
+}
+
 /// Mounts `element` as a child of `parent`, or as the root when `parent` is
 /// `None`, and returns the id of the node it created.
 ///
@@ -5069,8 +5092,9 @@ fn unmount_child(child: WidgetId, owner: &Owner, tree: &mut WidgetTree) {
 /// while `when` is false.
 ///
 /// Only `when` runs inside a binding, so only the signals it reads make the
-/// slot check again. `build` runs untracked, once each time the child mounts,
-/// under an owner of its own. Signals that `build` creates therefore live
+/// slot check again. `build` runs once each time the child mounts, under
+/// an owner of its own. Its reads can subscribe an enclosing effect.
+/// Signals that `build` creates therefore live
 /// exactly as long as the child: they survive every check that leaves the
 /// child mounted, and they are disposed when the child is removed, after the
 /// child's bindings have stopped.

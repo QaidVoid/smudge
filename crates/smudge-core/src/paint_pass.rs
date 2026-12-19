@@ -28,7 +28,7 @@ use crate::style::{Part, shown_opacity};
 use crate::stylesheet::Ink;
 use crate::stylesheet::cascade::Parent;
 use crate::theme::ColorValue;
-use crate::widget::{PaintCx, PaintExternals};
+use crate::widget::{PaintCx, PaintExternals, Widget};
 
 use super::{
     ClipFootprint, ClipRetest, Dirty, HoverRetarget, PaintedBounds, UnacknowledgedClip, WidgetId,
@@ -264,7 +264,7 @@ impl WidgetTree {
                 .get(id)
                 .filter(|node| {
                     !node.clip.is_empty()
-                        && node.widget.uses_parent_text_color()
+                        && node.with_widget(Widget::uses_parent_text_color)
                         && !self.is_overlay_root(id)
                 })
                 .and_then(|node| node.parent)
@@ -536,12 +536,13 @@ impl WidgetTree {
                         }
                     }
                 }
-                node.widget.paint(&cx, &mut node.ops);
-                node.widget.paint_inside(&cx, &mut node.inner_ops);
-                animating = node.widget.animating(&cx);
+                node.owner.with(|| node.widget.paint(&cx, &mut node.ops));
+                node.owner
+                    .with(|| node.widget.paint_inside(&cx, &mut node.inner_ops));
+                animating = node.owner.with(|| node.widget.animating(&cx));
                 node.uses_tokens = node.theme.consulted();
                 let mut cache = cx.parts;
-                let measured = node.widget.measured_parts();
+                let measured = node.owner.with(|| node.widget.measured_parts());
                 if cache.read.get() == 0 && measured.is_empty() {
                     self.part_styles.remove(&id);
                 } else {

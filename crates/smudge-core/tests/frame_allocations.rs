@@ -1,4 +1,4 @@
-//! A frame must not allocate for idle channels or a warmed layout.
+//! Allocation checks for idle frames, warmed layouts and single accessibility marks.
 //!
 //! This file is its own test binary so that its counting allocator sees no
 //! other test's allocations while it measures.
@@ -11,17 +11,21 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use smudge_core::animation::Spring;
 use smudge_core::app::{App, AppConfig, RepaintMode};
 use smudge_core::channel;
-use smudge_core::element::Placement;
+use smudge_core::element::{Element, Layer, Placement};
 use smudge_core::geometry::{Color, Size};
 use smudge_core::reactive::{RwSignal, prelude::*};
+use smudge_core::semantics::Role;
 use smudge_core::style::px;
 use smudge_core::stylesheet::Stylesheet;
 use smudge_core::theme::ColorToken;
-use smudge_core::widget::panel;
+use smudge_core::widget::{Panel, panel};
 use smudge_test::Harness;
 
 /// How many allocations have been made.
 static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
+
+/// Total bytes requested, including temporary storage freed before a call returns.
+static ALLOCATED_BYTES: AtomicUsize = AtomicUsize::new(0);
 
 /// A wrapper around the system allocator that counts allocations.
 struct Counting;
@@ -31,6 +35,7 @@ struct Counting;
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        ALLOCATED_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
         // SAFETY: the caller of this allocator hook guarantees a valid layout,
         // and the system allocator upholds the pointer contract for it.
         unsafe { System.alloc(layout) }
@@ -91,6 +96,7 @@ fn frame_allocations_do_not_grow_for_idle_channels_or_layout_roots() {
     assert_eq!(holder.borrow().len(), 3, "the senders stay alive");
     a_layout_pass_does_not_allocate_a_root_list();
     idle_covers_sharing_a_clipped_color_source_do_not_allocate();
+    accessible_label_changes_reuse_reachability_storage();
 }
 
 /// Compares a warmed resize with a forced repaint that skips layout.
@@ -161,4 +167,73 @@ fn idle_covers_sharing_a_clipped_color_source_do_not_allocate() {
         assert_eq!(harness.pixel(x, 5), Some([255, 0, 0, 255]));
     }
     assert_eq!(idle_frame_allocations(harness.app()), 0);
+}
+
+fn accessible_label_changes_reuse_reachability_storage() {
+    fn label(read: &RwSignal<String>) -> Element<Panel> {
+        let read = read.clone();
+        panel()
+            .role(Role::Label)
+            .accessible_label(move || read.get())
+    }
+
+    let leaf = |depth| {
+        label_change_bytes(true, |read| {
+            (0..depth).fold(label(&read), |child, _| panel().child(child))
+        })
+    };
+    let behind_dialog = |overlays, labels| {
+        label_change_bytes(false, |read| {
+            panel()
+                .children((0..labels).map(|_| label(&read)))
+                .children(
+                    (0..overlays)
+                        .map(|_| panel().overlay(RwSignal::new(true), Placement::Cover, panel)),
+                )
+                .overlay_in(Layer::Dialog, RwSignal::new(true), Placement::Cover, || {
+                    panel().role(Role::Dialog)
+                })
+        })
+    };
+    assert_eq!(leaf(4), leaf(64));
+    for labels in [1, 2] {
+        let few = behind_dialog(1, labels);
+        let many = behind_dialog(64, labels);
+        assert_eq!(few, many);
+        assert_eq!(many[1], 0, "a warmed hidden batch reuses its storage");
+    }
+}
+
+fn label_change_bytes(
+    visible: bool,
+    build: impl FnOnce(RwSignal<String>) -> Element<Panel>,
+) -> [usize; 2] {
+    let label = RwSignal::new(String::from("Before"));
+    let mut app = App::new(config(), || build(label.clone()));
+    app.frame();
+    let (id, _) = app.with_a11y_projection(|app, _| {
+        let nodes = app.semantics_nodes();
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(
+            nodes[0].role,
+            if visible { Role::Label } else { Role::Dialog }
+        );
+        (nodes[0].id, Some(nodes))
+    });
+
+    ["After", "Again"].map(|value| {
+        label.set(value.to_owned());
+        app.frame();
+        assert!(app.has_a11y_changes());
+        let before = ALLOCATED_BYTES.load(Ordering::Relaxed);
+        let changes = app.take_a11y_changes();
+        let bytes = ALLOCATED_BYTES.load(Ordering::Relaxed) - before;
+        assert!(!changes.reset && !changes.roots_changed);
+        if visible {
+            assert_eq!(changes.changed, [id]);
+        } else {
+            assert!(changes.changed.is_empty());
+        }
+        bytes
+    })
 }

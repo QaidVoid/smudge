@@ -351,7 +351,7 @@ fn handler_unwinding_discards_queued_values_with_the_queue_unlocked() {
 fn only_live_receivers_keep_an_owner_cleanup() {
     let mut app = App::new(config(), panel);
     let owner = app.root().child();
-    let data = owner.with(|| super::runtime::running_owner().unwrap());
+    let data = owner.data();
     let delivered = Rc::new(Cell::new(0));
     let idle = owner.with(|| channel::channel(|_: ()| {}));
     let active = owner.with(|| {

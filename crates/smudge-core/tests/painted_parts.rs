@@ -629,3 +629,111 @@ fn shared_part_rules_follow_overlay_hosts_and_merge_with_conditional_owners() {
         h.assert_matches_full_repaint();
     }
 }
+
+#[test]
+fn part_notifications_read_the_settings_that_selected_the_style() {
+    use smudge_core::window;
+
+    struct Probe {
+        calls: Rc<Cell<u32>>,
+        preference: smudge_core::reactive::Memo<(bool, ColorScheme)>,
+    }
+    impl Widget for Probe {
+        fn paint(&self, _: &PaintCx<'_>, _: &mut Vec<PaintOp>) {}
+
+        fn measured_parts(&self) -> &'static [Part] {
+            &[Part::Code]
+        }
+
+        fn part_changed(&mut self, _: Part, style: &Style) -> Dirty {
+            assert_eq!(style.layout.width == px(20.), window::reduced_motion());
+            assert_eq!(
+                style.layout.height == px(20.),
+                window::color_scheme() == ColorScheme::Dark
+            );
+            assert_eq!(
+                self.preference.get(),
+                (window::reduced_motion(), window::color_scheme())
+            );
+            self.calls.set(self.calls.get() + 1);
+            Dirty::Paint
+        }
+    }
+
+    let calls = Rc::new(Cell::new(0));
+    let mut h = Harness::new(40., 40., 1., || {
+        Element::new(Probe {
+            calls: calls.clone(),
+            preference: smudge_core::reactive::Memo::new(|| {
+                (window::reduced_motion(), window::color_scheme())
+            }),
+        })
+        .class("probe")
+    });
+    h.app().add_stylesheet(sheet(
+        ".probe::code { width:10px; height:10px }
+         @media (prefers-reduced-motion: reduce) { .probe::code { width:20px } }
+         @media (prefers-color-scheme: dark) { .probe::code { height:20px } }",
+    ));
+    h.frame();
+    calls.set(0);
+    h.app().set_system_reduced_motion(true);
+    h.app().set_system_color_scheme(Some(ColorScheme::Dark));
+    h.app().set_reduced_motion(false);
+    h.app().set_color_scheme(Some(ColorScheme::Light));
+    assert_eq!(calls.get(), 4);
+    h.app().bind_color_scheme(|| None);
+    h.frame();
+    assert_eq!(calls.get(), 5);
+}
+
+#[test]
+fn child_direction_is_notified_before_its_inherited_part_style_changes() {
+    use WritingDirection::{LeftToRight, RightToLeft};
+    use smudge_core::style::{EdgeValues, WritingDirection};
+    use smudge_core::theme::LengthValue;
+
+    struct Child {
+        direction: WritingDirection,
+        observed: Rc<RefCell<Vec<(WritingDirection, LengthValue)>>>,
+    }
+    impl Widget for Child {
+        fn paint(&self, _: &PaintCx<'_>, _: &mut Vec<PaintOp>) {}
+        fn writing_direction_changed(&mut self, direction: WritingDirection) {
+            self.direction = direction;
+        }
+        fn measured_parts(&self) -> &'static [Part] {
+            &[Part::Code]
+        }
+        fn part_changed(&mut self, _: Part, style: &Style) -> Dirty {
+            let left = style.layout.padding.resolve(self.direction).left;
+            self.observed.borrow_mut().push((self.direction, left));
+            Dirty::Paint
+        }
+    }
+    let observed = Rc::new(RefCell::new(Vec::new()));
+    let mut h = Harness::new(120., 60., 1., || {
+        panel().width(px(100.)).child(
+            Element::new(Child {
+                direction: LeftToRight,
+                observed: observed.clone(),
+            })
+            .class("child")
+            .padding_edges(EdgeValues::Logical {
+                start: 20.,
+                end: 4.,
+                top: 0.,
+                bottom: 0.,
+            }),
+        )
+    });
+    h.app().add_stylesheet(sheet(
+        ".child { width: inherit } .child::code { padding-left: inherit }",
+    ));
+    h.frame();
+    for (direction, left) in [(RightToLeft, 4.), (LeftToRight, 20.)] {
+        observed.borrow_mut().clear();
+        h.app().set_writing_direction(direction);
+        assert_eq!(&*observed.borrow(), &[(direction, px(left).into())]);
+    }
+}

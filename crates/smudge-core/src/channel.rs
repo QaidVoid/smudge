@@ -9,9 +9,8 @@
 //! thread, inside the owner the channel was created under, so the handler
 //! writes signals like any other application code.
 //!
-//! The receiving side lives as long as that owner: a row that unmounts, a
-//! view that hides or an application that closes stops its channels, and
-//! every later `send` returns the value in a [`Closed`]. Undelivered values
+//! When owner cleanup reaches the channel, it closes the receiving side.
+//! Every later `send` returns the value in a [`Closed`]. Undelivered values
 //! are dropped after the queue closes, so their destructors also get
 //! [`Closed`] if they send to the same channel. A handler that panics closes
 //! its channel the same way. Once every sender is dropped and
@@ -92,9 +91,8 @@ const WAKER_POISONED: &str = "a channel waker lock is poisoned, although it \
 /// The channel must be created where an application is above the running
 /// code, which is the case inside a build closure, a `show` child, a
 /// `for_each` row, an input handler or a binding. The receiving side is tied
-/// to the owner of that code: the owner that is current, or, inside a
-/// binding or memo, the owner it was created under, the way the
-/// [`window`](crate::window) functions find their application. The handler
+/// to the innermost owner scope or running reader, the same way
+/// [`timers`](crate::timer) find their application. The handler
 /// runs inside that owner, and cleaning it up stops the channel. Dropping
 /// every sender also ends the channel once the values already sent are
 /// delivered. A drain that finds the queue empty and every sender gone
@@ -159,9 +157,7 @@ const WAKER_POISONED: &str = "a channel waker lock is poisoned, although it \
 /// sender whose every `send` returns [`Closed`] instead.
 pub fn channel<T: Send + 'static>(handler: impl FnMut(T) + 'static) -> UiSender<T> {
     let handler = crate::hot::wrap1_mut(handler);
-    let owner = runtime::running_owner();
-    let book = owner.as_ref().and_then(book_of);
-    let Some((owner, book)) = owner.zip(book) else {
+    let Some((owner, book)) = runtime::app_service(|root| &root.channel_book) else {
         debug_assert!(
             false,
             "channel() ran where no application owner is current, so no \
@@ -280,9 +276,11 @@ impl<T: Send> UiSender<T> {
     ///
     /// # Errors
     ///
-    /// Returns the value in a [`Closed`] when the receiving side is gone:
-    /// the owner that created the channel was cleaned up, the application
-    /// was dropped, or the handler panicked. Nothing is queued then.
+    /// Returns the value in a [`Closed`] whenever the queue is closed. A
+    /// channel created outside an app in a release build starts closed.
+    /// Channel cleanup and a panic in the handler also close the queue.
+    /// Dropping the app inside another cleanup callback queues cleanup, so
+    /// a send can still succeed before cleanup discards the pending values.
     ///
     /// # Panics
     ///
@@ -310,9 +308,8 @@ impl<T: Send> UiSender<T> {
 
 /// The value a send could not deliver.
 ///
-/// The receiving side was gone: the owner that created the channel was
-/// cleaned up, the application was dropped, or the handler panicked. The
-/// value comes back, so the sender can keep it, send it elsewhere or drop it.
+/// The queue was closed when the sender tried to enqueue the value.
+/// The sender can keep the value, send it elsewhere or drop it.
 #[derive(Debug)]
 pub struct Closed<T> {
     /// The value that was not delivered.
@@ -471,7 +468,7 @@ pub(crate) fn drain_all(book: &Rc<RefCell<ChannelBook>>) {
             continue;
         };
         let closes_on_unwind = CloseOnUnwind(&*receiver.channel);
-        runtime::with_channel_owner(&receiver.owner, &mut |owner| run(bound, owner));
+        ChannelOwner::with_batch(&receiver.owner, &mut |owner| run(bound, owner));
         std::mem::forget(closes_on_unwind);
         receiver.run.replace(Some(run));
         if receiver.channel.pending() > 0
@@ -537,24 +534,6 @@ pub(crate) fn install_waker(book: &Rc<RefCell<ChannelBook>>, waker: RemoteWaker)
         receiver.channel.set_waker(Arc::clone(&waker));
     }
     borrowed.waker = Some(waker);
-}
-
-/// Returns the channel book of the application `owner` belongs to, walking
-/// up the owner chain to the root that holds it.
-fn book_of(owner: &Rc<OwnerData>) -> Option<Rc<RefCell<ChannelBook>>> {
-    let mut current = Rc::clone(owner);
-    loop {
-        let book = current
-            .channel_book
-            .borrow()
-            .as_ref()
-            .and_then(Weak::upgrade);
-        if book.is_some() {
-            return book;
-        }
-        let parent = current.parent.as_ref()?.upgrade()?;
-        current = parent;
-    }
 }
 
 #[cfg(test)]

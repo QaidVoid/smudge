@@ -442,9 +442,16 @@ fn described_pair() -> (WidgetTree, WidgetId, WidgetId) {
     (tree, root, child)
 }
 
+fn deliver_full_a11y_tree(tree: &mut WidgetTree) {
+    let nodes = tree.semantics_nodes();
+    let (_, tops) = tree.pending_a11y_changes();
+    tree.finish_a11y_changes(tops, true, Some(&nodes));
+}
+
 #[test]
 fn a_marked_node_is_taken_once_and_only_once() {
     let (mut tree, _root, child) = described_pair();
+    deliver_full_a11y_tree(&mut tree);
     tree.nodes[child].dirty = Dirty::Clean;
 
     tree.mark(child, Dirty::Paint);
@@ -458,16 +465,128 @@ fn a_marked_node_is_taken_once_and_only_once() {
 }
 
 #[test]
-fn a_paint_change_to_an_unprojected_node_queues_nothing() {
+fn a_role_query_panic_leaves_the_entering_widget_pending() {
+    use crate::semantics::Role;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    struct Label {
+        visible: bool,
+        interrupt: Cell<bool>,
+    }
+    impl Widget for Label {
+        fn paint(&self, _: &PaintCx<'_>, _: &mut Vec<PaintOp>) {}
+        fn role(&self) -> Option<Role> {
+            assert!(!self.interrupt.replace(false), "role query interrupted");
+            self.visible.then_some(Role::Label)
+        }
+    }
+    let mut tree = WidgetTree::new();
+    let id = tree.insert(
+        None,
+        Box::new(Label {
+            visible: false,
+            interrupt: Cell::new(false),
+        }),
+        Style::default(),
+    );
+    tree.take_a11y_changes();
+    assert!(tree.semantics_roots().is_empty());
+    let label = tree.widget_mut::<Label>(id).unwrap();
+    label.visible = true;
+    label.interrupt.set(true);
+    tree.push_a11y(id);
+    assert!(catch_unwind(AssertUnwindSafe(|| tree.take_a11y_changes())).is_err());
+    assert!(tree.has_a11y_changes());
+    let retry = tree.take_a11y_changes();
+    assert!(retry.roots_changed);
+    assert_eq!(retry.changed, vec![id]);
+    assert!(!tree.has_a11y_changes());
+}
+
+thread_local! {
+    /// Counts every call to `Node::withdrawn` on this thread. Resetting it before
+    /// marking the chain excludes setup and includes the accessible root checks.
+    pub(super) static PRESENCE_CHECKS: Cell<usize> = const { Cell::new(0) };
+    /// Counts ancestors examined when finding a widget's projected parent.
+    pub(super) static PROJECTED_PARENT_VISITS: Cell<usize> = const { Cell::new(0) };
+}
+
+#[test]
+fn repainting_a_roleless_chain_checks_visibility_once_per_node() {
+    for depth in [64, 128, 256, 512] {
+        let mut tree = WidgetTree::new();
+        let mut ids = Vec::new();
+        for _ in 0..depth {
+            let id = tree.insert(ids.last().copied(), Box::new(Empty), Style::default());
+            ids.push(id);
+        }
+        tree.take_a11y_changes();
+        deliver_full_a11y_tree(&mut tree);
+        tree.clear_dirty();
+        PRESENCE_CHECKS.set(0);
+        for id in ids.into_iter().rev() {
+            tree.mark(id, Dirty::Paint);
+        }
+        assert_eq!(tree.take_a11y_changes(), Default::default());
+        assert!(PRESENCE_CHECKS.get() <= depth);
+    }
+}
+
+#[test]
+fn repeated_bound_role_changes_visit_the_settled_parent_once() {
+    use crate::semantics::Role;
+
+    struct Label(bool);
+    impl Widget for Label {
+        fn paint(&self, _: &PaintCx<'_>, _: &mut Vec<PaintOp>) {}
+        fn role(&self) -> Option<Role> {
+            self.0.then_some(Role::Label)
+        }
+    }
+
+    for initially_visible in [false, true] {
+        let visits = |toggles, repaint_first| {
+            let mut tree = WidgetTree::new();
+            let group = tree.insert(None, Box::new(Empty), Style::default());
+            tree.set_a11y_role(group, Some(Role::Group));
+            let wrapper = tree.insert(Some(group), Box::new(Empty), Style::default());
+            let id = tree.insert(
+                Some(wrapper),
+                Box::new(Label(initially_visible)),
+                Style::default(),
+            );
+            tree.take_a11y_changes();
+            deliver_full_a11y_tree(&mut tree);
+            if repaint_first {
+                tree.mark(id, Dirty::Paint);
+            }
+            for _ in 0..toggles {
+                let before = tree.has_role(id);
+                tree.widget_mut::<Label>(id).unwrap().0 = !before;
+                tree.mark_bound_widget(id, Dirty::Paint, before);
+            }
+            PROJECTED_PARENT_VISITS.set(0);
+            assert!(tree.take_a11y_changes().changed.contains(&group));
+            PROJECTED_PARENT_VISITS.get()
+        };
+        let once = visits(1, false);
+        assert_eq!(once, 2);
+        assert_eq!(visits(101, false), once);
+        assert_eq!(visits(1, true), once);
+    }
+}
+
+#[test]
+fn a_paint_change_to_an_unprojected_node_emits_nothing() {
     let (mut tree, _root, child) = described_pair();
     let caret = tree.insert(Some(child), Box::new(Empty), Style::default());
     tree.take_a11y_changes();
-    tree.nodes[caret].dirty = Dirty::Clean;
 
     tree.mark(caret, Dirty::Paint);
-    assert!(
-        !tree.has_a11y_changes(),
-        "repainting a node the projection leaves out changes nothing it shows"
+    assert!(tree.has_a11y_changes());
+    assert_eq!(
+        tree.take_a11y_changes(),
+        crate::semantics::A11yChanges::default()
     );
 
     tree.mark(caret, Dirty::Layout);
@@ -476,6 +595,28 @@ fn a_paint_change_to_an_unprojected_node_queues_nothing() {
         vec![child],
         "a layout change can move bounds, so the projected parent is rebuilt"
     );
+}
+
+#[test]
+fn removing_a_child_after_its_roleless_parent_is_marked_updates_the_group() {
+    use crate::semantics::Role;
+
+    let mut tree = WidgetTree::new();
+    let group = tree.insert(None, Box::new(Empty), Style::default());
+    let wrapper = tree.insert(Some(group), Box::new(Empty), Style::default());
+    let child = tree.insert(Some(wrapper), Box::new(Empty), Style::default());
+    tree.set_a11y_role(group, Some(Role::Group));
+    tree.set_a11y_role(child, Some(Role::Label));
+    deliver_full_a11y_tree(&mut tree);
+    tree.clear_dirty();
+    assert_eq!(tree.semantics_node(group).unwrap().children, [child]);
+
+    tree.mark(wrapper, Dirty::Paint);
+    tree.remove(child);
+    let changes = tree.take_a11y_changes();
+    assert!(!changes.reset);
+    assert_eq!(changes.changed, [group]);
+    assert!(tree.semantics_node(group).unwrap().children.is_empty());
 }
 
 #[test]
@@ -504,19 +645,48 @@ fn a_hidden_node_leaves_the_changes_to_its_parent() {
     );
 }
 
-#[test]
-fn an_overflowing_change_queue_collapses_to_a_reset() {
-    let (mut tree, _root, child) = described_pair();
-    for _ in 0..5000 {
-        tree.nodes[child].dirty = Dirty::Clean;
-        tree.mark(child, Dirty::Paint);
+fn overflow_accessibility_queue(tree: &mut WidgetTree, root: WidgetId) {
+    for _ in 0..=super::A11Y_DIRTY_CAP {
+        tree.insert(Some(root), Box::new(Empty), Style::default());
     }
+}
 
+#[test]
+fn exactly_4096_distinct_marks_stay_incremental_and_one_more_resets() {
+    let (mut tree, root, _) = described_pair();
+    let children: Vec<_> = (0..4097)
+        .map(|_| {
+            tree.insert(
+                Some(root),
+                Box::new(Described {
+                    role: crate::semantics::Role::Label,
+                    value: "child",
+                }),
+                Style::default(),
+            )
+        })
+        .collect();
+    tree.take_a11y_changes();
+    deliver_full_a11y_tree(&mut tree);
+    tree.clear_dirty();
+    for &id in &children[..4096] {
+        tree.mark(id, Dirty::Paint);
+    }
     let changes = tree.take_a11y_changes();
-    assert!(
-        changes.reset,
-        "an overflowing queue asks for a full rebuild"
-    );
+    assert!(!changes.reset);
+    assert_eq!(changes.changed, children[..4096]);
+    for value in 0..32 {
+        tree.set_a11y_label(children[0], Some(value.to_string()));
+        let changes = tree.take_a11y_changes();
+        assert!(!changes.reset);
+        assert_eq!(changes.changed, [children[0]]);
+    }
+    tree.clear_dirty();
+    for id in children {
+        tree.mark(id, Dirty::Paint);
+    }
+    let changes = tree.take_a11y_changes();
+    assert!(changes.reset);
     assert!(changes.changed.is_empty());
     assert!(!tree.has_a11y_changes());
 }
@@ -535,9 +705,7 @@ fn a_reset_keeps_newer_announcements_when_an_older_batch_arrives_last() {
         announcer.announce(value.to_string(), polite);
     }
     tree.announce(child, late.take());
-    for _ in 0..5000 {
-        tree.push_a11y(child);
-    }
+    overflow_accessibility_queue(&mut tree, root);
     tree.announce(root, early.take());
 
     let changes = tree.take_a11y_changes();

@@ -18,10 +18,10 @@ pub(super) const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn load(path: &Path, size: f32, mode: LoadResolution) -> ImageSource {
-    let Some(root) = Owner::app_root() else {
+    let Some((parent, root)) = Owner::app_scope() else {
         return ImageSource(None);
     };
-    let source = Source::new(&root, None);
+    let source = Source::new(&parent, None);
     let weak = Rc::downgrade(&source);
     let send = source.receiver();
     let path = path.to_path_buf();
@@ -73,16 +73,16 @@ pub(super) fn load_bytes(
     size: f32,
     mode: LoadResolution,
 ) -> ImageSource {
-    let Some(root) = Owner::app_root() else {
+    let Some((parent, root)) = Owner::app_scope() else {
         return ImageSource(None);
     };
     if bytes.as_ref().len() > MAX_INPUT_BYTES {
-        return ImageSource(Some(Source::new(&root, Some(Err(ImageError::TooLarge)))));
+        return ImageSource(Some(Source::new(&parent, Some(Err(ImageError::TooLarge)))));
     }
     let cache = app_cache(&root);
     let hash = cache.hash(bytes.as_ref());
     let bytes = bytes.into();
-    let source = Source::new(&root, None);
+    let source = Source::new(&parent, None);
     let weak = Rc::downgrade(&source);
     let send = source.receiver();
     let mut last = None;

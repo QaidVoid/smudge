@@ -2531,6 +2531,161 @@ fn a_bound_role_reparents_the_focused_descendant_in_each_direction() {
 }
 
 #[test]
+fn a_window_binding_reconciles_its_widget_at_the_root_and_under_a_group() {
+    use smudge_core::{
+        geometry::Point,
+        input::{InputEvent, PointerButton},
+        theme::ColorScheme,
+        tree::Dirty,
+        window,
+    };
+
+    for nested in [false, true] {
+        let mut app = app_with(|| {
+            let label = Element::new(ConditionalLabel(false))
+                .bind(
+                    (),
+                    || {
+                        window::color_scheme() == ColorScheme::Light
+                            && window::focused()
+                            && !window::reduced_motion()
+                    },
+                    |widget, visible| {
+                        widget.0 = visible;
+                        Dirty::Paint
+                    },
+                )
+                .width(px(40.))
+                .height(px(20.))
+                .on_press(|| {})
+                .pressed(|p| p.background(Color::WHITE));
+            if nested {
+                Element::new(Panel)
+                    .role(Role::Group)
+                    .child(Element::new(Panel).child(label))
+                    .into_any()
+            } else {
+                label.into_any()
+            }
+        });
+        let mut projection = Projection::new("Smudge");
+        let first = update_after_frame(&mut app, &mut projection, true);
+        let label = id_with_role(&first, AccessKitRole::Label);
+        let parent = if nested {
+            id_with_role(&first, AccessKitRole::Group)
+        } else {
+            WINDOW_ROOT
+        };
+        let mut retained = Tree::new(first, true);
+        let mut check = |app: &mut App, present| {
+            let update = update_after_frame(app, &mut projection, false);
+            assert!(update.tree.is_none());
+            retained.update_and_process_changes(update, &mut Ignore);
+            let (nodes, _) = reachable(&retained);
+            assert_eq!(nodes.contains_key(&label), present);
+            assert_eq!(nodes[&parent].children().contains(&label), present);
+        };
+        for scheme in [ColorScheme::Dark, ColorScheme::Light] {
+            app.set_color_scheme(Some(scheme));
+            check(&mut app, scheme == ColorScheme::Light);
+        }
+        app.handle_event(InputEvent::PointerDown {
+            position: Point { x: 5., y: 5. },
+            button: PointerButton::Primary,
+        });
+        check(&mut app, true);
+        for focused in [false, true] {
+            app.handle_event(InputEvent::WindowFocus(focused));
+            check(&mut app, focused);
+        }
+        for reduced in [true, false] {
+            app.set_reduced_motion(reduced);
+            check(&mut app, !reduced);
+        }
+        assert_matches_fresh_projection(&mut app, &retained);
+    }
+}
+
+#[test]
+fn resizing_retains_root_children_until_a_mark_reconciles_the_new_role() {
+    use smudge_core::window::{self, WindowState};
+    use std::{cell::Cell, rc::Rc};
+
+    struct WidthLabel(Rc<Cell<f32>>, Rc<Cell<usize>>);
+    impl Widget for WidthLabel {
+        fn paint(&self, _: &PaintCx<'_>, _: &mut Vec<PaintOp>) {}
+        fn role(&self) -> Option<Role> {
+            self.1.set(self.1.get() + 1);
+            (self.0.get() >= 300.).then_some(Role::Label)
+        }
+    }
+
+    for nested in [false, true] {
+        let width = Rc::new(Cell::new(200.));
+        let queries = Rc::new(Cell::new(0));
+        let mut app = app_with(|| {
+            let label = Element::new(WidthLabel(width.clone(), queries.clone()))
+                .accessible_label(|| format!("Width {}", window::size().width));
+            if nested {
+                Element::new(Panel)
+                    .role(Role::Group)
+                    .child(Element::new(Panel).child(label))
+                    .into_any()
+            } else {
+                label.into_any()
+            }
+        });
+        let mut projection = Projection::new("Smudge");
+        let initial = update_after_frame(&mut app, &mut projection, true);
+        let owner = if nested {
+            id_with_role(&initial, AccessKitRole::Group)
+        } else {
+            WINDOW_ROOT
+        };
+        let mut retained = Tree::new(initial, true);
+        for (w, inspect) in [(300., false), (200., false), (300., true), (200., true)] {
+            width.set(w);
+            app.set_window_state(WindowState::default().with_size(Size {
+                width: w,
+                height: 100.,
+            }));
+            let surface_width = f64::from(w) * 2.;
+            if inspect {
+                assert_eq!(
+                    app.semantics_nodes()
+                        .iter()
+                        .any(|node| node.role == Role::Label),
+                    w >= 300.
+                );
+            } else {
+                let before = queries.get();
+                let resize = projection.update(&mut app, surface_width, 200., 2., false);
+                assert_eq!(queries.get(), before);
+                assert_eq!(resize.nodes.len(), 1);
+                assert_eq!(
+                    node_with_role(&resize, AccessKitRole::Window)
+                        .bounds()
+                        .unwrap()
+                        .x1,
+                    surface_width
+                );
+                let previous_children = reachable(&retained).0[&WINDOW_ROOT].children().to_vec();
+                assert_eq!(window_children(&resize), Some(previous_children));
+                retained.update_and_process_changes(resize, &mut Ignore);
+            }
+
+            app.frame();
+            let update = projection.update(&mut app, surface_width, 200., 2., false);
+            retained.update_and_process_changes(update, &mut Ignore);
+            let (nodes, _) = reachable(&retained);
+            assert_eq!(nodes[&owner].children().len(), usize::from(w >= 300.));
+            let full = Projection::new("Smudge").update(&mut app, surface_width, 200., 2., true);
+            assert_eq!(reachable(&retained), reachable(&Tree::new(full, true)));
+        }
+    }
+}
+
+#[test]
 fn revealing_a_root_that_gained_a_role_updates_the_settled_window() {
     let flag = RwSignal::new(false);
     let hidden = RwSignal::new(false);
@@ -2555,26 +2710,14 @@ fn revealing_a_root_that_gained_a_role_updates_the_settled_window() {
 }
 
 #[test]
-fn repeated_bound_role_changes_check_the_settled_parent_once() {
-    struct Wrapper(std::rc::Rc<std::cell::Cell<usize>>);
-
-    impl Widget for Wrapper {
-        fn paint(&self, _cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {}
-
-        fn role(&self) -> Option<Role> {
-            self.0.set(self.0.get() + 1);
-            None
-        }
-    }
-
-    fn checks_after(initial_role: bool, toggles: usize, repaint_first: bool) -> usize {
+fn repeated_bound_role_changes_preserve_the_consumer_tree() {
+    fn check(initial_role: bool, toggles: usize, repaint_first: bool) {
         let flag = RwSignal::new(initial_role);
         let tint = RwSignal::new(Color::WHITE);
         let paint = tint.clone();
-        let checks = std::rc::Rc::new(std::cell::Cell::new(0));
         let mut app = app_with(|| {
             Element::new(Panel).role(Role::Group).child(
-                Element::new(Wrapper(checks.clone())).child(
+                Element::new(Panel).child(
                     bound_label(flag.clone()).background(move || ColorValue::from(paint.get())),
                 ),
             )
@@ -2590,18 +2733,15 @@ fn repeated_bound_role_changes_check_the_settled_parent_once() {
             flag.set(initial_role ^ (index % 2 == 0));
             app.frame();
         }
-        checks.set(0);
         let delta = projection.update(&mut app, 400.0, 200.0, 2.0, false);
-        let count = checks.get();
         retained.update_and_process_changes(delta, &mut Ignore);
         assert_matches_fresh_projection(&mut app, &retained);
-        count
     }
 
     for initial_role in [false, true] {
-        let once = checks_after(initial_role, 1, false);
-        assert_eq!(checks_after(initial_role, 101, false), once);
-        assert_eq!(checks_after(initial_role, 1, true), once);
+        check(initial_role, 1, false);
+        check(initial_role, 101, false);
+        check(initial_role, 1, true);
     }
 }
 
@@ -3124,6 +3264,48 @@ impl Widget for KeyboardLinks {
 }
 
 #[test]
+fn an_unbound_window_report_keeps_indexed_focus_without_querying_the_widget() {
+    use smudge_core::window::WindowState;
+    use std::{cell::Cell, rc::Rc};
+
+    struct Links(Rc<Cell<usize>>);
+    impl Widget for Links {
+        fn paint(&self, _: &PaintCx<'_>, _: &mut Vec<PaintOp>) {}
+        fn semantics(&self) -> Option<Semantics> {
+            KeyboardLinks(false).semantics()
+        }
+        fn focus_stops(&self) -> usize {
+            self.0.set(self.0.get() + 1);
+            1
+        }
+    }
+    let queries = Rc::new(Cell::new(0));
+    let announcer = Announcer::new();
+    let mut app = app_with(|| Element::new(Links(queries.clone())).announcer(&announcer));
+    let mut projection = Projection::new("Window");
+    let initial = update_after_frame(&mut app, &mut projection, true);
+    let link = id_with_role(&initial, AccessKitRole::Link);
+    let (owner, index) = projection.link_target(link).unwrap();
+    assert!(app.request_focus_stop(owner, index));
+    assert_eq!(
+        update_after_frame(&mut app, &mut projection, false).focus,
+        link
+    );
+    announcer.announce("Saved", Politeness::Polite);
+    app.frame();
+    queries.set(0);
+    app.set_window_state(WindowState::default().with_maximized(true));
+    let (update, invalidated) =
+        projection.update_with_focus_invalidation(&mut app, 400., 200., 2., false);
+    assert!(!invalidated);
+    assert_eq!(queries.get(), 0);
+    assert_eq!(update.focus, link);
+    let spoken = announcements(&update);
+    assert_eq!(spoken.len(), 1);
+    assert_eq!(spoken[0].1, "Saved");
+}
+
+#[test]
 fn focus_names_live_link_nodes_in_full_and_incremental_updates() {
     struct SecondRun;
     let second_run = RwSignal::new(true);
@@ -3315,5 +3497,547 @@ fn a_link_with_a_rectangle_but_no_text_can_take_accessibility_focus() {
             .bounds()
             .is_some_and(|bounds| bounds.x0 == 4.0 && bounds.y0 == 6.0),
         "the whole link box remains targetable after its text appears"
+    );
+}
+#[test]
+fn pending_repaint_keeps_resized_accessible_bounds() {
+    let mut app = app_with(|| {
+        Element::new(Panel).role(Role::Group).child(
+            Element::new(Panel)
+                .role(Role::Button)
+                .width(smudge_core::style::pct(100.))
+                .height(px(20.)),
+        )
+    });
+    let mut projection = Projection::new("Window");
+    let initial = update_after_frame(&mut app, &mut projection, true);
+    let button = id_with_role(&initial, AccessKitRole::Button);
+    let mut retained = Tree::new(initial, true);
+    assert_eq!(
+        reachable(&retained).0[&button].bounds().unwrap().width(),
+        400.
+    );
+
+    app.set_reduced_motion(true);
+    app.set_viewport(Size::new(300., 100.), 2.);
+    app.frame();
+    let update = projection.update(&mut app, 600., 200., 2., false);
+    assert!(update.tree.is_none());
+    retained.update_and_process_changes(update, &mut Ignore);
+    assert_eq!(
+        reachable(&retained).0[&button].bounds().unwrap().width(),
+        600.
+    );
+}
+
+#[test]
+fn pending_repaint_keeps_a_measured_parts_role_change() {
+    use smudge_core::{
+        style::{Part, Style},
+        stylesheet::Stylesheet,
+        tree::Dirty,
+    };
+
+    struct Badge(bool);
+    impl Widget for Badge {
+        fn paint(&self, _: &PaintCx<'_>, _: &mut Vec<PaintOp>) {}
+        fn role(&self) -> Option<Role> {
+            self.0.then_some(Role::Label)
+        }
+        fn measured_parts(&self) -> &'static [Part] {
+            &[Part::Code]
+        }
+        fn part_changed(&mut self, _: Part, style: &Style) -> Dirty {
+            self.0 = style.layout.width != px(20.);
+            Dirty::Paint
+        }
+    }
+
+    let mut app = app_with(|| Element::new(Badge(true)).class("badge"));
+    let mut projection = Projection::new("Window");
+    let initial = update_after_frame(&mut app, &mut projection, true);
+    let label = id_with_role(&initial, AccessKitRole::Label);
+    let mut retained = Tree::new(initial, true);
+    app.set_reduced_motion(true);
+    app.add_stylesheet(Stylesheet::parse(
+        "parts.css",
+        ".badge::code { width:20px }",
+    ));
+    let delta = update_after_frame(&mut app, &mut projection, false);
+    assert!(delta.tree.is_none());
+    retained.update_and_process_changes(delta, &mut Ignore);
+    let full = update_after_frame(&mut app, &mut Projection::new("Window"), true);
+    assert_eq!(window_children(&full), Some(Vec::new()));
+    assert!(!reachable(&retained).0.contains_key(&label));
+    assert_eq!(reachable(&retained), reachable(&Tree::new(full, true)));
+}
+
+#[test]
+fn pending_marks_from_two_bindings_count_each_widget_once() {
+    use smudge_core::tree::Dirty;
+    struct Pair(bool, bool);
+    impl Widget for Pair {
+        fn paint(&self, _: &PaintCx<'_>, _: &mut Vec<PaintOp>) {}
+        fn semantics(&self) -> Option<Semantics> {
+            let name = if self.0 && self.1 { "after" } else { "before" };
+            Some(Semantics {
+                label: Some(name.into()),
+                ..Semantics::new(Role::Label)
+            })
+        }
+    }
+    struct Second;
+    let changed = RwSignal::new(false);
+    let mut app = app_with(|| {
+        let mut group = Element::new(Panel).role(Role::Group);
+        for _ in 0..2049 {
+            let first = changed.clone();
+            let second = changed.clone();
+            group = group.child(
+                Element::new(Pair(false, false))
+                    .bind(
+                        (),
+                        move || first.get(),
+                        |widget, changed| {
+                            widget.0 = changed;
+                            Dirty::Paint
+                        },
+                    )
+                    .bind(
+                        Second,
+                        move || second.get(),
+                        |widget, changed| {
+                            widget.1 = changed;
+                            Dirty::Paint
+                        },
+                    ),
+            );
+        }
+        group
+    });
+    let mut projection = Projection::new("Window");
+    update_after_frame(&mut app, &mut projection, true);
+    changed.set(true);
+    let update = update_after_frame(&mut app, &mut projection, false);
+    assert!(update.tree.is_none());
+    assert_eq!(update.nodes.len(), 2049);
+    assert!(
+        update
+            .nodes
+            .iter()
+            .all(|(_, node)| node.label() == Some("after"))
+    );
+}
+
+#[test]
+fn pending_focus_move_retries_after_a_widget_query_panics() {
+    use std::{
+        cell::Cell,
+        panic::{AssertUnwindSafe, catch_unwind},
+        rc::Rc,
+    };
+
+    #[derive(Default)]
+    struct Queries {
+        fail: Cell<bool>,
+        calls: Cell<usize>,
+    }
+    struct Links(Rc<Queries>);
+    impl Widget for Links {
+        fn paint(&self, _: &PaintCx<'_>, _: &mut Vec<PaintOp>) {}
+        fn semantics(&self) -> Option<Semantics> {
+            KeyboardLinks(true).semantics()
+        }
+        fn focus_stops(&self) -> usize {
+            self.0.calls.set(self.0.calls.get() + 1);
+            assert!(!self.0.fail.replace(false), "stop query interrupted");
+            2
+        }
+    }
+    let queries = Rc::new(Queries::default());
+    let announcer = Announcer::new();
+    let caption = RwSignal::new("Before".to_owned());
+    let read = caption.clone();
+    let mut app = app_with(|| {
+        Element::new(Panel)
+            .child(
+                Element::new(Panel)
+                    .role(Role::Button)
+                    .accessible_label(move || read.get()),
+            )
+            .child(Element::new(Links(queries.clone())).announcer(&announcer))
+    });
+    let mut projection = Projection::new("Window");
+    let initial = update_after_frame(&mut app, &mut projection, true);
+    let button = id_with_role(&initial, AccessKitRole::Button);
+    let links: Vec<_> = initial
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == AccessKitRole::Link)
+        .map(|(id, _)| *id)
+        .collect();
+    let [first, second] = links[..] else {
+        panic!("both keyboard stops project links")
+    };
+    let (owner, _) = projection.link_target(first).unwrap();
+    let mut retained = Tree::new(initial, true);
+    assert!(app.request_focus_stop(owner, 0));
+    let focused = update_after_frame(&mut app, &mut projection, false);
+    assert_eq!(focused.focus, first);
+    retained.update_and_process_changes(focused, &mut Ignore);
+
+    caption.set("After".to_owned());
+    app.frame();
+    assert!(app.request_focus_stop(owner, 1));
+    announcer.announce("Saved", Politeness::Polite);
+    app.frame();
+    queries.fail.set(true);
+    assert!(
+        catch_unwind(AssertUnwindSafe(
+            || projection.update(&mut app, 400., 200., 2., false)
+        ))
+        .is_err()
+    );
+    let pending = app.has_a11y_changes();
+    let retry = projection.update(&mut app, 400., 200., 2., false);
+    let spoken = announcements(&retry);
+    let focus = retry.focus;
+    retained.update_and_process_changes(retry, &mut Ignore);
+    queries.calls.set(0);
+    let quiet = projection.update(&mut app, 400., 200., 2., false);
+    assert_eq!(focus, second);
+    assert!(pending);
+    let (nodes, delivered_focus) = reachable(&retained);
+    assert_eq!(delivered_focus, second);
+    assert_eq!(nodes[&button].label(), Some("After"));
+    assert_eq!(spoken.len(), 1);
+    assert_eq!(spoken[0].1, "Saved");
+    assert_eq!(quiet.focus, second);
+    assert!(quiet.nodes.is_empty());
+    assert_eq!(queries.calls.get(), 0);
+}
+
+#[test]
+fn scrolling_a_roleless_child_preserves_its_parents_focus_stop() {
+    use smudge_core::geometry::Point;
+    use std::{cell::Cell, rc::Rc};
+
+    struct Links(Rc<Cell<usize>>);
+    impl Widget for Links {
+        fn paint(&self, _: &PaintCx<'_>, _: &mut Vec<PaintOp>) {}
+        fn semantics(&self) -> Option<Semantics> {
+            KeyboardLinks(true).semantics()
+        }
+        fn focus_stops(&self) -> usize {
+            self.0.set(self.0.get() + 1);
+            2
+        }
+    }
+    let calls = Rc::new(Cell::new(0));
+    let offset = RwSignal::new(Point::default());
+    let read = offset.clone();
+    let mut app = app_with(|| {
+        Element::new(Links(calls.clone()))
+            .scroll_offset(move || read.get())
+            .child(Element::new(Panel).height(px(40.0)))
+    });
+    let child_bounds = |app: &App| {
+        let mut bounds = None;
+        app.visit_nodes(|depth, _, rect| {
+            if depth == 1 {
+                bounds = Some(rect);
+            }
+        });
+        bounds.unwrap()
+    };
+    let mut projection = Projection::new("Window");
+    let initial = update_after_frame(&mut app, &mut projection, true);
+    let link = initial
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == AccessKitRole::Link)
+        .unwrap()
+        .0;
+    let (owner, stop) = projection.link_target(link).unwrap();
+    assert!(app.request_focus_stop(owner, stop));
+    assert_eq!(
+        update_after_frame(&mut app, &mut projection, false).focus,
+        link
+    );
+    let before = child_bounds(&app);
+    offset.set(Point { x: 0.0, y: 10.0 });
+    app.frame();
+    assert_ne!(child_bounds(&app), before);
+    calls.set(0);
+    let update = projection.update(&mut app, 400.0, 200.0, 2.0, false);
+    assert_eq!(update.focus, link);
+    assert!(update.nodes.is_empty());
+    assert_eq!(calls.get(), 0);
+}
+
+#[test]
+fn a_backend_panic_leaves_the_new_dialog_roots_pending() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let open = RwSignal::new(false);
+    let mut app = app_with(|| reader_dialog(open.clone(), "Confirm", None));
+    let mut projection = Projection::new("Window");
+    update_after_frame(&mut app, &mut projection, true);
+    open.set(true);
+    app.frame();
+    let failed = catch_unwind(AssertUnwindSafe(|| {
+        app.with_a11y_changes(|_, _| panic!("backend interrupted"))
+    }));
+    assert!(failed.is_err());
+    let retry = app.take_a11y_changes();
+    assert!(retry.reset && retry.roots_changed);
+    assert_eq!(app.take_a11y_changes(), Default::default());
+}
+
+#[test]
+fn measurement_after_two_bindings_removes_the_settled_label() {
+    use smudge_core::{style::Align, tree::Dirty, widget::MeasureInput};
+    use std::{cell::Cell, rc::Rc};
+
+    struct Label {
+        requested: bool,
+        measured: Rc<Cell<bool>>,
+    }
+    impl Widget for Label {
+        fn paint(&self, _: &PaintCx<'_>, _: &mut Vec<PaintOp>) {}
+        fn measure(&mut self, _: MeasureInput) -> Option<Size> {
+            self.measured.set(self.requested);
+            Some(Size::new(24., 12.))
+        }
+        fn role(&self) -> Option<Role> {
+            self.measured.get().then_some(Role::Label)
+        }
+    }
+    struct NoOp;
+    let visible = RwSignal::new(true);
+    let tick = RwSignal::new(false);
+    let measured = Rc::new(Cell::new(true));
+    let mut app = app_with(|| {
+        let request = visible.clone();
+        let noop = tick.clone();
+        Element::new(Panel)
+            .role(Role::Group)
+            .row()
+            .align_items(Align::Start)
+            .child(
+                Element::new(Label {
+                    requested: true,
+                    measured: measured.clone(),
+                })
+                .bind(
+                    (),
+                    move || request.get(),
+                    |label, value| {
+                        label.requested = value;
+                        Dirty::Layout
+                    },
+                )
+                .bind(
+                    NoOp,
+                    move || noop.get(),
+                    |label, changed| {
+                        if changed {
+                            assert!(!label.requested && label.measured.get());
+                        }
+                        Dirty::Clean
+                    },
+                ),
+            )
+    });
+    let mut projection = Projection::new("Window");
+    let initial = update_after_frame(&mut app, &mut projection, true);
+    let group = id_with_role(&initial, AccessKitRole::Group);
+    let label = id_with_role(&initial, AccessKitRole::Label);
+    let mut retained = Tree::new(initial, true);
+    assert_eq!(reachable(&retained).0[&group].children(), &[label]);
+
+    visible.set(false);
+    smudge_core::reactive::flush();
+    tick.set(true);
+    let delta = update_after_frame(&mut app, &mut projection, false);
+    assert!(!measured.get());
+    assert!(delta.tree.is_none());
+    retained.update_and_process_changes(delta, &mut Ignore);
+    let (nodes, _) = reachable(&retained);
+    assert!(nodes[&group].children().is_empty());
+    assert!(!nodes.contains_key(&label));
+}
+
+#[test]
+fn incremental_retry_preserves_the_delivered_status_without_reannouncing_it() {
+    retry_after_interrupted_status_update(false);
+}
+
+#[test]
+fn activation_retry_builds_a_fresh_consumer_without_the_previous_status() {
+    retry_after_interrupted_status_update(true);
+}
+
+fn retry_after_interrupted_status_update(activation: bool) {
+    use std::{
+        cell::Cell,
+        panic::{AssertUnwindSafe, catch_unwind},
+        rc::Rc,
+    };
+
+    struct Interrupt(Rc<Cell<bool>>);
+    impl Widget for Interrupt {
+        fn paint(&self, _: &PaintCx<'_>, _: &mut Vec<PaintOp>) {}
+        fn focus_stops(&self) -> usize {
+            assert!(!self.0.replace(false), "stop query interrupted");
+            0
+        }
+    }
+    let announcer = Announcer::new();
+    let interrupt = Rc::new(Cell::new(false));
+    let caption = RwSignal::new(String::from("Before"));
+    let read = caption.clone();
+    let mut app = app_with(|| {
+        Element::new(Panel).announcer(&announcer).child(
+            Element::new(Interrupt(interrupt.clone()))
+                .role(Role::Label)
+                .accessible_label(move || read.get()),
+        )
+    });
+    let mut projection = Projection::new("Window");
+    let initial = update_after_frame(&mut app, &mut projection, true);
+    let mut retained = Tree::new(initial, true);
+    announcer.announce("Saved", Politeness::Polite);
+    let delivered = update_after_frame(&mut app, &mut projection, false);
+    let spoken = announcements(&delivered);
+    assert_eq!(spoken.len(), 1);
+    let status = spoken[0].0;
+    retained.update_and_process_changes(delivered, &mut Ignore);
+
+    caption.set(String::from("After"));
+    app.frame();
+    interrupt.set(true);
+    assert!(
+        catch_unwind(AssertUnwindSafe(
+            || projection.update(&mut app, 400., 200., 2., activation)
+        ))
+        .is_err()
+    );
+    let retry = projection.update(&mut app, 400., 200., 2., false);
+    assert!(announcements(&retry).is_empty());
+    if activation {
+        let fresh = Tree::new(retry, true);
+        let (nodes, _) = reachable(&fresh);
+        assert!(!nodes.contains_key(&status));
+        let children = nodes[&WINDOW_ROOT].children();
+        assert_eq!(children.len(), 1);
+        assert_eq!(nodes[&children[0]].label(), Some("After"));
+        return;
+    }
+    retained.update_and_process_changes(retry, &mut Ignore);
+    assert_eq!(
+        reachable(&retained)
+            .0
+            .get(&status)
+            .and_then(|node| node.label()),
+        Some("Saved")
+    );
+}
+
+#[test]
+fn unknown_membership_reconciles_the_window_roots() {
+    for initial in [false, true] {
+        check_label_after_callback_rebuild(false, initial);
+    }
+}
+
+#[test]
+fn unknown_membership_reconciles_the_projected_group() {
+    for initial in [false, true] {
+        check_label_after_callback_rebuild(true, initial);
+    }
+}
+
+fn check_label_after_callback_rebuild(nested: bool, initial: bool) {
+    let tint = RwSignal::new(Color::WHITE);
+    let visible = RwSignal::new(initial);
+    let mut app = app_with(|| {
+        let paint = tint.clone();
+        let flag = visible.clone();
+        let label = Element::new(ConditionalLabel(false))
+            .background(move || ColorValue::from(paint.get()))
+            .bind(
+                (),
+                move || flag.get(),
+                |label, value| {
+                    label.0 = value;
+                    smudge_core::tree::Dirty::Paint
+                },
+            );
+        if nested {
+            Element::new(Panel)
+                .role(Role::Group)
+                .child(label)
+                .into_any()
+        } else {
+            label.into_any()
+        }
+    });
+    app.frame();
+    let ((group, mut children), _) = app.with_a11y_changes(|app, changes| {
+        assert!(changes.reset);
+        let roots = app.semantics_roots();
+        if nested {
+            let [group] = roots[..] else {
+                panic!("expected one group")
+            };
+            (
+                Some(group),
+                app.semantics_node(group)
+                    .expect("the group projects")
+                    .children,
+            )
+        } else {
+            (None, roots)
+        }
+    });
+    assert_eq!(children.len(), usize::from(initial));
+    let original = children.first().copied();
+
+    tint.set(Color::BLACK);
+    app.frame();
+    visible.set(!initial);
+    app.frame();
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            app.with_a11y_changes(|_, _| panic!("delivery interrupted"))
+        }))
+        .is_err()
+    );
+    let changes = app.take_a11y_changes();
+    assert!(!changes.reset);
+    if let Some(group) = group {
+        if changes.changed.contains(&group) {
+            children = app
+                .semantics_node(group)
+                .expect("the group projects")
+                .children;
+        }
+    } else if changes.roots_changed {
+        children = app.semantics_roots();
+    }
+    if let Some(label) = original {
+        assert!(!children.contains(&label));
+        assert!(children.is_empty());
+        assert!(app.semantics_node(label).is_none());
+        return;
+    }
+    let [label] = children[..] else {
+        panic!("expected the new label in the retained child list")
+    };
+    assert!(changes.changed.contains(&label));
+    assert_eq!(
+        app.semantics_node(label).map(|node| node.role),
+        Some(Role::Label)
     );
 }

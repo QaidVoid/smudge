@@ -11,7 +11,7 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::rc::Rc;
 
 use slotmap::{Key, SlotMap, new_key_type};
@@ -24,7 +24,7 @@ use crate::geometry::{Color, Corners, Point, Rect, Size};
 use crate::paint::{ExternalTable, PaintOp};
 use crate::reactive::{Owner, RwSignal};
 use crate::semantics::{
-    A11yChanges, Checked, Role, Semantics, SemanticsNode, SortDirection, ValueRange,
+    A11yChanges, Announcement, Checked, Role, Semantics, SemanticsNode, SortDirection, ValueRange,
 };
 #[cfg(feature = "devtools")]
 use crate::style::Length;
@@ -190,6 +190,27 @@ impl ClipRetest {
     }
 }
 
+/// Accessibility work since this widget was first marked.
+struct PendingA11y {
+    /// Membership resolved for delivery in the current batch.
+    resolved: Option<bool>,
+    /// An unprojected widget can change its projected parent's bounds or children.
+    affects_parent: bool,
+}
+
+/// Clears a batch and keeps its storage. Removing sparse entries by ID
+/// avoids clearing a large table for a single mark after a full batch.
+fn clear_a11y_batch<V>(entries: &mut HashMap<WidgetId, V>, ids: &mut Vec<WidgetId>) {
+    if ids.len() < entries.capacity() / 4 {
+        for id in ids.drain(..) {
+            entries.remove(&id);
+        }
+    } else {
+        entries.clear();
+        ids.clear();
+    }
+}
+
 /// One widget and everything the frame needs to know about it.
 struct Node {
     /// The widget this node owns.
@@ -300,6 +321,8 @@ struct Node {
     /// The role the element's builders set for the accessibility projection,
     /// which overrides the role the widget reports.
     a11y_role: Option<Role>,
+    /// Membership in the last acknowledged accessibility update.
+    projected: Option<bool>,
     /// The accessible label the element's builders set, which overrides the
     /// label the widget reports.
     a11y_label: Option<String>,
@@ -356,6 +379,11 @@ struct Node {
 }
 
 impl Node {
+    /// Queries a mounted widget with its owner supplying app services.
+    fn with_widget<R>(&self, query: impl FnOnce(&dyn Widget) -> R) -> R {
+        self.owner.with(|| query(self.widget.as_ref()))
+    }
+
     fn arm_direction_clip_retest(&self) {
         let phase = match self.clip_retest.get() {
             ClipRetest::DirectionChanged | ClipRetest::EligibilityChanged => {
@@ -398,7 +426,7 @@ impl Node {
     /// Asks the widget for `input` and keeps its answer, replacing the
     /// oldest when [`MEASURES_KEPT`] are kept.
     fn measure_fresh(&mut self, input: MeasureInput) -> Option<Size> {
-        let size = self.widget.measure(input);
+        let size = self.owner.with(|| self.widget.measure(input));
         self.measures.retain(|(kept, _)| *kept != input);
         if self.measures.len() == MEASURES_KEPT {
             self.measures.remove(0);
@@ -452,6 +480,8 @@ impl Node {
     /// input, holds no focus, and is left out of the accessibility
     /// projection.
     fn withdrawn(&self) -> bool {
+        #[cfg(test)]
+        tests::PRESENCE_CHECKS.set(tests::PRESENCE_CHECKS.get() + 1);
         self.resolved.layout.hidden || self.exit.is_some()
     }
 
@@ -978,22 +1008,23 @@ pub(crate) struct WidgetTree {
     theme: Theme,
     scheme: ColorScheme,
     inherited_walk: Vec<WidgetId>,
-    scheme_override: Option<ColorScheme>,
-    scheme_system: Option<ColorScheme>,
+    /// The app’s preferred scheme, or `None` to follow the system.
+    pub(crate) scheme_override: Option<ColorScheme>,
+    /// The latest system scheme, or `None` when the platform has no preference.
+    pub(crate) scheme_system: Option<ColorScheme>,
     accent_system: Option<Color>,
     more_contrast: bool,
     /// The nodes whose projected accessibility state may have changed, in the
     /// order the changes arrived. Membership changes also invalidate the
     /// projected parent in the tree the reader receives.
     ///
-    /// Duplicates are allowed and removed when the changes are taken. When
-    /// the list outgrows [`A11Y_DIRTY_CAP`], it is cleared and
-    /// [`WidgetTree::a11y_reset`] is raised, which makes the next projection
-    /// rebuild from scratch instead.
+    /// Each widget enters once. More than [`A11Y_DIRTY_CAP`] distinct marks
+    /// request a full rebuild. The queue stays bounded until delivery.
     a11y_dirty: Vec<WidgetId>,
-    /// Dirty widgets whose projected parent must also be checked, whichever
-    /// change for the widget is consumed first.
-    a11y_membership: HashSet<WidgetId>,
+    /// One pending mark per queued widget, independent of its rendering work.
+    a11y_pending: HashMap<WidgetId, PendingA11y>,
+    /// Reused visibility results for ancestors visited in one batch of marks.
+    a11y_reachable: HashMap<WidgetId, bool>,
     /// Whether the next projection must be rebuilt from scratch.
     a11y_reset: bool,
     /// The top nodes a screen reader reached when the accessibility changes
@@ -1136,7 +1167,8 @@ impl WidgetTree {
             accent_system: None,
             more_contrast: false,
             a11y_dirty: Vec::new(),
-            a11y_membership: HashSet::new(),
+            a11y_pending: HashMap::new(),
+            a11y_reachable: HashMap::new(),
             a11y_reset: false,
             a11y_tops: Vec::new(),
             announcements: Vec::new(),
@@ -1296,7 +1328,7 @@ impl WidgetTree {
                 .child(),
             (None, None) => Owner::new(),
         };
-        widget.writing_direction_changed(direction);
+        owner.with(|| widget.writing_direction_changed(direction));
         owner.with(|| widget.text_changed(&text));
         let transition = style
             .paint
@@ -1335,6 +1367,7 @@ impl WidgetTree {
             cursor: None,
             handlers: Handlers::default(),
             a11y_role: None,
+            projected: None,
             a11y_label: None,
             a11y_checked: None,
             a11y_extra: None,
@@ -1651,8 +1684,6 @@ impl WidgetTree {
         self.settled_eligibility_clips.clear();
         self.hover_retarget = HoverRetarget::None;
         self.pending_press_hover = None;
-        self.a11y_dirty.clear();
-        self.a11y_membership.clear();
         self.a11y_reset = true;
     }
 
@@ -1787,7 +1818,7 @@ impl WidgetTree {
         if !same_parent {
             self.refresh_writing_direction(id);
             self.styles_changed(cascade::StyleChange::Ancestry(id));
-            if self.nodes[id].widget.uses_parent_text_color() {
+            if self.nodes[id].with_widget(Widget::uses_parent_text_color) {
                 self.mark(id, Dirty::Paint);
             }
         }
@@ -1991,7 +2022,7 @@ impl WidgetTree {
         self.set_style_environment();
         let ids: Vec<WidgetId> = self.nodes.keys().collect();
         for id in ids {
-            self.mark(id, Dirty::Paint);
+            self.mark_render(id, Dirty::Paint);
         }
     }
 
@@ -2129,9 +2160,7 @@ impl WidgetTree {
     /// Raises the node's dirty flag to `dirty` and queues it for painting the
     /// first time it leaves [`Dirty::Clean`].
     ///
-    /// The node is queued for the accessibility projection too when the
-    /// projection could show the change: on a layout change, and on a
-    /// repaint of a node the projection shows.
+    /// Paint and layout changes independently mark the widget for accessibility.
     ///
     /// Marking the node for layout also invalidates the size the layout engine
     /// cached for it and its ancestors, because a widget can change what it
@@ -2139,17 +2168,18 @@ impl WidgetTree {
     ///
     /// A stale id does nothing.
     pub(crate) fn mark(&mut self, id: WidgetId, dirty: Dirty) {
-        if self.mark_render(id, dirty) && (dirty == Dirty::Layout || self.has_role(id)) {
-            self.push_a11y(id);
+        if dirty != Dirty::Clean {
+            self.mark_render(id, dirty);
+            self.mark_a11y(id, dirty == Dirty::Layout);
         }
     }
 
-    fn mark_render(&mut self, id: WidgetId, dirty: Dirty) -> bool {
+    fn mark_render(&mut self, id: WidgetId, dirty: Dirty) {
         let Some(node) = self.nodes.get_mut(id) else {
-            return false;
+            return;
         };
         if node.dirty >= dirty {
-            return false;
+            return;
         }
         if node.dirty == Dirty::Clean {
             self.paint_queue.push(id);
@@ -2162,26 +2192,21 @@ impl WidgetTree {
                 .mark_dirty(node.taffy)
                 .expect("every widget node has a live layout node");
         }
-        true
     }
 
     /// Returns whether the element or widget supplies a role, regardless of visibility.
     pub(crate) fn has_role(&self, id: WidgetId) -> bool {
-        self.nodes.get(id).and_then(Self::effective_role).is_some()
+        self.nodes.get(id).and_then(Self::query_role).is_some()
     }
 
     /// Marks the rendering work requested by a widget binding. A departing
     /// node resolves to its projected parent when changes are taken. A new
     /// member needs both its own description and its parent's child list.
     pub(crate) fn mark_bound_widget(&mut self, id: WidgetId, dirty: Dirty, was_projected: bool) {
-        let projected = self.has_role(id);
-        let raised = self.mark_render(id, dirty);
-        if was_projected != projected {
-            if self.a11y_membership.insert(id) {
-                self.push_a11y(id);
-            }
-        } else if raised && (dirty == Dirty::Layout || projected) {
+        if dirty == Dirty::Clean && was_projected != Self::query_role(&self.nodes[id]).is_some() {
             self.push_a11y(id);
+        } else {
+            self.mark(id, dirty);
         }
     }
 
@@ -2214,15 +2239,26 @@ impl WidgetTree {
 
     fn refresh_writing_direction(&mut self, id: WidgetId) {
         let inherited = self.inherited_direction(self.nodes[id].parent);
-        if !self.refresh_direction_branch(id, inherited) {
-            return;
+        let mut changed = std::mem::take(&mut self.walk);
+        if self.refresh_direction_branch(id, inherited, &mut changed) {
+            self.refresh_overlay_directions(id, &mut changed);
         }
-        self.refresh_overlay_directions(id);
+        for &id in &changed {
+            let node = &mut self.nodes[id];
+            node.owner.with(|| {
+                node.widget
+                    .writing_direction_changed(node.resolved_direction)
+            });
+        }
+        for id in changed.drain(..) {
+            self.styles_changed(cascade::StyleChange::Direction(id));
+        }
+        self.walk = changed;
     }
 
     /// Resolves each affected overlay independently of the others. Paint
     /// order need not visit an overlay before an overlay it hosts.
-    fn refresh_overlay_directions(&mut self, changed: WidgetId) {
+    fn refresh_overlay_directions(&mut self, changed: WidgetId, updates: &mut Vec<WidgetId>) {
         for i in 0..self.overlays.len() {
             let root = self.overlays[i].root;
             if root == changed || !self.is_within(root, changed) {
@@ -2238,21 +2274,30 @@ impl WidgetTree {
                 }
                 ancestor = node.parent;
             }
-            self.refresh_direction_branch(root, inherited);
+            self.refresh_direction_branch(root, inherited, updates);
         }
     }
 
     /// Updates an ordinary subtree, skipping branches that keep their
     /// current effective direction. Overlay roots are handled separately.
-    fn refresh_direction_branch(&mut self, root: WidgetId, inherited: WritingDirection) -> bool {
+    fn refresh_direction_branch(
+        &mut self,
+        root: WidgetId,
+        inherited: WritingDirection,
+        updates: &mut Vec<WidgetId>,
+    ) -> bool {
         if !self.resolve_direction(root, inherited) {
             return false;
         }
-        self.walk.extend(self.nodes[root].children.iter().copied());
-        while let Some(id) = self.walk.pop() {
+        updates.push(root);
+        self.inherited_walk
+            .extend(self.nodes[root].children.iter().copied());
+        while let Some(id) = self.inherited_walk.pop() {
             let inherited = self.inherited_direction(self.nodes[id].parent);
             if self.resolve_direction(id, inherited) {
-                self.walk.extend(self.nodes[id].children.iter().copied());
+                updates.push(id);
+                self.inherited_walk
+                    .extend(self.nodes[id].children.iter().copied());
             }
         }
         true
@@ -2266,8 +2311,6 @@ impl WidgetTree {
         }
         node.arm_direction_clip_retest();
         node.resolved_direction = resolved;
-        node.widget.writing_direction_changed(resolved);
-        self.styles_changed(cascade::StyleChange::Direction(id));
         self.sync_layout_style(id);
         true
     }
@@ -2726,7 +2769,7 @@ impl WidgetTree {
             .and_then(|node| node.children.get(i))
             .copied()
         {
-            if self.nodes[child].widget.uses_parent_text_color() {
+            if self.nodes[child].with_widget(Widget::uses_parent_text_color) {
                 self.mark(child, Dirty::Paint);
             }
             i += 1;
@@ -2739,27 +2782,14 @@ impl WidgetTree {
             .map_or(&self.theme, |node| &node.theme)
     }
 
-    pub(crate) fn set_color_scheme(&mut self, scheme: Option<ColorScheme>) -> ColorScheme {
-        self.scheme_override = scheme;
-        self.refresh_color_scheme()
-    }
-
-    pub(crate) fn set_system_color_scheme(&mut self, scheme: Option<ColorScheme>) -> ColorScheme {
-        self.scheme_system = scheme;
-        self.refresh_color_scheme()
-    }
-
-    fn refresh_color_scheme(&mut self) -> ColorScheme {
-        let scheme = self
-            .scheme_override
-            .or(self.scheme_system)
-            .unwrap_or(ColorScheme::Light);
+    /// Applies the effective scheme after the app override and system preference
+    /// have been resolved. A change refreshes the palette and media environment.
+    pub(crate) fn set_color_scheme(&mut self, scheme: ColorScheme) {
         if self.scheme != scheme {
             self.scheme = scheme;
             self.refresh_palette();
             self.set_style_environment();
         }
-        scheme
     }
 
     pub(crate) fn set_system_accent(&mut self, accent: Option<Color>) {
@@ -2857,68 +2887,157 @@ impl WidgetTree {
     }
 
     /// Returns whether any projected accessibility state may have changed
-    /// since the last [`WidgetTree::take_a11y_changes`].
+    /// since the last successful accessibility update.
     pub(crate) fn has_a11y_changes(&self) -> bool {
         self.a11y_reset || !self.a11y_dirty.is_empty() || !self.announcements.is_empty()
     }
 
-    /// Takes the projected nodes that changed since the last call.
-    ///
-    /// A change to an unprojected node changes the child list of its nearest
-    /// projected ancestor, so it is reported as that ancestor, or as
-    /// [`A11yChanges::roots_changed`] when no ancestor projects. Stale ids,
-    /// ids that became hidden, and duplicates drop out. When the change queue
-    /// overflowed since the last call, `reset` is set and the changed list is
-    /// empty.
-    pub(crate) fn take_a11y_changes(&mut self) -> A11yChanges {
+    /// Resolves the pending marks without acknowledging them. A change in
+    /// reachable roots is committed along with the marks after delivery.
+    pub(crate) fn pending_a11y_changes(&mut self) -> (A11yChanges, Option<Vec<WidgetId>>) {
         let mut changes = A11yChanges {
-            reset: std::mem::take(&mut self.a11y_reset),
-            announcements: std::mem::take(&mut self.announcements)
-                .into_iter()
-                .map(|pending| pending.announcement)
-                .collect(),
+            reset: self.a11y_reset,
             ..A11yChanges::default()
         };
-        let dirty = std::mem::take(&mut self.a11y_dirty);
-        let mut memberships = std::mem::take(&mut self.a11y_membership);
+        let mut new_tops = None;
         if !self.a11y_tops().eq(self.a11y_tops.iter().copied()) {
             // A dialog opening or closing moves where the reader's reach
             // starts. What it hid comes back with nodes the projection
             // forgot, and what it now hides drops out, so the projection
             // builds everything anew. Overlays opening or closing above the
             // same start only change the roots.
-            if self.a11y_tops().next() != self.a11y_tops.first().copied() {
-                changes.reset = true;
-            }
             let tops: Vec<WidgetId> = self.a11y_tops().collect();
-            self.a11y_tops = tops;
+            changes.reset |= tops.first() != self.a11y_tops.first();
+            new_tops = Some(tops);
             changes.roots_changed = true;
         }
-        if changes.reset {
-            return changes;
+        if changes.reset || self.a11y_dirty.is_empty() {
+            return (changes, new_tops);
         }
+        let tops = new_tops.as_deref().unwrap_or(&self.a11y_tops);
+        let single = self.a11y_dirty.len() == 1;
+        let mut reachable = std::mem::take(&mut self.a11y_reachable);
+        let mut visited = std::mem::take(&mut self.walk);
         let mut seen = HashSet::new();
-        for id in dirty {
-            let membership_changed = memberships.remove(&id);
-            let first = seen.insert(id);
-            if (!first && !membership_changed)
-                || !self.is_present(id)
-                || !self.a11y_tops.contains(&self.a11y_top_of(id))
-            {
+        let mut emit = |id| {
+            if single || seen.insert(id) {
+                changes.changed.push(id);
+            }
+        };
+        for &id in &self.a11y_dirty {
+            let visible = if single {
+                self.is_present(id) && tops.contains(&self.a11y_top_of(id))
+            } else {
+                self.batch_reachable(id, tops, &mut reachable, &mut visited)
+            };
+            let mark = self
+                .a11y_pending
+                .get_mut(&id)
+                .expect("each queued id has a mark");
+            if !visible {
+                mark.resolved = None;
                 continue;
             }
-            if first && self.has_role(id) {
-                changes.changed.push(id);
-                if !membership_changed {
+            let node = &self.nodes[id];
+            let projected = Self::query_role(node).is_some();
+            mark.resolved = Some(projected);
+            if projected {
+                emit(id);
+                if node.projected == Some(true) {
                     continue;
                 }
+            } else if node.projected == Some(false) && !mark.affects_parent {
+                continue;
             }
             match self.nearest_projected_ancestor(id) {
-                Some(parent) if seen.insert(parent) => changes.changed.push(parent),
-                Some(_) => {}
+                Some(parent) => emit(parent),
                 None => changes.roots_changed = true,
             }
         }
+        clear_a11y_batch(&mut reachable, &mut visited);
+        self.a11y_reachable = reachable;
+        self.walk = visited;
+        (changes, new_tops)
+    }
+
+    /// Shares visibility results across the marked paths. Checking each path
+    /// separately took 262,144 ancestor visits for 512 nested paint marks.
+    /// Each overlay is a separate layout root. Only a visited layout root
+    /// needs its layer and host visibility checked against the accessible tops.
+    fn batch_reachable(
+        &self,
+        id: WidgetId,
+        tops: &[WidgetId],
+        reachable: &mut HashMap<WidgetId, bool>,
+        visited: &mut Vec<WidgetId>,
+    ) -> bool {
+        let start = visited.len();
+        let mut current = id;
+        let visible = loop {
+            if let Some(&visible) = reachable.get(&current) {
+                break visible;
+            }
+            visited.push(current);
+            let Some(node) = self.nodes.get(current) else {
+                break false;
+            };
+            let Some(parent) = node
+                .parent
+                .filter(|_| self.taffy.parent(node.taffy).is_some())
+            else {
+                break tops.contains(&current);
+            };
+            if node.withdrawn() {
+                break false;
+            }
+            current = parent;
+        };
+        for &id in &visited[start..] {
+            reachable.insert(id, visible);
+        }
+        visible
+    }
+
+    /// Acknowledges a successfully resolved update, including stale widget ids.
+    pub(crate) fn finish_a11y_changes(
+        &mut self,
+        new_tops: Option<Vec<WidgetId>>,
+        reset: bool,
+        full: Option<&[SemanticsNode]>,
+    ) -> Vec<Announcement> {
+        if reset || full.is_some() {
+            for node in self.nodes.values_mut() {
+                node.projected = full.map(|_| false);
+            }
+            if let Some(members) = full {
+                for member in members {
+                    if let Some(node) = self.nodes.get_mut(member.id) {
+                        node.projected = Some(true);
+                    }
+                }
+            }
+        } else {
+            for &id in &self.a11y_dirty {
+                if let Some(node) = self.nodes.get_mut(id) {
+                    node.projected = self.a11y_pending[&id].resolved;
+                }
+            }
+        }
+        if let Some(tops) = new_tops {
+            self.a11y_tops = tops;
+        }
+        clear_a11y_batch(&mut self.a11y_pending, &mut self.a11y_dirty);
+        self.a11y_reset = false;
+        std::mem::take(&mut self.announcements)
+            .into_iter()
+            .map(|pending| pending.announcement)
+            .collect()
+    }
+
+    /// Takes the current set of changes for an ID-only consumer.
+    pub(crate) fn take_a11y_changes(&mut self) -> A11yChanges {
+        let (mut changes, tops) = self.pending_a11y_changes();
+        changes.announcements = self.finish_a11y_changes(tops, changes.reset, None);
         changes
     }
 
@@ -2940,18 +3059,31 @@ impl WidgetTree {
 
     /// Records that the projected state of `id` may have changed.
     ///
-    /// Changes queue freely and are deduplicated when taken. A queue that
-    /// outgrows [`A11Y_DIRTY_CAP`] is dropped and the next projection
-    /// rebuilds from scratch, which is cheaper than replaying thousands of
-    /// one-node updates.
+    /// Structural changes to an unprojected widget can affect its projected parent.
     pub(crate) fn push_a11y(&mut self, id: WidgetId) {
-        if self.a11y_dirty.len() >= A11Y_DIRTY_CAP {
-            self.a11y_dirty.clear();
-            self.a11y_membership.clear();
-            self.a11y_reset = true;
+        self.mark_a11y(id, true);
+    }
+
+    fn mark_a11y(&mut self, id: WidgetId, affects_parent: bool) {
+        if self.a11y_reset || !self.nodes.contains_key(id) {
             return;
         }
-        self.a11y_dirty.push(id);
+        match self.a11y_pending.entry(id) {
+            Entry::Occupied(mut entry) => {
+                entry.get_mut().affects_parent |= affects_parent;
+            }
+            Entry::Vacant(entry) => {
+                if self.a11y_dirty.len() == A11Y_DIRTY_CAP {
+                    self.a11y_reset = true;
+                    return;
+                }
+                entry.insert(PendingA11y {
+                    resolved: None,
+                    affects_parent,
+                });
+                self.a11y_dirty.push(id);
+            }
+        }
     }
 
     /// Queues `messages`, which the announcer attached to `id` took, for the
@@ -3344,7 +3476,7 @@ impl WidgetTree {
             if node.withdrawn() {
                 continue;
             }
-            if Self::effective_role(node).is_some() {
+            if Self::query_role(node).is_some() {
                 roots.push(top);
             } else {
                 self.collect_projected_children(top, &mut roots);
@@ -3357,21 +3489,21 @@ impl WidgetTree {
     /// hidden, no dialog hides it, and it reports a role. Builds no
     /// description.
     pub(crate) fn is_projected(&self, id: WidgetId) -> bool {
-        self.reachable_role(id).is_some()
+        self.reachable_node(id).and_then(Self::query_role).is_some()
     }
 
-    fn reachable_role(&self, id: WidgetId) -> Option<(&Node, Role)> {
+    fn reachable_node(&self, id: WidgetId) -> Option<&Node> {
         if !self.is_present(id) || !self.within_reach(id) {
             return None;
         }
-        let node = self.nodes.get(id)?;
-        Some((node, Self::effective_role(node)?))
+        self.nodes.get(id)
     }
 
     /// Projects one reachable node with the children the projection gives
     /// it. Returns [`None`] when [`Self::is_projected`] is false.
     pub(crate) fn semantics_node(&self, id: WidgetId) -> Option<SemanticsNode> {
-        let (node, role) = self.reachable_role(id)?;
+        let node = self.reachable_node(id)?;
+        let role = Self::query_role(node)?;
         let parent = self.nearest_projected_ancestor(id);
         let mut out = Self::project_node(id, node, role, parent);
         self.collect_projected_children(id, &mut out.children);
@@ -3385,8 +3517,10 @@ impl WidgetTree {
         // the main tree, as the projection walks it.
         let mut next = self.pointer_parent(id);
         while let Some(current) = next {
+            #[cfg(test)]
+            tests::PROJECTED_PARENT_VISITS.set(tests::PROJECTED_PARENT_VISITS.get() + 1);
             let node = self.nodes.get(current)?;
-            if !node.withdrawn() && Self::effective_role(node).is_some() {
+            if !node.withdrawn() && Self::query_role(node).is_some() {
                 return Some(current);
             }
             next = self.pointer_parent(current);
@@ -3409,7 +3543,7 @@ impl WidgetTree {
         if node.withdrawn() {
             return;
         }
-        let Some(role) = Self::effective_role(node) else {
+        let Some(role) = Self::query_role(node) else {
             for &child in &node.children {
                 self.project_from(child, projected_parent, nodes, index_of);
             }
@@ -3437,8 +3571,7 @@ impl WidgetTree {
     ) -> SemanticsNode {
         // The widget builds its description, value included, once per
         // projection, since a text widget copies its whole text into it.
-        let widget: &dyn Widget = node.widget.as_ref();
-        let semantics = widget.semantics();
+        let semantics = node.with_widget(Widget::semantics);
         let semantics = semantics.unwrap_or_else(|| Semantics::new(role));
         let Semantics {
             label,
@@ -3531,7 +3664,7 @@ impl WidgetTree {
             if child_node.withdrawn() {
                 continue;
             }
-            if Self::effective_role(child_node).is_some() {
+            if Self::query_role(child_node).is_some() {
                 out.push(child);
             } else {
                 self.collect_projected_children(child, out);
@@ -3539,13 +3672,8 @@ impl WidgetTree {
         }
     }
 
-    /// Returns the role the projection reports for the node: the one its
-    /// element set, else the one its widget reports.
-    fn effective_role(node: &Node) -> Option<Role> {
-        node.a11y_role.or_else(|| {
-            let widget: &dyn Widget = node.widget.as_ref();
-            widget.role()
-        })
+    fn query_role(node: &Node) -> Option<Role> {
+        node.a11y_role.or_else(|| node.with_widget(Widget::role))
     }
 
     /// Panics unless the layout engine's tree and the node store describe the

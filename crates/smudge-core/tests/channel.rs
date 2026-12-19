@@ -484,7 +484,35 @@ fn a_saved_root_keeps_its_channel_across_remount_until_the_app_drops() {
     app.frame();
     assert_eq!(*log.borrow(), ["first", "message"]);
     tx.send(payload.clone()).unwrap();
-    drop(app);
+    let outer = Owner::root();
+    struct TickCapture(Owner, Rc<Cell<bool>>);
+
+    impl Drop for TickCapture {
+        fn drop(&mut self) {
+            self.1.set(self.0.with(|| Owner::app_scope().is_none()));
+        }
+    }
+
+    let withdrawn = Rc::new(Cell::new(false));
+    let capture = TickCapture(root.clone(), withdrawn.clone());
+    app.set_tick(move |_| {
+        let _ = &capture;
+    });
+    let saved = root.clone();
+    let late = tx.clone();
+    let pending = payload.clone();
+    outer.with(|| {
+        Owner::on_cleanup(move || {
+            drop(app);
+            saved.with(|| {
+                assert!(Owner::current().is_some());
+                assert!(Owner::app_scope().is_none());
+            });
+            late.send(pending).unwrap();
+        })
+    });
+    outer.cleanup();
+    assert!(withdrawn.get());
     assert_eq!(Rc::strong_count(&wake_capture), 1);
     assert_eq!(Arc::strong_count(&payload), 1);
     assert!(matches!(tx.send(payload), Err(Closed { .. })));

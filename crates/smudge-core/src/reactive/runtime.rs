@@ -40,6 +40,9 @@ const MAX_RUNS_PER_FLUSH: u32 = 16;
 /// Every effect records the scope it was created under, so a write wakes the
 /// redraw request of the app whose tree it belongs to and not another app's.
 pub(crate) struct Scope {
+    /// The live app root shared by this owner tree. Looking it up through
+    /// the scope keeps a window read constant-time at every widget depth.
+    pub(crate) app_root: RefCell<Weak<OwnerData>>,
     /// The callback that the first wake between flushes runs.
     pub(crate) wake: RefCell<Option<Rc<dyn Fn()>>>,
     /// Whether the tree already requested the redraw that will serve its effects.
@@ -56,6 +59,7 @@ impl Scope {
     /// Creates an empty scope.
     pub(crate) fn new() -> Scope {
         Scope {
+            app_root: RefCell::new(Weak::new()),
             wake: RefCell::new(None),
             woken: Cell::new(false),
             quiet: Cell::new(false),
@@ -446,9 +450,7 @@ pub(crate) enum Node {
         /// Bumped when a recomputation changes the value.
         version: u32,
         published_by: Trigger,
-        /// The owner that was current when the memo was created. Only
-        /// [`observer_owner`] reads it; a recomputation does not make it
-        /// current.
+        /// The creation owner used for app services during recomputation.
         owner: Option<Weak<OwnerData>>,
     },
     /// A function that reruns when a source it read changes.
@@ -469,9 +471,7 @@ pub(crate) enum Node {
         generation: u64,
         /// The root scope a wake of this effect reports to.
         scope: Rc<Scope>,
-        /// The owner that was current when the effect was created. Only
-        /// [`observer_owner`] reads it; a rerun does not make it current, so
-        /// what a rerun creates is not adopted by it.
+        /// The creation owner used for app services during the effect's run.
         owner: Option<Weak<OwnerData>>,
     },
 }
@@ -632,8 +632,7 @@ pub(crate) struct Runtime {
     pending_wakes: Vec<Option<Rc<Scope>>>,
     /// How many flushes this thread has started.
     generation: u64,
-    /// The owner that `Owner::new` and the context functions see.
-    current: Weak<OwnerData>,
+    context: ExecutionContext,
     /// The scope of nodes and owners created with no current owner.
     default_scope: Rc<Scope>,
     /// What the devtools record of the graph.
@@ -672,12 +671,8 @@ thread_local! {
         const { RefCell::new(std::mem::ManuallyDrop::new(None)) };
     /// The runtime of this thread.
     static RUNTIME: RefCell<Runtime> = RefCell::new(Runtime::new());
-    /// The effect or memo whose run tracks reads right now.
-    static OBSERVER: Cell<Option<NodeId>> = const { Cell::new(None) };
-    /// Whether an unscoped owner selection may need restoring between messages.
+    /// A channel batch checks its receiver again after an unscoped owner selection.
     static OWNER_SELECTED: Cell<bool> = const { Cell::new(false) };
-    /// Whether an entered application supplies services for the current reader.
-    static IN_APP_ENTRY: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Runs `f` with the thread's runtime.
@@ -716,7 +711,10 @@ pub(crate) fn current_owner() -> Option<Rc<OwnerData>> {
 /// Makes `owner` the current one, until another replaces it.
 #[inline(never)]
 pub(crate) fn set_current(owner: &Rc<OwnerData>) {
-    with_runtime(|runtime| runtime.set_current(owner));
+    with_runtime(|runtime| {
+        runtime.context.current = Rc::downgrade(owner);
+        runtime.context.service_reader = None;
+    });
     OWNER_SELECTED.set(true);
 }
 
@@ -773,17 +771,32 @@ pub(crate) fn trace_defined(id: NodeId, at: &'static std::panic::Location<'stati
 #[cfg(feature = "devtools")]
 #[inline(never)]
 pub(crate) fn notify_written(id: NodeId, at: &'static std::panic::Location<'static>) {
-    let wakes = with_runtime(|runtime| {
-        runtime.trace.writing = Some(trace::Wake {
-            source: id,
-            written_at: at,
-        });
-        runtime.trace.last_write = Some(at);
+    fire_wakes(mark_written(id, at));
+}
+
+/// Invalidates readers and records the write site for devtools. The caller
+/// delivers the returned wakes after releasing any borrowed state.
+#[inline(never)]
+pub(super) fn mark_written(
+    id: NodeId,
+    #[cfg(feature = "devtools")] at: &'static std::panic::Location<'static>,
+) -> Wakes {
+    with_runtime(|runtime| {
+        #[cfg(feature = "devtools")]
+        {
+            runtime.trace.writing = Some(trace::Wake {
+                source: id,
+                written_at: at,
+            });
+            runtime.trace.last_write = Some(at);
+        }
         let wakes = runtime.notify(id);
-        runtime.trace.writing = None;
+        #[cfg(feature = "devtools")]
+        {
+            runtime.trace.writing = None;
+        }
         wakes
-    });
-    fire_wakes(wakes);
+    })
 }
 
 /// Returns what the inspector shows of each effect `owner` holds.
@@ -844,7 +857,7 @@ impl Runtime {
             woken: Vec::new(),
             pending_wakes: Vec::new(),
             generation: 0,
-            current: Weak::default(),
+            context: ExecutionContext::default(),
             default_scope: Rc::new(Scope::new()),
             #[cfg(feature = "devtools")]
             trace: trace::Trace::default(),
@@ -868,13 +881,10 @@ impl Runtime {
 
     /// Returns the current owner, when one is set and still alive.
     pub(crate) fn current_owner(&self) -> Option<Rc<OwnerData>> {
-        self.current.upgrade().filter(|owner| !owner.cleaned.get())
-    }
-
-    /// Replaces the current owner. The previous one is restored by
-    /// [`CurrentOwnerGuard`] when a `with` block ends.
-    pub(crate) fn set_current(&mut self, owner: &Rc<OwnerData>) {
-        self.current = Rc::downgrade(owner);
+        self.context
+            .current
+            .upgrade()
+            .filter(|owner| !owner.cleaned.get())
     }
 
     /// Returns the scope new nodes and owners belong to: the current owner's
@@ -893,18 +903,6 @@ impl Runtime {
             Some(parent) => Rc::clone(&parent.scope),
             None => Rc::new(Scope::new()),
         }
-    }
-
-    /// Enters a scope and remembers the caller if it is still live.
-    fn enter_owner(&mut self, owner: Weak<OwnerData>) -> Option<Weak<OwnerData>> {
-        let previous = self.current_owner().map(|current| Rc::downgrade(&current));
-        self.current = owner;
-        previous
-    }
-
-    /// Restores the current owner that a `with` block replaced.
-    pub(crate) fn restore_current_owner(&mut self, previous: Option<Weak<OwnerData>>) {
-        self.current = previous.unwrap_or_default();
     }
 
     /// Registers a fresh node under the current owner, if there is one.
@@ -1428,160 +1426,55 @@ impl Runtime {
     }
 }
 
-/// Guards the observer while a memo or an effect runs, restoring the previous
-/// one even when the body unwinds.
-struct ObserverGuard {
-    previous: Option<NodeId>,
-    in_app_entry: bool,
+/// The scoped construction owner, tracked reader and reader supplying app services.
+#[derive(Default)]
+struct ExecutionContext {
+    current: Weak<OwnerData>,
+    reader: Option<NodeId>,
+    service_reader: Option<NodeId>,
 }
 
-impl ObserverGuard {
-    /// Makes `observer` the node that reads are tracked into.
-    fn enter(observer: Option<NodeId>) -> ObserverGuard {
-        let previous = OBSERVER.with(|cell| cell.replace(observer));
-        ObserverGuard {
-            previous,
-            in_app_entry: IN_APP_ENTRY.replace(false),
-        }
-    }
-}
+/// Restores all three selections together on return or unwind.
+pub(crate) struct ContextGuard(ExecutionContext);
 
-impl Drop for ObserverGuard {
-    fn drop(&mut self) {
-        OBSERVER.with(|cell| cell.replace(self.previous));
-        IN_APP_ENTRY.set(self.in_app_entry);
-    }
-}
-
-/// Keeps a caller's effect tracking reads while the entered application
-/// supplies the owner for service registration. Readers started inside the
-/// application continue to use their own creation owners.
-pub(crate) struct AppEntry(bool);
-
-impl AppEntry {
-    #[inline(never)]
-    pub(crate) fn enter() -> Self {
-        Self(IN_APP_ENTRY.replace(true))
-    }
-}
-
-impl Drop for AppEntry {
-    #[inline(never)]
-    fn drop(&mut self) {
-        IN_APP_ENTRY.set(self.0);
-    }
-}
-
-fn service_observer() -> Option<NodeId> {
-    if IN_APP_ENTRY.get() {
-        None
-    } else {
-        OBSERVER.get()
-    }
-}
-
-/// Restores the calling owner's scope and application services after dispatch.
-pub(crate) struct CallbackContext {
-    previous: Option<Weak<OwnerData>>,
-    in_app_entry: bool,
-}
-
-impl CallbackContext {
-    /// Selects a live owner for callbacks without keeping it alive.
-    #[inline(never)]
-    pub(crate) fn enter(owner: &Weak<OwnerData>) -> Option<Self> {
-        if owner.upgrade()?.cleaned.get() {
-            return None;
-        }
-        let previous = with_runtime(|runtime| runtime.enter_owner(owner.clone()));
-        Some(Self {
-            previous,
-            in_app_entry: IN_APP_ENTRY.replace(true),
+impl ContextGuard {
+    /// Tracks direct reads in this reader and selects its services for the run.
+    fn reader(reader: NodeId) -> Self {
+        with_runtime(|runtime| {
+            let next = ExecutionContext {
+                current: runtime.context.current.clone(),
+                reader: Some(reader),
+                service_reader: Some(reader),
+            };
+            Self(std::mem::replace(&mut runtime.context, next))
         })
     }
-}
 
-impl Drop for CallbackContext {
+    /// Selects an explicit owner while direct reads keep tracking the caller.
     #[inline(never)]
-    fn drop(&mut self) {
-        IN_APP_ENTRY.set(self.in_app_entry);
-        with_runtime(|runtime| runtime.restore_current_owner(self.previous.take()));
-    }
-}
-
-/// Runs a bounded message drain with access to the unscoped selection flag.
-/// Only the public owner setter can leave a different owner current when a
-/// callback returns. Reader and application service guards restore themselves.
-#[inline(never)]
-pub(crate) fn with_channel_owner(
-    owner: &Weak<OwnerData>,
-    drain: &mut dyn FnMut(&ChannelOwner<'_>),
-) {
-    let Some(_context) = CallbackContext::enter(owner) else {
-        return;
-    };
-    OWNER_SELECTED.with(|selected| {
-        let context = ChannelOwner {
-            owner,
-            selected,
-            previous: selected.replace(false),
-        };
-        drain(&context);
-    });
-}
-
-/// The receiver's weak owner and the thread's unscoped selection flag.
-pub(crate) struct ChannelOwner<'a> {
-    owner: &'a Weak<OwnerData>,
-    selected: &'a Cell<bool>,
-    previous: bool,
-}
-
-impl Drop for ChannelOwner<'_> {
-    fn drop(&mut self) {
-        self.selected.set(self.previous);
-    }
-}
-
-impl ChannelOwner<'_> {
-    /// Reinstates this receiver's owner before its next message.
-    #[inline]
-    pub(crate) fn restore(&self) {
-        if self.selected.get() {
-            self.restore_selected();
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn restore_selected(&self) {
+    pub(crate) fn owner(owner: &Rc<OwnerData>) -> Self {
         with_runtime(|runtime| {
-            if !Weak::ptr_eq(&runtime.current, self.owner) {
-                runtime.current.clone_from(self.owner);
-            }
-        });
-        self.selected.set(false);
+            let next = ExecutionContext {
+                current: Rc::downgrade(owner),
+                reader: runtime.context.reader,
+                service_reader: None,
+            };
+            Self(std::mem::replace(&mut runtime.context, next))
+        })
     }
-}
 
-/// Guards the current owner while an `Owner::with` block runs.
-pub(crate) struct CurrentOwnerGuard {
-    previous: Option<Weak<OwnerData>>,
-}
-
-impl CurrentOwnerGuard {
-    /// Makes `owner` the current one for the block the guard lives in.
+    /// Enters a live callback owner without retaining it through the callback.
     #[inline(never)]
-    pub(crate) fn enter(owner: &Rc<OwnerData>) -> CurrentOwnerGuard {
-        let previous = with_runtime(|runtime| runtime.enter_owner(Rc::downgrade(owner)));
-        CurrentOwnerGuard { previous }
+    pub(crate) fn enter_live(owner: &Weak<OwnerData>) -> Option<Self> {
+        let owner = owner.upgrade()?;
+        (!owner.cleaned.get()).then(|| Self::owner(&owner))
     }
 }
 
-impl Drop for CurrentOwnerGuard {
+impl Drop for ContextGuard {
     #[inline(never)]
     fn drop(&mut self) {
-        with_runtime(|runtime| runtime.restore_current_owner(self.previous.take()));
+        with_runtime(|runtime| std::mem::swap(&mut self.0, &mut runtime.context));
     }
 }
 
@@ -1725,31 +1618,20 @@ fn dispose_nodes(ids: &[NodeId]) -> std::thread::Result<()> {
 /// source was disposed.
 #[inline(never)]
 pub(crate) fn track_read(source: NodeId) {
-    let Some(reader) = OBSERVER.with(Cell::get) else {
-        return;
-    };
     with_runtime(|runtime| {
-        if let Some(version) = runtime.version_of(source) {
+        if let Some(reader) = runtime.context.reader
+            && let Some(version) = runtime.version_of(source)
+        {
             runtime.track(reader, source, version);
         }
     });
 }
 
-/// Returns the live owner that was current when the running effect or memo
-/// was created, or `None` when no effect or memo runs.
-///
-/// A rerun runs with no owner current, so a read that needs the application
-/// of the running code, such as the window state, finds it through here.
-#[inline(never)]
-pub(crate) fn observer_owner() -> Option<Rc<OwnerData>> {
-    let observer = service_observer()?;
-    with_runtime(|runtime| runtime.creation_owner(observer))
-}
-
+/// Returns the widget binding owner when its reader supplies app services.
 #[inline(never)]
 pub(crate) fn widget_binding_owner() -> Option<Rc<OwnerData>> {
-    let observer = service_observer()?;
     with_runtime(|runtime| {
+        let observer = runtime.context.service_reader?;
         if matches!(
             runtime.node(observer),
             Some(Node::Effect {
@@ -1764,15 +1646,81 @@ pub(crate) fn widget_binding_owner() -> Option<Rc<OwnerData>> {
     })
 }
 
-/// Returns the owner the running code belongs to: the creation owner of the
-/// running effect or memo, or else the current owner, when it is live.
-///
-/// Code that needs the application of the running code, such as a window
-/// command or a new channel, finds it through here, so it works the same in
-/// a binding's rerun, which runs with no owner current, as in a handler.
+/// Resolves every app service from the innermost reader or owner scope.
+/// A reader uses its live creation owner or falls back to the current owner.
+/// Cleanup of an intermediate owner leaves later siblings live until visited.
+/// Once the root starts cleanup or the app releases its services, lookup ends.
 #[inline(never)]
-pub(crate) fn running_owner() -> Option<Rc<OwnerData>> {
-    observer_owner().or_else(current_owner)
+pub(crate) fn app_scope() -> Option<(Rc<OwnerData>, Rc<OwnerData>)> {
+    let owner = with_runtime(|runtime| {
+        runtime
+            .context
+            .service_reader
+            .and_then(|id| runtime.creation_owner(id))
+            .or_else(|| runtime.current_owner())
+    })?;
+    let root = owner.scope.app_root.borrow().upgrade()?;
+    (!root.cleaned.get()).then_some((owner, root))
+}
+
+/// Opens a service installed on the resolved app root together with its request owner.
+pub(crate) fn app_service<T>(
+    slot: fn(&OwnerData) -> &RefCell<Option<Weak<T>>>,
+) -> Option<(Rc<OwnerData>, Rc<T>)> {
+    let (owner, root) = app_scope()?;
+    let service = slot(&root).borrow().as_ref()?.upgrade()?;
+    Some((owner, service))
+}
+
+/// Keeps a receiver's weak owner current across a bounded batch of messages.
+pub(crate) struct ChannelOwner<'a> {
+    owner: &'a Weak<OwnerData>,
+    selected: &'a Cell<bool>,
+    previous: bool,
+}
+
+impl ChannelOwner<'_> {
+    /// Enters the live receiver once and restores the caller before unwind
+    /// cleanup can discard queued values.
+    #[inline(never)]
+    pub(crate) fn with_batch(owner: &Weak<OwnerData>, run: &mut dyn FnMut(&ChannelOwner<'_>)) {
+        let Some(_scope) = ContextGuard::enter_live(owner) else {
+            return;
+        };
+        OWNER_SELECTED.with(|selected| {
+            run(&ChannelOwner {
+                owner,
+                selected,
+                previous: selected.replace(false),
+            });
+        });
+    }
+
+    /// Nested scopes restore themselves. Only an explicit owner selection can
+    /// leave another owner current when the preceding handler returns.
+    #[inline]
+    pub(crate) fn restore(&self) {
+        if self.selected.get() {
+            self.restore_selected();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn restore_selected(&self) {
+        with_runtime(|runtime| {
+            if !Weak::ptr_eq(&runtime.context.current, self.owner) {
+                runtime.context.current.clone_from(self.owner);
+            }
+        });
+        self.selected.set(false);
+    }
+}
+
+impl Drop for ChannelOwner<'_> {
+    fn drop(&mut self) {
+        self.selected.set(self.previous);
+    }
 }
 
 struct TriggerGuard(Option<Trigger>);
@@ -1952,7 +1900,7 @@ pub(crate) fn run_body(cell: &EffectCell, node: NodeId) {
         return;
     };
     let mut result = catch_unwind(AssertUnwindSafe(|| {
-        let _observer = ObserverGuard::enter(Some(node));
+        let _observer = ContextGuard::reader(node);
         #[cfg(all(feature = "hot-reload", target_os = "linux"))]
         let _paused = super::carry::Paused::enter();
         let guard = ReaderUnwind {
@@ -2028,10 +1976,10 @@ pub(super) struct TrackedRead(NodeId);
 impl Drop for TrackedRead {
     #[inline(never)]
     fn drop(&mut self) {
-        let Some(reader) = OBSERVER.with(Cell::get) else {
-            return;
-        };
         with_runtime(|runtime| {
+            let Some(reader) = runtime.context.reader else {
+                return;
+            };
             if let Some(version) = runtime.version_of(self.0) {
                 runtime.track(reader, self.0, version);
             }
@@ -2093,7 +2041,7 @@ fn recompute_memo(id: NodeId) {
             checking: false,
         };
         let _run = ReaderRun::enter(id, triggers);
-        let _observer = ObserverGuard::enter(Some(id));
+        let _observer = ContextGuard::reader(id);
         run();
         std::mem::forget(guard);
     }
@@ -2114,7 +2062,7 @@ pub(crate) struct Wakes(usize);
 ///
 /// A callback may write signals and wake more scopes, which land after the
 /// ones this call fires and are fired by the write that woke them.
-fn fire_wakes(wakes: Wakes) {
+pub(super) fn fire_wakes(wakes: Wakes) {
     let end = with_runtime(|runtime| runtime.pending_wakes.len());
     let mut result = Ok(());
     for index in wakes.0..end {

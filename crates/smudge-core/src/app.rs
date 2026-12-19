@@ -12,13 +12,13 @@ use std::time::Duration;
 use web_time::Instant;
 
 use crate::damage::DamageAccumulator;
-use crate::element::{IntoElement, UpdateQueue, mount};
+use crate::element::{IntoElement, UpdateQueue, mount_app_root};
 use crate::geometry::{Color, PixelRect, Point, Rect, Size};
 use crate::input::{InputEvent, Modifiers};
 use crate::paint::{DisplayList, ExternalTable};
 use crate::reactive::runtime::Scope;
-use crate::reactive::{self, Owner, RenderEffect};
-use crate::semantics::{A11yChanges, SemanticsNode};
+use crate::reactive::{self, DeferredWakes, Owner, RenderEffect};
+use crate::semantics::{A11yChanges, Announcement, SemanticsNode};
 use crate::style::WritingDirection;
 use crate::theme::{ColorScheme, ColorValue, Theme};
 use crate::timer::{self, Clock, TimerBook};
@@ -137,6 +137,11 @@ pub struct FrameStats {
 /// that mutates the tree, and it does so in one fixed order, so an effect never
 /// observes a half-applied frame.
 ///
+/// Window setting changes store the effective value in the window book and
+/// tree before notifying widgets. A widget can read the new value directly
+/// or through a memo. The change delivers redraw wakes after widget dispatch.
+/// See [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
+///
 /// # Examples
 ///
 /// ```
@@ -254,6 +259,12 @@ impl Drop for AppRoot {
     }
 }
 
+impl Drop for App {
+    fn drop(&mut self) {
+        self.root.owner.data().scope.app_root.take();
+    }
+}
+
 impl App {
     /// Creates an app and mounts the element that `build` returns.
     ///
@@ -324,16 +335,7 @@ impl App {
         let queue = UpdateQueue::default();
         root.data().update_queue.replace(Some(queue.downgrade()));
         let build_owner = root.child();
-        {
-            // A first build made inside a value's drop still registers its
-            // signals for carrying.
-            #[cfg(all(feature = "hot-reload", target_os = "linux"))]
-            let _mounting = crate::reactive::carry::Mounting::enter(build_owner.data());
-            let _entry = reactive::runtime::AppEntry::enter();
-            build_owner.with(|| mount(build().into_any(), &mut tree, &queue, None));
-        }
-
-        App {
+        let mut app = App {
             tree,
             queue,
             damage: DamageAccumulator::new(),
@@ -367,7 +369,15 @@ impl App {
             #[cfg(feature = "devtools")]
             inspector: std::rc::Weak::new(),
             clipboard: None,
+        };
+        let root = app.root.owner.data();
+        root.scope.app_root.replace(Rc::downgrade(root));
+        {
+            #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+            let _mounting = crate::reactive::carry::Mounting::enter(app.build_owner.data());
+            mount_app_root(build, &mut app.tree, &app.queue, &app.build_owner);
         }
+        app
     }
 
     /// Runs `setup` with the app under its root owner, which lives for as
@@ -375,7 +385,7 @@ impl App {
     ///
     /// This is the step the window calls once after the first build mounted
     /// and before the first frame. Channels, timers and hot patch hooks that `setup`
-    /// creates belong to the root owner, so they outlive every build: a
+    /// creates directly belong to the root owner, so they outlive every build: a
     /// remount cleans up the build's owner and leaves these running. A
     /// repeating timer created here should be detached, so dropping the
     /// `setup` scope does not cancel it.
@@ -384,7 +394,6 @@ impl App {
     /// own, for the same reason.
     pub fn configure(&mut self, setup: impl FnOnce(&mut App)) {
         let root = self.root.owner.clone();
-        let _entry = reactive::runtime::AppEntry::enter();
         root.with(|| setup(self));
     }
 
@@ -393,7 +402,7 @@ impl App {
     ///
     /// Everything the previous build created goes with its tree: the
     /// signals, memos and effects, the timers, and the channels, whose
-    /// senders answer every later `send` with an error. The node owners'
+    /// senders return an error once channel cleanup runs. The node owners'
     /// cleanup functions run as they do when a [`show`](crate::element::show)
     /// child unmounts. What was created outside the build stays: signals
     /// created before the app or with no owner, stylesheet and scheme bindings, the tick callback, the clipboard, the wake
@@ -556,9 +565,7 @@ impl App {
         {
             #[cfg(all(feature = "hot-reload", target_os = "linux"))]
             let _mounting = crate::reactive::carry::Mounting::enter(self.build_owner.data());
-            let _entry = reactive::runtime::AppEntry::enter();
-            self.build_owner
-                .with(|| mount(build().into_any(), &mut self.tree, &self.queue, None));
+            mount_app_root(build, &mut self.tree, &self.queue, &self.build_owner);
             self.queue.apply(&mut self.tree);
         }
         self.tree.finish_kept_moves();
@@ -589,13 +596,19 @@ impl App {
     /// physical pixels per logical pixel. A viewport that differs from the last
     /// one also runs the layout pass again. A non-finite or non-positive
     /// scale leaves the current scale unchanged.
+    ///
+    /// # Panics
+    ///
+    /// See [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
     pub fn set_viewport(&mut self, viewport: Size, scale: f32) {
         self.config.viewport = viewport;
         self.force_full = true;
         if scale.is_finite() && scale > 0.0 {
             self.config.scale = scale;
-            self.tree.set_scale(scale);
-            crate::window::set_scale(&self.window, scale);
+            DeferredWakes::run(|writes| {
+                writes.set(&self.window.borrow().scale, scale);
+                self.tree.set_scale(scale);
+            });
         }
     }
 
@@ -736,16 +749,35 @@ impl App {
 
     /// Overrides the effective color scheme. Passing `None` follows the
     /// latest system report, or uses light if the platform had no preference.
+    ///
+    /// # Panics
+    ///
+    /// See [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
     pub fn set_color_scheme(&mut self, scheme: Option<ColorScheme>) {
-        let effective = self.tree.set_color_scheme(scheme);
-        crate::window::set_color_scheme(&self.window, effective);
+        self.tree.scheme_override = scheme;
+        Self::refresh_color_scheme(&mut self.tree, &self.window);
     }
 
     /// Reports the platform's color scheme without replacing an app override.
     /// Passing `None` clears a previous system report.
+    ///
+    /// # Panics
+    ///
+    /// See [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
     pub fn set_system_color_scheme(&mut self, scheme: Option<ColorScheme>) {
-        let effective = self.tree.set_system_color_scheme(scheme);
-        crate::window::set_color_scheme(&self.window, effective);
+        self.tree.scheme_system = scheme;
+        Self::refresh_color_scheme(&mut self.tree, &self.window);
+    }
+
+    fn refresh_color_scheme(tree: &mut WidgetTree, window: &RefCell<crate::window::WindowBook>) {
+        let scheme = tree
+            .scheme_override
+            .or(tree.scheme_system)
+            .unwrap_or(ColorScheme::Light);
+        DeferredWakes::run(|writes| {
+            writes.set(&window.borrow().color_scheme, scheme);
+            tree.set_color_scheme(scheme);
+        });
     }
 
     /// Reports the platform's accent. It is an opaque RGB color, so any
@@ -759,6 +791,8 @@ impl App {
     /// token without changing either system color.
     ///
     /// # Panics
+    ///
+    /// See [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
     ///
     /// Panics if the reported accent changes during thread shutdown
     /// after the thread has begun destroying the default stylesheet
@@ -786,6 +820,8 @@ impl App {
     ///
     /// # Panics
     ///
+    /// See [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
+    ///
     /// Panics if the reported contrast changes during thread shutdown
     /// after the thread has begun destroying the default stylesheet
     /// or palette needed for the update.
@@ -805,6 +841,10 @@ impl App {
 
     /// Sets the application's scheme override from a reactive closure.
     /// The binding follows the application across remounts.
+    ///
+    /// # Panics
+    ///
+    /// See [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
     pub fn bind_color_scheme(&mut self, get: impl Fn() -> Option<ColorScheme> + 'static) {
         let get = crate::hot::wrap(get);
         let queue = self.queue.clone();
@@ -814,9 +854,9 @@ impl App {
                 let scheme = get();
                 let window = window.clone();
                 queue.push(Box::new(move |tree| {
-                    let effective = tree.set_color_scheme(scheme);
                     if let Some(window) = window.upgrade() {
-                        crate::window::set_color_scheme(&window, effective);
+                        tree.scheme_override = scheme;
+                        Self::refresh_color_scheme(tree, &window);
                     }
                 }));
             });
@@ -834,6 +874,12 @@ impl App {
     /// Bindings can read the application default via
     /// [`window::writing_direction`](crate::window::writing_direction).
     ///
+    /// # Panics
+    ///
+    /// See [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
+    ///
+    /// # Examples
+    ///
     /// ```
     /// use smudge_core::app::{App, AppConfig, RepaintMode};
     /// use smudge_core::geometry::{Color, Size};
@@ -850,8 +896,10 @@ impl App {
     /// app.set_writing_direction(WritingDirection::RightToLeft);
     /// ```
     pub fn set_writing_direction(&mut self, direction: WritingDirection) {
-        self.tree.set_writing_direction(direction);
-        crate::window::set_writing_direction(&self.window, direction);
+        DeferredWakes::run(|writes| {
+            writes.set(&self.window.borrow().direction, direction);
+            self.tree.set_writing_direction(direction);
+        });
     }
 
     /// Makes springs show every new value at once, or move again, and
@@ -865,6 +913,12 @@ impl App {
     /// layer reports the system's own setting through
     /// [`App::set_system_reduced_motion`], and a call here overrides it for
     /// as long as the app runs.
+    ///
+    /// # Panics
+    ///
+    /// See [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
+    ///
+    /// # Examples
     ///
     /// ```
     /// use smudge_core::app::{App, AppConfig, RepaintMode};
@@ -887,8 +941,7 @@ impl App {
     /// ```
     pub fn set_reduced_motion(&mut self, reduced: bool) {
         self.reduced_motion_app = Some(reduced);
-        self.tree.set_reduced_motion(self.reduced_motion());
-        crate::window::set_reduced_motion(&self.window, self.reduced_motion());
+        self.refresh_reduced_motion();
     }
 
     /// Reports whether the system asks for reduced motion.
@@ -896,10 +949,21 @@ impl App {
     /// The windowing layer calls it at start and whenever the setting
     /// changes. It takes effect unless the app chose for itself through
     /// [`App::set_reduced_motion`].
+    ///
+    /// # Panics
+    ///
+    /// See [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
     pub fn set_system_reduced_motion(&mut self, reduced: bool) {
         self.reduced_motion_system = reduced;
-        self.tree.set_reduced_motion(self.reduced_motion());
-        crate::window::set_reduced_motion(&self.window, self.reduced_motion());
+        self.refresh_reduced_motion();
+    }
+
+    fn refresh_reduced_motion(&mut self) {
+        let reduced = self.reduced_motion();
+        DeferredWakes::run(|writes| {
+            writes.set(&self.window.borrow().reduced_motion, reduced);
+            self.tree.set_reduced_motion(reduced);
+        });
     }
 
     /// Whether springs show every new value at once: the app's own choice
@@ -1044,6 +1108,10 @@ impl App {
     ///
     /// A binding reruns only when a value it reads changes. This does not
     /// change the layout viewport, which is set with [`Self::set_viewport`].
+    ///
+    /// # Panics
+    ///
+    /// See [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
     pub fn set_window_state(&mut self, state: crate::window::WindowState) {
         crate::window::set_state(&self.window, state);
     }
@@ -1181,6 +1249,10 @@ impl App {
     /// the deepest enabled node under its position that sets
     /// [`on_file_hover`](crate::element::Element::on_file_hover) or
     /// [`on_file_drop`](crate::element::Element::on_file_drop).
+    ///
+    /// # Panics
+    ///
+    /// For window focus changes, see [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
     pub fn handle_event(&mut self, event: InputEvent) {
         match event {
             InputEvent::PointerMoved { position } => {
@@ -1225,13 +1297,15 @@ impl App {
                 // empty preedit is the clear. It frees the pointer too, and
                 // ends a press whose release the window may never deliver,
                 // so a drag and the holds it keeps end with the focus.
-                if !focused {
-                    self.tree.ime_preedit("", None);
-                    self.tree.release_pointer_lock();
-                    self.tree.close_transient_overlays();
-                    self.tree.release_press();
-                }
-                crate::window::set_focused(&self.window, focused);
+                DeferredWakes::run(|writes| {
+                    writes.set(&self.window.borrow().focused, focused);
+                    if !focused {
+                        self.tree.ime_preedit("", None);
+                        self.tree.release_pointer_lock();
+                        self.tree.close_transient_overlays();
+                        self.tree.release_press();
+                    }
+                });
             }
         }
     }
@@ -1752,32 +1826,76 @@ impl App {
 
     /// Returns whether the projection has unread changes.
     ///
-    /// A backend that only rebuilds when this returns true skips frames that
-    /// changed nothing projected.
+    /// A marked widget may still have the same accessible description, so
+    /// resolving the pending work can produce an empty incremental update.
     pub fn has_a11y_changes(&self) -> bool {
         self.tree.has_a11y_changes()
     }
 
     /// Takes the projected nodes that changed since the last call.
     ///
-    /// A change to a node the projection leaves out is reported as its
-    /// nearest projected ancestor, whose child list it changed, or as
-    /// [`A11yChanges::roots_changed`] when no ancestor projects. A repaint
-    /// of such a node, such as a caret's blink, changes nothing projected
-    /// and is not reported. Stale and
-    /// hidden ids drop out, and a frame that changed too much sets
+    /// A change that may affect a child list reports its nearest projected
+    /// ancestor or sets [`A11yChanges::roots_changed`] for the window.
+    /// This includes marks whose prior membership is unknown. A paint-only
+    /// mark on a widget known to remain roleless can yield an empty batch.
+    /// Stale and hidden ids drop out, and a frame that changed too much sets
     /// [`A11yChanges::reset`] instead of listing every node, so a backend can
     /// rebuild from scratch.
     ///
-    /// Wait for the current changes to settle before taking them. A node
-    /// that changes again while it waits for a frame is not queued twice,
-    /// so reading too early can miss its final state. Messages waiting
+    /// Taking changes after the frame settles avoids publishing transient state.
+    /// Repeated marks for a widget coalesce until a successful take. A later
+    /// mark queues the widget for a new batch. Messages waiting
     /// for the next frame can keep [`App::needs_frame`] true even after
     /// the current frame settles. During continuous motion a backend can
     /// send the current tree while deferring a new focus until a later
     /// frame confirms it.
+    ///
+    /// # Panics
+    ///
+    /// If a widget panics while resolving its role, the marks and announcements
+    /// remain pending for the next call.
     pub fn take_a11y_changes(&mut self) -> A11yChanges {
         self.tree.take_a11y_changes()
+    }
+
+    /// Resolves pending accessibility changes with a backend and acknowledges
+    /// them when it returns. The backend can query the app while building its
+    /// update. The callback receives the node and root changes. Queued
+    /// announcements are returned alongside its result on success.
+    /// A reset leaves prior membership unknown. Use [`Self::with_a11y_projection`]
+    /// to acknowledge a full snapshot or [`Self::take_a11y_changes`] for IDs alone.
+    ///
+    /// # Panics
+    ///
+    /// A panic from a widget query or the backend propagates. The pending
+    /// marks and announcements remain available on retry.
+    pub fn with_a11y_changes<T>(
+        &mut self,
+        resolve: impl FnOnce(&Self, A11yChanges) -> T,
+    ) -> (T, Vec<Announcement>) {
+        self.with_a11y_projection(|app, changes| (resolve(app, changes), None))
+    }
+
+    /// Resolves changes as in [`Self::with_a11y_changes`]. When the backend
+    /// builds a full update, return the [`Self::semantics_nodes`] snapshot it
+    /// used. Its widget IDs establish membership on success. For an incremental
+    /// update, return `None` to acknowledge the resolved marks.
+    ///
+    /// # Panics
+    ///
+    /// If resolution panics, the previous membership and pending changes are
+    /// preserved for retry.
+    pub fn with_a11y_projection<T>(
+        &mut self,
+        resolve: impl FnOnce(&Self, A11yChanges) -> (T, Option<Vec<SemanticsNode>>),
+    ) -> (T, Vec<Announcement>) {
+        let (changes, tops) = self.tree.pending_a11y_changes();
+        let reset = changes.reset;
+        let (result, full) = resolve(self, changes);
+        (
+            result,
+            self.tree.finish_a11y_changes(tops, reset, full.as_deref()),
+        )
     }
 
     /// Runs the press handler of `id`, as an accessibility action would.

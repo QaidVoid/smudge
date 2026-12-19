@@ -7,6 +7,7 @@ use crate::stylesheet::cascade::{
 
 use super::interaction::Interaction;
 use super::{Dirty, WidgetId, WidgetTree};
+use crate::widget::Widget;
 
 use crate::style::{Part, Style};
 use crate::variants::Variants;
@@ -379,7 +380,7 @@ impl WidgetTree {
             return Dirty::Clean;
         };
         let node = &mut self.nodes[id];
-        let measured = node.widget.measured_parts();
+        let measured = node.with_widget(Widget::measured_parts);
         let cache = if measured.is_empty() {
             let Some(cache) = self.part_styles.get_mut(&id) else {
                 return Dirty::Clean;
@@ -513,7 +514,7 @@ impl WidgetTree {
             {
                 return true;
             }
-            for &part in node.widget.measured_parts() {
+            for &part in node.with_widget(Widget::measured_parts) {
                 if let Some(current) = self
                     .part_styles
                     .get(&id)

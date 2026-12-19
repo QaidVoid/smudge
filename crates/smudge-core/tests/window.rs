@@ -177,6 +177,36 @@ fn geometry_bindings_follow_resize_and_move_independently() {
 }
 
 #[test]
+fn a_wake_observes_the_complete_window_geometry_report() {
+    let mut app = App::new(config(), || panel().hidden(|| window::size().width == 0.0));
+    app.frame();
+    let state = WindowState::default()
+        .with_size(config().viewport)
+        .with_position(Some(Point { x: 12.0, y: 24.0 }))
+        .with_maximized(true);
+    let (send, observed) = std::sync::mpsc::channel();
+    app.configure(|app| {
+        let position = Memo::new(window::position);
+        let maximized = Memo::new(window::maximized);
+        assert_eq!((position.get(), maximized.get()), (None, false));
+        let root = Owner::app_root().unwrap();
+        app.set_wake_callback(move || {
+            root.with(|| {
+                assert_eq!(position.get(), state.position);
+                assert_eq!(maximized.get(), state.maximized);
+                send.send((window::size(), window::position(), window::maximized()))
+                    .unwrap();
+            })
+        });
+    });
+    app.set_window_state(state);
+    assert_eq!(
+        observed.try_recv(),
+        Ok((state.size, state.position, state.maximized))
+    );
+}
+
+#[test]
 fn an_equal_window_state_report_reruns_no_binding() {
     let runs = Rc::new(Cell::new(0_u32));
     let counted = Rc::clone(&runs);
@@ -720,6 +750,29 @@ fn taking_the_icon_away_reaches_the_windowing_layer() {
 
 #[test]
 fn bindings_follow_app_scale_but_ignore_resizes_at_the_same_scale() {
+    use smudge_core::element::Element;
+    use smudge_core::paint::PaintOp;
+    use smudge_core::widget::{MeasureInput, PaintCx, Widget};
+
+    struct ScaleProbe;
+    impl Widget for ScaleProbe {
+        fn paint(&self, _: &PaintCx<'_>, _: &mut Vec<PaintOp>) {}
+        fn measure(&mut self, input: MeasureInput) -> Option<Size> {
+            Some(Size {
+                width: 20.0 * input.scale,
+                height: 10.0,
+            })
+        }
+    }
+
+    let measured_width = |app: &App| {
+        app.semantics_nodes()
+            .into_iter()
+            .find(|node| node.role == Role::Label)
+            .unwrap()
+            .bounds
+            .width()
+    };
     let observed = Rc::new(RefCell::new(Vec::new()));
     let seen = Rc::clone(&observed);
     let mut app = App::new(
@@ -728,23 +781,34 @@ fn bindings_follow_app_scale_but_ignore_resizes_at_the_same_scale() {
             ..config()
         },
         move || {
-            panel().hidden(move || {
-                seen.borrow_mut().push(window::scale());
-                false
-            })
+            panel()
+                .row()
+                .child(Element::new(ScaleProbe).role(Role::Label))
+                .hidden(move || {
+                    seen.borrow_mut().push(window::scale());
+                    false
+                })
         },
     );
     app.frame();
     assert_eq!(&*observed.borrow(), &[1.5]);
+
+    assert_eq!(measured_width(&app), 30.0);
+    app.set_wake_callback(|| panic!("redraw interrupted"));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        app.set_viewport(config().viewport, 2.0);
+    }));
+    assert!(result.is_err());
+    app.set_wake_callback(|| {});
+    app.frame();
+    assert_eq!(measured_width(&app), 40.0);
+    assert_eq!(&*observed.borrow(), &[1.5, 2.0]);
 
     let viewport = Size {
         width: 80.0,
         height: 40.0,
     };
     app.set_viewport(viewport, 2.0);
-    app.frame();
-    assert_eq!(&*observed.borrow(), &[1.5, 2.0]);
-    app.set_viewport(config().viewport, 2.0);
     app.frame();
     assert_eq!(&*observed.borrow(), &[1.5, 2.0]);
 }
@@ -800,7 +864,13 @@ fn app_direction_notifies_bindings_and_mirrors_inherited_rows_once() {
     assert_eq!(&*observed.borrow(), &[LeftToRight]);
     assert_eq!(positions(&app), [0.0, 0.0]);
 
-    app.set_writing_direction(RightToLeft);
+    app.set_wake_callback(|| panic!("redraw interrupted"));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        app.set_writing_direction(RightToLeft);
+    }));
+    assert!(result.is_err());
+    app.set_wake_callback(|| {});
+    app.configure(|_| assert_eq!(window::writing_direction(), RightToLeft));
     app.frame();
     assert!(app.stats().layout_ran);
     assert_eq!(&*observed.borrow(), &[LeftToRight, RightToLeft]);
@@ -887,4 +957,53 @@ fn a_bound_subtree_override_survives_layout_style_changes() {
     mirrored.set(true);
     app.frame();
     assert!(!app.stats().layout_ran);
+}
+
+#[test]
+fn a_panicking_direction_handler_leaves_descendant_layout_and_wakes_current() {
+    use WritingDirection::RightToLeft;
+    use smudge_core::element::Element;
+    use smudge_core::paint::PaintOp;
+    use smudge_core::widget::{PaintCx, Widget};
+
+    struct Root;
+    impl Widget for Root {
+        fn paint(&self, _: &PaintCx<'_>, _: &mut Vec<PaintOp>) {}
+        fn writing_direction_changed(&mut self, direction: WritingDirection) {
+            if direction == RightToLeft {
+                panic!("widget interrupted");
+            }
+        }
+    }
+
+    let mut app = App::new(config(), || {
+        Element::new(Root).column().child(panel().row().child(
+            panel().width(px(30.)).role(Role::Label).hidden(|| {
+                window::writing_direction();
+                false
+            }),
+        ))
+    });
+    app.frame();
+    let wakes = Rc::new(Cell::new(0));
+    let seen = wakes.clone();
+    app.set_wake_callback(move || {
+        seen.set(seen.get() + 1);
+        panic!("redraw interrupted");
+    });
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        app.set_writing_direction(RightToLeft);
+    }))
+    .unwrap_err();
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"widget interrupted"));
+    assert_eq!(wakes.get(), 1);
+    app.set_wake_callback(|| {});
+    app.configure(|_| assert_eq!(window::writing_direction(), RightToLeft));
+    app.frame();
+    let leaf = app
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.role == Role::Label)
+        .unwrap();
+    assert_eq!(leaf.bounds.x0, 170.);
 }

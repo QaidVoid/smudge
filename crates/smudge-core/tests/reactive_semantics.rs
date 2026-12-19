@@ -2133,7 +2133,7 @@ fn a_cleaned_up_owner_cannot_find_its_apps_root() {
 }
 
 #[test]
-fn a_memo_computed_inside_a_widget_binding_does_not_share_its_binding_owner() {
+fn a_widget_binding_recovers_its_owner_after_nested_scopes() {
     struct Probe;
 
     let ran = Rc::new(Cell::new(false));
@@ -2143,6 +2143,7 @@ fn a_memo_computed_inside_a_widget_binding_does_not_share_its_binding_owner() {
             Probe,
             move || {
                 assert!(Owner::widget_binding().is_some());
+                Owner::root().with(|| assert!(Owner::widget_binding().is_none()));
                 let memo = Memo::new(|| Owner::widget_binding().is_some());
                 assert!(!memo.get());
                 assert!(Owner::widget_binding().is_some());
@@ -2437,4 +2438,47 @@ fn constructing_a_memo_tracks_its_inputs_on_the_memo() {
         assert!(reactive::flush());
         assert_eq!((made.get(), computed.get(), seen.get()), (1, 2, 5));
     });
+}
+
+#[test]
+fn a_later_siblings_effect_can_use_the_app_until_root_cleanup_starts() {
+    for clean_root in [false, true] {
+        let mut app = App::new(config(), panel);
+        let (go, set_go) = signal_local(false);
+        let (record, seen) = std::sync::mpsc::channel();
+        app.configure(|_| {
+            provide_context("app");
+            let root = Owner::app_root().unwrap();
+            let parent = if clean_root { root } else { root.child() };
+            let first = parent.child();
+            let later = parent.child();
+            later.with(|| {
+                provide_context("later");
+                RenderEffect::new(move || {
+                    if go.get() {
+                        smudge_core::window::close();
+                        let scope = Owner::app_scope().map(|(owner, root)| {
+                            (owner.local_context::<&str>(), root.local_context::<&str>())
+                        });
+                        record.send(scope).unwrap();
+                    }
+                });
+            });
+            first.with(|| {
+                Owner::on_cleanup(move || {
+                    set_go.set(true);
+                    reactive::flush();
+                })
+            });
+            Owner::root().with(|| parent.cleanup());
+        });
+        let commands = app.take_window_commands();
+        if clean_root {
+            assert!(commands.is_empty());
+        } else {
+            assert_eq!(commands, [smudge_core::window::WindowCommand::Close]);
+        }
+        let expected = (!clean_root).then_some((Some("later"), Some("app")));
+        assert_eq!(seen.try_recv().unwrap(), expected);
+    }
 }

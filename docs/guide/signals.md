@@ -195,7 +195,7 @@ fn name_of(items: &[Item], id: u32) -> String {
 }
 ```
 
-Create the signal once outside the build closure and keep a clone of its handle for the replacement build so the count and list survive a remount. `App::remount` closes the old Smudge channel and discards its undelivered messages before invoking the new build. In the sample, the new timer starts over, but the old worker can stay blocked in `listen()` and drop its next message when `UiSender::send` rejects it. For a shared stream, use `Owner::on_cleanup` to request cancellation and interrupt the old worker's read. Do not let the replacement read until the old worker confirms it has released the stream. For lossless delivery, use a message source that survives remount and retains messages until the handler applies them.
+Create the signal once outside the build closure and keep a clone of its handle for the replacement build so the count and list survive a remount. `App::remount` closes the old Smudge channel and discards its undelivered messages when the old build’s cleanup runs. In the sample, the new timer starts over, but the old worker can stay blocked in `listen()` and drop its next message when `UiSender::send` rejects it. For a shared stream, use `Owner::on_cleanup` to request cancellation and interrupt the old worker's read. Do not let the replacement read until the old worker confirms it has released the stream. For lossless delivery, use a message source that survives remount and retains messages until the handler applies them.
 
 ```rust
 
@@ -318,7 +318,7 @@ The effect reads the query, so every edit marks it for a rerun, and it reruns be
 
 `App::frame` fires due timers before it reruns bindings. If a keystroke changes the query just before a timer fires, the sample's callback skips the search because the timer's text no longer matches. If the edit is undone before that frame, the query matches again. The callback skips it if it matches the last search, but otherwise it can search as soon as the earlier timer fires, even right after the undo. The sample's test writes the query three times, with the last write 1 ms before the previous wait ends. It asserts that the search runs once for the last text after its wait, and that editing and restoring that text does not search it again.
 
-As the `timer` module documentation explains, creating a timer requires a live owner in an app. The timer uses the owner current at the call or, if none is current, the owner the running effect was created under.
+As the `timer` module documentation explains, creating a timer requires a live owner in an app. An effect that schedules a timer uses its live creation owner, even if another app is current when the effect reruns.
 
 ## Effects
 
@@ -335,9 +335,11 @@ An effect created while the interface is being built belongs to the widget being
 
 ## Ownership and cleanup
 
-For values held by signals or memos, `PartialEq`, `Clone` and `Drop` must not write signals, call `flush`, or clean up owners, even indirectly through cleanup they trigger. Doing so is a logic error. The behavior is unspecified and can include stale values, missed updates, leaks or a panic. Memory safety is preserved. Effect bodies and cleanup callbacks can still reenter the runtime.
+The [value trait rules](https://docs.rs/smudge-core/latest/smudge_core/reactive/index.html#value-trait-implementations) apply to memo computations, to `PartialEq`, `Clone` and `Drop` for signal and memo values, to drag payload `Clone`, and to caller-provided conversions such as `Into` and `AsRef`. These must not write signals, call `flush`, select another owner, or clean up owners, even indirectly through cleanup they trigger. Doing so is a logic error. The behavior is unspecified and can include stale values, missed updates, leaks or a panic. Memory safety is preserved. Effect bodies and cleanup callbacks can still reenter the runtime.
 
-Each application starts its own owner tree. Creating two apps inside the same `Owner::with` gives each its own context and redraw callback. Cleaning the surrounding owner leaves both apps running. A signal shared explicitly between apps still wakes the apps whose bindings read it. If an effect constructs, configures or remounts an app, services created in the build or setup belong to the entered app. Direct signal reads there still track the calling effect.
+Each application starts its own owner tree. Creating two apps inside the same `Owner::with` gives each its own context and redraw callback. Cleaning the surrounding owner leaves both apps running. A signal shared explicitly between apps still wakes the apps whose bindings read it.
+
+If an effect constructs, configures or remounts an app, direct calls in the build or setup use the entered app’s services, including channels, timers, clock reads, clipboard, window settings and hot patch hooks. Direct signal reads there still track the calling effect. The most recently entered scope supplies services. An effect or memo uses its live creation owner, falling back to the current owner if it lacks one. An `Owner::with` block uses its own owner. Each restores its caller on return or unwind. During remount, ordinary binding application sees the caller again after the build. Deferred child builders enter their child scope. The tree enters the widget’s owner before calling its methods, input predicates or event handlers.
 
 Use `App::configure` to create channels or other services that should survive a remount. The build and its widgets belong to a child of the app root. Remounting cleans that child and builds another. Dropping the app requests cleanup of the entire tree, even when you keep a handle from `Owner::app_root()`. If the first build unwinds, its root is cleaned up the same way. When cleanup reaches a channel, it discards queued values and later sends return `Closed`. The usual child-first order and queuing of nested cleanup requests apply.
 
