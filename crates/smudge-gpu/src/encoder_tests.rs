@@ -1,13 +1,13 @@
-//! Tests for the encoder's image cache.
+//! Tests for display list encoding and visibility.
 
 use std::rc::Rc;
 
 use smudge_core::app::FrameOutput;
-use smudge_core::geometry::{Color, Corners, Rect};
+use smudge_core::geometry::{Color, Corners, Point, Rect};
 use smudge_core::image::Image;
 use smudge_core::paint::{DisplayList, External, ExternalTable, PaintOp};
 
-use super::{Encoder, downscale, fitted_side, fitted_size};
+use super::{Encoder, Visibility, downscale, fitted_side, fitted_size};
 
 /// A display list that draws each of `images` once.
 fn list_of(images: &[&Image]) -> DisplayList {
@@ -421,4 +421,81 @@ fn an_opacity_layer_keeps_its_geometry_under_a_fractional_clip() {
         encoder.scene().encoding().path_data.clone()
     };
     assert_eq!(geometry(true), geometry(false));
+}
+
+fn empty_rects() -> [Rect; 6] {
+    [
+        Rect::new(12.0, 2.0, 2.0, 12.0),
+        Rect::new(2.0, 12.0, 12.0, 2.0),
+        Rect::new(2.5, 2.0, 2.5, 12.0),
+        Rect::new(2.0, 2.5, 12.0, 2.5),
+        Rect::new(f32::NAN, 2.0, 12.0, 12.0),
+        Rect::new(2.0, 2.0, 12.0, f32::NAN),
+    ]
+}
+
+#[test]
+fn empty_fills_encode_no_shape() {
+    let mut list = DisplayList::new();
+    for rect in empty_rects() {
+        for radius in [Corners::ZERO, Corners::all(2.0)] {
+            list.push_op(PaintOp::FillRect {
+                rect,
+                radius,
+                color: Color::BLACK,
+            });
+        }
+    }
+    list.finish();
+    let mut encoder = Encoder::new(SURFACE);
+    encode(&mut encoder, &list);
+    assert_eq!(encoder.scene().encoding().n_paths, 0);
+}
+
+#[test]
+fn borders_with_empty_outer_rectangles_encode_no_shape() {
+    let mut list = DisplayList::new();
+    for rect in empty_rects() {
+        let radius = Corners::all(2.0);
+        list.push_op(PaintOp::StrokeRect {
+            rect,
+            radius,
+            width: 2.0,
+            color: Color::BLACK,
+        });
+        list.push_op(PaintOp::StrokeSides {
+            rect,
+            radius,
+            widths: smudge_core::style::Edges::xy(2.0, 1.0),
+            color: Color::BLACK,
+        });
+    }
+    list.finish();
+    let mut encoder = Encoder::new(SURFACE);
+    encode(&mut encoder, &list);
+    assert_eq!(encoder.scene().encoding().n_paths, 0);
+}
+
+#[test]
+fn empty_clips_hide_views_until_the_matching_pop() {
+    let mut visibility = Visibility::default();
+    visibility.reset(1.5, (SURFACE, SURFACE));
+    visibility.push_offset(Point { x: 3.25, y: 1.5 });
+    let sliver = Rect::new(7.25, 2.0, 7.5, 12.0);
+    let outside = Rect::new(8.0, 2.0, 12.0, 12.0);
+    visibility.push_clip(sliver);
+    let shown = visibility.shown(sliver);
+    assert!(shown.is_some());
+    for rect in empty_rects() {
+        visibility.push_clip(rect);
+        visibility.push_clip(sliver);
+        assert!(visibility.shown(sliver).is_none(), "{rect:?}");
+        visibility.pop_clip();
+        assert!(visibility.shown(sliver).is_none(), "{rect:?}");
+        visibility.pop_clip();
+        assert_eq!(visibility.shown(sliver), shown);
+        assert!(visibility.shown(outside).is_none());
+    }
+    visibility.pop_clip();
+    assert!(visibility.shown(outside).is_some());
 }

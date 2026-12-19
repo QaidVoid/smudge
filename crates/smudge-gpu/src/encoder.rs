@@ -134,11 +134,11 @@ impl Encoder {
                         .push_clip_layer(Fill::NonZero, self.visibility.transform(), &clip);
                 }
                 DisplayItem::PushRoundedClip { rect, radii } => {
-                    self.visibility.push_clip(*rect);
+                    let clip = self.visibility.push_clip(*rect);
                     self.scene.push_clip_layer(
                         Fill::NonZero,
                         self.visibility.transform(),
-                        &rounded(*rect, *radii),
+                        &clip.to_rounded_rect(kurbo_radii(*radii)),
                     );
                 }
                 DisplayItem::PopClip => {
@@ -210,8 +210,12 @@ impl Visibility {
 
     /// Clips the visible area to `rect` and returns the clip in local coordinates.
     pub(crate) fn push_clip(&mut self, rect: Rect) -> KurboRect {
-        let clip = kurbo_rect(rect);
         self.clips.push(self.visible);
+        if rect.is_empty() {
+            self.visible = KurboRect::ZERO;
+            return KurboRect::ZERO;
+        }
+        let clip = kurbo_rect(rect);
         self.visible = self
             .visible
             .intersect(self.transform().transform_rect_bbox(clip));
@@ -704,6 +708,9 @@ impl AsRef<[u8]> for SharedPixels {
 
 /// Fills a rectangle with optional rounded corners.
 fn fill(scene: &mut Scene, transform: Affine, color: Color, rect: Rect, radius: Corners) {
+    if rect.is_empty() {
+        return;
+    }
     let color = peniko_color(color);
     if radius == Corners::ZERO {
         scene.fill(Fill::NonZero, transform, color, None, &kurbo_rect(rect));

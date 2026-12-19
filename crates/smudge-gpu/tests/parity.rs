@@ -630,6 +630,186 @@ fn rounded_images_apply_edge_coverage_once_and_keep_their_samples() {
 }
 
 #[test]
+fn empty_fills_and_clips_preserve_the_visible_sibling() {
+    use smudge_core::app::FrameOutput;
+    use smudge_core::geometry::{PixelRect, Rect};
+    use smudge_core::paint::{DisplayList, ExternalTable, PaintOp};
+
+    let side = 48;
+    let mut cpu = CpuRenderer::new(side, side);
+    let mut gpu = headless_device().map(|(device, queue, _)| {
+        GpuRenderer::new(device, queue, side, side).expect("the test extent is valid")
+    });
+    let fill = |rect, radius, color| PaintOp::FillRect {
+        rect,
+        radius,
+        color,
+    };
+    let mut list = DisplayList::new();
+    let outer = Rect::new(0.0, 0.0, 24.0, 16.0);
+    let empty_rects = [
+        Rect::new(12.0, 2.0, 2.0, 12.0),
+        Rect::new(2.0, 12.0, 12.0, 2.0),
+        Rect::new(2.5, 2.0, 2.5, 12.0),
+        Rect::new(2.0, 2.5, 12.0, 2.5),
+        Rect::new(f32::NAN, 2.0, 12.0, 12.0),
+        Rect::new(2.0, 2.0, 12.0, f32::NAN),
+    ];
+    for rect in empty_rects {
+        for radius in [Corners::ZERO, Corners::all(2.0)] {
+            list.push_op(fill(rect, radius, Color::BLACK));
+        }
+    }
+    list.push_offset(Point { x: 2.0, y: 2.0 });
+    list.push_clip(outer);
+    list.push_group(0.5);
+    for rect in empty_rects {
+        for rounded in [false, true] {
+            if rounded {
+                list.push_rounded_clip(rect, Corners::all(2.0));
+            } else {
+                list.push_clip(rect);
+            }
+            list.push_group(0.5);
+            list.push_clip(outer);
+            list.push_op(fill(outer, Corners::ZERO, Color::BLACK));
+            list.pop_clip();
+            list.pop_group();
+            list.push_op(fill(outer, Corners::ZERO, Color::BLACK));
+            list.pop_clip();
+        }
+    }
+    list.push_op(fill(
+        Rect::new(18.0, 2.0, 28.0, 8.0),
+        Corners::ZERO,
+        Color::rgb(255, 0, 0),
+    ));
+    list.pop_group();
+    list.pop_clip();
+    list.pop_offset();
+    list.push_clip(Rect::new(28.0, 5.25, 32.0, 5.75));
+    list.push_op(fill(
+        Rect::new(30.25, 4.0, 30.75, 8.0),
+        Corners::ZERO,
+        Color::BLACK,
+    ));
+    list.pop_clip();
+    list.finish();
+
+    for scale in [1.0, 1.5] {
+        let frame = FrameOutput {
+            list: &list,
+            externals: &ExternalTable::default(),
+            damage: &[PixelRect {
+                x: 0,
+                y: 0,
+                width: side,
+                height: side,
+            }],
+            full: true,
+            clear_color: Color::WHITE,
+            scale,
+        };
+        cpu.render(&frame);
+        let physical = |v: f32| (v * scale) as usize;
+        let pixel = |x, y| {
+            let start = 4 * (physical(y) * side as usize + physical(x));
+            &cpu.pixels()[start..start + 4]
+        };
+        assert_eq!(pixel(7.0, 7.0), [255; 4]);
+        assert_eq!(pixel(27.0, 6.0), [255; 4]);
+        let sibling = pixel(21.0, 6.0);
+        assert_eq!(sibling[0], 255);
+        assert!(sibling[1].abs_diff(128) <= 1 && sibling[2] == sibling[1]);
+        assert!(pixel(30.5, 5.5)[0] < 255);
+        if let Some(gpu) = &mut gpu {
+            gpu.render(&frame);
+            let readback = gpu.read_pixels().expect("GPU readback succeeded");
+            let actual = readback.as_chunks::<4>().0;
+            let expected = cpu.pixels().as_chunks::<4>().0;
+            for (index, (actual, expected)) in actual.iter().zip(expected).enumerate() {
+                if *expected == [255; 4] {
+                    assert_eq!(actual, expected, "scale {scale}, pixel {index}");
+                } else {
+                    assert!(
+                        actual
+                            .iter()
+                            .zip(expected)
+                            .all(|(a, b)| a.abs_diff(*b) <= 1),
+                        "scale {scale}, pixel {index}: GPU {actual:?}, CPU {expected:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn borders_without_an_inner_area_fill_only_their_outer_bounds() {
+    use smudge_core::app::FrameOutput;
+    use smudge_core::geometry::{PixelRect, Rect};
+    use smudge_core::paint::{DisplayList, ExternalTable, PaintOp};
+
+    let mut list = DisplayList::new();
+    for (left, right) in [(12.0, 2.0), (16.0, 26.0)] {
+        list.push_op(PaintOp::StrokeRect {
+            rect: Rect::new(left, 2.0, right, 12.0),
+            radius: Corners::ZERO,
+            width: 5.0,
+            color: Color::BLACK,
+        });
+        list.push_op(PaintOp::StrokeSides {
+            rect: Rect::new(left, 14.0, right, 24.0),
+            radius: Corners::ZERO,
+            widths: Edges::xy(5.0, 1.0),
+            color: Color::BLACK,
+        });
+    }
+    list.finish();
+
+    let mut cpu = CpuRenderer::new(48, 40);
+    let mut gpu = headless_device().map(|(device, queue, _)| {
+        GpuRenderer::new(device, queue, 48, 40).expect("the test extent is valid")
+    });
+    for scale in [1.0, 1.5] {
+        let frame = FrameOutput {
+            list: &list,
+            externals: &ExternalTable::default(),
+            damage: &[PixelRect {
+                x: 0,
+                y: 0,
+                width: 48,
+                height: 40,
+            }],
+            full: true,
+            clear_color: Color::WHITE,
+            scale,
+        };
+        cpu.render(&frame);
+        let physical = |v: f32| (v * scale) as usize;
+        let check = |backend: &str, pixels: &[u8]| {
+            for (index, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+                let x = index % 48;
+                let y = index / 48;
+                let filled = (physical(16.0)..physical(26.0)).contains(&x)
+                    && ((physical(2.0)..physical(12.0)).contains(&y)
+                        || (physical(14.0)..physical(24.0)).contains(&y));
+                let expected = if filled { [0, 0, 0, 255] } else { [255; 4] };
+                assert_eq!(
+                    *pixel, expected,
+                    "{backend} scale {scale}, pixel ({x}, {y})"
+                );
+            }
+        };
+        check("CPU", cpu.pixels());
+        if let Some(gpu) = &mut gpu {
+            gpu.render(&frame);
+            check("GPU", &gpu.read_pixels().expect("GPU readback succeeded"));
+        }
+    }
+}
+
+#[test]
 fn opacity_groups_apply_each_fractional_clip_once() {
     use smudge_core::app::FrameOutput;
     use smudge_core::geometry::{PixelRect, Rect};
