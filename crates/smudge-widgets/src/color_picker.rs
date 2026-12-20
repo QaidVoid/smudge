@@ -35,11 +35,13 @@ const TRACK: f32 = 4.0;
 const CHECKER: [Color; 2] = [Color::rgb(255, 255, 255), Color::rgb(204, 204, 204)];
 
 /// The key of the binding that writes the color the parts of the picker
-/// have chosen.
+/// have chosen. It reads the bound color untracked, so a write from outside
+/// never wakes it.
 struct Write;
 
 /// The key of the binding that moves the parts of the picker to a color
-/// written from outside.
+/// written from outside. It mounts before [`Write`], so a color written
+/// after the picker was built reaches the parts before they are read back.
 struct Follow;
 
 /// The key of the binding that shows the color in the hex field.
@@ -285,7 +287,9 @@ struct Parts {
 /// hundredth, and Page Up and Page Down the value by a tenth. Tab walks the
 /// square, the two sliders and the hex field. Escape closes the picker and
 /// the focus returns to the swatch, as it does after a press outside. A
-/// write to `color` from outside moves every part of the picker. A screen
+/// write to `color` from outside moves every part of the picker, one made
+/// before the picker is first shown included, and only a change the user
+/// makes in the picker writes `color`. A screen
 /// reader hears a color well whose value is the color in hex, and the square
 /// as a slider whose value names its saturation and brightness in percent.
 /// Give the swatch a name with [`accessible_label`](Element::accessible_label).
@@ -376,24 +380,6 @@ pub fn color_picker(color: RwSignal<Color>) -> Element<Panel> {
             Handled::No
         })
         .bind(
-            Write,
-            move || {
-                let next = Hsv {
-                    hue: writing.hue.get(),
-                    saturation: writing.saturation.get(),
-                    value: writing.value.get(),
-                    alpha: writing.alpha.get(),
-                }
-                .to_color();
-                // Untracked, so a write from outside never wakes this.
-                if writing.color.read(|color| *color) != next {
-                    written.set(next);
-                    writing.color.set(next);
-                }
-            },
-            |_, ()| Dirty::Clean,
-        )
-        .bind(
             Follow,
             move || {
                 let now = following.color.get();
@@ -409,6 +395,23 @@ pub fn color_picker(color: RwSignal<Color>) -> Element<Panel> {
                     set_if_changed(&following.saturation, saturation);
                     set_if_changed(&following.value, value);
                     set_if_changed(&following.alpha, alpha);
+                }
+            },
+            |_, ()| Dirty::Clean,
+        )
+        .bind(
+            Write,
+            move || {
+                let next = Hsv {
+                    hue: writing.hue.get(),
+                    saturation: writing.saturation.get(),
+                    value: writing.value.get(),
+                    alpha: writing.alpha.get(),
+                }
+                .to_color();
+                if writing.color.read(|color| *color) != next {
+                    written.set(next);
+                    writing.color.set(next);
                 }
             },
             |_, ()| Dirty::Clean,

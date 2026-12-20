@@ -753,7 +753,7 @@ The link opens nothing on its own, so the same builder works wherever the app ca
 
 ## Color picker
 
-`color_picker(color)` binds a swatch to a `RwSignal<Color>`. A press opens a picker below the swatch and closes it again, and so do Enter and Space while the swatch holds the focus. The picker holds a saturation and value square, a hue slider and an alpha slider, each of which writes the color as it moves, and a hex field that writes the color once its text is `#rrggbb` or `#rrggbbaa`, with or without the `#`. Text that is no color, an empty field included, leaves the color alone and turns the field's border the error color. A write to the color from outside moves every part of the picker:
+`color_picker(color)` binds a swatch to a `RwSignal<Color>`. A press opens a picker below the swatch and closes it again, and so do Enter and Space while the swatch holds the focus. The picker holds a saturation and value square, a hue slider and an alpha slider, each of which writes the color as it moves, and a hex field that writes the color once its text is `#rrggbb` or `#rrggbbaa`, with or without the `#`. Text that is no color, an empty field included, leaves the color alone and turns the field's border the error color. A write to the color from outside moves every part of the picker, also when it comes between building the picker and showing it, and the picker writes the color only when the user changes it:
 
 ```rust
 use smudge::widgets::{color_picker, slider};

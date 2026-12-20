@@ -5,9 +5,12 @@
 //! picker's hex field measures its text, so the layout never depends on the
 //! fonts installed on the machine running the tests.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use smudge_core::geometry::{Color, PixelRect, Point, Rect};
 use smudge_core::input::{Key, Modifiers};
-use smudge_core::reactive::{RwSignal, prelude::*};
+use smudge_core::reactive::{RenderEffect, RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::style::{Align, WritingDirection, px};
 use smudge_core::stylesheet::Stylesheet;
@@ -1143,4 +1146,141 @@ fn check_gradient(name: &str, start: f32, first: f64, end: f32, last: f64) {
         selected(&mut harness, again, if name == "Hue" { 144.0 } else { 0.3 });
         assert!(!harness.frame().layout_ran);
     }
+}
+
+/// Returns the colors a flush finds written to `color` from here on, and
+/// the effect that collects them.
+fn watch(color: &RwSignal<Color>) -> (Rc<RefCell<Vec<Color>>>, RenderEffect) {
+    let writes = Rc::new(RefCell::new(Vec::new()));
+    let (seen, watched) = (Rc::clone(&writes), color.clone());
+    let effect = RenderEffect::new(move || seen.borrow_mut().push(watched.get()));
+    writes.borrow_mut().clear();
+    (writes, effect)
+}
+
+/// A window showing a picker built with `built`, whose signal the app sets
+/// to each of `later` between building the picker and mounting it.
+fn late_window(
+    built: Color,
+    later: &'static [Color],
+) -> (
+    Harness,
+    RwSignal<Color>,
+    Rc<RefCell<Vec<Color>>>,
+    RenderEffect,
+) {
+    TextSystem::bundled_only().install();
+    let color = RwSignal::new(built);
+    let (bound, observed) = (color.clone(), Rc::new(RefCell::new(None)));
+    let slot = Rc::clone(&observed);
+    let harness = Harness::new(260.0, 400.0, 1.0, move || {
+        let picker = color_picker(bound.clone()).accessible_label("Brush color");
+        for next in later {
+            bound.set(*next);
+        }
+        *slot.borrow_mut() = Some(watch(&bound));
+        panel()
+            .padding(px(8.0))
+            .align_items(Align::Start)
+            .child(picker)
+    });
+    let (writes, effect) = observed.borrow_mut().take().expect("the window was built");
+    (harness, color, writes, effect)
+}
+
+/// Checks that the swatch and every part of the open picker read `color`.
+fn assert_parts(harness: &mut Harness, color: Color, hex: &str, hue: f64, shares: &str) {
+    let value = |harness: &mut Harness, label: &str| named(harness, label).value;
+    let number = |harness: &mut Harness, label: &str| {
+        named(harness, label)
+            .range
+            .expect("a slider has a range")
+            .value
+    };
+    assert_eq!(value(harness, "Brush color").as_deref(), Some(hex));
+    assert_eq!(value(harness, "Hex color").as_deref(), Some(hex));
+    assert_eq!(number(harness, "Hue"), hue);
+    assert_eq!(number(harness, "Alpha"), f64::from(color.a) / 255.0);
+    assert_eq!(
+        value(harness, "Saturation and brightness").as_deref(),
+        Some(shares)
+    );
+}
+
+#[test]
+fn a_color_set_before_the_picker_mounts_is_the_one_it_shows() {
+    const RED: Color = Color::rgb(255, 0, 0);
+    const BLUE: Color = Color::rgb(0, 0, 255);
+    const CLEAR_GREEN: Color = Color::rgba(0, 255, 0, 51);
+    const GRAY: Color = Color::rgb(51, 51, 51);
+
+    let full = "Saturation 100%, brightness 100%";
+    let cases: [(&'static [Color], &str, f64, &str); 3] = [
+        (&[BLUE], "#0000ff", 240.0, full),
+        (&[BLUE, CLEAR_GREEN], "#00ff0033", 120.0, full),
+        (
+            &[CLEAR_GREEN, GRAY],
+            "#333333",
+            0.0,
+            "Saturation 0%, brightness 20%",
+        ),
+    ];
+    for (later, hex, hue, shares) in cases {
+        let last = *later.last().expect("a later color");
+        let (mut harness, color, writes, _effect) = late_window(RED, later);
+        harness.frame();
+        assert_eq!(color.get(), last);
+        let swatch = center(named(&mut harness, "Brush color").bounds);
+        if last.is_opaque() {
+            assert_eq!(
+                harness.pixel(swatch.x as u32, swatch.y as u32),
+                rgba(last),
+                "the first frame paints the live color"
+            );
+        }
+        harness.settle();
+        open_picker(&mut harness);
+        assert_parts(&mut harness, last, hex, hue, shares);
+        assert!(writes.borrow().is_empty(), "wrote {:?}", writes.borrow());
+    }
+}
+
+#[test]
+fn a_late_color_an_outside_write_and_an_edit_each_settle_once() {
+    let (mut harness, color, writes, _effect) =
+        late_window(Color::rgb(255, 0, 0), const { &[Color::rgb(0, 0, 255)] });
+    harness.settle();
+    open_picker(&mut harness);
+    writes.borrow_mut().clear();
+
+    let outside = Color::rgba(200, 100, 50, 128);
+    color.set(outside);
+    harness.settle();
+    assert_parts(
+        &mut harness,
+        outside,
+        "#c8643280",
+        20.0,
+        "Saturation 75%, brightness 78%",
+    );
+    assert_eq!(*writes.borrow(), [outside]);
+
+    let field = named(&mut harness, "Hex color");
+    harness.click(center(field.bounds));
+    select_all(&mut harness);
+    harness.type_text("#808080");
+    harness.settle();
+    let gray = Color::rgb(128, 128, 128);
+    assert_eq!(color.get(), gray);
+    assert_eq!(*writes.borrow(), [outside, gray]);
+
+    retype(&mut harness, "nothing");
+    harness.settle();
+    assert_eq!(color.get(), gray, "text that is no color writes nothing");
+    harness.press_key(Key::Escape);
+    harness.settle();
+    assert!(!is_open(&mut harness));
+    open_picker(&mut harness);
+    assert_eq!(color.get(), gray);
+    assert_eq!(*writes.borrow(), [outside, gray]);
 }
