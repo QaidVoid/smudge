@@ -206,12 +206,17 @@ fn shift() -> Modifiers {
     }
 }
 
-/// The Control key alone.
-fn control() -> Modifiers {
-    Modifiers {
+/// The modifiers of the platform's command key.
+fn command() -> Modifiers {
+    let control = Modifiers {
         control: true,
         ..Modifiers::default()
-    }
+    };
+    let meta = Modifiers {
+        meta: true,
+        ..Modifiers::default()
+    };
+    if control.command() { control } else { meta }
 }
 
 /// Lets the modifiers go.
@@ -710,7 +715,7 @@ fn a_press_selects_and_the_modifiers_extend_the_selection() {
         "a press selects its row"
     );
 
-    hold(&mut harness, control());
+    hold(&mut harness, command());
     let rows = with_role(&mut harness, Role::Row);
     harness.click(middle(&rows[2]));
     release_modifiers(&mut harness);
@@ -718,8 +723,30 @@ fn a_press_selects_and_the_modifiers_extend_the_selection() {
     assert_eq!(
         signals.selection.read(|set| set.clone()),
         HashSet::from([0u64, 2]),
-        "Ctrl adds the pressed row"
+        "the command key adds the pressed row"
     );
+
+    for (expected, reason) in [
+        (
+            HashSet::from([0u64]),
+            "the command key drops a selected row",
+        ),
+        (
+            HashSet::from([0u64, 2]),
+            "another command press adds it back",
+        ),
+    ] {
+        hold(&mut harness, command());
+        let rows = with_role(&mut harness, Role::Row);
+        harness.click(middle(&rows[2]));
+        release_modifiers(&mut harness);
+        harness.frame();
+        assert_eq!(
+            signals.selection.read(|set| set.clone()),
+            expected,
+            "{reason}"
+        );
+    }
 
     hold(&mut harness, shift());
     let rows = with_role(&mut harness, Role::Row);
@@ -752,7 +779,7 @@ fn a_press_replaces_the_selection_when_the_view_holds_one_row() {
         "the first press selects"
     );
 
-    hold(&mut harness, control());
+    hold(&mut harness, command());
     let rows = with_role(&mut harness, Role::Row);
     harness.click(middle(&rows[2]));
     release_modifiers(&mut harness);
@@ -760,7 +787,7 @@ fn a_press_replaces_the_selection_when_the_view_holds_one_row() {
     assert_eq!(
         signals.selection.read(|set| set.clone()),
         HashSet::from([2u64]),
-        "a single view replaces the selection whatever Ctrl holds"
+        "a single view replaces the selection whatever the command key holds"
     );
 }
 
@@ -1681,15 +1708,7 @@ fn navigation_and_selection_controls_survive_a_sort() {
     harness.settle();
     assert_eq!(focused.get(), Some(0));
 
-    click_item(
-        &mut harness,
-        2,
-        Modifiers {
-            control: !cfg!(target_os = "macos"),
-            meta: cfg!(target_os = "macos"),
-            ..Modifiers::default()
-        },
-    );
+    click_item(&mut harness, 2, command());
     assert_eq!(selection.get(), HashSet::from([0, 2]));
     harness.press_key(Key::Space);
     harness.settle();

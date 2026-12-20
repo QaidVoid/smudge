@@ -86,15 +86,22 @@ fn light_window() -> (Harness, RwSignal<Color>) {
     (picker_window(picker, ColorScheme::Light), color)
 }
 
+/// The modifiers of the platform's command key.
+fn command() -> Modifiers {
+    let control = Modifiers {
+        control: true,
+        ..Modifiers::default()
+    };
+    let meta = Modifiers {
+        meta: true,
+        ..Modifiers::default()
+    };
+    if control.command() { control } else { meta }
+}
+
 /// Selects all of the hex field's text.
 fn select_all(harness: &mut Harness) {
-    harness.press_key_with(
-        Key::Character(String::from("a")),
-        Modifiers {
-            control: true,
-            ..Modifiers::default()
-        },
-    );
+    harness.press_key_with(Key::Character(String::from("a")), command());
 }
 
 /// Replaces the hex field's text with `text`.

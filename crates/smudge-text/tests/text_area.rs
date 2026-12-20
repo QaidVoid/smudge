@@ -127,11 +127,7 @@ fn a_multiline_cut_never_deletes_text_on_a_deferred_copy_request() {
     harness.press_key(Key::End);
     harness.press_key(Key::Enter);
     harness.type_text("two");
-    let command = Modifiers {
-        control: !cfg!(target_os = "macos"),
-        meta: cfg!(target_os = "macos"),
-        ..Modifiers::default()
-    };
+    let command = command();
     harness.press_key_with(Key::Character("a".into()), command);
     let pending = Rc::new(Cell::new(0));
     harness
@@ -186,11 +182,7 @@ fn a_paste_keeps_its_line_breaks() {
     focus(&mut harness);
 
     clipboard.set(String::from("one\ntwo\r\nthree"));
-    let command = Modifiers {
-        control: true,
-        ..Modifiers::default()
-    };
-    harness.press_key_with(Key::Character(String::from("v")), command);
+    harness.press_key_with(Key::Character(String::from("v")), command());
 
     assert_eq!(
         value.get(),
@@ -471,20 +463,15 @@ fn shift_up_extends_the_selection_over_lines() {
 
 /// The modifiers of the platform's command key.
 fn command() -> Modifiers {
-    #[cfg(target_os = "macos")]
-    {
-        Modifiers {
-            meta: true,
-            ..Modifiers::default()
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Modifiers {
-            control: true,
-            ..Modifiers::default()
-        }
-    }
+    let control = Modifiers {
+        control: true,
+        ..Modifiers::default()
+    };
+    let meta = Modifiers {
+        meta: true,
+        ..Modifiers::default()
+    };
+    if control.command() { control } else { meta }
 }
 
 #[test]

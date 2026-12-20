@@ -118,15 +118,22 @@ fn a_slider_follows_the_pointer_in_steps_and_the_keys() {
     harness.assert_matches_full_repaint();
 }
 
+/// The modifiers of the platform's command key.
+fn command() -> Modifiers {
+    let control = Modifiers {
+        control: true,
+        ..Modifiers::default()
+    };
+    let meta = Modifiers {
+        meta: true,
+        ..Modifiers::default()
+    };
+    if control.command() { control } else { meta }
+}
+
 /// Replaces the text of the focused field with `text`.
 fn retype(harness: &mut Harness, text: &str) {
-    harness.press_key_with(
-        Key::Character(String::from("a")),
-        Modifiers {
-            control: true,
-            ..Modifiers::default()
-        },
-    );
+    harness.press_key_with(Key::Character(String::from("a")), command());
     harness.type_text(text);
 }
 
@@ -674,13 +681,7 @@ fn a_drag_that_writes_the_number_ends_the_selection_it_found() {
     let y = middle(&field).y;
 
     harness.click(middle(&field));
-    harness.press_key_with(
-        Key::Character(String::from("a")),
-        Modifiers {
-            control: true,
-            ..Modifiers::default()
-        },
-    );
+    harness.press_key_with(Key::Character(String::from("a")), command());
     harness.frame();
     let selected = with_role(&mut harness, Role::SpinButton)
         .text_selection
@@ -719,16 +720,13 @@ fn a_drag_that_moves_the_number_nothing_leaves_the_selection_alone() {
     let y = middle(&field).y;
 
     harness.click(middle(&field));
-    harness.press_key_with(
-        Key::Character(String::from("a")),
-        Modifiers {
-            control: true,
-            ..Modifiers::default()
-        },
-    );
+    harness.press_key_with(Key::Character(String::from("a")), command());
     harness.frame();
     let selected = with_role(&mut harness, Role::SpinButton).text_selection;
-    assert!(selected.is_some(), "the field reports its selection");
+    assert!(
+        selected.is_some_and(|range| range.anchor != range.focus),
+        "the text is all selected"
+    );
 
     // A drag that climbs instead of crossing moves no number, so no write
     // of the number comes to cover what the press would have done.
