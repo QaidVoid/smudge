@@ -3,4 +3,4 @@
 # `smudge` comes from crates.io here. Run ./check.sh to check it.
 [workspace]
 resolver = "3"
-members = ["counter"]
+members = ["counter", "markdown"]

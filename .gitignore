@@ -8,4 +8,5 @@
 /docs/.vitepress/cache
 /docs/.vitepress/dist
 /tests/consumers/*/Cargo.lock
+/docs/check/release/target
 smudge-docking-layout.json

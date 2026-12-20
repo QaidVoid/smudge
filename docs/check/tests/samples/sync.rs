@@ -284,6 +284,28 @@ fn the_release_samples_build_against_the_published_crate() {
     assert!(resolved > 0, "the release lockfile holds no smudge crate");
 }
 
+#[test]
+fn the_markdown_setup_matches_its_release_app() {
+    let page = include_str!("../../../guide/markdown.md");
+    let setup = page
+        .split("```toml\n")
+        .nth(1)
+        .and_then(|block| block.split("```").next())
+        .expect("the page shows a dependency");
+    assert!(
+        include_str!("../../release/markdown/Cargo.toml").ends_with(setup),
+        "docs/check/release/markdown does not build the dependency the page shows: {setup}"
+    );
+    let (_, sample) = &rust_blocks(page)[0];
+    assert!(
+        holds(
+            include_str!("../../release/markdown/tests/showing.rs"),
+            sample
+        ),
+        "docs/check/release/markdown does not hold the page's first sample"
+    );
+}
+
 /// The `[features]` lines of a manifest, without blank lines or indentation.
 fn feature_lines(manifest: &str) -> Vec<&str> {
     manifest
