@@ -1825,6 +1825,7 @@ impl Widget for Progress {
 /// let done = RwSignal::new(Some(0.25_f32));
 /// let bars = column().child(progress(move || done.get())).child(progress(1.0));
 /// ```
+#[track_caller]
 pub fn progress(fraction: impl Into<Value<Option<f32>>>) -> Element<Progress> {
     let fraction = fraction.into();
     let pulse = Pulse::new();
@@ -1951,6 +1952,7 @@ impl Widget for Spinner {
 ///
 /// let saving = row().child(spinner()).child(button("Saving"));
 /// ```
+#[track_caller]
 pub fn spinner() -> Element<Spinner> {
     let pulse = Pulse::new();
     let arm = Rc::clone(&pulse);

@@ -13,8 +13,8 @@ use smudge_text::{
     text_area, text_input,
 };
 use smudge_widgets::{
-    button, column, image, row, scroll, spacer, split, stack, virtual_column_keyed, virtual_list,
-    virtual_list_keyed,
+    button, column, image, progress, row, scroll, spacer, spinner, split, stack,
+    virtual_column_keyed, virtual_list, virtual_list_keyed,
 };
 
 /// Returns the file and line the root node of `build` was created at.
@@ -48,6 +48,8 @@ fn every_public_constructor_names_the_apps_line() {
         ("stack", site(|| stack())),
         ("spacer", site(|| spacer())),
         ("button", site(|| button("Save"))),
+        ("progress", site(|| progress(0.5))),
+        ("spinner", site(|| spinner())),
         ("label", site(|| label("Hello"))),
         ("rich_text", site(|| rich_text(Rc::<[_]>::from([])))),
         (
@@ -102,4 +104,21 @@ fn every_public_constructor_names_the_apps_line() {
         "these name a line inside the library: {wrong:?}"
     );
     assert_eq!(sites[0].1, (file!(), line), "the line of the call");
+}
+
+#[allow(
+    clippy::redundant_closure,
+    reason = "a function item would be called from inside the standard library"
+)]
+#[test]
+fn each_indicator_names_its_own_line() {
+    let line = line!();
+    let bar = site(|| progress(0.5));
+    let unknown_bar = site(|| progress(None));
+    let arc = site(|| spinner());
+    let second_arc = site(|| spinner());
+    assert_eq!(
+        [bar, unknown_bar, arc, second_arc],
+        [1, 2, 3, 4].map(|below| (file!(), line + below))
+    );
 }
