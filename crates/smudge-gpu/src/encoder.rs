@@ -29,17 +29,26 @@ use vello::peniko::{
 };
 use vello::{FontEmbolden, Glyph, Scene};
 
+/// How many frames in a row a font can go unused before the encoder releases
+/// it.
+///
+/// Vello keeps an unused glyph for as many frames. A font that returns gets a
+/// new identity, which by then costs few glyphs vello still held.
+const FONT_FRAMES: u64 = 64;
+
 /// A vello scene with the font data of the runs encoded into it.
 ///
 /// The font cache is required for more than saving a copy: vello keys its
 /// glyph cache by the font data identity, so a fresh blob per frame would
-/// re-upload and re-rasterize every glyph each frame.
+/// re-upload and re-rasterize every glyph each frame. A font the last
+/// [`FONT_FRAMES`] frames did not use is released.
 pub(crate) struct Encoder {
     /// The scene of the current frame, reused across frames.
     scene: Scene,
     /// The font data handed to vello, keyed by the paint operation's font id
-    /// and face index, or `None` for a face that does not parse.
-    fonts: HashMap<(u64, u32), Option<FontData>>,
+    /// and face index, or `None` for a face that does not parse, each with
+    /// the generation that last used it.
+    fonts: HashMap<(u64, u32), (Option<FontData>, u64)>,
     /// Which glyphs vello may draw from fonts with color tables.
     colors: ColorCache,
     /// The images handed to vello.
@@ -112,6 +121,8 @@ impl Encoder {
         self.images
             .brushes
             .retain(|_, (_, stamp)| generation - *stamp <= 2);
+        self.fonts
+            .retain(|_, (_, stamp)| generation - *stamp <= FONT_FRAMES);
         self.append(frame, width, height);
     }
 
@@ -332,7 +343,7 @@ fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
             if run.color.a == 0 || !run.size.is_finite() || run.size <= 0.0 {
                 return;
             }
-            let Some(font) = font_data(fonts, &run.font) else {
+            let Some(font) = font_data(fonts, images.generation, &run.font) else {
                 return;
             };
             let (embolden, skew) = run.synthesis();
@@ -1159,23 +1170,25 @@ impl OutlinePen for BezPen<'_> {
 }
 
 /// Returns the vello font data for `blob`, creating it once per font file and
-/// face, or `None` when the bytes hold no such face.
+/// face, or `None` when the bytes hold no such face. The entry counts as used
+/// in `generation`.
 ///
 /// The face is parsed once here because vello unwraps that parse, and a run
 /// in a face that does not parse draws nothing, as on the CPU.
 fn font_data<'a>(
-    fonts: &'a mut HashMap<(u64, u32), Option<FontData>>,
+    fonts: &'a mut HashMap<(u64, u32), (Option<FontData>, u64)>,
+    generation: u64,
     blob: &FontBlob,
 ) -> Option<&'a FontData> {
-    fonts
-        .entry((blob.id, blob.index))
-        .or_insert_with(|| {
-            let bytes: &[u8] = (*blob.data).as_ref();
-            skrifa::FontRef::from_index(bytes, blob.index)
-                .is_ok()
-                .then(|| FontData::new(Blob::new(blob.data.clone()), blob.index))
-        })
-        .as_ref()
+    let (font, stamp) = fonts.entry((blob.id, blob.index)).or_insert_with(|| {
+        let bytes: &[u8] = (*blob.data).as_ref();
+        let font = skrifa::FontRef::from_index(bytes, blob.index)
+            .is_ok()
+            .then(|| FontData::new(Blob::new(blob.data.clone()), blob.index));
+        (font, generation)
+    });
+    *stamp = generation;
+    font.as_ref()
 }
 
 /// Converts a straight-alpha sRGB byte color to vello's color type.

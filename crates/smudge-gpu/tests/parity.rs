@@ -1073,6 +1073,36 @@ fn an_evicted_image_uploads_again_and_renders_identically() {
     );
 }
 
+#[test]
+fn text_that_returns_after_its_font_was_released_renders_identically() {
+    let Some((device, queue, adapter)) = headless_device() else {
+        return;
+    };
+    eprintln!("parity adapter: {adapter}");
+    TextSystem::bundled_only().install();
+    let config = || AppConfig {
+        viewport: VIEWPORT,
+        scale: 1.0,
+        clear_color: Color::WHITE.into(),
+        repaint: RepaintMode::Full,
+    };
+    let (width, height) = (VIEWPORT.width as u32, VIEWPORT.height as u32);
+    let mut gpu = GpuRenderer::new(device, queue, width, height).expect("the test extent is valid");
+    let mut text = App::new(config(), text_lines);
+    let mut idle = App::new(config(), plain_rects);
+
+    gpu.render(&text.frame());
+    let first = gpu.read_pixels().expect("GPU readback succeeded");
+    let frame = idle.frame();
+    for _ in 0..65 {
+        gpu.render(&frame);
+    }
+    assert_ne!(first, gpu.read_pixels().expect("GPU readback succeeded"));
+    let mut text = App::new(config(), text_lines);
+    gpu.render(&text.frame());
+    assert_eq!(first, gpu.read_pixels().expect("GPU readback succeeded"));
+}
+
 /// Counts the pixels with one channel at least 80 above another, and the
 /// pixels that are not white.
 fn colored_and_inked(pixels: &[u8]) -> (usize, usize) {

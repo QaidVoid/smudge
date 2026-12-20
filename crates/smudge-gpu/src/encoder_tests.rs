@@ -1,11 +1,14 @@
 //! Tests for display list encoding and visibility.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use smudge_core::app::FrameOutput;
 use smudge_core::geometry::{Color, Corners, Point, Rect};
 use smudge_core::image::Image;
-use smudge_core::paint::{DisplayList, External, ExternalTable, PaintOp};
+use smudge_core::paint::{
+    DisplayList, External, ExternalTable, FontBlob, GlyphRun, PaintOp, PositionedGlyph,
+};
 
 use super::{Encoder, Visibility, downscale, fitted_side, fitted_size};
 
@@ -27,20 +30,21 @@ fn list_of(images: &[&Image]) -> DisplayList {
 /// The side of the square surface the tests encode for.
 const SURFACE: u32 = 64;
 
+/// A frame of `list` at scale 1.
+fn frame_of<'a>(list: &'a DisplayList, externals: &'a ExternalTable) -> FrameOutput<'a> {
+    FrameOutput {
+        list,
+        externals,
+        damage: &[],
+        full: true,
+        clear_color: Color::WHITE,
+        scale: 1.0,
+    }
+}
+
 /// Encodes one frame of `list` for the test surface.
 fn encode(encoder: &mut Encoder, list: &DisplayList) {
-    encoder.encode(
-        &FrameOutput {
-            list,
-            externals: &ExternalTable::default(),
-            damage: &[],
-            full: true,
-            clear_color: Color::WHITE,
-            scale: 1.0,
-        },
-        SURFACE,
-        SURFACE,
-    );
+    encoder.encode(&frame_of(list, &ExternalTable::default()), SURFACE, SURFACE);
 }
 
 /// A display list that draws `image` over `rect`, inside a clip of `clip`
@@ -498,4 +502,114 @@ fn empty_clips_hide_views_until_the_matching_pop() {
     }
     visibility.pop_clip();
     assert!(visibility.shown(outside).is_some());
+}
+
+/// How many frames in a row a font can go unused before it is released.
+const FONT_FRAMES: usize = 64;
+
+/// A copy of a font without color glyphs under `id`, selecting face `index`.
+fn font_copy(id: u64, index: u32) -> FontBlob {
+    FontBlob {
+        id,
+        data: Arc::new(smudge_test::VARIABLE_FONT.to_vec()),
+        index,
+    }
+}
+
+/// A display list that draws one glyph of each of `fonts`.
+fn text_in(fonts: &[&FontBlob]) -> DisplayList {
+    let mut list = DisplayList::new();
+    for font in fonts {
+        list.push_op(PaintOp::Glyphs(Arc::new(GlyphRun {
+            font: (*font).clone(),
+            size: 16.0,
+            color: Color::BLACK,
+            glyphs: vec![PositionedGlyph {
+                id: 1,
+                x: 4.0,
+                y: 20.0,
+            }],
+            embolden: 0.0,
+            skew: 0.0,
+            coords: Vec::new(),
+            ink_bounds: Rect::new(0.0, 0.0, 64.0, 64.0),
+        })));
+    }
+    list.finish();
+    list
+}
+
+/// The identity vello knows `font` by, if the encoder holds it.
+fn identity(encoder: &Encoder, font: &FontBlob) -> Option<u64> {
+    let (data, _) = encoder.fonts.get(&(font.id, font.index))?;
+    data.as_ref().map(|data| data.data.id())
+}
+
+#[test]
+fn unused_font_files_are_released() {
+    let mut encoder = Encoder::new(SURFACE);
+    let empty = DisplayList::new();
+    let steady = font_copy(1, 0);
+    let steady_text = text_in(&[&steady]);
+    encode(&mut encoder, &steady_text);
+    let kept = identity(&encoder, &steady).expect("the face parses");
+    let mut released = Vec::new();
+    for id in 2..200 {
+        let valid = font_copy(id, 0);
+        let invalid = font_copy(id, 9);
+        released.push(Arc::downgrade(&valid.data));
+        released.push(Arc::downgrade(&invalid.data));
+        encode(&mut encoder, &text_in(&[&steady, &valid, &invalid]));
+        assert!(encoder.fonts.len() <= 2 * (FONT_FRAMES + 1) + 1);
+        assert_eq!(identity(&encoder, &steady), Some(kept));
+    }
+    for _ in 0..=FONT_FRAMES {
+        encode(&mut encoder, &steady_text);
+    }
+    assert!(released.iter().all(|font| font.strong_count() == 0));
+    assert_eq!(encoder.fonts.len(), 1);
+    assert_eq!(identity(&encoder, &steady), Some(kept));
+
+    let last = Arc::downgrade(&steady.data);
+    drop((steady, steady_text));
+    for _ in 0..FONT_FRAMES {
+        encode(&mut encoder, &empty);
+    }
+    assert_eq!(last.strong_count(), 1);
+    encode(&mut encoder, &empty);
+    assert_eq!(last.strong_count(), 0);
+}
+
+#[test]
+fn an_overlay_keeps_its_font_and_a_returning_font_draws_the_same() {
+    let mut encoder = Encoder::new(SURFACE);
+    let empty = DisplayList::new();
+    let font = font_copy(1, 0);
+    let text = text_in(&[&font]);
+    let overlay = |encoder: &mut Encoder| {
+        encode(encoder, &empty);
+        encoder.append(
+            &frame_of(&text, &ExternalTable::default()),
+            SURFACE,
+            SURFACE,
+        );
+        let resources = &encoder.scene().encoding().resources;
+        let run = &resources.glyph_runs[0];
+        (
+            run.font.data.data().to_vec(),
+            format!("{:?}", resources.glyphs),
+        )
+    };
+    let drawn = overlay(&mut encoder);
+    let kept = identity(&encoder, &font);
+    assert!(kept.is_some());
+    for _ in 0..2 * FONT_FRAMES {
+        overlay(&mut encoder);
+        assert_eq!(identity(&encoder, &font), kept);
+    }
+    for _ in 0..=FONT_FRAMES {
+        encode(&mut encoder, &empty);
+    }
+    assert_eq!(identity(&encoder, &font), None);
+    assert!(overlay(&mut encoder) == drawn);
 }
