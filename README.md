@@ -37,10 +37,10 @@ Smudge builds your interface once as a tree of widgets and keeps it. State lives
 ## Example
 
 ```sh
-cargo add smudge
+cargo add smudge@0.6
 ```
 
-```rust
+```rust release
 use smudge::prelude::*;
 
 fn main() -> Result<(), PlatformError> {
@@ -62,9 +62,15 @@ fn main() -> Result<(), PlatformError> {
                 .child(button("Count up").primary().on_press(increment))
                 .child(label(move || format!("Clicked {} times", shown.get())))
         },
-        |app| app.set_color_scheme(Some(ColorScheme::Dark)),
+        |app| app.set_theme(Theme::dark()),
     )
 }
+```
+
+The program is written for Smudge 0.6, the release on crates.io. In a checkout of the repository, the setup closure picks the dark theme like this instead:
+
+```rust
+|app| app.set_color_scheme(Some(ColorScheme::Dark)),
 ```
 
 Set `show_damage: true` to tint what each frame repaints.
@@ -81,7 +87,7 @@ cargo smudge dev
 More examples live in [`crates/smudge/examples`](crates/smudge/examples):
 
 ```sh
-cargo run --example counter -p smudge   # the example above
+cargo run --example counter -p smudge   # the counter above
 cargo run --example form -p smudge      # inputs bound to a live preview
 cargo run --example lists -p smudge     # a filtered list of 100,000 rows
 cargo run --example editor -p smudge    # menus, a canvas, tabs and controls

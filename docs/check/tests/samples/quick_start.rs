@@ -1,12 +1,9 @@
-//! Mirrors docs/guide/quick-start.md: its Rust samples, held as functions.
+//! Mirrors docs/guide/quick-start.md: the Rust samples for the checkout.
 //!
-//! Every ```rust block of the page appears here exactly as the page
-//! shows it, reindented one level inside the wrapper each block needs,
-//! and names the page leaves undefined are stubbed next to their
-//! block. The page is the source of truth: change it here and there
-//! together. The allows hold what page text may carry without a
-//! compiler's blessing, so page edits trip this check only for real
-//! API drift.
+//! The page's complete program targets the published release, so
+//! docs/check/release holds it. This is the same program for the checkout,
+//! with the setup closure the page shows for it. The page is the source of
+//! truth: change it here and there together.
 #![allow(dead_code)]
 #![allow(unused_variables)]
 #![allow(unused_mut)]

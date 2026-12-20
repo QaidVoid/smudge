@@ -12,7 +12,7 @@
 ```sh
 cargo new hello-smudge
 cd hello-smudge
-cargo add smudge
+cargo add smudge@0.6
 ```
 
 The default features give you a window and the CPU renderer. Add `--features gpu` for the GPU renderer as well, see [Cargo features](/reference/features).
@@ -21,7 +21,7 @@ The default features give you a window and the CPU renderer. Add `--features gpu
 
 Replace `src/main.rs` with:
 
-```rust
+```rust release
 use smudge::prelude::*;
 
 fn main() -> Result<(), PlatformError> {
@@ -43,10 +43,18 @@ fn main() -> Result<(), PlatformError> {
                 .child(button("Count up").primary().on_press(increment))
                 .child(label(move || format!("Clicked {} times", shown.get())))
         },
-        |app| app.set_color_scheme(Some(ColorScheme::Dark)),
+        |app| app.set_theme(Theme::dark()),
     )
 }
 ```
+
+The program is written for Smudge 0.6, the release on crates.io. In a checkout of the repository, the setup closure picks the dark theme like this instead:
+
+```rust
+|app| app.set_color_scheme(Some(ColorScheme::Dark)),
+```
+
+The checkout's `clear_color` also takes a color token, and defaults to `ColorToken::WINDOW`, which follows the color scheme. Smudge 0.6 has neither.
 
 The window adds no margin around the root element. This example uses `.padding(px(24.0))` on the root column to inset its contents by 24 logical pixels. Omit that padding when the interface should reach the edges.
 
@@ -76,7 +84,7 @@ Use `WindowOptions::new(title, size)` to set the title and size and leave the ot
 |---|---|
 | `title` | The title bar text. |
 | `size` | The content area in logical pixels. |
-| `clear_color` | The background behind everything. Use an opaque color or a token. The default, `ColorToken::WINDOW`, follows the color scheme. |
+| `clear_color` | The background behind everything. An opaque `Color`, white by default. |
 | `renderer` | `RendererChoice::Cpu` by default. With the `gpu` feature, `Auto` asks for the GPU on a real adapter and the CPU otherwise. |
 | `show_damage` | Tints what each frame repainted. |
 

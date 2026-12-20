@@ -1,7 +1,9 @@
 //! Checks that every Rust sample on a page appears in the module that
 //! mirrors it, so a page edit that is not copied here fails the gates, and
 //! that every page under `docs/` with a Rust sample, and the README, is
-//! listed here.
+//! listed here. A sample marked `rust release` is written for the published
+//! release instead, and appears in the app under `docs/check/release` that
+//! builds against it.
 
 /// Each page with Rust samples, by its path from the repository root, and
 /// the module that holds them.
@@ -143,6 +145,23 @@ const PAGES: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// Each page with samples for the published release, and the source under
+/// `docs/check/release` that holds them.
+const RELEASE_PAGES: &[(&str, &str)] = &[
+    (
+        "README.md",
+        include_str!("../../release/counter/src/main.rs"),
+    ),
+    (
+        "docs/index.md",
+        include_str!("../../release/counter/src/main.rs"),
+    ),
+    (
+        "docs/guide/quick-start.md",
+        include_str!("../../release/counter/src/main.rs"),
+    ),
+];
+
 /// The non-blank lines of `text`, without their indentation.
 fn lines(text: &str) -> Vec<&str> {
     text.lines()
@@ -151,18 +170,21 @@ fn lines(text: &str) -> Vec<&str> {
         .collect()
 }
 
-/// The bodies of the page's ```rust blocks.
-fn rust_blocks(page: &str) -> Vec<String> {
+/// The bodies of the page's ```rust blocks, each with whether it is marked
+/// for the published release.
+fn rust_blocks(page: &str) -> Vec<(bool, String)> {
     let mut blocks = Vec::new();
-    let mut current: Option<String> = None;
+    let mut current: Option<(bool, String)> = None;
     for line in page.lines() {
         match current.as_mut() {
-            None if line.trim_start().starts_with("```rust") => current = Some(String::new()),
+            None if line.trim_start().starts_with("```rust") => {
+                current = Some((line.trim() == "```rust release", String::new()));
+            }
             None => {}
             Some(_) if line.trim_start().starts_with("```") => {
                 blocks.extend(current.take());
             }
-            Some(block) => {
+            Some((_, block)) => {
                 block.push_str(line);
                 block.push('\n');
             }
@@ -171,20 +193,26 @@ fn rust_blocks(page: &str) -> Vec<String> {
     blocks
 }
 
+/// Whether `source` holds the lines of `block` in a row.
+fn holds(source: &str, block: &str) -> bool {
+    let block = lines(block);
+    block.is_empty()
+        || lines(source)
+            .windows(block.len())
+            .any(|window| window == block.as_slice())
+}
+
 #[test]
 fn every_page_sample_is_compiled() {
     let mut missing = Vec::new();
     for (page, text, module) in PAGES {
-        let module = lines(module);
-        for (index, block) in rust_blocks(text).iter().enumerate() {
-            let block = lines(block);
-            if block.is_empty() {
-                continue;
-            }
-            let found = module
-                .windows(block.len())
-                .any(|window| window == block.as_slice());
-            if !found {
+        let release = RELEASE_PAGES
+            .iter()
+            .find(|(listed, _)| listed == page)
+            .map_or("", |(_, source)| source);
+        for (index, (published, block)) in rust_blocks(text).iter().enumerate() {
+            let source = if *published { release } else { module };
+            if !holds(source, block) {
                 missing.push(format!("{page}, sample {}", index + 1));
             }
         }
@@ -234,6 +262,26 @@ fn every_page_with_rust_samples_is_listed() {
         unlisted.is_empty(),
         "pages with Rust samples missing from PAGES: {unlisted:?}"
     );
+}
+
+#[test]
+fn the_release_samples_build_against_the_published_crate() {
+    let install = "cargo add smudge@0.6";
+    assert!(include_str!("../../../../README.md").contains(install));
+    assert!(include_str!("../../../guide/quick-start.md").contains(install));
+    assert!(include_str!("../../../.vitepress/theme/components/Home.vue").contains(install));
+    let manifest = include_str!("../../release/counter/Cargo.toml");
+    assert!(manifest.ends_with("[dependencies]\nsmudge = \"0.6\"\n"));
+
+    let mut resolved = 0;
+    for package in include_str!("../../release/Cargo.lock").split("[[package]]") {
+        if package.contains("name = \"smudge") {
+            assert!(package.contains("version = \"0.6.0\""), "{package}");
+            assert!(package.contains("source = \"registry+"), "{package}");
+            resolved += 1;
+        }
+    }
+    assert!(resolved > 0, "the release lockfile holds no smudge crate");
 }
 
 /// The `[features]` lines of a manifest, without blank lines or indentation.

@@ -13,7 +13,7 @@ titleTemplate: A Rust GUI library that repaints only what changed
 
 A button and a label bound to one signal. Each press writes the signal, the label's text closure runs again, and the next frame repaints the label and the pressed button. Nothing else in the window is touched.
 
-```rust
+```rust release
 use smudge::prelude::*;
 
 fn main() -> Result<(), PlatformError> {
@@ -35,9 +35,15 @@ fn main() -> Result<(), PlatformError> {
                 .child(button("Count up").primary().on_press(increment))
                 .child(label(move || format!("Clicked {} times", shown.get())))
         },
-        |app| app.set_color_scheme(Some(ColorScheme::Dark)),
+        |app| app.set_theme(Theme::dark()),
     )
 }
+```
+
+The program is written for Smudge 0.6, the release on crates.io. In a checkout of the repository, the setup closure picks the dark theme like this instead:
+
+```rust
+|app| app.set_color_scheme(Some(ColorScheme::Dark)),
 ```
 
 <div class="sm-home-next">

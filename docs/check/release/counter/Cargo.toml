@@ -1,0 +1,9 @@
+[package]
+name = "release-counter"
+description = "The starter counter, built against the published release"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+smudge = "0.6"

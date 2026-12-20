@@ -1,0 +1,6 @@
+# The guide's samples for the published release, each built as the app a
+# reader would write. This workspace stands apart from the repository's, so
+# `smudge` comes from crates.io here. Run ./check.sh to check it.
+[workspace]
+resolver = "3"
+members = ["counter"]
