@@ -6,13 +6,14 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use js_sys::Array;
+use smudge::core::dropped_file::ReadError;
 use smudge::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 use web_sys::{DataTransfer, DragEvent, DragEventInit, File, HtmlCanvasElement};
 
 mod support;
-use support::wait_for_present;
+use support::{wait_for, wait_for_present};
 
 wasm_bindgen_test_configure!(run_in_browser);
 
@@ -33,6 +34,67 @@ fn dispatch(
     let event = DragEvent::new_with_event_init_dict(kind, &init).expect("new drag event");
     canvas.dispatch_event(&event).expect("dispatch drag event");
     event
+}
+
+/// The results of the two reads the drop handler starts.
+#[derive(Default)]
+struct Reads {
+    accepted: RefCell<Option<Result<Vec<u8>, ReadError>>>,
+    refused: RefCell<Option<Result<Vec<u8>, ReadError>>>,
+}
+
+impl Reads {
+    /// Names each result that has not arrived, and the presentation if none
+    /// followed the drop.
+    fn missing(&self, presented: bool) -> Vec<&'static str> {
+        [
+            (self.accepted.borrow().is_some(), "the file's bytes"),
+            (self.refused.borrow().is_some(), "the oversized rejection"),
+            (presented, "a presentation after the drop"),
+        ]
+        .into_iter()
+        .filter_map(|(arrived, name)| (!arrived).then_some(name))
+        .collect()
+    }
+}
+
+#[wasm_bindgen_test]
+async fn waiting_for_a_drop_needs_both_results_and_a_presentation() {
+    #[derive(Clone, Copy)]
+    enum Step {
+        Bytes,
+        Rejection,
+        Frame,
+    }
+    use Step::{Bytes, Frame, Rejection};
+
+    let window = web_sys::window().expect("browser window");
+    let cases: [(&[Step], &[&str]); 5] = [
+        (&[Rejection, Frame, Frame, Bytes], &[]),
+        (&[Bytes, Frame, Frame, Rejection], &[]),
+        (&[Rejection, Frame, Frame], &["the file's bytes"]),
+        (&[Bytes, Frame, Frame], &["the oversized rejection"]),
+        (&[Rejection, Bytes], &["a presentation after the drop"]),
+    ];
+    for (steps, expected) in cases {
+        let reads = Reads::default();
+        let mut frames = 0;
+        let mut steps = steps.iter();
+        let left = wait_for(&window, || {
+            match steps.next() {
+                Some(Bytes) => *reads.accepted.borrow_mut() = Some(Ok(Vec::new())),
+                Some(Rejection) => {
+                    *reads.refused.borrow_mut() = Some(Err(ReadError::TooLarge { limit: 2 }));
+                }
+                Some(Frame) => frames += 1,
+                None => {}
+            }
+            reads.missing(frames > 0)
+        })
+        .await;
+        assert_eq!(left, expected);
+        assert_eq!(steps.len(), 0, "the wait ended before every step");
+    }
 }
 
 #[wasm_bindgen_test]
@@ -61,10 +123,8 @@ async fn file_drag_reaches_the_canvas_zone_but_does_not_open_a_file_outside_it()
     let observed_hover = hovering.clone();
     let dropped = Rc::new(RefCell::new(Vec::new()));
     let observed_drop = dropped.clone();
-    let contents = Rc::new(RefCell::new(None));
-    let observed_contents = contents.clone();
-    let oversized = Rc::new(RefCell::new(None));
-    let observed_oversized = oversized.clone();
+    let reads = Rc::new(Reads::default());
+    let observed_reads = reads.clone();
 
     run(
         WindowOptions {
@@ -95,10 +155,14 @@ async fn file_drag_reaches_the_canvas_zone_but_does_not_open_a_file_outside_it()
                             file.len(),
                             file.path().is_none(),
                         ));
-                        let received = observed_contents.clone();
-                        file.read(16, move |result| *received.borrow_mut() = Some(result));
-                        let rejected = observed_oversized.clone();
-                        file.read(2, move |result| *rejected.borrow_mut() = Some(result));
+                        let reads = observed_reads.clone();
+                        file.read(16, move |result| {
+                            *reads.accepted.borrow_mut() = Some(result);
+                        });
+                        let reads = observed_reads.clone();
+                        file.read(2, move |result| {
+                            *reads.refused.borrow_mut() = Some(result);
+                        });
                     }),
             )
         },
@@ -139,20 +203,17 @@ async fn file_drag_reaches_the_canvas_zone_but_does_not_open_a_file_outside_it()
         dropped.borrow().as_slice(),
         &[("browser.txt".to_owned(), Some(5), true)]
     );
-    wait_for_present(&window, &frames, previous).await;
-    if contents.borrow().is_none() || oversized.borrow().is_none() {
-        wait_for_present(&window, &frames, frames.get()).await;
-    }
+    let left = wait_for(&window, || reads.missing(frames.get() > previous)).await;
+    assert!(left.is_empty(), "the drop never delivered {left:?}");
     assert_eq!(
-        contents.borrow().as_ref().expect("UI callback").as_deref(),
-        Ok(b"bytes".as_slice())
+        *reads.accepted.borrow(),
+        Some(Ok(b"bytes".to_vec())),
+        "the 16-byte read returns the whole file"
     );
-    assert!(matches!(
-        oversized.borrow().as_ref(),
-        Some(Err(smudge::core::dropped_file::ReadError::TooLarge {
-            limit: 2
-        }))
-    ));
+    assert_eq!(
+        *reads.refused.borrow(),
+        Some(Err(ReadError::TooLarge { limit: 2 }))
+    );
 
     let page = window
         .location()
