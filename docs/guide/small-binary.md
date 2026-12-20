@@ -188,7 +188,8 @@ The same setup measured the raster formats `image-webp` and `image-ico` on 2026-
 
 ### Syntax highlighting
 
-`syntax-highlighting` is off by default. In a release probe that highlighted
+`syntax-highlighting` is off by default. It turns on `markdown`, which
+leaves the grammar engine out on its own. In a release probe that highlighted
 runtime input, the engine and its grammars added 3,178,184 bytes to
 stripped native `lists` and 2,746,891 bytes to a standalone wasm module.
 Leave it off if you only need plain monospace code. Fenced code and the

@@ -329,6 +329,28 @@ fn feature_lines(manifest: &str) -> Vec<&str> {
         .collect()
 }
 
+#[test]
+fn the_facade_feature_table_lists_every_public_feature_once() {
+    let page = include_str!("../../../reference/features.md");
+    let mut listed: Vec<&str> = page
+        .split("## `smudge`\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n## ").next())
+        .expect("the page has the facade's table")
+        .lines()
+        .filter_map(|line| line.strip_prefix("| `")?.split('`').next())
+        .collect();
+    let mut public: Vec<&str> = feature_lines(include_str!("../../../../crates/smudge/Cargo.toml"))
+        .into_iter()
+        .filter_map(|line| line.split_once(" = "))
+        .map(|(name, _)| name)
+        .filter(|name| *name != "default")
+        .collect();
+    listed.sort_unstable();
+    public.sort_unstable();
+    assert_eq!(listed, public);
+}
+
 /// The `smudge = { ... }` dependency line of a manifest, without the
 /// `version` or `path` key, which differ between the guide and the consumer.
 fn smudge_dependency(manifest: &str) -> String {
