@@ -21,7 +21,7 @@ use crate::renderer::{Format, Painter};
 ///
 /// Glyph masks and the per frame plan of drawable operations survive between
 /// frames, as they do in [`crate::CpuRenderer`]. The same rules determine
-/// when a repaint uses multiple threads.
+/// when a repaint uses multiple threads and when path buffers are released.
 ///
 /// # Examples
 ///

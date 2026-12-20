@@ -868,6 +868,54 @@ fn composite(
     }
 }
 
+/// How many paints pass between two looks at how much path scratch is used.
+const PATH_WINDOW: u32 = 32;
+
+/// The pixels a path is rasterized into, reused between paints.
+///
+/// The buffer covers a whole path, so one window-sized path would otherwise
+/// hold a surface's worth of pixels on every thread that painted it. Every
+/// [`PATH_WINDOW`] paints it shrinks to the largest path of those paints, so
+/// a path drawn at least that often never allocates again, and an unused
+/// buffer is gone within twice as many paints.
+#[derive(Default)]
+pub(crate) struct PathScratch {
+    /// Premultiplied RGBA8 pixels of the last path, row-major.
+    pixels: Vec<u8>,
+    /// The most bytes a path needed since the buffer last shrank.
+    largest: usize,
+    /// The paints since the buffer last shrank.
+    paints: u32,
+}
+
+impl PathScratch {
+    /// Returns `length` transparent bytes for the next path.
+    fn take(&mut self, length: usize) -> &mut [u8] {
+        self.largest = self.largest.max(length);
+        self.pixels.clear();
+        self.pixels.resize(length, 0);
+        &mut self.pixels
+    }
+
+    /// Ends a paint, whether or not it drew a path, and shrinks the buffer
+    /// when the paint is the last of its window.
+    pub(crate) fn settle(&mut self) {
+        self.paints += 1;
+        if self.paints == PATH_WINDOW {
+            self.pixels.clear();
+            self.pixels.shrink_to(self.largest);
+            self.largest = 0;
+            self.paints = 0;
+        }
+    }
+
+    /// Returns how many bytes the buffer holds.
+    #[cfg(test)]
+    pub(crate) fn capacity(&self) -> usize {
+        self.pixels.capacity()
+    }
+}
+
 /// Glyph access for serial drawing or a band with resident masks.
 pub(crate) enum GlyphMasks<'a> {
     /// Serial drawing can rasterize cache misses.
@@ -908,7 +956,7 @@ pub(crate) struct Canvas<'a> {
     /// The caller's external content. Worker canvases never hold the table.
     pub(crate) externals: Option<&'a ExternalTable>,
     /// The pixels a path is rasterized into, shared across frames.
-    pub(crate) paths: &'a mut Vec<u8>,
+    pub(crate) paths: &'a mut PathScratch,
 }
 
 impl Canvas<'_> {
@@ -1098,9 +1146,8 @@ impl Canvas<'_> {
             return;
         };
         let (width, height) = (x1 - x0, y1 - y0);
-        self.paths.clear();
-        self.paths.resize(width as usize * height as usize * 4, 0);
-        let Some(mut pixmap) = tiny_skia::PixmapMut::from_bytes(self.paths, width, height) else {
+        let pixels = self.paths.take(width as usize * height as usize * 4);
+        let Some(mut pixmap) = tiny_skia::PixmapMut::from_bytes(pixels, width, height) else {
             return;
         };
         let transform = tiny_skia::Transform::from_row(
@@ -1135,7 +1182,7 @@ impl Canvas<'_> {
         }) else {
             return;
         };
-        let source = self.paths.as_chunks::<4>().0;
+        let source = self.paths.pixels.as_chunks::<4>().0;
         for y in area.y..area.y + area.height {
             let from = ((y - y0) * width + (area.x - x0)) as usize;
             let start = self.index(area.x, y);

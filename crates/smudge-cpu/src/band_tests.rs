@@ -7,6 +7,7 @@ use smudge_core::paint::External;
 use smudge_core::path::{Path, PathPaint};
 
 use super::*;
+use crate::renderer::{Format, Painter};
 
 const WIDTH: u32 = 1024;
 const HEIGHT: u32 = 640;
@@ -352,5 +353,149 @@ fn warmed_bands_draw_resident_old_glyphs_and_fall_back_if_one_is_evicted() {
         if ids.len() > 1 {
             assert_eq!(workers, if ids.len() == 2 { 4 } else { 1 });
         }
+    }
+}
+
+/// How many paints without a use release path scratch at the latest.
+const SETTLED: usize = 64;
+
+/// A filled path whose bounds are `rect`, crossed by a stroke.
+fn path_list(rect: Rect) -> DisplayList {
+    let path = Path::polygon([
+        Point {
+            x: rect.x0,
+            y: rect.y0,
+        },
+        Point {
+            x: rect.x1,
+            y: rect.y1,
+        },
+        Point {
+            x: rect.x0,
+            y: rect.y1,
+        },
+        Point {
+            x: rect.x1,
+            y: rect.y0,
+        },
+    ]);
+    let mut list = DisplayList::new();
+    list.push_offset(Point { x: 0.375, y: 0.625 });
+    list.push_clip(Rect::new(3.5, 2.25, 1000.5, 611.75));
+    list.push_op(PaintOp::Path(Arc::new(
+        PathPaint::filled(path, Color::rgba(4, 100, 196, 210))
+            .with_stroke(smudge_core::path::Stroke::new(3.0, Color::BLACK)),
+    )));
+    list.pop_clip();
+    list.pop_offset();
+    list.finish();
+    list
+}
+
+/// The path scratch capacity of the caller and every worker, in bytes.
+fn path_scratch(painter: &Painter) -> [usize; 4] {
+    let mut held = [painter.scratch.paths.capacity(); 4];
+    for (held, worker) in held[1..].iter_mut().zip(&painter.workers) {
+        *held = worker.paths.capacity();
+    }
+    held
+}
+
+#[test]
+fn idle_path_scratch_is_released_on_every_worker() {
+    let externals = ExternalTable::default();
+    let large = path_list(Rect::new(0.0, 0.0, 1000.0, 620.0));
+    let small = path_list(Rect::new(10.0, 10.0, 30.0, 30.0));
+    let plain = list_of(fill(Rect::new(0.0, 0.0, 900.0, 600.0), Color::BLACK));
+    let damage = [surface_of(WIDTH, HEIGHT)];
+    let mut renderer = CpuRenderer::new(WIDTH, HEIGHT);
+    let drew = renderer.render_with_workers(&frame(&large, &externals, &damage, 1.0), 4);
+    assert_eq!(drew, 4);
+    let peak = path_scratch(&renderer.painter);
+    assert!(peak.iter().all(|&held| held >= 1000 * 600 * 4), "{peak:?}");
+
+    renderer.resize(64, 64);
+    let damage = [surface_of(64, 64)];
+    for _ in 0..SETTLED {
+        renderer.render_with_workers(&frame(&small, &externals, &damage, 1.0), 1);
+    }
+    let [caller, workers @ ..] = path_scratch(&renderer.painter);
+    assert!((1..64 * 64 * 4).contains(&caller), "caller holds {caller}");
+    assert_eq!(workers, [0; 3]);
+
+    for _ in 0..SETTLED {
+        renderer.render_with_workers(&frame(&plain, &externals, &damage, 1.0), 1);
+    }
+    assert_eq!(path_scratch(&renderer.painter), [0; 4]);
+
+    renderer.resize(WIDTH, HEIGHT);
+    let mut fresh = CpuRenderer::new(WIDTH, HEIGHT);
+    let damage = [surface_of(WIDTH, HEIGHT)];
+    let again = frame(&large, &externals, &damage, 1.0);
+    renderer.render_with_workers(&again, 4);
+    fresh.render_with_workers(&again, 1);
+    assert_eq!(first_difference(&fresh, &renderer), None);
+}
+
+#[test]
+fn recurring_paths_keep_their_scratch() {
+    let externals = ExternalTable::default();
+    let path = path_list(Rect::new(0.0, 0.0, 60.0, 60.0));
+    let plain = list_of(fill(Rect::new(0.0, 0.0, 60.0, 60.0), Color::BLACK));
+    let damage = [surface_of(64, 64)];
+    let mut renderer = CpuRenderer::new(64, 64);
+    renderer.render(&frame(&path, &externals, &damage, 1.0));
+    let [held, ..] = path_scratch(&renderer.painter);
+    for paint in 1..=5 * SETTLED {
+        let list = if paint % 8 == 0 { &path } else { &plain };
+        renderer.render(&frame(list, &externals, &damage, 1.0));
+        assert_eq!(path_scratch(&renderer.painter)[0], held, "paint {paint}");
+    }
+}
+
+#[test]
+fn a_path_repaints_the_same_bytes_from_partial_damage_and_bands() {
+    let externals = ExternalTable::default();
+    let list = path_list(Rect::new(5.25, 7.5, 990.25, 603.5));
+    let parts = [
+        PixelRect {
+            height: 300,
+            ..DAMAGE
+        },
+        PixelRect {
+            y: 317,
+            height: 311,
+            ..DAMAGE
+        },
+    ];
+    let mut whole = CpuRenderer::new(WIDTH, HEIGHT);
+    whole.render_with_workers(&frame(&list, &externals, &[DAMAGE], 1.0), 1);
+    for workers in [1, 4] {
+        let result = compare(&frame(&list, &externals, &parts, 1.0), workers, workers);
+        assert_eq!(first_difference(&whole, &result), None);
+        let mut words = vec![0; (WIDTH * HEIGHT) as usize];
+        let frame = frame(&list, &externals, &parts, 1.0);
+        Painter::new().paint(
+            bytemuck::cast_slice_mut(&mut words),
+            WIDTH,
+            HEIGHT,
+            &frame,
+            Format::Xrgb,
+            Some(workers),
+        );
+        for (word, pixel) in words.iter().zip(whole.pixels().as_chunks::<4>().0) {
+            let [red, green, blue, _] = pixel.map(u32::from);
+            assert_eq!(*word, red << 16 | green << 8 | blue);
+        }
+    }
+}
+
+/// The whole of a surface of `width` by `height` pixels.
+fn surface_of(width: u32, height: u32) -> PixelRect {
+    PixelRect {
+        x: 0,
+        y: 0,
+        width,
+        height,
     }
 }

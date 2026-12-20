@@ -328,7 +328,7 @@ fn a_frame_without_layers_frees_the_buffers_of_earlier_ones() {
     let mut layers = Layers::new();
     let mut pixels = vec![0; FULL.area() as usize * 4];
     let mut glyphs = crate::glyph_cache::GlyphCache::new();
-    let mut paths = Vec::new();
+    let mut paths = super::PathScratch::default();
     let mut base = super::Canvas {
         pixels: &mut pixels,
         width: WIDTH,

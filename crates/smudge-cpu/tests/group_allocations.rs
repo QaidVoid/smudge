@@ -1,16 +1,19 @@
 //! A frame must not allocate to draw groups, once their layers exist, nor to
 //! draw a list without any, nor to draw a clip whose edge falls inside a
-//! pixel once its boundary buffer exists.
+//! pixel once its boundary buffer exists. Path frames must keep reusing the
+//! buffer they rasterize into.
 //!
 //! This file is its own test binary so that its counting allocator sees no
 //! other test's allocations while it measures.
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use smudge_core::app::FrameOutput;
-use smudge_core::geometry::{Color, Corners, PixelRect, Rect};
+use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
 use smudge_core::paint::{DisplayList, ExternalTable, PaintOp};
+use smudge_core::path::{Path, PathPaint};
 use smudge_cpu::CpuRenderer;
 
 /// How many allocations have been made.
@@ -59,6 +62,13 @@ fn bleed(color: Color) -> PaintOp {
 /// Renders `list` twice through two damage rectangles at `scale`, and
 /// returns how many allocations the second frame made.
 fn second_frame_allocations(list: &DisplayList, scale: f32) -> usize {
+    warm_frame_allocations(list, scale, 1)[0]
+}
+
+/// Renders `list` through two damage rectangles at `scale`, once to warm up
+/// and then `frames` times, and returns how many allocations each of those
+/// frames made.
+fn warm_frame_allocations(list: &DisplayList, scale: f32, frames: usize) -> Vec<usize> {
     let mut renderer = CpuRenderer::new(64, 64);
     let damage = [
         PixelRect {
@@ -83,9 +93,13 @@ fn second_frame_allocations(list: &DisplayList, scale: f32) -> usize {
         scale,
     };
     renderer.render(&frame);
-    let before = ALLOCATIONS.load(Ordering::Relaxed);
-    renderer.render(&frame);
-    ALLOCATIONS.load(Ordering::Relaxed) - before
+    let mut counts = vec![0; frames];
+    for count in &mut counts {
+        let before = ALLOCATIONS.load(Ordering::Relaxed);
+        renderer.render(&frame);
+        *count = ALLOCATIONS.load(Ordering::Relaxed) - before;
+    }
+    counts
 }
 
 #[test]
@@ -124,5 +138,21 @@ fn frames_with_and_without_groups_allocate_nothing_once_warm() {
         second_frame_allocations(&fractional, 1.25),
         0,
         "a clip whose edge falls inside a pixel"
+    );
+
+    let mut path = DisplayList::new();
+    path.push_op(PaintOp::Path(Arc::new(PathPaint::filled(
+        Path::polygon([
+            Point { x: 2.0, y: 2.0 },
+            Point { x: 60.0, y: 20.0 },
+            Point { x: 10.0, y: 60.0 },
+        ]),
+        Color::BLACK,
+    ))));
+    path.finish();
+    let counts = warm_frame_allocations(&path, 1.0, 100);
+    assert!(
+        counts.iter().all(|count| *count == counts[0]),
+        "a repeated path never replaces its buffer, {counts:?}"
     );
 }

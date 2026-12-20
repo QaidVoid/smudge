@@ -7,7 +7,9 @@ use smudge_core::paint::DisplayItem;
 use smudge_core::renderer::Renderer;
 use tiny_skia::Pixmap;
 
-use crate::draw::{Canvas, GlyphMasks, Layers, RasterPlan, Step, Surface, Walked, walk};
+use crate::draw::{
+    Canvas, GlyphMasks, Layers, PathScratch, RasterPlan, Step, Surface, Walked, walk,
+};
 use crate::glyph_cache::GlyphCache;
 use crate::xrgb::to_xrgb;
 
@@ -40,6 +42,10 @@ mod spare;
 /// out is rasterized again when it is drawn.
 ///
 /// The raster plan, group layers and path scratch are reused across frames.
+/// A thread rasterizes a path into a buffer as large as the part of the
+/// path's bounds on the surface. After 64 paints without a path every such
+/// buffer has been released, also those of threads that no longer paint, and
+/// after 64 paints with smaller paths it holds no more than they need.
 /// On native targets, damage of at least 500,000 physical pixels can use
 /// up to four threads, including the caller. External images always draw on
 /// the caller. When they are inside opacity groups or clips that need pixel
@@ -105,7 +111,7 @@ pub(crate) struct Painter {
 /// Buffers that can be reused between paint regions and frames.
 struct Scratch {
     layers: Layers,
-    paths: Vec<u8>,
+    paths: PathScratch,
 }
 
 impl Scratch {
@@ -113,8 +119,14 @@ impl Scratch {
     fn new() -> Self {
         Self {
             layers: Layers::new(),
-            paths: Vec::new(),
+            paths: PathScratch::default(),
         }
+    }
+
+    /// Ends a paint, releasing what recent paints did not need.
+    fn settle(&mut self) {
+        self.layers.settle();
+        self.paths.settle();
     }
 }
 
@@ -172,10 +184,10 @@ impl Painter {
         limit: Option<usize>,
     ) -> usize {
         let threads = self.paint_damage(pixels, width, height, frame, format, limit);
-        self.scratch.layers.settle();
+        self.scratch.settle();
         #[cfg(not(target_family = "wasm"))]
         for worker in &mut self.workers {
-            worker.layers.settle();
+            worker.settle();
         }
         threads
     }
@@ -283,7 +295,7 @@ fn serial_canvas<'a>(
     surface: Surface,
     frame: &FrameOutput<'a>,
     glyphs: &'a mut GlyphCache,
-    paths: &'a mut Vec<u8>,
+    paths: &'a mut PathScratch,
 ) -> Canvas<'a> {
     Canvas {
         pixels,
