@@ -93,7 +93,7 @@ fn export_view(path: String) -> Element<Panel> {
                 .disabled(move || !busy.get())
                 .on_press(move || {
                     halt.store(true, Ordering::Relaxed);
-                    cancelled_share.set(None);
+                    cancelled_share.update(|share| *share = share.or(Some(0.0)));
                     cancelled_busy.set(false);
                     cancelled_status.set(String::from("Cancelled"));
                 }),
@@ -101,7 +101,7 @@ fn export_view(path: String) -> Element<Panel> {
 }
 ```
 
-The flag takes effect at the next chunk boundary. In a real export, decide how to clean up a partial file before returning. The Cancel button disables itself once the job is done, and while no share has arrived yet the progress bar shows a task of unknown length.
+The flag takes effect at the next chunk boundary. In a real export, decide how to clean up a partial file before returning. While no share has arrived, the progress bar shows a task of unknown length and keeps moving. Cancel therefore gives the bar a known share: the last one reported, or zero when none was. The bar stops there, the status reads Cancelled, and the button disables itself, as it does once the job is done.
 
 ## The window
 

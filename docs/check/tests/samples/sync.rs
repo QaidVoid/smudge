@@ -101,7 +101,10 @@ const PAGES: &[(&str, &str, &str)] = &[
     (
         "docs/guide/recipes/work-off-the-ui-thread.md",
         include_str!("../../../guide/recipes/work-off-the-ui-thread.md"),
-        include_str!("recipe_worker.rs"),
+        concat!(
+            include_str!("recipe_worker.rs"),
+            include_str!("recipe_worker_view.rs")
+        ),
     ),
     (
         "docs/guide/rendering.md",
