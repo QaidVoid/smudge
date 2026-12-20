@@ -114,18 +114,21 @@ python3 -m http.server 8000
 
 ## Browser smoke tests
 
-On pushes to `main` and pull requests targeting it, the web CI job runs the form in headless Firefox and Chromium. It checks that the button draws, typing updates the field and repaints its text, and synthetic copy, cut and paste events transfer plain text. The tests do not use the system clipboard. To check that separately, copy between the form and a text field in another tab in both browsers.
+On pushes to `main` and pull requests targeting it, a CI job runs four tests in headless Firefox and in headless Chromium:
 
-A separate browser test checks that a canvas following the color scheme starts in dark mode and repaints with the light theme and clear color when the simulated preference changes.
+| Test | What it checks |
+|---|---|
+| `form` | The form's button draws, typing updates the field and repaints its text, and synthetic copy, cut and paste events transfer plain text. |
+| `theme` | A canvas that follows the color scheme starts in dark mode, and repaints with the light theme and clear color when the simulated preference changes. |
+| `files` | A synthetic file dropped on a canvas zone arrives with its bytes, and a drop outside a zone does not open the file in the page. |
+| `cascade` | A stylesheet styles the first frame, and a change to it repaints the canvas. |
 
-The workspace gates compile the web target but do not run browsers. To run the smoke tests locally, set up the matching runner and a browser driver using the [browser test instructions](https://github.com/QaidVoid/smudge/tree/main/tests/web#browser-smoke-tests). Then run this from the repository root:
+The browser tests are separate from the workspace gates, which never build them or start a browser. `tests/gates.sh` checks that the crates and this guide's samples compile for the web. With `--changed`, it does so only when the change reaches one of those crates or the documentation, or needs every gate. To run the tests locally, follow the [browser test instructions](https://github.com/QaidVoid/smudge/tree/main/tests/web#browser-smoke-tests), which have the driver setup and the command.
 
-```sh
-cargo test --locked --manifest-path tests/web/Cargo.toml --target wasm32-unknown-unknown --test form --test theme
-```
+The tests do not use the system clipboard. To check that by hand, copy between the form and a text field in another tab in both browsers.
 
 ## Size
 
 The `complex-scripts` feature adds about 2.2 MB gzipped, so leave it off for the web unless the application shows Thai, Lao, Khmer or Burmese.
 
-The Chromium CI job also builds the release `web_boxes` example, generates its bindings, optimizes `web_boxes_bg.wasm` with `wasm-opt -Oz`, and measures that Wasm file with `gzip -n -9`. The baseline is 2,146,639 bytes. CI fails above 2,361,302 bytes, the baseline plus 10 percent rounded down. This budget is for the optimized Wasm alone, not the JavaScript or other page assets.
+The Chromium CI job also builds the release `web_boxes` example, generates its bindings, optimizes `web_boxes_bg.wasm` with `wasm-opt -Oz`, and measures that Wasm file with `gzip -n -9`. CI fails when the result is larger than 2,400,000 bytes, and a file of exactly that size passes. The [workflow](https://github.com/QaidVoid/smudge/blob/main/.github/workflows/ci.yml) holds the commands and the limit. This budget is for the optimized Wasm alone, not the JavaScript or other page assets.

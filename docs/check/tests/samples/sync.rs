@@ -471,6 +471,37 @@ fn css_fences_match_the_documented_diagnostics() {
     assert!(examples.into_iter().all(|n| n > 0));
 }
 
+/// The names after each `--test` of the line that runs the browser tests.
+fn browser_tests(text: &str) -> Vec<&str> {
+    text.lines()
+        .find(|line| line.contains("--manifest-path tests/web/Cargo.toml --target"))
+        .map(|line| line.split("--test ").skip(1).map(str::trim).collect())
+        .unwrap_or_default()
+}
+
+#[test]
+fn the_web_guide_matches_the_browser_tests_and_the_size_budget() {
+    let page = include_str!("../../../guide/web.md");
+    let ci = include_str!("../../../../.github/workflows/ci.yml");
+    let tests = browser_tests(ci);
+    assert_eq!(
+        tests,
+        browser_tests(include_str!("../../../../tests/web/README.md"))
+    );
+    let listed: Vec<&str> = page
+        .split("## Browser smoke tests")
+        .nth(1)
+        .expect("the page describes the browser tests")
+        .lines()
+        .filter_map(|line| line.strip_prefix("| `")?.split('`').next())
+        .collect();
+    assert_eq!(listed, tests);
+
+    assert!(ci.contains("budget=2400000\n"));
+    assert!(ci.contains("if (( bytes > budget )); then"));
+    assert!(page.contains("larger than 2,400,000 bytes"));
+}
+
 #[test]
 fn the_style_name_tables_and_all_default_selectors_agree() {
     use std::collections::BTreeSet;
