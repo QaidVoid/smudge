@@ -271,8 +271,8 @@ impl PixelRect {
     ///
     /// The minimum corner is rounded down and the maximum corner is rounded up,
     /// so a rectangle that covers part of a pixel still claims that pixel.
-    /// Returns `None` when the result would be empty, which includes a
-    /// rectangle entirely outside the surface.
+    /// Returns `None` for a rectangle without area, even when its edges fall
+    /// inside a pixel, and for one entirely outside the surface.
     ///
     /// NaN and infinite coordinates, and a scale that is not positive and
     /// finite, are treated as empty.
@@ -285,7 +285,8 @@ impl PixelRect {
         if !scale.is_finite() || scale <= 0.0 {
             return None;
         }
-        if !rect.x0.is_finite()
+        if rect.is_empty()
+            || !rect.x0.is_finite()
             || !rect.y0.is_finite()
             || !rect.x1.is_finite()
             || !rect.y1.is_finite()

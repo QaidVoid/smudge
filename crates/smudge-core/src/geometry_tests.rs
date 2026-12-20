@@ -127,6 +127,24 @@ proptest! {
     }
 
     #[test]
+    fn from_logical_claims_no_pixel_for_a_rect_without_area(
+        x in -16.0f32..48.0,
+        y in -16.0f32..48.0,
+        length in 0.0f32..32.0,
+        inverted in 0.0f32..2.0,
+        scale in 0.5f32..4.0,
+        width in 0u32..64,
+        height in 0u32..64,
+    ) {
+        for rect in [
+            Rect::new(x, y, x - inverted, y + length),
+            Rect::new(x, y, x + length, y - inverted),
+        ] {
+            prop_assert_eq!(PixelRect::from_logical(rect, scale, width, height), None);
+        }
+    }
+
+    #[test]
     fn from_logical_never_extends_beyond_the_surface(
         rect in any_rect(),
         scale in 0.5f32..4.0,
@@ -201,6 +219,37 @@ fn from_logical_returns_none_for_a_zero_width_rect() {
     let zero_height = Rect::new(10.0, 10.0, 20.0, 10.0);
     assert_eq!(PixelRect::from_logical(zero_width, 1.0, 50, 50), None);
     assert_eq!(PixelRect::from_logical(zero_height, 1.0, 50, 50), None);
+}
+
+#[test]
+fn from_logical_claims_no_pixel_for_an_empty_rect_at_fractional_edges() {
+    let empty = [
+        Rect::new(0.5, 0.0, 0.5, 1.0),
+        Rect::new(0.6, 0.0, 0.5, 1.0),
+        Rect::new(0.0, 0.5, 1.0, 0.5),
+        Rect::new(0.0, 0.6, 1.0, 0.5),
+        Rect::new(-0.5, -0.5, -0.5, 4.0),
+    ];
+    for rect in empty {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            assert_eq!(
+                PixelRect::from_logical(rect, scale, 10, 10),
+                None,
+                "{rect:?} at {scale}"
+            );
+        }
+    }
+    let first_pixel = Some(PixelRect {
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+    });
+    for sliver in [Rect::new(0.5, 0.0, 0.6, 1.0), Rect::new(0.0, 0.5, 1.0, 0.6)] {
+        assert_eq!(PixelRect::from_logical(sliver, 1.0, 10, 10), first_pixel);
+        assert_eq!(PixelRect::from_logical(sliver, 1.0, 0, 10), None);
+        assert_eq!(PixelRect::from_logical(sliver, 1.0, 10, 0), None);
+    }
 }
 
 #[test]

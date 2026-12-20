@@ -91,6 +91,13 @@ fn one_clipped_rect_passes_through_even_above_the_area_limit() {
 }
 
 #[test]
+fn bounds_and_clip_sharing_only_a_pixel_damage_that_pixel() {
+    let mut damage = DamageAccumulator::new();
+    damage.add_clipped(Rect::new(0.0, 2.0, 8.0, 4.0), Rect::new(0.0, 0.0, 8.0, 2.0));
+    assert_eq!(damage.finish(1.25, 10, 10), &[pixels(0, 2, 10, 1)]);
+}
+
+#[test]
 fn two_changes_in_one_tile_emit_their_bounds() {
     let mut damage = accumulate(&[
         Rect::new(34.0, 33.0, 36.0, 35.0),
