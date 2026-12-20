@@ -1019,6 +1019,10 @@ const SLOW_DRAG: f64 = 0.1;
 /// press until the press has decided.
 struct FieldDrag {
     /// The hold the input keeps the press under while the field decides.
+    /// While it is claimed the drag owns the number: the wheel, the step
+    /// keys and Enter leave it alone, because a step they took would be lost
+    /// to the next move from the anchor. The focus leaving drops an edit
+    /// instead of committing it.
     hold: PressHold,
     /// Where the press began, relative to the field's text.
     press: Cell<Point>,
@@ -1154,8 +1158,10 @@ impl NumberField {
     /// press began with, clamped and stepped, and the field does not take
     /// the text caret. A press that stays still edits the text as before.
     /// Shift slows the drag tenfold, for fine changes, and the field shows
-    /// the column resize cursor over its text while it can be dragged. A
-    /// negative speed counts as its size, and a speed of no use, zero or
+    /// the column resize cursor over its text while it can be dragged. Until
+    /// the press ends, typing, the step keys, Enter and the wheel leave the
+    /// number alone, and moving the focus away drops an edit not yet
+    /// committed. A negative speed counts as its size, and a speed of no use, zero or
     /// one that is not finite, leaves the field without a drag.
     pub fn drag_speed(mut self, speed: f32) -> Self {
         self.drag_speed = (speed.is_finite() && speed != 0.0).then(|| speed.abs());
@@ -1183,6 +1189,7 @@ impl IntoElement for NumberField {
         text.show(value.get());
         let focused = crate::signal(false);
         let (written, shown_text) = (value.clone(), text.clone());
+        let (kept, left_text) = (value.clone(), text.clone());
         let commit = {
             let (value, text, range) = (value.clone(), text.clone(), range.clone());
             Rc::new(move || {
@@ -1231,9 +1238,11 @@ impl IntoElement for NumberField {
                 .cursor(Cursor::ColumnResize)
                 .press_hold(drag.hold.clone());
         }
-        // The wheel leaves a held drag alone: the drag owns the number, and
-        // a step it took would be lost to the next move from the anchor.
-        let wheel_held = drag.as_ref().map(|drag| drag.hold.clone());
+        let held = {
+            let hold = drag.as_ref().map(|drag| drag.hold.clone());
+            move || hold.as_ref().is_some_and(PressHold::is_claimed)
+        };
+        let (wheel_held, blur_held) = (held.clone(), held.clone());
         let stepper = |shape: Shape, steps: f64| {
             let nudge = Rc::clone(&nudge);
             row()
@@ -1293,7 +1302,12 @@ impl IntoElement for NumberField {
             )
             .on_focus_within(move |inside| {
                 track_focus.set(inside);
-                if !inside {
+                if inside {
+                    return;
+                }
+                if blur_held() {
+                    left_text.show(kept.get());
+                } else {
                     blur();
                 }
             })
@@ -1302,6 +1316,11 @@ impl IntoElement for NumberField {
                     return Handled::No;
                 }
                 let steps = match event.key {
+                    Key::ArrowUp | Key::ArrowDown | Key::PageUp | Key::PageDown | Key::Enter
+                        if held() =>
+                    {
+                        return Handled::Yes;
+                    }
                     Key::ArrowUp => 1.0,
                     Key::ArrowDown => -1.0,
                     Key::PageUp => 10.0,
@@ -1316,7 +1335,7 @@ impl IntoElement for NumberField {
                 Handled::Yes
             })
             .on_wheel(move |delta| {
-                if wheel_held.as_ref().is_some_and(|hold| hold.is_claimed()) {
+                if wheel_held() {
                     return Handled::No;
                 }
                 if !wheel_focus.get() || delta.y == 0.0 || !delta.y.is_finite() {

@@ -1111,3 +1111,121 @@ fn a_step_up_never_lowers_a_number_past_the_last_step() {
         }
     }
 }
+
+#[test]
+fn step_keys_leave_a_number_alone_while_a_drag_holds_it() {
+    let value = RwSignal::new(12.0);
+    let bound = value.clone();
+    let mut harness = window(move || {
+        column()
+            .width(px(120.0))
+            .child(number_field("Size", bound.clone(), 0.0..=100.0, 1.0).drag_speed(1.0))
+    });
+    let field = with_role(&mut harness, Role::SpinButton);
+    let y = middle(&field).y;
+    let step_keys = [Key::ArrowUp, Key::ArrowDown, Key::PageUp, Key::PageDown];
+
+    for cancel in [false, true] {
+        value.set(12.0);
+        harness.click(middle(&field));
+        harness.settle();
+        harness.button_down(Point { x: 30.0, y });
+        harness.move_to(Point { x: 40.0, y });
+        harness.frame();
+        assert_eq!(value.get(), 22.0);
+        let (writes, _effect) = watch(&value);
+        for key in &step_keys {
+            harness.press_key(key.clone());
+            assert_eq!(value.get(), 22.0, "{key:?} during the drag");
+            harness.frame();
+        }
+        assert!(harness.app().step_value(field.id, true));
+        harness.type_text("9");
+        harness.frame();
+        assert!(writes.borrow().is_empty(), "wrote {:?}", writes.borrow());
+        harness.move_to(Point { x: 39.0, y });
+        assert_eq!(value.get(), 21.0, "the drag goes on from where it began");
+
+        if cancel {
+            harness.event(InputEvent::WindowFocus(false));
+            harness.event(InputEvent::WindowFocus(true));
+        } else {
+            harness.button_up(Point { x: 39.0, y });
+        }
+        harness.press_key(Key::ArrowUp);
+        assert_eq!(value.get(), 22.0, "Up after the drag, cancelled: {cancel}");
+        harness.press_key(Key::PageDown);
+        assert_eq!(value.get(), 12.0);
+        harness.button_up(Point { x: 39.0, y });
+        harness.settle();
+    }
+}
+
+#[test]
+fn an_edit_left_pending_is_not_committed_while_a_drag_holds_the_number() {
+    for leave in [Key::Enter, Key::Tab] {
+        let value = RwSignal::new(12.0);
+        let bound = value.clone();
+        let mut harness = window(move || {
+            column()
+                .width(px(120.0))
+                .child(number_field("Size", bound.clone(), 0.0..=100.0, 1.0).drag_speed(1.0))
+                .child(checkbox("Other", RwSignal::new(false)))
+        });
+        let field = with_role(&mut harness, Role::SpinButton);
+        let at = middle(&field);
+        harness.click(at);
+        retype(&mut harness, "40");
+        harness.settle();
+        let (writes, _effect) = watch(&value);
+
+        harness.button_down(at);
+        let below = Point {
+            x: at.x,
+            y: at.y + 10.0,
+        };
+        harness.move_to(below);
+        harness.press_key(leave.clone());
+        assert_eq!(value.get(), 12.0, "{leave:?} during the drag");
+        harness.button_up(below);
+        harness.settle();
+        assert!(writes.borrow().is_empty(), "wrote {:?}", writes.borrow());
+
+        let field = with_role(&mut harness, Role::SpinButton);
+        if leave == Key::Enter {
+            assert_eq!(field.value.as_deref(), Some("40"), "the edit is kept");
+            harness.press_key(Key::Enter);
+            assert_eq!(value.get(), 40.0, "Enter after the drag commits it");
+        } else {
+            assert!(!field.focused);
+            assert_eq!(field.value.as_deref(), Some("12"), "the edit is dropped");
+        }
+    }
+}
+
+#[test]
+fn a_press_too_short_to_drag_leaves_the_field_to_the_keyboard() {
+    let value = RwSignal::new(12.0);
+    let bound = value.clone();
+    let mut harness = window(move || {
+        column()
+            .width(px(120.0))
+            .child(number_field("Size", bound.clone(), 0.0..=100.0, 1.0).drag_speed(1.0))
+    });
+    let field = with_role(&mut harness, Role::SpinButton);
+    let y = middle(&field).y;
+    harness.button_down(Point { x: 30.0, y });
+    harness.move_to(Point { x: 33.0, y });
+    harness.button_up(Point { x: 33.0, y });
+    harness.frame();
+    harness.press_key(Key::ArrowUp);
+    assert_eq!(value.get(), 13.0);
+    harness.event(InputEvent::Wheel {
+        delta: Point { x: 0.0, y: -40.0 },
+    });
+    assert_eq!(value.get(), 14.0);
+    harness.frame();
+    retype(&mut harness, "40");
+    harness.press_key(Key::Enter);
+    assert_eq!(value.get(), 40.0);
+}
