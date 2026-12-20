@@ -106,6 +106,32 @@ fn corner() -> DisplayList {
     )
 }
 
+/// A full-bleed child under a clip whose edges all lie an eighth of a pixel
+/// into their outermost pixels at scale 1.
+fn slivers() -> DisplayList {
+    clipped(
+        &[Rect::new(0.875, 0.875, 4.125, 4.125)],
+        Rect::new(0.0, 0.0, 8.0, 8.0),
+        CHILD,
+    )
+}
+
+/// The clip of [`slivers`] with every corner but the top left one rounded.
+fn mixed() -> DisplayList {
+    let mut list = DisplayList::new();
+    list.push_rounded_clip(
+        Rect::new(0.875, 0.875, 4.125, 4.125),
+        Corners {
+            top_left: 0.0,
+            ..Corners::all(1.5)
+        },
+    );
+    list.push_op(fill(Rect::new(0.0, 0.0, 8.0, 8.0), CHILD));
+    list.pop_clip();
+    list.finish();
+    list
+}
+
 /// A full-bleed child under two clips whose fractional edges fall on the
 /// same row.
 fn nested() -> DisplayList {
@@ -220,6 +246,33 @@ fn partly_covered_pixels_show_the_documented_blend() {
             (2, 3, solid(BACKDROP)),
         ],
     );
+    let sliver = covered(CHILD, BACKDROP, 1.0 / 64.0);
+    check(
+        "edges that barely reach their corner pixels",
+        &slivers(),
+        1.0,
+        (8, 8),
+        &[
+            (0, 0, sliver),
+            (4, 0, sliver),
+            (0, 4, sliver),
+            (4, 4, sliver),
+            (2, 0, covered(CHILD, BACKDROP, 0.125)),
+            (2, 2, solid(CHILD)),
+        ],
+    );
+    check(
+        "a square corner beside rounded ones",
+        &mixed(),
+        1.0,
+        (8, 8),
+        &[
+            (0, 0, sliver),
+            (4, 0, solid(BACKDROP)),
+            (0, 4, solid(BACKDROP)),
+            (4, 4, solid(BACKDROP)),
+        ],
+    );
     check(
         "nested fractional clips",
         &nested(),
@@ -331,8 +384,9 @@ fn band(y: u32, height: u32) -> PixelRect {
 /// at rows 160 and 480 from both sides, one clip is nested inside another
 /// over those rows, and children overlap inside a clip. The card's corners
 /// straddle rows 160 and 480 too, and the offset clip's rounded edges fall
-/// inside pixels. `color` is the full-bleed child of two of the clips, so a
-/// change of it reaches every strip a damage rectangle covers.
+/// inside pixels. `color` is the full-bleed child of two of the clips and
+/// fills a square whose corners barely reach rows 159 and 480, so a change of
+/// it reaches every strip a damage rectangle covers.
 fn bands_scene(color: Color, scale: f32) -> DisplayList {
     let mut list = DisplayList::new();
     list.push_op(fill(
@@ -398,6 +452,15 @@ fn bands_scene(color: Color, scale: f32) -> DisplayList {
     ));
     list.pop_clip();
     list.pop_clip();
+    list.push_op(fill(
+        Rect::new(
+            edge(scale, 799.875),
+            edge(scale, 159.875),
+            edge(scale, 900.125),
+            edge(scale, 480.125),
+        ),
+        color,
+    ));
     list.push_offset(Point { x: 3.7, y: -2.2 });
     list.push_rounded_clip(Rect::new(480.0, 380.0, 660.0, 520.0), Corners::all(30.0));
     list.push_op(fill(

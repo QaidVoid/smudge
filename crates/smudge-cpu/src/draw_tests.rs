@@ -100,6 +100,83 @@ fn shadow_zero_blur_matches_rounded_fill() {
     }
 }
 
+/// The area of pixel `(x, y)` inside `rect` once scaled by `scale`, as an
+/// alpha out of 255.
+fn area_alpha(rect: Rect, scale: f32, x: u32, y: u32) -> u8 {
+    let overlap = |start: f32, end: f32, at: u32| {
+        ((end * scale).min(at as f32 + 1.0) - (start * scale).max(at as f32)).clamp(0.0, 1.0)
+    };
+    (overlap(rect.x0, rect.x1, x) * overlap(rect.y0, rect.y1, y) * 255.0 + 0.5) as u8
+}
+
+#[test]
+fn a_square_fill_covers_every_pixel_by_its_area() {
+    let square = |x0, y0, x1, y1, scale| {
+        let rect = Rect::new(x0, y0, x1, y1);
+        let renderer = render(
+            PaintOp::FillRect {
+                rect,
+                radius: Corners::ZERO,
+                color: Color::BLACK,
+            },
+            scale,
+        );
+        for y in 0..16 {
+            for x in 0..16 {
+                assert_eq!(
+                    pixel(&renderer, x, y),
+                    [0, 0, 0, area_alpha(rect, scale, x, y)],
+                    "{rect:?} at {scale}, pixel ({x}, {y})"
+                );
+            }
+        }
+        [(x0, y0), (x1, y0), (x0, y1), (x1, y1)]
+            .map(|(x, y)| pixel(&renderer, (x * scale) as u32, (y * scale) as u32)[3])
+    };
+    assert_eq!(square(0.875, 0.875, 4.125, 4.125, 1.0), [4; 4]);
+    assert_eq!(square(0.5, 0.5, 4.5, 4.5, 1.0), [64; 4]);
+    for scale in [1.0, 1.25, 1.5] {
+        for shift in [0.0, 0.7, 3.3] {
+            square(0.9 + shift, 1.9 + shift, 6.1 + shift, 5.2 + shift, scale);
+        }
+        square(2.7, 0.9, 2.8, 5.1, scale);
+    }
+}
+
+#[test]
+fn a_square_corner_beside_rounded_ones_covers_its_area() {
+    let rect = Rect::new(0.875, 0.875, 20.125, 20.125);
+    let mixed = render(
+        PaintOp::FillRect {
+            rect,
+            radius: Corners {
+                top_left: 0.0,
+                ..Corners::all(6.0)
+            },
+            color: Color::BLACK,
+        },
+        1.0,
+    );
+    let rounded = render(
+        PaintOp::FillRect {
+            rect,
+            radius: Corners::all(6.0),
+            color: Color::BLACK,
+        },
+        1.0,
+    );
+    for y in 0..22 {
+        for x in 0..22 {
+            let expected = if x < 7 && y < 7 {
+                [0, 0, 0, area_alpha(rect, 1.0, x, y)]
+            } else {
+                pixel(&rounded, x, y)
+            };
+            assert_eq!(pixel(&mixed, x, y), expected, "pixel ({x}, {y})");
+        }
+    }
+}
+
 #[test]
 fn shadow_negative_and_nonfinite_blur_match_zero() {
     let zero = render(shadow(12.0, 0.0), 1.0);

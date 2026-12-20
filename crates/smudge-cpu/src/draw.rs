@@ -1682,7 +1682,8 @@ impl Shape {
     /// Along the straight edges this is the exact area of the pixel inside the
     /// shape. Inside a corner's box it is also limited by the distance from
     /// the pixel center to the corner's curve, which approximates the area
-    /// the curve cuts off.
+    /// the curve cuts off. A square corner has no box, so its pixels keep the
+    /// exact area.
     fn coverage(&self, x: u32, y: u32) -> f32 {
         let (left, top) = (x as f32, y as f32);
         let across = (self.x1.min(left + 1.0) - self.x0.max(left)).clamp(0.0, 1.0);
@@ -1694,17 +1695,28 @@ impl Shape {
 
         let (cx, cy) = (left + 0.5, top + 0.5);
         let (radius, vertical) = (self.radius, self.vertical);
-        let (rx, ry, ox, oy) = if cx < self.x0 + radius.top_left && cy < self.y0 + vertical.top_left
+        let (rx, ry, ox, oy) = if cx < self.x0 + radius.top_left
+            && cy < self.y0 + vertical.top_left
+            && radius.top_left > 0.0
         {
             let (rx, ry) = (radius.top_left, vertical.top_left);
             (rx, ry, self.x0 + rx, self.y0 + ry)
-        } else if cx > self.x1 - radius.top_right && cy < self.y0 + vertical.top_right {
+        } else if cx > self.x1 - radius.top_right
+            && cy < self.y0 + vertical.top_right
+            && radius.top_right > 0.0
+        {
             let (rx, ry) = (radius.top_right, vertical.top_right);
             (rx, ry, self.x1 - rx, self.y0 + ry)
-        } else if cx > self.x1 - radius.bottom_right && cy > self.y1 - vertical.bottom_right {
+        } else if cx > self.x1 - radius.bottom_right
+            && cy > self.y1 - vertical.bottom_right
+            && radius.bottom_right > 0.0
+        {
             let (rx, ry) = (radius.bottom_right, vertical.bottom_right);
             (rx, ry, self.x1 - rx, self.y1 - ry)
-        } else if cx < self.x0 + radius.bottom_left && cy > self.y1 - vertical.bottom_left {
+        } else if cx < self.x0 + radius.bottom_left
+            && cy > self.y1 - vertical.bottom_left
+            && radius.bottom_left > 0.0
+        {
             let (rx, ry) = (radius.bottom_left, vertical.bottom_left);
             (rx, ry, self.x0 + rx, self.y1 - ry)
         } else {
