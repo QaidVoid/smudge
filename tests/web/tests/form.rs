@@ -2,7 +2,12 @@
 
 #![cfg(target_arch = "wasm32")]
 
-use smudge::core::{clipboard, style::Edges, theme::ColorScheme};
+use smudge::core::{
+    clipboard,
+    input::{ClipboardAction, Handled},
+    style::Edges,
+    theme::ColorScheme,
+};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -175,6 +180,9 @@ async fn form_draws_edits_and_uses_browser_clipboard_events() {
     let fake = Object::new();
     define_value(&fake, "writeText", write.as_ref());
     define_value(navigator.unchecked_ref(), "clipboard", fake.as_ref());
+    let focused = Rc::new(Cell::new(false));
+    let observed_focus = focused.clone();
+    let page = document.clone();
     let frames = Rc::new(Cell::new(0));
     let presented = Rc::clone(&frames);
     run_with(
@@ -185,6 +193,7 @@ async fn form_draws_edits_and_uses_browser_clipboard_events() {
             ..WindowOptions::default()
         },
         move || {
+            RenderEffect::new(move || observed_focus.set(smudge::core::window::focused()));
             view::form(bound_name, RwSignal::new(String::new()))
                 .child(
                     button("Copy fixture")
@@ -199,6 +208,16 @@ async fn form_draws_edits_and_uses_browser_clipboard_events() {
                         .on_layout(move |rect| copy_layout.set(Some(rect)))
                         .on_press(|| {
                             clipboard::with(|slot| slot.try_set("from button".into()));
+                        })
+                        .on_clipboard(move |action| {
+                            assert_eq!(action, ClipboardAction::Copy);
+                            page.get_element_by_id("page-field")
+                                .expect("page field")
+                                .unchecked_into::<web_sys::HtmlElement>()
+                                .focus()
+                                .expect("focus the page field");
+                            clipboard::with(|slot| slot.try_set("after focus".into()));
+                            Handled::Yes
                         }),
                 )
                 .child(
@@ -384,6 +403,7 @@ async fn form_draws_edits_and_uses_browser_clipboard_events() {
         .expect("make an unrelated page field")
         .dyn_into::<web_sys::HtmlElement>()
         .expect("page field can take focus");
+    other.set_id("page-field");
     let body = document.body().expect("document body");
     body.append_child(&other).expect("attach the page field");
     assert!(!clipboard(other.as_ref(), "paste", Some(&paste)).default_prevented());
@@ -439,6 +459,21 @@ async fn form_draws_edits_and_uses_browser_clipboard_events() {
             .as_deref(),
         Some("clipboard refused")
     );
+    let previous = frames.get();
+    wait_for_present(&window, &frames, previous).await;
+    assert!(focused.get(), "the button press left the focus on the app");
+    let previous = frames.get();
+    let data = DataTransfer::new().expect("synthetic clipboard data");
+    assert!(clipboard(canvas.as_ref(), "copy", Some(&data)).default_prevented());
+    assert_eq!(
+        data.get_data("text/plain").expect("copied text"),
+        "after focus",
+        "the transfer stays usable after the handler moves the focus"
+    );
+    assert!(writes.borrow().is_empty(), "the event took the copied text");
+    wait_for_present(&window, &frames, previous).await;
+    assert!(!focused.get(), "the app hears the focus its handler moved");
+
     assert!(
         Reflect::delete_property(
             navigator.unchecked_ref::<Object>(),

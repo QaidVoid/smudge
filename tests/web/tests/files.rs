@@ -7,10 +7,15 @@ use std::rc::Rc;
 
 use js_sys::Array;
 use smudge::core::dropped_file::ReadError;
+use smudge::core::input::Handled;
+use smudge::core::style::Edges;
 use smudge::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
-use web_sys::{DataTransfer, DragEvent, DragEventInit, File, HtmlCanvasElement};
+use web_sys::{
+    DataTransfer, DragEvent, DragEventInit, File, HtmlCanvasElement, HtmlElement, KeyboardEvent,
+    KeyboardEventInit, PageTransitionEvent, PointerEvent, PointerEventInit,
+};
 
 mod support;
 use support::{wait_for, wait_for_present};
@@ -34,6 +39,55 @@ fn dispatch(
     let event = DragEvent::new_with_event_init_dict(kind, &init).expect("new drag event");
     canvas.dispatch_event(&event).expect("dispatch drag event");
     event
+}
+
+fn pointer(canvas: &HtmlCanvasElement, kind: &str, [x, y]: [f64; 2]) {
+    let rect = canvas.get_bounding_client_rect();
+    let init = PointerEventInit::new();
+    init.set_client_x((rect.left() + x) as i32);
+    init.set_client_y((rect.top() + y) as i32);
+    init.set_pointer_id(1);
+    init.set_pointer_type("mouse");
+    init.set_is_primary(true);
+    init.set_buttons(u16::from(kind == "pointerdown"));
+    let event = PointerEvent::new_with_event_init_dict(kind, &init).expect("new pointer event");
+    canvas
+        .dispatch_event(&event)
+        .expect("dispatch pointer event");
+}
+
+fn key_down(canvas: &HtmlCanvasElement, key: &str, code: &str, control: bool) {
+    let init = KeyboardEventInit::new();
+    init.set_key(key);
+    init.set_code(code);
+    init.set_ctrl_key(control);
+    let event =
+        KeyboardEvent::new_with_keyboard_event_init_dict("keydown", &init).expect("new key event");
+    canvas.dispatch_event(&event).expect("dispatch key event");
+}
+
+/// A replaceable action the fixture runs from inside an app handler.
+type Hook = Rc<RefCell<Rc<dyn Fn()>>>;
+
+fn run_hook(hook: &Hook) {
+    let action = hook.borrow().clone();
+    action();
+}
+
+/// Waits for two animation frames in a row in which the app presents nothing.
+/// The app's own callback can run after this one in the first of them.
+async fn wait_for_idle(window: &web_sys::Window, frames: &Cell<u32>) {
+    let mut quiet = 0;
+    let left = wait_for(window, || {
+        quiet = if frames.replace(0) == 0 { quiet + 1 } else { 0 };
+        if quiet == 2 {
+            Vec::new()
+        } else {
+            vec!["an idle frame"]
+        }
+    })
+    .await;
+    assert!(left.is_empty(), "the app keeps presenting");
 }
 
 /// The results of the two reads the drop handler starts.
@@ -126,6 +180,15 @@ async fn file_drag_reaches_the_canvas_zone_but_does_not_open_a_file_outside_it()
     let reads = Rc::new(Reads::default());
     let observed_reads = reads.clone();
 
+    let log = Rc::new(RefCell::new(Vec::<String>::new()));
+    let app_log = log.clone();
+    let focused = Rc::new(Cell::new(false));
+    let observed_focus = focused.clone();
+    let on_drop: Hook = Rc::new(RefCell::new(Rc::new(|| {})));
+    let drop_hook = on_drop.clone();
+    let on_cancel: Hook = Rc::new(RefCell::new(Rc::new(|| {})));
+    let cancel_hook = on_cancel.clone();
+
     run(
         WindowOptions {
             web_canvas: Some("styled-file-drop".into()),
@@ -137,7 +200,40 @@ async fn file_drag_reaches_the_canvas_zone_but_does_not_open_a_file_outside_it()
             ..WindowOptions::default()
         },
         move || {
-            panel().child(
+            let cancel_log = app_log.clone();
+            let press_log = app_log.clone();
+            let preedit_log = app_log.clone();
+            let key_log = app_log;
+            RenderEffect::new(move || {
+                observed_focus.set(smudge::core::window::focused());
+            });
+            let press_target = panel()
+                .absolute()
+                .inset(Edges {
+                    left: px(90.0),
+                    top: px(0.0),
+                    right: Length::Auto,
+                    bottom: Length::Auto,
+                })
+                .size(Size::new(30.0, 120.0))
+                .focusable()
+                .autofocus()
+                .on_press(move || press_log.borrow_mut().push("press".into()))
+                .on_pointer_cancel(move || {
+                    cancel_log.borrow_mut().push("cancel".into());
+                    run_hook(&cancel_hook);
+                })
+                .on_ime_preedit(move |text, _| {
+                    preedit_log.borrow_mut().push(format!("preedit {text:?}"));
+                })
+                .on_key(move |event| {
+                    if event.pressed && event.text.is_some() {
+                        let control = event.modifiers.control;
+                        key_log.borrow_mut().push(format!("key control {control}"));
+                    }
+                    Handled::Yes
+                });
+            panel().child(press_target).child(
                 panel()
                     .width(px(80.0))
                     .height(px(120.0))
@@ -163,6 +259,7 @@ async fn file_drag_reaches_the_canvas_zone_but_does_not_open_a_file_outside_it()
                         file.read(2, move |result| {
                             *reads.refused.borrow_mut() = Some(result);
                         });
+                        run_hook(&drop_hook);
                     }),
             )
         },
@@ -227,5 +324,93 @@ async fn file_drag_reaches_the_canvas_zone_but_does_not_open_a_file_outside_it()
             .href()
             .expect("location after outside drop"),
         page
+    );
+
+    let input = document
+        .create_element("input")
+        .expect("create a page field")
+        .dyn_into::<HtmlElement>()
+        .expect("HTML page field");
+    document
+        .body()
+        .expect("document body")
+        .append_child(&input)
+        .expect("mount the page field");
+    let press_at = [150.0, 72.0];
+    let focus_input: Rc<dyn Fn()> = {
+        let input = input.clone();
+        Rc::new(move || input.focus().expect("focus the page field"))
+    };
+    let focus_canvas: Rc<dyn Fn()> = {
+        let canvas = canvas.clone();
+        Rc::new(move || canvas.focus().expect("focus the canvas"))
+    };
+    let blur_then_focus: Rc<dyn Fn()> = {
+        let focus_input = focus_input.clone();
+        let focus_canvas = focus_canvas.clone();
+        Rc::new(move || {
+            focus_input();
+            focus_canvas();
+        })
+    };
+    let nothing: Rc<dyn Fn()> = Rc::new(|| {});
+
+    let cases = [
+        (&focus_input, &nothing, false),
+        (&blur_then_focus, &nothing, true),
+        (&focus_input, &focus_canvas, true),
+    ];
+    for (drop_action, cancel_action, ends_focused) in cases {
+        *on_drop.borrow_mut() = nothing.clone();
+        *on_cancel.borrow_mut() = nothing.clone();
+        focus_canvas();
+        pointer(&canvas, "pointerdown", press_at);
+        key_down(&canvas, "Control", "ControlLeft", true);
+        wait_for_idle(&window, &frames).await;
+        assert!(focused.get(), "the app starts with the focus");
+
+        log.borrow_mut().clear();
+        *on_drop.borrow_mut() = drop_action.clone();
+        *on_cancel.borrow_mut() = cancel_action.clone();
+        dispatch(&canvas, &data, "drop", inside[0], inside[1]);
+        let blurred_once = ["preedit \"\"", "cancel"];
+        assert_eq!(*log.borrow(), blurred_once, "the blur ends the held press");
+        wait_for_idle(&window, &frames).await;
+        assert_eq!(
+            focused.get(),
+            ends_focused,
+            "the app ends with the focus the page has"
+        );
+        assert_eq!(*log.borrow(), blurred_once, "each blur arrives once");
+
+        *on_cancel.borrow_mut() = nothing.clone();
+        focus_canvas();
+        log.borrow_mut().clear();
+        pointer(&canvas, "pointerup", press_at);
+        key_down(&canvas, "a", "KeyA", false);
+        assert_eq!(
+            *log.borrow(),
+            ["key control false"],
+            "the canceled press stays canceled and the modifiers are released"
+        );
+    }
+
+    pointer(&canvas, "pointerdown", press_at);
+    wait_for_idle(&window, &frames).await;
+    log.borrow_mut().clear();
+    *on_drop.borrow_mut() = {
+        let window = window.clone();
+        Rc::new(move || {
+            focus_input();
+            window
+                .dispatch_event(&PageTransitionEvent::new("pagehide").expect("new page event"))
+                .expect("end the event loop");
+        })
+    };
+    dispatch(&canvas, &data, "drop", inside[0], inside[1]);
+    assert_eq!(
+        *log.borrow(),
+        Vec::<String>::new(),
+        "a finished event loop delivers no focus change"
     );
 }

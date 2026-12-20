@@ -2,7 +2,7 @@
 
 <p class="lead">The same application runs in a browser. The window becomes a canvas, the CPU renderer draws into it, and damage tracking works exactly as on the desktop.</p>
 
-Browser file drops reach the canvas's drop zones as files with names, sizes and readable contents, but never filesystem paths. Hover has no file names until release. A drop over the canvas does not open the file in the page, even outside a drop zone. See [File drops](/guide/drag-and-drop#file-drops) for the same bounded read API used on desktop.
+Browser file drops reach the canvas's drop zones as files with names, sizes and readable contents, but never filesystem paths. Hover has no file names until release. A drop over the canvas does not open the file in the page, even outside a drop zone. A drop or clipboard handler can move the browser's focus to another element of the page. The app hears that focus change as soon as the handler finishes, so a press it was holding is canceled even if the focus comes straight back to the canvas. See [File drops](/guide/drag-and-drop#file-drops) for the same bounded read API used on desktop.
 
 ## What changes on the web
 

@@ -4,7 +4,9 @@ The standalone test crate mounts the form example in a real browser. It checks
 that the primary button paints and that DOM pointer and keyboard input update
 the bound name and repaint the field. It also dispatches synthetic clipboard
 events to check copy, cut and paste without using the system clipboard. A
-separate fixture drops a synthetic browser File into a canvas zone, reads its bytes and checks that drops outside a zone do not navigate. Another fixture checks the first dark frame and a live preference change to
+separate fixture drops a synthetic browser File into a canvas zone, reads its bytes and checks that drops outside a zone do not navigate. It also
+moves the page's focus from inside the drop handler and checks that the app
+hears it. Another fixture checks the first dark frame and a live preference change to
 light by reading the canvas. The workspace gates do not run these tests.
 
 Install the `wasm32-unknown-unknown` Rust target and the `wasm-bindgen` tools
