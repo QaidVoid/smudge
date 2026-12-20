@@ -1026,3 +1026,88 @@ fn an_outside_write_survives_a_commit_before_the_next_frame() {
     harness.press_key(Key::ArrowUp);
     assert_reads(&mut harness, &value, "13", 13.0);
 }
+
+#[test]
+fn outward_keys_hold_an_end_the_steps_do_not_reach() {
+    use smudge_core::input::Handled;
+    use smudge_core::style::WritingDirection::{LeftToRight, RightToLeft};
+
+    for (direction, more, less) in [
+        (LeftToRight, Key::ArrowRight, Key::ArrowLeft),
+        (RightToLeft, Key::ArrowLeft, Key::ArrowRight),
+    ] {
+        for (step, below) in [(3.0, 6.0), (-3.0, 6.0), (1.0, 10.0)] {
+            let value = RwSignal::new(5.0);
+            let bound = value.clone();
+            let escaped = Rc::new(RefCell::new(Vec::new()));
+            let heard = Rc::clone(&escaped);
+            let mut harness = window(move || {
+                let heard = Rc::clone(&heard);
+                panel()
+                    .on_key(move |event| {
+                        if event.pressed {
+                            heard.borrow_mut().push(event.key.clone());
+                        }
+                        Handled::No
+                    })
+                    .child(
+                        slider(bound.clone(), 0.0..=11.0, step)
+                            .width(px(204.0))
+                            .writing_direction(direction),
+                    )
+            });
+            let node = with_role(&mut harness, Role::Slider);
+            let id = node.id;
+            harness.click(middle(&node));
+            harness.press_key(Key::End);
+            harness.frame();
+            let (writes, _effect) = watch(&value);
+            for key in [Key::ArrowUp, Key::PageUp, more.clone()] {
+                harness.press_key(key.clone());
+                assert_eq!(value.get(), 11.0, "{key:?} by {step} in {direction:?}");
+            }
+            assert!(harness.app().step_value(id, true));
+            harness.frame();
+            assert!(writes.borrow().is_empty(), "wrote {:?}", writes.borrow());
+            harness.press_key(less.clone());
+            assert_eq!(value.get(), below);
+
+            harness.press_key(Key::Home);
+            harness.frame();
+            writes.borrow_mut().clear();
+            for key in [Key::ArrowDown, Key::PageDown, less.clone()] {
+                harness.press_key(key.clone());
+                assert_eq!(value.get(), 0.0, "{key:?} by {step} in {direction:?}");
+            }
+            assert!(harness.app().step_value(id, false));
+            harness.frame();
+            assert!(writes.borrow().is_empty(), "wrote {:?}", writes.borrow());
+            assert!(
+                escaped.borrow().is_empty(),
+                "the slider keeps its keys: {:?}",
+                escaped.borrow()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_step_up_never_lowers_a_number_past_the_last_step() {
+    for start in [10.5, 11.0] {
+        let (level, size) = (RwSignal::new(start), RwSignal::new(start));
+        let (bound_level, bound_size) = (level.clone(), size.clone());
+        let mut harness = window(move || {
+            column()
+                .width(px(204.0))
+                .child(slider(bound_level.clone(), 0.0..=11.0, 3.0))
+                .child(number_field("Size", bound_size.clone(), 0.0..=11.0, 3.0))
+        });
+        for (role, value) in [(Role::Slider, &level), (Role::SpinButton, &size)] {
+            let id = with_role(&mut harness, role).id;
+            assert!(harness.app().step_value(id, true));
+            assert_eq!(value.get(), start, "{role:?} up from {start}");
+            assert!(harness.app().step_value(id, false));
+            assert_eq!(value.get(), 6.0, "{role:?} down from {start}");
+        }
+    }
+}

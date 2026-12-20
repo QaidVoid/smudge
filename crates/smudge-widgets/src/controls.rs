@@ -157,6 +157,20 @@ fn snap(value: f64, range: &RangeInclusive<f64>, step: f64) -> f64 {
         .clamp(min, max)
 }
 
+/// Returns the number `steps` steps of `step` from `value`, counted from
+/// the step nearest to it and kept inside `range`.
+///
+/// The last step can lie short of the range's end. A value between the two
+/// has no step above it, so stepping up keeps it instead of going back.
+fn step_by(value: f64, steps: f64, range: &RangeInclusive<f64>, step: f64) -> f64 {
+    let next = snap(snap(value, range, step) + steps * step, range, step);
+    if steps > 0.0 && value <= *range.end() {
+        next.max(value)
+    } else {
+        next
+    }
+}
+
 /// Returns `value` rounded to the decimals that fourteen digits of a number
 /// of `size` leave, which drops the digits that adding up decimal steps
 /// makes up. Zero comes back without a sign. Returns `None` for a number too
@@ -252,7 +266,10 @@ fn value_share(value: &RwSignal<f64>, range: &RangeInclusive<f64>) -> f32 {
 /// The minimum is at the reading start. The horizontal arrows move the
 /// thumb in their physical direction. Down steps the value down and Up
 /// steps it up, Page Up and Page Down step it by ten steps, and Home and
-/// End go to the minimum and maximum whatever the step divides.
+/// End go to the minimum and maximum whatever the step divides. When the
+/// steps stop short of the maximum, a key that steps up keeps the maximum
+/// and one that steps down goes on from the last step, while the pointer
+/// always lands on the nearest step.
 /// Every other number it sets lies on a step and inside the range, a
 /// negative step counts as its size, and the steps count from the range's
 /// start. A step can be as small as the numbers of the range can tell
@@ -417,20 +434,20 @@ fn slider_on_track(
     let (press_at, drag_at) = (set_at.clone(), set_at);
     let keys = {
         let (value, range) = (value.clone(), range.clone());
-        move |key: &Key| -> Option<(f64, bool)> {
-            let current = snap(value.get(), &range, step);
-            match crate::reading_key(key, slider_direction(&key_direction)) {
-                Key::ArrowLeft | Key::ArrowDown => Some((current - step, false)),
-                Key::ArrowRight | Key::ArrowUp => Some((current + step, false)),
-                Key::PageDown => Some((current - 10.0 * step, false)),
-                Key::PageUp => Some((current + 10.0 * step, false)),
-                Key::Home => Some((*range.start(), true)),
-                Key::End => Some((*range.end(), true)),
-                _ => None,
-            }
+        move |key: &Key| -> Option<f64> {
+            let steps = match crate::reading_key(key, slider_direction(&key_direction)) {
+                Key::ArrowLeft | Key::ArrowDown => -1.0,
+                Key::ArrowRight | Key::ArrowUp => 1.0,
+                Key::PageDown => -10.0,
+                Key::PageUp => 10.0,
+                Key::Home => return Some(*range.start()),
+                Key::End => return Some(*range.end()),
+                _ => return None,
+            };
+            Some(step_by(value.get(), steps, &range, step))
         }
     };
-    let (announced, key_value, key_range) = (value.clone(), value.clone(), range.clone());
+    let (announced, key_value) = (value.clone(), value.clone());
     let reported = range.clone();
     let geometry = track.clone();
     Element::new(SliderArea { track, direction })
@@ -455,13 +472,8 @@ fn slider_on_track(
             if !event.pressed {
                 return Handled::No;
             }
-            let Some((next, exact)) = keys(&event.key) else {
+            let Some(next) = keys(&event.key) else {
                 return Handled::No;
-            };
-            let next = if exact {
-                next
-            } else {
-                snap(next, &key_range, step)
             };
             if next.is_finite() && key_value.get() != next {
                 key_value.set(next);
@@ -1193,7 +1205,7 @@ impl IntoElement for NumberField {
             let commit = Rc::clone(&commit);
             Rc::new(move |steps: f64| {
                 commit();
-                let next = snap(snap(value.get(), &range, step) + steps * step, &range, step);
+                let next = step_by(value.get(), steps, &range, step);
                 if value.get() != next {
                     value.set(next);
                 }
