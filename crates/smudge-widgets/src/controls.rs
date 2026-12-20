@@ -162,7 +162,7 @@ fn snap(value: f64, range: &RangeInclusive<f64>, step: f64) -> f64 {
 /// makes up. Zero comes back without a sign. Returns `None` for a number too
 /// long to write.
 fn short_decimal(value: f64, size: f64) -> Option<f64> {
-    let decimals = (14.0 - size.log10().ceil()).max(0.0) as usize;
+    let decimals = (14.0 - size.log10().ceil()).clamp(0.0, 64.0) as usize;
     let mut digits = [0_u8; 64];
     let mut rest = &mut digits[..];
     write!(rest, "{value:.decimals$}").ok()?;
@@ -950,13 +950,49 @@ mod tests;
 /// number in its text.
 struct Follow;
 
-/// Writes `value` with as many decimals as `step` has.
-fn format_number(value: f64, step: f64) -> String {
-    let step = format!("{step}");
-    let decimals = step
+/// Returns how many decimals `number` is written with.
+fn decimals(number: f64) -> usize {
+    format!("{number}")
         .split_once('.')
-        .map_or(0, |(_, fraction)| fraction.len());
-    format!("{value:.decimals$}")
+        .map_or(0, |(_, fraction)| fraction.len())
+}
+
+/// The text of a number field and the number it was last written from,
+/// which tells an edit from a number the field shows.
+#[derive(Clone)]
+struct NumberText {
+    /// The text the input shows and edits.
+    text: RwSignal<String>,
+    /// The number the field last showed.
+    shown: Rc<Cell<f64>>,
+    /// The decimals that write every step of the range in full, which the
+    /// range's start and the step decide together. A part of the start
+    /// beyond fourteen digits of the step counts for nothing.
+    decimals: usize,
+}
+
+impl NumberText {
+    /// Writes `number` with the field's decimals.
+    fn format(&self, number: f64) -> String {
+        format!("{number:.*}", self.decimals)
+    }
+
+    /// Shows `number` in the text.
+    fn show(&self, number: f64) {
+        self.shown.set(number);
+        self.text.set(self.format(number));
+    }
+
+    /// Returns whether the text is no longer what the field showed.
+    fn edited(&self) -> bool {
+        let shown = self.format(self.shown.get());
+        self.text.with(|text| *text != shown)
+    }
+
+    /// Returns the number the text reads as.
+    fn read(&self) -> Option<f64> {
+        self.text.read(|text| text.trim().parse().ok())
+    }
 }
 
 /// How far a press must travel before it becomes a drag of a number
@@ -1125,7 +1161,14 @@ impl IntoElement for NumberField {
             drag_speed,
         } = self;
         let step = step.abs();
-        let text = crate::signal(format_number(value.get(), step));
+        let start = *range.start();
+        let start = short_decimal(start, step).unwrap_or(start);
+        let text = NumberText {
+            text: crate::signal(String::new()),
+            shown: Rc::new(Cell::new(0.0)),
+            decimals: decimals(start).max(decimals(step)),
+        };
+        text.show(value.get());
         let focused = crate::signal(false);
         let (written, shown_text) = (value.clone(), text.clone());
         let commit = {
@@ -1133,20 +1176,16 @@ impl IntoElement for NumberField {
             Rc::new(move || {
                 // Text nobody edited reads the number as it is, even one off the
                 // steps written from outside.
-                if text.with(|text| *text == format_number(value.get(), step)) {
+                if !text.edited() {
                     return;
                 }
-                let typed = text.with(|text| text.trim().parse::<f64>().ok());
-                match typed.filter(|typed| typed.is_finite()) {
-                    Some(typed) => {
-                        let next = snap(typed, &range, step);
-                        if value.get() != next {
-                            value.set(next);
-                        }
-                        text.set(format_number(next, step));
+                if let Some(typed) = text.read().filter(|typed| typed.is_finite()) {
+                    let next = snap(typed, &range, step);
+                    if value.get() != next {
+                        value.set(next);
                     }
-                    None => text.set(format_number(value.get(), step)),
                 }
+                text.show(value.get());
             })
         };
         let nudge = {
@@ -1160,11 +1199,11 @@ impl IntoElement for NumberField {
                 }
                 // The text shows the step at once, so a second step in the same
                 // frame reads it rather than the number before.
-                text.set(format_number(next, step));
+                text.show(next);
             })
         };
         let (announced, reported) = (value.clone(), range.clone());
-        let mut input = text_input(text)
+        let mut input = text_input(text.text)
             .role(Role::SpinButton)
             .accessible_label(name)
             .accessible_range(move || ValueRange {
@@ -1195,6 +1234,7 @@ impl IntoElement for NumberField {
         };
         let (key_nudge, wheel_nudge, blur) =
             (Rc::clone(&nudge), Rc::clone(&nudge), Rc::clone(&commit));
+        let enter = commit;
         let (track_focus, wheel_focus) = (focused.clone(), focused);
         // The wheel's distance not yet turned into a step.
         let turned = Rc::new(Cell::new(0.0_f32));
@@ -1231,9 +1271,10 @@ impl IntoElement for NumberField {
                     let number = written.get();
                     // Untracked, so typing, which writes the text, never wakes
                     // this and puts the number back.
-                    let shown = shown_text.read(|text| text.trim().parse::<f64>().ok());
-                    if shown != Some(number) {
-                        shown_text.set(format_number(number, step));
+                    if shown_text.read() == Some(number) {
+                        shown_text.shown.set(number);
+                    } else {
+                        shown_text.show(number);
                     }
                 },
                 |_, ()| smudge_core::tree::Dirty::Clean,
@@ -1254,7 +1295,7 @@ impl IntoElement for NumberField {
                     Key::PageUp => 10.0,
                     Key::PageDown => -10.0,
                     Key::Enter => {
-                        key_nudge(0.0);
+                        enter();
                         return Handled::Yes;
                     }
                     _ => return Handled::No,
@@ -1299,7 +1340,11 @@ impl IntoElement for NumberField {
 /// The text can be typed. It is read when Enter is pressed and when the
 /// focus leaves the field after an edit: a number is moved onto a step of
 /// the range, as a [`slider`] does, and text that is no number puts the
-/// field back to `value`. Up and Down step the number, Page Up and Page
+/// field back to `value`. Without an edit neither writes `value`, so a
+/// number written from outside can lie off the steps until the user edits
+/// or steps it. The text shows as many decimals as the range's start and
+/// the step need to write every step in full, and rounds a number off the
+/// steps to them. Up and Down step the number, Page Up and Page
 /// Down by ten steps, and so do the arrows beside it and the wheel while
 /// the field holds the focus, a step for each line it turns. A screen
 /// reader hears a spin button called `name` with its number and range.

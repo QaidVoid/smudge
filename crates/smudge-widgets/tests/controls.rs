@@ -1,9 +1,12 @@
 //! Checkboxes, switches, sliders and number fields, by pointer and by
 //! keyboard.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use smudge_core::geometry::Point;
 use smudge_core::input::{InputEvent, Key, Modifiers};
-use smudge_core::reactive::{RwSignal, prelude::*};
+use smudge_core::reactive::{RenderEffect, RwSignal, prelude::*};
 use smudge_core::semantics::{Checked, Role, SemanticsNode};
 use smudge_core::style::{Align, px};
 use smudge_core::widget::panel;
@@ -873,4 +876,153 @@ fn a_number_field_takes_steps_smaller_than_a_billionth() {
     );
     harness.press_key(Key::Enter);
     assert_eq!(value.get(), 3e-10);
+}
+
+/// Returns the values a flush finds written to `value` from here on, and
+/// the effect that collects them.
+fn watch(value: &RwSignal<f64>) -> (Rc<RefCell<Vec<f64>>>, RenderEffect) {
+    let writes = Rc::new(RefCell::new(Vec::new()));
+    let (seen, watched) = (Rc::clone(&writes), value.clone());
+    let effect = RenderEffect::new(move || seen.borrow_mut().push(watched.get()));
+    writes.borrow_mut().clear();
+    (writes, effect)
+}
+
+/// Checks that the text, the projected number and `value` all read `number`.
+fn assert_reads(harness: &mut Harness, value: &RwSignal<f64>, text: &str, number: f64) {
+    harness.frame();
+    let field = with_role(harness, Role::SpinButton);
+    assert_eq!(value.get(), number, "the model");
+    assert_eq!(field.value.as_deref(), Some(text), "the text");
+    assert_eq!(field.range.map(|range| range.value), Some(number));
+}
+
+#[test]
+fn a_number_field_shows_the_decimals_its_range_starts_with() {
+    let value = RwSignal::new(0.25);
+    let bound = value.clone();
+    let mut harness = window(move || {
+        column()
+            .width(px(120.0))
+            .child(number_field("Size", bound.clone(), 0.25..=3.25, 1.0))
+    });
+    assert_reads(&mut harness, &value, "0.25", 0.25);
+    let field = with_role(&mut harness, Role::SpinButton);
+    harness.click(middle(&field));
+    harness.press_key(Key::ArrowUp);
+    assert_reads(&mut harness, &value, "1.25", 1.25);
+    harness.press_key(Key::ArrowUp);
+    harness.press_key(Key::ArrowUp);
+    assert_reads(&mut harness, &value, "3.25", 3.25);
+    harness.click(Point {
+        x: 110.0,
+        y: field.bounds.y1,
+    });
+    assert_reads(&mut harness, &value, "2.25", 2.25);
+    retype(&mut harness, "1.4");
+    harness.press_key(Key::Enter);
+    assert_reads(&mut harness, &value, "1.25", 1.25);
+    value.set(0.25);
+    assert_reads(&mut harness, &value, "0.25", 0.25);
+
+    let value = RwSignal::new(0.5);
+    let bound = value.clone();
+    let mut harness = window(move || {
+        column()
+            .width(px(120.0))
+            .child(number_field("Size", bound.clone(), -1.5..=1.5, -1.0))
+    });
+    harness.press_key(Key::Tab);
+    harness.press_key(Key::ArrowDown);
+    harness.press_key(Key::ArrowDown);
+    assert_reads(&mut harness, &value, "-1.5", -1.5);
+}
+
+#[test]
+fn a_number_field_drops_start_decimals_too_small_for_its_step() {
+    for (start, step, first, second) in [
+        (f64::MIN_POSITIVE, 1.0, "0", "1"),
+        (f64::EPSILON, 0.1, "0.0", "0.1"),
+        (1e-10, 0.1, "0.0000000001", "0.1000000001"),
+    ] {
+        let value = RwSignal::new(start);
+        let bound = value.clone();
+        let mut harness = window(move || {
+            column().width(px(120.0)).child(number_field(
+                "Size",
+                bound.clone(),
+                start..=100.0,
+                step,
+            ))
+        });
+        let field = with_role(&mut harness, Role::SpinButton);
+        assert_eq!(field.value.as_deref(), Some(first));
+        harness.click(middle(&field));
+        harness.press_key(Key::ArrowUp);
+        harness.frame();
+        let field = with_role(&mut harness, Role::SpinButton);
+        assert_eq!(field.value.as_deref(), Some(second));
+        harness.press_key(Key::ArrowDown);
+        assert_eq!(value.get(), start);
+    }
+}
+
+#[test]
+fn enter_and_blur_write_nothing_without_a_valid_edit() {
+    let value = RwSignal::new(0.25);
+    let bound = value.clone();
+    let mut harness = window(move || {
+        column()
+            .width(px(120.0))
+            .child(number_field("Size", bound.clone(), 0.0..=10.0, 0.1))
+            .child(checkbox("Other", RwSignal::new(false)))
+    });
+    let (writes, _effect) = watch(&value);
+    let back = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    let field = with_role(&mut harness, Role::SpinButton);
+    harness.click(middle(&field));
+    for edit in [None, Some("abc"), Some("-")] {
+        for leave in [Key::Enter, Key::Tab] {
+            if let Some(text) = edit {
+                retype(&mut harness, text);
+                harness.frame();
+            }
+            harness.press_key(leave.clone());
+            assert_reads(&mut harness, &value, "0.2", 0.25);
+            harness.press_key(Key::Enter);
+            assert_reads(&mut harness, &value, "0.2", 0.25);
+            if leave == Key::Tab {
+                harness.press_key_with(Key::Tab, back);
+            }
+        }
+    }
+    assert!(writes.borrow().is_empty(), "wrote {:?}", writes.borrow());
+
+    retype(&mut harness, "0.37");
+    harness.press_key(Key::Enter);
+    assert_reads(&mut harness, &value, "0.4", 0.4);
+    harness.press_key(Key::Enter);
+    harness.frame();
+    assert_eq!(*writes.borrow(), [0.4]);
+}
+
+#[test]
+fn an_outside_write_survives_a_commit_before_the_next_frame() {
+    let value = RwSignal::new(5.0);
+    let bound = value.clone();
+    let mut harness = window(move || {
+        column()
+            .width(px(120.0))
+            .child(number_field("Size", bound.clone(), 0.0..=20.0, 1.0))
+    });
+    harness.press_key(Key::Tab);
+    value.set(9.0);
+    harness.press_key(Key::Enter);
+    assert_eq!(value.get(), 9.0);
+    value.set(12.0);
+    harness.press_key(Key::ArrowUp);
+    assert_reads(&mut harness, &value, "13", 13.0);
 }
