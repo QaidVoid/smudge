@@ -34,7 +34,7 @@ strip = true
 | `panic = "abort"` | Ends the process at once when a panic happens, and drops the unwinding landing pads from the application's own code. | A panic cannot be recovered from, and destructors on the panicking call stack do not run. |
 | `strip = true` | Removes symbol tables and debug information from the binary. | Backtraces lose their symbol names. |
 
-On the `lists` example (see [Measured sizes](#measured-sizes)), these settings took the stripped binary from 12,035,352 to 7,043,688 bytes.
+On the `lists` example (see [Measured sizes](#measured-sizes)), these settings took the stripped binary from 15,072,160 to 8,699,072 bytes.
 
 ## The opt-out features
 
@@ -91,19 +91,19 @@ With this manifest, `cargo build --release` builds the defaults, `--no-default-f
 
 ### `a11y`
 
-The accessibility projection that screen readers read. Without it, the build drops the stack that talks to the platform's accessibility APIs. The feature costs 3,802,320 bytes on the default release profile and 1,509,168 on the size profile, the largest single opt-out. What is lost: a screen reader can no longer see, read or operate the interface. Keyboard navigation still works, without narration. Leave it off only where no assistive tool will ever connect, such as a dedicated appliance build.
+The accessibility projection that screen readers read. Without it, the build drops the stack that talks to the platform's accessibility APIs. The feature costs 3,896,808 bytes on the default release profile and 1,539,992 on the size profile, the largest single opt-out. What is lost: a screen reader can no longer see, read or operate the interface. Keyboard navigation still works, without narration. Leave it off only where no assistive tool will ever connect, such as a dedicated appliance build.
 
 ### `bundled-fonts`
 
 The five embedded font faces, Noto Sans in regular, bold, italic and bold italic, and Noto Sans Mono, that make text layout produce the same result on every machine. With the feature off, the application needs another font source: the machine's fonts through `system-fonts`, or its own through `app-fonts`.
 
-Replacing the embedded faces with system font discovery saves 1,827,728 bytes on the default release profile and 1,848,720 on the size profile. What is lost: determinism. Layout wraps and breaks lines for whichever faces the host has, so text settles differently on machines with different fonts, and a machine without a face that covers the application's text draws missing glyphs.
+Replacing the embedded faces with system font discovery saves 1,826,576 bytes on the default release profile and 1,847,696 on the size profile. What is lost: determinism. Layout wraps and breaks lines for whichever faces the host has, so text settles differently on machines with different fonts, and a machine without a face that covers the application's text draws missing glyphs.
 
 System fonts are found on Linux, FreeBSD, Windows, Android and Apple platforms. Elsewhere, the web included, `system-fonts` finds nothing, so an application there keeps `bundled-fonts` or `app-fonts` on, and a build that relies on system fonts alone fails.
 
 ### `system-fonts`
 
-Discovery for the fonts installed on the machine. Adding it on top of the bundled faces costs 126,704 bytes on the default release profile and 88,688 on the size profile, about a fifteenth of what the five embedded faces cost on the default release profile and a twenty-second on the size profile. Turn it on together with `bundled-fonts` when the application should use the fonts the user has installed, with the bundled faces as the fallback. Discovery only makes the installed fonts available: text keeps the bundled sans by default, and uses the host's interface font where its style names the `SystemUi` family, as [Text and input](./text-and-input#fonts) describes. Turn it on instead of `bundled-fonts` only when the host is known to carry suitable faces.
+Discovery for the fonts installed on the machine. Adding it on top of the bundled faces costs 127,600 bytes on the default release profile and 88,560 on the size profile, a small fraction of what the five embedded faces cost. Turn it on together with `bundled-fonts` when the application should use the fonts the user has installed, with the bundled faces as the fallback. Discovery only makes the installed fonts available: text keeps the bundled sans by default, and uses the host's interface font where its style names the `SystemUi` family, as [Text and input](./text-and-input#fonts) describes. Turn it on instead of `bundled-fonts` only when the host is known to carry suitable faces.
 
 ### `app-fonts`
 
@@ -113,25 +113,37 @@ The first family the application registers becomes the font of the sans serif, s
 
 ## Measured sizes
 
-The numbers above are stripped release binaries of the `lists` example in the Smudge repository, drawn by the CPU renderer. They were measured on 2026-11-17 on Linux on an AMD Ryzen 7 7700, with Rust 1.99.0.
+The numbers above are stripped release binaries of the repository's `lists` example, drawn by the CPU renderer and built as an application of its own that depends on `smudge`. They were measured on 2026-12-22 for `x86_64-unknown-linux-gnu`, with Rust 1.100.1 (`20ddd0171`) and the mold 2.40.4 linker.
 
-| Feature set | Default release profile | Size profile |
-|---|---|---|
-| Defaults (`a11y` and `bundled-fonts` on) | 12,035,352 | 7,043,688 |
-| `a11y` off | 8,233,032 | 5,534,520 |
-| `bundled-fonts` off, `system-fonts` on | 10,207,624 | 5,194,968 |
-| Both off, `system-fonts` on | 6,404,824 | 3,686,232 |
-| Defaults and `system-fonts` | 12,162,056 | 7,132,376 |
+| Feature set | Flags | Default release profile | Size profile |
+|---|---|---:|---:|
+| Defaults (`a11y` and `bundled-fonts` on) | none | 15,072,160 | 8,699,072 |
+| `a11y` off | `--no-default-features --features bundled-fonts` | 11,175,352 | 7,159,080 |
+| `bundled-fonts` off, `system-fonts` on | `--no-default-features --features a11y,system-fonts` | 13,245,584 | 6,851,376 |
+| Both off, `system-fonts` on | `--no-default-features --features system-fonts` | 9,348,840 | 5,311,576 |
+| Defaults and `system-fonts` | `--features system-fonts` | 15,199,760 | 8,787,632 |
 
-To reproduce a row, build the example in a checkout of the repository with that row's features:
+Build the example this way rather than with `cargo build --example lists` inside the repository. An example also gets the development dependencies of its package, and those of `smudge` turn `bundled-fonts` on, whatever features the command names.
+
+To reproduce a row, create the application next to a checkout of the repository, with the example's source and the repository's lockfile:
 
 ```sh
-cargo build --release -p smudge --example lists --no-default-features --features window,bundled-fonts
-strip -o target/lists target/release/examples/lists
-stat -c %s target/lists
+cargo new lists-size
+cd lists-size
+cp ../smudge/crates/smudge/examples/lists.rs src/main.rs
+cp ../smudge/Cargo.lock .
 ```
 
-The defaults row drops `--no-default-features --features ...`. The release profile strips debug information but keeps the symbol table, so the binary is stripped before it is measured. For the size-profile column, set the environment variables from the top of this page, which include `strip = true`, and measure `target/release/examples/lists` directly. Here `--features` works because the build names the `smudge` package itself, with `-p smudge`.
+Add the `[dependencies]` and `[features]` of the forwarding manifest [above](#the-opt-out-features) to its `Cargo.toml`, with `path = "../smudge/crates/smudge"` in place of the version. Then check the features a row resolves to, and build it with the same flags. This is the row with both off:
+
+```sh
+cargo tree -e normal -f '{p} {f}' --no-default-features --features system-fonts | grep -E 'smudge-(text|platform) '
+cargo build --release --no-default-features --features system-fonts
+strip -o lists target/release/lists-size
+stat -c %s lists
+```
+
+The first command lists the features of `smudge-text`, which name the font sources, and those of `smudge-platform`, which include `a11y` when it is on. In this row they are `system-fonts` alone and none. The release profile strips debug information but keeps the symbol table, so the binary is stripped before it is measured. For the size-profile column, set the environment variables from the top of this page for the build.
 
 ### SVG on WebAssembly
 
@@ -184,7 +196,7 @@ standalone viewer still scroll, wrap where requested, select and copy.
 
 ## Where the bytes go
 
-The defaults row splits into these areas, in bytes of the stripped binary. Each symbol counts toward the area of the crate its name belongs to, and generic code compiled for a crate counts toward that crate. The clipboard row also takes Smudge's own Wayland clipboard client and the data-control protocol code it uses. The unwind tables, relocations and unnamed data are read from the binary's sections.
+An earlier build of the example with the default features splits into these areas, in bytes of the stripped binary. It was built inside the repository on 2026-11-17 with Rust 1.99.0, so its totals differ from the defaults row above, and it serves to compare the areas with each other. Each symbol counts toward the area of the crate its name belongs to, and generic code compiled for a crate counts toward that crate. The clipboard row also takes Smudge's own Wayland clipboard client and the data-control protocol code it uses. The unwind tables, relocations and unnamed data are read from the binary's sections.
 
 | Area | Default release profile | Size profile |
 |---|---|---|

@@ -365,6 +365,67 @@ fn the_small_binary_forwarding_sample_matches_the_built_consumer() {
     );
 }
 
+/// `bytes` with a comma between groups of three digits, as the guide writes
+/// sizes.
+fn grouped(bytes: u64) -> String {
+    let digits = bytes.to_string();
+    let mut text = String::new();
+    for (index, digit) in digits.char_indices() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+#[test]
+fn the_size_guide_measures_an_ordinary_consumer_and_quotes_its_table() {
+    let page = include_str!("../../../guide/small-binary.md");
+    let section = page
+        .split("## Measured sizes")
+        .nth(1)
+        .and_then(|rest| rest.split("\n### ").next())
+        .expect("the page has the measured sizes");
+    assert!(section.contains("cp ../smudge/crates/smudge/examples/lists.rs src/main.rs\n"));
+    assert!(!section.contains("-p smudge"));
+
+    let rows: Vec<[u64; 2]> = section
+        .lines()
+        .filter_map(|line| {
+            let mut sizes = line
+                .split('|')
+                .filter_map(|cell| cell.trim().replace(',', "").parse().ok());
+            Some([sizes.next()?, sizes.next()?])
+        })
+        .collect();
+    let [defaults, no_a11y, no_faces, _, both] = rows[..] else {
+        panic!("the table has five measured rows: {rows:?}");
+    };
+    let quoted = [
+        format!(
+            "from {} to {} bytes",
+            grouped(defaults[0]),
+            grouped(defaults[1])
+        ),
+        difference("feature costs", defaults, no_a11y),
+        difference("discovery saves", defaults, no_faces),
+        difference("bundled faces costs", both, defaults),
+    ];
+    for quote in quoted {
+        assert!(page.contains(&quote), "the page does not say: {quote}");
+    }
+}
+
+/// How the guide words the difference between two rows of its table.
+fn difference(verb: &str, larger: [u64; 2], smaller: [u64; 2]) -> String {
+    format!(
+        "{verb} {} bytes on the default release profile and {} on the size profile",
+        grouped(larger[0] - smaller[0]),
+        grouped(larger[1] - smaller[1])
+    )
+}
+
 /// Verifies all live CSS fences, including intentional diagnostic examples.
 #[test]
 fn css_fences_match_the_documented_diagnostics() {
