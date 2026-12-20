@@ -306,6 +306,13 @@ fn the_markdown_setup_matches_its_release_app() {
     );
 }
 
+#[test]
+fn the_devtools_setup_leaves_the_manifest_alone() {
+    let page = include_str!("../../../guide/devtools.md");
+    assert!(page.contains("```sh\ncargo run --features smudge/devtools\n```"));
+    assert!(!page.contains("```sh\ncargo add smudge --features"));
+}
+
 /// The `[features]` lines of a manifest, without blank lines or indentation.
 fn feature_lines(manifest: &str) -> Vec<&str> {
     manifest

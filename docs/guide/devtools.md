@@ -4,15 +4,22 @@
 
 ## Turning it on
 
-Add the feature to the `smudge` dependency, for development builds only:
+Turn the feature on for one run, from the directory of an app that depends on `smudge`:
 
 ```sh
-cargo add smudge --features devtools
+cargo run --features smudge/devtools
 ```
 
-The `dev` feature turns on `devtools` and `hot-reload` together, which is what `cargo smudge dev` wants.
+Under hot reload, pass the same feature to the builder: `cargo smudge dev --features smudge/devtools`.
 
-Run the app and press Ctrl+Shift+D, or Cmd+Shift+D on macOS, to show and hide the panel. Two environment variables change how it starts:
+The manifest stays as it is, so a plain `cargo build --release` leaves the panel out. Only features decide this, not the profile. Cargo builds `smudge` once with every feature any part of the build asks for, so these put the panel into release builds too:
+
+- `devtools` or `dev`, which turns on `devtools` and `hot-reload` together, in the `features` list of a `smudge` dependency, whether in your manifest or in that of another crate you depend on.
+- A feature of your own that forwards to either one, when it is on by default or the build passes `--all-features`.
+
+If you added the feature with `cargo add smudge --features devtools` before, remove `"devtools"` from the `features` list of the `smudge` dependency in `Cargo.toml`. Running `cargo add` again keeps it.
+
+Once the app is running, press Ctrl+Shift+D, or Cmd+Shift+D on macOS, to show and hide the panel. Two environment variables change how it starts:
 
 - `SMUDGE_DEVTOOLS=1` opens the panel when the window opens.
 - `SMUDGE_DEVTOOLS_KEY` picks another key, such as `ctrl+alt+i`: modifiers named `ctrl`, `shift`, `alt` or `cmd`, then one character, joined by `+`.
@@ -151,6 +158,13 @@ fn configure(app: &mut smudge::core::app::App) {
     app.bind_stylesheet(move || shown.get());
     smudge::devtools::watch_stylesheet("theme.css", sheet).detach();
 }
+```
+
+`smudge::devtools` exists only with the feature on. To keep the call out of release builds, give the app a feature of its own, put the code behind `#[cfg(feature = "devtools")]`, and run with `--features devtools`:
+
+```toml
+[features]
+devtools = ["smudge/devtools"]
 ```
 
 ```css
