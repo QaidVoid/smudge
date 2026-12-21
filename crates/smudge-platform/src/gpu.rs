@@ -156,7 +156,9 @@ impl GpuPath {
     /// at its unknown value, [`PresentStats::with_damage`] is off, and
     /// [`PresentStats::bytes_copied`] reports nothing because the GPU copies
     /// no pixmap. [`PresentStats::raster`] holds the whole draw, whose
-    /// submission reaches the GPU asynchronously.
+    /// submission reaches the GPU asynchronously. One render draws `over` on
+    /// top of `frame`, so that time includes `over`, and the overlay's own time
+    /// beside the statistics is zero.
     ///
     /// Before the draw that ends in the present, the window is told that a
     /// frame is about to show. That is the order winit needs on Wayland: it

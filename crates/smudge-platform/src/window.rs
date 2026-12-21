@@ -3121,8 +3121,11 @@ impl Presenter {
     /// renderer misses a frame, when its surface has no texture to give.
     ///
     /// `over` is a frame drawn over `frame`, the devtools overlay's, which
-    /// never reaches what the renderer keeps of `frame`. The time spent on
-    /// it comes back beside the statistics, which leave it out.
+    /// never reaches what the renderer keeps of `frame`. The CPU renderer
+    /// draws it apart, and the time that takes comes back beside the
+    /// statistics, which leave it out. The GPU renderer draws both in one
+    /// render, so there the raster time includes it and the time beside the
+    /// statistics is zero.
     fn render_and_present(
         &mut self,
         frame: &FrameOutput<'_>,
@@ -3778,7 +3781,8 @@ mod tests;
 
 /// The record the devtools keep of one frame: the app's `frame` statistics,
 /// and `presented`, the statistics of its present, or `None` when it was
-/// skipped.
+/// skipped. The raster time is taken as the renderer reports it, so on the GPU
+/// it includes any overlay drawn.
 #[cfg(feature = "_devtools")]
 fn frame_record(
     frame: &smudge_core::app::FrameStats,

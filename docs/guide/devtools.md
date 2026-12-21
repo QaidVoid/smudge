@@ -1,6 +1,6 @@
 # Devtools
 
-<p class="lead">With the `devtools` feature, a key opens a panel over your running window. It shows what each frame cost and what it repainted, lets you pick any node to see where it came from and how it was laid out, explains why a binding ran, checks focus and accessibility, follows hot reload, and lets you tune the theme from a file. The app keeps working underneath, and its own frames, numbers and pixels stay its own.</p>
+<p class="lead">With the `devtools` feature, a key opens a panel over your running window. It shows what each frame cost and what it repainted, lets you pick any node to see where it came from and how it was laid out, explains why a binding ran, checks focus and accessibility, follows hot reload, and lets you tune the theme from a file. The app keeps working underneath, and its own frames and pixels stay its own.</p>
 
 ## Turning it on
 
@@ -47,6 +47,8 @@ Flush time and rounds measure the work the application frame performs. Effects o
 The timeline below them draws a bar per frame, newest at the right. Each bar stacks the stages of its frame in their colors, and the dashed line marks the budget, so a bar that crosses it missed 60 frames a second. A gap is a frame that presented nothing.
 
 The card under the timeline is its legend. It names each stage in its color with what it took on average: running the effects, layout, paint, the display list, damage, drawing, waiting for a buffer, and presenting. Hover a bar, and the card breaks down that frame instead, with how many nodes it painted and how much damage it had.
+
+What **Draw** covers depends on the renderer. The GPU renderer draws the app and the panel in one render, so its Draw time includes the panel, and there is no separate figure for the panel's part. The CPU renderer draws the panel apart and leaves that time out of every stage. It also copies the whole frame on each present while the panel shows, and that copy counts under **Present**. Keep this in mind when you compare frames from the two renderers.
 
 ## Overlays
 
@@ -189,4 +191,4 @@ the Live tab shows a diagnostic and the existing file stays untouched.
 
 ## What it costs
 
-Nothing, with the feature off: none of this code is compiled in, and no field the devtools read exists. With it on, the panel runs as an app of its own, drawn over the window after the app's frame, and its own time is kept apart from the app's frame and present statistics. While the panel shows on the CPU renderer, each present copies the whole frame, because the panel is composited in the window's buffer alone.
+Nothing, with the feature off: none of this code is compiled in, and no field the devtools read exists. With it on, the panel runs as an app of its own, drawn over the window after the app's frame, and the time its own frame takes is kept apart from the app's frame statistics. Drawing it is kept apart from the present statistics on the CPU renderer only. The GPU renderer draws both in one render, so `PresentStats::raster` includes the panel there. While the panel shows on the CPU renderer, each present copies the whole frame, because the panel is composited in the window's buffer alone. That copy counts in `PresentStats::present`.

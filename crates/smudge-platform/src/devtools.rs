@@ -6,7 +6,7 @@
 //! owner, so a remount of the app never touches it, and the two trees never
 //! wake each other. The window sends each input event to one of the two, as
 //! [`Devtools::dispatch`] decides, and draws the overlay's frame over the
-//! app's without letting it reach the app's own frames or numbers.
+//! app's without letting it reach the app's own frames.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -148,8 +148,8 @@ pub(crate) struct Devtools {
     pub(crate) timing: OverlayTiming,
 }
 
-/// The overlay's own time in one present, which the app's frame statistics
-/// and present statistics leave out.
+/// The overlay's own time in one present, as far as it is measured apart
+/// from the app's frame statistics and present statistics.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct OverlayTiming {
     /// How long the overlay's app took to run its frame.

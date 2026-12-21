@@ -1018,3 +1018,70 @@ fn access_names_the_core_semantics_it_counts_and_opens_their_widgets() {
     assert!(tools.is_inspecting());
     assert_eq!(tools.selected(), Some(warnings[0].id));
 }
+
+#[test]
+fn the_frame_breakdown_says_where_the_panels_own_drawing_counts() {
+    use smudge_devtools::FrameRecord;
+    use std::time::Duration;
+
+    const GPU: &str = "On the GPU, Draw includes this panel.";
+    const CPU: &str = "On the CPU, only the whole-frame copy it needs counts, under Present.";
+    TextSystem::bundled_only().install();
+    let tools = Tools::new();
+    let shown_tools = tools.clone();
+    let mut harness = Harness::new(800.0, 600.0, 1.0, move || {
+        smudge_devtools::overlay(&shown_tools, || Size {
+            width: 800.0,
+            height: 600.0,
+        })
+    });
+    let ms = Duration::from_millis;
+    let cpu = FrameRecord {
+        raster: ms(3),
+        present: ms(2),
+        presented: true,
+        ..FrameRecord::default()
+    };
+    let gpu = FrameRecord {
+        raster: ms(9),
+        presented: true,
+        ..FrameRecord::default()
+    };
+    let unpresented = FrameRecord {
+        layout: ms(4),
+        ..FrameRecord::default()
+    };
+    for record in [cpu, gpu, unpresented] {
+        tools.record(record);
+    }
+    harness.frame();
+    harness.frame();
+    let text = shown(&mut harness);
+    assert!(text.contains(GPU) && text.contains(CPU), "{text}");
+    assert!(text.contains("0 of 2"), "an unpresented frame has no cost");
+    assert!(text.contains("Average frame\n7.00 ms"), "{text}");
+
+    let mut timeline = None;
+    harness.app().visit_nodes(|_, type_name, rect| {
+        if type_name.ends_with("TimelineView") {
+            timeline = Some(rect);
+        }
+    });
+    let timeline = timeline.expect("the panel shows the timeline");
+    for (from_right, title, draw, present) in [
+        (0.5, "presented nothing\n4.00 ms", "0.00", "0.00"),
+        (1.8, "Hovered frame\n9.00 ms", "9.00", "0.00"),
+        (3.0, "Hovered frame\n5.00 ms", "3.00", "2.00"),
+    ] {
+        harness.move_to(Point {
+            x: timeline.x1 - from_right,
+            y: timeline.y0 + 20.0,
+        });
+        harness.frame();
+        let text = shown(&mut harness);
+        assert!(text.contains(title), "{text}");
+        assert!(text.contains(&format!("Draw\n{draw} ms")), "{text}");
+        assert!(text.contains(&format!("Present\n{present} ms")), "{text}");
+        assert!(text.contains(GPU) && text.contains(CPU), "{text}");
+    }
+}

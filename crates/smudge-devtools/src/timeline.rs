@@ -39,11 +39,15 @@ pub struct FrameRecord {
     pub list: Duration,
     /// Working out the damage.
     pub damage: Duration,
-    /// Drawing the frame.
+    /// Drawing the frame. The GPU renderer draws the devtools panel in the
+    /// same render, so there this includes any panel drawn. On the CPU
+    /// renderer it leaves the panel out.
     pub raster: Duration,
     /// Waiting for a buffer to draw into.
     pub acquire: Duration,
-    /// Copying and presenting the frame.
+    /// Copying and presenting the frame. While the devtools panel shows, the
+    /// CPU renderer copies the whole frame, which counts here, and draws the
+    /// panel over the copy, which does not.
     pub present: Duration,
     /// Whether the frame was presented. A frame that changed nothing while
     /// the app draws frames on its own skips its present, which the timeline

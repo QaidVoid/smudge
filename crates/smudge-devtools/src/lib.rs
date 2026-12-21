@@ -2,8 +2,8 @@
 //!
 //! The crate builds the devtools overlay: a panel on a root as large as the
 //! window, meant to run as an app of its own drawn over the app a window
-//! shows, so the app keeps working underneath and its own frames, numbers
-//! and pixels stay its own.
+//! shows, so the app keeps working underneath and its own frames and
+//! pixels stay its own.
 
 mod access;
 mod frames;
@@ -527,7 +527,8 @@ impl Tools {
 /// - Frames sums up what the app's frames cost, shows the last ones as a
 ///   timeline of stacked bars, one color per stage, with a dashed line at
 ///   the budget of a frame at 60 frames a second, and breaks the hovered
-///   frame down by stage.
+///   frame down by stage. With the GPU renderer the drawing stage includes
+///   the panel, because one render draws both.
 /// - Overlays turns the overlay's [`Switches`] on and off, each with a line
 ///   on what it draws and in which color. The root draws what they show over the
 ///   app, under the panel.

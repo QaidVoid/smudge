@@ -216,7 +216,7 @@ fn timeline(
 
 /// Builds the breakdown's card: what each stage of the hovered frame took,
 /// or of the average frame while no bar is hovered, in the colors the bars
-/// stack them in.
+/// stack them in, and where the panel's own drawing counts on each renderer.
 fn breakdown(
     timeline: &RwSignal<std::rc::Rc<Timeline>>,
     summary: &Memo<Summary>,
@@ -303,4 +303,8 @@ fn breakdown(
             .font_size(look::SMALL)
             .text_color(look::MUTED),
         )
+        .child(note(
+            "On the GPU, Draw includes this panel. On the CPU, only the whole-frame copy it \
+             needs counts, under Present.",
+        ))
 }
