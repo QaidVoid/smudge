@@ -91,7 +91,7 @@ Four more builders cover what a name and a role leave out. `accessible_value` se
 
 A column header of your own reports its sort with `accessible_sort_direction`, which takes a closure that returns an optional `SortDirection`. It takes precedence over the direction the header's widget reports, so `None` announces the column as unsorted. A header without the builder keeps the direction its widget reports. A sortable `table` sets it for you.
 
-A screen reader toggles a checkbox or a switch by pressing it, so its `on_press` handler is what flips the state, and one without a handler reads as read only. A progress bar without a range reads as busy, with no known progress, and so does one whose range is not finite or runs backwards. `Checked::Mixed` reports a checkbox that is neither checked nor unchecked, such as one over a list whose boxes are partly checked.
+A screen reader toggles a checkbox or a switch by pressing it, so its `on_press` handler is what flips the state, and one without a handler reads as read only. It steps a slider or a spin button by focusing it and pressing Up or Down with no modifiers, whatever keys the user holds, and a held Shift still applies to the next wheel turn. A progress bar without a range reads as busy, with no known progress, and so does one whose range is not finite or runs backwards. `Checked::Mixed` reports a checkbox that is neither checked nor unchecked, such as one over a list whose boxes are partly checked.
 
 A screen reader reads only the visible, reachable part of the window. Hiding the entire view leaves the window itself in the accessibility tree. A modal dialog removes the controls behind it from that tree until the dialog closes. These changes are reported without resizing the window.
 

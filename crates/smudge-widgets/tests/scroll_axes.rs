@@ -4,11 +4,12 @@ use smudge_core::element::Element;
 use smudge_core::geometry::{Color, Point, Rect};
 use smudge_core::input::InputEvent;
 use smudge_core::reactive::{RwSignal, prelude::*};
+use smudge_core::semantics::Role;
 use smudge_core::style::{pct, px};
 use smudge_core::widget::{Panel, panel};
 use smudge_test::Harness;
 use smudge_widgets::{
-    ScrollAxis, ScrollExt, column, row, scroll, virtual_list, virtual_list_keyed,
+    ScrollAxis, ScrollExt, column, row, scroll, slider, virtual_list, virtual_list_keyed,
 };
 
 /// Wheels the view under the pointer by `delta`.
@@ -366,6 +367,48 @@ fn shift_turns_the_wheel_sideways_over_a_horizontal_strip() {
         "without Shift the strip passes it to the page"
     );
     assert_eq!(across.get(), 40.0);
+}
+
+#[test]
+fn shift_still_turns_the_wheel_after_a_screen_reader_steps_a_slider() {
+    let level = RwSignal::new(0.0);
+    let (down, across) = (RwSignal::new(0.0), RwSignal::new(0.0));
+    let (bound, vertical, horizontal) = (level.clone(), down.clone(), across.clone());
+    let mut harness = Harness::new(300.0, 200.0, 1.0, move || {
+        column()
+            .child(
+                scroll(grid())
+                    .axis(ScrollAxis::Both)
+                    .offset(vertical.clone())
+                    .horizontal_offset(horizontal.clone())
+                    .width(px(200.0))
+                    .height(px(100.0)),
+            )
+            .child(slider(bound.clone(), 0.0..=1.0, 0.5).width(px(200.0)))
+    });
+    harness.settle();
+    let id = harness
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.role == Role::Slider)
+        .expect("the slider shows")
+        .id;
+    harness.move_to(Point { x: 100.0, y: 50.0 });
+
+    shift(&mut harness, true);
+    assert!(harness.app().step_value(id, true));
+    assert_eq!(level.get(), 0.5);
+    wheel(&mut harness, 0.0, 40.0);
+    harness.frame();
+    assert_eq!((down.get(), across.get()), (0.0, 40.0));
+
+    shift(&mut harness, false);
+    assert!(harness.app().step_value(id, false));
+    assert_eq!(level.get(), 0.0);
+    wheel(&mut harness, 0.0, 40.0);
+    harness.frame();
+    assert_eq!((down.get(), across.get()), (40.0, 40.0));
 }
 
 #[test]

@@ -4,12 +4,21 @@
 //! state the app records for its routing.
 
 use smudge_core::app::{App, AppConfig, RepaintMode};
+use smudge_core::element::IntoElement;
 use smudge_core::geometry::{Color, Point, Size};
-use smudge_core::input::{InputEvent, Key, KeyEvent, Modifiers, PointerButton};
+use smudge_core::input::{Handled, InputEvent, Key, KeyEvent, Modifiers, PointerButton};
+use smudge_core::semantics::Role;
 use smudge_core::widget::panel;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// An app with a one-panel tree, at a scale of one.
 fn app() -> App {
+    app_with(panel)
+}
+
+/// An app showing what `build` returns, at a scale of one.
+fn app_with<E: IntoElement>(build: impl FnOnce() -> E) -> App {
     App::new(
         AppConfig {
             viewport: Size {
@@ -20,7 +29,7 @@ fn app() -> App {
             clear_color: Color::WHITE.into(),
             repaint: RepaintMode::Damage,
         },
-        panel,
+        build,
     )
 }
 
@@ -136,4 +145,53 @@ fn a_modifiers_event_changes_the_recorded_modifiers() {
         "a click after pressing Shift must see Shift held, even when the \
          platform reported Shift after its key event"
     );
+}
+
+#[test]
+fn an_accessible_step_presses_plain_arrows_and_keeps_the_held_modifiers() {
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&heard);
+    let mut app = app_with(move || {
+        panel()
+            .child(panel().role(Role::Slider).focusable().on_key(move |event| {
+                record
+                    .borrow_mut()
+                    .push((event.key.clone(), event.pressed, event.modifiers));
+                Handled::Yes
+            }))
+            .child(panel().role(Role::Label))
+    });
+    app.frame();
+    let id_of = |app: &App, role| {
+        app.semantics_nodes()
+            .into_iter()
+            .find(|node| node.role == role)
+            .expect("the node shows")
+            .id
+    };
+    let (slider, label) = (id_of(&app, Role::Slider), id_of(&app, Role::Label));
+    let held = Modifiers {
+        shift: true,
+        control: true,
+        ..Modifiers::default()
+    };
+    app.handle_event(InputEvent::ModifiersChanged(held));
+
+    assert!(!app.step_value(label, true));
+    assert_eq!(app.modifiers(), held);
+    assert!(heard.borrow().is_empty());
+    for (up, key) in [(true, Key::ArrowUp), (false, Key::ArrowDown)] {
+        assert!(app.step_value(slider, up));
+        assert_eq!(app.modifiers(), held);
+        assert_eq!(
+            heard.take(),
+            [
+                (key.clone(), true, Modifiers::default()),
+                (key, false, Modifiers::default()),
+            ]
+        );
+    }
+    app.handle_event(InputEvent::ModifiersChanged(Modifiers::default()));
+    assert!(app.step_value(slider, true));
+    assert_eq!(app.modifiers(), Modifiers::default());
 }

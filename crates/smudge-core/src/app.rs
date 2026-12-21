@@ -2000,7 +2000,8 @@ impl App {
     /// Steps the value of `id` one step up, or down when `up` is `false`, as
     /// a screen reader's increment or decrement action would: it focuses the
     /// node and presses Up or Down there, which a slider or a spin button
-    /// takes as a step.
+    /// takes as a step. The keys carry no modifiers, and the ones the user
+    /// holds stay held for the input that follows.
     ///
     /// A node that cannot take the focus, or that an active focus trap
     /// keeps the keyboard from, is left alone and `false` is returned.
@@ -2014,6 +2015,7 @@ impl App {
         } else {
             crate::input::Key::ArrowDown
         };
+        let held = self.modifiers;
         for pressed in [true, false] {
             self.handle_event(InputEvent::Key(crate::input::KeyEvent {
                 key: key.clone(),
@@ -2023,6 +2025,7 @@ impl App {
                 text: None,
             }));
         }
+        self.handle_event(InputEvent::ModifiersChanged(held));
         true
     }
 
