@@ -1673,11 +1673,17 @@ impl App {
     /// stays outstanding until a flush serves it. When no flush is running,
     /// [`reactive::flush`] drains pending effects across the thread.
     ///
+    /// The inspector finds this app through [`Owner::inspected_root`].
+    ///
     /// The window calls this once when it installs its inspector.
-    /// The association does not keep the inspector alive.
+    /// The association keeps neither app alive.
     #[cfg(feature = "devtools")]
     pub fn set_frame_inspector(&mut self, inspector: &App) {
-        self.inspector = Rc::downgrade(&inspector.root.owner.data().scope);
+        let scope = &inspector.root.owner.data().scope;
+        scope
+            .inspected
+            .replace(Rc::downgrade(self.root.owner.data()));
+        self.inspector = Rc::downgrade(scope);
     }
 
     fn settle_reveals(&mut self, fixed_end: &mut usize) -> RevealSettlement {

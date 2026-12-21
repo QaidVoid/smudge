@@ -829,6 +829,16 @@ impl Owner {
         Self::app_scope().map(|(_, root)| root)
     }
 
+    /// Returns the root owner of the app that the application running this code
+    /// inspects, as [`App::set_frame_inspector`](crate::App::set_frame_inspector)
+    /// connected them. Returns `None` without a live inspected app.
+    #[cfg(feature = "devtools")]
+    pub fn inspected_root() -> Option<Owner> {
+        let (_, root) = runtime::app_scope()?;
+        let inner = root.scope.inspected.borrow().upgrade()?;
+        Some(Owner { inner })
+    }
+
     /// Returns the owner supplying app services and its root. A reader uses its
     /// live creation owner or falls back to the current owner. A nested
     /// [`Owner::with`] selects its own owner.

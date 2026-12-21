@@ -80,6 +80,34 @@ fn writing_the_inspected_root_scope_round_trips_the_effective_tokens() {
 }
 
 #[test]
+fn restarted_and_remounted_watches_leave_nothing_behind() {
+    use super::{Watches, watch_stylesheet};
+    use smudge_core::reactive::{Owner, RwSignal, With};
+
+    let mut app = app();
+    let mut root = None;
+    app.configure(|_| root = Owner::app_root());
+    let watches = Watches::of(&root.expect("the app has a root"));
+    let running = || watches.list.with(Vec::len);
+    let sheet = RwSignal::new(Stylesheet::new());
+    let watch = || watch_stylesheet("missing.css", sheet.clone());
+    for _ in 0..64 {
+        app.configure(|_| drop(watch()));
+        app.remount(|| {
+            drop(watch());
+            watch().detach();
+            panel()
+        });
+        app.frame();
+        assert_eq!(running(), 1);
+        assert!(app.next_deadline().is_some());
+    }
+    app.remount(panel);
+    assert_eq!(running(), 0);
+    assert_eq!(app.next_deadline(), None);
+}
+
+#[test]
 fn an_expanded_theme_that_cannot_reload_leaves_the_last_stylesheet_intact() {
     use std::fmt::Write as _;
 

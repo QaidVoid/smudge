@@ -1111,6 +1111,41 @@ fn inspecting() -> (App, Devtools) {
     (app, devtools)
 }
 
+#[test]
+fn live_shows_only_the_stylesheets_of_the_app_it_inspects() {
+    let (mut app, mut devtools, _) = apps(true);
+    let (mut other, _, _) = apps(false);
+    app.set_frame_inspector(&devtools.app);
+    let watch = |app: &mut App, path: &str| {
+        let mut handle = None;
+        app.configure(|_| {
+            handle = Some(smudge_devtools::watch_stylesheet(
+                path,
+                RwSignal::new(Stylesheet::new()),
+            ));
+        });
+        handle
+    };
+    let at = overlay_text(&devtools, "Live");
+    click(&mut devtools, &mut app, at);
+    let mut check = |app: &mut App, watched: bool| {
+        app.frame();
+        devtools.app.frame();
+        assert_eq!(inspector_shows(&devtools, "inspected.css"), watched);
+        assert!(!inspector_shows(&devtools, "other.css"));
+    };
+    let foreign = watch(&mut other, "other.css");
+    check(&mut app, false);
+    let own = watch(&mut app, "inspected.css");
+    let newer = watch(&mut other, "other.css");
+    check(&mut app, true);
+    drop((foreign, newer));
+    other.frame();
+    check(&mut app, true);
+    drop(own);
+    check(&mut app, false);
+}
+
 fn inspector_shows(devtools: &Devtools, text: &str) -> bool {
     devtools.app.semantics_nodes().iter().any(|node| {
         node.value

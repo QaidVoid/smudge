@@ -53,6 +53,9 @@ pub(crate) struct Scope {
     /// Whether wakes go unreported, because the app this scope belongs to is
     /// running a frame that flushes until no effect is left.
     pub(crate) quiet: Cell<bool>,
+    /// The root of the app this tree's app inspects.
+    #[cfg(feature = "devtools")]
+    pub(crate) inspected: RefCell<Weak<OwnerData>>,
 }
 
 impl Scope {
@@ -63,6 +66,8 @@ impl Scope {
             wake: RefCell::new(None),
             woken: Cell::new(false),
             quiet: Cell::new(false),
+            #[cfg(feature = "devtools")]
+            inspected: RefCell::new(Weak::new()),
         }
     }
 }

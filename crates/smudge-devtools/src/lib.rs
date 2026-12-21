@@ -161,8 +161,6 @@ pub struct Tools {
     access: RwSignal<Option<Rc<access::Audit>>>,
     /// The last few hot reload events, newest first.
     hot: RwSignal<Rc<VecDeque<HotEvent>>>,
-    /// The lines the last read of the watched theme file skipped.
-    theme_skipped: RwSignal<Vec<String>>,
     /// What the last "Write stylesheet" press wrote, or why it could not.
     theme_written: RwSignal<Option<String>>,
     app_theme: Rc<std::cell::RefCell<Option<smudge_core::theme::Theme>>>,
@@ -236,14 +234,8 @@ impl Tools {
     }
 
     /// Creates the devtools state with no frames recorded.
-    ///
-    /// The lines that a read of the file [`watch_stylesheet`] watches skips go to
-    /// the panel of the newest `Tools` of the thread.
     pub fn new() -> Tools {
-        let theme_skipped = RwSignal::new(Vec::new());
-        theme_file::report_to(theme_skipped.clone());
         Tools {
-            theme_skipped,
             theme_written: RwSignal::new(None),
             app_theme: Rc::new(std::cell::RefCell::new(None)),
             timeline: RwSignal::new(Rc::new(Timeline::default())),

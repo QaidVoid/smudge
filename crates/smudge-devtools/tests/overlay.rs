@@ -394,6 +394,153 @@ fn a_watched_stylesheet_applies_edits_and_shows_diagnostics() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn live_follows_the_newest_running_stylesheet_watch() {
+    use smudge_core::reactive::Owner;
+    use smudge_core::timer::TimerHandle;
+    use std::path::Path;
+
+    const IDLE: &str = "Call smudge::devtools::watch_stylesheet";
+
+    fn watch(harness: &mut Harness, path: &Path, sheet: &RwSignal<Stylesheet>) -> TimerHandle {
+        let mut handle = None;
+        harness.app().configure(|_| {
+            handle = Some(smudge_devtools::watch_stylesheet(path, sheet.clone()));
+        });
+        handle.expect("the app starts the watch")
+    }
+
+    /// Draws a frame and checks that the panel shows only the `shown` texts.
+    fn check(harness: &mut Harness, shown: &[&str]) {
+        harness.frame();
+        let values: Vec<_> = harness
+            .app()
+            .semantics_nodes()
+            .into_iter()
+            .filter_map(|node| node.value)
+            .collect();
+        for text in [
+            IDLE,
+            "first.css",
+            "second.css",
+            "first-a",
+            "first-longer",
+            "second-a",
+        ] {
+            assert_eq!(
+                values.iter().any(|value| value.contains(text)),
+                shown.contains(&text),
+                "{text}: {values:?}"
+            );
+        }
+    }
+
+    TextSystem::bundled_only().install();
+    let dir = std::env::temp_dir().join(format!("smudge-live-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("the directory is made");
+    let (first, second) = (dir.join("first.css"), dir.join("second.css"));
+    std::fs::write(&first, ":root { first-a: 1px; }").expect("the fixture is written");
+    std::fs::write(&second, ":root { second-a: 1px; }").expect("the fixture is written");
+    let sheets = [(); 2].map(|()| RwSignal::new(Stylesheet::new()));
+    let poll = std::time::Duration::from_millis(300);
+
+    let tools = smudge_devtools::Tools::new();
+    let mut harness = Harness::new(800.0, 600.0, 1.0, move || {
+        smudge_devtools::overlay(&tools, || Size {
+            width: 800.0,
+            height: 600.0,
+        })
+    });
+    harness.frame();
+    drop(watch(&mut harness, &first, &sheets[0]));
+    press(&mut harness, "Live");
+    check(&mut harness, &[IDLE]);
+
+    let older = watch(&mut harness, &first, &sheets[0]);
+    check(&mut harness, &["first.css"]);
+    harness.advance(poll);
+    check(&mut harness, &["first.css", "first-a"]);
+    let newer = watch(&mut harness, &second, &sheets[1]);
+    check(&mut harness, &["second.css"]);
+    harness.advance(poll);
+    check(&mut harness, &["second.css", "second-a"]);
+    std::fs::write(&first, ":root { first-longer: 1px; }").expect("the fixture is written");
+    harness.advance(poll);
+    check(&mut harness, &["second.css", "second-a"]);
+
+    drop(newer);
+    check(&mut harness, &["first.css", "first-longer"]);
+    std::fs::write(&second, ":root { --accent: red; }").expect("the fixture is written");
+    harness.advance(poll);
+    check(&mut harness, &["first.css", "first-longer"]);
+    assert_eq!(sheets[1].with(|sheet| sheet.diagnostics().len()), 1);
+
+    let newest = watch(&mut harness, &second, &sheets[1]);
+    harness.advance(poll);
+    check(&mut harness, &["second.css"]);
+    drop(older);
+    check(&mut harness, &["second.css"]);
+    drop(newest);
+    check(&mut harness, &[IDLE]);
+
+    for detached in [false, true] {
+        let mut owner = None;
+        harness.app().configure(|_| owner = Some(Owner::new()));
+        let owner = owner.expect("the app creates the owner");
+        let handle = owner.with(|| smudge_devtools::watch_stylesheet(&first, sheets[0].clone()));
+        let held = if detached {
+            handle.detach();
+            None
+        } else {
+            Some(handle)
+        };
+        harness.advance(poll);
+        check(&mut harness, &["first.css", "first-longer"]);
+        owner.cleanup();
+        check(&mut harness, &[IDLE]);
+        assert_eq!(harness.app().next_deadline(), None);
+        drop(held);
+    }
+    std::fs::remove_dir_all(&dir).expect("the fixtures are removed");
+}
+
+#[test]
+fn a_panel_in_its_own_app_follows_the_app_it_inspects() {
+    fn shows(harness: &mut Harness, text: &str) -> bool {
+        harness.frame();
+        harness
+            .app()
+            .semantics_nodes()
+            .into_iter()
+            .filter_map(|node| node.value)
+            .any(|value| value.contains(text))
+    }
+
+    TextSystem::bundled_only().install();
+    let dir = std::env::temp_dir().join(format!("smudge-host-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("the directory is made");
+    let path = dir.join("host.css");
+    std::fs::write(&path, ":root { bogus: 1px; }").expect("the fixture is written");
+    let mut panels = overlay();
+    let mut inspected = Harness::new(100.0, 100.0, 1.0, panel);
+    inspected.app().set_frame_inspector(panels.app());
+    let mut handle = None;
+    inspected.app().configure(|_| {
+        let sheet = RwSignal::new(Stylesheet::new());
+        handle = Some(smudge_devtools::watch_stylesheet(&path, sheet));
+    });
+    press(&mut panels, "Live");
+    assert!(shows(&mut panels, "host.css"));
+    inspected.advance(std::time::Duration::from_millis(300));
+    assert!(shows(&mut panels, "'bogus'"));
+
+    drop(inspected);
+    assert!(!shows(&mut panels, "host.css"));
+    assert!(!shows(&mut panels, "'bogus'"));
+    drop(handle);
+    std::fs::remove_dir_all(&dir).expect("the fixture is removed");
+}
+
 /// Returns the projected node that holds the focus, if any.
 fn focused(harness: &mut Harness) -> Option<smudge_core::semantics::SemanticsNode> {
     harness

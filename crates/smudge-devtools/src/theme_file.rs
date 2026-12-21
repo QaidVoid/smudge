@@ -1,20 +1,115 @@
 //! Live stylesheet loading and effective root token export.
 
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::fmt::Write as _;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
-use smudge_core::reactive::{RwSignal, prelude::*};
+use smudge_core::reactive::{Owner, RwSignal, prelude::*};
 use smudge_core::stylesheet::Stylesheet;
 use smudge_core::theme::Theme;
 use smudge_core::timer::{self, TimerHandle};
 
 const POLL: Duration = Duration::from_millis(250);
 
-thread_local! {
-    static WATCHED: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
-    static REPORT: RefCell<Option<RwSignal<Vec<String>>>> = const { RefCell::new(None) };
+/// A stylesheet file the app polls.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Watch {
+    pub(crate) path: PathBuf,
+    /// The diagnostics from the last successful read.
+    pub(crate) skipped: Vec<String>,
+    /// The leases that end this watch when they drop.
+    timer: u64,
+    owner: u64,
+}
+
+/// The running watches of one app, oldest first, found through its root owner.
+///
+/// The handles share an owner of their own, so a panel or a lease that outlives
+/// the app still publishes and sees the last changes.
+#[derive(Clone)]
+pub(crate) struct Watches {
+    list: RwSignal<Vec<Watch>>,
+    _owner: Owner,
+}
+
+impl Watches {
+    /// Returns the watches of the app `root` belongs to.
+    pub(crate) fn of(root: &Owner) -> Watches {
+        root.local_context().unwrap_or_else(|| {
+            let owner = Owner::root();
+            let watches = Watches {
+                list: owner.with(|| RwSignal::new(Vec::new())),
+                _owner: owner,
+            };
+            root.with(|| provide_context(watches.clone()));
+            watches
+        })
+    }
+
+    /// Returns the newest running watch and tracks changes to it.
+    pub(crate) fn newest(&self) -> Option<Watch> {
+        self.list.with(|watches| watches.last().cloned())
+    }
+
+    /// Adds a watch that `owner` ends when it is cleaned up, and returns the
+    /// lease its timer holds. One lease serves every watch of an owner, so
+    /// restarting a watch leaves nothing behind.
+    fn add(&self, owner: &Owner, path: PathBuf) -> Lease {
+        let timer = Lease::new(self);
+        let owned = owner.local_context::<Rc<Lease>>().unwrap_or_else(|| {
+            let lease = Rc::new(Lease::new(self));
+            owner.with(|| provide_context(Rc::clone(&lease)));
+            lease
+        });
+        self.list.update(|watches| {
+            watches.push(Watch {
+                path,
+                skipped: Vec::new(),
+                timer: timer.id,
+                owner: owned.id,
+            });
+        });
+        timer
+    }
+}
+
+/// Removes the watches of one timer or one owner when it drops.
+struct Lease {
+    watches: Watches,
+    id: u64,
+}
+
+impl Lease {
+    fn new(watches: &Watches) -> Lease {
+        thread_local! {
+            static NEXT: Cell<u64> = const { Cell::new(0) };
+        }
+        Lease {
+            watches: watches.clone(),
+            id: NEXT.replace(NEXT.get() + 1),
+        }
+    }
+
+    /// Replaces the diagnostics of this timer's watch.
+    fn report(&self, skipped: Vec<String>) {
+        let changed = |watch: &Watch| watch.timer == self.id && watch.skipped != skipped;
+        if let Some(at) = self.watches.list.read(|list| list.iter().position(changed)) {
+            self.watches.list.update(|list| list[at].skipped = skipped);
+        }
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let ended = |watch: &Watch| watch.timer == self.id || watch.owner == self.id;
+        if self.watches.list.read(|list| list.iter().any(ended)) {
+            self.watches
+                .list
+                .update(|list| list.retain(|watch| !ended(watch)));
+        }
+    }
 }
 
 /// Polls a stylesheet and writes each successful read to `sheet`.
@@ -25,6 +120,10 @@ thread_local! {
 /// Unreadable files leave the last sheet intact. Invalid CSS is reported, while
 /// the declarations the parser accepted still take effect.
 ///
+/// The Live tab shows the newest running watch of the app it inspects, with the
+/// diagnostics of that file alone. When that watch stops, the tab returns to the
+/// one started before it that still runs.
+///
 /// ```no_run
 /// use smudge_core::reactive::RwSignal;
 /// use smudge_core::stylesheet::Stylesheet;
@@ -34,7 +133,8 @@ thread_local! {
 /// ```
 pub fn watch_stylesheet(path: impl Into<PathBuf>, sheet: RwSignal<Stylesheet>) -> TimerHandle {
     let path = path.into();
-    WATCHED.with(|watched| *watched.borrow_mut() = Some(path.clone()));
+    let lease =
+        Owner::app_scope().map(|(owner, root)| Watches::of(&root).add(&owner, path.clone()));
     let mut seen: Option<(SystemTime, u64)> = None;
     timer::every(POLL, move || {
         let key = std::fs::metadata(&path)
@@ -48,8 +148,8 @@ pub fn watch_stylesheet(path: impl Into<PathBuf>, sheet: RwSignal<Stylesheet>) -
         };
         seen = key;
         let next = Stylesheet::parse(&path.to_string_lossy(), &text);
-        if let Some(report) = REPORT.with(|report| report.borrow().clone()) {
-            report.set(next.diagnostics().iter().map(ToString::to_string).collect());
+        if let Some(lease) = &lease {
+            lease.report(next.diagnostics().iter().map(ToString::to_string).collect());
         }
         sheet.set(next);
     })
@@ -119,14 +219,6 @@ fn css_name(name: &str) -> String {
         }
     }
     out
-}
-
-pub(crate) fn watched() -> Option<PathBuf> {
-    WATCHED.with(|watched| watched.borrow().clone())
-}
-
-pub(crate) fn report_to(report: RwSignal<Vec<String>>) {
-    REPORT.with(|slot| *slot.borrow_mut() = Some(report));
 }
 
 #[cfg(test)]

@@ -140,7 +140,7 @@ The access tab counts the warnings and the nodes, then explains each warning and
 
 **Hot reload** lists the last few steps of `cargo smudge dev`, newest first: a patch being built, a build that failed with the compiler's message, and a patch applied with its time and what the remount kept. **Keep tree** applies patches without remounting the root, so all state stays. An edit to what the build creates shows at the next remount, and a closure created after the first patch keeps that patch's code.
 
-**Stylesheet** shows which file is watched and diagnostics from the last read.
+**Stylesheet** shows the file the app watches and the diagnostics from its last read. With several watches running, it shows the newest. When that watch stops, the panel's next update shows the one started before it that still runs, or that no file is watched.
 
 ## Tuning the theme from a file
 
