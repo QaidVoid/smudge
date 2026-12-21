@@ -3786,7 +3786,9 @@ impl<W: Widget> Element<W> {
     /// that sorts in no direction reports none, which `None` sets.
     ///
     /// This can be bound to a signal, like the style builders. It overrides
-    /// the state the widget itself reports. A sortable table header sets it.
+    /// the state the widget itself reports, and `None` clears it. Without
+    /// this builder the widget's own direction stays. A sortable table header
+    /// sets it.
     pub fn accessible_sort_direction(
         mut self,
         sort: impl Into<Value<Option<SortDirection>>>,

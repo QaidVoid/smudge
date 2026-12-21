@@ -89,6 +89,8 @@ A list of your own reports its rows the same way the virtual lists do: give the 
 
 Four more builders cover what a name and a role leave out. `accessible_value` sets what a control holds, such as the choice a combo box shows, `accessible_description` adds a longer description after the name, as a tooltip's text, `accessible_selected` marks the picked option of a list box, and `accessible_expanded` tells whether what a node opens, such as a menu or a list, is open. Each accepts a closure. The menus, the dropdown and `tooltip_text` set them for you.
 
+A column header of your own reports its sort with `accessible_sort_direction`, which takes a closure that returns an optional `SortDirection`. It takes precedence over the direction the header's widget reports, so `None` announces the column as unsorted. A header without the builder keeps the direction its widget reports. A sortable `table` sets it for you.
+
 A screen reader toggles a checkbox or a switch by pressing it, so its `on_press` handler is what flips the state, and one without a handler reads as read only. A progress bar without a range reads as busy, with no known progress, and so does one whose range is not finite or runs backwards. `Checked::Mixed` reports a checkbox that is neither checked nor unchecked, such as one over a list whose boxes are partly checked.
 
 A screen reader reads only the visible, reachable part of the window. Hiding the entire view leaves the window itself in the accessibility tree. A modal dialog removes the controls behind it from that tree until the dialog closes. These changes are reported without resizing the window.

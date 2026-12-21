@@ -2499,3 +2499,48 @@ fn a_later_siblings_effect_can_use_the_app_until_root_cleanup_starts() {
         assert_eq!(seen.try_recv().unwrap(), expected);
     }
 }
+
+/// A column header whose widget reports an ascending sort.
+struct SortedHeader;
+
+impl smudge_core::widget::Widget for SortedHeader {
+    fn paint(
+        &self,
+        _cx: &smudge_core::widget::PaintCx<'_>,
+        _out: &mut Vec<smudge_core::paint::PaintOp>,
+    ) {
+    }
+
+    fn semantics(&self) -> Option<smudge_core::semantics::Semantics> {
+        use smudge_core::semantics::{Role, Semantics, SortDirection};
+        Some(Semantics {
+            sort_direction: Some(SortDirection::Ascending),
+            ..Semantics::new(Role::ColumnHeader)
+        })
+    }
+}
+
+#[test]
+fn a_bound_sort_direction_replaces_the_widgets_even_when_it_is_none() {
+    use smudge_core::element::Element;
+    use smudge_core::semantics::SortDirection::{Ascending, Descending};
+
+    let sort = RwSignal::new(None);
+    let bound = sort.clone();
+    let mut app = App::new(config(), move || {
+        panel()
+            .child(Element::new(SortedHeader))
+            .child(Element::new(SortedHeader).accessible_sort_direction(|| None))
+            .child(Element::new(SortedHeader).accessible_sort_direction(move || bound.get()))
+    });
+    for direction in [None, Some(Descending), None, Some(Ascending), None] {
+        sort.set(direction);
+        app.frame();
+        let shown: Vec<_> = app
+            .semantics_nodes()
+            .into_iter()
+            .map(|node| node.sort_direction)
+            .collect();
+        assert_eq!(shown, [Some(Ascending), None, direction]);
+    }
+}

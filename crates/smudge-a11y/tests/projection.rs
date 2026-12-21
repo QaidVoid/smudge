@@ -10,8 +10,8 @@ use smudge_core::paint::PaintOp;
 use smudge_core::reactive::RwSignal;
 use smudge_core::reactive::prelude::*;
 use smudge_core::semantics::{
-    Announcer, Checked, Politeness, Role, Semantics, TextAffinity, TextOffset, TextRun,
-    TextSelection, ValueRange,
+    Announcer, Checked, Politeness, Role, Semantics, SortDirection, TextAffinity, TextOffset,
+    TextRun, TextSelection, ValueRange,
 };
 use smudge_core::style::px;
 use smudge_core::theme::ColorValue;
@@ -731,6 +731,80 @@ proptest! {
             let fresh = Projection::new("Smudge").update(&mut app, width, 200.0, 2.0, true);
             prop_assert_eq!(reachable(&tree), reachable(&Tree::new(fresh, true)));
         }
+    }
+}
+
+/// A column header whose widget reports an ascending sort.
+struct SortedHeader;
+
+impl Widget for SortedHeader {
+    fn paint(&self, _cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {}
+
+    fn semantics(&self) -> Option<Semantics> {
+        Some(Semantics {
+            sort_direction: Some(SortDirection::Ascending),
+            ..Semantics::new(Role::ColumnHeader)
+        })
+    }
+}
+
+#[test]
+fn clearing_a_sort_direction_reaches_an_incremental_reader() {
+    let sort = RwSignal::new(None);
+    let bound = sort.clone();
+    let mut app = app_with(move || {
+        Element::new(Panel)
+            .role(Role::Row)
+            .child(Element::new(SortedHeader).accessible_label("Name"))
+            .child(
+                Element::new(SortedHeader)
+                    .accessible_label("Size")
+                    .accessible_sort_direction(move || bound.get()),
+            )
+    });
+    let mut projection = Projection::new("Smudge");
+    let mut tree = Tree::new(update_after_frame(&mut app, &mut projection, true), true);
+    for (direction, expected) in [
+        (None, None),
+        (
+            Some(SortDirection::Descending),
+            Some(accesskit::SortDirection::Descending),
+        ),
+        (None, None),
+        (
+            Some(SortDirection::Ascending),
+            Some(accesskit::SortDirection::Ascending),
+        ),
+        (None, None),
+    ] {
+        sort.set(direction);
+        let update = update_after_frame(&mut app, &mut projection, false);
+        assert!(
+            update
+                .nodes
+                .iter()
+                .all(|(_, node)| node.label() != Some("Name")),
+            "the sibling is not sent again"
+        );
+        tree.update_and_process_changes(update, &mut Ignore);
+        let fresh = Projection::new("Smudge").update(&mut app, 400.0, 200.0, 2.0, true);
+        assert_eq!(reachable(&tree), reachable(&Tree::new(fresh, true)));
+        let shown: Vec<_> = reachable(&tree)
+            .0
+            .into_values()
+            .filter(|node| node.role() == AccessKitRole::ColumnHeader)
+            .map(|node| (node.label().map(str::to_owned), node.sort_direction()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (
+                    Some("Name".to_owned()),
+                    Some(accesskit::SortDirection::Ascending)
+                ),
+                (Some("Size".to_owned()), expected),
+            ]
+        );
     }
 }
 

@@ -521,8 +521,9 @@ struct A11yExtra {
     row_count: Option<usize>,
     /// How many columns the table the node holds has.
     column_count: Option<usize>,
-    /// The way the column the node names sorts its column.
-    sort_direction: Option<SortDirection>,
+    /// The way the column the node names sorts its column, where an inner
+    /// `None` clears the one the widget reports.
+    sort_direction: Option<Option<SortDirection>>,
 }
 
 /// A node fading out of a parent that removed it.
@@ -3530,10 +3531,10 @@ impl WidgetTree {
             return;
         };
         let extra = node.a11y_extra.get_or_insert_default();
-        if extra.sort_direction == sort {
+        if extra.sort_direction == Some(sort) {
             return;
         }
-        extra.sort_direction = sort;
+        extra.sort_direction = Some(sort);
         self.push_a11y(id);
     }
 
@@ -3770,7 +3771,7 @@ impl WidgetTree {
             column_count: extra.and_then(|extra| extra.column_count),
             sort_direction: extra
                 .and_then(|extra| extra.sort_direction)
-                .or(sort_direction),
+                .unwrap_or(sort_direction),
             text_runs,
             text_selection,
             links,
