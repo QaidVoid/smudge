@@ -155,6 +155,8 @@ let options = WindowOptions {
 };
 ```
 
+A GPU surface can run out of textures for a moment, for example while the compositor holds them or right after a resize. The window then keeps the frame it owes and tries again on its own, first after a sixtieth of a second and then less often, up to about once a second, so a still window needs no input to show its latest content. While the window is covered or has no pixels, your app keeps running, but the window stops trying. It shows the latest content in full once it is visible again, gains the focus or is resized. A frame counts toward `frame_limit` and reaches `on_frame` only once it is presented. A lost surface or device ends the run with an error.
+
 The GPU costs startup time and memory. On a desktop with a GTX 1060, a log viewer reached its first frame after 10 to 20 ms of CPU and peaked at 28 MB on the CPU renderer. On the GPU renderer it took 720 to 1,010 ms and 192 to 195 MB. Most of that memory is the graphics driver, which loads as soon as a device exists.
 
 The `SMUDGE_RENDERER` environment variable, set to `cpu`, `gpu` or `auto`, overrides the choice when the window opens, so a user can switch renderer without a rebuild:

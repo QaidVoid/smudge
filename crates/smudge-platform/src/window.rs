@@ -40,7 +40,7 @@ use winit::window::{CursorGrabMode, CursorIcon, ResizeDirection, Window, WindowI
 use crate::desktop_theme::{Locations, watch::DesktopTheme};
 use crate::error::PlatformError;
 use crate::events::EventTranslator;
-use crate::present::{CpuFrames, PresentStats, PresentStatsHandle, RasterDraw};
+use crate::present::{Attempt, CpuFrames, PresentStats, PresentStatsHandle, RasterDraw};
 use crate::renderer::RendererChoice;
 #[cfg(all(
     unix,
@@ -301,7 +301,8 @@ pub struct WindowOptions {
     /// frame presents the last picture again, paced by the display. A frame
     /// that presents nothing, because the surface has no pixels to show, asks
     /// for none, so the run waits for the window to change instead of
-    /// spinning.
+    /// spinning. A frame the GPU renderer's surface had no texture for is
+    /// attempted again after a short wait, and counts once it is presented.
     pub frame_limit: Option<u64>,
     /// Whether the window system draws its own decorations around the
     /// window.
@@ -1000,9 +1001,22 @@ struct Pacing {
     /// the CPU allows and the window spaces its frames by the display's
     /// refresh period instead.
     frame_period: Option<Duration>,
-    /// When the next frame of an app that keeps itself awake is due, while
-    /// the window waits for it.
+    /// When the next frame of an app that keeps itself awake is due, or the
+    /// next attempt at a missed present, while the window waits for it.
     next_frame: Option<Instant>,
+    /// Whether the window is covered, so its app's frames run without asking
+    /// the GPU surface for a texture, and none is presented or counted.
+    ///
+    /// The window system reporting the window visible ends this. So do a
+    /// resize and the window gaining the focus, in case that report never
+    /// comes.
+    covered: bool,
+    /// Whether the last frame never reached the window, which then shows
+    /// older content until a present succeeds.
+    owed: bool,
+    /// How many attempts in a row the surface missed, zero while the window
+    /// is covered.
+    misses: u32,
 }
 
 impl Pacing {
@@ -1010,8 +1024,9 @@ impl Pacing {
     /// take it too and repaint.
     ///
     /// `changed` says whether the extent or the scale differs from the last
-    /// one presented at. An extent that comes back after an empty one is
-    /// always taken, because the frames that ran meanwhile were never shown.
+    /// one presented at. The first extent after an empty one or while covered
+    /// is always taken, because the frames that ran meanwhile were never
+    /// shown.
     /// `apply` resizes the presenter.
     fn resize(
         &mut self,
@@ -1024,33 +1039,59 @@ impl Pacing {
             NonZeroU32::new(physical.height),
         ) else {
             self.drawable = false;
+            self.misses = 0;
             return Ok(false);
         };
-        if self.drawable && !changed {
+        if self.drawable && !self.covered && !changed {
             return Ok(false);
         }
         apply(width, height)?;
         self.drawable = true;
+        self.covered = false;
         Ok(true)
     }
 
-    /// Runs `present` when the window has pixels, and counts the frame it
-    /// presented.
+    /// Runs `present` when the window has pixels and is not covered, and
+    /// counts the frame it presented.
+    ///
+    /// `present` takes whether the app draws frames on its own, so that a
+    /// frame that changed nothing is skipped. That is `driven`, except while
+    /// the window owes a frame, which no later empty one may skip.
     fn attempt<T>(
         &mut self,
-        present: impl FnOnce() -> Result<Option<T>, PlatformError>,
+        driven: bool,
+        present: impl FnOnce(bool) -> Result<Attempt<T>, PlatformError>,
     ) -> Result<Option<T>, PlatformError> {
-        if !self.drawable {
+        if !self.drawable || self.covered {
             return Ok(None);
         }
-        let presented = present()?;
-        self.frames_presented += u64::from(presented.is_some());
-        Ok(presented)
+        match present(driven && !self.owed)? {
+            Attempt::Presented(frame) => {
+                self.frames_presented += 1;
+                self.owed = false;
+                self.misses = 0;
+                Ok(Some(frame))
+            }
+            Attempt::Skipped => Ok(None),
+            #[cfg(any(feature = "gpu", test))]
+            Attempt::Missed => {
+                self.owed = true;
+                self.misses = self.misses.saturating_add(1);
+                Ok(None)
+            }
+            #[cfg(any(feature = "gpu", test))]
+            Attempt::Covered => {
+                self.cover();
+                Ok(None)
+            }
+        }
     }
 
     /// Returns whether to ask for the next frame at once, after one started
     /// at `started` and `presented` or not. When a `driven` window has to
-    /// wait instead, this records when its next frame is due.
+    /// wait instead, this records when its next frame is due. For any other
+    /// window that missed a present, it records when to attempt it again,
+    /// after a wait that doubles with each miss up to about a second.
     fn schedule(
         &mut self,
         presented: bool,
@@ -1064,13 +1105,51 @@ impl Pacing {
             return true;
         }
         if !driven {
+            self.next_frame = self
+                .misses
+                .checked_sub(1)
+                .map(|earlier| now + DEFAULT_PERIOD * (1 << earlier.min(6)));
             return false;
         }
+        let shown = self.drawable && !self.owed;
         self.next_frame = self
             .frame_period
-            .or(if self.drawable { None } else { UNSHOWN_PERIOD })
+            .or(if shown { None } else { UNSHOWN_PERIOD })
             .and_then(|period| next_frame_at(started, period, now));
         self.next_frame.is_none()
+    }
+
+    /// Returns when to attempt a missed present again, for a window that
+    /// draws no frames on its own.
+    fn retry(&self) -> Option<Instant> {
+        self.next_frame.filter(|_| self.misses > 0)
+    }
+
+    /// Returns whether a missed present is due for its next attempt, which
+    /// the caller asks for.
+    fn retry_due(&mut self, now: Instant) -> bool {
+        let due = wait_decision(self.retry(), now) == WaitDecision::Now;
+        if due {
+            self.next_frame = None;
+        }
+        due
+    }
+
+    /// Takes the window being covered, which then owes the frame it hides.
+    #[cfg(any(feature = "gpu", test))]
+    fn cover(&mut self) {
+        self.covered = true;
+        self.owed = true;
+        self.misses = 0;
+    }
+
+    /// Takes the window coming back into view, and returns whether it owes a
+    /// frame, which the caller asks for.
+    #[cfg(any(feature = "gpu", test))]
+    fn uncovered(&mut self) -> bool {
+        self.covered = false;
+        self.misses = 0;
+        self.owed
     }
 
     /// Returns whether the window presented as many frames as it may.
@@ -1684,6 +1763,9 @@ where
                 frames_presented: 0,
                 frame_period,
                 next_frame: None,
+                covered: false,
+                owed: false,
+                misses: 0,
             },
             scale,
             physical: (physical.width, physical.height),
@@ -1841,9 +1923,9 @@ where
         #[cfg(not(feature = "_devtools"))]
         let over: Option<FrameOutput<'_>> = None;
         let presenter = &mut state.presenter;
-        let presented = state
-            .pacing
-            .attempt(|| presenter.render_and_present(&output, over.as_ref(), driven))?;
+        let presented = state.pacing.attempt(driven, |driven| {
+            presenter.render_and_present(&output, over.as_ref(), driven)
+        })?;
         let script = script_step.zip(state.script.as_mut());
         let handle = state.stats_handle.as_ref();
         let presenter = &mut state.presenter;
@@ -1924,11 +2006,12 @@ where
     /// or at the report that ends it first, and paints nothing meanwhile.
     ///
     /// An app with a tick, an event hook or a moving spring keeps itself
-    /// awake and needs nothing here. Any
-    /// other app runs its due timers between frames: one that writes a
-    /// signal wakes the window through the app's wake callback, and one that
-    /// changes nothing draws no frame, so it never costs a present. The loop
-    /// then waits until the soonest timer, or for events when none is left.
+    /// awake and needs nothing here. Any other app runs its due timers
+    /// between frames: one that writes a signal wakes the window through the
+    /// app's wake callback, and one that changes nothing draws no frame, so
+    /// it never costs a present. A present the surface missed is attempted
+    /// again when that is due. The loop then waits until the soonest of
+    /// these, or for events when none is left.
     /// A timer that is due again at once, such as one a callback just
     /// scheduled with no delay, asks for a frame, which runs it.
     fn wait_for_timers(&mut self, event_loop: &ActiveEventLoop) {
@@ -1968,13 +2051,20 @@ where
             event_loop.set_control_flow(frame_flow(decision));
             return;
         }
+        if state.pacing.retry_due(Instant::now()) {
+            state.window.request_redraw();
+        }
         if wait_decision(state.next_deadline(), Instant::now()) == WaitDecision::Now {
             state.run_due_timers();
             if state.needs_frame() {
                 state.window.request_redraw();
             }
         }
-        match wait_decision(state.next_deadline(), Instant::now()) {
+        let deadline = [state.next_deadline(), state.pacing.retry()]
+            .into_iter()
+            .flatten()
+            .min();
+        match wait_decision(deadline, Instant::now()) {
             WaitDecision::Now => state.window.request_redraw(),
             WaitDecision::Until(deadline) => {
                 event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
@@ -2209,6 +2299,13 @@ where
         {
             state.window.request_redraw();
         }
+        #[cfg(feature = "gpu")]
+        if let WindowEvent::Focused(true) = &event
+            && let Some(state) = self.state.as_mut()
+            && state.pacing.uncovered()
+        {
+            state.window.request_redraw();
+        }
         // Windows and macOS announce no change of the reduced-motion setting
         // to the window, so a window that comes back to the front reads it
         // again, which is when a user who changed it returns.
@@ -2255,6 +2352,19 @@ where
                     event_loop.exit();
                 }
                 result
+            }
+            #[cfg(feature = "gpu")]
+            WindowEvent::Occluded(covered) => {
+                if let Some(state) = self.state.as_mut()
+                    && matches!(state.presenter, Presenter::Gpu(_))
+                {
+                    if covered {
+                        state.pacing.cover();
+                    } else if state.pacing.uncovered() {
+                        state.window.request_redraw();
+                    }
+                }
+                Ok(())
             }
             // The window system reports a theme change on the platforms whose
             // themes are real; the arm is kept off Linux, whose stub would
@@ -3006,10 +3116,9 @@ impl Presenter {
     /// Renders the frame and presents it, returning the statistics of a
     /// presented frame.
     ///
-    /// Returns `Ok(None)` when nothing was presented: a frame that changed
-    /// nothing while the app draws frames on its own, or a surface without a
-    /// pixel or texture to
-    /// present, both of which the next redraw retries.
+    /// A frame that changed nothing while the app draws frames on its own is
+    /// skipped, and so is any frame of a surface without pixels. Only the GPU
+    /// renderer misses a frame, when its surface has no texture to give.
     ///
     /// `over` is a frame drawn over `frame`, the devtools overlay's, which
     /// never reaches what the renderer keeps of `frame`. The time spent on
@@ -3019,23 +3128,24 @@ impl Presenter {
         frame: &FrameOutput<'_>,
         over: Option<&FrameOutput<'_>>,
         driven: bool,
-    ) -> Result<Option<(PresentedFrame, Duration)>, PlatformError> {
+    ) -> Result<Attempt<(PresentedFrame, Duration)>, PlatformError> {
         match self {
-            Presenter::Cpu(cpu) => cpu.render_and_present(frame, over, driven),
+            Presenter::Cpu(cpu) => Ok(cpu
+                .render_and_present(frame, over, driven)?
+                .map_or(Attempt::Skipped, Attempt::Presented)),
             #[cfg(feature = "gpu")]
-            Presenter::Gpu(gpu) => gpu
-                .render_and_present(frame, over, driven)
-                .map(|presented| {
-                    presented.map(|(stats, overlay)| {
-                        (
-                            PresentedFrame {
-                                stats,
-                                coverage: RasterDraw::Full,
-                            },
-                            overlay,
-                        )
-                    })
-                }),
+            Presenter::Gpu(gpu) => Ok(match gpu.render_and_present(frame, over, driven)? {
+                Attempt::Presented((stats, overlay)) => Attempt::Presented((
+                    PresentedFrame {
+                        stats,
+                        coverage: RasterDraw::Full,
+                    },
+                    overlay,
+                )),
+                Attempt::Skipped => Attempt::Skipped,
+                Attempt::Missed => Attempt::Missed,
+                Attempt::Covered => Attempt::Covered,
+            }),
         }
     }
 

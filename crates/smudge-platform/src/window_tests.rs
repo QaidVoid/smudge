@@ -5,6 +5,7 @@ use std::time::Duration;
 use web_time::Instant;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 
+use smudge_core::app::RepaintMode;
 use smudge_core::element::IntoElement;
 use smudge_core::geometry::{Color, Point, Size};
 use smudge_core::widget::panel;
@@ -26,6 +27,7 @@ use super::{
     run_view, run_with, straight_rgba, wait_decision,
 };
 use crate::PlatformError;
+use crate::present::Attempt;
 
 /// Returns options with an opaque clear color, so a test only has to change
 /// the field it checks.
@@ -658,6 +660,10 @@ struct Paced {
     scale: f32,
     buffer: Vec<u32>,
     submitted: u64,
+    /// What the next presents find instead of a buffer.
+    answers: std::collections::VecDeque<Attempt<()>>,
+    /// How many presents asked for a buffer.
+    attempts: u64,
     now: Instant,
 }
 
@@ -686,11 +692,16 @@ impl Paced {
                 frames_presented: 0,
                 frame_period: None,
                 next_frame: None,
+                covered: false,
+                owed: false,
+                misses: 0,
             },
             physical,
             scale: 1.0,
             buffer: vec![0x00ab_cdef; (physical.width * physical.height) as usize],
             submitted: 0,
+            answers: std::collections::VecDeque::new(),
+            attempts: 0,
             now: Instant::now(),
         }
     }
@@ -719,20 +730,28 @@ impl Paced {
 
     /// Runs one frame, and returns whether the window asks for the next at
     /// once.
+    ///
+    /// A frame the window owes is drawn whole, as the GPU renderer draws
+    /// every frame.
     fn redraw(&mut self) -> bool {
+        let age = u8::from(!self.pacing.owed);
         self.pacing.next_frame = None;
         let driven = self.app.has_tick() || self.app.is_animating();
         let output = self.app.frame();
         let presented = self
             .pacing
-            .attempt(|| {
+            .attempt(driven, |driven| {
                 if self.frames.skips(&output, None, driven) {
-                    return Ok(None);
+                    return Ok(Attempt::Skipped);
                 }
-                self.frames.draw(&output, None, 1, &mut self.buffer);
+                self.attempts += 1;
+                if let Some(answer) = self.answers.pop_front() {
+                    return Ok(answer);
+                }
+                self.frames.draw(&output, None, age, &mut self.buffer);
                 self.frames.presented(&output);
                 self.submitted += 1;
-                Ok(Some(()))
+                Ok(Attempt::Presented(()))
             })
             .expect("the buffer never fails");
         self.pacing
@@ -827,6 +846,181 @@ fn an_app_that_keeps_itself_awake_is_paced_while_its_window_is_empty() {
     assert_eq!(window.submitted, 1);
 }
 
+impl Paced {
+    /// Moves the clock to when the window attempts a missed present again,
+    /// runs that frame, and returns how long the window slept.
+    fn retry(&mut self) -> Duration {
+        let at = self.pacing.retry().expect("the window waits to try again");
+        assert!(!self.pacing.retry_due(at - Duration::from_nanos(1)));
+        assert!(self.pacing.retry_due(at));
+        assert!(!self.pacing.retry_due(at), "one wake asks for one frame");
+        let slept = at - self.now;
+        self.now = at;
+        self.redraw();
+        slept
+    }
+}
+
+#[test]
+fn a_missed_first_frame_is_presented_once_without_input() {
+    let mut window = Paced::new(PhysicalSize::new(80, 60), Some(1), panel);
+    window.answers = [Attempt::Missed].into();
+    assert!(!window.redraw());
+    assert_eq!(window.pacing.frames_presented, 0);
+    window.retry();
+    assert_eq!((window.submitted, window.pacing.frames_presented), (1, 1));
+    assert!(window.pacing.reached_limit());
+    assert_eq!(window.pacing.retry(), None);
+}
+
+#[test]
+fn a_surface_that_keeps_missing_is_asked_less_and_less_often() {
+    let mut window = Paced::new(PhysicalSize::new(80, 60), None, panel);
+    window.answers = vec![Attempt::Missed; 20].into();
+    assert!(!window.redraw());
+    let slept: Vec<_> = (0..20).map(|_| window.retry()).collect();
+    assert_eq!(slept[0], super::DEFAULT_PERIOD);
+    assert!(slept.is_sorted());
+    assert!(slept[19] > Duration::from_secs(1) && slept[19] < Duration::from_secs(2));
+    assert_eq!((window.attempts, window.submitted), (21, 1));
+    assert_eq!(window.pacing.retry(), None, "the window is idle again");
+
+    window.answers = [Attempt::Missed].into();
+    window.redraw();
+    assert_eq!(
+        window.retry(),
+        super::DEFAULT_PERIOD,
+        "a present starts the waits over"
+    );
+}
+
+#[test]
+fn an_owed_frame_survives_later_frames_without_damage() {
+    use smudge_core::reactive::{RwSignal, prelude::*};
+    use smudge_core::style::px;
+
+    let extent = RwSignal::new(10.0);
+    let build = |extent: RwSignal<f32>| {
+        move || {
+            panel().child(
+                panel()
+                    .width(move || px(extent.get()))
+                    .height(px(20.0))
+                    .background(Color::rgb(200, 30, 30)),
+            )
+        }
+    };
+    let mut window = Paced::new(PhysicalSize::new(80, 60), None, build(extent.clone()));
+    window.app.set_tick(|_| {});
+    window.redraw();
+    window.redraw();
+    assert_eq!(window.submitted, 1, "an unchanged frame is skipped");
+    assert!(!window.pacing.owed);
+
+    window.answers = vec![Attempt::Missed; 3].into();
+    extent.set(30.0);
+    assert!(!window.redraw(), "a miss does not redraw at once");
+    assert_eq!(
+        window.pacing.next_frame,
+        Some(window.now + super::DEFAULT_PERIOD)
+    );
+    window.redraw();
+    extent.set(50.0);
+    window.redraw();
+    window.redraw();
+    assert_eq!(window.submitted, 2);
+    assert!(window.buffer == fresh(&window, build(extent)));
+    window.redraw();
+    assert_eq!(window.submitted, 2, "nothing is owed anymore");
+}
+
+#[test]
+fn a_covered_window_waits_until_it_shows() {
+    let mut window = Paced::new(PhysicalSize::new(80, 60), Some(1), panel);
+    window.answers = [Attempt::Missed, Attempt::Covered].into();
+    window.redraw();
+    window.retry();
+    assert_eq!(
+        window.pacing.retry(),
+        None,
+        "nothing polls a covered window"
+    );
+    assert_eq!(window.pacing.frames_presented, 0);
+    assert!(window.pacing.uncovered());
+    window.redraw();
+    assert_eq!((window.submitted, window.pacing.frames_presented), (1, 1));
+    assert!(!window.pacing.uncovered(), "a shown frame is not owed");
+}
+
+#[test]
+fn a_covered_window_ticks_without_presenting_until_it_shows() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    for reported in [false, true] {
+        let ticks = Rc::new(Cell::new(0));
+        let mut window = Paced::new(PhysicalSize::new(80, 60), Some(2), panel);
+        let ticked = Rc::clone(&ticks);
+        window.app.set_tick(move |_| ticked.set(ticked.get() + 1));
+        window.redraw();
+        let asked = if reported {
+            window.pacing.cover();
+            1
+        } else {
+            window.answers = [Attempt::Covered].into();
+            window.app.set_repaint_mode(RepaintMode::Damage);
+            window.redraw();
+            2
+        };
+        let before = ticks.get();
+        for _ in 0..3 {
+            window.app.set_repaint_mode(RepaintMode::Damage);
+            assert!(!window.redraw());
+            assert_eq!(
+                window.pacing.next_frame,
+                Some(window.now + super::DEFAULT_PERIOD)
+            );
+        }
+        assert_eq!(ticks.get(), before + 3, "the app goes on");
+        assert_eq!(window.attempts, asked, "nothing asks for a buffer");
+        assert_eq!((window.submitted, window.pacing.frames_presented), (1, 1));
+
+        assert!(window.pacing.uncovered(), "the window owes what it hid");
+        window.redraw();
+        assert_eq!((window.submitted, window.pacing.frames_presented), (2, 2));
+        assert!(!window.pacing.owed);
+    }
+}
+
+#[test]
+fn a_resize_presents_again_in_a_window_never_reported_uncovered() {
+    for (width, height) in [(80, 60), (100, 70)] {
+        let mut window = Paced::new(PhysicalSize::new(80, 60), Some(1), panel);
+        window.answers = [Attempt::Covered].into();
+        window.redraw();
+        assert!(
+            window.resize(width, height, 1.0),
+            "the resize asks to redraw"
+        );
+        window.redraw();
+        assert_eq!((window.submitted, window.pacing.frames_presented), (1, 1));
+    }
+}
+
+#[test]
+fn a_window_that_loses_its_pixels_stops_asking_for_a_missed_frame() {
+    let mut window = Paced::new(PhysicalSize::new(80, 60), Some(1), panel);
+    window.answers = [Attempt::Missed].into();
+    window.redraw();
+    window.resize(0, 0, 1.0);
+    assert_eq!(window.pacing.retry(), None);
+    window.redraw();
+    assert_eq!(window.attempts, 1);
+    assert!(window.resize(80, 60, 1.0));
+    window.redraw();
+    assert_eq!((window.submitted, window.pacing.frames_presented), (1, 1));
+}
+
 #[test]
 fn a_failed_present_or_resize_counts_no_frame() {
     let lost = || PlatformError::Renderer(String::from("lost"));
@@ -834,7 +1028,7 @@ fn a_failed_present_or_resize_counts_no_frame() {
     assert!(
         window
             .pacing
-            .attempt(|| Err::<Option<()>, _>(lost()))
+            .attempt(false, |_| Err::<Attempt<()>, _>(lost()))
             .is_err()
     );
     assert_eq!(window.pacing.frames_presented, 0);

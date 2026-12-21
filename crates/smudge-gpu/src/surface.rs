@@ -186,6 +186,8 @@ pub struct GpuSurface {
     /// dropped before a reconfigure, and wgpu rejects a configure while one
     /// is alive.
     reconfigure: bool,
+    /// Whether the last [`GpuSurface::acquire`] found the window covered.
+    covered: bool,
 }
 
 impl GpuSurface {
@@ -262,6 +264,7 @@ impl GpuSurface {
             blitter,
             target,
             reconfigure: false,
+            covered: false,
         })
     }
 
@@ -321,43 +324,34 @@ impl GpuSurface {
     /// still out of date, is temporarily out of textures, or is covered.
     /// Returns [`GpuError::SurfaceLost`] when the surface cannot present
     /// anymore.
+    ///
+    /// A skipped frame never reaches the screen, so a caller that draws only
+    /// on changes has to draw it again later. [`GpuSurface::is_covered`]
+    /// says whether to wait for the window to show first.
     pub fn acquire(&mut self) -> Result<Option<SurfaceTexture>, GpuError> {
         // No surface texture of the last frame is alive here: a drawn one was
         // handed to the queue, a skipped one was dropped, so a reconfigure is
         // safe now.
-        if self.reconfigure {
-            self.reconfigure = false;
-            self.surface.configure(&self.device, &self.config);
-        }
-        match self.surface.get_current_texture() {
-            CurrentSurfaceTexture::Outdated => {
-                self.surface.configure(&self.device, &self.config);
-                self.texture_from(self.surface.get_current_texture())
-            }
-            other => self.texture_from(other),
-        }
+        acquire_with(
+            &mut self.reconfigure,
+            &mut self.covered,
+            || self.surface.configure(&self.device, &self.config),
+            || match self.surface.get_current_texture() {
+                CurrentSurfaceTexture::Success(texture) => Ok((texture, false)),
+                CurrentSurfaceTexture::Suboptimal(texture) => Ok((texture, true)),
+                missing => Err(missing),
+            },
+        )
     }
 
-    /// Turns one answer of the surface into the texture to draw onto, a
-    /// skipped frame, or a lost surface.
-    fn texture_from(
-        &mut self,
-        current: CurrentSurfaceTexture,
-    ) -> Result<Option<SurfaceTexture>, GpuError> {
-        match current {
-            CurrentSurfaceTexture::Success(texture) => Ok(Some(texture)),
-            CurrentSurfaceTexture::Suboptimal(texture) => {
-                // The surface no longer matches its configuration, most often
-                // after a resize. Reconfigure once the texture is dropped, so
-                // the next frame goes out at the right size.
-                self.reconfigure = true;
-                Ok(Some(texture))
-            }
-            CurrentSurfaceTexture::Timeout
-            | CurrentSurfaceTexture::Occluded
-            | CurrentSurfaceTexture::Outdated => Ok(None),
-            _ => Err(GpuError::SurfaceLost),
-        }
+    /// Returns whether the last [`GpuSurface::acquire`] returned no texture
+    /// because the window was covered.
+    ///
+    /// A covered window has nothing to show a frame on until the window
+    /// system reports it visible again, so asking again before that is
+    /// wasted. Any other skipped frame is worth asking for again shortly.
+    pub fn is_covered(&self) -> bool {
+        self.covered
     }
 
     /// Renders `frame` onto `texture` and presents it.
@@ -456,6 +450,43 @@ impl GpuSurface {
         queue.submit([command.finish()]);
         queue.present(texture);
         Ok(())
+    }
+}
+
+/// Asks `current` for a texture, once more after a `configure` when the
+/// surface went out of date.
+///
+/// `current` gives a texture with whether it is suboptimal, or the answer
+/// that held none. A suboptimal one no longer matches the configuration, most
+/// often after a resize, so it sets `reconfigure`, and the next call
+/// configures the surface first, once that texture is gone. `covered` says
+/// after every call whether that call found the window covered.
+fn acquire_with<T>(
+    reconfigure: &mut bool,
+    covered: &mut bool,
+    configure: impl Fn(),
+    current: impl Fn() -> Result<(T, bool), CurrentSurfaceTexture>,
+) -> Result<Option<T>, GpuError> {
+    if std::mem::take(reconfigure) {
+        configure();
+    }
+    let mut answer = current();
+    if let Err(CurrentSurfaceTexture::Outdated) = answer {
+        configure();
+        answer = current();
+    }
+    *covered = matches!(answer, Err(CurrentSurfaceTexture::Occluded));
+    match answer {
+        Ok((texture, suboptimal)) => {
+            *reconfigure = suboptimal;
+            Ok(Some(texture))
+        }
+        Err(
+            CurrentSurfaceTexture::Timeout
+            | CurrentSurfaceTexture::Outdated
+            | CurrentSurfaceTexture::Occluded,
+        ) => Ok(None),
+        Err(_) => Err(GpuError::SurfaceLost),
     }
 }
 

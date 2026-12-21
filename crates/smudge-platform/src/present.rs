@@ -742,6 +742,22 @@ impl DamageHistory {
     }
 }
 
+/// What became of a frame handed to a presenter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Attempt<T> {
+    /// The frame was presented.
+    Presented(T),
+    /// The window already shows the frame, so there was nothing to present.
+    Skipped,
+    /// The surface had nothing to draw onto for the moment, so the window
+    /// still owes the frame.
+    #[cfg(any(feature = "gpu", test))]
+    Missed,
+    /// The window is covered, so it owes the frame until it shows again.
+    #[cfg(any(feature = "gpu", test))]
+    Covered,
+}
+
 /// Whether the frame the last redraw rendered must skip its present.
 ///
 /// A frame with no damage while the app draws frames on its own, through a

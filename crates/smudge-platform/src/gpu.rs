@@ -16,7 +16,7 @@ use smudge_gpu::{GpuSurface, wgpu};
 use web_time::Instant;
 use winit::window::Window;
 
-use super::present::{PresentStats, present_skipped};
+use super::present::{Attempt, PresentStats, present_skipped};
 use crate::error::PlatformError;
 use crate::window::SharedWindow;
 
@@ -164,9 +164,10 @@ impl GpuPath {
     /// without it lets frames outrun the compositor until a blocked present
     /// stalls the window.
     ///
-    /// Returns `Ok(None)` when nothing was presented: a skipped frame as on
-    /// the CPU path, or a surface that had no texture to give, which the
-    /// next redraw retries after a resize.
+    /// Returns [`Attempt::Skipped`] for a frame skipped as on the CPU path,
+    /// and [`Attempt::Missed`] or [`Attempt::Covered`] when the surface had no
+    /// texture to give. The window then still owes the frame, and the caller
+    /// asks again with `driven` off, so that nothing skips it.
     ///
     /// # Errors
     ///
@@ -177,16 +178,17 @@ impl GpuPath {
         frame: &FrameOutput<'_>,
         over: Option<&FrameOutput<'_>>,
         driven: bool,
-    ) -> Result<Option<(PresentStats, Duration)>, PlatformError> {
+    ) -> Result<Attempt<(PresentStats, Duration)>, PlatformError> {
         if present_skipped(frame.damage, driven, false)
             && over.is_none_or(|over| over.damage.is_empty())
         {
-            return Ok(None);
+            return Ok(Attempt::Skipped);
         }
         let acquire_start = Instant::now();
         let texture = match self.surface.acquire() {
             Ok(Some(texture)) => texture,
-            Ok(None) => return Ok(None),
+            Ok(None) if self.surface.is_covered() => return Ok(Attempt::Covered),
+            Ok(None) => return Ok(Attempt::Missed),
             Err(error) => {
                 return Err(PlatformError::Renderer(format!(
                     "the GPU surface failed: {error}"
@@ -204,7 +206,7 @@ impl GpuPath {
             PlatformError::Renderer(format!("the GPU renderer failed: {error}"))
         })?;
         let raster = start.elapsed();
-        Ok(Some((
+        Ok(Attempt::Presented((
             PresentStats {
                 buffer_age: 0,
                 with_damage: false,
