@@ -258,6 +258,9 @@ enum Alone {
     Image(String),
     /// One piece of display math, of this TeX.
     Display(String),
+    /// One piece of display math inside a link, which stays in the text so
+    /// the link keeps working.
+    LinkedDisplay,
     /// Anything else, which shows as text.
     Text,
 }
@@ -1342,7 +1345,8 @@ impl View {
 
     /// Shows the paragraph at `path` as a picture while it holds one image
     /// alone, as a display while it holds one piece of display math alone,
-    /// and as text otherwise. A picture or a display keeps its mounted
+    /// and as text otherwise. Display math that is a working link shows
+    /// centered in the text, which carries the link. A picture or a display keeps its mounted
     /// source while its destination or its TeX stays the same.
     fn image_or_leaf(&self, path: Rc<[u32]>) -> Element<Slot> {
         let nodes = self.nodes.clone();
@@ -1350,6 +1354,7 @@ impl View {
         let view = self.clone();
         let images = self.options.images.is_some();
         let math = self.options.math.is_some();
+        let links = self.options.on_link.is_some();
         for_each(
             move || {
                 vec![nodes.with(|nodes| match node_at(nodes, &at) {
@@ -1361,10 +1366,17 @@ impl View {
                                 [
                                     Inline {
                                         math: Some((MathStyle::Display, tex)),
+                                        link,
                                         ..
                                     },
                                 ],
-                            ) if math => Alone::Display(tex.clone()),
+                            ) if math => {
+                                if links && link.is_some() {
+                                    Alone::LinkedDisplay
+                                } else {
+                                    Alone::Display(tex.clone())
+                                }
+                            }
                             _ => Alone::Text,
                         }
                     }
@@ -1384,6 +1396,12 @@ impl View {
                     view.picture(Rc::clone(&path), image.map(|math| math.image), true)
                         .into_any()
                 }
+                (Alone::LinkedDisplay, ..) => panel()
+                    .column()
+                    .width(pct(100.0))
+                    .align_items(Align::Center)
+                    .child(view.leaf(Rc::clone(&path)))
+                    .into_any(),
                 _ => view.leaf(Rc::clone(&path)).into_any(),
             },
         )
@@ -1634,9 +1652,6 @@ impl Inlines {
                 {
                     return span;
                 }
-                if let Some(span) = self.math(run) {
-                    return span;
-                }
                 let link = match (&run.link, &self.on_link) {
                     (Some(dest), Some(on_link)) => match &current {
                         Some((number, open)) if *number == run.link_number => Some(Rc::clone(open)),
@@ -1650,17 +1665,28 @@ impl Inlines {
                     },
                     _ => None,
                 };
+                let hint = run
+                    .link
+                    .as_deref()
+                    .filter(|_| self.link_hints)
+                    .map(Rc::from);
+                if run.math.is_some() {
+                    return self.math(
+                        run,
+                        SpanStyle {
+                            hint,
+                            link,
+                            ..SpanStyle::default()
+                        },
+                    );
+                }
                 Span::new(
                     run.text.clone(),
                     SpanStyle {
                         weight: run.strong.then_some(FontWeight::BOLD),
                         italic: run.emphasis,
                         monospace: run.code,
-                        hint: run
-                            .link
-                            .as_deref()
-                            .filter(|_| self.link_hints)
-                            .map(Rc::from),
+                        hint,
                         strikethrough: run.strikethrough,
                         link,
                         ..SpanStyle::default()
@@ -1714,21 +1740,26 @@ impl Inlines {
         }))
     }
 
-    /// The span of the math `run`: its image once it has rendered, and its
-    /// source in the inline code style until then, or `None` when the run
-    /// is not math.
-    fn math(&self, run: &Inline) -> Option<Span> {
-        let query = run.math.as_ref()?;
-        let source = Span::new(
-            run.text.clone(),
-            SpanStyle {
-                monospace: true,
-                ..SpanStyle::default()
+    /// The span of the math `run` in `style`, which carries its link: its
+    /// image once it has rendered, and its source in the inline code style
+    /// until then.
+    fn math(&self, run: &Inline, style: SpanStyle) -> Span {
+        let image = self.math_image(run);
+        Span {
+            text: run.text.clone(),
+            style: SpanStyle {
+                monospace: image.is_none(),
+                ..style
             },
-        );
-        let Some(resolve) = &self.math else {
-            return Some(source);
-        };
+            image,
+        }
+    }
+
+    /// The image of the math `run` once it has rendered. The first call for
+    /// a piece of math resolves it under the paragraph's widget.
+    fn math_image(&self, run: &Inline) -> Option<InlineImage> {
+        let query = run.math.as_ref()?;
+        let resolve = self.math.as_ref()?;
         let known = self
             .maths
             .borrow()
@@ -1745,26 +1776,17 @@ impl Inlines {
                 self.maths.borrow_mut().push((query.clone(), math.clone()));
                 math
             }
-        };
-        let Some(math) = math else {
-            return Some(source);
-        };
-        let Some(image) = math.image.image() else {
-            return Some(source);
-        };
+        }?;
+        let image = math.image.image()?;
         let scale = window::scale();
         let (width, height) = image.natural_size();
-        Some(Span {
-            text: run.text.clone(),
-            style: SpanStyle::default(),
-            image: Some(InlineImage {
-                size: Size {
-                    width: width as f32 / scale,
-                    height: height as f32 / scale,
-                },
-                image,
-                descent: math.depth,
-            }),
+        Some(InlineImage {
+            size: Size {
+                width: width as f32 / scale,
+                height: height as f32 / scale,
+            },
+            image,
+            descent: math.depth,
         })
     }
 

@@ -1439,8 +1439,9 @@ fn paragraph() -> Element<RichText> {
         )
 }
 
-/// Returns the rectangle of the piece of span `span` that lies on the line
-/// under `point`, relative to the node, or `None` when there is none.
+/// Returns the rectangle of the piece of span `span`, its text or the image
+/// in its place, that lies on the line under `point`, relative to the node,
+/// or `None` when there is none.
 fn hinted_line(
     layout: &RefCell<Option<RichLayout>>,
     inset: Point,
@@ -1448,11 +1449,14 @@ fn hinted_line(
     point: Point,
 ) -> Option<Rect> {
     let layout = layout.borrow();
+    let layout = layout.as_ref()?;
+    let on_line =
+        |(rect, piece): &(Rect, usize)| *piece == span && (rect.y0..rect.y1).contains(&point.y);
     layout
-        .as_ref()?
         .span_backgrounds(inset)
         .into_iter()
-        .find(|(rect, piece)| *piece == span && (rect.y0..rect.y1).contains(&point.y))
+        .find(on_line)
+        .or_else(|| layout.inline_boxes(inset).into_iter().find(on_line))
         .map(|(rect, _)| rect)
 }
 

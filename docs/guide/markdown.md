@@ -449,6 +449,8 @@ shows on its own, centered in the text column. While an image loads, or
 when the resolver returns `None` or the image fails, the math shows its
 source in the inline code style. Selection, copy and a screen reader read
 the source with its delimiters either way. Each paragraph resolves a piece
-of math once while it keeps it. Math applies to the view whose options
+of math once while it keeps it. Math inside a link follows the link in both
+forms, and a label that mixes text and math is one link with one Tab stop.
+Math applies to the view whose options
 turn it on, so another view of the same source shows the dollar signs as
 text.

@@ -2,10 +2,13 @@
 //! is ready, and the app's images inline and as a display, driven through
 //! the headless harness with the bundled fonts.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use smudge_core::clipboard::{Clipboard, MemoryClipboard};
+use smudge_core::element::TOOLTIP_DELAY;
 use smudge_core::geometry::{Point, Rect};
 use smudge_core::input::{Key, Modifiers};
 use smudge_core::paint::{DisplayItem, PaintOp};
@@ -212,4 +215,197 @@ fn display_math_alone_shows_centered_and_reads_its_source() {
         .find(|node| node.role == Role::Image)
         .expect("the display projects as an image");
     assert_eq!(formula.label.as_deref(), Some("$$\nx^2\n$$"));
+}
+
+/// Adds a link handler to `options` that records each destination.
+fn recording(options: MarkdownOptions) -> (MarkdownOptions, Rc<RefCell<Vec<String>>>) {
+    let followed = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&followed);
+    let options =
+        options.on_link(move |destination| record.borrow_mut().push(destination.to_owned()));
+    (options, followed)
+}
+
+/// The text each link of the view covers, in reading order.
+fn link_texts(harness: &mut Harness) -> Vec<String> {
+    harness
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .flat_map(|node| {
+            let value = node.value.unwrap_or_default();
+            node.links
+                .into_iter()
+                .map(|range| value[range].to_owned())
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// A point inside the first line of the first label.
+fn first_label(harness: &mut Harness) -> Point {
+    let bounds = harness
+        .app()
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.role == Role::Label)
+        .expect("a paragraph shows")
+        .bounds;
+    Point {
+        x: bounds.x0 + 6.0,
+        y: (bounds.y0 + bounds.y1) / 2.0,
+    }
+}
+
+#[test]
+fn a_link_around_math_follows_a_click_and_enter_in_both_forms() {
+    for (text, label) in [("[$x$](guide)\n", "$x$"), ("[$$x$$](guide)\n", "$$x$$")] {
+        for loaded in [false, true] {
+            let math = if loaded {
+                rendered(4.0)
+            } else {
+                MarkdownOptions::default().math(|_, _| None)
+            };
+            let (options, followed) = recording(math);
+            let (mut harness, mut clipboard, ready) = view_of(text, options);
+            let at = if loaded {
+                let image = wait_for_images(&mut harness, &ready)[0];
+                Point {
+                    x: (image.x0 + image.x1) / 2.0,
+                    y: (image.y0 + image.y1) / 2.0,
+                }
+            } else {
+                let bounds = harness
+                    .app()
+                    .semantics_nodes()
+                    .into_iter()
+                    .find(|node| node.value.as_deref() == Some(label))
+                    .expect("the source shows")
+                    .bounds;
+                Point {
+                    x: bounds.x0 + 6.0,
+                    y: (bounds.y0 + bounds.y1) / 2.0,
+                }
+            };
+            assert_eq!(link_texts(&mut harness), [label], "loaded: {loaded}");
+            harness.click(at);
+            harness.settle();
+            assert_eq!(*followed.borrow(), ["guide"], "{label}, loaded: {loaded}");
+            harness.press_key(Key::Tab);
+            harness.settle();
+            harness.press_key(Key::Enter);
+            harness.settle();
+            assert_eq!(
+                *followed.borrow(),
+                ["guide", "guide"],
+                "{label}, loaded: {loaded}"
+            );
+            let command = Modifiers {
+                control: !cfg!(target_os = "macos"),
+                meta: cfg!(target_os = "macos"),
+                ..Modifiers::default()
+            };
+            harness.press_key_with(Key::Character(String::from("a")), command);
+            harness.press_key_with(Key::Character(String::from("c")), command);
+            assert_eq!(clipboard.get().as_deref(), Some(label));
+        }
+    }
+}
+
+#[test]
+fn linked_display_math_stays_centered() {
+    let (options, _) = recording(rendered(0.0));
+    let (mut harness, _, ready) = view_of("[$$x$$](guide)\n", options);
+    let image = wait_for_images(&mut harness, &ready)[0];
+    assert!(
+        ((image.x0 + image.x1) / 2.0 - WIDTH / 2.0).abs() < 1.0,
+        "{image:?}"
+    );
+}
+
+#[test]
+fn math_in_a_link_without_a_handler_is_not_a_link() {
+    let (mut harness, _, _) = view_of(
+        "[$x$](guide)\n",
+        MarkdownOptions::default()
+            .math(|_, _| None)
+            .link_hints(true),
+    );
+    assert!(link_texts(&mut harness).is_empty());
+    harness.press_key(Key::Tab);
+    harness.settle();
+    assert_eq!(harness.app().focused_stop(), None);
+}
+
+#[test]
+fn a_math_link_shows_its_destination_only_with_link_hints() {
+    for loaded in [false, true] {
+        for hints in [false, true] {
+            let math = if loaded {
+                rendered(4.0)
+            } else {
+                MarkdownOptions::default().math(|_, _| None)
+            };
+            let (options, _) = recording(math.link_hints(hints));
+            let (mut harness, _, ready) = view_of("[$x$](guide)\n", options);
+            let at = if loaded {
+                let image = wait_for_images(&mut harness, &ready)[0];
+                Point {
+                    x: image.x0 + 6.0,
+                    y: image.y0 + 6.0,
+                }
+            } else {
+                first_label(&mut harness)
+            };
+            harness.move_to(at);
+            harness.advance(TOOLTIP_DELAY + Duration::from_millis(10));
+            harness.frame();
+            let nodes = harness.app().semantics_nodes();
+            let shown = nodes.iter().any(|node| node.role == Role::Tooltip);
+            assert_eq!(shown, hints, "loaded: {loaded}");
+            let destination = nodes.iter().any(|node| {
+                node.value.as_deref() == Some("guide") || node.label.as_deref() == Some("guide")
+            });
+            assert_eq!(destination, hints, "loaded: {loaded}");
+        }
+    }
+}
+
+#[test]
+fn a_label_of_text_and_math_is_one_link_and_neighbours_stay_apart() {
+    for loaded in [false, true] {
+        let math = if loaded {
+            rendered(4.0)
+        } else {
+            MarkdownOptions::default().math(|_, _| None)
+        };
+        let (options, followed) = recording(math);
+        let (mut harness, _, ready) = view_of("[see $x$ now](one)[$y$](two)[$z$](two)\n", options);
+        if loaded {
+            wait_for_images(&mut harness, &ready);
+        }
+        assert_eq!(link_texts(&mut harness), ["see $x$ now", "$y$", "$z$"]);
+        let mut stops = Vec::new();
+        for _ in 0..4 {
+            harness.press_key(Key::Tab);
+            harness.settle();
+            stops.extend(harness.app().focused_stop().map(|(_, stop)| stop));
+            harness.press_key(Key::Enter);
+            harness.settle();
+        }
+        assert_eq!(stops, [0, 1, 2]);
+        assert_eq!(*followed.borrow(), ["one", "two", "two"]);
+    }
+}
+
+#[test]
+fn a_footnote_beside_bracketed_math_opens_its_note() {
+    let (options, followed) = recording(MarkdownOptions::default().math(|_, _| None));
+    let (mut harness, _, _) = view_of("[$x$[^n]](guide)\n\n[^n]: Note.\n", options);
+    assert_eq!(link_texts(&mut harness), ["\u{b9}", "^"]);
+    harness.press_key(Key::Tab);
+    harness.settle();
+    harness.press_key(Key::Enter);
+    harness.settle();
+    assert!(followed.borrow().is_empty(), "the note takes the press");
 }
