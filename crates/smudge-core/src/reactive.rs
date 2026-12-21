@@ -34,9 +34,9 @@
 //! - Effects are not glitch-free across effect-to-effect writes: an effect
 //!   that reads what another effect writes sees whichever value the wake
 //!   order gives it. Put a memo in between when that matters.
-//! - An effect that runs more than a fixed number of times in one flush is a
-//!   cycle. Debug builds panic; release builds stop running it for that
-//!   flush, so the frame finishes.
+//! - An effect that would run more than 16 times in one flush is a cycle.
+//!   Debug builds panic. Release builds drop the extra run and continue the
+//!   flush. [`App::frame`](crate::App::frame) limits its own rounds separately.
 //! - A panic that unwinds through [`flush`] leaves effects subscribed to the
 //!   tracked inputs they reached. Correct the inputs before flushing again.
 //! - Cleaning up an owner stops its effects and disposes its signals, children
@@ -140,7 +140,8 @@ pub fn init() {
 /// special handling for hover feedback once so a geometry change stays
 /// visible. An unchanged check does not consume that run.
 ///
-/// In debug builds, exceeding the per-effect run limit also panics.
+/// In debug builds, an effect that would run more than 16 times in one flush
+/// also panics. Release builds drop the extra run and continue the flush.
 ///
 /// # Examples
 ///

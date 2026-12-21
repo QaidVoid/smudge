@@ -303,7 +303,29 @@ fn a_bind_function_that_writes_its_own_signal_hits_the_round_cap() {
     app.frame();
 }
 
-/// A release build cannot test this case, because the frame never returns.
+#[cfg(not(debug_assertions))]
+#[test]
+fn a_binding_that_writes_what_it_reads_stops_after_sixteen_runs() {
+    let (shade, set_shade) = signal_local(0u8);
+    let read = shade.clone();
+    let mut app = App::new(config(RepaintMode::Damage), move || {
+        panel().background(move || {
+            let value = read.get();
+            set_shade.set(value + 1);
+            Color::rgb(value, 0, 0).into()
+        })
+    });
+    assert_eq!(shade.get(), 1);
+
+    app.frame();
+
+    assert_eq!(shade.get(), 17);
+    assert!(app.stats().flush_rounds < 16);
+    assert!(!app.needs_frame());
+}
+
+/// A release build drops the extra run instead, as
+/// `a_binding_that_writes_what_it_reads_stops_after_sixteen_runs` shows.
 #[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "part of a cycle")]
@@ -320,7 +342,7 @@ fn a_binding_that_writes_what_it_reads_panics_in_debug_builds() {
     app.frame();
 }
 
-/// A release build cannot test this case, because the frame never returns.
+/// A release build drops the extra run instead.
 #[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "part of a cycle")]

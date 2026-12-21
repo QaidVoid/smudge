@@ -1483,9 +1483,10 @@ impl App {
     ///
     /// # Panics
     ///
-    /// Panics in debug builds when the update queue does not settle within a
-    /// fixed number of rounds without progress, which can happen when a
-    /// mounted child or a widget's bind function writes a signal
+    /// Panics in debug builds when no round of flushing and applying is quiet
+    /// within the frame's 16 rounds, not counting the rounds that drain a
+    /// batch of rejected reveals. That can happen when a mounted child or a
+    /// widget's bind function writes a signal
     /// that leads back to the same update. A layout hook can also write back
     /// to the layout that called it. Release builds carry on with the state
     /// they reached and request a later frame for any pending work.
@@ -1493,9 +1494,12 @@ impl App {
     /// A clear color token that remains undefined after bindings settle
     /// also panics in debug builds. Release builds draw magenta instead.
     ///
-    /// Also panics in debug builds when one binding runs too many times in one
-    /// flush, which means it writes a signal that wakes it again, directly or
-    /// through another binding. A release build never returns from that frame.
+    /// Also panics in debug builds when one effect would run more than 16 times
+    /// in one flush. It writes a signal it has already read in that run, or
+    /// another effect keeps waking it. Release builds drop the extra run, so a
+    /// binding can keep an outdated value until one of its sources changes
+    /// again. Each round's flush starts new counts. Neither limit stops a body
+    /// that never returns or effects that keep creating new ones.
     pub fn frame(&mut self) -> FrameOutput<'_> {
         let quiet = QuietWakes::enter(&self.root.owner);
         crate::channel::drain_all(&self.channels);

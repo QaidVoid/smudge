@@ -95,6 +95,15 @@ Writing a corrected input can request a frame again, even through nested memos. 
 
 When a memo or binding unwinds while running or checking its inputs, Smudge treats its next run as an external update, whatever woke it. This skips special handling for hover feedback once so that a geometry change cannot be hidden. A check that finds no change leaves this rule in place until the body runs.
 
+## If bindings form a cycle
+
+A binding wakes itself when it writes a signal it has already read in that run. Bindings can also wake each other in a loop. Two separate limits stop bindings that keep repeating:
+
+- **Runs in one flush.** Each binding can run 16 times in a flush. Debug builds panic when it would run again. Release builds drop that run, so the binding can keep an outdated value until one of the signals it read changes again.
+- **Rounds in one frame.** A frame flushes, applies the updates and repeats until a round finds nothing left to do. Each flush starts new run counts. If no round is quiet within 16, debug builds panic. Release builds draw the state they reached and request another frame, so the cycle can go on from frame to frame.
+
+The limits only stop bindings that repeat. A binding that never returns, or one that keeps creating new effects, can still hang the frame. Break a cycle at its source, for example by computing the value in a `Memo` instead of writing it to a signal from a binding. With the devtools feature on, the Reactive tab lists the stopped cycles with the last write that woke each one.
+
 ## Keeping state in a struct
 
 When several closures use the same group of signals, collect them in a struct and derive `Clone`. Create the state once when you build the form, then clone it once for each `move` closure that needs it. A clone shares the signal handles, not a frozen copy of the current values.
