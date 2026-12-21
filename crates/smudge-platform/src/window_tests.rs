@@ -648,6 +648,212 @@ fn first_multi_region_coverage_is_counted_after_the_script_endpoint() {
     assert!(script.finished);
 }
 
+/// The parts of a window that decide what it presents, over a buffer that
+/// stands in for the window system's.
+struct Paced {
+    app: smudge_core::app::App,
+    frames: crate::present::CpuFrames,
+    pacing: super::Pacing,
+    physical: PhysicalSize<u32>,
+    scale: f32,
+    buffer: Vec<u32>,
+    submitted: u64,
+    now: Instant,
+}
+
+impl Paced {
+    fn new<E: IntoElement + 'static>(
+        physical: PhysicalSize<u32>,
+        frame_limit: Option<u64>,
+        build: impl FnOnce() -> E + 'static,
+    ) -> Paced {
+        use smudge_core::app::{App, AppConfig, RepaintMode};
+
+        Paced {
+            app: App::new(
+                AppConfig {
+                    viewport: super::logical_size(physical, 1.0),
+                    scale: 1.0,
+                    clear_color: Color::WHITE.into(),
+                    repaint: RepaintMode::Damage,
+                },
+                build,
+            ),
+            frames: crate::present::CpuFrames::new(physical.width, physical.height, false),
+            pacing: super::Pacing {
+                drawable: physical.width > 0 && physical.height > 0,
+                frame_limit,
+                frames_presented: 0,
+                frame_period: None,
+                next_frame: None,
+            },
+            physical,
+            scale: 1.0,
+            buffer: vec![0x00ab_cdef; (physical.width * physical.height) as usize],
+            submitted: 0,
+            now: Instant::now(),
+        }
+    }
+
+    /// Takes a new extent, and returns whether the window asks for a redraw.
+    fn resize(&mut self, width: u32, height: u32, scale: f32) -> bool {
+        let physical = PhysicalSize::new(width, height);
+        let changed = physical != self.physical || scale != self.scale;
+        let (frames, buffer) = (&mut self.frames, &mut self.buffer);
+        let taken = self
+            .pacing
+            .resize(physical, changed, |width, height| {
+                frames.resize(width.get(), height.get());
+                buffer.clear();
+                buffer.resize((width.get() * height.get()) as usize, 0x00ab_cdef);
+                Ok(())
+            })
+            .expect("the buffer takes any size");
+        if taken {
+            self.app
+                .set_viewport(super::logical_size(physical, scale), scale);
+            (self.physical, self.scale) = (physical, scale);
+        }
+        taken
+    }
+
+    /// Runs one frame, and returns whether the window asks for the next at
+    /// once.
+    fn redraw(&mut self) -> bool {
+        self.pacing.next_frame = None;
+        let driven = self.app.has_tick() || self.app.is_animating();
+        let output = self.app.frame();
+        let presented = self
+            .pacing
+            .attempt(|| {
+                if self.frames.skips(&output, None, driven) {
+                    return Ok(None);
+                }
+                self.frames.draw(&output, None, 1, &mut self.buffer);
+                self.frames.presented(&output);
+                self.submitted += 1;
+                Ok(Some(()))
+            })
+            .expect("the buffer never fails");
+        self.pacing
+            .schedule(presented.is_some(), driven, None, self.now, self.now)
+    }
+}
+
+/// Runs `build` in a fresh window and returns what it shows.
+fn fresh<E: IntoElement + 'static>(
+    window: &Paced,
+    build: impl FnOnce() -> E + 'static,
+) -> Vec<u32> {
+    let mut fresh = Paced::new(PhysicalSize::new(1, 1), None, build);
+    fresh.resize(window.physical.width, window.physical.height, window.scale);
+    fresh.redraw();
+    fresh.buffer
+}
+
+#[test]
+fn an_empty_window_presents_nothing_and_comes_back_whole() {
+    use smudge_core::reactive::{RwSignal, prelude::*};
+    use smudge_core::style::{pct, px};
+
+    for (width, height) in [(0, 600), (800, 0), (0, 0)] {
+        for (restored, scale) in [((800, 600), 1.0), ((640, 480), 2.0)] {
+            let extent = RwSignal::new(40.0);
+            let build = |extent: RwSignal<f32>| {
+                move || {
+                    panel().width(pct(100.0)).height(pct(100.0)).child(
+                        panel()
+                            .width(move || px(extent.get()))
+                            .height(px(20.0))
+                            .background(Color::rgb(200, 30, 30)),
+                    )
+                }
+            };
+            let mut window =
+                Paced::new(PhysicalSize::new(800, 600), Some(3), build(extent.clone()));
+            assert!(window.redraw(), "the limit asks for the next frame");
+
+            extent.set(90.0);
+            assert!(!window.resize(width, height, 1.0));
+            for _ in 0..4 {
+                assert!(!window.redraw(), "an empty window asks for no frame");
+            }
+            assert_eq!(window.submitted, 1);
+            assert_eq!(window.pacing.frames_presented, 1);
+
+            assert!(window.resize(restored.0, restored.1, scale));
+            assert!(window.redraw());
+            assert_eq!(window.pacing.frames_presented, 2);
+            assert!(
+                window.buffer == fresh(&window, build(extent)),
+                "the restored window shows all of its latest content"
+            );
+            assert!(!window.redraw(), "the limit is reached");
+            assert!(window.pacing.reached_limit());
+        }
+    }
+}
+
+#[test]
+fn a_window_that_opens_empty_presents_once_it_has_pixels() {
+    let mut window = Paced::new(PhysicalSize::new(0, 0), Some(1), panel);
+    assert!(!window.redraw());
+    assert!(!window.resize(0, 0, 1.0));
+    assert_eq!(window.pacing.frames_presented, 0);
+    assert!(window.resize(80, 60, 1.0));
+    assert!(!window.redraw());
+    assert!(window.pacing.reached_limit());
+}
+
+#[test]
+fn an_app_that_keeps_itself_awake_is_paced_while_its_window_is_empty() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let ticks = Rc::new(Cell::new(0));
+    let mut window = Paced::new(PhysicalSize::new(80, 60), None, panel);
+    let ticked = Rc::clone(&ticks);
+    window.app.set_tick(move |_| ticked.set(ticked.get() + 1));
+    window.redraw();
+    window.resize(0, 0, 1.0);
+    for _ in 0..3 {
+        assert!(!window.redraw(), "nothing paces a frame that never shows");
+        assert_eq!(
+            window.pacing.next_frame,
+            Some(window.now + super::DEFAULT_PERIOD)
+        );
+    }
+    assert_eq!(ticks.get(), 4, "the app goes on while the window is empty");
+    assert_eq!(window.submitted, 1);
+}
+
+#[test]
+fn a_failed_present_or_resize_counts_no_frame() {
+    let lost = || PlatformError::Renderer(String::from("lost"));
+    let mut window = Paced::new(PhysicalSize::new(80, 60), Some(1), panel);
+    assert!(
+        window
+            .pacing
+            .attempt(|| Err::<Option<()>, _>(lost()))
+            .is_err()
+    );
+    assert_eq!(window.pacing.frames_presented, 0);
+
+    window.resize(0, 0, 1.0);
+    let extent = window.physical;
+    assert!(
+        window
+            .pacing
+            .resize(extent, false, |_, _| Err(lost()))
+            .is_err()
+    );
+    window.redraw();
+    assert_eq!(window.submitted, 0, "the extent was never taken");
+    assert!(window.resize(80, 60, 1.0));
+    window.redraw();
+    assert_eq!((window.submitted, window.pacing.frames_presented), (1, 1));
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod pointer_focus {
     use smudge_core::geometry::Point;

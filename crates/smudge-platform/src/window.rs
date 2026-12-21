@@ -968,6 +968,118 @@ fn request_immediate_redraw(
     presented && script.map_or(below_frame_limit, |script| !script.finished)
 }
 
+/// The refresh period of a display whose rate is unknown.
+const DEFAULT_PERIOD: Duration = Duration::from_nanos(16_666_667);
+
+/// How far apart a window starts frames it cannot show, when only a present
+/// would pace them. A browser paces every frame.
+const UNSHOWN_PERIOD: Option<Duration> = if cfg!(target_arch = "wasm32") {
+    None
+} else {
+    Some(DEFAULT_PERIOD)
+};
+
+/// When the window presents its next frame, and what counts as one.
+struct Pacing {
+    /// Whether the window has pixels to present to.
+    ///
+    /// A window without them, such as a minimized one, still runs its app's
+    /// frames, but presents and counts none until it has an extent again.
+    drawable: bool,
+    /// How many frames to present before the window closes.
+    frame_limit: Option<u64>,
+    /// How many frames the window has presented.
+    frames_presented: u64,
+    /// How far apart the frames of an app that keeps itself awake are
+    /// started, or `None` when the window system paces them itself.
+    ///
+    /// On Wayland the window asks for a frame callback before each present,
+    /// so a redraw request waits for the compositor, and on the web the
+    /// browser runs a redraw at its animation frame. Other window systems
+    /// redraw as soon as asked, so an app with a tick would draw as fast as
+    /// the CPU allows and the window spaces its frames by the display's
+    /// refresh period instead.
+    frame_period: Option<Duration>,
+    /// When the next frame of an app that keeps itself awake is due, while
+    /// the window waits for it.
+    next_frame: Option<Instant>,
+}
+
+impl Pacing {
+    /// Takes the window's new extent, and returns whether the app has to
+    /// take it too and repaint.
+    ///
+    /// `changed` says whether the extent or the scale differs from the last
+    /// one presented at. An extent that comes back after an empty one is
+    /// always taken, because the frames that ran meanwhile were never shown.
+    /// `apply` resizes the presenter.
+    fn resize(
+        &mut self,
+        physical: PhysicalSize<u32>,
+        changed: bool,
+        apply: impl FnOnce(NonZeroU32, NonZeroU32) -> Result<(), PlatformError>,
+    ) -> Result<bool, PlatformError> {
+        let (Some(width), Some(height)) = (
+            NonZeroU32::new(physical.width),
+            NonZeroU32::new(physical.height),
+        ) else {
+            self.drawable = false;
+            return Ok(false);
+        };
+        if self.drawable && !changed {
+            return Ok(false);
+        }
+        apply(width, height)?;
+        self.drawable = true;
+        Ok(true)
+    }
+
+    /// Runs `present` when the window has pixels, and counts the frame it
+    /// presented.
+    fn attempt<T>(
+        &mut self,
+        present: impl FnOnce() -> Result<Option<T>, PlatformError>,
+    ) -> Result<Option<T>, PlatformError> {
+        if !self.drawable {
+            return Ok(None);
+        }
+        let presented = present()?;
+        self.frames_presented += u64::from(presented.is_some());
+        Ok(presented)
+    }
+
+    /// Returns whether to ask for the next frame at once, after one started
+    /// at `started` and `presented` or not. When a `driven` window has to
+    /// wait instead, this records when its next frame is due.
+    fn schedule(
+        &mut self,
+        presented: bool,
+        driven: bool,
+        script: Option<&FrameScript>,
+        started: Instant,
+        now: Instant,
+    ) -> bool {
+        let below_limit = self.frame_limit.is_some() && !self.reached_limit();
+        if request_immediate_redraw(presented, below_limit, script) {
+            return true;
+        }
+        if !driven {
+            return false;
+        }
+        self.next_frame = self
+            .frame_period
+            .or(if self.drawable { None } else { UNSHOWN_PERIOD })
+            .and_then(|period| next_frame_at(started, period, now));
+        self.next_frame.is_none()
+    }
+
+    /// Returns whether the window presented as many frames as it may.
+    fn reached_limit(&self) -> bool {
+        self.frame_limit
+            .is_some_and(|limit| self.frames_presented >= limit)
+    }
+}
+
 fn script_redraw_allowed(script: Option<&FrameScript>, loop_exiting: bool) -> bool {
     script.is_none_or(|script| !loop_exiting && !script.finished)
 }
@@ -1081,23 +1193,8 @@ struct WindowState {
     show_after_hold: Option<bool>,
     /// Whether the watcher of the system's reduced-motion setting runs.
     motion_watcher_started: bool,
-    /// How many frames to present before the window closes.
-    frame_limit: Option<u64>,
-    /// How many frames the window has presented.
-    frames_presented: u64,
-    /// How far apart the frames of an app that keeps itself awake are
-    /// started, or `None` when the window system paces them itself.
-    ///
-    /// On Wayland the window asks for a frame callback before each present,
-    /// so a redraw request waits for the compositor, and on the web the
-    /// browser runs a redraw at its animation frame. Other window systems
-    /// redraw as soon as asked, so an app with a tick would draw as fast as
-    /// the CPU allows and the window spaces its frames by the display's
-    /// refresh period instead.
-    frame_period: Option<Duration>,
-    /// When the next frame of an app that keeps itself awake is due, while
-    /// the window waits for it.
-    next_frame: Option<Instant>,
+    /// When the window presents, and how many frames it has presented.
+    pacing: Pacing,
     /// The number of physical pixels per logical pixel the app last used.
     scale: f32,
     /// The window's size in physical pixels when the app last used it.
@@ -1581,10 +1678,13 @@ where
             ))]
             show_after_hold,
             motion_watcher_started,
-            frame_limit: self.options.frame_limit,
-            frames_presented: 0,
-            frame_period,
-            next_frame: None,
+            pacing: Pacing {
+                drawable: physical.width > 0 && physical.height > 0,
+                frame_limit: self.options.frame_limit,
+                frames_presented: 0,
+                frame_period,
+                next_frame: None,
+            },
             scale,
             physical: (physical.width, physical.height),
             ime_area: None,
@@ -1627,24 +1727,18 @@ where
         if !scale.is_finite() || scale <= 0.0 {
             return Ok(());
         }
-        if physical.width == 0 || physical.height == 0 {
-            return Ok(());
-        }
-        if state.scale == scale && state.physical == (physical.width, physical.height) {
-            return Ok(());
-        }
+        let changed = state.scale != scale || state.physical != (physical.width, physical.height);
 
         // The app learns the new viewport only after the presenter took the
         // new size, so a failed resize leaves the presenter and the app
         // consistent at the old size instead of an app whose next frame
         // reaches past the surface it renders onto.
-        let (Some(width), Some(height)) = (
-            NonZeroU32::new(physical.width),
-            NonZeroU32::new(physical.height),
-        ) else {
+        let presenter = &mut state.presenter;
+        if !state.pacing.resize(physical, changed, |width, height| {
+            presenter.resize(width, height)
+        })? {
             return Ok(());
-        };
-        state.presenter.resize(width, height)?;
+        }
         state.app.set_viewport(logical_size(physical, scale), scale);
         #[cfg(feature = "_devtools")]
         state
@@ -1656,7 +1750,7 @@ where
         }
         debug_assert_eq!(
             state.app.surface_size(),
-            (width.get(), height.get()),
+            (physical.width, physical.height),
             "the app's surface size must match the resized surface and renderer"
         );
         state.scale = scale;
@@ -1724,7 +1818,7 @@ where
         #[cfg(feature = "_devtools")]
         state.devtools.apply_switches(&mut state.app);
         let started = Instant::now();
-        state.next_frame = None;
+        state.pacing.next_frame = None;
         let output = state.app.frame();
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         let woke_during_frame = state.app_woke.get();
@@ -1746,9 +1840,10 @@ where
         let overlay_frame = overlay_start.elapsed();
         #[cfg(not(feature = "_devtools"))]
         let over: Option<FrameOutput<'_>> = None;
+        let presenter = &mut state.presenter;
         let presented = state
-            .presenter
-            .render_and_present(&output, over.as_ref(), driven)?;
+            .pacing
+            .attempt(|| presenter.render_and_present(&output, over.as_ref(), driven))?;
         let script = script_step.zip(state.script.as_mut());
         let handle = state.stats_handle.as_ref();
         let presenter = &mut state.presenter;
@@ -1788,7 +1883,6 @@ where
         let presented = presented.map(|(frame, _)| frame.stats);
         if let Some(stats) = presented {
             state.stats = stats;
-            state.frames_presented += 1;
             if let Some(on_frame) = &state.on_frame {
                 on_frame(state.app.stats().clone(), stats);
             }
@@ -1810,20 +1904,14 @@ where
         if state.script.is_some() && state.finished() {
             return Ok(());
         }
-        if request_immediate_redraw(
+        if state.pacing.schedule(
             presented.is_some(),
-            state.below_frame_limit(),
+            driven,
             state.script.as_ref(),
+            started,
+            Instant::now(),
         ) {
             state.window.request_redraw();
-        } else if driven {
-            match state.frame_period {
-                Some(period) => match next_frame_at(started, period, Instant::now()) {
-                    Some(at) => state.next_frame = Some(at),
-                    None => state.window.request_redraw(),
-                },
-                None => state.window.request_redraw(),
-            }
         }
         Ok(())
     }
@@ -1872,9 +1960,9 @@ where
             }
         }
         if state.driven() {
-            let decision = wait_decision(state.next_frame, Instant::now());
+            let decision = wait_decision(state.pacing.next_frame, Instant::now());
             if decision == WaitDecision::Now {
-                state.next_frame = None;
+                state.pacing.next_frame = None;
                 state.window.request_redraw();
             }
             event_loop.set_control_flow(frame_flow(decision));
@@ -2807,16 +2895,7 @@ impl WindowState {
 
     /// Returns whether the script or the window's present limit is complete.
     fn finished(&self) -> bool {
-        self.script.as_ref().is_some_and(|script| script.finished)
-            || self
-                .frame_limit
-                .is_some_and(|limit| self.frames_presented >= limit)
-    }
-
-    /// Returns whether the window has a frame limit it has not reached yet.
-    fn below_frame_limit(&self) -> bool {
-        self.frame_limit
-            .is_some_and(|limit| self.frames_presented < limit)
+        self.script.as_ref().is_some_and(|script| script.finished) || self.pacing.reached_limit()
     }
 }
 
@@ -3445,12 +3524,15 @@ fn frame_period(window: &Window) -> Option<Duration> {
             return None;
         }
     }
-    let millihertz = window
-        .current_monitor()
-        .and_then(|monitor| monitor.refresh_rate_millihertz())
-        .filter(|millihertz| *millihertz > 0)
-        .unwrap_or(60_000);
-    Some(Duration::from_secs_f64(1_000.0 / f64::from(millihertz)))
+    Some(
+        window
+            .current_monitor()
+            .and_then(|monitor| monitor.refresh_rate_millihertz())
+            .filter(|millihertz| *millihertz > 0)
+            .map_or(DEFAULT_PERIOD, |millihertz| {
+                Duration::from_secs_f64(1_000.0 / f64::from(millihertz))
+            }),
+    )
 }
 
 /// Returns when the next frame should start, given that the last one
