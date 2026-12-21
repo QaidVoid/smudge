@@ -2905,6 +2905,7 @@ impl WindowState {
         if self.app.take_ime_reset() {
             if self.ime_allowed {
                 self.ime_allowed = false;
+                self.translator.forget_composition();
                 self.window.set_ime_allowed(false);
             }
             self.ime_area = None;
@@ -2954,6 +2955,7 @@ impl WindowState {
             None => {
                 if self.ime_allowed {
                     self.ime_allowed = false;
+                    self.translator.forget_composition();
                     self.window.set_ime_allowed(false);
                 }
             }

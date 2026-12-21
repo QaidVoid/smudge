@@ -5,15 +5,137 @@
 //! allow constructing go through the translator itself.
 
 use smudge_core::dropped_file::DroppedFile;
+use smudge_core::element::IntoElement;
 use smudge_core::geometry::Point;
 use smudge_core::input::{InputEvent, Key, Modifiers, PointerButton};
+use smudge_core::reactive::{RwSignal, prelude::*};
+use smudge_core::widget::panel;
+use smudge_test::Harness;
+use smudge_text::{text_area, text_input};
 use winit::dpi::PhysicalPosition;
 use winit::event::{
-    DeviceId, ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent,
+    DeviceId, ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent,
 };
 use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
 
 use super::{EventTranslator, key_name, translate_modifiers};
+
+/// Sends `event` through `translator` into `harness` and returns how many
+/// input events it became.
+fn send(harness: &mut Harness, translator: &mut EventTranslator, event: Ime) -> usize {
+    let inputs = translator.window_event(&WindowEvent::Ime(event), 1.0);
+    let count = inputs.len();
+    for input in inputs {
+        harness.event(input);
+    }
+    harness.frame();
+    count
+}
+
+#[test]
+fn an_input_method_that_stops_cancels_the_preedit_of_the_focused_editor() {
+    smudge_text::TextSystem::bundled_only().install();
+    let command = Modifiers {
+        control: cfg!(not(target_os = "macos")),
+        meta: cfg!(target_os = "macos"),
+        ..Modifiers::default()
+    };
+    for multiline in [false, true] {
+        let value = RwSignal::new(String::new());
+        let mut harness = Harness::new(240.0, 80.0, 1.0, || {
+            if multiline {
+                text_area(value.clone()).autofocus().into_any()
+            } else {
+                text_input(value.clone()).autofocus().into_any()
+            }
+        });
+        let mut translator = EventTranslator::new();
+        harness.frame();
+        harness.type_text("a");
+        harness.frame();
+        let area = harness.app().ime_area();
+
+        assert_eq!(send(&mut harness, &mut translator, Ime::Enabled), 0);
+        send(
+            &mut harness,
+            &mut translator,
+            Ime::Preedit(String::from("候補"), Some((3, 6))),
+        );
+        assert_ne!(harness.app().ime_area(), area);
+        assert_eq!(send(&mut harness, &mut translator, Ime::Disabled), 1);
+        assert_eq!(harness.app().ime_area(), area);
+        assert_eq!(value.get(), "a");
+        assert_eq!(send(&mut harness, &mut translator, Ime::Disabled), 0);
+
+        harness.press_key_with(Key::Character(String::from("z")), command);
+        harness.frame();
+        assert_eq!(value.get(), "", "undo reaches the typed letter");
+        harness.type_text("b");
+        harness.frame();
+        assert_eq!(value.get(), "b");
+    }
+}
+
+#[test]
+fn an_input_method_that_stops_after_a_finished_composition_changes_nothing() {
+    smudge_text::TextSystem::bundled_only().install();
+    let value = RwSignal::new(String::new());
+    let mut harness = Harness::new(240.0, 80.0, 1.0, || text_input(value.clone()).autofocus());
+    let mut translator = EventTranslator::new();
+    harness.frame();
+    for finish in [
+        Ime::Commit(String::from("候")),
+        Ime::Preedit(String::new(), None),
+    ] {
+        send(&mut harness, &mut translator, Ime::Enabled);
+        send(
+            &mut harness,
+            &mut translator,
+            Ime::Preedit(String::from("候"), Some((3, 3))),
+        );
+        send(
+            &mut harness,
+            &mut translator,
+            Ime::Preedit(String::new(), None),
+        );
+        send(&mut harness, &mut translator, finish);
+        assert_eq!(value.get(), "候");
+        assert_eq!(send(&mut harness, &mut translator, Ime::Disabled), 0);
+        assert_eq!(send(&mut harness, &mut translator, Ime::Disabled), 0);
+        assert_eq!(value.get(), "候");
+    }
+}
+
+#[test]
+fn an_input_method_that_stops_after_a_focus_change_leaves_the_next_editor_alone() {
+    smudge_text::TextSystem::bundled_only().install();
+    let first = RwSignal::new(String::from("one"));
+    let second = RwSignal::new(String::from("two"));
+    let mut harness = Harness::new(240.0, 80.0, 1.0, || {
+        panel().column().children([
+            text_input(first.clone()).autofocus(),
+            text_input(second.clone()),
+        ])
+    });
+    let mut translator = EventTranslator::new();
+    harness.frame();
+    send(
+        &mut harness,
+        &mut translator,
+        Ime::Preedit(String::from("候"), Some((3, 3))),
+    );
+    harness.press_key(Key::Tab);
+    harness.frame();
+    harness.type_text("X");
+    harness.frame();
+    send(&mut harness, &mut translator, Ime::Disabled);
+    assert_eq!(send(&mut harness, &mut translator, Ime::Disabled), 0);
+    harness.type_text("Y");
+    harness.frame();
+    assert_eq!(first.get(), "one");
+    assert!(second.get().contains("XY"));
+    assert_eq!(second.get().len(), 5);
+}
 
 #[test]
 fn cursor_position_at_scale_two_is_logical() {
@@ -162,10 +284,7 @@ fn window_focus_and_ime_commit_reach_the_app() {
         Some(InputEvent::WindowFocus(true))
     );
     assert_eq!(
-        translator.translate(
-            &WindowEvent::Ime(winit::event::Ime::Commit(String::from("smudge"))),
-            1.0,
-        ),
+        translator.translate(&WindowEvent::Ime(Ime::Commit(String::from("smudge"))), 1.0,),
         Some(InputEvent::ImeCommit {
             text: String::from("smudge"),
         })
@@ -421,4 +540,31 @@ fn a_drop_reports_at_the_last_pointer_position() {
             position: Point { x: 30.0, y: 40.0 },
         })
     );
+}
+
+#[test]
+fn an_input_method_that_stops_after_the_window_lost_the_focus_clears_nothing_more() {
+    let mut translator = EventTranslator::new();
+    let preedit = WindowEvent::Ime(Ime::Preedit(String::from("候"), Some((3, 3))));
+    translator.window_event(&preedit, 1.0);
+    assert_eq!(
+        translator.window_event(&WindowEvent::Focused(false), 1.0),
+        [InputEvent::WindowFocus(false)]
+    );
+    assert_eq!(
+        translator.window_event(&WindowEvent::Ime(Ime::Disabled), 1.0),
+        []
+    );
+}
+
+#[test]
+fn a_forgotten_composition_is_not_cleared_when_the_input_method_stops() {
+    let mut translator = EventTranslator::new();
+    let preedit = WindowEvent::Ime(Ime::Preedit(String::from("候"), Some((3, 3))));
+    let stopped = WindowEvent::Ime(Ime::Disabled);
+    translator.window_event(&preedit, 1.0);
+    translator.forget_composition();
+    assert_eq!(translator.window_event(&stopped, 1.0), []);
+    translator.window_event(&preedit, 1.0);
+    assert_eq!(translator.window_event(&stopped, 1.0).len(), 1);
 }

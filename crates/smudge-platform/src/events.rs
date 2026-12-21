@@ -45,6 +45,11 @@ pub(crate) struct EventTranslator {
     /// never saw would leave it unbalanced, so only a reported hover
     /// arms the cancellation.
     hovering: bool,
+    /// Whether the last preedit the input method sent holds text.
+    ///
+    /// An input method can stop without clearing its preedit, so a stop
+    /// clears the text on its behalf, and only while there is some.
+    composing: bool,
 }
 
 /// The per-file window events gathered into one input event.
@@ -64,6 +69,7 @@ impl EventTranslator {
             position: None,
             files: None,
             hovering: false,
+            composing: false,
         }
     }
 
@@ -102,6 +108,15 @@ impl EventTranslator {
             reported.push(input);
         }
         reported
+    }
+
+    /// Forgets the preedit the input method last sent.
+    ///
+    /// The window calls this when it turns the input method off, so the stop
+    /// the platform announces later clears nothing in a widget that has
+    /// taken the place of the composing one.
+    pub(crate) fn forget_composition(&mut self) {
+        self.composing = false;
     }
 
     /// Reports the files gathered since the last event, when there are any.
@@ -204,20 +219,26 @@ impl EventTranslator {
                     self.modifiers,
                 )))
             }
-            WindowEvent::Ime(Ime::Preedit(text, cursor)) => Some(InputEvent::ImePreedit {
-                text: text.clone(),
-                cursor: *cursor,
-            }),
+            WindowEvent::Ime(Ime::Preedit(text, cursor)) => {
+                self.composing = !text.is_empty();
+                Some(InputEvent::ImePreedit {
+                    text: text.clone(),
+                    cursor: *cursor,
+                })
+            }
             WindowEvent::Ime(Ime::Commit(text)) => {
                 Some(InputEvent::ImeCommit { text: text.clone() })
             }
-            // Enabled and disabled carry nothing to act on: an enabled input
-            // method with no preedit changes nothing, and a disabled one has
-            // already lost the composition, which the focused editor drops
-            // when it loses the focus and the app drops when the window
-            // loses the input focus.
-            WindowEvent::Ime(Ime::Enabled | Ime::Disabled) => None,
-            WindowEvent::Focused(focused) => Some(InputEvent::WindowFocus(*focused)),
+            WindowEvent::Ime(Ime::Disabled) => {
+                std::mem::take(&mut self.composing).then(|| InputEvent::ImePreedit {
+                    text: String::new(),
+                    cursor: None,
+                })
+            }
+            WindowEvent::Focused(focused) => {
+                self.composing &= *focused;
+                Some(InputEvent::WindowFocus(*focused))
+            }
             _ => None,
         }
     }
