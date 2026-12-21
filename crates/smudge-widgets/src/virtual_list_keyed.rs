@@ -565,6 +565,65 @@ impl<T: PartialEq + 'static> Deref for ViewMemo<T> {
     }
 }
 
+/// One request to move the keyboard focus to a row of a keyed view.
+///
+/// It is separate from the row a view remembers, so a row that mounts again
+/// takes the focus only while a request names it, and takes it once.
+pub(crate) struct RowFocus<K> {
+    /// The key of the row that takes the focus as soon as it is mounted.
+    request: RwSignal<Option<K>>,
+    /// The key of the row the view brings into the viewport.
+    pub(crate) reveal: RwSignal<Option<K>>,
+}
+
+impl<K: Eq + Clone + 'static> RowFocus<K> {
+    /// Creates a value that requests nothing.
+    pub(crate) fn new() -> Self {
+        Self {
+            request: crate::signal(None),
+            reveal: crate::signal(None),
+        }
+    }
+
+    /// Requests the focus for the row `key`, in place of any older request.
+    pub(crate) fn request(&self, key: K) {
+        self.request.set(Some(key));
+    }
+
+    /// Returns whether the row `key` is the requested one, and spends the
+    /// request if it is. The read is tracked. A mounted row can ask before it
+    /// unmounts, so the caller checks that the data still has it.
+    pub(crate) fn take(&self, key: &K) -> bool {
+        let requested = self.request.with(|request| request.as_ref() == Some(key));
+        if requested {
+            self.request.set(None);
+        }
+        requested
+    }
+
+    /// Drops the pending request and reveal.
+    pub(crate) fn cancel(&self) {
+        for pending in [&self.request, &self.reveal] {
+            if pending.read(Option::is_some) {
+                pending.set(None);
+            }
+        }
+    }
+
+    /// Drops what is pending when `contains` no longer finds its row, so a
+    /// later row that reuses the key does not inherit it.
+    pub(crate) fn retain(&self, contains: impl Fn(&K) -> bool) {
+        let gone = |pending: &RwSignal<Option<K>>| {
+            pending
+                .read(Clone::clone)
+                .is_some_and(|key| !contains(&key))
+        };
+        if gone(&self.request) || gone(&self.reveal) {
+            self.cancel();
+        }
+    }
+}
+
 /// Runs `run` as an effect that lives as long as the view it belongs to.
 ///
 /// The current owner takes the effect at once. Without one, the effect starts

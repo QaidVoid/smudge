@@ -16,7 +16,7 @@ use smudge_core::style::{Direction, Length};
 use smudge_core::widget::{Panel, panel};
 
 use crate::signal;
-use crate::virtual_list_keyed::{ViewMemo, keyed};
+use crate::virtual_list_keyed::{RowFocus, ViewMemo, keyed, view_effect};
 
 /// One row of the flattened tree: a node and the place it sits at.
 struct Visible<T, K> {
@@ -173,6 +173,11 @@ impl<K: Eq + Hash + Clone + 'static> IntoElement for TreeView<K> {
 /// The whole tree takes one Tab stop, which lands on the row with the
 /// roving focus, or the picked one, or the first.
 ///
+/// An arrow requests the focus for its destination once. Moving the focus
+/// elsewhere first, or removing the destination, cancels the request. A row
+/// that leaves the window or a closed branch and mounts again does not take
+/// the focus back.
+///
 /// The `tree` uses the parts of [`scroll`](crate::scroll()). Each mounted
 /// `tree-item` matches `:selected` while picked and `:expanded` while open.
 /// The content that `row` supplies keeps its own style names.
@@ -257,7 +262,7 @@ where
 
     let expanded = signal(HashSet::new());
     let selected = signal(None::<K>);
-    let focused = signal(None::<K>);
+    let focus = Rc::new(RowFocus::new());
 
     let flat = {
         let expanded = expanded.clone();
@@ -279,7 +284,7 @@ where
     let rows_view = Rc::clone(&flat);
     let rows_expanded = expanded.clone();
     let rows_selected = selected.clone();
-    let rows_focused = focused.clone();
+    let rows_focus = Rc::clone(&focus);
     let rows = move |visible: &Visible<T, K>| {
         let item_key = visible.key.clone();
         let parent = visible.parent.clone();
@@ -292,18 +297,17 @@ where
         let pick_key = item_key.clone();
         let open = rows_expanded.clone();
         let open_key = item_key.clone();
-        let held = rows_focused.clone();
-        let held_key = item_key.clone();
-        let focus_key = item_key.clone();
-        let focus_held = rows_focused.clone();
+        let take_focus = Rc::clone(&rows_focus);
+        let take_key = item_key.clone();
+        let take_flat = Rc::clone(&rows_view);
+        let move_focus = Rc::clone(&rows_focus);
         let press_key = item_key.clone();
         let press_selected = rows_selected.clone();
         let arrow_key = item_key.clone();
         let arrow_parent = parent;
         let arrow_expanded = rows_expanded.clone();
-        let arrow_focused = rows_focused.clone();
+        let arrow_focus = Rc::clone(&rows_focus);
         let arrow_flat = Rc::clone(&rows_view);
-        let arrow_focused_2 = rows_focused.clone();
 
         panel()
             .style_name("tree-item")
@@ -314,12 +318,11 @@ where
             .accessible_expanded(move || open.with(|set| set.contains(&open_key)))
             .accessible_selected(move || picked.with(|pick| pick.as_ref() == Some(&pick_key)))
             .focusable()
-            .focus_when(move || held.with(|held| held.as_ref() == Some(&held_key)))
-            .on_focus(move |gained| {
-                if gained {
-                    focus_held.set(Some(focus_key.clone()));
-                }
+            .focus_when(move || {
+                take_focus.take(&take_key)
+                    && take_flat.read(|flat| flat.0.iter().any(|row| row.key == take_key))
             })
+            .on_focus_within(move |_| move_focus.cancel())
             .activate_on_keys()
             .on_press(move || press_selected.set(Some(press_key.clone())))
             .on_key_with_direction(move |event, direction| {
@@ -354,7 +357,7 @@ where
                         });
                         match child {
                             Some(child) => {
-                                arrow_focused.set(Some(child));
+                                arrow_focus.request(child);
                                 Handled::Yes
                             }
                             None => Handled::No,
@@ -368,7 +371,7 @@ where
                             });
                             Handled::Yes
                         } else if let Some(parent) = arrow_parent.clone() {
-                            arrow_focused_2.set(Some(parent));
+                            arrow_focus.request(parent);
                             Handled::Yes
                         } else {
                             Handled::No
@@ -392,6 +395,12 @@ where
     )
     .grow(1.0);
 
+    let press_focus = Rc::clone(&focus);
+    let shown = flat.clone();
+    let settle_requests = view_effect(move || {
+        shown.with(|flat| focus.retain(|key| flat.0.iter().any(|row| &row.key == key)));
+    });
+
     TreeView {
         expanded: expanded.clone(),
         selected: selected.clone(),
@@ -400,7 +409,11 @@ where
             .default_stylesheet(crate::default_stylesheet())
             .column()
             .role(Role::Tree)
-            .accessible_set_size(move || flat.with(|flat| flat.0.len()))
+            .accessible_set_size(move || {
+                settle_requests();
+                flat.with(|flat| flat.0.len())
+            })
+            .on_pointer_focus_gesture(move || press_focus.cancel())
             .navigate_with_arrows(Direction::Column)
             .child(list),
     }

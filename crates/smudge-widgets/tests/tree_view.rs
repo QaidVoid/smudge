@@ -16,7 +16,7 @@ use smudge_core::style::{Align, px};
 use smudge_core::widget::panel;
 use smudge_core::window;
 use smudge_test::Harness;
-use smudge_text::{TextSystem, label};
+use smudge_text::{TextSystem, label, text_input};
 
 use smudge_widgets::tree_view;
 
@@ -638,4 +638,147 @@ fn a_prebuilt_tree_reads_its_roots_inside_the_app_that_mounts_it() {
 
     drop(harness);
     assert!(retained.upgrade().is_none());
+}
+
+/// Two trees over [`model`] under a text field, with the first two rows of
+/// each open, and the signals the tests drive.
+struct BesideInput {
+    harness: Harness,
+    typed: RwSignal<String>,
+    expanded: [RwSignal<HashSet<u64>>; 2],
+}
+
+fn trees_beside_an_input() -> BesideInput {
+    TextSystem::bundled_only().install();
+    let typed = RwSignal::new(String::new());
+    let trees = [0, 1].map(|_| {
+        let roots = model();
+        tree_view(
+            move || Rc::clone(&roots),
+            |node: &Node| Rc::from(node.children.as_slice()),
+            |node| node.id,
+            24.0,
+            |node, _| label(node.name),
+        )
+        .height(px(160.0))
+        .width(px(300.0))
+    });
+    let expanded = [0, 1].map(|index: usize| trees[index].expanded());
+    for open in &expanded {
+        open.set(HashSet::from([1, 11]));
+    }
+    let input = typed.clone();
+    let mut harness = Harness::new(300.0, 360.0, 1.0, move || {
+        panel()
+            .column()
+            .child(text_input(input).height(px(40.0)).width(px(300.0)))
+            .children(trees)
+    });
+    harness.settle();
+    BesideInput {
+        harness,
+        typed,
+        expanded,
+    }
+}
+
+/// Where the text field of [`trees_beside_an_input`] sits.
+const INPUT: Point = Point { x: 150.0, y: 20.0 };
+
+/// The rows named `name`, one per tree.
+fn items_named(harness: &mut Harness, name: &str) -> Vec<SemanticsNode> {
+    let nodes = harness.app().semantics_nodes();
+    nodes
+        .iter()
+        .filter(|node| {
+            node.role == Role::TreeItem && text_of(&nodes, node).as_deref() == Some(name)
+        })
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn a_remounted_tree_row_leaves_the_focus_in_an_input() {
+    let BesideInput {
+        mut harness,
+        typed,
+        expanded,
+    } = trees_beside_an_input();
+    for tree in [0, 1] {
+        let child = middle(&items_named(&mut harness, "Leaf")[tree]);
+        harness.click(child);
+        harness.settle();
+        assert_eq!(focused_row(&mut harness).as_deref(), Some("Leaf"));
+    }
+    harness.click(INPUT);
+    harness.settle();
+
+    for _ in 0..2 {
+        for open in &expanded {
+            open.set(HashSet::new());
+        }
+        harness.settle();
+        assert!(items_named(&mut harness, "Leaf").is_empty());
+        for open in &expanded {
+            open.set(HashSet::from([1, 11]));
+        }
+        harness.settle();
+        assert_eq!(items_named(&mut harness, "Leaf").len(), 2);
+        assert_eq!(focused_row(&mut harness), None);
+        harness.type_text("a");
+        harness.settle();
+    }
+    assert_eq!(typed.get(), "aa");
+
+    harness.press_key(Key::Tab);
+    harness.settle();
+    assert_eq!(focused_row(&mut harness).as_deref(), Some("Leaf"));
+}
+
+#[test]
+fn a_remounted_tree_row_does_not_take_the_focus_it_lost() {
+    let BesideInput {
+        mut harness,
+        expanded,
+        ..
+    } = trees_beside_an_input();
+    let child = middle(&items_named(&mut harness, "Leaf")[0]);
+    harness.click(child);
+    harness.settle();
+    expanded[0].set(HashSet::from([1]));
+    harness.settle();
+    expanded[0].set(HashSet::from([1, 11]));
+    harness.settle();
+    assert_eq!(focused_row(&mut harness), None);
+}
+
+#[test]
+fn moving_the_focus_cancels_a_queued_tree_move() {
+    let BesideInput {
+        mut harness, typed, ..
+    } = trees_beside_an_input();
+    for tree in [0, 1] {
+        let child = middle(&items_named(&mut harness, "Leaf")[tree]);
+        harness.click(child);
+        harness.settle();
+        harness.press_key(Key::ArrowLeft);
+        harness.click(INPUT);
+        harness.settle();
+        assert_eq!(focused_row(&mut harness), None);
+        typed.set(String::new());
+        harness.settle();
+        harness.type_text("a");
+        assert_eq!(typed.get(), "a");
+
+        harness.click(child);
+        harness.settle();
+        harness.press_key(Key::ArrowLeft);
+        harness.click(child);
+        harness.settle();
+        assert_eq!(focused_row(&mut harness).as_deref(), Some("Leaf"));
+
+        harness.press_key(Key::ArrowLeft);
+        harness.settle();
+        assert_eq!(focused_row(&mut harness).as_deref(), Some("Alpha one"));
+    }
 }

@@ -105,6 +105,8 @@ let picked = view.selected();
 
 A press on a row picks it. The forward arrow opens a closed row or moves to its first child. The backward arrow closes an open row or moves to its parent. These are Right and Left in a left-to-right tree and Left and Right in a right-to-left tree. Up, Down, Home and End walk the mounted rows. The whole tree is one Tab stop, which lands on the row with the roving focus, or the picked one, or the first.
 
+An arrow asks for the focus once. If the user moves the focus somewhere else first, that move wins. A focused row that leaves the viewport or a closed branch gives up the focus and does not take it back when it returns, so typing in a nearby field is safe while the tree changes. Tab is how the user comes back.
+
 ## Tables
 
 `table(columns, rows, key, cell)` shows rows of data as a scrollable table under a header. Each `Column` names its title, its starting width, its minimum width, its alignment, and whether pressing its header may sort:
@@ -158,6 +160,15 @@ When restoring saved widths, write them in column order. Missing widths use the 
 A press selects its row. With `.multiple(true)`, Ctrl or Cmd toggles one row, and Shift adds the rows between the anchor and the target. A row press or an arrow, page, Home or End move without Shift anchors its destination. Space sets it at the row it toggles. The anchor follows its row's key when the application reorders the table. If that key is gone, a Shift press or move starts a new range at its target. Without multiple selection, choosing a row replaces the selection.
 
 Up and Down walk the current row order without wrapping. Page Up and Page Down move by a page, Home and End go to the ends, and Space toggles the focused row. The whole table is one Tab stop. Keyboard moves reveal their destination if it is outside the viewport.
+
+`view.focused()` holds the key of the row the keyboard focus sits on. Write `Some(key)` to move the focus to a row:
+
+```rust
+let focused = view.focused();
+focused.set(Some(String::from("guide.md")));
+```
+
+Each write asks once, and the newest write or user move wins. Writing `None` cancels a request that is still waiting and leaves the focus where it is. The signal keeps its key after the focus leaves the table, but only as a record. A row that scrolls away and back does not take the focus, and Tab enters at the selected row or the first mounted one.
 
 ## Building a view before the app
 

@@ -17,7 +17,7 @@ use smudge_core::stylesheet::Stylesheet;
 use smudge_core::theme::ColorScheme;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
-use smudge_text::{LabelExt, TextSystem, label};
+use smudge_text::{LabelExt, TextSystem, label, text_input};
 
 use smudge_widgets::{Column, table};
 
@@ -1965,4 +1965,132 @@ fn a_column_narrowed_to_zero_keeps_its_sort_and_resize_targets() {
             view.assert_matches_full_repaint();
         }
     }
+}
+
+/// Where the text field above [`table_beside_an_input`] sits.
+const INPUT: Point = Point { x: 150.0, y: 20.0 };
+
+struct TableBesideInput {
+    harness: Harness,
+    typed: RwSignal<String>,
+    focused: RwSignal<Option<u64>>,
+}
+
+/// An unsettled table of `count` rows, seven of them in view, under a text
+/// field.
+fn table_beside_an_input(count: u64) -> TableBesideInput {
+    TextSystem::bundled_only().install();
+    let typed = RwSignal::new(String::new());
+    let rows = TableRows::new((0..count).collect());
+    let view = table(
+        [Column::new("Name", 180.0, 80.0, Align::Start, false)],
+        move || rows.get(),
+        |row| *row,
+        |row, _| label(format!("Item {row}")),
+    )
+    .width(px(300.0))
+    .height(px(224.0));
+    let focused = view.focused();
+    let input = typed.clone();
+    let mut harness = Harness::new(300.0, 264.0, 1.0, move || {
+        panel()
+            .column()
+            .child(text_input(input).height(px(40.0)).width(px(300.0)))
+            .child(view)
+    });
+    harness.move_to(Point { x: 100.0, y: 150.0 });
+    TableBesideInput {
+        harness,
+        typed,
+        focused,
+    }
+}
+
+fn wheel(harness: &mut Harness, down: f32) {
+    harness.move_to(Point { x: 100.0, y: 150.0 });
+    harness.event(InputEvent::Wheel {
+        delta: Point { x: 0.0, y: down },
+    });
+    harness.settle();
+}
+
+#[test]
+fn a_table_row_that_reenters_the_window_leaves_the_focus_in_an_input() {
+    let TableBesideInput {
+        mut harness,
+        typed,
+        focused,
+        ..
+    } = table_beside_an_input(1_000);
+    harness.settle();
+    click_item(&mut harness, 2, Modifiers::default());
+    assert_eq!(focused.get(), Some(2));
+    harness.click(INPUT);
+    harness.settle();
+    for _ in 0..2 {
+        wheel(&mut harness, 14_000.0);
+        assert!(!row_names(&mut harness).contains(&"Item 2".to_owned()));
+        wheel(&mut harness, -28_000.0);
+        assert!(row_names(&mut harness).contains(&"Item 2".to_owned()));
+        assert_eq!(focused_row_name(&mut harness), None);
+        harness.type_text("a");
+        harness.settle();
+    }
+    assert_eq!(typed.get(), "aa");
+
+    harness.press_key(Key::Tab);
+    harness.settle();
+    assert_eq!(
+        focused_row_name(&mut harness).as_deref(),
+        Some("Item 2"),
+        "Tab still enters at the selected row"
+    );
+}
+
+#[test]
+fn a_queued_move_to_a_removed_row_leaves_the_focus_alone() {
+    let ReorderedTable {
+        mut harness, rows, ..
+    } = reorderable_table(&[1, 2, 3], true);
+    click_item(&mut harness, 1, Modifiers::default());
+    harness.press_key(Key::End);
+    rows.set(Rc::from([1, 2]));
+    harness.settle();
+    assert_eq!(focused_row_name(&mut harness).as_deref(), Some("Item 1"));
+    rows.set(Rc::from([1, 2, 3]));
+    harness.settle();
+    assert_eq!(focused_row_name(&mut harness).as_deref(), Some("Item 1"));
+}
+
+#[test]
+fn leaving_the_table_cancels_a_queued_keyboard_move() {
+    let TableBesideInput {
+        mut harness,
+        typed,
+        focused,
+        ..
+    } = table_beside_an_input(1_000);
+    harness.settle();
+    for by_tab in [true, false] {
+        click_item(&mut harness, 0, Modifiers::default());
+        harness.press_key(Key::End);
+        assert_eq!(focused.get(), Some(999));
+        if by_tab {
+            harness.press_key(Key::Tab);
+        } else {
+            harness.click(INPUT);
+        }
+        harness.settle();
+        assert_eq!(focused_row_name(&mut harness), None);
+        assert_eq!(focused.get(), None);
+        assert!(row_names(&mut harness).contains(&"Item 0".to_owned()));
+        harness.type_text("a");
+        harness.settle();
+    }
+    assert_eq!(typed.get(), "aa");
+
+    click_item(&mut harness, 0, Modifiers::default());
+    harness.press_key(Key::End);
+    harness.settle();
+    assert_eq!(focused_row_name(&mut harness).as_deref(), Some("Item 999"));
 }

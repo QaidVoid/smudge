@@ -222,3 +222,11 @@ fn table_state() {
     let picked = view.selection();
     let widths = view.widths();
 }
+
+#[test]
+fn table_focus() {
+    let view = file_table();
+    
+    let focused = view.focused();
+    focused.set(Some(String::from("guide.md")));
+}
