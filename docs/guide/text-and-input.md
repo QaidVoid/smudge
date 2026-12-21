@@ -351,7 +351,7 @@ The caret is its own node, so a blink repaints the caret's thin rectangle and no
 
 ### Input methods
 
-While an input method composes, for example typing pinyin for Chinese or romaji for Japanese, the composition is drawn underlined in the field and does not reach the signal. The candidate window is placed at the caret. Committing writes the chosen text, and Escape or a click elsewhere drops the composition and leaves the value untouched.
+While an input method composes, for example typing pinyin for Chinese or romaji for Japanese, the composition is drawn underlined in the field and does not reach the signal. The candidate window is placed at the caret. Committing writes the chosen text. Escape, a click elsewhere or an empty commit from the input method drops the composition and leaves the value untouched.
 
 ### Clipboard
 

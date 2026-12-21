@@ -663,6 +663,70 @@ fn the_wheel_scrolls_the_text_without_moving_the_caret() {
 }
 
 #[test]
+fn an_empty_commit_ends_a_composition_and_is_inert_without_one() {
+    let (mut harness, value) = mounted("");
+    focus(&mut harness);
+    for line in 0..12 {
+        harness.type_text(&format!("row{line}"));
+        harness.press_key(Key::Enter);
+    }
+    harness.type_text("end");
+    let text = value.get();
+    let empty_commit = |harness: &mut Harness| {
+        harness.event(InputEvent::ImeCommit {
+            text: String::new(),
+        });
+        harness.settle();
+    };
+    let shown = |harness: &mut Harness| -> String {
+        let nodes = harness.app().semantics_nodes();
+        let area = nodes
+            .iter()
+            .find(|node| node.role == Role::MultilineTextInput)
+            .expect("the area has a node");
+        area.text_runs.iter().map(|run| run.text.as_str()).collect()
+    };
+
+    harness.event(InputEvent::ImePreedit {
+        text: String::from("ka"),
+        cursor: Some((2, 2)),
+    });
+    harness.settle();
+    assert_eq!(shown(&mut harness), format!("{text}ka"));
+    empty_commit(&mut harness);
+    assert_eq!(shown(&mut harness), text);
+
+    let command = Modifiers {
+        control: !cfg!(target_os = "macos"),
+        meta: cfg!(target_os = "macos"),
+        ..Modifiers::default()
+    };
+    empty_commit(&mut harness);
+    harness.press_key_with(Key::Character("z".into()), command);
+    assert_eq!(
+        value.get(),
+        text.strip_suffix("\nend").expect("the text ends in it"),
+        "undo reverses the last typing"
+    );
+    harness.settle();
+
+    harness.move_to(Point { x: 60.0, y: 50.0 });
+    harness.event(InputEvent::Wheel {
+        delta: Point { x: 0.0, y: -1000.0 },
+    });
+    harness.settle();
+    empty_commit(&mut harness);
+    harness.click(Point { x: 100.0, y: 5.0 });
+    harness.settle();
+    harness.type_text("X");
+    assert!(
+        value.get().starts_with("row0X\n"),
+        "the view stays where the wheel left it: {:?}",
+        value.get()
+    );
+}
+
+#[test]
 fn enter_with_a_command_modifier_bubbles_and_inserts_nothing() {
     let hits = Rc::new(Cell::new(0u32));
     let value = RwSignal::new(String::new());

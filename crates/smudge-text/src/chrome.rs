@@ -697,9 +697,14 @@ pub(crate) fn apply_active<W>(_widget: &mut W, _active: bool) -> Dirty {
 ///
 /// A commit can arrive with no key event, so this is the only path some
 /// input methods ever take. It can also arrive while the preedit is still
-/// showing, and then it takes the preedit's place.
+/// showing, and then it takes the preedit's place. An empty commit inserts
+/// nothing and only clears the preedit.
 pub(crate) fn handle_commit(chrome: &InputChrome, text: &str) {
-    if chrome.holds_press() || text.is_empty() {
+    if text.is_empty() {
+        handle_preedit(chrome, text, None);
+        return;
+    }
+    if chrome.holds_press() {
         return;
     }
     chrome.editor.commit(text);

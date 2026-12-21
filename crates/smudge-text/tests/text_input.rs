@@ -365,6 +365,65 @@ fn a_canceled_preedit_leaves_the_text_as_it_was() {
     );
 }
 
+/// Sends the commit with no text that ends a composition by itself.
+fn empty_commit(harness: &mut Harness) {
+    harness.event(InputEvent::ImeCommit {
+        text: String::new(),
+    });
+}
+
+#[test]
+fn an_empty_commit_drops_the_composition_and_lets_undo_run() {
+    let (mut harness, value) = mounted("");
+    focus(&mut harness);
+    harness.type_text("ab");
+    harness.settle();
+    let before = input_node(&mut harness).text_selection;
+
+    harness.event(InputEvent::ImePreedit {
+        text: String::from("ka"),
+        cursor: Some((2, 2)),
+    });
+    harness.settle();
+    assert!(painted(&mut harness).0.iter().any(is_underline));
+
+    empty_commit(&mut harness);
+    harness.frame();
+    assert!(!painted(&mut harness).0.iter().any(is_underline));
+    let node = input_node(&mut harness);
+    assert_eq!(node.value.as_deref(), Some("ab"));
+    assert_eq!(node.text_selection, before);
+
+    empty_commit(&mut harness);
+    ime_commit(&mut harness, "");
+    harness.press_key_with(Key::Character(String::from("z")), command());
+    assert_eq!(value.get(), "", "undo reverses the typing before it");
+    ime_commit(&mut harness, "\u{304b}");
+    empty_commit(&mut harness);
+    assert_eq!(value.get(), "\u{304b}", "a later commit inserts once");
+}
+
+#[test]
+fn an_empty_commit_drops_the_composition_while_a_hold_claims_the_press() {
+    let hold = PressHold::new();
+    let (mut harness, value) = held("word", &hold);
+    focus(&mut harness);
+    harness.press_key(Key::End);
+    harness.event(InputEvent::ImePreedit {
+        text: String::from("ka"),
+        cursor: Some((2, 2)),
+    });
+    harness.settle();
+
+    hold.claim();
+    empty_commit(&mut harness);
+    harness.settle();
+    assert!(!painted(&mut harness).0.iter().any(is_underline));
+    hold.release();
+    harness.type_text("X");
+    assert_eq!(value.get(), "wordX");
+}
+
 #[test]
 fn composing_over_a_selection_replaces_it_like_typing() {
     let (mut harness, value) = mounted("hello world");
