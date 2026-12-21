@@ -12,7 +12,7 @@ use smudge_core::geometry::{Point, Size};
 use smudge_core::input::{InputEvent, Key};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
-use smudge_core::style::{Align, px};
+use smudge_core::style::{Align, WritingDirection, px};
 use smudge_core::widget::panel;
 use smudge_core::window;
 use smudge_test::Harness;
@@ -781,4 +781,199 @@ fn moving_the_focus_cancels_a_queued_tree_move() {
         harness.settle();
         assert_eq!(focused_row(&mut harness).as_deref(), Some("Alpha one"));
     }
+}
+
+/// A leaf or a branch of the trees whose shape the tests edit.
+fn node(id: u64, name: &'static str, children: Vec<Node>) -> Node {
+    Node { id, name, children }
+}
+
+/// A tree over `roots` with every branch in `open` unfolded, 160 pixels
+/// tall under a text field, and how many rows it built.
+fn editable_tree(
+    roots: &RwSignal<Rc<[Node]>>,
+    open: &[u64],
+) -> (Harness, RwSignal<HashSet<u64>>, Rc<Cell<usize>>) {
+    TextSystem::bundled_only().install();
+    let builds = Rc::new(Cell::new(0));
+    let view = tree_view(
+        {
+            let roots = roots.clone();
+            move || roots.get()
+        },
+        |node| Rc::from(node.children.as_slice()),
+        |node| node.id,
+        20.0,
+        {
+            let builds = Rc::clone(&builds);
+            move |node, _| {
+                builds.set(builds.get() + 1);
+                panel()
+                    .height(px(20.0))
+                    .child(label(format!("{} {}", node.name, node.id)))
+            }
+        },
+    )
+    .height(px(160.0))
+    .width(px(300.0));
+    let expanded = view.expanded();
+    expanded.set(open.iter().copied().collect());
+    let mut harness = Harness::new(300.0, 200.0, 1.0, move || {
+        panel()
+            .column()
+            .child(
+                text_input(RwSignal::new(String::new()))
+                    .height(px(40.0))
+                    .width(px(300.0)),
+            )
+            .child(view)
+    });
+    harness.settle();
+    (harness, expanded, builds)
+}
+
+fn click_row(harness: &mut Harness, name: &str) {
+    let point = middle(&item_named(harness, name));
+    harness.click(point);
+    harness.settle();
+    assert_eq!(focused_row(harness).as_deref(), Some(name));
+}
+
+#[test]
+fn the_backward_arrow_follows_a_row_to_its_current_parent() {
+    let child = || node(3, "Child", Vec::new());
+    let roots: RwSignal<Rc<[Node]>> = RwSignal::new(Rc::from([
+        node(1, "Branch", vec![child()]),
+        node(2, "Branch", Vec::new()),
+    ]));
+    let (mut harness, _, builds) = editable_tree(&roots, &[1, 2]);
+    click_row(&mut harness, "Child 3");
+    roots.set(Rc::from([
+        node(1, "Branch", Vec::new()),
+        node(2, "Branch", vec![child()]),
+    ]));
+    harness.settle();
+    assert_eq!(row_names(&mut harness), ["Branch 1", "Branch 2", "Child 3"]);
+    assert_eq!(builds.get(), 3, "every row stays mounted");
+
+    harness.press_key(Key::ArrowLeft);
+    harness.settle();
+    assert_eq!(focused_row(&mut harness).as_deref(), Some("Branch 2"));
+    harness.press_key(Key::ArrowLeft);
+    harness.settle();
+    assert_eq!(row_names(&mut harness), ["Branch 1", "Branch 2"]);
+    assert_eq!(focused_row(&mut harness).as_deref(), Some("Branch 2"));
+    harness.press_key(Key::ArrowLeft);
+    harness.settle();
+    assert_eq!(focused_row(&mut harness).as_deref(), Some("Branch 2"));
+
+    harness.press_key(Key::ArrowRight);
+    harness.settle();
+    click_row(&mut harness, "Child 3");
+    roots.set(Rc::from([
+        node(1, "Branch", Vec::new()),
+        node(2, "Branch", Vec::new()),
+        child(),
+    ]));
+    harness.settle();
+    harness.press_key(Key::ArrowLeft);
+    harness.settle();
+    assert_eq!(
+        focused_row(&mut harness).as_deref(),
+        Some("Child 3"),
+        "a row that became a root has no parent to go to"
+    );
+}
+
+#[test]
+fn the_arrows_reach_a_parent_outside_the_mounted_rows() {
+    for (count, direction) in [
+        (1_000, WritingDirection::LeftToRight),
+        (1_000, WritingDirection::RightToLeft),
+        (100_000, WritingDirection::LeftToRight),
+    ] {
+        let (backward, forward) = match direction {
+            WritingDirection::LeftToRight => (Key::ArrowLeft, Key::ArrowRight),
+            WritingDirection::RightToLeft => (Key::ArrowRight, Key::ArrowLeft),
+        };
+        let children = (1..=count).map(|id| node(id, "Child", Vec::new()));
+        let roots = RwSignal::new(Rc::from([node(0, "Root", children.collect())]));
+        let (mut harness, _, builds) = editable_tree(&roots, &[0]);
+        harness.app().set_writing_direction(direction);
+        harness.settle();
+        let last = format!("Child {count}");
+        let to_end = |harness: &mut Harness| {
+            harness.move_to(Point { x: 150.0, y: 120.0 });
+            wheel(harness, 20.0 * count as f32);
+            harness.settle();
+            click_row(harness, &last);
+            assert!(!row_names(harness).contains(&"Root 0".to_owned()));
+        };
+
+        to_end(&mut harness);
+        builds.set(0);
+        harness.press_key(backward.clone());
+        let frames = harness.settle();
+        assert!(frames <= 3, "{frames} frames to settle");
+        assert_eq!(focused_row(&mut harness).as_deref(), Some("Root 0"));
+        let root = item_named(&mut harness, "Root 0").bounds;
+        assert!(root.y0 >= 40.0 && root.y1 <= 200.0, "in view at {root:?}");
+        assert!(
+            builds.get() <= 17,
+            "no row in between mounts, {} were built",
+            builds.get()
+        );
+        harness.press_key(forward);
+        harness.settle();
+        assert_eq!(focused_row(&mut harness).as_deref(), Some("Child 1"));
+
+        to_end(&mut harness);
+        harness.press_key(backward);
+        harness.click(INPUT);
+        harness.settle();
+        assert_eq!(focused_row(&mut harness), None);
+        assert!(
+            row_names(&mut harness).contains(&last),
+            "a canceled move does not scroll"
+        );
+        wheel(&mut harness, 0.0);
+        harness.move_to(Point { x: 150.0, y: 120.0 });
+        wheel(&mut harness, -20.0 * count as f32);
+        harness.settle();
+        assert!(row_names(&mut harness).contains(&"Root 0".to_owned()));
+        assert_eq!(focused_row(&mut harness), None);
+    }
+}
+
+#[test]
+fn a_tree_move_ends_when_its_destination_goes() {
+    let tree = |with_parent: bool| -> Rc<[Node]> {
+        let child = node(3, "Child", Vec::new());
+        Rc::from([if with_parent {
+            node(1, "Root", vec![node(2, "Parent", vec![child])])
+        } else {
+            node(1, "Root", vec![child])
+        }])
+    };
+    let roots = RwSignal::new(tree(true));
+    let (mut harness, expanded, _) = editable_tree(&roots, &[1, 2]);
+
+    click_row(&mut harness, "Child 3");
+    harness.press_key(Key::ArrowLeft);
+    roots.set(tree(false));
+    harness.settle();
+    assert_eq!(focused_row(&mut harness).as_deref(), Some("Child 3"));
+    roots.set(tree(true));
+    harness.settle();
+    assert_eq!(row_names(&mut harness).len(), 3);
+    assert_eq!(focused_row(&mut harness).as_deref(), Some("Child 3"));
+
+    harness.press_key(Key::ArrowLeft);
+    expanded.set(HashSet::from([2]));
+    harness.settle();
+    assert_eq!(row_names(&mut harness), ["Root 1"]);
+    expanded.set(HashSet::from([1, 2]));
+    harness.settle();
+    assert_eq!(row_names(&mut harness).len(), 3);
+    assert_eq!(focused_row(&mut harness), None);
 }

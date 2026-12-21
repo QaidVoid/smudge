@@ -173,10 +173,12 @@ impl<K: Eq + Hash + Clone + 'static> IntoElement for TreeView<K> {
 /// The whole tree takes one Tab stop, which lands on the row with the
 /// roving focus, or the picked one, or the first.
 ///
-/// An arrow requests the focus for its destination once. Moving the focus
-/// elsewhere first, or removing the destination, cancels the request. A row
-/// that leaves the window or a closed branch and mounts again does not take
-/// the focus back.
+/// The parent and the first child are the ones the tree has when the arrow
+/// is pressed, wherever the row was when it mounted. An arrow brings its
+/// destination into view, mounting it if it is far away, and requests the
+/// focus for it once. Moving the focus elsewhere first, or removing the
+/// destination, cancels the request. A row that leaves the window or a closed
+/// branch and mounts again does not take the focus back.
 ///
 /// The `tree` uses the parts of [`scroll`](crate::scroll()). Each mounted
 /// `tree-item` matches `:selected` while picked and `:expanded` while open.
@@ -287,7 +289,6 @@ where
     let rows_focus = Rc::clone(&focus);
     let rows = move |visible: &Visible<T, K>| {
         let item_key = visible.key.clone();
-        let parent = visible.parent.clone();
         let content = {
             let mut row = row.borrow_mut();
             row(&visible.node, visible.depth)
@@ -305,7 +306,6 @@ where
         let press_key = item_key.clone();
         let press_selected = rows_selected.clone();
         let arrow_key = item_key.clone();
-        let arrow_parent = parent;
         let arrow_expanded = rows_expanded.clone();
         let arrow_focus = Rc::clone(&rows_focus);
         let arrow_flat = Rc::clone(&rows_view);
@@ -371,7 +371,10 @@ where
                                 set.remove(item_key);
                             });
                             Handled::Yes
-                        } else if let Some(parent) = arrow_parent.clone() {
+                        } else if let Some(parent) = arrow_flat.with(|flat| {
+                            let row = flat.0.iter().find(|row| &row.key == item_key)?;
+                            row.parent.clone()
+                        }) {
                             arrow_focus.request(parent);
                             Handled::Yes
                         } else {
@@ -392,7 +395,7 @@ where
         rows,
         false,
         None,
-        None,
+        Some(focus.reveal.clone()),
     )
     .grow(1.0);
 

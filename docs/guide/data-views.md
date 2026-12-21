@@ -105,7 +105,9 @@ let picked = view.selected();
 
 A press on a row picks it. The forward arrow opens a closed row or moves to its first child. The backward arrow closes an open row or moves to its parent. These are Right and Left in a left-to-right tree and Left and Right in a right-to-left tree. Up, Down, Home and End walk the mounted rows. The whole tree is one Tab stop, which lands on the row with the roving focus, or the picked one, or the first.
 
-An arrow asks for the focus once. If the user moves the focus somewhere else first, that move wins. A focused row that leaves the viewport or a closed branch gives up the focus and does not take it back when it returns, so typing in a nearby field is safe while the tree changes. Tab is how the user comes back.
+The backward arrow goes to the parent the row has now, even if the row moved between branches while it was on screen. The parent can be thousands of rows away: the tree scrolls to it and focuses it. On a closed root the arrow moves nothing.
+
+An arrow asks for the focus once. If the user moves the focus somewhere else first, or the destination leaves the tree, the request ends. A focused row that leaves the viewport or a closed branch gives up the focus and does not take it back when it returns, so typing in a nearby field is safe while the tree changes. Tab is how the user comes back.
 
 ## Tables
 
