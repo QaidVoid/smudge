@@ -376,3 +376,46 @@ fn only_live_receivers_keep_an_owner_cleanup() {
     assert!(active.send(()).is_err());
     assert!(!app.needs_frame());
 }
+
+#[test]
+fn retiring_a_one_shot_keeps_the_cleanup_order_around_a_live_channel() {
+    use crate::reactive::Owner;
+
+    let mut app = App::new(config(), panel);
+    let owner = app.root().child();
+    let live = Rc::new(RefCell::new(None));
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let send_on_cleanup = |id| {
+        let (live, sent) = (Rc::clone(&live), Rc::clone(&sent));
+        Owner::on_cleanup(move || {
+            let sender: channel::UiSender<()> = live.borrow().clone().unwrap();
+            sent.borrow_mut().push((id, sender.send(()).is_ok()));
+        });
+    };
+    owner.with(|| {
+        channel::channel(|_: ()| {}).send(()).unwrap();
+        send_on_cleanup("before");
+        live.replace(Some(channel::channel(|_: ()| {})));
+        send_on_cleanup("after");
+    });
+    app.frame();
+    owner.cleanup();
+    assert_eq!(*sent.borrow(), [("before", true), ("after", false)]);
+}
+
+#[test]
+fn dropping_the_last_sender_of_an_empty_channel_asks_for_no_frame() {
+    let mut app = App::new(config(), panel);
+    app.frame();
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&wakes);
+    app.set_remote_waker(move || {
+        count.fetch_add(1, Ordering::Relaxed);
+    });
+    let sender = app.root().with(|| channel::channel(|_: ()| {}));
+    let last = sender.clone();
+    drop(sender);
+    drop(last);
+    assert_eq!(wakes.load(Ordering::Relaxed), 0);
+    assert!(!app.needs_frame());
+}

@@ -1,10 +1,10 @@
-//! Allocation checks for idle frames, warmed layouts and single accessibility marks.
+//! Allocation checks for idle frames, one-shot channels, warmed layouts and single accessibility marks.
 //!
 //! This file is its own test binary so that its counting allocator sees no
 //! other test's allocations while it measures.
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -14,7 +14,7 @@ use smudge_core::channel;
 use smudge_core::element::{Element, Layer, Placement};
 use smudge_core::geometry::{Color, Point, Size};
 use smudge_core::paint::PaintOp;
-use smudge_core::reactive::{RwSignal, prelude::*};
+use smudge_core::reactive::{Owner, RwSignal, prelude::*};
 use smudge_core::semantics::Role;
 use smudge_core::style::px;
 use smudge_core::stylesheet::Stylesheet;
@@ -95,10 +95,33 @@ fn frame_allocations_do_not_grow_for_idle_channels_or_layout_roots() {
         "an idle frame with live channels allocates no more than one without"
     );
     assert_eq!(holder.borrow().len(), 3, "the senders stay alive");
+    delivering_and_retiring_a_one_shot_does_not_allocate();
     a_layout_pass_does_not_allocate_a_root_list();
     correcting_a_scroll_range_reuses_its_storage();
     idle_covers_sharing_a_clipped_color_source_do_not_allocate();
     accessible_label_changes_reuse_reachability_storage();
+}
+
+fn delivering_and_retiring_a_one_shot_does_not_allocate() {
+    let mut app = App::new(config(), panel);
+    let mut owner = None;
+    app.configure(|_| owner = Some(Owner::new()));
+    let owner = owner.expect("configure created the channel owner");
+    let received = Rc::new(Cell::new(0));
+    for request in 1..=8 {
+        let count = Rc::clone(&received);
+        let sender = owner.with(|| channel::channel(move |value| count.set(value)));
+        sender.send(request).expect("the owner is live");
+        drop(sender);
+        let before = ALLOCATIONS.load(Ordering::Relaxed);
+        app.frame();
+        let allocated = ALLOCATIONS.load(Ordering::Relaxed) - before;
+        assert_eq!(received.get(), request);
+        assert_eq!(Rc::strong_count(&received), 1);
+        if request > 4 {
+            assert_eq!(allocated, 0);
+        }
+    }
 }
 
 /// Compares a warmed resize with a forced repaint that skips layout.
