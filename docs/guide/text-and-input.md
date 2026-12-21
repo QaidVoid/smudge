@@ -334,6 +334,19 @@ let form = column()
 
 `text_input(signal)` edits one line of text bound to a `RwSignal<String>`. Every edit writes the signal, and a write from elsewhere replaces the text and moves the caret to the end. `placeholder` shows a hint while the text is empty.
 
+`text_align` places the line when the field has width to spare:
+
+```rust
+use smudge::text::TextAlign;
+
+let amount = text_input(RwSignal::new(String::new()))
+    .width(px(120.0))
+    .text_align(TextAlign::End)
+    .placeholder("0.00");
+```
+
+`Start` and `End` follow the writing direction: `End` is the right edge in a left-to-right field and the left edge in a right-to-left one. The placeholder, the text and the caret share the alignment, and `End` leaves room for the caret past the last character. Text wider than the field scrolls instead.
+
 The input also has [`on_key_first`](#area-keys) to handle keys before its editor, but returning `Handled::No` leaves it single-line.
 
 ### Editing

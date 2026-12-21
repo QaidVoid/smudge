@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use smudge_core::clipboard;
 use smudge_core::element::Element;
-use smudge_core::geometry::{Color, Corners, Point, Rect};
+use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
 use smudge_core::input::{ClipboardAction, Handled, KeyEvent, Modifiers};
 use smudge_core::paint::GlyphRun;
 use smudge_core::paint::PaintOp;
@@ -363,7 +363,7 @@ impl InputChrome {
         }
         let scroll_y = scroll_y.clamp(0.0, max_scroll_y);
         self.scroll_y.set(scroll_y);
-        let align = self.align_offset(content);
+        let align = self.align_offset(content, self.editor.scroll_size());
         self.align_x.set(align.x);
         self.align_y.set(align.y);
 
@@ -411,43 +411,43 @@ impl InputChrome {
     /// spare. A scrolling area keeps its lines at the top, so only the
     /// horizontal alignment applies there. A layout that overflows its box
     /// on an axis contributes no offset on that axis, so the scroll stays
-    /// the only offset while the text overflows. The offset ignores the
-    /// writing direction: a right-to-left line spans non-positive
-    /// coordinates, so the same signed offsets line its start up with the
-    /// box's start.
-    fn align_offset(&self, content: Rect) -> Point {
-        let layout = self.editor.scroll_size();
+    /// the only offset while the text overflows.
+    ///
+    /// `layout` is the size of the text to place, which is the editor's or
+    /// the placeholder's. A right-to-left layout already ends at the box's
+    /// right edge, so its offset is negative. The offset leaves room for the
+    /// caret past the end of the line.
+    fn align_offset(&self, content: Rect, layout: Size) -> Point {
         let factor = match self.align.get() {
             TextAlign::Start => 0.0,
             TextAlign::Center => 0.5,
             TextAlign::End => 1.0,
         };
-        let slack_x = (content.width() - layout.width).max(0.0);
+        let slack_x = content.width() - layout.width;
+        let x = (slack_x * factor).min(slack_x - CARET_WIDTH).max(0.0);
         let slack_y = if self.scrolls_vertically {
             0.0
         } else {
             (content.height() - layout.height).max(0.0)
         };
         Point {
-            x: slack_x * factor,
+            x: if self.editor.direction() == WritingDirection::RightToLeft {
+                -x
+            } else {
+                x
+            },
             y: slack_y / 2.0,
         }
     }
 
-    /// Projects the editor's input method anchor into paint coordinates.
+    /// Projects the editor's input method anchor into paint coordinates,
+    /// keeping its horizontal edges inside the content box.
     pub(crate) fn ime_area(&self) -> Option<Rect> {
         let (content, _) = self.laid_out.get()?;
         let area = self.editor.ime_area();
         let x = content.x0 - self.scroll_x.get() + self.align_x.get();
         let y = content.y0 - self.scroll_y.get() + self.align_y.get();
-        let visible_x = |edge: f32| {
-            let edge = x + edge;
-            if self.editor.direction() == WritingDirection::RightToLeft {
-                edge.clamp(content.x0, content.x1.max(content.x0))
-            } else {
-                edge
-            }
-        };
+        let visible_x = |edge: f32| (x + edge).clamp(content.x0, content.x1.max(content.x0));
         Some(Rect::new(
             visible_x(area.x0),
             y + area.y0,
@@ -1060,15 +1060,16 @@ impl Placeholder {
     }
 
     /// Appends the placeholder's glyph runs, laid out once and rebuilt when
-    /// the origin or the color moved.
+    /// the origin or the color moved. The field's alignment applies to the
+    /// placeholder's own size.
     pub(crate) fn paint(
         &mut self,
         style: &TextStyle,
-        origin: Point,
+        chrome: &InputChrome,
         cx: &PaintCx<'_>,
-        direction: WritingDirection,
         out: &mut Vec<PaintOp>,
     ) {
+        let direction = chrome.editor.direction();
         let color = cx
             .part(Part::Placeholder)
             .text
@@ -1084,6 +1085,11 @@ impl Placeholder {
         if realign && let Some(width) = alignment {
             break_rtl(&mut layout.layout, None, width);
         }
+        let align = chrome.align_offset(cx.content, layout.size());
+        let origin = Point {
+            x: cx.content.x0 - chrome.scroll_x.get() + align.x,
+            y: cx.content.y0 - chrome.scroll_y.get() + align.y,
+        };
         if realign || previous.is_none_or(|cached| cached.origin != origin || cached.color != color)
         {
             let runs = layout

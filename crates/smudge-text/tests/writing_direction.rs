@@ -16,8 +16,8 @@ use smudge_core::theme::ColorScheme;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::{
-    GenericFamily, LabelExt, Span, SpanStyle, TextAreaExt, TextInputExt, TextSystem, label,
-    rich_text, text_area, text_input,
+    GenericFamily, LabelExt, Span, SpanStyle, TextAlign, TextAreaExt, TextInputExt, TextSystem,
+    label, rich_text, text_area, text_input,
 };
 
 use WritingDirection::{LeftToRight as Ltr, RightToLeft as Rtl};
@@ -84,6 +84,21 @@ fn glyphs(harness: &mut Harness) -> Vec<PositionedGlyph> {
             _ => None,
         })
         .flatten()
+        .collect()
+}
+
+/// The font size of every glyph run the next frame paints.
+fn glyph_sizes(harness: &mut Harness) -> Vec<f32> {
+    harness
+        .app()
+        .frame()
+        .list
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            DisplayItem::Op(PaintOp::Glyphs(run)) => Some(run.size),
+            _ => None,
+        })
         .collect()
 }
 
@@ -1861,4 +1876,216 @@ fn a_placeholder_scrolls_with_the_content_of_a_short_ltr_area() {
         baseline - 3.0,
     );
     near(glyphs(&mut harness)[0].y, before - 3.0);
+}
+
+/// Mounts an unpadded input of the given width that shows the hint `Name`.
+fn aligned_input(
+    value: &str,
+    direction: WritingDirection,
+    align: TextAlign,
+    width: RwSignal<f32>,
+) -> Harness {
+    let mut harness = surface(300.0, 40.0, move || {
+        panel().row().child(
+            text_input(RwSignal::new(String::from(value)))
+                .width(move || px(width.get()))
+                .height(px(32.0))
+                .text_align(align)
+                .placeholder("Name"),
+        )
+    });
+    harness.app().set_writing_direction(direction);
+    harness.settle();
+    harness
+}
+
+fn assert_caret_inside(harness: &mut Harness) -> Rect {
+    let bar = caret(harness);
+    let field = node(harness, Role::TextInput).bounds;
+    assert!(
+        bar.x0 >= field.x0 - 0.01 && bar.x1 <= field.x1 + 0.01,
+        "the caret {bar:?} leaves the field {field:?}"
+    );
+    bar
+}
+
+#[test]
+fn hints_and_empty_carets_sit_where_the_aligned_text_goes_in_both_directions() {
+    for (direction, align, expected) in [
+        (Ltr, TextAlign::Start, 0.0),
+        (Ltr, TextAlign::Center, 120.0),
+        (Ltr, TextAlign::End, 239.0),
+        (Rtl, TextAlign::Start, 239.0),
+        (Rtl, TextAlign::Center, 119.0),
+        (Rtl, TextAlign::End, 0.0),
+    ] {
+        let mut empty = aligned_input("", direction, align, RwSignal::new(240.0));
+        let field = node(&mut empty, Role::TextInput);
+        empty.click(center(field.bounds));
+        empty.settle();
+        let bar = assert_caret_inside(&mut empty);
+        near(bar.x0 - field.bounds.x0, expected);
+        let ime = empty.app().ime_area().expect("the field anchors its IME");
+        assert!(ime.x0 <= bar.x0 && ime.x1 >= bar.x1);
+        assert_eq!(field.value.as_deref(), Some(""));
+
+        let mut filled = aligned_input("Name", direction, align, RwSignal::new(240.0));
+        let hint = glyphs(&mut empty);
+        assert!(!hint.is_empty());
+        for (hint, text) in hint.iter().zip(glyphs(&mut filled)) {
+            near(hint.x, text.x);
+            near(hint.y, text.y);
+        }
+        let text = node(&mut filled, Role::TextInput);
+        let text = run(&text, "Name").bounds;
+        let (before, after) = (text.x0 - field.bounds.x0, field.bounds.x1 - text.x1);
+        match (direction, align) {
+            (_, TextAlign::Center) => near(before, after),
+            (Ltr, TextAlign::Start) => near(before, 0.0),
+            (Rtl, TextAlign::Start) => near(after, 0.0),
+            (Ltr, TextAlign::End) => near(after, 1.0),
+            (Rtl, TextAlign::End) => near(before, 1.0),
+        }
+        filled.click(center(field.bounds));
+        for key in [Key::Home, Key::End] {
+            filled.press_key(key);
+            filled.settle();
+            assert_caret_inside(&mut filled);
+        }
+        filled.assert_matches_full_repaint();
+    }
+}
+
+#[test]
+fn an_aligned_field_keeps_hits_and_the_caret_on_its_text_after_a_resize() {
+    for (direction, text) in [(Ltr, "Name"), (Rtl, "\u{5e9}\u{5dc}\u{5d5}\u{5dd}")] {
+        for align in [TextAlign::Start, TextAlign::Center, TextAlign::End] {
+            let width = RwSignal::new(240.0);
+            let mut harness = aligned_input("", direction, align, width.clone());
+            let field = node(&mut harness, Role::TextInput);
+            harness.click(center(field.bounds));
+            harness.settle();
+            width.set(140.0);
+            harness.frame();
+            assert_caret_inside(&mut harness);
+
+            harness.type_text(text);
+            harness.settle();
+            let field = node(&mut harness, Role::TextInput);
+            let shown = &field.text_runs[0];
+            let left = shown.bounds.x0;
+            let mut byte = 0;
+            for (index, length) in shown.character_lengths.iter().enumerate() {
+                let start = shown.character_positions[index];
+                let inside = start + shown.character_widths[index] * 0.25;
+                let from_left = |x: f32| {
+                    left + if shown.right_to_left {
+                        shown.bounds.width() - x
+                    } else {
+                        x
+                    }
+                };
+                harness.click(Point {
+                    x: from_left(inside),
+                    y: center(field.bounds).y,
+                });
+                harness.settle();
+                assert_eq!(focus_byte(&node(&mut harness, Role::TextInput)), byte);
+                let bar = assert_caret_inside(&mut harness);
+                assert!((bar.x0 - from_left(start)).abs() <= 1.02);
+                harness.advance(Duration::from_secs(1));
+                byte += usize::from(*length);
+            }
+            harness.assert_matches_full_repaint();
+        }
+    }
+}
+
+#[test]
+fn trailing_spaces_keep_the_caret_inside_an_input() {
+    for direction in [Ltr, Rtl] {
+        for align in [TextAlign::Start, TextAlign::Center, TextAlign::End] {
+            for text in ["ab    ", "a long line that overflows the field    "] {
+                let mut harness = aligned_input("", direction, align, RwSignal::new(120.0));
+                let field = node(&mut harness, Role::TextInput);
+                harness.click(center(field.bounds));
+                harness.type_text(text);
+                harness.settle();
+                assert_caret_inside(&mut harness);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_hint_follows_font_and_width_changes_like_the_text_it_stands_for() {
+    for direction in [Ltr, Rtl] {
+        for align in [TextAlign::Start, TextAlign::Center, TextAlign::End] {
+            let width = RwSignal::new(240.0);
+            let size = RwSignal::new(14.0);
+            let mount = |value: &str| {
+                let (width, size) = (width.clone(), size.clone());
+                let value = RwSignal::new(String::from(value));
+                let mut harness = surface(300.0, 60.0, move || {
+                    panel().row().child(
+                        text_input(value)
+                            .width(move || px(width.get()))
+                            .height(px(48.0))
+                            .padding(px(PAD))
+                            .font_size(move || px(size.get()))
+                            .text_align(align)
+                            .placeholder("Name"),
+                    )
+                });
+                harness.app().set_writing_direction(direction);
+                harness.settle();
+                harness
+            };
+            let mut hint = mount("");
+            let mut text = mount("Name");
+            assert_eq!(glyph_sizes(&mut hint), [14.0]);
+            assert_eq!(glyph_sizes(&mut text), [14.0]);
+            width.set(160.0);
+            size.set(24.0);
+            hint.settle();
+            text.settle();
+            assert_eq!(glyph_sizes(&mut hint), [24.0]);
+            assert_eq!(glyph_sizes(&mut text), [24.0]);
+            let (hint, text) = (glyphs(&mut hint), glyphs(&mut text));
+            assert!(!hint.is_empty());
+            for (hint, text) in hint.iter().zip(&text) {
+                near(hint.x, text.x);
+                near(hint.y, text.y);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_ime_anchor_of_an_overflowing_selection_stays_inside_the_field() {
+    for direction in [Ltr, Rtl] {
+        let mut harness = aligned_input("", direction, TextAlign::Start, RwSignal::new(120.0));
+        let field = node(&mut harness, Role::TextInput).bounds;
+        harness.click(center(field));
+        harness.type_text("a long line that overflows the field");
+        harness.press_key_with(
+            Key::Character("a".into()),
+            Modifiers {
+                control: !cfg!(target_os = "macos"),
+                meta: cfg!(target_os = "macos"),
+                ..Modifiers::default()
+            },
+        );
+        harness.settle();
+        let selection = node(&mut harness, Role::TextInput)
+            .text_selection
+            .expect("the focused field reports its selection");
+        assert_ne!(selection.anchor.byte, selection.focus.byte);
+        let ime = harness
+            .app()
+            .ime_area()
+            .expect("the focused field anchors its IME");
+        near(ime.x0, field.x0);
+        near(ime.x1, field.x1);
+    }
 }

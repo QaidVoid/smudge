@@ -241,6 +241,16 @@ fn form() {
 }
 
 #[test]
+fn aligned_input() {
+    use smudge::text::TextAlign;
+
+    let amount = text_input(RwSignal::new(String::new()))
+        .width(px(120.0))
+        .text_align(TextAlign::End)
+        .placeholder("0.00");
+}
+
+#[test]
 fn password_form() {
     let password = RwSignal::new(String::new());
     let shown = RwSignal::new(false);

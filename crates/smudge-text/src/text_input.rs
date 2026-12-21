@@ -252,13 +252,9 @@ impl Widget for TextInput {
             && !self.chrome.editor.is_composing()
             && !self.placeholder.borrow().text().is_empty()
         {
-            self.placeholder.borrow_mut().paint(
-                &self.style,
-                text_origin,
-                cx,
-                self.chrome.editor.direction(),
-                out,
-            );
+            self.placeholder
+                .borrow_mut()
+                .paint(&self.style, &self.chrome, cx, out);
         } else {
             paint_paragraphs(
                 &mut self.runs.borrow_mut(),
@@ -392,13 +388,14 @@ pub fn text_input(value: RwSignal<String>) -> Element<TextInput> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TextAlign {
     /// The line sits at the edge it starts at, which is the left edge in a
-    /// left-to-right field.
+    /// left-to-right field and the right edge in a right-to-left one.
     #[default]
     Start,
     /// The line sits in the middle of the room it has to spare.
     Center,
     /// The line sits at the edge it ends at, which is the right edge in a
-    /// left-to-right field.
+    /// left-to-right field and the left edge in a right-to-left one, with
+    /// room for the caret past its last character.
     End,
 }
 

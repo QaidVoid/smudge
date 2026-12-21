@@ -254,13 +254,9 @@ impl Widget for TextArea {
             && !self.chrome.editor.is_composing()
             && !self.placeholder.borrow().text().is_empty()
         {
-            self.placeholder.borrow_mut().paint(
-                &self.style,
-                text_origin,
-                cx,
-                self.chrome.editor.direction(),
-                out,
-            );
+            self.placeholder
+                .borrow_mut()
+                .paint(&self.style, &self.chrome, cx, out);
         } else {
             let top = scroll_y;
             let bottom = scroll_y + cx.content.height();
