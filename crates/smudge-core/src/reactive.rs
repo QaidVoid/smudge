@@ -2,9 +2,12 @@
 //!
 //! The core is a small signal engine written for Smudge. It is single-threaded
 //! and stores everything in one arena per thread. A signal write marks the
-//! effects it reaches and queues them; the effects run when the frame calls
-//! [`flush`], in the order they were woken, and writes made by an effect are
-//! picked up by the same flush. Nothing runs between flushes.
+//! effects it reaches and queues them. An application frame runs the queued
+//! effects in the order they were woken, except those of a separate inspector,
+//! which wait for the inspector's own frame. A call to [`flush`] outside a
+//! running flush drains every queued effect on the thread. Writes made by an
+//! effect are picked up by the same flush when it may run what they wake.
+//! Nothing runs between flushes.
 //!
 //! Every thread owns its own runtime, so effects on two threads never share
 //! state. There is no executor to install and nothing to poll: call [`init`]

@@ -79,9 +79,18 @@ fn apps(open: bool) -> (App, Devtools, Rc<Heard>) {
         },
     );
     app.frame();
-    let mut devtools = Devtools::with(VIEWPORT, 1.0, open, Shortcut::default());
+    let mut devtools = Devtools::with(&mut app, VIEWPORT, 1.0, open, Shortcut::default());
     devtools.app.frame();
     (app, devtools, heard)
+}
+
+/// Runs the overlay's frames until it has no work left, so its next write
+/// is the first to wake it.
+fn settle(devtools: &mut Devtools) {
+    devtools.app.frame();
+    while smudge_core::reactive::flush() {
+        devtools.app.frame();
+    }
 }
 
 /// A press and a release of the primary button at `position`.
@@ -215,8 +224,8 @@ fn the_two_trees_never_wake_each_other() {
         move || Element::new(Panel).width(move || pct(read.get() as f32)),
     );
     app.frame();
-    let mut devtools = Devtools::with(VIEWPORT, 1.0, true, Shortcut::default());
-    devtools.app.frame();
+    let mut devtools = Devtools::with(&mut app, VIEWPORT, 1.0, true, Shortcut::default());
+    settle(&mut devtools);
     let woke_app = Rc::new(Cell::new(0u32));
     let woke_overlay = Rc::new(Cell::new(0u32));
     let (app_wakes, overlay_wakes) = (Rc::clone(&woke_app), Rc::clone(&woke_overlay));
@@ -313,7 +322,7 @@ fn watched() -> (App, Devtools, Watched) {
     );
     app.handle_event(InputEvent::WindowFocus(true));
     app.frame();
-    let mut devtools = Devtools::with(VIEWPORT, 1.0, true, Shortcut::default());
+    let mut devtools = Devtools::with(&mut app, VIEWPORT, 1.0, true, Shortcut::default());
     devtools.app.frame();
     (app, devtools, watched)
 }
@@ -501,7 +510,7 @@ fn the_input_method_follows_the_keys() {
     );
     app.handle_event(InputEvent::WindowFocus(true));
     app.frame();
-    let mut devtools = Devtools::with(VIEWPORT, 1.0, true, Shortcut::default());
+    let mut devtools = Devtools::with(&mut app, VIEWPORT, 1.0, true, Shortcut::default());
     devtools.app.frame();
     assert!(
         devtools.ime_state(&app).0.is_some(),
@@ -566,21 +575,32 @@ fn a_smaller_window_pulls_the_panel_inside() {
 #[test]
 fn recording_runs_the_timeline_bindings_in_the_overlay_frame() {
     let (mut app, mut devtools, _) = apps(true);
-    app.set_frame_inspector(&devtools.app);
     app.set_tick(|_| {});
     app.frame();
     let idle_rounds = app.stats().flush_rounds;
     assert_eq!(idle_rounds, 1);
 
-    for frame in 1..=3 {
+    let drawn_bar = |devtools: &Devtools, height: f32| {
+        let list = devtools.app.display_list();
+        list.items().iter().any(|item| {
+            matches!(item, DisplayItem::Op(PaintOp::FillRect { rect, .. })
+                if rect.width() < 2.0 && (rect.height() - height).abs() < 0.01)
+        })
+    };
+    for frame in 1..=3_u8 {
+        let budget = Duration::from_micros(16_667);
+        let height = 12.0 * f32::from(frame);
         let record = smudge_devtools::FrameRecord {
+            raster: budget * u32::from(frame) / 4,
             presented: true,
             ..Default::default()
         };
         devtools.record(record, true);
         app.frame();
         assert_eq!(app.stats().flush_rounds, idle_rounds);
+        assert!(!drawn_bar(&devtools, height));
         devtools.app.frame();
+        assert!(drawn_bar(&devtools, height), "the timeline draws the bar");
         assert!(inspector_shows(&devtools, &format!("0 of {frame}")));
     }
 }
@@ -628,7 +648,16 @@ fn the_damage_tint_matches_the_fixed_damage_overlay_pixel_for_pixel() {
         let mut fixed = CpuFrames::new(width, height, true);
         let mut overlaid = CpuFrames::new(width, height, false);
         overlaid.set_overlay(true);
-        let mut devtools = Devtools::with(VIEWPORT, scale, true, Shortcut::default());
+        let mut app = App::new(
+            AppConfig {
+                viewport: VIEWPORT,
+                scale,
+                clear_color: Color::WHITE.into(),
+                repaint: RepaintMode::Damage,
+            },
+            || Element::new(Panel),
+        );
+        let mut devtools = Devtools::with(&mut app, VIEWPORT, scale, true, Shortcut::default());
         let mut switches = devtools.tools.switches();
         switches.damage_tint = true;
         devtools.tools.set_switches(switches);
@@ -920,7 +949,7 @@ fn layout_bounds_outline_every_node_and_follow_a_layout_change() {
         },
     );
     app.frame();
-    let mut devtools = Devtools::with(VIEWPORT, 1.0, true, Shortcut::default());
+    let mut devtools = Devtools::with(&mut app, VIEWPORT, 1.0, true, Shortcut::default());
     devtools.app.frame();
     let wakes = Rc::new(Cell::new(0u32));
     let counted = Rc::clone(&wakes);
@@ -1005,7 +1034,7 @@ fn a_node_with_an_unbounded_size_lets_layout_bounds_go_idle() {
         },
     );
     app.frame();
-    let mut devtools = Devtools::with(VIEWPORT, 1.0, true, Shortcut::default());
+    let mut devtools = Devtools::with(&mut app, VIEWPORT, 1.0, true, Shortcut::default());
     devtools.app.frame();
     let wakes = Rc::new(Cell::new(0u32));
     let counted = Rc::clone(&wakes);
@@ -1107,7 +1136,7 @@ fn inspecting() -> (App, Devtools) {
     app.frame();
     devtools.app.frame();
     devtools.inspect(&app, false, true);
-    devtools.app.frame();
+    settle(&mut devtools);
     (app, devtools)
 }
 
@@ -1163,7 +1192,7 @@ fn refresh_without_damage(app: &mut App, devtools: &mut Devtools) {
     devtools.set_wake(move || signal.set(true));
     devtools.inspect(app, false, false);
     assert!(woke.get(), "the panel asks to present the new information");
-    devtools.app.frame();
+    settle(devtools);
     assert!(!devtools.needs_frame(app), "the inspector settles");
     woke.set(false);
     app.frame();
@@ -1230,7 +1259,7 @@ fn an_overridden_hover_match_updates_the_inspector_without_repainting_the_app() 
     app.frame();
     devtools.tools.select(app.node_at(OFF_PANEL));
     devtools.inspect(&app, false, true);
-    devtools.app.frame();
+    settle(&mut devtools);
     assert!(inspector_shows(&devtools, "app.css:1:"));
     assert!(!inspector_shows(&devtools, "hover.css:1:"));
 
@@ -1309,7 +1338,7 @@ fn picking_a_button_selects_it_and_names_where_it_was_built() {
         },
     );
     app.frame();
-    let mut devtools = Devtools::with(VIEWPORT, 1.0, true, Shortcut::default());
+    let mut devtools = Devtools::with(&mut app, VIEWPORT, 1.0, true, Shortcut::default());
     devtools.app.frame();
     let at = overlay_text(&devtools, "Inspector");
     click(&mut devtools, &mut app, at);
@@ -1412,7 +1441,7 @@ fn copy_as_test_writes_what_a_harness_of_the_node_draws() {
         || beside_panel(smudge_widgets::button("Save")),
     );
     app.frame();
-    let mut devtools = Devtools::with(VIEWPORT, 1.0, true, Shortcut::default());
+    let mut devtools = Devtools::with(&mut app, VIEWPORT, 1.0, true, Shortcut::default());
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
@@ -1477,7 +1506,7 @@ fn the_reactive_tab_counts_runs_a_second_where_each_effect_was_created() {
         },
     );
     app.frame();
-    let mut devtools = Devtools::with(VIEWPORT, 1.0, true, Shortcut::default());
+    let mut devtools = Devtools::with(&mut app, VIEWPORT, 1.0, true, Shortcut::default());
     devtools.app.frame();
     let at = overlay_text(&devtools, "Reactive");
     click(&mut devtools, &mut app, at);
@@ -1556,7 +1585,7 @@ fn the_focus_overlay_numbers_tab_stops_and_the_access_tab_warns() {
         },
     );
     app.frame();
-    let mut devtools = Devtools::with(VIEWPORT, 1.0, true, Shortcut::default());
+    let mut devtools = Devtools::with(&mut app, VIEWPORT, 1.0, true, Shortcut::default());
     devtools.app.frame();
     let mut switches = devtools.tools.switches();
     switches.focus = true;
@@ -1650,7 +1679,7 @@ fn a_selected_node_with_a_nan_size_lets_the_window_go_idle() {
         || Element::new(Panel).child(Element::new(Panel).width(px(f32::NAN)).height(px(10.0))),
     );
     app.frame();
-    let mut devtools = Devtools::with(VIEWPORT, 1.0, true, Shortcut::default());
+    let mut devtools = Devtools::with(&mut app, VIEWPORT, 1.0, true, Shortcut::default());
     devtools.app.frame();
     let wakes = Rc::new(Cell::new(0u32));
     let counted = Rc::clone(&wakes);
@@ -1755,7 +1784,7 @@ fn reading_the_app_for_every_tab_never_wakes_it() {
         },
     );
     app.frame();
-    let mut devtools = Devtools::with(VIEWPORT, 1.0, true, Shortcut::default());
+    let mut devtools = Devtools::with(&mut app, VIEWPORT, 1.0, true, Shortcut::default());
     devtools.app.frame();
     let mut switches = devtools.tools.switches();
     switches.layout_bounds = true;
@@ -1809,7 +1838,7 @@ fn a_middle_drag_that_began_on_the_app_stays_with_it_over_the_panel() {
         },
     );
     app.frame();
-    let mut devtools = Devtools::with(VIEWPORT, 1.0, true, Shortcut::default());
+    let mut devtools = Devtools::with(&mut app, VIEWPORT, 1.0, true, Shortcut::default());
     devtools.app.frame();
     let on_panel = overlay_text(&devtools, "Frames");
 
@@ -1875,7 +1904,7 @@ fn pressable(open: bool) -> (App, Devtools, Rc<RefCell<Vec<&'static str>>>) {
         },
     );
     app.frame();
-    let mut devtools = Devtools::with(VIEWPORT, 1.0, open, Shortcut::default());
+    let mut devtools = Devtools::with(&mut app, VIEWPORT, 1.0, open, Shortcut::default());
     devtools.app.frame();
     (app, devtools, heard)
 }

@@ -163,19 +163,26 @@ pub(crate) struct OverlayTiming {
 impl Devtools {
     /// Creates the devtools of a window whose app shows `viewport` logical
     /// pixels at `scale`, open when [`OPEN_VARIABLE`] is `1`, with the
-    /// toggle key [`KEY_VARIABLE`] names.
-    pub(crate) fn new(viewport: Size, scale: f32) -> Devtools {
+    /// toggle key [`KEY_VARIABLE`] names. `app` leaves the overlay's effects
+    /// to the overlay's own frame.
+    pub(crate) fn new(app: &mut App, viewport: Size, scale: f32) -> Devtools {
         let open = std::env::var(OPEN_VARIABLE).is_ok_and(|value| value == "1");
         let toggle = std::env::var(KEY_VARIABLE)
             .ok()
             .and_then(|value| Shortcut::parse(&value))
             .unwrap_or_default();
-        Devtools::with(viewport, scale, open, toggle)
+        Devtools::with(app, viewport, scale, open, toggle)
     }
 
     /// Creates the devtools with the panel `open` or not and the `toggle`
-    /// key, whatever the environment says.
-    pub(crate) fn with(viewport: Size, scale: f32, open: bool, toggle: Shortcut) -> Devtools {
+    /// key, whatever the environment says, as the inspector of `inspected`.
+    pub(crate) fn with(
+        inspected: &mut App,
+        viewport: Size,
+        scale: f32,
+        open: bool,
+        toggle: Shortcut,
+    ) -> Devtools {
         let size = RwSignal::new(viewport);
         let read = size.clone();
         let tools = smudge_devtools::Tools::new();
@@ -192,6 +199,7 @@ impl Devtools {
         app.set_color_scheme(Some(ColorScheme::Dark));
         // Keys start with the app, so the overlay starts unfocused.
         app.handle_event(InputEvent::WindowFocus(false));
+        inspected.set_frame_inspector(&app);
         Devtools {
             app,
             viewport: size,

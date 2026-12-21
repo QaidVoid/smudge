@@ -2297,31 +2297,48 @@ fn a_failed_app_flush_preserves_the_inspector_and_the_unread_tail() {
     assert_eq!(*seen.borrow(), ["failing", "panel", "tail"]);
 }
 
-#[cfg(all(feature = "devtools", not(debug_assertions)))]
+#[cfg(feature = "devtools")]
 #[test]
 fn hidden_inspector_work_does_not_request_an_app_frame_for_a_missing_clear_color() {
+    use smudge_core::theme::{ColorScheme, ColorToken};
+    const CLEAR: ColorToken = ColorToken("only-light");
+    let missing = Color::rgb(255, 0, 255);
     let mut app = App::new(
         AppConfig {
-            clear_color: smudge_core::theme::ColorToken("missing").into(),
+            clear_color: CLEAR.into(),
             ..config()
         },
         panel,
     );
+    app.add_stylesheet(smudge_core::stylesheet::Stylesheet::new().tokens_for(
+        ColorScheme::Light,
+        |tokens| {
+            tokens.color(CLEAR, missing);
+        },
+    ));
     let mut inspector = App::new(config(), panel);
     app.set_frame_inspector(&inspector);
-    let value = RwSignal::new(0);
-    let read = value.clone();
-    inspector.configure(|_| {
-        RenderEffect::new(move || read.get());
-    });
-
+    let subscribe = |tree: &mut App| {
+        let value = RwSignal::new(0);
+        let read = value.clone();
+        tree.configure(|_| {
+            RenderEffect::new(move || read.get());
+        });
+        value
+    };
+    let hidden = subscribe(&mut inspector);
+    let own = subscribe(&mut app);
     inspector.frame();
-    assert_eq!(app.frame().clear_color, Color::rgb(255, 0, 255));
-    value.set(1);
+    assert_eq!(app.frame().clear_color, missing);
+    app.set_system_color_scheme(Some(ColorScheme::Dark));
+    assert!(!app.needs_frame(), "the settled app shows the same color");
+
+    hidden.set(1);
     assert!(!app.needs_frame());
-    app.frame();
-    assert!(!app.needs_frame());
+    own.set(1);
+    assert!(app.needs_frame(), "its own effect may define the color");
     assert!(reactive::flush());
+    assert!(!app.needs_frame());
 }
 
 #[cfg(feature = "devtools")]
