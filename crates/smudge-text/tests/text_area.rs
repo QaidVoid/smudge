@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use smudge_core::clipboard::{Clipboard, MemoryClipboard};
-use smudge_core::geometry::{Color, Point, Rect};
+use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::input::{ClipboardAction, Handled, InputEvent, Key, Modifiers};
 use smudge_core::reactive::RwSignal;
 use smudge_core::reactive::prelude::*;
@@ -911,6 +911,78 @@ fn stamps(editor: &Editor) -> Vec<u64> {
     let mut stamps = Vec::new();
     editor.paragraphs(|paragraph| stamps.push(paragraph.stamp()));
     stamps
+}
+
+/// What a painter reads of an editor's geometry in one go.
+#[derive(Debug, PartialEq)]
+struct Geometry {
+    size: Size,
+    selection: Vec<Rect>,
+    caret: Option<Rect>,
+    ime: Rect,
+    stamps: Vec<u64>,
+}
+
+fn geometry(editor: &Editor) -> Geometry {
+    Geometry {
+        size: editor.layout_size(),
+        selection: editor.selection_geometry(),
+        caret: editor.cursor_geometry(1.0),
+        ime: editor.ime_area(),
+        stamps: stamps(editor),
+    }
+}
+
+#[test]
+fn a_paragraph_visitor_reads_the_geometry_the_editor_reports_outside() {
+    let editor = Editor::new(RwSignal::new(String::new()));
+    editor.set_style(&TextStyle::default());
+    editor.set_text("hello");
+    let outside = editor.layout_size();
+    let mut inside = Vec::new();
+    editor.paragraphs(|_| inside.push(editor.layout_size()));
+    assert_eq!(inside, [outside]);
+
+    editor.set_wrap_width(Some(80.0));
+    editor.set_text("one two three four five six\n\nseven eight nine ten\nend");
+    editor.select_all();
+    let visit = || {
+        let mut visited = Vec::new();
+        editor.paragraphs(|paragraph| {
+            let nested = geometry(&editor);
+            visited.push((
+                paragraph.stamp(),
+                paragraph.offset(),
+                paragraph.size(),
+                nested,
+            ));
+        });
+        visited
+    };
+    let before = geometry(&editor);
+    let first = visit();
+    assert_eq!(
+        first.iter().map(|entry| entry.0).collect::<Vec<_>>(),
+        before.stamps,
+        "every paragraph is visited once, in order"
+    );
+    assert!(first.iter().all(|entry| entry.3 == before));
+    assert!(
+        first
+            .windows(2)
+            .all(|pair| pair[1].1.y == pair[0].1.y + pair[0].2.height)
+    );
+    assert_eq!(visit(), first, "a second walk sees the same layouts");
+    assert_eq!(geometry(&editor), before);
+
+    editor.move_to_end();
+    editor.insert(" of a much longer closing line");
+    let edited = visit();
+    let after = geometry(&editor);
+    assert_eq!(after.stamps[..3], before.stamps[..3]);
+    assert_ne!(after.stamps[3], before.stamps[3]);
+    assert!(after.size.height > before.size.height);
+    assert!(edited.iter().all(|entry| entry.3 == after));
 }
 
 #[test]

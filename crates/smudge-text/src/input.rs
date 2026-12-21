@@ -13,6 +13,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ops::{Deref, Range};
+use std::rc::Rc;
 
 use crop::{Rope, RopeSlice};
 
@@ -391,7 +392,8 @@ struct Compose {
 struct Paragraph {
     len: usize,
     break_after: bool,
-    layout: Option<TextLayout>,
+    /// Shared so a visitor can hold the layout while the table is free.
+    layout: Option<Rc<TextLayout>>,
     stamp: u64,
 }
 
@@ -754,10 +756,12 @@ impl Editor {
             .paragraphs
             .0
             .update_all(|paragraph| {
-                if let Some(layout) = paragraph.layout.as_mut() {
+                if let Some(layout) = paragraph.layout.as_mut().and_then(Rc::get_mut) {
                     layout.rebreak_editor(width, alignment);
                     self.builds.set(self.builds.get() + 1);
                     paragraph.stamp = self.builds.get();
+                } else {
+                    paragraph.layout = None;
                 }
                 paragraph.metrics()
             });
@@ -1782,9 +1786,16 @@ impl Editor {
     /// edit touched, and a painter that shows part of the text builds the
     /// paragraphs it shows alone.
     ///
+    /// `f` may read the editor, including [`Editor::layout_size`],
+    /// [`Editor::selection_geometry`] and a nested walk, and gets the
+    /// answers it would get outside the walk. It must not change the text,
+    /// the style or the wrap width, because the paragraphs the rest of the
+    /// walk visits are then unspecified.
+    ///
     /// # Panics
     ///
-    /// Panics under the conditions of [`TextSystem::with`].
+    /// Panics under the conditions of [`TextSystem::with`]. `f` runs
+    /// outside that call, so it may use the text system itself.
     pub fn paragraphs(&self, f: impl FnMut(EditorParagraph<'_>)) {
         self.visible_paragraphs(EVERYWHERE, f);
     }
@@ -1795,25 +1806,37 @@ impl Editor {
         visible: (f32, f32),
         mut f: impl FnMut(EditorParagraph<'_>),
     ) {
-        self.session(|session| session.refresh_all());
-        let table = self.paragraphs.borrow();
-        let first = table.paragraphs.at_y(visible.0).saturating_sub(1);
-        for paragraph in table.paragraphs.positioned_from(first) {
-            let layout = paragraph
-                .layout
-                .as_ref()
-                .expect("paragraphs built every layout");
-            if paragraph.y > visible.1 {
+        let (mut index, mut before) = self.session(|session| {
+            session.refresh_all();
+            let paragraphs = &session.table.paragraphs;
+            let first = paragraphs.at_y(visible.0).saturating_sub(1);
+            (first, paragraphs.prefix(first))
+        });
+        loop {
+            let table = self.paragraphs.borrow();
+            let y = before.height as f32;
+            if index >= table.paragraphs.len() || y > visible.1 {
                 break;
             }
-            if paragraph.y + layout.size().height < visible.0 {
+            let paragraph = &table.paragraphs[index];
+            let Some(layout) = paragraph.layout.clone() else {
+                break;
+            };
+            let stamp = paragraph.stamp;
+            let metrics = paragraph.metrics();
+            drop(table);
+            let start = before.bytes;
+            index += 1;
+            before.bytes += metrics.bytes;
+            before.height += metrics.height;
+            if y + layout.size().height < visible.0 {
                 continue;
             }
             f(EditorParagraph {
-                layout,
-                start: paragraph.start,
-                stamp: paragraph.stamp,
-                y: paragraph.y,
+                layout: &layout,
+                start,
+                stamp,
+                y,
             });
         }
     }
@@ -3187,7 +3210,7 @@ fn make_layout_builder<'a>(
             layout.rebreak_editor(width, alignment);
             builds.set(builds.get() + 1);
             paragraph.stamp = builds.get();
-            paragraph.layout = Some(layout);
+            paragraph.layout = Some(Rc::new(layout));
         }
         let metrics = paragraph.metrics();
         start += metrics.bytes;
