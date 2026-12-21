@@ -6,6 +6,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use smudge_core::animation::Spring;
 use smudge_core::element::{Element, FocusTarget, IntoElement, show};
 use smudge_core::geometry::{Point, Rect};
 use smudge_core::input::{ClipboardAction, Handled, InputEvent, Key, KeyEvent, Modifiers};
@@ -2533,4 +2534,163 @@ fn remount_runs_only_the_newest_capture_handler() {
     harness.press_key(Key::Enter);
     harness.press_key(Key::Enter);
     assert_eq!((old.get(), new.get()), (1, 2));
+}
+
+#[test]
+fn a_focus_request_ends_when_the_user_moves_the_focus_after_it() {
+    let request = RwSignal::new(false);
+    let item = || panel().width(px(20.0)).height(px(20.0)).focusable();
+    let mut harness = Harness::new(80.0, 20.0, 1.0, {
+        let request = request.clone();
+        move || {
+            let (wanted, written) = (request.clone(), request.clone());
+            let target = item().focus_on_request(
+                move || wanted.get(),
+                move || {
+                    let stands = request.get() && request.written_since_focus_move();
+                    request.set(false);
+                    stands
+                },
+            );
+            let opener = item().on_button_down(move |_| {
+                written.set(true);
+                Handled::Yes
+            });
+            panel().row().children([target, item(), item(), opener])
+        }
+    });
+    harness.settle();
+    let at = |index: usize| Point {
+        x: 10.0 + 20.0 * index as f32,
+        y: 10.0,
+    };
+    let [target, first, second] = [0, 1, 2].map(|index| {
+        harness.click(at(index));
+        harness.app().focused().expect("the press focuses the item")
+    });
+
+    request.set(true);
+    harness.click(at(1));
+    harness.settle();
+    assert_eq!(harness.app().focused(), Some(first));
+
+    request.set(true);
+    harness.app().clear_focus();
+    harness.settle();
+    assert_eq!(harness.app().focused(), None);
+
+    request.set(true);
+    assert!(harness.app().request_focus(second));
+    harness.settle();
+    assert_eq!(harness.app().focused(), Some(second));
+
+    harness.click(at(3));
+    assert_ne!(harness.app().focused(), Some(target));
+    harness.settle();
+    assert_eq!(
+        harness.app().focused(),
+        Some(target),
+        "a request the press itself makes outlives the press"
+    );
+}
+
+/// A focusable box that takes the focus once whenever `request` is set, and
+/// fades out when its parent removes it.
+fn requesting(request: &RwSignal<bool>) -> impl IntoElement + use<> {
+    let (wanted, claim) = (request.clone(), request.clone());
+    panel()
+        .width(px(20.0))
+        .height(px(20.0))
+        .focusable()
+        .focus_on_request(
+            move || wanted.get(),
+            move || {
+                let stands = claim.get();
+                claim.set(false);
+                stands
+            },
+        )
+        .exit(Spring::SMOOTH)
+}
+
+#[test]
+fn a_node_fading_out_leaves_a_focus_request_to_its_replacement() {
+    let (request, second) = (RwSignal::new(false), RwSignal::new(false));
+    let mut harness = Harness::new(80.0, 20.0, 1.0, {
+        let (request, second) = (request.clone(), second.clone());
+        move || {
+            let (outgoing, incoming) = (request.clone(), request.clone());
+            let (hide, reveal) = (second.clone(), second.clone());
+            panel()
+                .row()
+                .child(show(
+                    move || !hide.get(),
+                    move || panel().child(requesting(&outgoing)).exit(Spring::SMOOTH),
+                ))
+                .child(show(move || reveal.get(), move || requesting(&incoming)))
+        }
+    });
+    harness.settle();
+
+    second.set(true);
+    request.set(true);
+    harness.frame();
+    let replacement = harness.app().focused();
+    assert!(replacement.is_some(), "the replacement takes the focus");
+    assert!(!request.get());
+    harness.settle();
+    assert_eq!(harness.app().focused(), replacement);
+}
+
+#[test]
+fn a_node_that_returns_while_fading_out_still_takes_a_requested_focus() {
+    let (request, shown) = (RwSignal::new(false), RwSignal::new(true));
+    let mut harness = Harness::new(80.0, 20.0, 1.0, {
+        let (request, shown) = (request.clone(), shown.clone());
+        move || panel().child(show(move || shown.get(), move || requesting(&request)))
+    });
+    harness.settle();
+
+    shown.set(false);
+    request.set(true);
+    harness.frame();
+    assert_eq!(harness.app().focused(), None);
+    assert!(request.get(), "the fading node leaves the request pending");
+    shown.set(true);
+    harness.frame();
+    assert!(harness.app().focused().is_some());
+    assert!(!request.get());
+}
+
+#[test]
+fn a_rejected_focus_leaves_a_pending_request_standing() {
+    let request = RwSignal::new(false);
+    let mut harness = Harness::new(80.0, 40.0, 1.0, {
+        let request = request.clone();
+        move || {
+            let (wanted, claim) = (request.clone(), request.clone());
+            let item = || panel().width(px(20.0)).height(px(20.0)).focusable();
+            panel()
+                .column()
+                .child(item().focus_on_request(
+                    move || wanted.get(),
+                    move || {
+                        let stands = claim.get() && claim.written_since_focus_move();
+                        claim.set(false);
+                        stands
+                    },
+                ))
+                .child(item().disabled(true))
+        }
+    });
+    harness.settle();
+    let [target, disabled] = [10.0, 30.0].map(|y| {
+        let position = Point { x: 10.0, y };
+        harness.app().node_at(position).expect("an item is there")
+    });
+
+    request.set(true);
+    assert!(!harness.app().request_focus(disabled));
+    harness.settle();
+    assert_eq!(harness.app().focused(), Some(target));
 }

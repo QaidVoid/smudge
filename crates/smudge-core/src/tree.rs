@@ -927,6 +927,9 @@ impl MeasuredReveal {
     }
 }
 
+/// Spends a focus request and returns whether it still stands.
+type FocusClaim = Rc<dyn Fn() -> bool>;
+
 /// The retained tree of widgets.
 ///
 /// A tree has at most one root. Removing the root leaves the tree empty.
@@ -1070,6 +1073,9 @@ pub(crate) struct WidgetTree {
     focus_targets: HashMap<WidgetId, Option<FocusPoint>>,
     /// The latest programmatic focus request waiting for layout.
     pub(crate) pending_focus_target: Option<(FocusTarget, Option<FocusTarget>, GestureOrder)>,
+    /// The nodes that ask for the focus, with what decides whether they
+    /// still want it, waiting for the frame's mounts.
+    pub(crate) pending_focus_requests: Vec<(WidgetId, FocusClaim, GestureOrder)>,
     /// Every live node that asked for the focus when it mounted, so an
     /// overlay that shows again asks again.
     autofocused: Vec<WidgetId>,
@@ -1273,6 +1279,7 @@ impl WidgetTree {
             focus_first: Vec::new(),
             focus_targets: HashMap::new(),
             pending_focus_target: None,
+            pending_focus_requests: Vec::new(),
             autofocused: Vec::new(),
             reveal_focus: false,
             wrapped_focus: false,

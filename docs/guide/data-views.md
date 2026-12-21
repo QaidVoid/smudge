@@ -161,14 +161,14 @@ A press selects its row. With `.multiple(true)`, Ctrl or Cmd toggles one row, an
 
 Up and Down walk the current row order without wrapping. Page Up and Page Down move by a page, Home and End go to the ends, and Space toggles the focused row. The whole table is one Tab stop. Keyboard moves reveal their destination if it is outside the viewport.
 
-`view.focused()` holds the key of the row the keyboard focus sits on. Write `Some(key)` to move the focus to a row:
+`view.focused()` holds the key of the row the keyboard focus sits on. Write `Some(key)` to move the focus to a row, however far away it is:
 
 ```rust
 let focused = view.focused();
 focused.set(Some(String::from("guide.md")));
 ```
 
-Each write asks once, and the newest write or user move wins. Writing `None` cancels a request that is still waiting and leaves the focus where it is. The signal keeps its key after the focus leaves the table, but only as a record. A row that scrolls away and back does not take the focus, and Tab enters at the selected row or the first mounted one.
+Each write scrolls the row into view and focuses it once, so the user can scroll away afterwards. A write made before the first layout waits for it. The newest write or user move of the focus wins, and an open dialog that traps the focus keeps it. Writing `None` cancels a request that is still waiting and leaves the focus where it is. A key that no row has asks for nothing, and a request ends when its row is removed, so a row added later under that key does not take the focus. The signal keeps its key after the focus leaves the table, but only as a record. A row that scrolls away and back does not take the focus, and Tab enters at the selected row or the first mounted one.
 
 ## Building a view before the app
 

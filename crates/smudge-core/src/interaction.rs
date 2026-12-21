@@ -669,6 +669,7 @@ impl WidgetTree {
                 .is_some_and(|node| node.interaction.has(Interaction::KEEPS_FOCUS))
         });
         if !outside_trap && !keeps_focus {
+            self.user_moved_focus(order);
             self.activate_reveal(order);
             let previous = self.focused();
             let focus = target.and_then(|id| self.press_focus_target(id));

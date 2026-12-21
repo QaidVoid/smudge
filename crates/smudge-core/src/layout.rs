@@ -94,6 +94,7 @@ impl WidgetTree {
     /// Panics when a node has no live layout node, which is an internal
     /// invariant: every node in the tree owns exactly one layout node.
     pub(crate) fn layout_round(&mut self, viewport: Size) -> bool {
+        self.resolve_focus_requests();
         self.pair_related_eligibility_clips();
         let mut deferred_hover = self.hover_updates_wait_for_layout();
         let sheet_hover = std::mem::take(&mut self.sheet_hover_dirty);

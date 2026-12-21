@@ -8,6 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use smudge_core::element::{self, show};
 use smudge_core::geometry::{Point, Rect};
 use smudge_core::input::{Handled, InputEvent, Key, Modifiers};
 use smudge_core::reactive::{RwSignal, prelude::*};
@@ -1967,42 +1968,79 @@ fn a_column_narrowed_to_zero_keeps_its_sort_and_resize_targets() {
     }
 }
 
-/// Where the text field above [`table_beside_an_input`] sits.
-const INPUT: Point = Point { x: 150.0, y: 20.0 };
+/// Where the text fields above [`table_beside_an_input`] sit.
+const INPUT: Point = Point { x: 75.0, y: 20.0 };
+const OTHER_INPUT: Point = Point { x: 225.0, y: 20.0 };
 
 struct TableBesideInput {
     harness: Harness,
     typed: RwSignal<String>,
+    typed_other: RwSignal<String>,
+    /// Shows a panel that traps the focus and holds the only button.
+    dialog: RwSignal<bool>,
+    rows: TableRows,
     focused: RwSignal<Option<u64>>,
+    builds: Rc<Cell<usize>>,
 }
 
-/// An unsettled table of `count` rows, seven of them in view, under a text
-/// field.
+/// An unsettled table of `count` rows, seven of them in view, under two text
+/// fields, the first of which starts with the focus.
 fn table_beside_an_input(count: u64) -> TableBesideInput {
     TextSystem::bundled_only().install();
     let typed = RwSignal::new(String::new());
     let rows = TableRows::new((0..count).collect());
+    let builds = Rc::new(Cell::new(0));
     let view = table(
         [Column::new("Name", 180.0, 80.0, Align::Start, false)],
-        move || rows.get(),
+        {
+            let rows = rows.clone();
+            move || rows.get()
+        },
         |row| *row,
-        |row, _| label(format!("Item {row}")),
+        {
+            let builds = Rc::clone(&builds);
+            move |row, _| {
+                builds.set(builds.get() + 1);
+                label(format!("Item {row}"))
+            }
+        },
     )
     .width(px(300.0))
     .height(px(224.0));
     let focused = view.focused();
-    let input = typed.clone();
+    let typed_other = RwSignal::new(String::new());
+    let dialog = RwSignal::new(false);
+    let input =
+        |text: &RwSignal<String>| text_input(text.clone()).height(px(40.0)).width(px(150.0));
+    let inputs = [input(&typed).autofocus(), input(&typed_other)];
+    let shown = dialog.clone();
     let mut harness = Harness::new(300.0, 264.0, 1.0, move || {
         panel()
             .column()
-            .child(text_input(input).height(px(40.0)).width(px(300.0)))
+            .child(panel().row().children(inputs))
             .child(view)
+            .child(show(
+                move || shown.get(),
+                || {
+                    panel().absolute().trap_focus().child(
+                        panel()
+                            .role(Role::Button)
+                            .width(px(10.0))
+                            .height(px(10.0))
+                            .autofocus(),
+                    )
+                },
+            ))
     });
     harness.move_to(Point { x: 100.0, y: 150.0 });
     TableBesideInput {
         harness,
         typed,
+        typed_other,
+        dialog,
+        rows,
         focused,
+        builds,
     }
 }
 
@@ -2038,6 +2076,7 @@ fn a_table_row_that_reenters_the_window_leaves_the_focus_in_an_input() {
     }
     assert_eq!(typed.get(), "aa");
 
+    harness.press_key(Key::Tab);
     harness.press_key(Key::Tab);
     harness.settle();
     assert_eq!(
@@ -2093,4 +2132,300 @@ fn leaving_the_table_cancels_a_queued_keyboard_move() {
     harness.press_key(Key::End);
     harness.settle();
     assert_eq!(focused_row_name(&mut harness).as_deref(), Some("Item 999"));
+}
+
+/// Asserts that the row of `item` holds the focus inside the table's body.
+fn assert_focused_in_view(harness: &mut Harness, item: u64) {
+    let nodes = harness.app().semantics_nodes();
+    let row = nodes
+        .iter()
+        .find(|node| node.role == Role::Row && node.focused)
+        .unwrap_or_else(|| panic!("the row of {item} takes the focus"));
+    assert_eq!(cell_text(&nodes, row), format!("Item {item}"));
+    assert!(
+        row.bounds.y0 >= 68.0 && row.bounds.y1 <= 264.0,
+        "the row is in view, not at {:?}",
+        row.bounds
+    );
+}
+
+#[test]
+fn a_focus_request_reveals_a_distant_row_once() {
+    for (count, before_layout) in [
+        (1_000, true),
+        (1_000, false),
+        (100_000, true),
+        (100_000, false),
+    ] {
+        let TableBesideInput {
+            mut harness,
+            typed,
+            focused,
+            builds,
+            ..
+        } = table_beside_an_input(count);
+        let last = count - 1;
+        if !before_layout {
+            harness.settle();
+            builds.set(0);
+        }
+        focused.set(Some(last));
+        let frames = harness.settle();
+        assert!(frames <= 3, "{frames} frames to settle");
+        assert_focused_in_view(&mut harness, last);
+        assert_eq!(focused.get(), Some(last));
+        assert!(
+            builds.get() <= 32,
+            "no row in between mounts, {} were built",
+            builds.get()
+        );
+
+        harness.press_key(Key::ArrowUp);
+        harness.settle();
+        assert_focused_in_view(&mut harness, last - 1);
+
+        wheel(&mut harness, -28.0 * count as f32);
+        assert!(row_names(&mut harness).contains(&"Item 0".to_owned()));
+        harness.click(INPUT);
+        harness.settle();
+        harness.type_text("a");
+        harness.settle();
+        assert_eq!(typed.get(), "a");
+        assert!(row_names(&mut harness).contains(&"Item 0".to_owned()));
+
+        focused.set(focused.get());
+        harness.settle();
+        assert_focused_in_view(&mut harness, last - 1);
+    }
+}
+
+#[test]
+fn the_newest_focus_request_wins_and_follows_a_sort() {
+    for before_layout in [true, false] {
+        let TableBesideInput {
+            mut harness,
+            rows,
+            focused,
+            ..
+        } = table_beside_an_input(1_000);
+        if !before_layout {
+            harness.settle();
+        }
+        focused.set(Some(500));
+        focused.set(Some(999));
+        rows.set((0..1_000).rev().collect());
+        harness.settle();
+        assert_focused_in_view(&mut harness, 999);
+        assert!(row_names(&mut harness).contains(&"Item 998".to_owned()));
+
+        focused.set(Some(500));
+        click_item(&mut harness, 997, Modifiers::default());
+        assert_focused_in_view(&mut harness, 997);
+        assert_eq!(focused.get(), Some(997));
+
+        harness.press_key(Key::End);
+        focused.set(Some(500));
+        harness.settle();
+        assert_focused_in_view(&mut harness, 500);
+    }
+}
+
+#[test]
+fn a_canceled_focus_request_never_reaches_a_later_row() {
+    type Cancel = fn(&RwSignal<Option<u64>>, &TableRows);
+    let cancels: [Cancel; 4] = [
+        |focused, _| focused.set(None),
+        |focused, _| focused.set(Some(5_000)),
+        |_, rows| rows.set((0..999).collect()),
+        |_, rows| rows.set(Rc::from([])),
+    ];
+    for before_layout in [true, false] {
+        for cancel in cancels {
+            let TableBesideInput {
+                mut harness,
+                typed,
+                rows,
+                focused,
+                ..
+            } = table_beside_an_input(1_000);
+            if !before_layout {
+                harness.settle();
+            }
+            focused.set(Some(999));
+            if before_layout {
+                harness.frame();
+            }
+            cancel(&focused, &rows);
+            harness.settle();
+            rows.set((0..6_000).collect());
+            harness.settle();
+            assert!(row_names(&mut harness).contains(&"Item 0".to_owned()));
+            wheel(&mut harness, 28.0 * 990.0);
+            assert!(row_names(&mut harness).contains(&"Item 999".to_owned()));
+            assert_eq!(focused_row_name(&mut harness), None);
+            wheel(&mut harness, 28.0 * 4_000.0);
+            assert!(row_names(&mut harness).contains(&"Item 5000".to_owned()));
+            assert_eq!(focused_row_name(&mut harness), None);
+            harness.type_text("a");
+            assert_eq!(typed.get(), "a");
+        }
+    }
+}
+
+#[test]
+fn a_focus_request_follows_a_mounted_row_out_of_the_window() {
+    let TableBesideInput {
+        mut harness,
+        rows,
+        focused,
+        ..
+    } = table_beside_an_input(1_000);
+    harness.settle();
+    rows.set((0..1_000).filter(|row| *row != 3).chain([3]).collect());
+    focused.set(Some(3));
+    harness.settle();
+    assert_focused_in_view(&mut harness, 3);
+    harness.press_key(Key::ArrowUp);
+    harness.settle();
+    assert_focused_in_view(&mut harness, 999);
+}
+
+#[test]
+fn a_later_move_between_outside_controls_ends_a_focus_request() {
+    for before_layout in [true, false] {
+        for by_tab in [true, false] {
+            let TableBesideInput {
+                mut harness,
+                typed,
+                typed_other,
+                focused,
+                ..
+            } = table_beside_an_input(1_000);
+            if before_layout {
+                focused.set(Some(999));
+                harness.frame();
+                harness.click(INPUT);
+            } else {
+                harness.settle();
+                harness.click(INPUT);
+                harness.settle();
+                focused.set(Some(999));
+            }
+            if by_tab {
+                harness.press_key(Key::Tab);
+            } else {
+                harness.click(OTHER_INPUT);
+            }
+            harness.settle();
+            harness.type_text("a");
+            assert_eq!(typed_other.get(), "a");
+            assert_eq!(typed.get(), "");
+            assert!(row_names(&mut harness).contains(&"Item 0".to_owned()));
+            wheel(&mut harness, 28_000.0);
+            assert!(row_names(&mut harness).contains(&"Item 999".to_owned()));
+            assert_eq!(focused_row_name(&mut harness), None);
+
+            harness.click(INPUT);
+            focused.set(Some(500));
+            harness.settle();
+            assert_focused_in_view(&mut harness, 500);
+        }
+    }
+}
+
+#[test]
+fn a_change_after_a_flush_still_ends_a_focus_request() {
+    for clear in [true, false] {
+        let TableBesideInput {
+            mut harness,
+            typed,
+            focused,
+            ..
+        } = table_beside_an_input(1_000);
+        harness.settle();
+        focused.set(Some(3));
+        smudge_core::reactive::flush();
+        if clear {
+            focused.set(None);
+        } else {
+            harness.click(INPUT);
+        }
+        harness.settle();
+        assert_eq!(focused_row_name(&mut harness), None);
+        harness.click(INPUT);
+        harness.type_text("a");
+        assert_eq!(typed.get(), "a");
+    }
+}
+
+#[test]
+fn a_focus_request_stays_behind_an_open_dialog() {
+    let TableBesideInput {
+        mut harness,
+        dialog,
+        focused,
+        ..
+    } = table_beside_an_input(1_000);
+    harness.settle();
+    harness.click(INPUT);
+    dialog.set(true);
+    harness.settle();
+    for item in [3, 999] {
+        focused.set(Some(item));
+        harness.settle();
+        assert_eq!(focused_row_name(&mut harness), None);
+        assert!(with_role(&mut harness, Role::Button)[0].focused);
+    }
+    dialog.set(false);
+    harness.settle();
+    wheel(&mut harness, -28_000.0);
+    wheel(&mut harness, 28_000.0);
+    assert_eq!(focused_row_name(&mut harness), None);
+
+    dialog.set(true);
+    harness.settle();
+    focused.set(Some(3));
+    dialog.set(false);
+    harness.settle();
+    assert_focused_in_view(&mut harness, 3);
+}
+
+#[test]
+fn the_later_of_a_focus_write_and_a_clear_in_one_handler_wins() {
+    TextSystem::bundled_only().install();
+    for (item, clear_last) in [(3, true), (999, true), (3, false), (999, false)] {
+        let view = table(
+            [Column::new("Name", 180.0, 80.0, Align::Start, false)],
+            || (0..1_000_u64).collect(),
+            |row| *row,
+            |row, _| label(format!("Item {row}")),
+        )
+        .width(px(300.0))
+        .height(px(224.0));
+        let focused = view.focused();
+        let mut harness = Harness::new(300.0, 264.0, 1.0, move || {
+            let button = panel().width(px(300.0)).height(px(40.0)).focusable();
+            panel()
+                .column()
+                .child(button.on_press(move || {
+                    if clear_last {
+                        focused.set(Some(item));
+                        element::clear_focus();
+                    } else {
+                        element::clear_focus();
+                        focused.set(Some(item));
+                    }
+                }))
+                .child(view)
+        });
+        harness.settle();
+        harness.click(INPUT);
+        harness.settle();
+        if clear_last {
+            assert_eq!(harness.app().focused(), None);
+            assert!(row_names(&mut harness).contains(&"Item 0".to_owned()));
+        } else {
+            assert_focused_in_view(&mut harness, item);
+        }
+    }
 }

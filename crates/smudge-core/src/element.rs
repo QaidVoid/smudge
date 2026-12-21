@@ -84,19 +84,12 @@ pub(crate) use keep_alive::{KeptContent, KeptPlacement};
 /// Use the same order when delivering a delayed selection rectangle to
 /// [`Element::reveal_ordered`] in the same app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct GestureOrder(u64);
+pub struct GestureOrder(pub(crate) u64);
 
 impl GestureOrder {
     #[inline(never)]
     pub(crate) fn now() -> Self {
-        thread_local! {
-            static LAST: Cell<u64> = const { Cell::new(0) };
-        }
-        LAST.with(|last| {
-            let next = last.get().checked_add(1).expect("reveal order exhausted");
-            last.set(next);
-            Self(next)
-        })
+        Self(crate::reactive::runtime::next_gesture())
     }
 
     /// Records a selection gesture in the current app. It supersedes older
@@ -972,6 +965,25 @@ impl Binding {
                         let order = GestureOrder::now();
                         queue.push(Box::new(move |tree| {
                             tree.request_ordered_focus(id, order);
+                        }));
+                    }
+                })
+            }),
+        }
+    }
+
+    /// A binding that asks for the focus while `wanted` reads `true` and
+    /// leaves the decision to `claim` once the frame's mounts are done.
+    fn focus_on_request(wanted: Rc<dyn Fn() -> bool>, claim: Rc<dyn Fn() -> bool>) -> Binding {
+        Binding {
+            key: None,
+            install: Box::new(move |id, queue| {
+                let queue = queue.clone();
+                RenderEffect::new_unwrapped(move || {
+                    if wanted() {
+                        let (order, claim) = (GestureOrder::now(), Rc::clone(&claim));
+                        queue.push(Box::new(move |tree| {
+                            tree.pending_focus_requests.push((id, claim, order));
                         }));
                     }
                 })
@@ -3971,6 +3983,44 @@ impl<W: Widget> Element<W> {
     pub fn focus_when(mut self, when: impl Fn() -> bool + 'static) -> Self {
         let when = Rc::new(crate::hot::wrap(when));
         self.bindings.push(Binding::focus_when(when));
+        self
+    }
+
+    /// Requests the keyboard focus once for this node when `wanted` turns
+    /// `true`, if the request still stands when the frame can deliver it.
+    ///
+    /// `claim` runs after the frame has applied its mounts and removals. It
+    /// spends the request and returns whether it still stands. A node that is
+    /// removed or fading out by then does not run it, so a new mount of the
+    /// same content can ask again. A request for a node outside the active
+    /// focus trap is spent without moving the focus. Pair this with
+    /// [`Element::focusable`], and see
+    /// [`RwSignal::written_since_focus_move`] for a request that ends when
+    /// the user moves the focus first.
+    ///
+    /// ```
+    /// use smudge_core::reactive::{RwSignal, prelude::*};
+    /// use smudge_core::widget::panel;
+    ///
+    /// let request = RwSignal::new(true);
+    /// let pending = request.clone();
+    /// let row = panel()
+    ///     .focusable()
+    ///     .focus_on_request(move || pending.get(), move || {
+    ///         let stands = request.get() && request.written_since_focus_move();
+    ///         request.set(false);
+    ///         stands
+    ///     });
+    /// ```
+    pub fn focus_on_request(
+        mut self,
+        wanted: impl Fn() -> bool + 'static,
+        claim: impl Fn() -> bool + 'static,
+    ) -> Self {
+        self.bindings.push(Binding::focus_on_request(
+            Rc::new(crate::hot::wrap(wanted)),
+            Rc::new(crate::hot::wrap(claim)),
+        ));
         self
     }
 

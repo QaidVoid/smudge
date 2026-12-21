@@ -64,6 +64,7 @@ pub fn clear_focus() {
     let scope = Rc::clone(&owner.scope);
     drop(owner);
     let order = GestureOrder::now();
+    scope.focus_moved.set(order.0);
     UpdateQueue(queue).push(Box::new(move |tree| tree.clear_focus(order)));
     wake(&scope);
 }

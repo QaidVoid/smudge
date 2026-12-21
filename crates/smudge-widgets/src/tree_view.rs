@@ -299,7 +299,8 @@ where
         let open_key = item_key.clone();
         let take_focus = Rc::clone(&rows_focus);
         let take_key = item_key.clone();
-        let take_flat = Rc::clone(&rows_view);
+        let wants_focus = Rc::clone(&rows_focus);
+        let wants_key = item_key.clone();
         let move_focus = Rc::clone(&rows_focus);
         let press_key = item_key.clone();
         let press_selected = rows_selected.clone();
@@ -318,10 +319,10 @@ where
             .accessible_expanded(move || open.with(|set| set.contains(&open_key)))
             .accessible_selected(move || picked.with(|pick| pick.as_ref() == Some(&pick_key)))
             .focusable()
-            .focus_when(move || {
-                take_focus.take(&take_key)
-                    && take_flat.read(|flat| flat.0.iter().any(|row| row.key == take_key))
-            })
+            .focus_on_request(
+                move || wants_focus.wants(&wants_key),
+                move || take_focus.claim(&take_key),
+            )
             .on_focus_within(move |_| move_focus.cancel())
             .activate_on_keys()
             .on_press(move || press_selected.set(Some(press_key.clone())))

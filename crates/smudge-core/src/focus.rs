@@ -588,6 +588,7 @@ impl WidgetTree {
     fn move_focus(&mut self, backwards: bool, order: GestureOrder) {
         let next = self.next_focusable(self.focused, backwards);
         if let Some(next) = next {
+            self.user_moved_focus(order);
             if self.focused != Some(next) {
                 self.focus_and_reveal(next, order);
             } else {
@@ -750,7 +751,12 @@ impl WidgetTree {
     /// that already holds the focus keeps it. Either way a node that holds
     /// the focus afterwards is scrolled into view by the next layout.
     pub(crate) fn request_focus(&mut self, id: WidgetId) -> bool {
-        self.request_ordered_focus(id, GestureOrder::now())
+        if !self.valid_focus_point(FocusPoint::node(id)) {
+            return false;
+        }
+        let order = GestureOrder::now();
+        self.user_moved_focus(order);
+        self.request_ordered_focus(id, order)
     }
 
     pub(crate) fn request_ordered_focus(&mut self, id: WidgetId, order: GestureOrder) -> bool {
@@ -763,7 +769,9 @@ impl WidgetTree {
             return false;
         }
         self.set_keyboard_nav(true);
-        self.request_focus_point(point, GestureOrder::now())
+        let order = GestureOrder::now();
+        self.user_moved_focus(order);
+        self.request_focus_point(point, order)
     }
 
     fn request_focus_point(&mut self, point: FocusPoint, order: GestureOrder) -> bool {
@@ -817,6 +825,35 @@ impl WidgetTree {
     pub(crate) fn register_focus_target(&mut self, id: WidgetId) {
         if self.contains(id) {
             self.focus_targets.insert(id, None);
+        }
+    }
+
+    /// Records the gesture that moved the focus, for
+    /// [`RwSignal::written_since_focus_move`](crate::reactive::RwSignal::written_since_focus_move).
+    /// A queued move that arrives after a newer one leaves the newer one.
+    pub(super) fn user_moved_focus(&self, order: GestureOrder) {
+        if let Some(owner) = self.root.and_then(|root| self.owner(root)) {
+            let moved = &owner.data().scope.focus_moved;
+            moved.set(moved.get().max(order.0));
+        }
+    }
+
+    /// Delivers the requests of [`Element::focus_on_request`](crate::element::Element::focus_on_request)
+    /// whose nodes are still mounted. A node that fades out keeps its request
+    /// waiting, unspent, in case it returns before the fade ends.
+    pub(super) fn resolve_focus_requests(&mut self) {
+        for (id, claim, order) in std::mem::take(&mut self.pending_focus_requests) {
+            let Some(owner) = self.owner(id).cloned() else {
+                continue;
+            };
+            let lineage = self.lineage(Some(id));
+            if lineage.iter().any(|&id| self.nodes[id].exit.is_some()) {
+                self.pending_focus_requests.push((id, claim, order));
+                continue;
+            }
+            if owner.with(|| claim()) && !self.behind_trap(id) {
+                self.request_focus_point(FocusPoint::node(id), order);
+            }
         }
     }
 
@@ -914,6 +951,7 @@ impl WidgetTree {
     /// active, and drops a pending focus request and the key anchor a dropped
     /// focus left behind.
     pub(crate) fn clear_focus(&mut self, order: GestureOrder) {
+        self.user_moved_focus(order);
         self.pending_focus_target = None;
         self.stale_focus = None;
         let trap = self.active_focus_trap();
@@ -1488,6 +1526,7 @@ impl WidgetTree {
             });
         }
         self.set_keyboard_nav(true);
+        self.user_moved_focus(activation);
         self.request_focus_point(landing, activation)
     }
 

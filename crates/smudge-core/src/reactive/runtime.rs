@@ -56,6 +56,8 @@ pub(crate) struct Scope {
     /// The root of the app this tree's app inspects.
     #[cfg(feature = "devtools")]
     pub(crate) inspected: RefCell<Weak<OwnerData>>,
+    /// The gesture that last moved the keyboard focus in the app.
+    pub(crate) focus_moved: Cell<u64>,
 }
 
 impl Scope {
@@ -68,6 +70,7 @@ impl Scope {
             quiet: Cell::new(false),
             #[cfg(feature = "devtools")]
             inspected: RefCell::new(Weak::new()),
+            focus_moved: Cell::new(0),
         }
     }
 }
@@ -436,6 +439,8 @@ pub(crate) enum Node {
         subscribers: Vec<NodeId>,
         /// Bumped on every write, so subscribers compare versions.
         version: u32,
+        /// The latest gesture when the signal was last written.
+        gesture: u64,
         published_by: Trigger,
     },
     /// A value computed from other nodes and recomputed when a read needs it.
@@ -637,6 +642,8 @@ pub(crate) struct Runtime {
     pending_wakes: Vec<Option<Rc<Scope>>>,
     /// How many flushes this thread has started.
     generation: u64,
+    /// The latest gesture this thread numbered.
+    gestures: u64,
     context: ExecutionContext,
     /// The scope of nodes and owners created with no current owner.
     default_scope: Rc<Scope>,
@@ -708,6 +715,39 @@ impl<T> super::RwSignal<T> {
     pub fn write_revision(&self) -> Option<u32> {
         write_revision(self.data.node.get())
     }
+
+    /// Returns whether this signal was last written after the user last moved
+    /// the keyboard focus in the current app, without subscribing the caller.
+    ///
+    /// A press that decides the focus, Tab, an arrow that moves the focus, an
+    /// accessibility action and [`clear_focus`](crate::element::clear_focus)
+    /// count as moves. Autofocus and a focus restored by the app do not. A
+    /// widget that keeps a focus request in a signal uses this to drop one
+    /// the user has overtaken. Outside an app a live signal returns `true`.
+    pub fn written_since_focus_move(&self) -> bool {
+        written_since_focus_move(self.data.node.get())
+    }
+}
+
+/// Numbers a gesture, after every write so far and before the ones to come.
+#[inline(never)]
+pub(crate) fn next_gesture() -> u64 {
+    with_runtime(|runtime| {
+        runtime.gestures = runtime
+            .gestures
+            .checked_add(1)
+            .expect("reveal order exhausted");
+        runtime.gestures
+    })
+}
+
+#[inline(never)]
+fn written_since_focus_move(id: NodeId) -> bool {
+    let moved = app_scope().map_or(0, |(_, root)| root.scope.focus_moved.get());
+    with_runtime(|runtime| match runtime.node(id) {
+        Some(Node::Signal { gesture, .. }) => *gesture >= moved,
+        _ => false,
+    })
 }
 
 #[inline(never)]
@@ -876,6 +916,7 @@ impl Runtime {
             woken: Vec::new(),
             pending_wakes: Vec::new(),
             generation: 0,
+            gestures: 0,
             context: ExecutionContext::default(),
             default_scope: Rc::new(Scope::new()),
             #[cfg(feature = "devtools")]
@@ -937,6 +978,7 @@ impl Runtime {
         let id = self.arena.insert(Node::Signal {
             subscribers: Vec::new(),
             version: 0,
+            gesture: self.gestures,
             published_by: self.trigger,
         });
         self.register_node(id);
@@ -1019,6 +1061,9 @@ impl Runtime {
             let Some(node) = self.arena.get_mut(id) else {
                 return wakes;
             };
+            if let Node::Signal { gesture, .. } = node {
+                *gesture = self.gestures;
+            }
             match node {
                 Node::Signal {
                     version,

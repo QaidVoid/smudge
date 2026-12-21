@@ -585,20 +585,34 @@ impl<K: Eq + Clone + 'static> RowFocus<K> {
         }
     }
 
-    /// Requests the focus for the row `key`, in place of any older request.
+    /// Requests the focus for the row `key`, in place of any older request,
+    /// and brings the row into view, which mounts it.
     pub(crate) fn request(&self, key: K) {
-        self.request.set(Some(key));
+        self.request.set(Some(key.clone()));
+        self.reveal.set(Some(key));
     }
 
-    /// Returns whether the row `key` is the requested one, and spends the
-    /// request if it is. The read is tracked. A mounted row can ask before it
-    /// unmounts, so the caller checks that the data still has it.
-    pub(crate) fn take(&self, key: &K) -> bool {
-        let requested = self.request.with(|request| request.as_ref() == Some(key));
+    /// Returns whether the row `key` is the requested one, as a tracked read.
+    pub(crate) fn wants(&self, key: &K) -> bool {
+        self.request.with(|request| request.as_ref() == Some(key))
+    }
+
+    /// Spends the request if it names the row `key`, and returns whether the
+    /// row takes the focus, which it does unless the user moved it since.
+    pub(crate) fn claim(&self, key: &K) -> bool {
+        let stands = self.request.written_since_focus_move();
+        let requested = self.request.read(|request| request.as_ref() == Some(key));
         if requested {
             self.request.set(None);
         }
-        requested
+        requested && stands
+    }
+
+    /// Returns the row a pending request or reveal names.
+    pub(crate) fn pending(&self) -> Option<K> {
+        self.reveal
+            .read(Clone::clone)
+            .or_else(|| self.request.read(Clone::clone))
     }
 
     /// Drops the pending request and reveal.
@@ -610,13 +624,14 @@ impl<K: Eq + Clone + 'static> RowFocus<K> {
         }
     }
 
-    /// Drops what is pending when `contains` no longer finds its row, so a
-    /// later row that reuses the key does not inherit it.
+    /// Drops what is pending when the user moved the focus since, or when
+    /// `contains` no longer finds its row, so a later row that reuses the key
+    /// does not inherit it.
     pub(crate) fn retain(&self, contains: impl Fn(&K) -> bool) {
         let gone = |pending: &RwSignal<Option<K>>| {
             pending
                 .read(Clone::clone)
-                .is_some_and(|key| !contains(&key))
+                .is_some_and(|key| !pending.written_since_focus_move() || !contains(&key))
         };
         if gone(&self.request) || gone(&self.reveal) {
             self.cancel();

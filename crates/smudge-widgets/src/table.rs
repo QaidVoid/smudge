@@ -124,9 +124,15 @@ impl<K: Eq + Hash + Clone + 'static> TableView<K> {
     /// Returns the signal holding the key of the row the keyboard focus
     /// sits on, so the application can move the focus itself.
     ///
-    /// Each write of `Some(key)` requests the focus for that row once. The
-    /// newest write or user move wins. Writing `None` or a key no row has
-    /// drops a pending request and leaves the focus where it is.
+    /// Each write of `Some(key)` requests the focus for that row once and
+    /// scrolls the row into view, mounting it if it is far away. Later
+    /// scrolls are free to leave it. A request made before the first layout
+    /// waits for it. The newest write or user move of the focus wins. A dialog
+    /// that traps the focus keeps it, and the request ends.
+    ///
+    /// Writing `None` or a key no row has drops a pending request and leaves
+    /// the focus where it is. Removing the requested row drops the request
+    /// too, so a row added later under the same key does not take the focus.
     ///
     /// The signal keeps the last key after the focus leaves the table. That
     /// key is only a record: its row does not take the focus when it mounts
@@ -554,7 +560,12 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> RowState<T, K> {
 
     /// Acts on the application's last write of `focused`, and drops a pending
     /// request whose row is gone.
+    ///
+    /// A request made before the first layout stays pending until the list
+    /// learns its viewport. Reading the viewport here first makes a write that
+    /// cancels the request in that frame land before the list scrolls to it.
     fn settle_requests(&self) {
+        self.visible.with(|_| ());
         let rows = self.current_rows.with(|rows| Rc::clone(&rows.0));
         let wanted = self.focused.get();
         let position = |key: &K| rows.position(key, self.reveal_hint.get());
@@ -563,7 +574,8 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> RowState<T, K> {
             return;
         }
         self.cancel();
-        if let Some(key) = wanted
+        if self.focused.written_since_focus_move()
+            && let Some(key) = wanted
             && let Some(index) = position(&key)
         {
             self.reveal_hint.set(index);
@@ -571,14 +583,15 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> RowState<T, K> {
         }
     }
 
-    fn reveal(&self, source: &K, key: K, index: usize) {
+    /// Records the destination of a move from the row `source`, so a key
+    /// pressed before the next frame continues from there.
+    fn queue_from(&self, source: &K, index: usize) {
         if self.focus.reveal.read(Option::is_none)
             || self.reveal_source.borrow().as_ref() != Some(source)
         {
             *self.reveal_source.borrow_mut() = Some(source.clone());
         }
         self.reveal_hint.set(index);
-        self.focus.reveal.set(Some(key));
     }
 
     fn supersede_pending_focus(&self) {
@@ -586,7 +599,7 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> RowState<T, K> {
         let pending = if written {
             self.focused.read(Clone::clone)
         } else {
-            self.focus.reveal.read(Clone::clone)
+            self.focus.pending()
         };
         self.cancel();
         let Some(key) = pending.or_else(|| self.press_echo.read(Clone::clone)) else {
@@ -659,6 +672,8 @@ where
     let mut press_hint = index;
     let when_key = indexed.key.clone();
     let when = Rc::clone(state);
+    let claim_key = indexed.key.clone();
+    let claim = Rc::clone(state);
     let focus_key = indexed.key.clone();
     let focus = Rc::clone(state);
     let mut focus_hint = index;
@@ -673,9 +688,10 @@ where
         .accessible_row_index(index)
         .accessible_selected(move || selected_signal.with(|set| set.contains(&selected_key)))
         .focusable()
-        .focus_when(move || {
-            when.focus.take(&when_key) && when.rows().position(&when_key, index).is_some()
-        })
+        .focus_on_request(
+            move || when.focus.wants(&when_key),
+            move || claim.focus.claim(&claim_key),
+        )
         .on_focus_within(move |_| within.supersede_pending_focus())
         .on_focus(move |gained| {
             if gained {
@@ -778,7 +794,8 @@ where
                         Key::ArrowDown if index + 1 < count => index + 1,
                         Key::ArrowUp | Key::ArrowDown => {
                             cancel_if_missing();
-                            navigation.reveal(&move_key, source.clone(), index);
+                            navigation.queue_from(&move_key, index);
+                            navigation.focus.reveal.set(Some(source.clone()));
                             return Handled::Yes;
                         }
                         Key::PageUp | Key::PageDown => {
@@ -791,7 +808,8 @@ where
                             if event.key == Key::PageUp {
                                 let Some(target) = index.checked_sub(page) else {
                                     cancel_if_missing();
-                                    navigation.reveal(&move_key, source.clone(), index);
+                                    navigation.queue_from(&move_key, index);
+                                    navigation.focus.reveal.set(Some(source.clone()));
                                     return Handled::No;
                                 };
                                 target
@@ -810,8 +828,8 @@ where
                 *navigation.anchor.borrow_mut() = Some((key.clone(), target));
             }
             navigation.publish(Some(key.clone()));
-            navigation.focus.request(key.clone());
-            navigation.reveal(&move_key, key, target);
+            navigation.queue_from(&move_key, target);
+            navigation.focus.request(key);
             Handled::Yes
         })
         .children(cells)
