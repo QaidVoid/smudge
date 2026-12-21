@@ -463,3 +463,29 @@ fn a_timer_dispatched_from_an_effect_registers_under_the_timer_owner() {
     );
     assert!(!caller.needs_frame());
 }
+
+#[test]
+fn a_signal_read_only_in_a_timer_callback_reruns_the_effect_that_fired_it() {
+    let (mut caller, _) = timed(Instant::now(), || {});
+    let (callee, _) = timed(Instant::now(), || {});
+    caller.frame();
+    let (value, set_value) = signal_local(1);
+    let seen = Rc::new(Cell::new(0));
+    callee.root().with(|| {
+        let seen = Rc::clone(&seen);
+        timer::after(Duration::ZERO, move || seen.set(value.get()));
+    });
+    let runs = Rc::new(Cell::new(0));
+    let count = Rc::clone(&runs);
+    let callee = RefCell::new(callee);
+    caller.root().with(|| {
+        crate::reactive::RenderEffect::new(move || {
+            count.set(count.get() + 1);
+            callee.borrow_mut().run_due_timers();
+        });
+    });
+    assert_eq!((seen.get(), runs.get()), (1, 1));
+    set_value.set(2);
+    crate::reactive::flush();
+    assert_eq!((seen.get(), runs.get()), (1, 2));
+}

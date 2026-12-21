@@ -732,3 +732,45 @@ fn discarding_queued_messages_after_unwind_restores_the_callers_app() {
     nested.send(7).unwrap();
     assert!(caller.needs_frame());
 }
+
+#[test]
+fn a_panicking_handler_that_owns_its_owner_discards_messages_without_a_current_owner() {
+    #[derive(Debug)]
+    struct ObserveOnDrop(mpsc::Sender<bool>);
+
+    impl Drop for ObserveOnDrop {
+        fn drop(&mut self) {
+            self.0.send(Owner::current().is_some()).unwrap();
+        }
+    }
+
+    let mut app = App::new(config(), panel);
+    app.frame();
+    let caller = Owner::root();
+    let (holder, store) = slot();
+    app.configure(|_| {
+        let owner = Owner::new();
+        let mut last = Some(owner.clone());
+        owner.with(|| {
+            store(channel::channel(move |_: Option<ObserveOnDrop>| {
+                let _local = last.take();
+                panic!("delivery interrupted")
+            }));
+        });
+    });
+    let sender = stored(&holder);
+    let (observe, observed) = mpsc::channel();
+    sender.send(None).unwrap();
+    sender.send(Some(ObserveOnDrop(observe))).unwrap();
+
+    caller.with(|| {
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            app.frame();
+        }));
+        assert!(failed.is_err());
+        assert!(Owner::current().is_some());
+    });
+    assert_eq!(observed.try_iter().collect::<Vec<_>>(), [false]);
+    assert!(matches!(sender.send(None), Err(Closed { value: None })));
+    assert!(!app.needs_frame());
+}

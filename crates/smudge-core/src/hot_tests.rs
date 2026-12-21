@@ -386,6 +386,31 @@ mod hot {
     }
 
     #[test]
+    fn unwinding_a_hook_restores_the_caller_before_releasing_the_callback() {
+        let (_app, root, book) = hook_app();
+        let caller = root.child();
+        caller.with(|| crate::reactive::provide_context(42_u32));
+        let observed = Rc::new(Cell::new(None));
+        let capture = Owner::root();
+        capture.with(|| {
+            let observed = Rc::clone(&observed);
+            Owner::on_cleanup(move || observed.set(crate::reactive::use_context::<u32>()));
+        });
+        let owner = root.child();
+        owner.with(|| {
+            on_hot_patch(move || {
+                let _ = &capture;
+                panic!("hook interrupted");
+            });
+        });
+        let result = caller.with(|| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_hot_patch_hooks(&book)))
+        });
+        assert!(result.is_err());
+        assert_eq!(observed.get(), Some(42));
+    }
+
+    #[test]
     fn a_hook_of_a_cleaned_owner_does_not_run() {
         let (_app, root, book) = hook_app();
         let ran = Rc::new(Cell::new(false));

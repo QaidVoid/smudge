@@ -776,8 +776,10 @@ impl Drop for RenderEffect {
 /// discards undelivered messages, and its timers and patch hooks skip later
 /// calls. A timer or patch callback that loses its owner after its turn
 /// in a retirement sweep can hold captures until a later sweep or app
-/// teardown. Cleanup requested during another cleanup follows the ordinary
-/// [queueing rules](Owner::cleanup).
+/// teardown. A [`TimerHandle`](crate::timer::TimerHandle) that is still
+/// held retains its callback and captures past both, until it is dropped
+/// or detached. Cleanup requested during another cleanup follows the
+/// ordinary [queueing rules](Owner::cleanup).
 ///
 /// Context values are provided on an owner with [`provide_context`] and read
 /// by the owner and its descendants with [`use_context`].
