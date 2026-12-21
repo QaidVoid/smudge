@@ -130,9 +130,11 @@ The complete records remain available with the `devtools` feature through
 
 ## Access
 
-![The access tab, with its warnings and the accessibility tree](/devtools-access.png)
+![The access tab, with its warnings and the core widget semantics](/devtools-access.png)
 
-The access tab counts the warnings and the nodes, then explains each warning and how to fix it: a node that takes the focus but has no name, a node that takes a press but reports no role, and a text input with no name. Below them, the tree shows what assistive technology reads, in order, with each node's role, name and value. Press a warning or a row to see its node in the inspector.
+The access tab counts the warnings and the core widget nodes, then explains each warning and how to fix it: a node that takes the focus but has no name, a node that takes a press but reports no role, and a text input with no name. Below them, **Core widget semantics** lists the first 300 widgets that report a role, in paint order, with their role, name and value. Press a warning or a row to see its widget in the inspector.
+
+These are the semantics a platform adapter starts from, and the tab works without one. The tree a screen reader receives can hold more nodes. The desktop adapter adds nodes such as the window itself, one for each stretch of text and one for each link in a text. A paragraph with two links is therefore one row here and has two named link nodes in the adapter's tree. The added nodes have no widget of their own, so the tab neither counts nor lists them.
 
 ## Live
 

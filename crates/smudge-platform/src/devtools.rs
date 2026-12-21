@@ -109,7 +109,7 @@ pub(crate) struct Devtools {
     focus_shown: Option<FocusInfo>,
     /// The pointer state last handed to the overlay.
     pointer_shown: Option<PointerInfo>,
-    /// The accessibility tree and warnings last handed to the tab.
+    /// The core widget semantics and warnings last handed to the tab.
     access_shown: Option<(Vec<SemanticsNode>, Vec<A11yWarning>)>,
     /// When the reactive tab last sampled the app's effects, and how many
     /// times the effects created at each place had run by then.
@@ -637,8 +637,10 @@ impl Devtools {
     }
 
     /// Hands the overlay the app's focus and pointer state while their
-    /// switches are on, and the accessibility tab the app's tree and
-    /// warnings while it shows, each only when it changed.
+    /// switches are on, and the accessibility tab the app's core widget
+    /// semantics and warnings while it shows, each only when it changed.
+    /// The semantics come from the app itself, so the tab works without an
+    /// accessibility adapter and runs no projection of its own.
     ///
     /// Like [`Devtools::inspect`], it looks at the app only with `refresh`.
     pub(crate) fn observe(&mut self, app: &App, paced: bool, refresh: bool) {

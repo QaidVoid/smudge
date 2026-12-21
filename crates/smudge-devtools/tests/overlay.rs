@@ -937,3 +937,84 @@ fn the_inspector_marks_long_reports_without_expanding_every_shared_selector() {
     assert!(report.matches("shared.css:1:1").count() >= 2);
     assert!(report.ends_with("[Display limited to 64 KiB. 40 cascade steps in full report.]"));
 }
+
+#[test]
+fn access_names_the_core_semantics_it_counts_and_opens_their_widgets() {
+    use smudge_core::app::{App, AppConfig, RepaintMode};
+    use smudge_text::{Span, SpanStyle, rich_text};
+    use std::rc::Rc;
+
+    let (tools, mut inspector) = inspector();
+    let link = |text: &str| {
+        Span::new(
+            text,
+            SpanStyle {
+                link: Some(Rc::new(|| {})),
+                ..SpanStyle::default()
+            },
+        )
+    };
+    let spans = Rc::from([
+        link("Guide"),
+        Span::new(" and ", SpanStyle::default()),
+        link("reference"),
+    ]);
+    let mut app = App::new(
+        AppConfig {
+            viewport: Size {
+                width: 400.0,
+                height: 300.0,
+            },
+            scale: 1.0,
+            clear_color: smudge_core::geometry::Color::WHITE.into(),
+            repaint: RepaintMode::Damage,
+        },
+        move || {
+            panel().child(rich_text(spans)).child(
+                panel()
+                    .width(smudge_core::style::px(20.0))
+                    .height(smudge_core::style::px(20.0))
+                    .role(Role::Button)
+                    .focusable()
+                    .on_press(|| {}),
+            )
+        },
+    );
+    app.frame();
+    let nodes = app.semantics_nodes();
+    assert_eq!(nodes.len(), 2, "the paragraph and the button");
+    let warnings = app.accessibility_warnings();
+    assert_eq!(warnings.len(), 1);
+    tools.show_access(&nodes, &warnings);
+    press(&mut inspector, "Access");
+
+    let text = shown(&mut inspector);
+    assert!(
+        text.lines().any(|line| line == "2 core widget nodes"),
+        "{text}"
+    );
+    assert!(
+        text.lines().any(|line| line == "Core widget semantics"),
+        "{text}"
+    );
+    assert!(text.contains("one for each link in a text"), "{text}");
+    let panel_nodes = inspector.app().semantics_nodes();
+    let list = panel_nodes
+        .iter()
+        .find(|node| {
+            node.role == Role::List && node.label.as_deref() == Some("Core widget semantics")
+        })
+        .expect("the list is named after what it holds");
+    let rows = panel_nodes
+        .iter()
+        .filter(|node| node.role == Role::ListItem && node.parent == Some(list.id));
+    assert_eq!(rows.count(), nodes.len(), "one row for each core node");
+
+    press(&mut inspector, "= Guide and reference");
+    assert!(tools.is_inspecting());
+    assert_eq!(tools.selected(), Some(nodes[0].id));
+    press(&mut inspector, "Access");
+    press(&mut inspector, "Focusable without a name");
+    assert!(tools.is_inspecting());
+    assert_eq!(tools.selected(), Some(warnings[0].id));
+}

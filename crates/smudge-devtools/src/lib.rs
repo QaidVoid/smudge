@@ -343,14 +343,16 @@ impl Tools {
     }
 
     /// Returns whether the accessibility tab shows, so the window hands it
-    /// the app's accessibility tree and warnings.
+    /// the app's core widget semantics and warnings.
     pub fn is_auditing(&self) -> bool {
         self.expanded.get() && self.tab.get() == Tab::Access
     }
 
-    /// Takes `nodes`, the app's accessibility tree in paint order, and
+    /// Takes `nodes`, the app's core widget semantics in paint order, and
     /// `warnings`, the nodes assistive technology cannot describe well, for
-    /// the accessibility tab.
+    /// the accessibility tab. A platform adapter can add nodes that have no
+    /// widget, such as one for each link in a text, and `nodes` holds none
+    /// of those.
     pub fn show_access(&self, nodes: &[SemanticsNode], warnings: &[A11yWarning]) {
         self.access
             .set(Some(Rc::new(access::Audit::new(nodes, warnings))));
@@ -533,8 +535,9 @@ impl Tools {
 ///   its source, box model, state, bindings, matched rules, computed text and
 ///   custom properties.
 /// - Reactive lists the busiest effects, the cycles and the owner tree.
-/// - Access lists the accessibility warnings and tree, and a press on
-///   either shows its node in the inspector.
+/// - Access lists the accessibility warnings and the core widget semantics,
+///   and a press on either shows its node in the inspector. Nodes a platform
+///   adapter adds, such as one for each link in a text, are not listed.
 /// - Live shows hot reload's last steps and the theme file.
 ///
 /// ```
@@ -848,8 +851,8 @@ const TABS: [(Tab, &str, &str); 6] = [
     (
         Tab::Access,
         "Access",
-        "What assistive technology is told about the app, and what it cannot \
-         describe.",
+        "What the app's widgets report for assistive technology, and what it \
+         cannot describe.",
     ),
     (
         Tab::Live,
@@ -976,7 +979,7 @@ enum Tab {
     Inspector,
     /// The busiest effects, the cycles and the owner tree.
     Reactive,
-    /// The accessibility tree and its warnings.
+    /// The core widget semantics and their warnings.
     Access,
     /// Hot reload and the theme file.
     Live,

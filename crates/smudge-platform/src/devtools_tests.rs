@@ -1666,6 +1666,70 @@ fn the_focus_overlay_numbers_tab_stops_and_the_access_tab_warns() {
     );
 }
 
+#[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+#[test]
+fn access_counts_a_paragraph_whose_links_only_the_projection_adds() {
+    use smudge_text::{Span, SpanStyle, rich_text};
+
+    let (_, mut devtools, _) = apps(true);
+    let pressed = Rc::new(RefCell::new(Vec::new()));
+    let link = |name: &'static str| {
+        let pressed = Rc::clone(&pressed);
+        Span::new(
+            name,
+            SpanStyle {
+                link: Some(Rc::new(move || pressed.borrow_mut().push(name))),
+                ..SpanStyle::default()
+            },
+        )
+    };
+    let spans = Rc::from([
+        link("Guide"),
+        Span::new(" and ", SpanStyle::default()),
+        link("reference"),
+    ]);
+    let mut app = App::new(
+        AppConfig {
+            viewport: VIEWPORT,
+            scale: 1.0,
+            clear_color: Color::WHITE.into(),
+            repaint: RepaintMode::Damage,
+        },
+        move || rich_text(spans),
+    );
+    app.frame();
+    let core = app.semantics_nodes();
+    assert_eq!(core.len(), 1);
+    let at = overlay_text(&devtools, "Access");
+    click(&mut devtools, &mut app, at);
+    devtools.app.frame();
+    devtools.observe(&app, false, true);
+    devtools.app.frame();
+    assert!(inspector_shows(&devtools, "1 core widget node"));
+
+    let mut projection = smudge_a11y::Projection::new("Links");
+    let update = projection.update(
+        &mut app,
+        f64::from(VIEWPORT.width),
+        f64::from(VIEWPORT.height),
+        1.0,
+        true,
+    );
+    let links: Vec<_> = update
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == accesskit::Role::Link)
+        .collect();
+    let names: Vec<_> = links.iter().filter_map(|(_, node)| node.label()).collect();
+    assert_eq!(names, ["Guide", "reference"]);
+    for (id, _) in links {
+        let (owner, index) = projection.link_target(*id).expect("the link is live");
+        assert_eq!(owner, core[0].id);
+        assert!(app.press_link(owner, index));
+    }
+    assert_eq!(*pressed.borrow(), ["Guide", "reference"]);
+}
+
 #[test]
 fn a_selected_node_with_a_nan_size_lets_the_window_go_idle() {
     TextSystem::bundled_only().install();

@@ -1,5 +1,10 @@
 //! The accessibility tab: the warnings about nodes assistive technology
-//! cannot describe well, and the accessibility tree.
+//! cannot describe well, and the core widget semantics.
+//!
+//! The tab lists the semantics the app's widgets report, so each entry has a
+//! widget the inspector can show. A platform adapter builds its own tree from
+//! them and can add nodes that have no widget, such as one for each link in a
+//! text. The tab neither needs an adapter nor counts what one adds.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -21,12 +26,15 @@ use crate::{Tab, Tools};
 /// How many nodes of the tree the tab lists before it stops.
 const NODES: usize = 300;
 
-/// One node of the accessibility tree as the tab lists it.
+/// What the tree is called, on screen and to assistive technology.
+const TREE: &str = "Core widget semantics";
+
+/// One node of the core widget semantics as the tab lists it.
 #[derive(Clone, Debug)]
 struct Node {
     /// The node.
     id: WidgetId,
-    /// How deep it sits in the accessibility tree.
+    /// How deep it sits in the core widget semantics.
     depth: usize,
     /// Its role.
     role: Role,
@@ -48,8 +56,8 @@ pub(crate) struct Audit {
 }
 
 impl Audit {
-    /// Builds what the tab shows from `nodes`, the app's accessibility tree
-    /// in paint order, and `warnings`.
+    /// Builds what the tab shows from `nodes`, the app's core widget
+    /// semantics in paint order, and `warnings`.
     pub(crate) fn new(nodes: &[SemanticsNode], warnings: &[A11yWarning]) -> Audit {
         let mut depths: HashMap<WidgetId, usize> = HashMap::new();
         let mut listed = Vec::with_capacity(nodes.len().min(NODES));
@@ -165,7 +173,7 @@ fn summary(audit: &RwSignal<Option<Rc<Audit>>>) -> Element<Panel> {
             }
         }))
         .child(chip(
-            move || look::counted(nodes(), "node", "nodes"),
+            move || look::counted(nodes(), "core widget node", "core widget nodes"),
             look::MUTED,
         ))
 }
@@ -233,8 +241,9 @@ fn tree(tools: &Tools) -> Element<Panel> {
     let shown_more = more.clone();
     let tools = tools.clone();
     section(
-        "Tree",
-        "What assistive technology reads, in the order it reads it.",
+        TREE,
+        "The role, name and value each widget reports, in paint order. A platform adapter \
+         can add nodes of its own, such as one for each link in a text.",
     )
     .child(
         column()
@@ -244,7 +253,7 @@ fn tree(tools: &Tools) -> Element<Panel> {
             .child(
                 rows(count, move |index| node_row(&tools, &audit, index))
                     .role(Role::List)
-                    .accessible_label("Tree")
+                    .accessible_label(TREE)
                     .navigate_with_arrows(Direction::Column),
             )
             .child(look::when(
