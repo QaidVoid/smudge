@@ -2582,6 +2582,14 @@ impl WindowState {
         }
     }
 
+    /// Ends the press the window system took over from the app.
+    fn release_press(&mut self) {
+        #[cfg(feature = "_devtools")]
+        self.devtools.release_app_press(&mut self.app);
+        #[cfg(not(feature = "_devtools"))]
+        self.app.release_press();
+    }
+
     /// Applies the window commands the app queued since the last event.
     ///
     /// The caller runs this during the event whose handler queued the
@@ -2604,7 +2612,7 @@ impl WindowState {
             match command {
                 WindowCommand::Move => {
                     if self.window.drag_window().is_ok() {
-                        self.app.release_press();
+                        self.release_press();
                     }
                 }
                 WindowCommand::Resize(edge) => {
@@ -2613,7 +2621,7 @@ impl WindowState {
                         .drag_resize_window(resize_direction(edge))
                         .is_ok()
                     {
-                        self.app.release_press();
+                        self.release_press();
                     }
                 }
                 WindowCommand::ToggleMaximize => {

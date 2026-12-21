@@ -103,9 +103,6 @@ pub(crate) struct Devtools {
     /// What the panel showed at the last refresh: the tab, the selection
     /// and the switches its views follow.
     view: Option<View>,
-    /// Whether a primary press that picked a node is held, so its release
-    /// reaches neither side.
-    pick_held: bool,
     /// The directory "Copy as test" writes into.
     pub(crate) copy_dir: PathBuf,
     /// The focus state last handed to the overlay.
@@ -130,6 +127,13 @@ pub(crate) struct Devtools {
     /// The buttons whose press began on the app, so the pointer stays with
     /// the app until they are all released, over the panel too.
     app_buttons: Vec<PointerButton>,
+    /// The buttons whose press picked a node or ended before its release,
+    /// so that release reaches neither side. A new press of a button takes
+    /// it out.
+    ended_buttons: Vec<PointerButton>,
+    /// The button the last event pressed, or `None` when that event was no
+    /// press.
+    just_pressed: Option<PointerButton>,
     /// Whether the pointer is over the panel, as the last move found.
     over: bool,
     /// Whether keys go to the overlay, after a press on the panel and until
@@ -204,7 +208,6 @@ impl Devtools {
             desktop_theme_revision: 0,
             highlighted: None,
             view: None,
-            pick_held: false,
             copy_dir: PathBuf::from("target").join("smudge-devtools"),
             focus_shown: None,
             pointer_shown: None,
@@ -215,6 +218,8 @@ impl Devtools {
             open,
             panel_buttons: Vec::new(),
             app_buttons: Vec::new(),
+            ended_buttons: Vec::new(),
+            just_pressed: None,
             over: false,
             keys: false,
             window_focused: true,
@@ -379,8 +384,8 @@ impl Devtools {
     ///
     /// While pick mode is on and no press is held, the pointer outside the
     /// panel picks instead of reaching the app: a move highlights the node
-    /// under it, and a primary press selects that node and ends pick mode,
-    /// and its release reaches neither side.
+    /// under it, and a primary press selects that node and ends pick mode.
+    /// The release of a press made while picking reaches neither side.
     /// Over the panel, the pointer goes to the panel as usual.
     fn pick(&mut self, app: &mut App, event: &InputEvent) -> bool {
         if !self.tools.is_picking() || self.captured() || self.app_pressed() {
@@ -400,6 +405,9 @@ impl Devtools {
             self.over = false;
         }
         app.handle_event(InputEvent::PointerLeft);
+        if let InputEvent::PointerDown { button, .. } = event {
+            hold(&mut self.ended_buttons, *button);
+        }
         let node = app.node_at(position);
         match event {
             InputEvent::PointerMoved { .. } => {
@@ -414,7 +422,6 @@ impl Devtools {
             } => {
                 self.tools.select(node);
                 self.tools.stop_picking();
-                self.pick_held = true;
             }
             _ => {}
         }
@@ -734,7 +741,10 @@ impl Devtools {
     ///   caret or focus ring;
     /// - the modifiers reach both.
     ///
-    /// While it is hidden, everything goes to the app.
+    /// While it is hidden, everything goes to the app, except the release of
+    /// a press that picked a node or was held on the panel as it hid.
+    ///
+    /// The window losing its focus ends every held press on both sides.
     pub(crate) fn dispatch(&mut self, app: &mut App, event: InputEvent) -> bool {
         if let InputEvent::Key(key) = &event
             && self.toggle.matches(key)
@@ -744,6 +754,22 @@ impl Devtools {
                 return true;
             }
             return false;
+        }
+        self.just_pressed = None;
+        match &event {
+            InputEvent::PointerDown { button, .. } => {
+                self.just_pressed = Some(*button);
+                self.ended_buttons.retain(|ended| ended != button);
+            }
+            InputEvent::PointerUp { button, .. } if self.ended_buttons.contains(button) => {
+                self.ended_buttons.retain(|ended| ended != button);
+                return false;
+            }
+            InputEvent::WindowFocus(false) => {
+                self.end_panel_press();
+                self.end_app_press();
+            }
+            _ => {}
         }
         if !self.open {
             match &event {
@@ -755,15 +781,6 @@ impl Devtools {
                 _ => {}
             }
             app.handle_event(event);
-            return false;
-        }
-        if self.pick_held
-            && let InputEvent::PointerUp {
-                button: PointerButton::Primary,
-                ..
-            } = event
-        {
-            self.pick_held = false;
             return false;
         }
         if self.pick(app, &event) {
@@ -842,10 +859,11 @@ impl Devtools {
     fn show(&mut self, app: &mut App, open: bool) {
         if !open {
             let position = self.app.pointer_position();
-            for button in std::mem::take(&mut self.panel_buttons) {
+            for &button in &self.panel_buttons {
                 self.app
                     .handle_event(InputEvent::PointerUp { position, button });
             }
+            self.end_panel_press();
             if self.over {
                 self.app.handle_event(InputEvent::PointerLeft);
             }
@@ -864,8 +882,42 @@ impl Devtools {
             self.view = None;
         }
         self.open = open;
-        self.panel_buttons.clear();
         self.over = false;
+    }
+
+    /// Ends the press on `app` that the window system took over.
+    ///
+    /// Only the button that started the handoff is freed: the one just
+    /// pressed, or else the primary one, which drags, or else the one held
+    /// last. The pointer stays with the app while others are held.
+    pub(crate) fn release_app_press(&mut self, app: &mut App) {
+        app.release_press();
+        let started = self
+            .just_pressed
+            .into_iter()
+            .chain([PointerButton::Primary])
+            .find(|button| self.app_buttons.contains(button))
+            .or(self.app_buttons.last().copied());
+        if let Some(button) = started {
+            self.app_buttons.retain(|held| *held != button);
+            hold(&mut self.ended_buttons, button);
+        }
+    }
+
+    /// Frees the pointer from the buttons held on the panel, whose releases
+    /// then reach neither side.
+    fn end_panel_press(&mut self) {
+        for button in self.panel_buttons.drain(..) {
+            hold(&mut self.ended_buttons, button);
+        }
+    }
+
+    /// Frees the pointer from the buttons held on the app, whose releases
+    /// then reach neither side.
+    fn end_app_press(&mut self) {
+        for button in self.app_buttons.drain(..) {
+            hold(&mut self.ended_buttons, button);
+        }
     }
 
     /// Returns whether a press that began over the panel is held, so the

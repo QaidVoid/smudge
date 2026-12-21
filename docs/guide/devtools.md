@@ -24,7 +24,7 @@ Once the app is running, press Ctrl+Shift+D, or Cmd+Shift+D on macOS, to show an
 - `SMUDGE_DEVTOOLS=1` opens the panel when the window opens.
 - `SMUDGE_DEVTOOLS_KEY` picks another key, such as `ctrl+alt+i`: modifiers named `ctrl`, `shift`, `alt` or `cmd`, then one character, joined by `+`.
 
-The panel moves with a drag on its title bar, and **Hide** folds it to the bar. It stays inside the window. Pointer input reaches the panel only over it, and keys reach it only after you click it, so the app underneath keeps its input. The title bar shows what the app's frames cost on average, in red once that is over the budget of 60 frames a second.
+The panel moves with a drag on its title bar, and **Hide** folds it to the bar. It stays inside the window. Pointer input reaches the panel only over it, and keys reach it only after you click it, so the app underneath keeps its input. A press belongs to the side it began on until you release it. If the window loses the focus first, the press ends on both sides. If you hide the panel during a press on it, the press ends there. A release that arrives after a press ended this way reaches neither side. The title bar shows what the app's frames cost on average, in red once that is over the budget of 60 frames a second.
 
 The window draws the panel as a separate app. It keeps its own colors and
 the widget libraries' default stylesheets. Your app's sheets and the
@@ -66,7 +66,7 @@ Under **Rendering**, **Full repaint** makes the app repaint the whole window on 
 
 ![The inspector tab, with the tree and the details of a node](/devtools-inspector.png)
 
-Press **Pick** and point at the app: the node under the pointer shows its margin, border, padding and content boxes, and a click selects it without the app hearing it. The tree lists every node with its size, hidden ones muted, and pressing a row selects it too.
+Press **Pick** and point at the app: the node under the pointer shows its margin, border, padding and content boxes, and a click selects it without the app hearing it. If you hide the panel before you release that click, its release still never reaches the app. The tree lists every node with its size, hidden ones muted, and pressing a row selects it too.
 
 The details of the selected node name its widget and its accessibility role, and give the file, line and column that built it. Below them:
 

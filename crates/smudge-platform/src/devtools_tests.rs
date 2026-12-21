@@ -1811,3 +1811,233 @@ fn a_middle_drag_that_began_on_the_app_stays_with_it_over_the_panel() {
         "the drag stays with the app, and a press on the panel never reaches it"
     );
 }
+
+/// An app that fills the window and logs each step of a press it hears, and
+/// the devtools over it, open or not, both laid out.
+fn pressable(open: bool) -> (App, Devtools, Rc<RefCell<Vec<&'static str>>>) {
+    TextSystem::bundled_only().install();
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let log = |step: &'static str| {
+        let heard = Rc::clone(&heard);
+        move || heard.borrow_mut().push(step)
+    };
+    let (down, up, press, cancel) = (log("down"), log("up"), log("press"), log("cancel"));
+    let mut app = App::new(
+        AppConfig {
+            viewport: VIEWPORT,
+            scale: 1.0,
+            clear_color: Color::WHITE.into(),
+            repaint: RepaintMode::Damage,
+        },
+        move || {
+            Element::new(Panel)
+                .width(pct(100.0))
+                .height(pct(100.0))
+                .on_pointer_down(move |_| down())
+                .on_pointer_up(move |_| up())
+                .on_pointer_cancel(cancel)
+                .on_press(press)
+        },
+    );
+    app.frame();
+    let mut devtools = Devtools::with(VIEWPORT, 1.0, open, Shortcut::default());
+    devtools.app.frame();
+    (app, devtools, heard)
+}
+
+/// A press of `button` at `position`.
+fn down(position: Point, button: PointerButton) -> InputEvent {
+    InputEvent::PointerDown { position, button }
+}
+
+/// A release of `button` at `position`.
+fn up(position: Point, button: PointerButton) -> InputEvent {
+    InputEvent::PointerUp { position, button }
+}
+
+/// Clicks the button that folds the panel, and checks that the overlay alone
+/// heard the click.
+fn fold_panel(devtools: &mut Devtools, app: &mut App, heard: &RefCell<Vec<&'static str>>) {
+    let before = heard.borrow().len();
+    let hide = overlay_text(devtools, "Hide");
+    devtools.dispatch(app, down(hide, PointerButton::Primary));
+    devtools.dispatch(app, up(hide, PointerButton::Primary));
+    devtools.app.frame();
+    overlay_text(devtools, "Show");
+    assert_eq!(heard.borrow().len(), before, "the app hears no panel click");
+}
+
+/// Hides or shows the panel with its key and lays the overlay out.
+fn toggle(devtools: &mut Devtools, app: &mut App) {
+    assert!(devtools.dispatch(app, key("d", Shortcut::default().modifiers)));
+    devtools.app.frame();
+}
+
+#[test]
+fn losing_the_window_focus_frees_the_pointer_from_a_press_on_the_app() {
+    for hidden in [false, true] {
+        let (mut app, mut devtools, heard) = pressable(!hidden);
+        for button in [PointerButton::Primary, PointerButton::Middle] {
+            devtools.dispatch(&mut app, down(OFF_PANEL, button));
+        }
+        devtools.dispatch(&mut app, InputEvent::WindowFocus(false));
+        assert_eq!(*heard.borrow(), ["down", "cancel"]);
+        devtools.dispatch(&mut app, InputEvent::WindowFocus(true));
+        if hidden {
+            toggle(&mut devtools, &mut app);
+        }
+        fold_panel(&mut devtools, &mut app, &heard);
+    }
+}
+
+#[test]
+fn a_release_after_the_focus_was_lost_reaches_neither_side() {
+    for (press, release) in [(ON_BODY, OFF_PANEL), (OFF_PANEL, ON_BODY)] {
+        let (mut app, mut devtools, heard) = pressable(true);
+        devtools.dispatch(&mut app, down(press, PointerButton::Primary));
+        devtools.dispatch(&mut app, InputEvent::WindowFocus(false));
+        heard.borrow_mut().clear();
+        devtools.dispatch(&mut app, InputEvent::WindowFocus(true));
+        devtools.dispatch(&mut app, up(release, PointerButton::Primary));
+        assert!(heard.borrow().is_empty(), "{:?}", heard.borrow());
+
+        click(&mut devtools, &mut app, OFF_PANEL);
+        assert_eq!(*heard.borrow(), ["down", "press", "up"]);
+        fold_panel(&mut devtools, &mut app, &heard);
+    }
+}
+
+#[test]
+fn a_press_the_window_system_takes_over_frees_the_pointer() {
+    for late in [false, true] {
+        let (mut app, mut devtools, heard) = pressable(true);
+        devtools.dispatch(&mut app, down(OFF_PANEL, PointerButton::Primary));
+        devtools.release_app_press(&mut app);
+        assert_eq!(*heard.borrow(), ["down", "cancel"]);
+        if late {
+            devtools.dispatch(&mut app, up(ON_BODY, PointerButton::Primary));
+            assert_eq!(heard.borrow().len(), 2, "a late release reaches no side");
+        }
+        fold_panel(&mut devtools, &mut app, &heard);
+        heard.borrow_mut().clear();
+        click(&mut devtools, &mut app, OFF_PANEL);
+        assert_eq!(*heard.borrow(), ["down", "press", "up"]);
+    }
+}
+
+#[test]
+fn a_press_released_after_the_panel_hides_does_not_reach_the_app() {
+    let (mut app, mut devtools, heard) = pressable(true);
+    devtools.dispatch(&mut app, down(ON_BODY, PointerButton::Primary));
+    toggle(&mut devtools, &mut app);
+    devtools.dispatch(&mut app, up(ON_BODY, PointerButton::Primary));
+    assert!(heard.borrow().is_empty(), "{:?}", heard.borrow());
+    click(&mut devtools, &mut app, ON_BODY);
+    assert_eq!(*heard.borrow(), ["down", "press", "up"]);
+}
+
+/// The pressable app and the open devtools, with a primary press held that
+/// just picked a node of the app.
+fn picked() -> (App, Devtools, Rc<RefCell<Vec<&'static str>>>) {
+    let (mut app, mut devtools, heard) = pressable(true);
+    for label in ["Inspector", "Pick"] {
+        let at = overlay_text(&devtools, label);
+        click(&mut devtools, &mut app, at);
+        devtools.app.frame();
+    }
+    devtools.dispatch(&mut app, down(OFF_PANEL, PointerButton::Primary));
+    assert!(devtools.tools.selected().is_some());
+    assert!(heard.borrow().is_empty());
+    (app, devtools, heard)
+}
+
+#[test]
+fn the_release_of_a_pick_stays_with_it_when_the_panel_hides() {
+    let (mut app, mut devtools, heard) = picked();
+    toggle(&mut devtools, &mut app);
+    devtools.dispatch(&mut app, down(OFF_PANEL, PointerButton::Middle));
+    devtools.dispatch(&mut app, up(OFF_PANEL, PointerButton::Primary));
+    assert!(heard.borrow().is_empty(), "{:?}", heard.borrow());
+    devtools.dispatch(&mut app, up(OFF_PANEL, PointerButton::Middle));
+    toggle(&mut devtools, &mut app);
+
+    click(&mut devtools, &mut app, OFF_PANEL);
+    assert_eq!(*heard.borrow(), ["down", "press", "up"]);
+    fold_panel(&mut devtools, &mut app, &heard);
+}
+
+#[test]
+fn a_pick_whose_release_never_arrives_takes_no_later_release() {
+    for hide in [false, true] {
+        let (mut app, mut devtools, heard) = picked();
+        if hide {
+            toggle(&mut devtools, &mut app);
+        }
+        devtools.dispatch(&mut app, InputEvent::WindowFocus(false));
+        devtools.dispatch(&mut app, InputEvent::WindowFocus(true));
+        if hide {
+            toggle(&mut devtools, &mut app);
+        }
+        click(&mut devtools, &mut app, OFF_PANEL);
+        assert_eq!(*heard.borrow(), ["down", "press", "up"]);
+        fold_panel(&mut devtools, &mut app, &heard);
+    }
+}
+
+#[test]
+fn a_pick_cancelled_with_the_focus_keeps_its_late_release() {
+    let (mut app, mut devtools, heard) = picked();
+    devtools.dispatch(&mut app, InputEvent::WindowFocus(false));
+    let moved = Point { x: 600.0, y: 400.0 };
+    let released = Point { x: 650.0, y: 450.0 };
+    devtools.dispatch(&mut app, InputEvent::PointerMoved { position: moved });
+    devtools.dispatch(&mut app, up(released, PointerButton::Primary));
+    assert_eq!(app.pointer_position(), moved);
+    assert_ne!(devtools.app.pointer_position(), released);
+    assert!(heard.borrow().is_empty(), "{:?}", heard.borrow());
+}
+
+#[test]
+fn a_handoff_frees_only_the_button_that_started_it() {
+    for (held, started) in [
+        (PointerButton::Middle, PointerButton::Primary),
+        (PointerButton::Primary, PointerButton::Middle),
+    ] {
+        for blur in [false, true] {
+            let (mut app, mut devtools, _) = pressable(true);
+            devtools.dispatch(&mut app, down(OFF_PANEL, held));
+            devtools.dispatch(&mut app, down(OFF_PANEL, started));
+            devtools.release_app_press(&mut app);
+            devtools.dispatch(&mut app, up(ON_BODY, started));
+            devtools.dispatch(&mut app, InputEvent::PointerMoved { position: ON_BODY });
+            assert_eq!(
+                app.pointer_position(),
+                ON_BODY,
+                "the app keeps the pointer while {held:?} is down"
+            );
+
+            let end = if blur {
+                InputEvent::WindowFocus(false)
+            } else {
+                up(ON_BODY, held)
+            };
+            devtools.dispatch(&mut app, end);
+            devtools.dispatch(&mut app, InputEvent::PointerMoved { position: ON_PANEL });
+            assert_eq!(app.pointer_position(), ON_BODY);
+            assert_eq!(devtools.app.pointer_position(), ON_PANEL);
+        }
+    }
+}
+
+#[test]
+fn a_handoff_during_a_drag_frees_the_primary_button() {
+    let (mut app, mut devtools, _) = pressable(true);
+    devtools.dispatch(&mut app, down(OFF_PANEL, PointerButton::Primary));
+    devtools.dispatch(&mut app, down(OFF_PANEL, PointerButton::Middle));
+    let dragged = Point { x: 600.0, y: 400.0 };
+    devtools.dispatch(&mut app, InputEvent::PointerMoved { position: dragged });
+    devtools.release_app_press(&mut app);
+    devtools.dispatch(&mut app, up(ON_BODY, PointerButton::Middle));
+    devtools.dispatch(&mut app, InputEvent::PointerMoved { position: ON_PANEL });
+    assert_eq!(devtools.app.pointer_position(), ON_PANEL);
+}
