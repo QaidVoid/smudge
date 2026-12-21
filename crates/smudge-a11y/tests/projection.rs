@@ -2447,29 +2447,27 @@ impl Widget for ConditionalLabel {
     }
 }
 
+fn conditional_label(flag: impl Fn() -> bool + 'static) -> Element<ConditionalLabel> {
+    Element::new(ConditionalLabel(false)).bind((), flag, |label, enabled| {
+        label.0 = enabled;
+        smudge_core::tree::Dirty::Paint
+    })
+}
+
 fn bound_label(flag: RwSignal<bool>) -> Element<ConditionalLabel> {
     let paint = flag.clone();
-    Element::new(ConditionalLabel(false))
-        .bind(
-            (),
-            move || flag.get(),
-            |label, enabled| {
-                label.0 = enabled;
-                smudge_core::tree::Dirty::Paint
-            },
-        )
-        .child(
-            Element::new(Panel)
-                .role(Role::Button)
-                .focusable()
-                .background(move || {
-                    ColorValue::from(if paint.get() {
-                        Color::BLACK
-                    } else {
-                        Color::WHITE
-                    })
-                }),
-        )
+    conditional_label(move || flag.get()).child(
+        Element::new(Panel)
+            .role(Role::Button)
+            .focusable()
+            .background(move || {
+                ColorValue::from(if paint.get() {
+                    Color::BLACK
+                } else {
+                    Color::WHITE
+                })
+            }),
+    )
 }
 
 #[test]
@@ -2742,6 +2740,113 @@ fn repeated_bound_role_changes_preserve_the_consumer_tree() {
         check(initial_role, 1, false);
         check(initial_role, 101, false);
         check(initial_role, 1, true);
+    }
+}
+
+#[test]
+fn thousands_of_role_changes_above_a_still_child_stay_one_incremental_update() {
+    for toggles in [4_097, 4_098] {
+        let flag = RwSignal::new(false);
+        let read = flag.clone();
+        let mut app = app_with(|| {
+            Element::new(Panel).role(Role::Group).child(
+                conditional_label(move || read.get()).child(Element::new(Panel).role(Role::Button)),
+            )
+        });
+        let mut projection = Projection::new("Smudge");
+        let initial = update_after_frame(&mut app, &mut projection, true);
+        let mut retained = Tree::new(initial, true);
+        for index in 0..toggles {
+            flag.set(index % 2 == 0);
+            app.frame();
+        }
+        let delta = projection.update(&mut app, 400.0, 200.0, 2.0, false);
+        assert!(delta.tree.is_none());
+        retained.update_and_process_changes(delta, &mut Ignore);
+        assert_matches_fresh_projection(&mut app, &retained);
+    }
+}
+
+/// Mounts a group around two nested labels that start without a role, runs
+/// `change` on the inner width and the two role flags, and checks the
+/// incremental update against a fresh projection.
+fn check_nested_roles(change: impl Fn(&mut App, &RwSignal<f32>, &RwSignal<bool>, &RwSignal<bool>)) {
+    let (width, inner, outer) = (
+        RwSignal::new(20.0),
+        RwSignal::new(false),
+        RwSignal::new(false),
+    );
+    let (inner_width, inner_role, outer_role) = (width.clone(), inner.clone(), outer.clone());
+    let mut app = app_with(|| {
+        Element::new(Panel).role(Role::Group).child(
+            conditional_label(move || outer_role.get()).child(
+                conditional_label(move || inner_role.get())
+                    .width(move || px(inner_width.get()))
+                    .child(Element::new(Panel).role(Role::Button)),
+            ),
+        )
+    });
+    let mut projection = Projection::new("Smudge");
+    let initial = update_after_frame(&mut app, &mut projection, true);
+    let group = id_with_role(&initial, AccessKitRole::Group);
+    let mut retained = Tree::new(initial, true);
+    change(&mut app, &width, &inner, &outer);
+    let delta = update_after_frame(&mut app, &mut projection, false);
+    assert!(delta.tree.is_none());
+    assert!(delta.nodes.iter().any(|(id, _)| *id == group));
+    retained.update_and_process_changes(delta, &mut Ignore);
+    assert_matches_fresh_projection(&mut app, &retained);
+}
+
+#[test]
+fn a_parent_gaining_a_role_after_its_roleless_child_changed_joins_the_group() {
+    check_nested_roles(|app, width, _, outer| {
+        width.set(30.0);
+        app.frame();
+        outer.set(true);
+    });
+}
+
+#[test]
+fn nested_widgets_gaining_roles_child_first_form_one_chain() {
+    check_nested_roles(|_, _, inner, outer| {
+        inner.set(true);
+        outer.set(true);
+    });
+}
+
+#[test]
+fn a_roleless_wrapper_is_asked_for_its_role_once_when_changes_are_taken() {
+    struct Wrapper(std::rc::Rc<std::cell::Cell<usize>>);
+
+    impl Widget for Wrapper {
+        fn paint(&self, _cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {}
+
+        fn role(&self) -> Option<Role> {
+            self.0.set(self.0.get() + 1);
+            None
+        }
+    }
+
+    let queries = std::rc::Rc::new(std::cell::Cell::new(0));
+    let flag = RwSignal::new(false);
+    let read = flag.clone();
+    let mut app = app_with(|| {
+        Element::new(Panel).role(Role::Group).child(
+            Element::new(Wrapper(queries.clone())).child(conditional_label(move || read.get())),
+        )
+    });
+    let mut projection = Projection::new("Smudge");
+    update_after_frame(&mut app, &mut projection, true);
+    for toggles in [1, 101] {
+        queries.set(0);
+        for _ in 0..toggles {
+            flag.update(|on| *on = !*on);
+            app.frame();
+        }
+        assert_eq!(queries.get(), 0);
+        assert!(!app.take_a11y_changes().changed.is_empty());
+        assert_eq!(queries.get(), 1);
     }
 }
 
