@@ -78,7 +78,20 @@ The details of the selected node name its widget and its accessibility role, and
 - **Style summary** compares common layout and paint properties with their defaults.
 - **Styles** explains which rules and inline values won, including explicit values that happen to equal a default.
 
-**Copy as test** writes the selected node's subtree to `target/smudge-devtools/`: a text file in the format of `smudge-test`'s `layout_dump`, measured from the node's corner, and an image of the node's rectangle at a scale of 1. A harness as large as the node, built from the same element, dumps the same text, and draws the same image as long as nothing behind or over the node paints, such as a card's background, so a bug found by hand becomes a snapshot test.
+**Copy as test** writes two files for the selected node to `target/smudge-devtools/`, so a bug found by hand becomes a snapshot test. They cover different things:
+
+- The text file is the node's subtree alone, in the format of `smudge-test`'s `layout_dump`, measured from the node's corner. A harness as large as the node, built from the same element with the same inherited style, dumps the same text, unless its layout depends on the size of a parent.
+- The image is a crop of the whole app: the node's rectangle of the last frame, drawn at a scale of 1. It shows the node as the app composes it, not the element on its own.
+
+To draw the same image in a test, use a harness at a scale of 1, as large as the node, and give it whatever reaches those pixels in the app:
+
+- **Inherited style**: the stylesheets, the color scheme, the tokens and the text properties the node inherits.
+- **Clipping**: a scroll view or a rounded ancestor that cuts into the node.
+- **Opacity**: the opacity of every ancestor. An ancestor that paints nothing still fades the node, so a red box under a transparent parent at an opacity of 0.5 is pink on a white window.
+- **Backdrop**: the clear color and the backgrounds of ancestors, which show through wherever the node is not opaque.
+- **Overlap**: anything drawn over the node, such as a sibling or a popup.
+
+An opaque node with none of these around it matches a harness built from its element alone. If you want to test the element and not its surroundings, take the image from that harness instead of the copied one.
 
 ### Styles
 

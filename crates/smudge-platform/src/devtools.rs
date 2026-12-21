@@ -536,11 +536,17 @@ impl Devtools {
     ///
     /// The text file holds the subtree in the format of `smudge-test`'s
     /// `layout_dump`, with the rectangles measured from the node's top left
-    /// corner, and the image is the node's rectangle of the app's last frame
-    /// drawn at a scale of 1, so it also shows what ancestors paint behind
-    /// the node and what overlaps it. A harness at a scale of 1, as large as
-    /// the node and built from the same element, dumps the same text, and
-    /// draws the same image when nothing behind or over the node paints.
+    /// corner. It describes the subtree alone, so a harness as large as the
+    /// node, built from the same element with the same inherited style, dumps
+    /// the same text.
+    ///
+    /// The image is a crop of the whole app instead: the node's rectangle of
+    /// the app's last frame, drawn at a scale of 1. Everything that composes
+    /// those pixels is in it, which includes the opacity and the clips of
+    /// ancestors, what they paint behind the node, the clear color and what
+    /// overlaps the node. An ancestor changes the image with its opacity even
+    /// when it paints nothing. A harness at a scale of 1 draws the same image
+    /// only when it reproduces that composition around the element.
     ///
     /// # Errors
     ///

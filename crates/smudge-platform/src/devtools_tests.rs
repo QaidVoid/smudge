@@ -1428,6 +1428,41 @@ fn picking_a_button_selects_it_and_names_where_it_was_built() {
     assert!(label.type_name.ends_with("Label"), "{}", label.type_name);
 }
 
+/// Presses "Copy as test" with `id` selected, and returns the text and the
+/// image it writes.
+fn copied(app: &mut App, id: smudge_core::tree::WidgetId) -> (String, Vec<u8>) {
+    let mut devtools = Devtools::with(app, VIEWPORT, 1.0, true, Shortcut::default());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    devtools.copy_dir =
+        std::env::temp_dir().join(format!("smudge-copy-{}-{nanos}", std::process::id()));
+    devtools.app.frame();
+    let at = overlay_text(&devtools, "Inspector");
+    click(&mut devtools, app, at);
+    devtools.app.frame();
+    devtools.tools.select(Some(id));
+    devtools.inspect(app, false, true);
+    devtools.app.frame();
+    let at = overlay_text(&devtools, "Copy as test");
+    click(&mut devtools, app, at);
+    devtools.inspect(app, false, true);
+    devtools.app.frame();
+
+    let dump = std::fs::read_to_string(devtools.copy_dir.join("panel-1.txt"))
+        .expect("the dump is written");
+    let png = std::fs::read(devtools.copy_dir.join("panel-1.png")).expect("the image is written");
+    let _ = std::fs::remove_dir_all(&devtools.copy_dir);
+    let wrote = devtools
+        .app
+        .semantics_nodes()
+        .into_iter()
+        .filter_map(|node| node.value)
+        .any(|text| text.starts_with("Wrote ") && text.contains("panel-1.png"));
+    assert!(wrote, "the panel names the files");
+    (dump, png)
+}
+
 #[test]
 fn copy_as_test_writes_what_a_harness_of_the_node_draws() {
     TextSystem::bundled_only().install();
@@ -1441,39 +1476,12 @@ fn copy_as_test_writes_what_a_harness_of_the_node_draws() {
         || beside_panel(smudge_widgets::button("Save")),
     );
     app.frame();
-    let mut devtools = Devtools::with(&mut app, VIEWPORT, 1.0, true, Shortcut::default());
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_nanos());
-    devtools.copy_dir =
-        std::env::temp_dir().join(format!("smudge-copy-{}-{nanos}", std::process::id()));
-    devtools.app.frame();
-    let at = overlay_text(&devtools, "Inspector");
-    click(&mut devtools, &mut app, at);
-    devtools.app.frame();
     let save = app
         .semantics_nodes()
         .into_iter()
         .find(|node| node.role == smudge_core::semantics::Role::Button)
         .expect("the app shows its button");
-    devtools.tools.select(Some(save.id));
-    devtools.inspect(&app, false, true);
-    devtools.app.frame();
-    let at = overlay_text(&devtools, "Copy as test");
-    click(&mut devtools, &mut app, at);
-    devtools.inspect(&app, false, true);
-    devtools.app.frame();
-
-    let dump = std::fs::read_to_string(devtools.copy_dir.join("panel-1.txt"))
-        .expect("the dump is written");
-    let png = std::fs::read(devtools.copy_dir.join("panel-1.png")).expect("the image is written");
-    let wrote = devtools
-        .app
-        .semantics_nodes()
-        .into_iter()
-        .filter_map(|node| node.value)
-        .any(|text| text.starts_with("Wrote ") && text.contains("panel-1.png"));
-    assert!(wrote, "the panel names the files");
+    let (dump, png) = copied(&mut app, save.id);
 
     let size = save.bounds;
     let mut harness = smudge_test::Harness::new(size.width(), size.height(), 1.0, || {
@@ -1482,7 +1490,49 @@ fn copy_as_test_writes_what_a_harness_of_the_node_draws() {
     harness.frame();
     assert_eq!(harness.layout_dump(), dump);
     assert!(harness.png() == png, "the image matches the harness's");
-    let _ = std::fs::remove_dir_all(&devtools.copy_dir);
+}
+
+#[test]
+fn a_copied_image_keeps_the_opacity_of_an_ancestor_that_paints_nothing() {
+    let child = || {
+        Element::new(Panel)
+            .width(px(40.0))
+            .height(px(20.0))
+            .background(Color::rgb(255, 0, 0))
+    };
+    for opacity in [0.5, 1.0] {
+        TextSystem::bundled_only().install();
+        let mut app = App::new(
+            AppConfig {
+                viewport: VIEWPORT,
+                scale: 1.0,
+                clear_color: Color::WHITE.into(),
+                repaint: RepaintMode::Damage,
+            },
+            || beside_panel(Element::new(Panel).opacity(opacity).child(child())),
+        );
+        app.frame();
+        let id = app
+            .node_at(Point { x: 680.0, y: 310.0 })
+            .expect("the child is there");
+        let (dump, png) = copied(&mut app, id);
+
+        let mut composed = smudge_test::Harness::new(40.0, 20.0, 1.0, || {
+            Element::new(Panel).opacity(opacity).child(child())
+        });
+        composed.frame();
+        let mut isolated = smudge_test::Harness::new(40.0, 20.0, 1.0, child);
+        isolated.frame();
+        assert_eq!(isolated.layout_dump(), dump, "the text is the child alone");
+        assert!(composed.png() == png, "the image is the composed child");
+        assert_eq!(isolated.pixel(20, 10), Some([255, 0, 0, 255]));
+        assert_eq!(isolated.png() == png, opacity == 1.0);
+        if opacity < 1.0 {
+            let pixel = composed.pixel(20, 10).expect("the center is inside");
+            assert_eq!(pixel[0], 255);
+            assert!(pixel[1].abs_diff(128) <= 1 && pixel[1] == pixel[2]);
+        }
+    }
 }
 
 #[test]
