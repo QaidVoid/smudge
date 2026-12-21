@@ -509,7 +509,7 @@ let composer = column()
 
 `.highlights(...)` takes a `Fn(&str) -> Vec<(Range<usize>, ColorValue)>` callback and colors the returned byte ranges whenever the displayed text changes. Here it colors slash commands with the theme's accent token. Ranges may arrive in any order, and later ranges win overlaps. Both ends clamp to the text length and down to UTF-8 character boundaries. Empty or reversed ranges color nothing. A glyph cluster, including a ligature, takes the last intersecting range's color as a whole and is painted only once. These colors affect painting only, not text size or layout, and a theme switch repaints token colors without laying text out again.
 
-During input-method composition, selection offsets and highlight ranges include the displayed preedit text, which is not yet in the value signal. An external selection write cancels composition before applying its offsets to the committed text. The completion handler uses `get(..caret)` so an offset not valid in the committed value does not panic.
+During input-method composition, selection offsets and highlight ranges include the displayed preedit text, which is not yet in the value signal. An external selection write cancels composition before applying its offsets to the committed text. This includes a write that repeats the range the signal already holds, while the updates the area publishes itself leave the composition running. The completion handler uses `get(..caret)` so an offset not valid in the committed value does not panic.
 
 ### Area keys
 

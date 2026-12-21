@@ -39,10 +39,15 @@ use crate::style::TextStyle;
 use crate::system::TextSystem;
 use crate::{CaretRange, Editor, TextDocument};
 
-/// The application's selection signal and the last range synchronized with it.
+/// The application's selection signal and what the area last synchronized
+/// with it.
 struct SelectionBinding {
     signal: RwSignal<CaretRange>,
+    /// The last range the area read or published.
     synchronized: Option<CaretRange>,
+    /// The signal's write revision at that range, which tells an application
+    /// write that repeats the range from the area's own.
+    revision: Option<u32>,
 }
 
 /// A callback that colors byte ranges without changing text layout.
@@ -575,7 +580,8 @@ pub trait TextAreaExt: Sized {
     /// find the token, then write the new value and its new selection from the
     /// same handler. Writes before a flush merge without a batching call.
     /// During composition offsets include the displayed preedit. An external
-    /// selection write ends composition before applying its offsets.
+    /// selection write ends composition before applying its offsets, even when
+    /// it repeats the range the signal already holds.
     ///
     /// ```
     /// use smudge_core::reactive::{RwSignal, prelude::*};
@@ -662,6 +668,7 @@ impl TextAreaExt for Element<TextArea> {
             *area.selection.borrow_mut() = Some(SelectionBinding {
                 signal,
                 synchronized: None,
+                revision: None,
             });
             Dirty::Clean
         })
@@ -704,13 +711,18 @@ fn synchronize(area: &mut TextArea, (): ()) -> Dirty {
     }
     if let Some(binding) = area.selection.borrow_mut().as_mut() {
         let requested = binding.signal.read(|range| *range);
-        if replaced || binding.synchronized != Some(requested) {
+        let revision = binding.signal.write_revision();
+        let repeated =
+            revision.is_some() && revision != binding.revision && area.chrome.editor.is_composing();
+        if replaced || binding.synchronized != Some(requested) || repeated {
             area.chrome.editor.set_caret_range(requested);
             area.chrome.follow_caret.set(true);
         }
         let actual = area.chrome.editor.caret_range();
         binding.synchronized = Some(actual);
+        binding.revision = revision;
         if requested != actual {
+            binding.revision = revision.map(|revision| revision.wrapping_add(1));
             binding.signal.set(actual);
         }
     }

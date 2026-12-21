@@ -654,6 +654,216 @@ fn selection_binding_preserves_preedit_until_an_external_move() {
 }
 
 #[test]
+fn a_repeated_external_selection_write_ends_composition_once() {
+    use crate::{CaretRange, TextDocument, text_area_document};
+
+    TextSystem::bundled_only().install();
+    let value = RwSignal::new(String::from("ab"));
+    let document = RwSignal::new(TextDocument::from("ab"));
+    for bind_document in [false, true] {
+        let selection = RwSignal::new(CaretRange::at(1));
+        let mut harness = Harness::new(240.0, 120.0, 1.0, || {
+            if bind_document {
+                text_area_document(document.clone())
+            } else {
+                text_area(value.clone())
+            }
+            .selection(selection.clone())
+            .autofocus()
+        });
+        let glyphs = |harness: &mut Harness| {
+            area_glyphs(harness)
+                .iter()
+                .map(|run| run.glyphs.len())
+                .sum::<usize>()
+        };
+        harness.frame();
+        harness.event(InputEvent::ImePreedit {
+            text: String::from("候"),
+            cursor: Some((3, 3)),
+        });
+        harness.frame();
+        assert_eq!(selection.get(), CaretRange::at(4));
+        let published = selection.write_revision().unwrap();
+        for _ in 0..3 {
+            harness.frame();
+        }
+        assert_eq!(selection.write_revision(), Some(published));
+        assert_eq!(glyphs(&mut harness), 3, "the preedit still shows");
+
+        selection.set(CaretRange::at(4));
+        harness.frame();
+        assert_eq!(
+            selection.get(),
+            CaretRange::with_affinity(2, 2, smudge_core::semantics::TextAffinity::Upstream)
+        );
+        assert_eq!(glyphs(&mut harness), 2, "the preedit is gone");
+        for _ in 0..3 {
+            harness.frame();
+        }
+        assert_eq!(
+            selection.write_revision(),
+            Some(published + 2),
+            "one request and one correction"
+        );
+        harness.type_text("Q");
+        harness.frame();
+        if bind_document {
+            assert_eq!(document.get().to_string(), "abQ");
+        } else {
+            assert_eq!(value.get(), "abQ");
+        }
+    }
+}
+
+#[test]
+fn repeating_the_published_selection_while_typing_keeps_one_undo_step() {
+    TextSystem::bundled_only().install();
+    let value = RwSignal::new(String::new());
+    let selection = RwSignal::new(crate::CaretRange::at(0));
+    let mut harness = Harness::new(240.0, 120.0, 1.0, || {
+        text_area(value.clone())
+            .selection(selection.clone())
+            .autofocus()
+    });
+    harness.frame();
+    for letter in ["a", "b"] {
+        harness.type_text(letter);
+        harness.frame();
+        selection.set(selection.get());
+        harness.frame();
+    }
+    assert_eq!(value.get(), "ab");
+    harness.press_key_with(
+        Key::Character(String::from("z")),
+        Modifiers {
+            control: cfg!(not(target_os = "macos")),
+            meta: cfg!(target_os = "macos"),
+            ..Modifiers::default()
+        },
+    );
+    harness.frame();
+    assert_eq!(value.get(), "");
+}
+
+#[test]
+fn a_disposed_selection_signal_leaves_composition_running() {
+    use smudge_core::reactive::Owner;
+    TextSystem::bundled_only().install();
+    let value = RwSignal::new(String::from("ab"));
+    let owner = Owner::root();
+    let selection = owner.with(|| RwSignal::new(crate::CaretRange::at(1)));
+    let mut harness = Harness::new(240.0, 120.0, 1.0, || {
+        text_area(value.clone())
+            .selection(selection.clone())
+            .autofocus()
+    });
+    harness.frame();
+    let compose = |harness: &mut Harness, text: &str| {
+        harness.event(InputEvent::ImePreedit {
+            text: String::from(text),
+            cursor: Some((1, 1)),
+        });
+        harness.frame();
+        area_glyphs(harness)
+            .iter()
+            .map(|run| run.glyphs.len())
+            .sum::<usize>()
+    };
+    assert_eq!(compose(&mut harness, "x"), 3);
+    owner.cleanup();
+    assert_eq!(compose(&mut harness, "y"), 3);
+}
+
+#[test]
+fn a_selection_write_made_while_the_area_publishes_ends_composition() {
+    use smudge_core::reactive::{self, Owner, RenderEffect};
+    TextSystem::bundled_only().install();
+    let value = RwSignal::new(String::from("ab"));
+    let selection = RwSignal::new(crate::CaretRange::at(1));
+    let mut harness = Harness::new(240.0, 120.0, 1.0, || {
+        text_area(value.clone())
+            .selection(selection.clone())
+            .autofocus()
+    });
+    harness.frame();
+    let armed = Rc::new(Cell::new(true));
+    let owner = Owner::root();
+    owner.set_wake_callback({
+        let (armed, selection) = (Rc::clone(&armed), selection.clone());
+        move || {
+            if armed.replace(false) {
+                selection.set(selection.read(|range| *range));
+            }
+        }
+    });
+    let _reader = owner.with(|| {
+        let selection = selection.clone();
+        RenderEffect::new(move || selection.get())
+    });
+    reactive::flush();
+    harness.event(InputEvent::ImePreedit {
+        text: String::from("候"),
+        cursor: Some((3, 3)),
+    });
+    harness.frame();
+    harness.frame();
+    assert!(!armed.get());
+    assert_eq!(selection.get().caret, 2);
+}
+
+#[test]
+fn composition_selection_requests_clamp_to_new_text_in_either_write_order() {
+    use crate::{CaretRange, TextDocument, text_area_document};
+
+    TextSystem::bundled_only().install();
+    for (bind_document, selection_first) in
+        [(false, false), (false, true), (true, false), (true, true)]
+    {
+        for (request, expected) in [
+            (CaretRange::at(4), CaretRange::at(2)),
+            (CaretRange::new(4, 1), CaretRange::new(2, 0)),
+        ] {
+            let value = RwSignal::new(String::from("ab"));
+            let document = RwSignal::new(TextDocument::from("ab"));
+            let selection = RwSignal::new(CaretRange::at(1));
+            let mut harness = Harness::new(240.0, 120.0, 1.0, || {
+                if bind_document {
+                    text_area_document(document.clone())
+                } else {
+                    text_area(value.clone())
+                }
+                .selection(selection.clone())
+                .autofocus()
+            });
+            harness.frame();
+            harness.event(InputEvent::ImePreedit {
+                text: String::from("候"),
+                cursor: Some((3, 3)),
+            });
+            harness.frame();
+            assert_eq!(selection.get(), CaretRange::at(4));
+            if selection_first {
+                selection.set(request);
+            }
+            if bind_document {
+                document.set(TextDocument::from("é候"));
+            } else {
+                value.set(String::from("é候"));
+            }
+            if !selection_first {
+                selection.set(request);
+            }
+            harness.frame();
+            assert_eq!(selection.get(), expected);
+            let settled = selection.write_revision();
+            harness.frame();
+            assert_eq!(selection.write_revision(), settled);
+        }
+    }
+}
+
+#[test]
 fn highlights_follow_byte_offsets_when_an_earlier_paragraph_grows() {
     use smudge_core::geometry::Color;
     TextSystem::bundled_only().install();
