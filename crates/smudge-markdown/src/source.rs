@@ -332,10 +332,11 @@ impl MarkdownSource {
         paths: &[Vec<Leaf>],
         notes: &Footnotes,
     ) -> SelectionKeys<Leaf> {
-        let mut all: Vec<Leaf> = paths
+        let body = paths
             .iter()
             .flat_map(|leaves| leaves.iter().cloned())
             .collect();
+        let mut tail = Vec::new();
         for note in &notes.notes {
             let (start, path) = &note.definition;
             if let Some(index) = document.index_of(*start) {
@@ -346,12 +347,12 @@ impl MarkdownSource {
                         children,
                         &mut path.to_vec(),
                         false,
-                        &mut |leaf, _| all.push(leaf),
+                        &mut |leaf, _| tail.push(leaf),
                     );
                 }
             }
         }
-        SelectionKeys::new(all)
+        SelectionKeys::new(body).with_tail(tail)
     }
 
     fn update_math_rows(

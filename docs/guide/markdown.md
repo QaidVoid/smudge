@@ -375,7 +375,7 @@ in its body counts once that definition is reachable from ordinary text,
 including through other visible notes. A cycle of notes stays hidden until
 a visible reference reaches it.
 Selecting and copying the whole document gives the footnotes last, as they
-show.
+show, even while a code block above them is still streaming.
 
 ```rust
 use smudge::markdown::{MarkdownOptions, MarkdownSource, markdown};

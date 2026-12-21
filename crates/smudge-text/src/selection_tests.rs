@@ -327,6 +327,53 @@ fn replacing_or_shortening_a_snapshot_carries_then_clears_the_selection() {
 }
 
 #[test]
+fn keys_appended_before_a_tail_are_indexed_alone_and_join_the_selection() {
+    use smudge_core::reactive::prelude::*;
+
+    let mut fixture = AppendingScope::new(Vec::new());
+    fixture
+        .keys
+        .set(super::SelectionKeys::new((0..1000).collect()).with_tail(vec![5000, 5001]));
+    fixture.harness.settle();
+    fixture.scope.select_all();
+    super::KEYS_INDEXED.set(0);
+    fixture.keys.update(|keys| keys.extend([1000]));
+    fixture.harness.settle();
+    assert_eq!(super::KEYS_INDEXED.get(), 1);
+    assert_eq!(*fixture.scope.anchor.borrow(), Some(end(0, 0)));
+    assert_eq!(*fixture.scope.focus.borrow(), Some(end(5001, 4)));
+    let text = fixture
+        .scope
+        .selected_text()
+        .expect("everything is selected");
+    assert!(text.ends_with("\n999\n1000\n5000\n5001"));
+    fixture.scope.move_focus(super::Step::Left);
+    *fixture.scope.focus.borrow_mut() = Some(end(1000, 4));
+    fixture.scope.move_focus(super::Step::Right);
+    assert_eq!(*fixture.scope.focus.borrow(), Some(end(5000, 0)));
+    fixture.scope.move_focus(super::Step::Left);
+    assert_eq!(*fixture.scope.focus.borrow(), Some(end(1000, 4)));
+}
+
+#[test]
+fn replacing_the_tail_carries_the_end_of_a_selection_inside_it() {
+    use smudge_core::reactive::prelude::*;
+
+    let mut fixture = AppendingScope::new(Vec::new());
+    let keys = super::SelectionKeys::new(vec![0, 1]).with_tail(vec![8, 9]);
+    fixture.keys.set(keys.clone());
+    fixture.harness.settle();
+    fixture.scope.select_all();
+    fixture.keys.set(keys.clone().with_tail(vec![7, 8]));
+    fixture.harness.settle();
+    assert_eq!(*fixture.scope.focus.borrow(), Some(end(8, usize::MAX)));
+    assert_eq!(fixture.scope.selected_text().as_deref(), Some("0\n1\n7\n8"));
+    fixture.keys.set(keys.with_tail(Vec::new()));
+    fixture.harness.settle();
+    assert_eq!(*fixture.scope.focus.borrow(), Some(end(1, usize::MAX)));
+}
+
+#[test]
 fn appending_from_a_lazy_snapshot_iterator_keeps_reads_available() {
     let mut keys = super::SelectionKeys::new(vec![10, 20]);
     let snapshot = keys.clone();

@@ -607,6 +607,60 @@ fn appended_note_paragraphs_copy_before_and_after_clear() {
 }
 
 #[test]
+fn streamed_code_lines_copy_before_the_notes() {
+    let chunks = [
+        ("A[^n].\n\n[^n]: Note.\n\nAfter.\n~~~\none\n", "one"),
+        ("two\n", "one\ntwo"),
+        ("\nthr", "one\ntwo\n\nthr"),
+        ("ee\n~", "one\ntwo\n\nthree\n~"),
+        ("~~\n", "one\ntwo\n\nthree"),
+        ("\nEnd.\n", "one\ntwo\n\nthree\nEnd."),
+    ];
+    let source = MarkdownSource::new();
+    let mut views = [
+        view_of(&source, 400.0, 600.0),
+        view_with(&source, 400.0, 600.0, true, false),
+        view_with(&source, 400.0, 60.0, false, false),
+    ];
+    for _ in 0..2 {
+        let mut text = String::new();
+        for (chunk, code) in chunks {
+            source.push(chunk);
+            text.push_str(chunk);
+            let expected = format!("A¹.\nAfter.\n{code}\nNote.");
+            for view in &mut views {
+                assert_eq!(copy_from(view, "A¹."), expected);
+            }
+            let whole = MarkdownSource::new();
+            whole.push(&text);
+            assert_eq!(
+                copy_from(&mut view_of(&whole, 400.0, 600.0), "A¹."),
+                expected
+            );
+        }
+        source.clear();
+    }
+}
+
+#[test]
+fn a_selection_into_the_notes_keeps_its_end_while_code_streams_above() {
+    let source = MarkdownSource::new();
+    source.push("A[^n].\n\n[^n]: Note.\n\n~~~\none\n");
+    let mut view = view_of(&source, 400.0, 600.0);
+    assert_eq!(copy_from(&mut view, "A¹."), "A¹.\none\nNote.");
+    source.push("two\n");
+    view.0.settle();
+    command_key(&mut view.0, "c");
+    assert_eq!(view.1.get().as_deref(), Some("A¹.\none\ntwo\nNote."));
+    source.clear();
+    source.push("B[^n].\n\n[^n]: Next.\n");
+    view.0.settle();
+    command_key(&mut view.0, "c");
+    assert_eq!(view.1.get().as_deref(), Some("A¹.\none\ntwo\nNote."));
+    assert_eq!(copy_from(&mut view, "B¹."), "B¹.\nNext.");
+}
+
+#[test]
 fn virtual_views_copy_offscreen_notes_and_reveal_a_reference_inside_a_note() {
     const HEIGHT: f32 = 120.0;
     let source = MarkdownSource::new();

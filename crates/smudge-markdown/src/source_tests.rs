@@ -47,6 +47,32 @@ fn appending_to_a_thousand_line_code_block_builds_only_new_leaves() {
 }
 
 #[test]
+fn appending_code_before_notes_builds_only_new_leaves_in_each_order() {
+    for text in ["$x[^b]$ A[^n].", "A[^n]."] {
+        let source = MarkdownSource::new();
+        source.parse_math();
+        source.push(&format!(
+            "{text}\n\n[^n]: Note.\n\n[^b]: Other.\n\n~~~\n{}",
+            "line\n".repeat(1_000)
+        ));
+        let built = source.shared.leaf_builds.get();
+        source.push("one\n");
+        source.push("two\n");
+        assert_eq!(source.shared.leaf_builds.get() - built, 2);
+        for math in [false, true] {
+            let leaves = source.leaves(math).to_vec();
+            let shown: Vec<_> = leaves[1_000..]
+                .iter()
+                .map(|leaf| source.leaf_text_in(leaf, math))
+                .collect();
+            let notes = source.footnotes(math).with(|notes| notes.notes.len());
+            assert_eq!(shown[..3], ["line", "one", "two"]);
+            assert_eq!(shown.len(), 3 + notes);
+        }
+    }
+}
+
+#[test]
 fn block_text_uses_the_numbers_first_shown_in_each_interpretation() {
     let source = MarkdownSource::new();
     source.parse_math();
