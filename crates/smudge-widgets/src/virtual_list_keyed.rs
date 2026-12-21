@@ -15,9 +15,10 @@
 //! anchor, the list recomputes its scroll offset from the anchor, so the
 //! content in view does not jump.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
+use std::ops::Deref;
 use std::rc::Rc;
 
 use smudge_core::element::{Element, IntoElement, Value, for_each};
@@ -530,6 +531,58 @@ pub fn virtual_column_keyed_revealing<
     keyed(items, key, estimate, row, false, None, Some(reveal))
 }
 
+/// A memo that lives as long as the view it belongs to.
+///
+/// The current owner takes the memo at once. Without one, the first read
+/// creates it. The view makes that read while it mounts, so the memo belongs
+/// to a mounted node and computes inside its app.
+pub(crate) struct ViewMemo<T> {
+    memo: OnceCell<Memo<T>>,
+    compute: Rc<dyn Fn() -> T>,
+}
+
+impl<T: PartialEq + 'static> ViewMemo<T> {
+    pub(crate) fn new(compute: impl Fn() -> T + 'static) -> Rc<Self> {
+        let view = Rc::new(Self {
+            memo: OnceCell::new(),
+            compute: Rc::new(compute),
+        });
+        if Owner::current().is_some() {
+            view.read(|_| ());
+        }
+        view
+    }
+}
+
+impl<T: PartialEq + 'static> Deref for ViewMemo<T> {
+    type Target = Memo<T>;
+
+    fn deref(&self) -> &Memo<T> {
+        self.memo.get_or_init(|| {
+            let compute = Rc::clone(&self.compute);
+            Memo::new(move || compute())
+        })
+    }
+}
+
+/// Runs `run` as an effect that lives as long as the view it belongs to.
+///
+/// The current owner takes the effect at once. Without one, the effect starts
+/// on the first call of the returned closure. The view calls it from one of
+/// its bindings, so the mounted node owns the effect and wakes its app.
+pub(crate) fn view_effect(run: impl FnMut() + 'static) -> impl Fn() + 'static {
+    let waiting = RefCell::new(Some(run));
+    let start = move || {
+        if let Some(run) = waiting.take() {
+            RenderEffect::new(run);
+        }
+    };
+    if Owner::current().is_some() {
+        start();
+    }
+    start
+}
+
 /// Builds a keyed virtual column, reported as a list with its items when
 /// `list` holds.
 #[track_caller]
@@ -549,7 +602,7 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
 ) -> Element<ScrollView> {
     let height = estimate.into();
     let items = smudge_core::hot::wrap(items);
-    let current_items = Memo::new(move || Snapshot(items()));
+    let current_items = ViewMemo::new(move || Snapshot(items()));
     let key = Rc::new(smudge_core::hot::wrap1_ref(key));
     let row = Rc::new(smudge_core::hot::wrap1_ref(row));
 
@@ -600,7 +653,7 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
     // anchor steady, and re-aims the window. A scroll reaches it through the
     // offset; an edit and a measurement reach it through the signals they
     // write.
-    {
+    let reconcile = {
         let state = Rc::clone(&state);
         let current_items = current_items.clone();
         let key = Rc::clone(&key);
@@ -619,7 +672,7 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
         // are the very ones the old list last saw.
         let first_run = std::cell::Cell::new(true);
         let resizing = std::cell::Cell::new(None::<(K, f32, f32)>);
-        RenderEffect::new(move || {
+        view_effect(move || {
             let estimate = match &height {
                 Value::Static(value) => valid_height(*value),
                 Value::Dynamic(read) => read(),
@@ -948,8 +1001,8 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
             if lead.read(|value| *value != next_lead) {
                 lead.set(next_lead);
             }
-        });
-    }
+        })
+    };
 
     // The rows are keyed by the item key, so a row survives an edit that
     // keeps it in the window. They flow edge to edge in window order, and
@@ -960,7 +1013,10 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
         let window = window.clone();
         let row = Rc::clone(&row);
         for_each(
-            move || window.get(),
+            move || {
+                reconcile();
+                window.get()
+            },
             |item_key| item_key.clone(),
             move |item_key| {
                 let content = {

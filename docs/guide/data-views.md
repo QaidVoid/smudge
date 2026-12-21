@@ -158,3 +158,7 @@ When restoring saved widths, write them in column order. Missing widths use the 
 A press selects its row. With `.multiple(true)`, Ctrl or Cmd toggles one row, and Shift adds the rows between the anchor and the target. A row press or an arrow, page, Home or End move without Shift anchors its destination. Space sets it at the row it toggles. The anchor follows its row's key when the application reorders the table. If that key is gone, a Shift press or move starts a new range at its target. Without multiple selection, choosing a row replaces the selection.
 
 Up and Down walk the current row order without wrapping. Page Up and Page Down move by a page, Home and End go to the ends, and Space toggles the focused row. The whole table is one Tab stop. Keyboard moves reveal their destination if it is outside the viewport.
+
+## Building a view before the app
+
+A tree or a table does not have to be built inside the app's build closure. One built before `App::new` starts following its data when the app mounts it, and behaves as if the closure had built it. The app that mounts the view owns it from then on. Removing the view stops its updates and releases what its callbacks captured. The keyed lists do not make this promise, so build those inside the app.

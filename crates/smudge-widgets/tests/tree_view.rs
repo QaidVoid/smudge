@@ -8,12 +8,13 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use smudge_core::geometry::Point;
+use smudge_core::geometry::{Point, Size};
 use smudge_core::input::{InputEvent, Key};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::style::{Align, px};
 use smudge_core::widget::panel;
+use smudge_core::window;
 use smudge_test::Harness;
 use smudge_text::{TextSystem, label};
 
@@ -557,4 +558,84 @@ fn rtl_tree_arrows_enter_and_leave_a_branch() {
     harness.press_key(Key::ArrowRight);
     harness.settle();
     assert_eq!(row_names(&mut harness), ["Alpha", "Beta"]);
+}
+
+#[test]
+fn a_prebuilt_tree_mounts_its_rows_and_unfolds() {
+    TextSystem::bundled_only().install();
+    let roots = RwSignal::new(model());
+    let asks = Rc::new(Cell::new(0));
+    let captured = Rc::new(());
+    let retained = Rc::downgrade(&captured);
+    let view = tree_view(
+        {
+            let roots = roots.clone();
+            move || roots.get()
+        },
+        {
+            let asks = Rc::clone(&asks);
+            move |node: &Node| {
+                asks.set(asks.get() + 1);
+                Rc::from(node.children.as_slice())
+            }
+        },
+        |node| node.id,
+        24.0,
+        move |node, _| {
+            let _ = &captured;
+            label(node.name)
+        },
+    )
+    .height(px(200.0));
+    let expanded = view.expanded();
+    let mut harness = Harness::new(300.0, 220.0, 1.0, move || view);
+    harness.settle();
+    assert_eq!(row_names(&mut harness), ["Alpha", "Beta"]);
+    assert_eq!(asks.get(), 0);
+
+    expanded.set(HashSet::from([1]));
+    harness.settle();
+    assert_eq!(
+        row_names(&mut harness),
+        ["Alpha", "Alpha one", "Alpha two", "Beta"]
+    );
+    assert_eq!(asks.get(), 1);
+
+    expanded.set(HashSet::new());
+    harness.settle();
+    assert_eq!(row_names(&mut harness), ["Alpha", "Beta"]);
+
+    roots.set(Rc::from(&model()[1..]));
+    harness.settle();
+    assert_eq!(row_names(&mut harness), ["Beta"]);
+
+    drop(harness);
+    assert!(retained.upgrade().is_none());
+}
+
+#[test]
+fn a_prebuilt_tree_reads_its_roots_inside_the_app_that_mounts_it() {
+    TextSystem::bundled_only().install();
+    let captured = Rc::new(());
+    let retained = Rc::downgrade(&captured);
+    let view = tree_view(
+        move || {
+            let _ = &captured;
+            Rc::from(&model()[..window::scale() as usize - 1])
+        },
+        |node: &Node| Rc::from(node.children.as_slice()),
+        |node| node.id,
+        24.0,
+        |node, _| label(node.name),
+    )
+    .height(px(200.0));
+    let mut harness = Harness::new(300.0, 220.0, 2.0, move || view);
+    harness.settle();
+    assert_eq!(row_names(&mut harness), ["Alpha"]);
+    harness.app().set_viewport(Size::new(300.0, 220.0), 3.0);
+    harness.settle();
+    assert_eq!(row_names(&mut harness), ["Alpha", "Beta"]);
+
+    drop(harness);
+    assert!(retained.upgrade().is_none());
 }

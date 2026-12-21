@@ -12,7 +12,7 @@ use crate::canvas::{Canvas, canvas};
 use crate::containers::row;
 use crate::scroll::{ScrollAxis, ScrollExt, scroll};
 use crate::signal;
-use crate::virtual_list_keyed::{ListScroll, keyed};
+use crate::virtual_list_keyed::{ListScroll, ViewMemo, keyed, view_effect};
 
 use smudge_core::element::{AnyElement, Element, IntoElement, Value, show};
 use smudge_core::geometry::{Point, Size};
@@ -20,7 +20,7 @@ use smudge_core::hot;
 use smudge_core::input::{Drag, Handled, Key, PointerButton};
 use smudge_core::paint::PaintOp;
 use smudge_core::path::Path;
-use smudge_core::reactive::{Memo, RenderEffect, RwSignal, prelude::*};
+use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SortDirection};
 use smudge_core::style::{
     Align, Direction, EdgeValues, Edges, Justify, Length, WritingDirection, pct, px,
@@ -210,6 +210,10 @@ impl<K: Eq + Hash + Clone + 'static> IntoElement for TableView<K> {
 /// row that stays mounted while an edit reorders the rows keeps the index
 /// it was built with until its key leaves the window.
 ///
+/// Build the table inside the app's build closure or before the app exists. A
+/// table built with no current owner belongs to the app that mounts it. Either
+/// way, the rows and the captures of the callbacks go when the view does.
+///
 /// # Panics
 ///
 /// Panics if called during thread shutdown after this thread's
@@ -277,7 +281,7 @@ where
     let rows = hot::wrap(rows);
     let key = hot::wrap1_ref(key);
     let cell = RefCell::new(hot::wrap2_ref_mut(cell));
-    let current_rows = Memo::new(move || {
+    let current_rows = ViewMemo::new(move || {
         let rows = rows();
         let items = rows
             .iter()
@@ -334,7 +338,7 @@ where
         press_echo: signal(None),
         current_rows: current_rows.clone(),
     });
-    RenderEffect::new({
+    let settle_requests = view_effect({
         let state = row_state.clone();
         move || {
             if state.current_rows.with(|rows| rows.0.items.is_empty())
@@ -412,7 +416,10 @@ where
                     *table_focus.active_row.borrow_mut() = None;
                 }
             })
-            .accessible_row_count(move || current_rows.with(|rows| rows.0.items.len()))
+            .accessible_row_count(move || {
+                settle_requests();
+                current_rows.with(|rows| rows.0.items.len())
+            })
             .accessible_column_count(column_count)
             .child(
                 panel()
@@ -517,7 +524,7 @@ struct RowState<T, K> {
     reveal_source: RefCell<Option<K>>,
     active_row: RefCell<Option<(K, usize)>>,
     press_echo: RwSignal<Option<K>>,
-    current_rows: Memo<RowOrder<T, K>>,
+    current_rows: Rc<ViewMemo<RowOrder<T, K>>>,
 }
 
 impl<T: 'static, K: Eq + Hash + Clone + 'static> RowState<T, K> {

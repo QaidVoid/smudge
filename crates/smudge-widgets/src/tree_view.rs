@@ -10,13 +10,13 @@ use std::rc::Rc;
 use smudge_core::element::{AnyElement, Element, IntoElement, Value};
 use smudge_core::hot;
 use smudge_core::input::{Handled, Key};
-use smudge_core::reactive::{Memo, RwSignal, prelude::*};
+use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::Role;
 use smudge_core::style::{Direction, Length};
 use smudge_core::widget::{Panel, panel};
 
 use crate::signal;
-use crate::virtual_list_keyed::keyed;
+use crate::virtual_list_keyed::{ViewMemo, keyed};
 
 /// One row of the flattened tree: a node and the place it sits at.
 struct Visible<T, K> {
@@ -191,6 +191,10 @@ impl<K: Eq + Hash + Clone + 'static> IntoElement for TreeView<K> {
 /// mounted. The node type must be [`Clone`], because a walk copies every
 /// node it visits out of the lists `roots` and `children` hand back.
 ///
+/// Build the tree inside the app's build closure or before the app exists. A
+/// tree built with no current owner belongs to the app that mounts it. Either
+/// way, the rows and the captures of the callbacks go when the view does.
+///
 /// # Panics
 ///
 /// Panics if called during thread shutdown after this thread's
@@ -257,7 +261,7 @@ where
 
     let flat = {
         let expanded = expanded.clone();
-        Memo::new(move || {
+        ViewMemo::new(move || {
             let roots = roots();
             // The set is copied out of the signal before the walk, so the
             // application's closures never run inside the signal's borrow.
@@ -272,7 +276,7 @@ where
     };
 
     let row = Rc::new(RefCell::new(hot::wrap2_ref_mut(row)));
-    let rows_view = Rc::new(flat.clone());
+    let rows_view = Rc::clone(&flat);
     let rows_expanded = expanded.clone();
     let rows_selected = selected.clone();
     let rows_focused = focused.clone();
@@ -376,7 +380,7 @@ where
             .child(content)
     };
 
-    let list_view = Rc::new(flat.clone());
+    let list_view = Rc::clone(&flat);
     let list = keyed(
         move || list_view.with(|flat| Rc::clone(&flat.0)),
         |visible: &Visible<T, K>| visible.key.clone(),

@@ -3,14 +3,16 @@
 //! header that moves sideways with the body without either repainting,
 //! the cells that clip their content, and what a screen reader hears.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
-use smudge_core::geometry::Point;
+use smudge_core::geometry::{Point, Size};
 use smudge_core::input::InputEvent;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::style::{Align, px};
 use smudge_core::widget::panel;
+use smudge_core::window;
 use smudge_test::Harness;
 use smudge_text::{LabelExt, TextSystem, label};
 
@@ -472,4 +474,101 @@ fn a_resized_column_keeps_its_bounds_when_cell_padding_no_longer_fits() {
             }
         }
     }
+}
+
+#[test]
+fn a_prebuilt_table_mounts_its_rows_and_follows_their_edits() {
+    let rows: RwSignal<Rc<[u64]>> = RwSignal::new(Rc::from([7, 3, 11]));
+    let captured = Rc::new(());
+    let retained = Rc::downgrade(&captured);
+    let builds = Rc::new(Cell::new(0));
+    let build = |rows: RwSignal<Rc<[u64]>>, captured: Rc<()>, builds: Rc<Cell<u32>>| {
+        TextSystem::bundled_only().install();
+        table(
+            [Column::new("Name", 180.0, 40.0, Align::Start, false)],
+            move || rows.get(),
+            |row| *row,
+            move |row, _| {
+                let _ = &captured;
+                builds.set(builds.get() + 1);
+                label(format!("Item {row}"))
+            },
+        )
+        .height(px(200.0))
+        .width(px(300.0))
+    };
+
+    let unmounted = build(rows.clone(), Rc::clone(&captured), Rc::clone(&builds));
+    drop(unmounted);
+    assert_eq!(Rc::strong_count(&captured), 1);
+
+    let view = build(rows.clone(), captured, Rc::clone(&builds));
+    let mut prebuilt = Harness::new(300.0, 200.0, 1.0, move || panel().child(view));
+    let ordinary_rows = rows.clone();
+    let mut ordinary = Harness::new(300.0, 200.0, 1.0, move || {
+        panel().child(build(ordinary_rows, Rc::new(()), Rc::new(Cell::new(0))))
+    });
+    prebuilt.settle();
+    ordinary.settle();
+    assert_eq!(row_names(&mut prebuilt), ["Item 7", "Item 3", "Item 11"]);
+    prebuilt.assert_matches(&ordinary);
+    assert_eq!(builds.get(), 3);
+
+    rows.set(Rc::from([3, 5]));
+    assert!(prebuilt.woken(), "an edit alone wakes the app");
+    prebuilt.settle();
+    ordinary.settle();
+    assert_eq!(row_names(&mut prebuilt), ["Item 3", "Item 5"]);
+    prebuilt.assert_matches(&ordinary);
+    assert_eq!(builds.get(), 4, "only the new row is built");
+
+    rows.set((0..100_000).collect());
+    prebuilt.settle();
+    builds.set(0);
+    prebuilt.move_to(POINTER);
+    wheel(&mut prebuilt, 0.0, 28_000.0);
+    prebuilt.settle();
+    assert!(row_names(&mut prebuilt).contains(&"Item 1000".to_owned()));
+    assert!(
+        builds.get() <= 16,
+        "a scroll builds only the rows it brings in, not {}",
+        builds.get()
+    );
+
+    drop(prebuilt);
+    assert!(
+        retained.upgrade().is_none(),
+        "the mounted view holds the cells"
+    );
+    builds.set(0);
+    rows.set(Rc::from([1]));
+    ordinary.settle();
+    assert_eq!(builds.get(), 0);
+}
+
+#[test]
+fn a_prebuilt_table_reads_its_rows_inside_the_app_that_mounts_it() {
+    TextSystem::bundled_only().install();
+    let captured = Rc::new(());
+    let retained = Rc::downgrade(&captured);
+    let view = table(
+        [Column::new("Name", 180.0, 40.0, Align::Start, false)],
+        move || {
+            let _ = &captured;
+            (0..window::scale() as u64).collect()
+        },
+        |row| *row,
+        |row, _| label(format!("Item {row}")),
+    )
+    .height(px(200.0))
+    .width(px(300.0));
+    let mut harness = Harness::new(300.0, 200.0, 2.0, move || view);
+    harness.settle();
+    assert_eq!(row_names(&mut harness), ["Item 0", "Item 1"]);
+    harness.app().set_viewport(Size::new(300.0, 200.0), 3.0);
+    harness.settle();
+    assert_eq!(row_names(&mut harness).len(), 3);
+
+    drop(harness);
+    assert!(retained.upgrade().is_none());
 }
