@@ -277,13 +277,15 @@ impl GlyphCache {
         self.cached(key)
     }
 
-    fn cached(&self, key: MaskKey) -> Option<&GlyphMask> {
+    /// Returns the entry that either generation holds under `key` itself,
+    /// which can be a marker of a color glyph, or `None` when none does.
+    pub(crate) fn cached(&self, key: MaskKey) -> Option<&GlyphMask> {
         self.current.get(&key).or_else(|| self.previous.get(&key))
     }
 
     /// Resolves `key` to a mask in either generation, following the markers
     /// of a color glyph.
-    fn resolve(
+    pub(crate) fn resolve(
         &mut self,
         key: MaskKey,
         font: &FontBlob,
@@ -383,6 +385,12 @@ impl GlyphCache {
         }
     }
 
+    /// Returns how many variable instances have a number.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn instances(&self) -> usize {
+        self.instances.len()
+    }
+
     /// Returns the bytes of mask the current generation holds.
     #[cfg(test)]
     pub(crate) fn bytes(&self) -> usize {
@@ -408,7 +416,7 @@ fn without_embolden(key: MaskKey) -> MaskKey {
 }
 
 /// Returns `key` for the image of a color glyph drawn with `foreground`.
-fn with_foreground(key: MaskKey, foreground: Color) -> MaskKey {
+pub(crate) fn with_foreground(key: MaskKey, foreground: Color) -> MaskKey {
     MaskKey {
         foreground: Some(u32::from_be_bytes([
             foreground.r,

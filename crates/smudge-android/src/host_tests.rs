@@ -17,6 +17,7 @@ use smudge_core::window::{
     self, Activity, Capability, SurfaceError, SurfaceState, WindowAttributes,
 };
 use smudge_platform::{PlatformError, WindowOptions};
+use smudge_text::label;
 
 use super::{Host, ring};
 use crate::{run, wire};
@@ -252,6 +253,77 @@ fn a_further_window_fails_with_the_reason() {
     let missing = SurfaceError::Unsupported(Capability::SeveralWindows);
     assert_eq!(further.state(), SurfaceState::Failed(missing));
     assert!(!supported);
+}
+
+#[test]
+fn a_strip_of_glyphs_comes_with_its_pixels_once_and_outlives_the_surface() {
+    let text = || {
+        run::run(WindowOptions::default(), || label("Hello")).expect("the options are sound");
+    };
+    let mut host = Host::new(text, log).expect("a pair of sockets");
+    let changes = |host: &Host| {
+        let encoder = host.canvas.encoder.borrow();
+        let ints: Vec<_> = encoder.ints().iter().map(Cell::get).collect();
+        ints[ints[wire::BITMAPS] as usize..ints[wire::INTS] as usize].to_vec()
+    };
+    host.create(1, 200, 100, 2.0);
+    host.started(1);
+    host.frame(1, 0);
+    let first = changes(&host);
+    assert_eq!(first, [wire::BITMAP, 0, 512, 64, 0]);
+    assert_eq!(host.bitmap(0).1, 512 * 64);
+    assert_eq!(host.bitmap(7).1, 0);
+    host.stopped(1);
+    host.started(1);
+    host.frame(1, 0);
+    assert_eq!(changes(&host), []);
+}
+
+/// Everything the last picture consists of: both streams, and the pixels of
+/// every bitmap that comes with it.
+fn picture(host: &Host) -> (Vec<i32>, Vec<f32>, Vec<Vec<u8>>) {
+    let encoder = host.canvas.encoder.borrow();
+    let numbers = |place: usize| encoder.ints()[place].get() as usize;
+    let ints = encoder.ints()[wire::HEADER..numbers(wire::INTS)].iter();
+    let floats = encoder.floats()[..numbers(wire::FLOATS)].iter();
+    let bitmaps = (0..).map(|number| encoder.bitmap(number));
+    let pixels = bitmaps
+        .take_while(|pixels| !pixels.is_empty())
+        .map(|pixels| pixels.iter().map(Cell::get).collect());
+    (
+        ints.map(Cell::get).collect(),
+        floats.map(Cell::get).collect(),
+        pixels.collect(),
+    )
+}
+
+#[test]
+fn a_new_or_trimmed_view_gets_the_whole_text_again() {
+    let text = || {
+        let text = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        let build = move || label(text).font_size(90.0);
+        run::run(WindowOptions::default(), build).expect("the options are sound");
+    };
+    let mut host = Host::new(text, log).expect("a pair of sockets");
+    let mut show = |view| {
+        host.create(view, 1200, 2000, 2.0);
+        host.started(view);
+        host.frame(view, 0);
+        let shown = picture(&host);
+        host.stopped(view);
+        host.trim();
+        host.started(view);
+        host.frame(view, 0);
+        assert!(
+            shown == picture(&host),
+            "a trimmed view draws something else"
+        );
+        host.destroyed(view, false);
+        shown
+    };
+    let first = show(1);
+    assert!(first.2.len() > 2, "the text fills more than one page");
+    assert!(first == show(2), "the second view draws something else");
 }
 
 #[test]

@@ -29,4 +29,6 @@ final class Native {
     static native ByteBuffer ints();
 
     static native ByteBuffer floats();
+
+    static native ByteBuffer bitmap(int number);
 }

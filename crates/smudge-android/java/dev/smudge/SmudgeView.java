@@ -48,7 +48,10 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
     private static final List<SmudgeView> OPEN = new ArrayList<>();
 
     private final Activity activity;
+
+    /** Keeps what the pictures need. Rust sends all of it again to a view that takes over. */
     private Replay replay = new Replay();
+
     private int number;
 
     /** Whether the activity has ended. */
@@ -67,6 +70,9 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
 
     /** Whether the activity is paused. */
     private boolean paused;
+
+    /** Whether the memory has to go when the activity stops. */
+    private boolean trimming;
 
     /** Whether the last frame asked for another one. */
     private boolean flowing;
@@ -102,9 +108,16 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
             current.rest();
         }
         current = this;
+        forget();
         number = ++last;
         density = density();
         follow(Native.create(number, getWidth(), getHeight(), density));
+    }
+
+    /** Lets go of the picture and of everything that was kept for it. */
+    private void forget() {
+        replay.free();
+        replay = new Replay();
     }
 
     void started() {
@@ -116,6 +129,7 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
     }
 
     private void show() {
+        trimming = false;
         fresh = false;
         follow(Native.started(number));
     }
@@ -138,14 +152,21 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
         started = false;
         rest();
         follow(Native.stopped(number));
+        if (trimming || current != this) {
+            trim();
+        }
     }
 
-    /** Frees what the next start draws anew, unless the view can still be seen. */
+    /**
+     * Frees what the next start draws anew. While the view can still be seen, this waits for its
+     * stop, because Android asks only once and can do so before.
+     */
     void trim() {
+        trimming = started;
         if (started) {
             return;
         }
-        replay = new Replay();
+        forget();
         if (current == this) {
             follow(Native.trim());
         }

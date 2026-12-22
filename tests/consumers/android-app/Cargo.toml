@@ -6,7 +6,14 @@ version = "0.1.0"
 publish = false
 
 [dependencies]
-smudge = { path = "../../../crates/smudge" }
+smudge = { version = "0.6.0", path = "../../../crates/smudge", features = ["system-fonts"] }
+smudge-cpu = { version = "0.6.0", path = "../../../crates/smudge-cpu", optional = true }
+
+[features]
+default = ["pixels"]
+# The mode that compares the window with the CPU renderer. An app without it
+# links no more of that renderer than the masks of glyphs need.
+pixels = ["dep:smudge-cpu"]
 
 [package.metadata.smudge.android]
 id = "dev.smudge.consumer"

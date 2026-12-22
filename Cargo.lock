@@ -3240,8 +3240,10 @@ version = "0.6.0"
 dependencies = [
  "jni-sys 0.4.1",
  "smudge-core",
+ "smudge-cpu",
  "smudge-platform",
  "smudge-test",
+ "smudge-text",
 ]
 
 [[package]]

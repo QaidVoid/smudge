@@ -106,6 +106,7 @@ impl Host {
             host.view = None;
             host.follow();
             host.turn();
+            host.canvas.encoder.borrow_mut().forget();
             host.view = Some(View {
                 number: view,
                 size: size(width, height),
@@ -202,6 +203,14 @@ impl Host {
         let encoder = self.canvas.encoder.borrow();
         let data = encoder.floats();
         (data.as_ptr(), data.len())
+    }
+
+    /// Returns the pixels of a bitmap that the last picture brings or changes,
+    /// and how many bytes they are. They stay there until the next call.
+    pub(crate) fn bitmap(&self, number: i32) -> (*const u8, usize) {
+        let encoder = self.canvas.encoder.borrow();
+        let pixels = encoder.bitmap(number);
+        (pixels.as_ptr().cast(), pixels.len())
     }
 
     /// Runs one call from Java and answers it. What the app asks for meanwhile

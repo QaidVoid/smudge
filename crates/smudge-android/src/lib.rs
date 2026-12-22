@@ -13,6 +13,10 @@
 #![deny(unsafe_code)]
 
 #[cfg(any(target_os = "android", all(test, unix)))]
+mod atlas;
+#[cfg(any(target_os = "android", all(test, unix)))]
+mod bitmaps;
+#[cfg(any(target_os = "android", all(test, unix)))]
 mod encode;
 #[cfg(any(target_os = "android", all(test, unix)))]
 mod host;

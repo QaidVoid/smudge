@@ -92,6 +92,7 @@ pub unsafe fn load<E: Display>(
         trim as *mut c_void,
         ints as *mut c_void,
         floats as *mut c_void,
+        bitmap as *mut c_void,
     ];
     let mut methods = wire::METHODS.map(|(name, signature)| JNINativeMethod {
         name: name.as_ptr().cast_mut(),
@@ -222,6 +223,14 @@ extern "system" fn floats(env: *mut JNIEnv, _: jclass) -> jobject {
     let (data, len) = with(|host| host.floats());
     // SAFETY: as for `ints`.
     unsafe { buffer(env, data.cast_mut().cast(), len * size_of::<f32>()) }
+}
+
+extern "system" fn bitmap(env: *mut JNIEnv, _: jclass, number: jint) -> jobject {
+    let (data, len) = with(|host| host.bitmap(number));
+    // SAFETY: Java passes the environment of this thread. The pixels are
+    // initialized and stay until the next call, before which Java has copied
+    // them and dropped the buffer, and it never writes to them.
+    unsafe { buffer(env, data.cast_mut().cast(), len) }
 }
 
 /// Returns a direct buffer over `len` bytes at `data`.

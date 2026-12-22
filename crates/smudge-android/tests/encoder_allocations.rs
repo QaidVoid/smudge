@@ -1,4 +1,5 @@
-//! A frame must not allocate to encode a scene that the encoder has seen.
+//! A frame must not allocate to encode a scene that the encoder has seen, text
+//! included.
 //!
 //! The encoder is private to its crate, which is empty on the host, so this
 //! file compiles the module itself.
@@ -9,6 +10,7 @@ use smudge_core::geometry::{Color, Corners, Point, Rect};
 use smudge_core::paint::{DisplayList, ExternalTable, PaintOp};
 use smudge_core::style::Edges;
 use smudge_test::allocations::{CountingAllocator, allocations};
+use smudge_text::{TextLayout, TextStyle};
 
 #[allow(dead_code, reason = "The encoder does not use the table of methods.")]
 #[path = "../src/wire.rs"]
@@ -17,6 +19,12 @@ mod wire;
 #[allow(dead_code, reason = "The host reads what the encoder wrote.")]
 #[path = "../src/encode.rs"]
 mod encode;
+
+#[path = "../src/atlas.rs"]
+mod atlas;
+
+#[path = "../src/bitmaps.rs"]
+mod bitmaps;
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
@@ -53,6 +61,10 @@ fn scene() -> DisplayList {
         list.pop_clip();
         list.pop_offset();
     }
+    let layout = TextLayout::new("Hello, 123", &TextStyle::default(), None);
+    for run in layout.glyph_runs_at(Point { x: 5.3, y: 40.0 }, Color::BLACK) {
+        list.push_op(PaintOp::Glyphs(run.into()));
+    }
     list.finish();
     list
 }
@@ -72,6 +84,7 @@ fn a_thousand_frames_of_a_known_scene_allocate_nothing() {
     let mut encoder = encode::Encoder::new();
     let first = encoder.memory();
     encoder.encode(&frame, Some(&frame), (300, 200));
+    assert!(!encoder.bitmap(0).is_empty(), "the text has a strip");
     assert_ne!(encoder.memory(), first, "the scene outgrows the memory");
     let before = allocations();
     for _ in 0..1000 {

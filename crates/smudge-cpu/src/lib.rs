@@ -25,6 +25,8 @@ mod color_glyph;
 mod draw;
 mod glyph_cache;
 #[cfg(not(target_family = "wasm"))]
+pub mod glyphs;
+#[cfg(not(target_family = "wasm"))]
 mod pixels;
 mod renderer;
 mod xrgb;

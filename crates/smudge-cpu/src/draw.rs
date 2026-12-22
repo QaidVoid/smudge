@@ -1477,7 +1477,7 @@ impl Canvas<'_> {
 }
 
 /// The cache key and physical placement shared by warming and drawing a run.
-struct GlyphPlacement<'a> {
+pub(crate) struct GlyphPlacement<'a> {
     run: &'a GlyphRun,
     scale: f32,
     shift_x: f32,
@@ -1491,7 +1491,7 @@ struct GlyphPlacement<'a> {
 
 impl<'a> GlyphPlacement<'a> {
     /// Quantizes a drawable run's size and synthesis to the cache key units.
-    fn new(run: &'a GlyphRun, scale: f32, offset: Point) -> Option<Self> {
+    pub(crate) fn new(run: &'a GlyphRun, scale: f32, offset: Point) -> Option<Self> {
         let size_px = run.size * scale;
         if run.color.a == 0
             || !run.size.is_finite()
@@ -1521,7 +1521,7 @@ impl<'a> GlyphPlacement<'a> {
     }
 
     /// Yields the mask key and integer origin for each glyph that can be placed.
-    fn positions(&self, instance: u32) -> impl Iterator<Item = (MaskKey, i64, i64)> {
+    pub(crate) fn positions(&self, instance: u32) -> impl Iterator<Item = (MaskKey, i64, i64)> {
         self.run.glyphs.iter().filter_map(move |glyph| {
             let x = glyph.x * self.scale + self.shift_x;
             let y = (glyph.y * self.scale + self.shift_y).round();

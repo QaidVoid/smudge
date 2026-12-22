@@ -21,6 +21,7 @@
 //! | `destroyed` | view, finishing | The activity of the view ended. The app ends too when it finished, unless another view shows the app |
 //! | `trim` | nothing | Frees what the next frame can make anew, unless the app is on the screen |
 //! | `ints`, `floats` | nothing | Return the memory of a stream as a direct buffer |
+//! | `bitmap` | number | Returns the pixels of a bitmap that the last picture brings or changes as a direct buffer |
 //!
 //! The view that shows the app has the highest number. A call with any other
 //! number changes nothing, because Android can destroy an activity after it
@@ -37,7 +38,7 @@
 //! Both streams are in the machine's byte order. They hold the last picture
 //! until the next one replaces it, and Java copies them when
 //! [`PICTURE`] says so. The integer stream begins with [`HEADER`] integers,
-//! whose places are the constants from [`INTS`] to [`WAIT`]. Every call
+//! whose places are the constants from [`INTS`] to [`BITMAPS`]. Every call
 //! writes [`REQUESTS`] and [`WAIT`] anew. The commands follow. Each is one of
 //! the constants from [`CLEAR`] on, then its integers, while its floats are
 //! the next ones of the float stream.
@@ -47,11 +48,24 @@
 //! around the shape from its top left corner. A color is `0xAARRGGBB` with
 //! straight alpha. Every number is finite, and every clip and group ends with
 //! a [`RESTORE`].
+//!
+//! # The bitmaps
+//!
+//! Java keeps bitmaps under numbers that start at zero, and the commands draw
+//! from them. What changes in them with a picture stands after its commands,
+//! from [`BITMAPS`] to the end of the integer stream. Java applies it when it
+//! copies the picture, before any other call, because Rust lets the pixels go
+//! after that. The records are [`BITMAP`], [`REFILL`] and [`FREE`].
+//!
+//! A pixel is one byte of coverage or four bytes of premultiplied RGBA, in
+//! rows without padding. Android's render thread may still draw an earlier
+//! picture, so a new bitmap is a new object even when its number is an old
+//! one, and a bitmap that changes keeps every pixel that a picture reads.
 
 use std::ffi::CStr;
 
 /// The native methods, by name and signature.
-pub(crate) const METHODS: [(&CStr, &CStr); 12] = [
+pub(crate) const METHODS: [(&CStr, &CStr); 13] = [
     (c"wakes", c"(J)I"),
     (c"create", c"(IIIF)I"),
     (c"started", c"(I)I"),
@@ -64,6 +78,7 @@ pub(crate) const METHODS: [(&CStr, &CStr); 12] = [
     (c"trim", c"()I"),
     (c"ints", c"()Ljava/nio/ByteBuffer;"),
     (c"floats", c"()Ljava/nio/ByteBuffer;"),
+    (c"bitmap", c"(I)Ljava/nio/ByteBuffer;"),
 ];
 
 /// Where the length of the integer stream is, with its header.
@@ -79,8 +94,11 @@ pub(crate) const REQUESTS: usize = 4;
 /// Where the time is after which to call `woke`, in milliseconds, or -1 to
 /// wait for another thread.
 pub(crate) const WAIT: usize = 5;
+/// Where the place in the integer stream is at which the commands end and the
+/// changes of the bitmaps begin.
+pub(crate) const BITMAPS: usize = 6;
 /// How many integers come before the commands.
-pub(crate) const HEADER: usize = 6;
+pub(crate) const HEADER: usize = 7;
 
 /// Call `frame` at the next refresh of the display.
 pub(crate) const FRAME: i32 = 1;
@@ -117,6 +135,24 @@ pub(crate) const RESTORE: i32 = 10;
 /// Fills like [`RING`], where only a part of the inner rounded rectangle is
 /// open. Floats: those of a [`RING`], then the four edges of that part.
 pub(crate) const RING_CUT: i32 = 11;
+/// Draws glyphs from a bitmap pixel by pixel. Integers: the number of the
+/// bitmap, the color, which tints coverage and fades colors by its alpha, and
+/// how many glyphs. Floats: for each glyph the points of its upper left, upper
+/// right, lower left and lower right corner on the view, and then for each
+/// glyph the same corners in the bitmap.
+pub(crate) const GLYPHS: i32 = 12;
+
+/// The most glyphs of one [`GLYPHS`]. Java counts their corners in a short.
+pub(crate) const GLYPHS_MOST: usize = 4096;
+
+/// Makes a bitmap and copies its pixels. Integers: its number, its width, its
+/// height, and one for colors or zero for coverage.
+pub(crate) const BITMAP: i32 = 1;
+/// Copies the pixels of a bitmap again, which got more of them. Integers: its
+/// number.
+pub(crate) const REFILL: i32 = 2;
+/// Lets a bitmap go. Integers: its number.
+pub(crate) const FREE: i32 = 3;
 
 #[cfg(test)]
 #[path = "wire_tests.rs"]

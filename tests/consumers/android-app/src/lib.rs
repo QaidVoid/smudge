@@ -17,6 +17,9 @@ use smudge::core::style::{Edges, Length};
 use smudge::core::timer;
 use smudge::prelude::*;
 
+#[cfg(feature = "pixels")]
+mod pixels;
+
 smudge::android_main!(main);
 
 /// Opens the app.
@@ -25,6 +28,10 @@ smudge::android_main!(main);
 ///
 /// Returns the error that kept the app from starting.
 pub fn main() -> Result<(), PlatformError> {
+    #[cfg(feature = "pixels")]
+    if pixels::asked() {
+        return pixels::run();
+    }
     let window = WindowAttributes::new()
         .title("Shapes")
         .size(Size::new(320.0, 320.0))

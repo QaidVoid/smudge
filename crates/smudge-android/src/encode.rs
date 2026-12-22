@@ -8,9 +8,11 @@ use std::cell::Cell;
 
 use smudge_core::app::FrameOutput;
 use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
-use smudge_core::paint::{DisplayItem, PaintOp};
+use smudge_core::paint::{DisplayItem, GlyphRun, PaintOp};
 use smudge_core::style::Edges;
 
+use crate::atlas::{self, Atlas, Quad};
+use crate::bitmaps::Bitmaps;
 use crate::wire;
 
 /// Writes frames into streams that it keeps and reuses.
@@ -29,6 +31,13 @@ pub(crate) struct Encoder {
     /// to half of one before or after the surface does.
     end: Point,
     skipped: u32,
+    bitmaps: Bitmaps,
+    atlas: Atlas,
+    /// The glyphs that wait to be written, because more of them can come
+    /// from the same bitmaps.
+    quads: Vec<Quad>,
+    /// The pixels that the waiting glyphs can change.
+    waiting: PixelRect,
 }
 
 /// Numbers in memory that grows and never shrinks.
@@ -36,7 +45,7 @@ pub(crate) struct Encoder {
 /// Java keeps a pointer to the memory between two calls. Every entry is
 /// therefore a cell, which only shared references touch, so writing one leaves
 /// that pointer valid.
-struct Stream<T> {
+pub(crate) struct Stream<T> {
     /// Every entry is initialized, so Java can read all of them.
     data: Vec<Cell<T>>,
     len: usize,
@@ -53,7 +62,9 @@ impl<T: Copy + Default> Stream<T> {
         }
     }
 
-    fn put<const N: usize>(&mut self, values: [T; N]) {
+    /// Adds `values` at the end, in larger memory when they do not fit. Java
+    /// then has to fetch its pointer again, which [`Encoder::memory`] tells.
+    pub(crate) fn put<const N: usize>(&mut self, values: [T; N]) {
         let end = self.len + N;
         if end > self.data.len() {
             let len = end.max(self.data.len() * 2);
@@ -96,6 +107,7 @@ impl Encoder {
     pub(crate) fn new() -> Encoder {
         let mut ints = Stream::new(1 << 10);
         ints.set(wire::INTS, [wire::HEADER as i32]);
+        ints.set(wire::BITMAPS, [wire::HEADER as i32]);
         ints.len = wire::HEADER;
         Encoder {
             ints,
@@ -107,15 +119,27 @@ impl Encoder {
             offset: Point::default(),
             end: Point::default(),
             skipped: 0,
+            bitmaps: Bitmaps::default(),
+            atlas: Atlas::new(atlas::LIMIT),
+            quads: Vec::new(),
+            waiting: PixelRect::default(),
         }
     }
 
-    /// Frees the memory of the last picture, which is gone then.
+    /// Frees the memory of the last picture, which is gone then, and forgets
+    /// what Java kept for it.
     pub(crate) fn trim(&mut self) {
         let mut small = Encoder::new();
         small.ints.moves = self.ints.moves + 1;
         small.floats.moves = self.floats.moves;
         *self = small;
+    }
+
+    /// Lets go of everything Java keeps for the pictures, because a new view
+    /// starts with nothing. The next picture brings again what it draws.
+    pub(crate) fn forget(&mut self) {
+        self.bitmaps = Bitmaps::default();
+        self.atlas = Atlas::new(atlas::LIMIT);
     }
 
     /// Replaces the picture with `frame` for a surface of `size` physical
@@ -135,10 +159,15 @@ impl Encoder {
             width: size.0,
             height: size.1,
         };
+        self.bitmaps.begin();
+        self.atlas.begin(&mut self.bitmaps);
         self.list(frame);
         if let Some(overlay) = overlay {
             self.list(overlay);
         }
+        self.atlas.end(&mut self.bitmaps);
+        self.ints.set(wire::BITMAPS, [self.ints.len as i32]);
+        self.bitmaps.write(&mut self.ints);
         self.ints.set(wire::INTS, [self.ints.len as i32]);
         self.ints.set(wire::FLOATS, [self.floats.len as i32]);
         self.ints.set(wire::WIDTH, [size.0 as i32]);
@@ -171,6 +200,11 @@ impl Encoder {
     /// Lends the whole memory of the float stream, used or not.
     pub(crate) fn floats(&self) -> &[Cell<f32>] {
         &self.floats.data
+    }
+
+    /// Lends the pixels of a bitmap that the last picture brings or changes.
+    pub(crate) fn bitmap(&self, number: i32) -> &[Cell<u8>] {
+        usize::try_from(number).map_or(&[], |number| self.bitmaps.changed(number))
     }
 
     fn list(&mut self, frame: &FrameOutput<'_>) {
@@ -207,9 +241,13 @@ impl Encoder {
         while self.scopes.len() > 1 {
             self.close();
         }
+        self.flush();
     }
 
     fn open(&mut self, visible: Option<PixelRect>, kind: Kind) {
+        if kind != Kind::Plain {
+            self.flush();
+        }
         self.scopes.push(Scope {
             visible,
             drawn: PixelRect::default(),
@@ -234,8 +272,13 @@ impl Encoder {
         };
         let area = scope.drawn;
         if area.area() == 0 {
-            (self.ints.len, self.floats.len) = scope.start;
+            if scope.kind != Kind::Plain {
+                (self.ints.len, self.floats.len) = scope.start;
+            }
             return;
+        }
+        if scope.kind != Kind::Plain {
+            self.flush();
         }
         if scope.kind == Kind::Group {
             let bounds = [area.x, area.y, area.x + area.width, area.y + area.height];
@@ -343,6 +386,10 @@ impl Encoder {
         let Some(area) = self.touched(op.bounds()) else {
             return;
         };
+        let text = matches!(op, PaintOp::Glyphs(_));
+        if !text && self.waiting.intersect(area).is_some() {
+            self.flush();
+        }
         let drew = match *op {
             PaintOp::FillRect {
                 rect,
@@ -361,6 +408,7 @@ impl Encoder {
                 widths,
                 color,
             } => self.border(rect, radius, widths, color),
+            PaintOp::Glyphs(ref run) => self.glyphs(run, area),
             _ => {
                 self.skipped += 1;
                 false
@@ -369,6 +417,58 @@ impl Encoder {
         if drew {
             self.drew(area);
         }
+    }
+
+    /// Takes the glyphs of `run` inside `area`, and returns whether there are
+    /// any. They wait until something else draws over them, so the glyphs of
+    /// several runs in one bitmap share a command.
+    fn glyphs(&mut self, run: &GlyphRun, area: PixelRect) -> bool {
+        let before = self.quads.len();
+        self.atlas.draw(
+            &mut self.bitmaps,
+            run,
+            self.scale,
+            self.offset,
+            area,
+            &mut self.quads,
+        );
+        let (waiting, new) = self.quads.split_at_mut(before);
+        if new.is_empty() {
+            return false;
+        }
+        let same = |quad: &Quad| !quad.color && quad.tint == run.color;
+        if self.waiting.intersect(area).is_some()
+            && !(waiting.iter().all(same) && new.iter().all(same))
+        {
+            let turns = waiting.iter().map(|quad| quad.turn + 1).max().unwrap_or(0);
+            new.iter_mut().for_each(|quad| quad.turn += turns);
+        }
+        self.waiting = self.waiting.union(area);
+        true
+    }
+
+    /// Writes the glyphs that wait. The ones that follow each other in one
+    /// bitmap and one color share a command.
+    fn flush(&mut self) {
+        self.quads
+            .sort_unstable_by_key(|quad| (quad.turn, quad.bitmap, argb(quad.tint)));
+        for group in self
+            .quads
+            .chunk_by(|quad, next| quad.bitmap == next.bitmap && quad.tint == next.tint)
+            .flat_map(|group| group.chunks(wire::GLYPHS_MOST))
+        {
+            let (bitmap, count) = (group[0].bitmap as i32, group.len() as i32);
+            self.ints
+                .put([wire::GLYPHS, bitmap, argb(group[0].tint), count]);
+            for quad in group {
+                self.floats.put(corners(quad.edges));
+            }
+            for quad in group {
+                self.floats.put(corners(quad.source));
+            }
+        }
+        self.quads.clear();
+        self.waiting = PixelRect::default();
     }
 
     /// Writes a filled rectangle, and returns whether it has anything to show.
@@ -465,6 +565,12 @@ impl Encoder {
 fn solid(edges: [f32; 4]) -> Option<[f32; 4]> {
     let finite = edges.iter().all(|edge| edge.is_finite());
     (finite && edges[0] < edges[2] && edges[1] < edges[3]).then_some(edges)
+}
+
+/// Returns the corners between `edges`: the two upper ones from the left, then
+/// the two lower ones.
+fn corners([left, top, right, bottom]: [f32; 4]) -> [f32; 8] {
+    [left, top, right, top, left, bottom, right, bottom]
 }
 
 fn argb(color: Color) -> i32 {

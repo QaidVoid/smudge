@@ -166,13 +166,31 @@ The two streams hold integers and floats in memory that Rust owns, reuses and le
 
 **The last pixels.** The layout ends at a whole logical pixel, which can be up to half of one before the edge of the surface. At a density of 2.625 that leaves a strip of one physical pixel on many phones. The encoder moves every edge that lies at the end of the layout to the end of the surface, so a background covers the strip.
 
-**Memory.** When Android asks a hidden app to free memory, both sides drop the picture and the memory of the streams, and the first frame back makes them anew.
+**Memory.** When Android asks an app to free memory because it is hidden, which can come before the activity stops, both sides drop the picture, the memory of the streams and the pages of glyphs, and the first frame back makes them anew.
 
 **Another thread** wakes the app through a pair of sockets, whose one end the UI thread's message queue watches. A signal that other native code writes between two calls takes the same way.
 
 **The app outlives its activity.** Android can destroy an activity and create the next one at any time, and it may destroy the old one last. Each view therefore has a number, and a call with any but the highest one changes nothing. The surface exists while the activity is started and its view has a size. People can also open the app twice, in two activities of one process. The app shows in the one that started last, and an older one that starts again takes it over with a new number. Every view keeps its own copy of the last picture that was encoded for it, so it never draws one of another size. The last activity that finishes ends the app before the next one can open, and that one runs `main` again. Android also replaces an activity whose app handles every change of the configuration itself, for example shortly after the phone started, when the system's own resources change.
 
-The module `wire` of the crate describes the methods, the header and every command of the streams.
+The module `wire` of the crate describes the methods, the header, every command of the streams and the bitmaps.
+
+## Text on Android
+
+Android 10 and 11 cannot draw a glyph at a given position, and the glyphs of later versions lie up to a quarter of a pixel elsewhere. Smudge therefore brings its own. Text has the same pixels as on the desktop, because the code that draws it there makes the glyphs and rounds their positions here too. `smudge-cpu` shares both through its module `glyphs`.
+
+A glyph is rasterized once and copied into a page, a bitmap of 512 by 512 pixels that Android keeps on the GPU. A page holds either coverage, which the paint tints, or the colors of emoji. Text is then drawn by calls that draw a textured rectangle for each glyph, pixel by pixel. A glyph with a side of more than 256 pixels gets a bitmap of its own, and one that lies outside its clip gets no place at all.
+
+**Strips.** A new glyph first goes into a strip, a low bitmap that is 512 pixels wide and holds a line or a few lines of glyphs. A frame with one new glyph therefore sends some 30 KiB and not a whole page. Once the full strips together fill a page, the next picture brings them as one, so that text draws from few bitmaps.
+
+**One call for many runs.** The glyphs of a run wait until something draws over them or a clip or a group begins or ends. They are then sorted by bitmap and color, so a screen of text needs about one call for each page it uses.
+
+**The limit.** All pages together take at most 8 MiB. A page of coverage takes 0.25 MiB and a page of colors 1 MiB. When a new page would pass the limit, the page that was unused for the longest time goes, and its glyphs are rasterized again when text needs them. While a picture is made, a page that the last one drew from stays, because the rest of the picture can still need it. When the picture is complete, the pages it did not use go until the others are within the limit. A picture that shows more than the limit holds is still whole.
+
+**A page only ever gets more glyphs.** Android's render thread may still draw the frame before, so nothing changes a pixel that a picture reads. A page that goes is not cleared for others. Java makes a new bitmap in its place, and the old one lives until nothing draws it.
+
+**What a frame sends.** The bitmaps that are new or got more glyphs travel with the picture that needs them first. Java copies their pixels before any other call, and Rust keeps only the strips that are not part of a page yet. A frame whose text did not change sends none.
+
+The pages belong to the window and not to its surface, so an app that returns to the front has its glyphs already, unless Android asked it to free memory in between. After that, and in a view that takes the app over, there is no page yet, and the first picture brings the ones it draws from.
 
 ## The end of a run
 

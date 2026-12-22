@@ -7,23 +7,40 @@ import android.content.pm.ActivityInfo;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.RenderNode;
 import android.os.Bundle;
+import android.os.Debug;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.util.Log;
+import android.view.Display;
+import android.view.FrameMetrics;
 import android.view.PixelCopy;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewGroup.LayoutParams;
+import android.view.Window.OnFrameMetricsAvailableListener;
+import java.io.File;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.Arrays;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 /**
  * Compares what the app shows with the shapes that its {@code src/lib.rs} places, after its start,
  * in the background and back, turned, behind another activity, in two activities at once, in one
- * that Android made anew, and closed and opened. It runs in the app's process.
+ * that Android made anew, and closed and opened. With the argument {@code pixels} it compares pages
+ * of cells with the CPU renderer instead, for which {@code src/pixels.rs} is the app's side. With
+ * the argument {@code scroll} it measures a list that scrolls for that many seconds. It runs in the
+ * app's process.
  */
 public final class Check extends Instrumentation {
     private static final String TAG = "smudge-check";
@@ -65,9 +82,17 @@ public final class Check extends Instrumentation {
     /** How many points of the current step had the wrong color. */
     private int wrong;
 
+    /** Whether to compare pages of cells. */
+    private boolean pixels;
+
+    /** For how many seconds to scroll and measure, or 0 to check something else. */
+    private int seconds;
+
     @Override
     public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
+        pixels = arguments.containsKey("pixels");
+        seconds = Integer.parseInt(arguments.getString("scroll", "0"));
         start();
     }
 
@@ -76,7 +101,13 @@ public final class Check extends Instrumentation {
         super.onStart();
         Bundle result = new Bundle();
         try {
-            steps();
+            if (pixels) {
+                inside(this::cells);
+            } else if (seconds > 0) {
+                inside(this::scroll);
+            } else {
+                steps();
+            }
         } catch (Exception error) {
             failure = "stopped by " + error;
         }
@@ -84,11 +115,240 @@ public final class Check extends Instrumentation {
         finish(failure == null ? Activity.RESULT_OK : Activity.RESULT_CANCELED, result);
     }
 
+    private Intent launch() {
+        return getTargetContext()
+                .getPackageManager()
+                .getLaunchIntentForPackage(getTargetContext().getPackageName());
+    }
+
+    /** The directory through which this check and the app talk. */
+    private File folder;
+
+    /** Something to do while the app shows what this check asks for. */
+    private interface Work {
+        void run() throws Exception;
+    }
+
+    /** Opens the app in the mode that follows this check, and leaves that mode at the end. */
+    private void inside(Work work) throws Exception {
+        folder = new File(getTargetContext().getFilesDir(), "pixels");
+        empty();
+        Files.createDirectories(folder.toPath());
+        try {
+            activity = startActivitySync(launch());
+            await("the focus", () -> activity.hasWindowFocus());
+            work.run();
+        } finally {
+            empty();
+        }
+    }
+
+    /**
+     * Compares every page, then the first one again as it was recorded before many others, and at
+     * last the first one in a new activity.
+     */
+    private void cells() throws Exception {
+        View view = view();
+        RenderNode first = new RenderNode("first page");
+        first.setPosition(0, 0, view.getWidth(), view.getHeight());
+        for (int page = 0; ; page++) {
+            ask(String.valueOf(page));
+            if (page == 0) {
+                runOnMainSync(
+                        () -> {
+                            view.draw(first.beginRecording());
+                            first.endRecording();
+                        });
+            }
+            if (!compareCells("")) {
+                break;
+            }
+        }
+        ask("letters");
+        View cover =
+                new View(activity) {
+                    @Override
+                    protected void onDraw(Canvas canvas) {
+                        canvas.drawColor(Color.WHITE);
+                        canvas.drawRenderNode(first);
+                    }
+                };
+        LayoutParams whole = new LayoutParams(view.getWidth(), view.getHeight());
+        runOnMainSync(() -> activity.addContentView(cover, whole));
+        compareCells("kept, ");
+        replace(activity::recreate);
+        await(
+                "the size of the new view",
+                () -> activity.hasWindowFocus() && view().getHeight() == cover.getHeight());
+        ask("0");
+        compareCells("recreated, ");
+    }
+
+    /** The nanoseconds of one step in the counts of {@link Frames}, and the number of steps. */
+    private static final int STEP = 20_000;
+
+    private static final int STEPS = 5000;
+
+    /** Counts the frames of a scroll in memory that does not grow with them. */
+    private static final class Frames {
+        /** How many frames took how many steps on the UI thread, the render thread and in all. */
+        final int[][] times = new int[3][STEPS];
+
+        int frames;
+
+        /** The refreshes between two frames that no frame was made for. */
+        long missed;
+
+        private long last;
+
+        /** Takes a frame, and how many before it were not reported. */
+        synchronized void add(FrameMetrics metrics, int unreported, float refresh) {
+            long due = metrics.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP);
+            if (frames > 0) {
+                missed += Math.max(0, Math.round((due - last) / refresh) - 1 - unreported);
+            }
+            last = due;
+            frames += 1 + unreported;
+            count(
+                    0,
+                    metrics.getMetric(FrameMetrics.INPUT_HANDLING_DURATION)
+                            + metrics.getMetric(FrameMetrics.ANIMATION_DURATION)
+                            + metrics.getMetric(FrameMetrics.LAYOUT_MEASURE_DURATION)
+                            + metrics.getMetric(FrameMetrics.DRAW_DURATION));
+            count(
+                    1,
+                    metrics.getMetric(FrameMetrics.SYNC_DURATION)
+                            + metrics.getMetric(FrameMetrics.COMMAND_ISSUE_DURATION)
+                            + metrics.getMetric(FrameMetrics.SWAP_BUFFERS_DURATION));
+            count(2, metrics.getMetric(FrameMetrics.TOTAL_DURATION));
+        }
+
+        private void count(int part, long time) {
+            times[part][(int) Math.min(time / STEP, STEPS - 1)]++;
+        }
+
+        /** Describes the time that this many percent of the frames stay within. */
+        synchronized String share(int part, int percent) {
+            int left = Arrays.stream(times[part]).sum() * percent / 100;
+            int step = 0;
+            while (step < STEPS - 1 && left >= times[part][step]) {
+                left -= times[part][step++];
+            }
+            double limit = (step + 1) * STEP / 1e6;
+            return String.format(Locale.ROOT, "%d%% within %.2f ms ", percent, limit);
+        }
+
+        synchronized String total() {
+            long expected = frames + missed;
+            double share = 100.0 * missed / Math.max(expected, 1);
+            return String.format(
+                    Locale.ROOT,
+                    "%d refreshes, of which %d (%.2f%%) got no new frame",
+                    expected,
+                    missed,
+                    share);
+        }
+    }
+
+    /**
+     * Lets the app scroll. The memory at the end may be 5 MB above the memory after a fifth of the
+     * time. The times of the frames are logged without a limit.
+     */
+    private void scroll() throws Exception {
+        Frames frames = new Frames();
+        ask("rows");
+        Display display = view().getDisplay();
+        OnFrameMetricsAvailableListener listener =
+                (window, metrics, unreported) ->
+                        frames.add(metrics, unreported, 1e9f / display.getRefreshRate());
+        HandlerThread thread = new HandlerThread("frame times");
+        thread.start();
+        Handler handler = new Handler(thread.getLooper());
+        activity.getWindow().addOnFrameMetricsAvailableListener(listener, handler);
+        SystemClock.sleep(seconds * 200L);
+        int early = memory();
+        int late = early;
+        for (int fifth = 2; fifth <= 5; fifth++) {
+            SystemClock.sleep(seconds * 200L);
+            late = memory();
+        }
+        activity.getWindow().removeOnFrameMetricsAvailableListener(listener);
+        thread.quitSafely();
+        expect(late - early <= 5 * 1024, "the memory went from " + early + " to " + late + " KiB");
+        Log.i(TAG, frames.total());
+        String[] names = {"UI thread", "render thread", "whole frame"};
+        for (int part = 0; part < names.length; part++) {
+            String shares = frames.share(part, 50) + frames.share(part, 95) + frames.share(part, 99);
+            Log.i(TAG, names[part] + ": " + shares);
+        }
+    }
+
+    /** Logs and returns the memory of the process in KiB, with what it shares counted in parts. */
+    private static int memory() {
+        Debug.MemoryInfo info = new Debug.MemoryInfo();
+        Debug.getMemoryInfo(info);
+        StringBuilder parts = new StringBuilder("memory");
+        info.getMemoryStats()
+                .forEach((name, size) -> parts.append(' ').append(name).append(' ').append(size));
+        Log.i(TAG, parts.toString().replace("summary.", ""));
+        return info.getTotalPss();
+    }
+
+    private void empty() throws IOException {
+        File[] files = folder.listFiles();
+        if (files != null) {
+            for (File file : files) {
+                Files.delete(file.toPath());
+            }
+            Files.delete(folder.toPath());
+        }
+    }
+
+    /** Asks the app for a page or for the letters, and waits until it shows them. */
+    private void ask(String what) throws Exception {
+        View view = view();
+        String size = " " + view.getWidth() + " " + view.getHeight() + " " + density();
+        write("ask", (what + size).getBytes(StandardCharsets.UTF_8));
+        read("ready");
+        waitForIdleSync();
+        SystemClock.sleep(700);
+    }
+
+    /** Lets the app compare the window with its page, and returns whether another page follows. */
+    private boolean compareCells(String prefix) throws Exception {
+        waitForIdleSync();
+        SystemClock.sleep(300);
+        Bitmap shown = copy(view().getWidth(), view().getHeight());
+        ByteBuffer bytes = ByteBuffer.allocate(shown.getByteCount());
+        shown.copyPixelsToBuffer(bytes);
+        write("shown", bytes.array());
+        String[] lines = read("result").split("\n");
+        for (int line = 0; line < lines.length - 1; line++) {
+            boolean same = lines[line].startsWith("ok ");
+            expect(same, prefix + lines[line].substring(lines[line].indexOf(' ') + 1));
+        }
+        return lines[lines.length - 1].equals("more");
+    }
+
+    private void write(String name, byte[] bytes) throws IOException {
+        File part = new File(folder, name + ".part");
+        Files.write(part.toPath(), bytes);
+        if (!part.renameTo(new File(folder, name))) {
+            throw new IOException("cannot write " + name);
+        }
+    }
+
+    /** Waits for a file of the app, and returns its text. */
+    private String read(String name) throws Exception {
+        File file = new File(folder, name);
+        await("the app's " + name, file::exists);
+        String text = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+        Files.delete(file.toPath());
+        return text;
+    }
+
     private void steps() throws Exception {
-        Intent open =
-                getTargetContext()
-                        .getPackageManager()
-                        .getLaunchIntentForPackage(getTargetContext().getPackageName());
+        Intent open = launch();
         activity = startActivitySync(open);
         compare("started");
         SystemClock.sleep(3000);
@@ -134,7 +394,10 @@ public final class Check extends Instrumentation {
         await("the background", () -> !activity.hasWindowFocus());
     }
 
-    /** Opens a second activity, and goes back to the first one, which shows the app again. */
+    /**
+     * Opens a second activity, which leaves the first one without its memory, and goes back to the
+     * first one, which shows the app again.
+     */
     private void two(Intent open) throws Exception {
         Activity first = activity;
         View old = view();
@@ -144,7 +407,7 @@ public final class Check extends Instrumentation {
         Activity second = activity;
         compare("in a second activity");
         turn(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, true);
-        runOnMainSync(() -> draw("the first view behind the second", old));
+        runOnMainSync(() -> expect(blank(old), "the hidden view kept no picture"));
         turn(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, false);
 
         Intent cover = new Intent().setClassName(getContext(), "android.app.Activity");
@@ -279,6 +542,14 @@ public final class Check extends Instrumentation {
             end++;
         }
         return Math.round((end - start) / (2 * density()));
+    }
+
+    /** Returns whether a view draws nothing in its middle. */
+    private static boolean blank(View view) {
+        Bitmap drawn =
+                Bitmap.createBitmap(view.getWidth(), view.getHeight(), Bitmap.Config.ARGB_8888);
+        view.draw(new Canvas(drawn));
+        return drawn.getPixel(view.getWidth() / 2, view.getHeight() / 2) == 0;
     }
 
     /** Draws a view twice, without a frame between the two. */

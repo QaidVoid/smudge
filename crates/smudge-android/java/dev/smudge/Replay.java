@@ -1,13 +1,18 @@
 package dev.smudge;
 
+import android.graphics.Bitmap;
+import android.graphics.BitmapShader;
 import android.graphics.Canvas;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
+import android.graphics.Shader;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
+import java.util.Arrays;
 
 /**
  * Draws the pictures that Rust encoded for one view. It creates no object while it draws.
@@ -22,7 +27,8 @@ final class Replay {
     static final int HEIGHT = 3;
     static final int REQUESTS = 4;
     static final int WAIT = 5;
-    static final int HEADER = 6;
+    static final int BITMAPS = 6;
+    static final int HEADER = 7;
 
     static final int FRAME = 1;
     static final int PICTURE = 2;
@@ -39,6 +45,23 @@ final class Replay {
     static final int GROUP = 9;
     static final int RESTORE = 10;
     static final int RING_CUT = 11;
+    static final int GLYPHS = 12;
+
+    static final int GLYPHS_MOST = 4096;
+
+    static final int BITMAP = 1;
+    static final int REFILL = 2;
+    static final int FREE = 3;
+
+    /** The two triangles of each glyph, as places in the list of its corners. */
+    private static final short[] TRIANGLES = triangles();
+
+    /** Any matrix that no shader has. */
+    private static final Matrix MOVED = new Matrix();
+
+    static {
+        MOVED.setTranslate(-1, -1);
+    }
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
@@ -57,6 +80,41 @@ final class Replay {
 
     private int[] ints = new int[HEADER];
     private float[] floats = new float[0];
+
+    /**
+     * The points of the glyphs that are drawn, and their corners in the bitmap. Android 10 reads a
+     * corner at the place of its point, so both start their own array. All views draw on one
+     * thread.
+     */
+    private static final float[] POINTS = new float[8 * GLYPHS_MOST];
+
+    private static final float[] SOURCES = new float[8 * GLYPHS_MOST];
+
+    private Bitmap[] bitmaps = new Bitmap[0];
+    private BitmapShader[] shaders = new BitmapShader[0];
+
+    /** Copies the pixels of a bitmap one to one. */
+    private final Paint glyphs = new Paint();
+
+    Replay() {
+        glyphs.setAntiAlias(false);
+        glyphs.setFilterBitmap(false);
+    }
+
+    private static short[] triangles() {
+        short[] triangles = new short[6 * GLYPHS_MOST];
+        for (int glyph = 0; glyph < GLYPHS_MOST; glyph++) {
+            int at = 6 * glyph;
+            int corner = 4 * glyph;
+            triangles[at] = (short) corner;
+            triangles[at + 1] = (short) (corner + 1);
+            triangles[at + 2] = (short) (corner + 2);
+            triangles[at + 3] = (short) (corner + 2);
+            triangles[at + 4] = (short) (corner + 1);
+            triangles[at + 5] = (short) (corner + 3);
+        }
+        return triangles;
+    }
 
     /** Points the buffers to the streams, unless they do already. */
     static void open(int number) {
@@ -77,7 +135,7 @@ final class Replay {
         return intBuffer.get(place);
     }
 
-    /** Copies the picture, so it can be drawn at any time. */
+    /** Copies the picture and its bitmaps, so it can be drawn at any time. */
     void fetch() {
         int intCount = header(INTS);
         int floatCount = header(FLOATS);
@@ -91,6 +149,83 @@ final class Replay {
         intBuffer.get(ints, 0, intCount);
         floatBuffer.position(0);
         floatBuffer.get(floats, 0, floatCount);
+        bitmaps(ints[BITMAPS], intCount);
+    }
+
+    /** Applies the changes of the bitmaps, which stand between two places of the integers. */
+    private void bitmaps(int from, int end) {
+        int at = from;
+        while (at < end) {
+            int change = ints[at++];
+            int number = ints[at++];
+            switch (change) {
+                case BITMAP:
+                    if (number >= bitmaps.length) {
+                        bitmaps = Arrays.copyOf(bitmaps, number + 16);
+                        shaders = Arrays.copyOf(shaders, number + 16);
+                    }
+                    free(number);
+                    bitmaps[number] =
+                            Bitmap.createBitmap(
+                                    ints[at],
+                                    ints[at + 1],
+                                    ints[at + 2] == 0
+                                            ? Bitmap.Config.ALPHA_8
+                                            : Bitmap.Config.ARGB_8888);
+                    at += 3;
+                    fill(number);
+                    break;
+                case REFILL:
+                    fill(number);
+                    break;
+                case FREE:
+                    free(number);
+                    break;
+                default:
+                    throw new IllegalStateException("unknown change " + change);
+            }
+        }
+    }
+
+    /** Lets the pixels of all bitmaps go. The picture cannot be drawn after this. */
+    void free() {
+        for (int number = 0; number < bitmaps.length; number++) {
+            free(number);
+        }
+    }
+
+    /**
+     * Lets the pixels of a bitmap go now and not when the garbage is collected. A picture that
+     * Android has recorded keeps them for itself.
+     */
+    private void free(int number) {
+        if (number < bitmaps.length && bitmaps[number] != null) {
+            release(shaders[number]);
+            bitmaps[number].recycle();
+            bitmaps[number] = null;
+            shaders[number] = null;
+        }
+    }
+
+    /** Copies the pixels of a bitmap. */
+    private void fill(int number) {
+        Bitmap bitmap = bitmaps[number];
+        bitmap.copyPixelsFromBuffer(Native.bitmap(number));
+        if (shaders[number] == null) {
+            shaders[number] =
+                    new BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+        } else {
+            release(shaders[number]);
+        }
+    }
+
+    /**
+     * Drops the native half of a shader, which holds the pixels it was made with. Every change of
+     * the matrix does so, and the next drawing makes a new one.
+     */
+    private static void release(BitmapShader shader) {
+        shader.setLocalMatrix(MOVED);
+        shader.setLocalMatrix(null);
     }
 
     /** Returns whether the picture was drawn for a view of this size. */
@@ -101,7 +236,7 @@ final class Replay {
     void run(Canvas canvas) {
         final int[] ints = this.ints;
         final float[] floats = this.floats;
-        final int end = ints[INTS];
+        final int end = ints[BITMAPS];
         int at = HEADER;
         int f = 0;
         while (at < end) {
@@ -179,6 +314,12 @@ final class Replay {
                 case RESTORE:
                     canvas.restore();
                     break;
+                case GLYPHS:
+                    glyphs.setShader(shaders[ints[at]]);
+                    glyphs.setColor(ints[at + 1]);
+                    f = glyphs(canvas, f, ints[at + 2]);
+                    at += 3;
+                    break;
                 default:
                     throw new IllegalStateException("unknown command " + command);
             }
@@ -200,6 +341,27 @@ final class Replay {
         cut.addRect(inner, Path.Direction.CW);
         hole.op(cut, Path.Op.INTERSECT);
         path.op(hole, Path.Op.DIFFERENCE);
+    }
+
+    /** Draws glyphs and returns the place of the floats after them. */
+    private int glyphs(Canvas canvas, int from, int count) {
+        int length = 8 * count;
+        System.arraycopy(floats, from, POINTS, 0, length);
+        System.arraycopy(floats, from + length, SOURCES, 0, length);
+        canvas.drawVertices(
+                Canvas.VertexMode.TRIANGLES,
+                length,
+                POINTS,
+                0,
+                SOURCES,
+                0,
+                null,
+                0,
+                TRIANGLES,
+                0,
+                6 * count,
+                glyphs);
+        return from + 2 * length;
     }
 
     /** Makes the path a rectangle with the four edges and the four radii at {@code from}. */
