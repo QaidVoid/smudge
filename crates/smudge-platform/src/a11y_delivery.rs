@@ -1,0 +1,211 @@
+//! What the reader of the accessibility tree has been sent, and when it is
+//! due more.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use smudge_core::app::App;
+
+/// What the window does about the tree now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum A11yWork {
+    /// Nothing is due.
+    Idle,
+    /// An update is due.
+    Publish,
+    /// A frame has to run before the update.
+    Redraw,
+}
+
+/// The reader being served and what it still has to hear.
+#[derive(Default)]
+pub(crate) struct A11yDelivery {
+    generation: usize,
+    active: bool,
+    /// Whether the next update carries the whole tree.
+    pub(crate) full: bool,
+    /// The current window root, always available after a full update.
+    root: Option<accesskit::NodeId>,
+    /// The focus last sent to this reader.
+    sent: Option<accesskit::NodeId>,
+    /// A tentative target, its focus visit and whether its owner changed
+    /// again on recheck.
+    pending: Option<(accesskit::NodeId, u64, bool)>,
+    /// Consecutive frames held while a paint wake settles.
+    held: u8,
+}
+
+impl A11yDelivery {
+    /// The full tree covers changes from before activation. Announcements
+    /// from that time are stale.
+    pub(crate) fn activate(app: &mut App) -> Self {
+        let _ = app.take_a11y_changes();
+        Self {
+            active: true,
+            full: true,
+            ..Self::default()
+        }
+    }
+
+    /// Starts a reader once, even when a pending update reached the new
+    /// reader before its request reached the event loop.
+    fn start(&mut self, app: &mut App, generation: usize) -> bool {
+        if self.active && self.generation == generation {
+            return false;
+        }
+        *self = Self::activate(app);
+        self.generation = generation;
+        true
+    }
+
+    /// Returns whether the event can have left frame work. Stale requests
+    /// must not operate on a later reader's tree.
+    pub(crate) fn event(
+        &mut self,
+        app: &mut App,
+        projection: &smudge_a11y::Projection,
+        current: &AtomicUsize,
+        generation: usize,
+        event: accesskit_winit::WindowEvent,
+    ) -> bool {
+        use accesskit_winit::WindowEvent;
+        if generation != current.load(Ordering::Acquire) {
+            return false;
+        }
+        match event {
+            WindowEvent::InitialTreeRequested => self.start(app, generation),
+            WindowEvent::ActionRequested(request) => {
+                if !self.active || generation != self.generation {
+                    return false;
+                }
+                crate::a11y_actions::dispatch(app, projection, request);
+                true
+            }
+            WindowEvent::AccessibilityDeactivated => {
+                *self = Self::default();
+                false
+            }
+        }
+    }
+
+    /// The initial tree is due at the first frame. After that a paint
+    /// wake already requested the next frame. Outside a paced run, give
+    /// the binding and a resulting repaint a chance to settle.
+    /// Further consecutive wakes count as continuous motion too, whether
+    /// they come from timers, queued messages or repeated input.
+    pub(crate) fn work(
+        &mut self,
+        app: &App,
+        app_woke: bool,
+        before_wait: bool,
+        driven: bool,
+    ) -> A11yWork {
+        if !self.active || before_wait && app_woke {
+            return A11yWork::Idle;
+        }
+        if !app_woke {
+            self.held = 0;
+        } else if self.root.is_some() && !driven && self.held < 2 {
+            self.held += 1;
+            return A11yWork::Idle;
+        }
+        if !(self.full || self.pending.is_some() || app.has_a11y_changes()) {
+            A11yWork::Idle
+        } else if before_wait && app.needs_frame() {
+            A11yWork::Redraw
+        } else {
+            A11yWork::Publish
+        }
+    }
+
+    /// Check the generation while the adapter accepts the update. A reader
+    /// that arrived during projection needs its own full tree, even when
+    /// the queued activation and deactivation events have not run yet.
+    pub(crate) fn accept(
+        &mut self,
+        current: &AtomicUsize,
+        prepared: accesskit::TreeUpdate,
+        projection: &mut smudge_a11y::Projection,
+        app: &mut App,
+        (size, scale): ((u32, u32), f32),
+        app_woke: bool,
+    ) -> accesskit::TreeUpdate {
+        if self.start(app, current.load(Ordering::Acquire)) {
+            self.project(projection, app, size, scale, app_woke)
+        } else {
+            prepared
+        }
+    }
+
+    /// Returns the update the reader is due, when there is one.
+    pub(crate) fn update(
+        &mut self,
+        projection: &mut smudge_a11y::Projection,
+        app: &mut App,
+        size: (u32, u32),
+        scale: f32,
+        app_woke: bool,
+    ) -> Option<accesskit::TreeUpdate> {
+        let before = self.sent;
+        let update = self.project(projection, app, size, scale, app_woke);
+        (before != self.sent || !update.nodes.is_empty() || update.tree.is_some()).then_some(update)
+    }
+
+    /// Let the tree and announcements progress while a newly focused
+    /// widget might still withdraw itself. A paint wake defers the focus
+    /// until the next frame. If that frame invalidates its owner, allow
+    /// the resulting binding to run as well. Further invalidations of
+    /// the same target are indistinguishable from continuous motion, so
+    /// report the target if it still holds focus.
+    fn project(
+        &mut self,
+        projection: &mut smudge_a11y::Projection,
+        app: &mut App,
+        (width, height): (u32, u32),
+        scale: f32,
+        app_woke: bool,
+    ) -> accesskit::TreeUpdate {
+        let full = std::mem::take(&mut self.full);
+        let (width, height) = (f64::from(width), f64::from(height));
+        let (mut update, invalidated) = if app_woke && self.pending.is_some() {
+            projection.update_with_focus_invalidation(app, width, height, scale, full)
+        } else {
+            (projection.update(app, width, height, scale, full), false)
+        };
+        if let Some(tree) = &update.tree {
+            self.root = Some(tree.root);
+        }
+        let focus = update.focus;
+        let revision = app.focus_revision();
+        let previous = self
+            .pending
+            .take()
+            .filter(|&(id, visit, _)| id == focus && visit == revision);
+        if app_woke
+            && Some(focus) != self.sent
+            && Some(focus) != self.root
+            && previous.is_none_or(|(_, _, rechecked)| invalidated && !rechecked)
+        {
+            self.pending = Some((focus, revision, previous.is_some()));
+            let valid = self.sent.filter(|&id| {
+                let owner = if let Some((owner, index)) = projection.link_target(id) {
+                    if index >= app.focus_stops(owner) {
+                        return false;
+                    }
+                    owner
+                } else {
+                    smudge_core::tree::WidgetId::from_u64(id.0)
+                };
+                app.is_projected(owner)
+                    && !update
+                        .nodes
+                        .iter()
+                        .any(|(node_id, node)| *node_id == id && node.is_disabled())
+            });
+            if let Some(fallback) = valid.or(self.root) {
+                update.focus = fallback;
+            }
+        }
+        self.sent = Some(update.focus);
+        update
+    }
+}

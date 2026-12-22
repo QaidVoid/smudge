@@ -1060,7 +1060,7 @@ mod pointer_focus {
     use smudge_a11y::Projection;
 
     #[cfg(feature = "a11y")]
-    use super::super::{A11yDelivery, A11yWork};
+    use crate::a11y_delivery::{A11yDelivery, A11yWork};
 
     fn press(window: &mut Harness) {
         window.event(InputEvent::PointerDown {
