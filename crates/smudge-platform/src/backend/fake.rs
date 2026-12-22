@@ -329,7 +329,9 @@ impl FakeLoop {
             renderer: RendererChoice::Cpu,
             #[cfg(not(target_family = "wasm"))]
             desktop_theme: None,
-            build: Box::new(move |config| App::with_clock(config, clock.into(), build)),
+            build: Box::new(move |config, prepare| {
+                App::prepared(config, clock.into(), prepare, build)
+            }),
             configure: Box::new(configure),
             script: None,
             #[cfg(all(feature = "hot-reload", target_os = "linux"))]

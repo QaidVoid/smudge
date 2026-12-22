@@ -82,6 +82,7 @@ export default defineConfig({
             { text: 'Windows and renderers', link: '/guide/rendering' },
             { text: 'On the web', link: '/guide/web' },
             { text: 'On Android', link: '/guide/android' },
+            { text: 'Inside another program', link: '/guide/embedding' },
             { text: 'Accessibility', link: '/guide/accessibility' },
             { text: 'Testing headless', link: '/guide/testing' },
             { text: 'Hot reload', link: '/guide/hot-reload' },

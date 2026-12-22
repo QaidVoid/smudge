@@ -20,6 +20,8 @@ mod drag_and_drop;
 #[rustfmt::skip]
 mod dynamic_content;
 #[rustfmt::skip]
+mod embedding;
+#[rustfmt::skip]
 mod hot_reload;
 #[rustfmt::skip]
 mod index;

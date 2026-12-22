@@ -28,6 +28,9 @@ window = ["dep:smudge-platform"]
 # which feeds it. It has no effect on the web, which has no accessibility
 # backend.
 a11y = ["window", "smudge-platform/a11y"]
+# Running an app inside a host program that draws its surfaces, through the
+# `embed` module. It has no effect on the web and on Android.
+embed = ["dep:smudge-platform", "smudge-platform/embed"]
 # Embeds the fonts in the text crate's assets, so text layout never depends
 # on the host. Forwards to the same feature on the widgets crate. On wasm
 # this and `app-fonts` are the only font sources.

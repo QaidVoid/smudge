@@ -123,6 +123,12 @@ A surface can go away because nobody looks at the app. The app's timers wait unt
 
 An event about the surface that comes while there is none changes nothing. A size or a scale that the app cannot lay out for, such as a scale of zero, counts as an empty surface, on which nothing shows until a usable size arrives.
 
+## A surface inside a host
+
+`smudge_platform::embed` runs the same driver without a window system. Its backend is a list of requests that the host takes. Its panes have no presenter, because the pixels come with each frame, so the host's `render_cpu` takes the place of a redraw.
+
+Each pane keeps the damage of its last three shown frames. A buffer of the age N gets the damage of its last N - 1 frames beside that of the new one. A frame enters this list only once the host said that it reached the screen, and the token that `render_cpu` returned says which frame the host means. A discarded frame hands its damage to the next one.
+
 ## The end of a run
 
 A run ends when the first window closes, unless `RunUntil` says otherwise, when the app calls `window::quit`, or when an error stops it. A broken connection to the window system is such an error. The driver then sends no more requests. It drops the app, whose cleanup runs once, and only then returns the error from `run`.

@@ -1,0 +1,680 @@
+//! An app inside a host program, such as a compositor, a game or a plugin.
+//!
+//! The host owns the clock, the input, the places of the surfaces and the
+//! pixels. [`Embedded`] owns the app and says what it needs. It opens no
+//! window and no connection and never reads the environment. It keeps no
+//! thread of its own, and the only calls that take long are the frames. A frame
+//! that repaints 500,000 physical pixels or more is drawn by up to four
+//! threads, which end before [`Embedded::render_cpu`] returns.
+//!
+//! A host goes round this loop:
+//!
+//! 1. It hands over the input with [`Embedded::handle_event`].
+//! 2. It lets the app catch up with [`Embedded::advance`].
+//! 3. It carries out what [`Embedded::take_requests`] returns.
+//! 4. It draws each surface that [`Embedded::needs_render`] names, whenever
+//!    the display of that surface takes a frame, with
+//!    [`Embedded::render_cpu`], and says with [`Embedded::presented`] whether
+//!    the frame was shown.
+//! 5. It sleeps until [`Embedded::wants_advance`], until the function given to
+//!    [`Embedded::set_waker`] is called, or until the display of a surface that
+//!    needs a frame refreshes.
+//!
+//! ```
+//! use std::time::Instant;
+//!
+//! use smudge_core::geometry::Size;
+//! use smudge_core::widget::panel;
+//! use smudge_core::window::WindowAttributes;
+//! use smudge_platform::embed::{
+//!     Embedded, HostRequest, PixelFormat, PixelTarget, Presentation,
+//! };
+//!
+//! let mut app = Embedded::new(Instant::now, [], WindowAttributes::new(), panel);
+//! let mut pixels = vec![0; 200 * 100 * 4];
+//! for request in app.take_requests() {
+//!     let HostRequest::OpenSurface { surface, .. } = request else {
+//!         continue;
+//!     };
+//!     app.configure(surface, Size::new(100.0, 50.0), 2.0);
+//!     let frame = app.render_cpu(
+//!         surface,
+//!         &mut PixelTarget {
+//!             pixels: &mut pixels,
+//!             width: 200,
+//!             height: 100,
+//!             stride: 800,
+//!             format: PixelFormat::Xrgb8888,
+//!             age: 0,
+//!         },
+//!     )?;
+//!     let token = frame.token;
+//!     app.presented(token, Presentation::Shown);
+//! }
+//! # Ok::<(), smudge_platform::embed::EmbedError>(())
+//! ```
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use smudge_core::app::App;
+use smudge_core::clipboard::Clipboard;
+use smudge_core::element::IntoElement;
+use smudge_core::geometry::Size;
+use smudge_core::image::Image;
+use smudge_core::input::InputEvent;
+use smudge_core::timer::VirtualClock;
+use smudge_core::window::{
+    Capability, Cursor, SurfaceError, SurfaceId, WindowAttributes, WindowCommand, WindowHandle,
+};
+use smudge_cpu::PixelRenderer;
+
+use crate::backend::embedded::{EmbeddedWindow, Host};
+use crate::backend::{Backend, BackendEvent, SurfaceInfo, Waker};
+use crate::driver::{Driver, Setup, earliest, usable};
+use crate::present::{Attempt, PresentStats, PresentedFrame, Presenter, RasterDraw};
+use crate::renderer::RendererChoice;
+use crate::window::{RunUntil, WindowOptions};
+
+mod keysym;
+pub(crate) mod target;
+
+#[cfg(feature = "a11y")]
+pub use accesskit;
+pub use keysym::key_from_keysym;
+pub use target::{BadTarget, FrameToken, PixelFormat, PixelTarget, Presentation, Rendered};
+
+/// What an embedded app asks of its host. The host decides what each request
+/// means, and it may ignore any but the first two.
+#[derive(Clone)]
+#[non_exhaustive]
+pub enum HostRequest {
+    /// The app opened a surface. It draws nothing until the host answers with
+    /// [`Embedded::configure`] or turns it down with
+    /// [`Embedded::refuse_surface`].
+    OpenSurface {
+        /// The name of the surface.
+        surface: SurfaceId,
+        /// The surface whose code opened it, or `None` for the app's first.
+        parent: Option<SurfaceId>,
+        /// What the app asks for.
+        attributes: Box<WindowAttributes>,
+    },
+    /// A surface is gone, and the host forgets it.
+    CloseSurface(SurfaceId),
+    /// A command of the app for the window of a surface. Closing is not among
+    /// them, because it reaches the host as [`HostRequest::CloseSurface`].
+    /// After [`WindowCommand::Quit`] the app goes on until the host drops it.
+    Window(SurfaceId, WindowCommand),
+    /// A surface has a new title.
+    Title(SurfaceId, String),
+    /// A surface has a new icon, or none.
+    Icon(SurfaceId, Option<Image>),
+    /// The pointer looks like this while it is over the surface.
+    Cursor(SurfaceId, Cursor),
+}
+
+/// Why a surface was not drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EmbedError {
+    /// The surface is closed, was never configured, or has no pixels.
+    NotConfigured,
+    /// The target cannot take the frame, and nothing was drawn into it.
+    BadTarget(BadTarget),
+}
+
+impl std::fmt::Display for EmbedError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EmbedError::NotConfigured => f.write_str("the surface has no size to draw at"),
+            EmbedError::BadTarget(reason) => reason.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for EmbedError {}
+
+/// Whether the app has work from another thread, and how the host hears of it.
+#[derive(Default)]
+struct Inbox {
+    waiting: AtomicBool,
+    wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl Inbox {
+    /// Notes the work, and wakes the host when it is the first since the host
+    /// last looked.
+    fn post(&self) {
+        if self.waiting.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let wake = self
+            .wake
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+}
+
+/// An app that a host program drives and draws.
+///
+/// One of them holds any number of surfaces, which share the app's signals,
+/// its clock and one renderer. That is the way to draw many small surfaces,
+/// such as the title bars of a compositor's windows. Several of them suit apps
+/// that have nothing to do with each other. On one thread they still run each
+/// other's effects, so the host tells all of them the time before it draws any.
+///
+/// The host's clock is the only one. Every call that hands the app something
+/// reads it first, so a timer that a press starts counts from that press. A
+/// timer fires in the first [`advance`](Self::advance) or the first frame after
+/// its deadline, and in no other call.
+///
+/// The app and its surfaces belong to the thread that created them.
+pub struct Embedded {
+    driver: Driver,
+    host: Rc<Host>,
+    /// The time the app has, which stands still between two calls.
+    clock: VirtualClock,
+    now: Box<dyn Fn() -> Instant>,
+    inbox: Arc<Inbox>,
+    renderer: PixelRenderer,
+    /// When the driver has work again, as it said last.
+    until: Option<Instant>,
+}
+
+impl Embedded {
+    /// Creates an app whose first surface asks for `attributes` and shows what
+    /// `build` returns.
+    ///
+    /// `now` is the host's clock, which is `Instant::now` for most. A host that
+    /// pauses its app or replays a recording gives a clock that does so. One
+    /// that goes back leaves the app's time where it is.
+    ///
+    /// `capabilities` name what the host can do, which
+    /// [`window::supports`](smudge_core::window::supports) reads. They hold
+    /// from the start, because `build` may read them and open a window. An app
+    /// whose host shows more than one surface needs
+    /// [`Capability::SeveralWindows`].
+    ///
+    /// The first surface reaches the host as a [`HostRequest::OpenSurface`]
+    /// like every other. A host that opens all of its surfaces itself, with
+    /// [`open_surface`](Self::open_surface), leaves the first one without a
+    /// size, and then it costs nothing.
+    pub fn new<E: IntoElement + 'static>(
+        now: impl Fn() -> Instant + 'static,
+        capabilities: impl IntoIterator<Item = Capability>,
+        attributes: WindowAttributes,
+        build: impl FnOnce() -> E + 'static,
+    ) -> Embedded {
+        let host = Rc::new(Host::new(capabilities.into_iter().collect()));
+        let clock = VirtualClock::new(now());
+        let inbox = Arc::new(Inbox::default());
+        let app_clock = clock.clone();
+        let setup = Setup {
+            options: WindowOptions {
+                window: attributes.clone(),
+                run_until: RunUntil::Quit,
+                ..WindowOptions::default()
+            },
+            renderer: RendererChoice::Cpu,
+            desktop_theme: None,
+            build: Box::new(|config, prepare| {
+                App::prepared(config, app_clock.into(), prepare, build)
+            }),
+            configure: Box::new(|_| {}),
+            script: None,
+            #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+            remount: None,
+        };
+        let window = EmbeddedWindow::new(Rc::clone(&host), None, &attributes);
+        let posted = Arc::clone(&inbox);
+        let waker = Waker::new(move |_| posted.post());
+        let driver = Driver::open(setup, Backend::Embedded(window), waker, None)
+            .expect("an app without a surface opens nothing that can fail");
+        let mut embedded = Embedded {
+            driver,
+            host,
+            clock,
+            now: Box::new(now),
+            inbox,
+            renderer: PixelRenderer::new(),
+            until: None,
+        };
+        embedded.catch_up();
+        embedded
+    }
+
+    /// Sets the function that ends the host's sleep when another thread has
+    /// something for the app.
+    ///
+    /// It runs on that thread, once for all the work that arrives until the
+    /// next [`advance`](Self::advance), and it must not wait for the app's
+    /// thread. A timer never calls it, because
+    /// [`wants_advance`](Self::wants_advance) tells when one is due.
+    pub fn set_waker(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        let mut held = self
+            .inbox
+            .wake
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *held = Some(Arc::new(wake));
+    }
+
+    /// Gives the app a clipboard. Without one, what it copies stays inside it.
+    pub fn set_clipboard(&mut self, clipboard: Box<dyn Clipboard>) {
+        self.driver.app.set_clipboard(clipboard);
+    }
+
+    /// Runs `act` with the app and inside its first surface, where it can set a
+    /// stylesheet, create timers and take a sender for another thread.
+    pub fn with_app<R>(&mut self, act: impl FnOnce(&mut App) -> R) -> R {
+        self.tell_time();
+        let mut result = None;
+        let had_tick = self.driver.app.has_tick();
+        self.driver.app.configure(|app| result = Some(act(app)));
+        let root = self.driver.root();
+        if !had_tick && self.driver.app.has_tick() {
+            self.driver.redraw_root();
+        }
+        self.driver.redraw_if_needed();
+        self.driver.settle(root);
+        self.catch_up();
+        result.expect("the setup runs before the call returns")
+    }
+
+    /// Opens a surface of the host's own, and returns its handle beside what
+    /// `build` keeps for the host.
+    ///
+    /// `build` creates the state of the surface and its view. What it creates
+    /// goes when the surface closes, while a signal that the host creates
+    /// outside of the app stays until the thread ends. The host sizes the
+    /// surface with [`configure`](Self::configure) and gets no
+    /// [`HostRequest::OpenSurface`] for it:
+    ///
+    /// ```
+    /// # use std::time::Instant;
+    /// # use smudge_core::geometry::Size;
+    /// # use smudge_core::widget::panel;
+    /// use smudge_core::geometry::Color;
+    /// use smudge_core::reactive::{RwSignal, prelude::*};
+    /// use smudge_core::window::WindowAttributes;
+    /// use smudge_platform::embed::Embedded;
+    ///
+    /// # use smudge_core::window::Capability;
+    /// # let several = [Capability::SeveralWindows];
+    /// # let mut app = Embedded::new(Instant::now, several, WindowAttributes::new(), panel);
+    /// let (bar, active) = app.open_surface(WindowAttributes::new(), || {
+    ///     let active = RwSignal::new(true);
+    ///     let shown = active.clone();
+    ///     let color = move || if shown.get() { Color::WHITE } else { Color::BLACK };
+    ///     (active, panel().background(move || color().into()))
+    /// })?;
+    /// app.configure(bar.id(), Size::new(320.0, 28.0), 1.0);
+    /// active.set(false);
+    /// # Ok::<(), smudge_core::window::SurfaceError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SurfaceError::Unsupported`] and never runs `build` when the
+    /// host was created without [`Capability::SeveralWindows`].
+    pub fn open_surface<S: 'static, E: IntoElement>(
+        &mut self,
+        attributes: WindowAttributes,
+        build: impl FnOnce() -> (S, E) + 'static,
+    ) -> Result<(WindowHandle, S), SurfaceError> {
+        let kept = Rc::new(Cell::new(None));
+        let keep = Rc::clone(&kept);
+        let window = self.with_app(|app| {
+            app.open_surface(attributes, move || {
+                let (state, view) = build();
+                keep.set(Some(state));
+                view
+            })
+        });
+        self.host.answered(window.id());
+        match kept.take() {
+            Some(state) => Ok((window, state)),
+            None => Err(SurfaceError::Unsupported(Capability::SeveralWindows)),
+        }
+    }
+
+    /// Takes what the app asked for since the last call, oldest first.
+    pub fn take_requests(&mut self) -> Vec<HostRequest> {
+        self.host.requests.take()
+    }
+
+    /// Returns the open surfaces, including those without a size.
+    pub fn surfaces(&self) -> impl Iterator<Item = SurfaceId> + '_ {
+        self.driver.surfaces()
+    }
+
+    /// Gives a surface its size in logical pixels and the number of physical
+    /// pixels each of them takes.
+    ///
+    /// The first call answers [`HostRequest::OpenSurface`] and shows the
+    /// surface, and one that was not taken yet is withdrawn. A later call
+    /// resizes it. Whenever the size or the scale changes, the next frame
+    /// repaints everything. An empty or unusable size leaves the surface
+    /// without pixels until the next call. Until then it hears no input, and
+    /// a press that is held on it ends.
+    pub fn configure(&mut self, surface: SurfaceId, size: Size, scale: f32) {
+        self.tell_time();
+        self.host.answered(surface);
+        let (size, scale) = physical(size, scale);
+        let had_pixels = self.pixel_size(surface).is_some();
+        let is_empty = size.0 == 0 || size.1 == 0;
+        if had_pixels && is_empty {
+            self.driver.let_go(surface);
+        }
+        if let Some(window) = self.driver.embedded(surface) {
+            window.is_empty = is_empty;
+        }
+        if let Some(wanted) = self.driver.take_wanted_for(surface) {
+            let host = Rc::clone(&self.host);
+            let mut window = EmbeddedWindow::new(host, Some(surface), &wanted.attributes);
+            window.is_empty = is_empty;
+            let info = SurfaceInfo::new(size, scale);
+            self.driver.opened(wanted, Backend::Embedded(window), info);
+        } else if let Some(pane) = self.driver.pane(surface) {
+            let event = if pane.is_shown() {
+                BackendEvent::Configured {
+                    size,
+                    scale,
+                    maximized: false,
+                }
+            } else {
+                BackendEvent::SurfaceCreated(SurfaceInfo::new(size, scale))
+            };
+            self.driver.event(surface, event);
+        }
+        if !had_pixels && self.host.focused.get() == Some(surface) {
+            self.input(surface, InputEvent::WindowFocus(true));
+        }
+        self.catch_up();
+    }
+
+    /// Returns the width and height in physical pixels that a target of the
+    /// surface has, or `None` while it has none.
+    pub fn pixel_size(&self, surface: SurfaceId) -> Option<(u32, u32)> {
+        let pane = self.driver.panes.iter().find(|pane| pane.id == surface)?;
+        pane.pixel_size()
+    }
+
+    /// Turns down a surface the app opened. Its [`WindowHandle`] reads the
+    /// `reason`, its cleanup runs, and the app may open another one instead.
+    /// A surface that [`configure`](Self::configure) showed already stays as
+    /// it is.
+    pub fn refuse_surface(&mut self, surface: SurfaceId, reason: SurfaceError) {
+        let mut panes = self.driver.panes.iter();
+        if panes.any(|pane| pane.id == surface && pane.is_shown()) {
+            return;
+        }
+        self.tell_time();
+        self.host.ending.set(Some(surface));
+        self.driver.refused(surface, reason, &reason);
+        self.host.ending.set(None);
+        self.catch_up();
+    }
+
+    /// Closes a surface, as the close button of a window does. The app sees it
+    /// closed, and its cleanup runs. The app goes on without its first surface
+    /// as well, and that one does not come back.
+    pub fn close_surface(&mut self, surface: SurfaceId) {
+        self.tell_time();
+        self.host.ending.set(Some(surface));
+        self.driver.event(surface, BackendEvent::Closed);
+        self.host.ending.set(None);
+        self.catch_up();
+    }
+
+    /// Says whether anything of a surface can be seen, as it can at first.
+    ///
+    /// The frames of a hidden surface no longer wake the host, so an animation
+    /// on it costs nothing. Its timers and effects go on, and what changed
+    /// meanwhile is drawn once it shows again.
+    pub fn set_visible(&mut self, surface: SurfaceId, visible: bool) {
+        if let Some(window) = self.driver.embedded(surface) {
+            window.visible = visible;
+        }
+    }
+
+    /// Tells the surfaces which of them has the keyboard focus, if any.
+    ///
+    /// The app shows a caret only there. The keys do not follow by themselves,
+    /// because the host picks the surface of each event. The name of a closed
+    /// surface changes nothing.
+    pub fn set_focus(&mut self, surface: Option<SurfaceId>) {
+        if surface.is_some_and(|surface| self.surfaces().all(|open| open != surface)) {
+            return;
+        }
+        let before = self.host.focused.replace(surface);
+        if before == surface {
+            return;
+        }
+        self.tell_time();
+        if let Some(before) = before {
+            self.input(before, InputEvent::WindowFocus(false));
+        }
+        if let Some(surface) = surface {
+            self.input(surface, InputEvent::WindowFocus(true));
+        }
+        self.catch_up();
+    }
+
+    /// Hands an input event to a surface, with positions in its logical
+    /// pixels. A surface without a size hears nothing.
+    ///
+    /// The host picks the surface of every event. For a key that is the one it
+    /// gave the focus with [`set_focus`](Self::set_focus), and
+    /// [`InputEvent::WindowFocus`] does the same as that call. For the pointer
+    /// it is the one below it, or the one that a button was pressed on until
+    /// that button comes up.
+    pub fn handle_event(&mut self, surface: SurfaceId, event: InputEvent) {
+        self.tell_time();
+        match event {
+            InputEvent::WindowFocus(true) => return self.set_focus(Some(surface)),
+            InputEvent::WindowFocus(false) => {
+                if self.host.focused.get() == Some(surface) {
+                    self.set_focus(None);
+                }
+                return;
+            }
+            event => self.input(surface, event),
+        }
+        self.catch_up();
+    }
+
+    fn input(&mut self, surface: SurfaceId, event: InputEvent) {
+        let pane = self.driver.pane(surface);
+        let Some(pane) = pane.filter(|pane| pane.pixel_size().is_some()) else {
+            return;
+        };
+        let mut inputs = std::mem::take(&mut pane.spare_inputs);
+        inputs.push(event);
+        self.driver.event(surface, BackendEvent::Input(inputs));
+    }
+
+    /// Lets the app catch up: fires the timers that are due, delivers what
+    /// other threads sent, and runs what a signal the host wrote set off.
+    pub fn advance(&mut self) {
+        self.tell_time();
+        if self.inbox.waiting.swap(false, Ordering::AcqRel) {
+            self.driver.app.deliver_messages();
+        }
+        self.driver.app.run_due_timers();
+        if self.driver.app.has_waiting_work() {
+            self.driver.app.run_waiting_work();
+        }
+        self.driver.redraw_if_needed();
+        self.until = self.driver.turn();
+    }
+
+    /// Moves the app's time to that of the host's clock.
+    fn tell_time(&self) {
+        let passed = (self.now)().saturating_duration_since(self.clock.now());
+        self.clock.advance(passed);
+    }
+
+    /// Follows what a call set off, apart from the timers, which wait for
+    /// [`advance`](Self::advance).
+    fn catch_up(&mut self) {
+        self.until = self.driver.catch_up();
+    }
+
+    /// Returns when the host goes round its loop again if nothing happens
+    /// before, or `None` when the app waits for nothing.
+    ///
+    /// That is the deadline of the next timer, for which the host calls
+    /// [`advance`](Self::advance). It is an instant that has come while the
+    /// app has something for the host now: a request that waits for
+    /// [`take_requests`](Self::take_requests), work of another thread, or what
+    /// the host set off itself, such as the effects of a signal it wrote.
+    ///
+    /// The frames are not part of it. Each surface that
+    /// [`needs_render`](Self::needs_render) names waits for the next refresh
+    /// of the display it is on, however many timers are due before that.
+    pub fn wants_advance(&self) -> Option<Instant> {
+        let requests = !self.host.requests.borrow().is_empty();
+        if requests || self.inbox.waiting.load(Ordering::Acquire) || self.driver.waits() {
+            return Some(self.clock.now());
+        }
+        earliest(self.until, self.driver.app.next_deadline())
+    }
+
+    /// Returns whether a surface has changed since it was drawn last and is
+    /// not hidden, so its display takes a frame at the next refresh.
+    ///
+    /// An animation wants its next frame as soon as one is drawn, so the
+    /// display sets the pace.
+    pub fn needs_render(&self, surface: SurfaceId) -> bool {
+        let mut panes = self.driver.panes.iter();
+        panes.any(|pane| match &pane.backend {
+            Backend::Embedded(window) => {
+                pane.id == surface
+                    && window.visible
+                    && window.wanted.get()
+                    && pane.pixel_size().is_some()
+            }
+            _ => false,
+        })
+    }
+
+    /// Runs a frame of a surface and draws it into `target`.
+    ///
+    /// Only the pixels in [`Rendered::written`] are written, which is what the
+    /// frame changed together with what the buffer missed by its age. Every
+    /// frame is answered with [`presented`](Self::presented) before the next
+    /// one of the same surface. Without an answer, the next frame repaints
+    /// everything.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EmbedError::NotConfigured`] for a surface without a size,
+    /// also when the frame itself closed it, and [`EmbedError::BadTarget`] for
+    /// a target that does not fit the surface. A target that does not fit is
+    /// left alone, and no frame runs.
+    pub fn render_cpu(
+        &mut self,
+        surface: SurfaceId,
+        target: &mut PixelTarget<'_>,
+    ) -> Result<Rendered<'_>, EmbedError> {
+        let size = self.pixel_size(surface).ok_or(EmbedError::NotConfigured)?;
+        target.check(size).map_err(EmbedError::BadTarget)?;
+        if let Some(window) = self.driver.embedded(surface) {
+            window.wanted.set(false);
+        }
+        let renderer = &mut self.renderer;
+        self.driver.render(surface, |presenter, frame| {
+            let Presenter::Embedded(frames) = presenter else {
+                return Attempt::Skipped;
+            };
+            frames.draw(frame, target, renderer);
+            Attempt::Presented((
+                PresentedFrame {
+                    stats: PresentStats::default(),
+                    coverage: RasterDraw::Full,
+                },
+                Duration::ZERO,
+            ))
+        });
+        self.catch_up();
+        self.driver
+            .pane(surface)
+            .and_then(|pane| pane.frames())
+            .map(|frames| frames.rendered(surface))
+            .ok_or(EmbedError::NotConfigured)
+    }
+
+    /// Takes what became of the frame that `token` names.
+    ///
+    /// The ages of a surface's buffers count shown frames only. What a
+    /// discarded frame changed is part of the next one, which is due at once. A
+    /// token counts once, and only until the next frame of its surface.
+    ///
+    /// For a frame without damage both answers are right. Nothing on the screen
+    /// changed, so the frame does not count and no other one is due for it.
+    pub fn presented(&mut self, token: FrameToken, outcome: Presentation) {
+        let Some(pane) = self.driver.pane(token.surface) else {
+            return;
+        };
+        let Some(frames) = pane.frames() else {
+            return;
+        };
+        if frames.presented(token, outcome) {
+            pane.request_redraw();
+        }
+    }
+
+    /// Forgets what the targets of a surface show, so its next frame repaints
+    /// everything. The host calls this after it created new targets or drew
+    /// into one.
+    pub fn target_changed(&mut self, surface: SurfaceId) {
+        if let Some(pane) = self.driver.pane(surface)
+            && let Some(frames) = pane.frames()
+        {
+            frames.reset();
+            pane.request_redraw();
+        }
+    }
+
+    /// Returns what changed in the accessibility tree of a surface since the
+    /// last call, or `None` when nothing did. The first call returns the whole
+    /// tree.
+    ///
+    /// The tree follows the frames, so the host asks after each one.
+    #[cfg(feature = "a11y")]
+    pub fn accessibility(&mut self, surface: SurfaceId) -> Option<accesskit::TreeUpdate> {
+        self.driver.take_a11y_update(surface)
+    }
+
+    /// Carries out an action that the user of an assistive tool asked for.
+    ///
+    /// It does nothing before the first call of
+    /// [`accessibility`](Self::accessibility), because nobody has seen the tree
+    /// it speaks of.
+    #[cfg(feature = "a11y")]
+    pub fn accessibility_action(&mut self, surface: SurfaceId, request: accesskit::ActionRequest) {
+        self.tell_time();
+        self.driver.a11y_action(surface, request);
+        self.catch_up();
+    }
+}
+
+/// Returns the extent in physical pixels of a surface of `size` logical pixels
+/// and its scale, or an empty one when there is none.
+fn physical(size: Size, scale: f32) -> ((u32, u32), f32) {
+    let pixels = |length: f32| (length * scale).round().max(0.0) as u32;
+    usable((pixels(size.width), pixels(size.height)), scale)
+}
+
+#[cfg(test)]
+#[path = "embed_tests.rs"]
+mod tests;

@@ -277,8 +277,22 @@ impl App {
     /// creates is scheduled on it too. A test passes a
     /// [`VirtualClock`](crate::timer::VirtualClock) and advances it by hand.
     pub fn with_clock<E: IntoElement>(
+        config: AppConfig,
+        clock: Clock,
+        build: impl FnOnce() -> E,
+    ) -> App {
+        App::prepared(config, clock, |_| {}, build)
+    }
+
+    /// Creates an app like [`App::with_clock`] and runs `prepare` with it
+    /// before `build`.
+    ///
+    /// The windowing layer reports there what `build` may read already, such
+    /// as what [`App::set_capabilities`] tells.
+    pub fn prepared<E: IntoElement>(
         mut config: AppConfig,
         clock: Clock,
+        prepare: impl FnOnce(&mut App),
         build: impl FnOnce() -> E,
     ) -> App {
         if !config.scale.is_finite() || config.scale <= 0.0 {
@@ -327,6 +341,7 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             flushes: 0,
         };
+        prepare(&mut app);
         app.surface.mount(build);
         app
     }

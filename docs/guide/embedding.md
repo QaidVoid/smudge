@@ -1,0 +1,250 @@
+# Inside another program
+
+<p class="lead">A compositor, a game or a plugin can run a Smudge app without giving it a window. The host brings the clock, the input and the pixels, and draws the app's surfaces wherever it wants them.</p>
+
+Turn on the `embed` feature. An app that opens no window of its own needs neither `window` nor `a11y`:
+
+```toml
+[dependencies]
+smudge = { version = "0.6", default-features = false, features = ["embed", "bundled-fonts"] }
+```
+
+The `Embedded` type holds the app. It opens no window and no connection to a display, and it never reads the environment. It keeps no thread of its own. Only a frame that repaints 500,000 physical pixels or more is drawn by up to four threads, which end before `render_cpu` returns. It works on every desktop system, and not on the web or on Android.
+
+## Drawing into a pixel buffer
+
+This host shows a counter in a surface of 280 by 140 logical pixels and presses its button once. It draws a frame before the press, because the frame lays the button out:
+
+```rust
+use std::time::Instant;
+
+use smudge::core::input::{InputEvent, Pointer, PointerButton};
+use smudge::core::window::SurfaceId;
+use smudge::embed::{EmbedError, Embedded, PixelFormat, PixelTarget, Presentation};
+use smudge::prelude::*;
+
+fn counter(count: RwSignal<i32>) -> impl IntoElement {
+    let press = count.clone();
+    column()
+        .padding(px(24.0))
+        .child(button("Count up").on_press(move || press.update(|count| *count += 1)))
+        .child(label(move || format!("Clicked {} times", count.get())))
+}
+
+fn draw(app: &mut Embedded, surface: SurfaceId, pixels: &mut [u8]) -> Result<(), EmbedError> {
+    let mut target = PixelTarget {
+        pixels,
+        width: 280,
+        height: 140,
+        stride: 280 * 4,
+        format: PixelFormat::Xrgb8888,
+        age: 0,
+    };
+    let token = app.render_cpu(surface, &mut target)?.token;
+    app.presented(token, Presentation::Shown);
+    Ok(())
+}
+
+fn press_once(count: RwSignal<i32>) -> Result<Vec<u8>, EmbedError> {
+    let mut app = Embedded::new(Instant::now, [], WindowAttributes::new(), || counter(count));
+    let surface = app.surfaces().next().expect("an app starts with one surface");
+    app.configure(surface, Size::new(280.0, 140.0), 1.0);
+    let mut pixels = vec![0; 280 * 140 * 4];
+    draw(&mut app, surface, &mut pixels)?;
+
+    let position = Point { x: 40.0, y: 36.0 };
+    let (button, pointer) = (PointerButton::Primary, Pointer::MOUSE);
+    app.handle_event(surface, InputEvent::PointerMoved { position, pointer });
+    app.handle_event(surface, InputEvent::PointerDown { position, button, pointer });
+    app.handle_event(surface, InputEvent::PointerUp { position, button, pointer });
+
+    draw(&mut app, surface, &mut pixels)?;
+    Ok(pixels)
+}
+```
+
+## The host's loop
+
+A host that goes on running does the same five things over and over. `wait` stands for how it sleeps: until the instant, until input arrives, or until the next refresh of its display when something is to be drawn. `show` stands for how a buffer gets to its screen:
+
+```rust
+use smudge::core::window::SurfaceId;
+use smudge::embed::{EmbedError, Embedded, HostRequest, PixelFormat, PixelTarget, Presentation};
+use smudge::prelude::*;
+
+fn run(app: &mut Embedded, host: &mut Host) -> Result<(), EmbedError> {
+    loop {
+        for (surface, event) in host.input() {
+            app.handle_event(surface, event);
+        }
+        app.advance();
+        for request in app.take_requests() {
+            match request {
+                HostRequest::OpenSurface { surface, attributes, .. } => {
+                    host.add(surface);
+                    app.configure(surface, attributes.size, host.scale());
+                }
+                HostRequest::CloseSurface(surface) => host.remove(surface),
+                HostRequest::Cursor(surface, cursor) => host.set_cursor(surface, cursor),
+                _ => {}
+            }
+        }
+        for surface in app.surfaces().collect::<Vec<_>>() {
+            if !app.needs_render(surface) {
+                continue;
+            }
+            let Some((width, height)) = app.pixel_size(surface) else {
+                continue;
+            };
+            let buffer = host.buffer(surface, width, height);
+            let mut target = PixelTarget {
+                stride: width * 4,
+                format: PixelFormat::Argb8888,
+                age: buffer.age,
+                pixels: &mut buffer.pixels,
+                width,
+                height,
+            };
+            let frame = match app.render_cpu(surface, &mut target) {
+                Ok(frame) => frame,
+                Err(EmbedError::NotConfigured) => continue,
+                Err(error) => return Err(error),
+            };
+            let token = frame.token;
+            let outcome = if host.show(surface, frame.damage) {
+                Presentation::Shown
+            } else {
+                Presentation::Discarded
+            };
+            app.presented(token, outcome);
+        }
+        let draws = app.surfaces().any(|surface| app.needs_render(surface));
+        host.wait(app.wants_advance(), draws);
+    }
+}
+```
+
+A frame can close its own surface. Then `render_cpu` returns `NotConfigured`, and the request to close it waits for the next round.
+
+The first argument of `Embedded::new` is the host's clock, and it is the only one the app has. The app reads it whenever the host hands it something, so a timer that a press starts counts from that press, however long the host slept before. A host that pauses its app or replays a recording gives a clock of its own there. The second one names what the host can do, such as `[Capability::SeveralWindows]` for one that shows more than one surface. `commands::supports` reads it, already while the app is built.
+
+Two answers tell the host how long to sleep, and it needs both:
+
+- `wants_advance` returns when the host goes round again. That is the deadline of the next timer, which fires in the first `advance` or frame after it and in no other call. An instant that has come means now, because the app made a request or has work to catch up on. `None` means that nothing is due.
+- `needs_render` says whether a surface waits for a frame. The host draws it when the display it is on takes the next one, so surfaces on displays of different speeds each keep their own pace. An animation wants its next frame as soon as one is drawn, and a hidden surface wants none.
+
+A host can write the app's signals itself, and close a window through its `WindowHandle`. What that sets off runs in the next `advance`, and `wants_advance` answers with now until then. So a host asks after everything it did, and not only after input.
+
+Work can also arrive from another thread, through a channel of the app. `set_waker` takes the function that ends the host's sleep then. It runs on the other thread, once for all that arrives until the next `advance`. In an event loop with file descriptors, let it write to one.
+
+## The life of a surface
+
+| Step | What happens |
+|---|---|
+| The app opens a surface | The host gets `HostRequest::OpenSurface` with the attributes the app asks for. The app's first surface comes the same way. |
+| `configure` | The surface gets its size in logical pixels and its scale. Until then it lays out and draws nothing. A later call resizes it, and the next frame repaints everything. With an empty size the surface has no pixels, hears no input and loses a held press. |
+| `refuse_surface` | The host turns the surface down. The app reads the reason from its `WindowHandle` and can open another one instead. A surface that has a size already stays. |
+| `set_visible` | The host says whether anything of the surface can be seen. A hidden one asks for no frames. |
+| `close_surface` | The host closes the surface, as the close button of a window does. Its cleanup runs. The app goes on, also without its first surface. |
+| The app closes the surface | The host gets `HostRequest::CloseSurface`. |
+
+`HostRequest::Window` carries what the app asks of its window, such as a move that starts with the press the app handles now. The title, the icon and the cursor have requests of their own. A cursor belongs to its surface: the host remembers the last one of each, and shows that of the surface the pointer is over. The host decides what each one means, and it can ignore them.
+
+### The look and other settings
+
+`with_app` lends the app as the setup of a window run does. The host sets the stylesheet, the color scheme and the reduced motion there, because an embedded app asks no desktop for them:
+
+```rust
+use smudge::core::stylesheet::Stylesheet;
+use smudge::core::theme::ColorScheme;
+
+app.with_app(|app| {
+    app.add_stylesheet(Stylesheet::parse("host.css", "button { border-radius: 0; }"));
+    app.set_color_scheme(Some(ColorScheme::Dark));
+    app.set_reduced_motion(true);
+});
+```
+
+### One app or several
+
+One `Embedded` with many surfaces is the way to draw many small things, such as the title bars of a compositor. They share the signals, the timers and the renderer with its glyphs. The host opens such surfaces itself with `open_surface`, sizes them, and gets no request for them:
+
+```rust
+let (bar, title) = app.open_surface(WindowAttributes::new(), || {
+    let title = RwSignal::new("Terminal".to_owned());
+    let shown = title.clone();
+    (title, label(move || shown.get()))
+})?;
+app.configure(bar.id(), Size::new(640.0, 28.0), 1.0);
+
+title.set("Editor".to_owned());
+```
+
+The build closure returns what the host keeps beside the view, here the signal behind the title. What the closure creates goes when the surface closes. A signal the host creates outside the app has no owner and stays until the thread ends, so the state of a surface that comes and goes belongs in its closure.
+
+The first surface of such an app needs no size, and then it costs nothing.
+
+Several `Embedded` fit apps that have nothing to do with each other. All of them stay on the thread that created them.
+
+## Targets
+
+A target is a slice of pixels with a description. One that does not fit returns `EmbedError::BadTarget` with the reason. Then nothing is drawn, and the frame is still to come.
+
+| Field | What it has to be |
+|---|---|
+| `width`, `height` | What `pixel_size` returns, which is the configured size times the scale, rounded. |
+| `stride` | The bytes from one row to the next, at least four for each pixel of the width and a multiple of four. |
+| `pixels` | At least `stride * (height - 1) + width * 4` bytes. The bytes between the rows stay as they are. |
+| `format` | `Xrgb8888` or `Argb8888` with blue first in memory, `Xbgr8888` or `Abgr8888` with red first. The colors of the formats with alpha are multiplied by it. |
+| `age` | How many shown frames ago the buffer was drawn: 1 for the frame on the screen, 2 for the one before it, 0 when that is unknown. An age above 3 draws everything, as 0 does. |
+
+A surface with a translucent `clear_color`, given as a literal color, lets what is behind it through. It needs a format with alpha.
+
+`render_cpu` draws only what the buffer lacks. `Rendered::damage` is what changed on the screen, for a host that tells its display what to update. `Rendered::written` is what was drawn into the buffer, for a host that copies it into a texture.
+
+The host answers every frame with `presented`, before it draws the next one of the same surface:
+
+- `Shown` when the frame reached the screen. Ages count only these. A host that keeps one buffer for each surface and draws from it whenever it wants says `Shown` right away and gives the age 1 from then on.
+- `Discarded` when it did not, for example because a page flip failed. What the frame changed becomes part of the next one. The contents of that buffer count as unknown.
+
+A frame can turn out to change nothing, and then its `damage` is empty. Either answer is right for it: it does not count for the ages, and no other frame is due.
+
+Without an answer the next frame repaints everything, so a host that never reports is slow and not wrong. After it created new buffers or drew into one, the host calls `target_changed`.
+
+## Input and focus
+
+`handle_event` takes the events of `smudge::core::input`, with positions in the logical pixels of the surface. The host picks the surface of every event:
+
+- The pointer belongs to the surface below it. While a button is down it belongs to the surface the button was pressed on, wherever it goes, and the release goes there too.
+- When the pointer goes elsewhere, the surface it left gets `PointerLeft`. Without it, what was under the pointer stays lit.
+- When the host takes a press over, as it does to carry out `WindowCommand::Move` or `WindowCommand::Resize`, the surface gets `PointerCancelled`. The release then stays with the host. Until that event the press goes on, so a host that ignores the request hands over the release as always, and the click completes.
+- Keys go to the surface that `set_focus` named. A surface shows its caret only while it has the focus. The release of a key goes where its press went.
+- A held key repeats only if the host repeats it, with `KeyEvent::repeat` set.
+
+`key_from_keysym` turns an XKB keysym into a `Key`, as a native window does it. Give it the character of the key in every case. `KeyEvent::text` is only what the key types, so it stays empty for a release and while Control is held:
+
+```rust
+use smudge::core::input::{InputEvent, KeyEvent, Modifiers};
+use smudge::embed::key_from_keysym;
+
+if let Some(key) = key_from_keysym(keysym, character) {
+    app.handle_event(
+        surface,
+        InputEvent::Key(KeyEvent {
+            key,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers { control, ..Modifiers::default() },
+            text: character.filter(|_| !control).map(str::to_owned),
+        }),
+    );
+}
+```
+
+A host gets no requests from text fields yet, so it cannot place the window of an input method. Text typed on a keyboard works, and so does committed text the host sends as `InputEvent::ImeCommit`.
+
+What the app copies stays inside it until the host gives it a clipboard with `set_clipboard`.
+
+## Screen readers
+
+With the `a11y` feature, `accessibility` returns the AccessKit update of a surface, the whole tree at first and only the changes later. The tree follows the frames, so the host asks after every frame it drew and hands the update to whatever serves its assistive tools. `None` means that the frame changed nothing there. `accessibility_action` carries out what such a tool asks for.

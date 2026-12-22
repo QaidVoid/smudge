@@ -3,6 +3,11 @@
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
 use std::ops::ControlFlow as ScriptFlow;
+#[cfg(all(
+    feature = "embed",
+    not(any(target_arch = "wasm32", target_os = "android"))
+))]
+use std::rc::Rc;
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,11 +21,23 @@ use smudge_core::element::IntoElement;
 use smudge_core::geometry::Size;
 use smudge_core::input::InputEvent;
 use smudge_core::theme::ColorValue;
+use smudge_core::timer::Clock;
+#[cfg(all(
+    feature = "embed",
+    not(any(target_arch = "wasm32", target_os = "android"))
+))]
+use smudge_core::widget::panel;
 #[cfg(not(target_arch = "wasm32"))]
 use smudge_core::window::{SurfaceError, SurfaceState, WindowChange};
 use smudge_core::window::{SurfaceId, WindowAttributes, WindowCommand, WindowState as Geometry};
 use web_time::Instant;
 
+#[cfg(all(
+    feature = "a11y",
+    feature = "embed",
+    not(any(target_arch = "wasm32", target_os = "android"))
+))]
+use crate::a11y_delivery::ReaderEvent;
 use crate::backend::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, Waker};
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 use crate::desktop_theme::{Locations, watch::DesktopTheme};
@@ -30,13 +47,27 @@ use crate::renderer::RendererChoice;
 #[cfg(target_arch = "wasm32")]
 use crate::web_appearance;
 use crate::window::{RunUntil, WindowOptions};
+#[cfg(all(
+    feature = "embed",
+    not(any(target_arch = "wasm32", target_os = "android"))
+))]
+use crate::{
+    backend::embedded::{EmbeddedWindow, Host},
+    embed::HostRequest,
+    present::Presenter,
+};
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 use crate::{present::PresentStatsHandle, window::FrameHook};
+#[cfg(all(
+    feature = "embed",
+    not(any(target_arch = "wasm32", target_os = "android"))
+))]
+use smudge_core::app::FrameOutput;
 
 mod pane;
 
-use pane::Pace;
 pub(crate) use pane::Pane;
+use pane::{Drawn, Pace};
 
 /// What an app runs with, before it has a surface.
 #[cfg_attr(
@@ -93,7 +124,9 @@ impl Setup {
             #[cfg(not(any(target_family = "wasm", target_os = "android")))]
             desktop_theme: None,
             options,
-            build: Box::new(|config| App::new(config, build)),
+            build: Box::new(|config, prepare| {
+                App::prepared(config, Clock::system(), prepare, build)
+            }),
             configure: Box::new(configure),
             script: None,
             #[cfg(all(feature = "hot-reload", target_os = "linux"))]
@@ -102,8 +135,9 @@ impl Setup {
     }
 }
 
-/// What creates an app, boxed so the run loop is not generic over its root.
-pub(crate) type Build = Box<dyn FnOnce(AppConfig) -> App>;
+/// What creates an app, boxed so the run loop is not generic over its root. It
+/// runs the given setup before the build of the root.
+pub(crate) type Build = Box<dyn FnOnce(AppConfig, &dyn Fn(&mut App)) -> App>;
 
 /// The setup a caller runs on the new app.
 pub(crate) type Configure = Box<dyn FnOnce(&mut App)>;
@@ -374,7 +408,7 @@ fn is_translucent(attributes: &WindowAttributes) -> bool {
 }
 
 /// Returns the earlier of two instants, if there is one.
-fn earliest(one: Option<Instant>, other: Option<Instant>) -> Option<Instant> {
+pub(crate) fn earliest(one: Option<Instant>, other: Option<Instant>) -> Option<Instant> {
     one.into_iter().chain(other).min()
 }
 
@@ -424,6 +458,13 @@ pub(crate) struct Driver {
     /// What every window takes over from the options of the run.
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     shared: Shared,
+    /// The host program that draws the surfaces, when there is one. It hears
+    /// what a window system would carry out.
+    #[cfg(all(
+        feature = "embed",
+        not(any(target_arch = "wasm32", target_os = "android"))
+    ))]
+    host: Option<Rc<Host>>,
     /// When closing a window ends the run.
     run_until: RunUntil,
     /// Follows desktop sheets for the user's app, never for the devtools panel.
@@ -528,6 +569,14 @@ impl Driver {
             renderer: setup.renderer,
             ..setup.options
         };
+        #[cfg(all(
+            feature = "embed",
+            not(any(target_arch = "wasm32", target_os = "android"))
+        ))]
+        let host = match &backend {
+            Backend::Embedded(window) => Some(Rc::clone(&window.host)),
+            _ => None,
+        };
         let (physical, scale, geometry) = match &surface {
             Some(surface) => (surface.size, surface.scale, surface.geometry),
             None => (
@@ -540,12 +589,25 @@ impl Driver {
             Some(_) => logical_size(physical, scale),
             None => options.window.size,
         };
-        let mut app = (setup.build)(AppConfig {
+        let config = AppConfig {
             viewport,
             scale,
             clear_color: options.window.clear_color,
             repaint: options.repaint,
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut app = (setup.build)(config, &|app| {
+            app.set_capabilities(backend.capabilities().iter().copied());
         });
+        #[cfg(target_arch = "wasm32")]
+        let mut app = (setup.build)(config, &|_| {});
+        #[cfg(all(
+            feature = "embed",
+            not(any(target_arch = "wasm32", target_os = "android"))
+        ))]
+        if let Backend::Embedded(window) = &mut backend {
+            window.open_first(app.root_surface(), &options.window);
+        }
         #[cfg(not(any(target_family = "wasm", target_os = "android")))]
         let desktop_theme = setup.desktop_theme.map(|locations| {
             DesktopTheme::start(
@@ -560,8 +622,6 @@ impl Driver {
         });
         #[cfg(not(target_os = "android"))]
         backend.lend_handles(app.root_surface());
-        #[cfg(not(target_arch = "wasm32"))]
-        app.set_capabilities(backend.capabilities().iter().copied());
         app.set_window_state(geometry);
         app.set_clipboard(backend.clipboard());
         app.configure(setup.configure);
@@ -603,6 +663,11 @@ impl Driver {
             wanted: VecDeque::new(),
             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             shared,
+            #[cfg(all(
+                feature = "embed",
+                not(any(target_arch = "wasm32", target_os = "android"))
+            ))]
+            host,
             run_until,
             #[cfg(not(any(target_family = "wasm", target_os = "android")))]
             desktop_theme,
@@ -727,10 +792,19 @@ impl Driver {
     /// Runs one frame of `surface`, and ends the run after the last one it
     /// may present.
     fn redraw(&mut self, surface: SurfaceId) -> Result<(), PlatformError> {
+        self.redraw_with(surface, Pane::redraw)
+    }
+
+    /// Runs one frame of `surface` with `draw`, as [`Driver::redraw`] does.
+    fn redraw_with(
+        &mut self,
+        surface: SurfaceId,
+        draw: impl FnOnce(&mut Pane, &mut App) -> Result<Option<Drawn>, PlatformError>,
+    ) -> Result<(), PlatformError> {
         let closing = self.closing;
         if self.pane(surface).is_some_and(|pane| pane.draws(closing)) {
             self.watch_motion();
-            let drawn = self.on(surface, |pane, app| pane.redraw(app)).transpose()?;
+            let drawn = self.on(surface, draw).transpose()?;
             #[cfg(not(target_arch = "wasm32"))]
             {
                 self.late = None;
@@ -742,6 +816,91 @@ impl Driver {
         }
         self.closing |= self.pane(surface).is_some_and(|pane| pane.finished());
         Ok(())
+    }
+
+    /// Runs one frame of `surface`, which `present` draws, and
+    /// [settles](Driver::settle).
+    #[cfg(all(
+        feature = "embed",
+        not(any(target_arch = "wasm32", target_os = "android"))
+    ))]
+    pub(crate) fn render(
+        &mut self,
+        surface: SurfaceId,
+        present: impl FnOnce(&mut Presenter, &FrameOutput<'_>) -> Attempt<(PresentedFrame, Duration)>,
+    ) {
+        let drawn = self.redraw_with(surface, |pane, app| {
+            pane.redraw_with(app, |presenter, frame, _, _| Ok(present(presenter, frame)))
+        });
+        if let Err(error) = drawn {
+            self.broke(surface, error);
+        }
+        self.settle(surface);
+    }
+
+    /// Returns the open surfaces, and those the app asked for.
+    #[cfg(all(
+        feature = "embed",
+        not(any(target_arch = "wasm32", target_os = "android"))
+    ))]
+    pub(crate) fn surfaces(&self) -> impl Iterator<Item = SurfaceId> + '_ {
+        let wanted = self.wanted.iter().map(|wanted| wanted.surface);
+        self.panes.iter().map(|pane| pane.id).chain(wanted)
+    }
+
+    /// Returns whether the app has work that nobody ran yet, such as the
+    /// effects of a signal the host wrote.
+    #[cfg(all(
+        feature = "embed",
+        not(any(target_arch = "wasm32", target_os = "android"))
+    ))]
+    pub(crate) fn waits(&self) -> bool {
+        !self.requests.unfinished && (self.app.has_waiting_work() || self.app.has_window_requests())
+    }
+
+    /// Returns what the host of `surface` knows of it, once it has a pane.
+    #[cfg(all(
+        feature = "embed",
+        not(any(target_arch = "wasm32", target_os = "android"))
+    ))]
+    pub(crate) fn embedded(&mut self, surface: SurfaceId) -> Option<&mut EmbeddedWindow> {
+        match &mut self.pane(surface)?.backend {
+            Backend::Embedded(window) => Some(window),
+            _ => None,
+        }
+    }
+
+    /// Ends every hold the user has on `surface`, which is about to lose its
+    /// pixels.
+    #[cfg(all(
+        feature = "embed",
+        not(any(target_arch = "wasm32", target_os = "android"))
+    ))]
+    pub(crate) fn let_go(&mut self, surface: SurfaceId) {
+        self.on(surface, Pane::let_go);
+    }
+
+    /// Returns the accessibility update of `surface` its host is due.
+    #[cfg(all(
+        feature = "a11y",
+        feature = "embed",
+        not(any(target_arch = "wasm32", target_os = "android"))
+    ))]
+    pub(crate) fn take_a11y_update(&mut self, surface: SurfaceId) -> Option<accesskit::TreeUpdate> {
+        self.on(surface, |pane, app| pane.take_a11y_update(app))?
+    }
+
+    /// Carries out `request` of the host's assistive tool on `surface`.
+    #[cfg(all(
+        feature = "a11y",
+        feature = "embed",
+        not(any(target_arch = "wasm32", target_os = "android"))
+    ))]
+    pub(crate) fn a11y_action(&mut self, surface: SurfaceId, request: accesskit::ActionRequest) {
+        self.on(surface, |pane, app| {
+            pane.handle_a11y_event(app, 0, ReaderEvent::ActionRequested(request));
+        });
+        self.settle(surface);
     }
 
     /// Starts following the system's reduced-motion setting once the app has
@@ -817,6 +976,13 @@ impl Driver {
                 // handling, and a page cannot close itself.
                 WindowCommand::Close | WindowCommand::Quit if cfg!(target_arch = "wasm32") => {}
                 WindowCommand::Close => self.close(surface),
+                #[cfg(all(
+                    feature = "embed",
+                    not(any(target_arch = "wasm32", target_os = "android"))
+                ))]
+                WindowCommand::Quit if let Some(host) = &self.host => {
+                    host.push(HostRequest::Window(surface, command));
+                }
                 WindowCommand::Quit => self.closing = true,
                 command => {
                     self.on(surface, |pane, app| pane.apply_command(app, command));
@@ -845,9 +1011,26 @@ impl Driver {
     /// window goes.
     #[cfg(not(target_arch = "wasm32"))]
     fn end(&mut self, surface: SurfaceId, state: SurfaceState) {
+        #[cfg(all(
+            feature = "embed",
+            not(any(target_arch = "wasm32", target_os = "android"))
+        ))]
+        if let Some(host) = &self.host
+            && (self.wanted.iter().any(|wanted| wanted.surface == surface)
+                || self.panes.iter().any(|pane| pane.id == surface))
+        {
+            host.end(surface);
+        }
         self.app.set_surface_state(surface, state);
         self.wanted.retain(|wanted| wanted.surface != surface);
         self.panes.retain(|pane| pane.id != surface);
+        #[cfg(all(
+            feature = "embed",
+            not(any(target_arch = "wasm32", target_os = "android"))
+        ))]
+        if self.host.is_some() && surface == self.root() {
+            self.app.remount(panel);
+        }
     }
 
     /// Notes the windows the app asked for, and closes those whose surface
@@ -865,18 +1048,31 @@ impl Driver {
                     surface,
                     attributes,
                     ..
-                } if is_translucent(&attributes) => {
+                } if is_translucent(&attributes) && !self.is_embedded() => {
                     self.refuse(surface, SurfaceError::Refused, &PlatformError::ClearColor);
                 }
                 WindowChange::Open {
                     surface,
                     parent,
                     attributes,
-                } => self.wanted.push_back(Wanted {
-                    surface,
-                    parent,
-                    attributes,
-                }),
+                } => {
+                    #[cfg(all(
+                        feature = "embed",
+                        not(any(target_arch = "wasm32", target_os = "android"))
+                    ))]
+                    if let Some(host) = &self.host {
+                        host.push(HostRequest::OpenSurface {
+                            surface,
+                            parent: Some(parent),
+                            attributes: attributes.clone(),
+                        });
+                    }
+                    self.wanted.push_back(Wanted {
+                        surface,
+                        parent,
+                        attributes,
+                    });
+                }
                 WindowChange::Closed(surface) => self.end(surface, SurfaceState::Closed),
                 _ => {}
             }
@@ -892,6 +1088,33 @@ impl Driver {
             return None;
         }
         self.wanted.pop_front()
+    }
+
+    /// Takes the window the app asked for that shows `surface`, as
+    /// [`Driver::take_wanted`] takes the next one.
+    #[cfg(all(
+        feature = "embed",
+        not(any(target_arch = "wasm32", target_os = "android"))
+    ))]
+    pub(crate) fn take_wanted_for(&mut self, surface: SurfaceId) -> Option<Wanted> {
+        let mut wanted = self.wanted.iter();
+        let at = wanted.position(|wanted| wanted.surface == surface)?;
+        self.wanted.remove(at)
+    }
+
+    /// Returns whether a host program draws the surfaces.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn is_embedded(&self) -> bool {
+        #[cfg(all(
+            feature = "embed",
+            not(any(target_arch = "wasm32", target_os = "android"))
+        ))]
+        return self.host.is_some();
+        #[cfg(not(all(
+            feature = "embed",
+            not(any(target_arch = "wasm32", target_os = "android"))
+        )))]
+        false
     }
 
     /// Takes the window the backend opened for `wanted`, and shows its
@@ -1060,13 +1283,27 @@ impl Driver {
     /// The window system calls this after every batch of events, right
     /// before it sleeps.
     pub(crate) fn turn(&mut self) -> Option<Instant> {
+        self.go_round(true)
+    }
+
+    /// Does what [`Driver::turn`] does, but leaves the timers that are due to
+    /// the next turn, for which the returned instant has come then.
+    #[cfg(all(
+        feature = "embed",
+        not(any(target_arch = "wasm32", target_os = "android"))
+    ))]
+    pub(crate) fn catch_up(&mut self) -> Option<Instant> {
+        self.go_round(false)
+    }
+
+    fn go_round(&mut self, runs_timers: bool) -> Option<Instant> {
         self.run_due_deadlines();
         if !self.panes.iter().any(Pane::is_shown) {
             self.app.deliver_messages();
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.run_late_work();
-        let wait = self.wait();
+        let wait = self.wait(runs_timers);
         self.run_requests();
         self.each(|pane, app| {
             pane.apply_look(app);
@@ -1126,8 +1363,8 @@ impl Driver {
                 if !pane.is_shown() && pane.backend.timers_need_surface())
     }
 
-    /// Runs the timers that are due and returns when the next one is, or when
-    /// a window starts its next frame, whichever comes first.
+    /// Runs the timers that are due, if `runs_timers`, and returns when the next
+    /// one is, or when a window starts its next frame, whichever comes first.
     ///
     /// While the first frame is held for the desktop's color scheme, nothing
     /// of the app runs: a paced app would sleep past the end of the hold, and
@@ -1149,7 +1386,7 @@ impl Driver {
     /// once waits for the time a frame would take. On a window from another
     /// crate they wait for the next surface, and what came due by then runs
     /// before its first frame.
-    fn wait(&mut self) -> Option<Instant> {
+    fn wait(&mut self, runs_timers: bool) -> Option<Instant> {
         let (mut held, mut driven) = (false, false);
         let mut soonest = None;
         self.each(|pane, app| {
@@ -1162,6 +1399,9 @@ impl Driver {
         let stands_still = |pane: &Pane| !pane.is_shown() && pane.backend.timers_need_surface();
         if held || driven && alone || alone && self.panes.iter().all(stands_still) {
             return soonest;
+        }
+        if !runs_timers {
+            return earliest(soonest, self.next_deadline());
         }
         if wait_decision(self.next_deadline(), self.app.now()) == WaitDecision::Now {
             self.app.run_due_timers();
@@ -1270,6 +1510,18 @@ impl Driver {
     /// Asks for a frame of every window.
     pub(crate) fn request_redraws(&self) {
         for pane in &self.panes {
+            pane.request_redraw();
+        }
+    }
+
+    /// Asks for a frame of the first window, whose frames run the app's tick.
+    #[cfg(all(
+        feature = "embed",
+        not(any(target_arch = "wasm32", target_os = "android"))
+    ))]
+    pub(crate) fn redraw_root(&mut self) {
+        let root = self.root();
+        if let Some(pane) = self.pane(root) {
             pane.request_redraw();
         }
     }
@@ -1455,6 +1707,20 @@ pub(crate) fn logical_size(physical: (u32, u32), scale: f32) -> Size {
     Size {
         width: physical.0 as f32 / scale,
         height: physical.1 as f32 / scale,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// Returns `size` and `scale`, or an empty size where the app would lay out
+/// for another number of pixels than the surface has.
+pub(crate) fn usable(size: (u32, u32), scale: f32) -> ((u32, u32), f32) {
+    let logical = logical_size(size, scale);
+    let exact = |length: f32, pixels: u32| (length * scale).round() as u64 == u64::from(pixels);
+    let whole = exact(logical.width, size.0) && exact(logical.height, size.1);
+    if whole && scale.is_finite() && scale > 0.0 {
+        (size, scale)
+    } else {
+        ((0, 0), 1.0)
     }
 }
 

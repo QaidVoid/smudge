@@ -10,7 +10,7 @@ use smudge_core::input::InputEvent;
 use smudge_core::window::{Capability, SurfaceError};
 
 use super::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, SurfaceRequest, Waker};
-use crate::driver::{Driver, Setup, logical_size};
+use crate::driver::{Driver, Setup, usable};
 use crate::error::PlatformError;
 
 /// What the backend tells the driver of an [`ExternalWindow`].
@@ -243,18 +243,5 @@ impl DriverHandle {
     /// Returns the error that stopped the run, if one did.
     pub fn finish(self) -> Result<(), PlatformError> {
         self.driver.finish()
-    }
-}
-
-/// Returns `size` and `scale`, or an empty size where the app would lay out
-/// for another number of pixels than the surface has.
-fn usable(size: (u32, u32), scale: f32) -> ((u32, u32), f32) {
-    let logical = logical_size(size, scale);
-    let exact = |length: f32, pixels: u32| (length * scale).round() as u64 == u64::from(pixels);
-    let whole = exact(logical.width, size.0) && exact(logical.height, size.1);
-    if whole && scale.is_finite() && scale > 0.0 {
-        (size, scale)
-    } else {
-        ((0, 0), 1.0)
     }
 }

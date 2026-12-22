@@ -1,0 +1,1284 @@
+//! Tests for an app that a host program drives.
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use smudge_core::channel::channel;
+use smudge_core::clipboard::MemoryClipboard;
+use smudge_core::element::{Element, IntoElement};
+use smudge_core::geometry::{Color, PixelRect, Point, Size};
+use smudge_core::input::{Handled, InputEvent, KeyEvent, Modifiers, Pointer, PointerButton};
+use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
+use smudge_core::style::{Edges, Length, px};
+use smudge_core::stylesheet::Stylesheet;
+use smudge_core::timer;
+use smudge_core::widget::{Panel, panel};
+use smudge_core::window::{
+    self, Capability, Cursor, ResizeEdge, SurfaceError, SurfaceId, SurfaceState, WindowAttributes,
+    WindowCommand, WindowHandle,
+};
+
+use super::{
+    BadTarget, EmbedError, Embedded, FrameToken, HostRequest, PixelFormat, PixelTarget,
+    Presentation, key_from_keysym,
+};
+
+/// The logical size the surfaces of these tests have.
+const SIZE: Size = Size {
+    width: 40.0,
+    height: 20.0,
+};
+
+thread_local! {
+    /// How many surfaces of a test were cleaned up.
+    static CLEANED: Cell<usize> = const { Cell::new(0) };
+}
+
+fn attributes() -> WindowAttributes {
+    WindowAttributes::new().clear_color(Color::WHITE)
+}
+
+fn embed<E: IntoElement + 'static>(build: impl FnOnce() -> E + 'static) -> Embedded {
+    Embedded::new(
+        Instant::now,
+        [Capability::SeveralWindows],
+        attributes(),
+        build,
+    )
+}
+
+/// Creates an app whose clock is the returned cell.
+fn clocked<E: IntoElement + 'static>(
+    build: impl FnOnce() -> E + 'static,
+) -> (Embedded, Rc<Cell<Instant>>) {
+    let time = Rc::new(Cell::new(Instant::now()));
+    let read = Rc::clone(&time);
+    let app = Embedded::new(
+        move || read.get(),
+        [Capability::SeveralWindows],
+        attributes(),
+        build,
+    );
+    (app, time)
+}
+
+/// Returns the first surface of `app`, configured at `scale` with its requests
+/// taken.
+fn shown(app: &mut Embedded, scale: f32) -> SurfaceId {
+    let root = app.surfaces().next().expect("the app has a surface");
+    app.configure(root, SIZE, scale);
+    app.take_requests();
+    root
+}
+
+/// Draws a surface into `pixels`, which hold it at its size.
+fn draw(app: &mut Embedded, surface: SurfaceId, pixels: &mut [u8], age: u8) -> Drawn {
+    let (width, height) = app.pixel_size(surface).expect("the surface is configured");
+    let frame = app
+        .render_cpu(
+            surface,
+            &mut PixelTarget {
+                pixels,
+                width,
+                height,
+                stride: width * 4,
+                format: PixelFormat::Xbgr8888,
+                age,
+            },
+        )
+        .expect("the target fits");
+    Drawn {
+        token: frame.token,
+        damage: frame.damage.to_vec(),
+        written: frame.written.to_vec(),
+    }
+}
+
+struct Drawn {
+    token: FrameToken,
+    damage: Vec<PixelRect>,
+    written: Vec<PixelRect>,
+}
+
+fn buffer(app: &Embedded, surface: SurfaceId) -> Vec<u8> {
+    let (width, height) = app.pixel_size(surface).expect("the surface is configured");
+    vec![0xcd; (width * height * 4) as usize]
+}
+
+/// Draws into a new buffer and shows the frame.
+fn show(app: &mut Embedded, surface: SurfaceId) -> Vec<u8> {
+    let mut pixels = buffer(app, surface);
+    let drawn = draw(app, surface, &mut pixels, 0);
+    app.presented(drawn.token, Presentation::Shown);
+    pixels
+}
+
+fn whole(app: &Embedded, surface: SurfaceId) -> Vec<PixelRect> {
+    let (width, height) = app.pixel_size(surface).expect("the surface is configured");
+    vec![PixelRect {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    }]
+}
+
+/// Asserts that `pixels` show what a surface draws from nothing.
+fn assert_full(app: &mut Embedded, surface: SurfaceId, pixels: &[u8]) {
+    let mut expected = buffer(app, surface);
+    let drawn = draw(app, surface, &mut expected, 0);
+    app.presented(drawn.token, Presentation::Discarded);
+    assert!(
+        pixels == expected,
+        "the buffer differs from a full repaint of its surface"
+    );
+}
+
+fn click(app: &mut Embedded, surface: SurfaceId, position: Point) {
+    let (pointer, button) = (Pointer::MOUSE, PointerButton::Primary);
+    app.handle_event(surface, InputEvent::PointerMoved { position, pointer });
+    for event in [
+        InputEvent::PointerDown {
+            position,
+            button,
+            pointer,
+        },
+        InputEvent::PointerUp {
+            position,
+            button,
+            pointer,
+        },
+    ] {
+        app.handle_event(surface, event);
+    }
+}
+
+/// A box of its own color at the place `at`, which `on` turns black.
+fn lamps(on: [RwSignal<bool>; 2]) -> impl IntoElement {
+    on.into_iter().enumerate().fold(panel(), |lamps, (at, on)| {
+        lamps.child(
+            panel()
+                .absolute()
+                .inset(Edges {
+                    left: px(4.0 + 20.0 * at as f32),
+                    top: px(5.0),
+                    right: Length::Auto,
+                    bottom: Length::Auto,
+                })
+                .width(px(8.0))
+                .height(px(6.0))
+                .background(move || {
+                    if on.get() {
+                        Color::BLACK
+                    } else {
+                        Color::rgb(200, 90, 30)
+                    }
+                    .into()
+                }),
+        )
+    })
+}
+
+fn switches() -> [RwSignal<bool>; 2] {
+    [RwSignal::new(false), RwSignal::new(false)]
+}
+
+#[test]
+fn a_surface_waits_for_a_size_and_then_draws() {
+    let mut app = embed(panel);
+    let root = app.surfaces().next().expect("the app has a surface");
+    let [
+        HostRequest::OpenSurface {
+            surface, parent, ..
+        },
+    ] = &app.take_requests()[..]
+    else {
+        panic!("the first surface reaches the host");
+    };
+    assert_eq!((*surface, *parent), (root, None));
+    assert_eq!(app.wants_advance(), None);
+    assert!(!app.needs_render(root));
+    let mut none = [];
+    let refused = app.render_cpu(
+        root,
+        &mut PixelTarget {
+            pixels: &mut none,
+            width: 0,
+            height: 0,
+            stride: 0,
+            format: PixelFormat::Xrgb8888,
+            age: 0,
+        },
+    );
+    assert_eq!(refused.err(), Some(EmbedError::NotConfigured));
+
+    app.configure(root, SIZE, 1.5);
+    assert_eq!(app.pixel_size(root), Some((60, 30)));
+    assert!(app.needs_render(root));
+    show(&mut app, root);
+    assert!(!app.needs_render(root));
+    assert_eq!(app.wants_advance(), None);
+}
+
+#[test]
+fn a_first_surface_without_a_size_lets_the_host_sleep() {
+    let on = switches();
+    let build = on.clone();
+    let mut app = embed(move || lamps(build));
+    let bar = open(&mut app, panel).id();
+    app.configure(bar, SIZE, 1.0);
+    show(&mut app, bar);
+    app.take_requests();
+    on[0].set(true);
+    app.advance();
+    assert_eq!(app.wants_advance(), None);
+}
+
+#[test]
+fn a_size_without_pixels_stops_a_surface_until_the_next_one() {
+    let mut app = embed(panel);
+    let root = shown(&mut app, 1.0);
+    show(&mut app, root);
+    for (size, scale) in [
+        (Size::new(0.0, 20.0), 1.0),
+        (SIZE, 0.0),
+        (SIZE, f32::NAN),
+        (Size::new(f32::INFINITY, 20.0), 1.0),
+        (Size::new(-4.0, 20.0), 1.0),
+    ] {
+        app.configure(root, size, scale);
+        assert_eq!(app.pixel_size(root), None, "{size:?} at {scale}");
+        app.configure(root, SIZE, 1.0);
+        let mut pixels = buffer(&app, root);
+        let drawn = draw(&mut app, root, &mut pixels, 1);
+        assert_eq!(drawn.written, whole(&app, root));
+        app.presented(drawn.token, Presentation::Shown);
+    }
+}
+
+/// Opens a second window from inside `app` and returns its handle.
+fn open<E: IntoElement + 'static>(
+    app: &mut Embedded,
+    build: impl FnOnce() -> E + 'static,
+) -> WindowHandle {
+    app.with_app(|_| window::open(attributes().title("Second"), build))
+}
+
+#[test]
+fn a_second_surface_opens_scales_and_closes_through_the_host() {
+    let mut app = embed(panel);
+    let root = shown(&mut app, 1.0);
+    let closed = Rc::new(Cell::new(0));
+    let count = Rc::clone(&closed);
+    let handle = open(&mut app, move || {
+        Owner::on_cleanup(move || count.set(count.get() + 1));
+        lamps(switches())
+    });
+    let second = handle.id();
+    let [
+        HostRequest::OpenSurface {
+            surface,
+            parent,
+            attributes,
+        },
+    ] = &app.take_requests()[..]
+    else {
+        panic!("the second surface reaches the host");
+    };
+    assert_eq!((*surface, *parent), (second, Some(root)));
+    assert_eq!(attributes.title, "Second");
+    assert_eq!(app.pixel_size(second), None);
+    assert!(!app.needs_render(second));
+    assert_eq!(handle.state(), SurfaceState::Opening);
+
+    app.configure(second, SIZE, 1.0);
+    assert_eq!(handle.state(), SurfaceState::Open);
+    let pixels = show(&mut app, second);
+    assert_full(&mut app, second, &pixels);
+
+    app.configure(second, SIZE, 2.0);
+    let mut pixels = buffer(&app, second);
+    let drawn = draw(&mut app, second, &mut pixels, 1);
+    assert_eq!(drawn.damage, whole(&app, second));
+    assert_eq!(drawn.written, whole(&app, second));
+
+    app.close_surface(second);
+    assert_eq!(handle.state(), SurfaceState::Closed);
+    assert_eq!(closed.get(), 1);
+    assert!(app.take_requests().is_empty(), "the host closed it itself");
+    assert_eq!(app.surfaces().collect::<Vec<_>>(), [root]);
+    app.presented(drawn.token, Presentation::Shown);
+    app.close_surface(second);
+    assert_eq!(closed.get(), 1);
+}
+
+#[test]
+fn a_surface_that_the_app_closes_reaches_the_host_once() {
+    let mut app = embed(panel);
+    let root = shown(&mut app, 1.0);
+    let handle = open(&mut app, || panel().on_press(window::close));
+    let second = handle.id();
+    app.take_requests();
+    app.configure(second, SIZE, 1.0);
+    show(&mut app, second);
+    click(&mut app, second, Point { x: 5.0, y: 5.0 });
+    let requests = app.take_requests();
+    assert!(
+        matches!(requests[..], [HostRequest::CloseSurface(surface)] if surface == second),
+        "one request in {}",
+        requests.len()
+    );
+    assert_eq!(app.surfaces().collect::<Vec<_>>(), [root]);
+
+    let unheard = open(&mut app, panel);
+    app.with_app(|_| unheard.close());
+    assert!(app.take_requests().is_empty(), "nobody heard of it");
+    assert_eq!(app.surfaces().collect::<Vec<_>>(), [root]);
+}
+
+#[test]
+fn a_refused_surface_fails_and_the_fallback_opens() {
+    let mut app = embed(panel);
+    shown(&mut app, 1.0);
+    let cleaned = Rc::new(Cell::new(0));
+    let count = Rc::clone(&cleaned);
+    let handle = open(&mut app, move || {
+        Owner::on_cleanup(move || count.set(count.get() + 1));
+        panel()
+    });
+    let fallback = Rc::new(RefCell::new(None));
+    let (watched, opened) = (handle.clone(), Rc::clone(&fallback));
+    app.with_app(move |_| {
+        RenderEffect::new(move || {
+            if watched.state() == SurfaceState::Failed(SurfaceError::Refused) {
+                *opened.borrow_mut() = Some(window::open(attributes(), panel));
+            }
+        });
+    });
+    app.take_requests();
+
+    app.refuse_surface(handle.id(), SurfaceError::Refused);
+    assert_eq!(handle.state(), SurfaceState::Failed(SurfaceError::Refused));
+    assert_eq!(cleaned.get(), 1);
+    let root = app.surfaces().next().expect("the first surface stays");
+    show(&mut app, root);
+    let fallback = fallback.borrow().clone().expect("the app opened another");
+    let requests = app.take_requests();
+    assert!(
+        matches!(requests[..], [HostRequest::OpenSurface { surface, .. }] if surface == fallback.id())
+    );
+    app.configure(fallback.id(), SIZE, 1.0);
+    assert_eq!(fallback.state(), SurfaceState::Open);
+}
+
+#[test]
+fn a_host_without_room_for_windows_hears_of_none() {
+    let missing = SurfaceError::Unsupported(Capability::SeveralWindows);
+    let tried = Rc::new(RefCell::new(None));
+    let first = Rc::clone(&tried);
+    let build = move || {
+        *first.borrow_mut() = Some(window::open(attributes(), panel));
+        panel()
+    };
+    let mut app = Embedded::new(Instant::now, [], attributes(), build);
+    let early = tried.borrow().clone().expect("the build opens a window");
+    let late = open(&mut app, panel);
+    for handle in [early, late] {
+        assert_eq!(handle.state(), SurfaceState::Failed(missing));
+    }
+    let own = app.open_surface(attributes(), || -> ((), Element<Panel>) {
+        panic!("nothing is built for a surface nobody shows")
+    });
+    assert_eq!(own.err(), Some(missing));
+    assert_eq!(app.take_requests().len(), 1, "only the first surface asks");
+}
+
+#[test]
+fn the_first_build_reads_what_the_host_can_do() {
+    let known = Rc::new(Cell::new(None));
+    let read = Rc::clone(&known);
+    let build = move || {
+        read.set(Some(
+            [Capability::DialogParent, Capability::SeveralWindows].map(window::supports),
+        ));
+        panel()
+    };
+    Embedded::new(
+        Instant::now,
+        [Capability::DialogParent],
+        attributes(),
+        build,
+    );
+    assert_eq!(known.get(), Some([true, false]));
+}
+
+#[test]
+fn a_surface_of_the_host_s_own_takes_its_state_along() {
+    let mut app = embed(panel);
+    let opened = app.open_surface(attributes(), || {
+        let on = switches();
+        Owner::on_cleanup(|| CLEANED.set(CLEANED.get() + 1));
+        (on.clone(), lamps(on))
+    });
+    let (bar, on) = opened.expect("the host shows several");
+    assert_eq!(app.take_requests().len(), 1, "only the first surface asks");
+    app.configure(bar.id(), SIZE, 1.0);
+    let before = show(&mut app, bar.id());
+    on[0].set(true);
+    assert!(app.needs_render(bar.id()));
+    assert_ne!(show(&mut app, bar.id()), before);
+    app.close_surface(bar.id());
+    assert_eq!(CLEANED.get(), 1);
+    on[0].set(false);
+    assert_eq!(app.wants_advance(), None);
+}
+
+#[test]
+fn two_surfaces_repair_two_alternating_buffers_each() {
+    let first = switches();
+    let second = switches();
+    let build = first.clone();
+    let mut app = embed(move || lamps(build));
+    let root = shown(&mut app, 1.25);
+    let build = second.clone();
+    let other = open(&mut app, move || lamps(build)).id();
+    app.configure(other, SIZE, 2.0);
+    let mut buffers = [root, other].map(|surface| [buffer(&app, surface), buffer(&app, surface)]);
+    for step in 0..8 {
+        first[step % 2].update(|on| *on = !*on);
+        second[(step / 2) % 2].update(|on| *on = !*on);
+        for (at, surface) in [root, other].into_iter().enumerate() {
+            let pixels = &mut buffers[at][step % 2];
+            let age = if step < 2 { 0 } else { 2 };
+            let drawn = draw(&mut app, surface, pixels, age);
+            if age == 2 {
+                assert_ne!(drawn.written, whole(&app, surface), "step {step}");
+            }
+            app.presented(drawn.token, Presentation::Shown);
+            let reference = [first.clone(), second.clone()][at].clone();
+            let mut fresh = embed(move || lamps(reference));
+            let scale = [1.25, 2.0][at];
+            let fresh_root = shown(&mut fresh, scale);
+            assert!(*pixels == show(&mut fresh, fresh_root), "step {step}");
+        }
+    }
+}
+
+#[test]
+fn a_bad_target_is_left_alone_and_runs_no_frame() {
+    let mut app = embed(|| lamps(switches()));
+    let root = shown(&mut app, 1.0);
+    let good = (40, 20, 160, 3200);
+    for (width, height, stride, length) in [
+        (40, 20, 160, 3199),
+        (40, 20, 156, 3200),
+        (40, 20, 162, 4000),
+        (39, 20, 160, 3200),
+        (20, 40, 160, 6400),
+    ] {
+        let mut pixels = vec![7; length];
+        let result = app.render_cpu(
+            root,
+            &mut PixelTarget {
+                pixels: &mut pixels,
+                width,
+                height,
+                stride,
+                format: PixelFormat::Argb8888,
+                age: 0,
+            },
+        );
+        assert!(matches!(result, Err(EmbedError::BadTarget(_))));
+        assert!(pixels.iter().all(|&byte| byte == 7));
+        assert!(app.needs_render(root), "the frame is still to come");
+    }
+    let mut pixels = vec![7; good.3];
+    let result = app.render_cpu(
+        root,
+        &mut PixelTarget {
+            pixels: &mut pixels[..100],
+            width: good.0,
+            height: good.1,
+            stride: good.2,
+            format: PixelFormat::Xrgb8888,
+            age: 0,
+        },
+    );
+    let reason = BadTarget::Length { needed: good.3 };
+    assert_eq!(result.err(), Some(EmbedError::BadTarget(reason)));
+}
+
+#[test]
+fn unknown_contents_and_a_changed_target_repaint_everything() {
+    let on = switches();
+    let build = on.clone();
+    let mut app = embed(move || lamps(build));
+    let root = shown(&mut app, 1.0);
+    let mut pixels = show(&mut app, root);
+
+    on[0].set(true);
+    let drawn = draw(&mut app, root, &mut pixels, 0);
+    assert_ne!(drawn.damage, whole(&app, root), "only a lamp changed");
+    assert_eq!(drawn.written, whole(&app, root));
+    app.presented(drawn.token, Presentation::Shown);
+
+    app.target_changed(root);
+    assert!(app.needs_render(root));
+    let mut pixels = buffer(&app, root);
+    let drawn = draw(&mut app, root, &mut pixels, 1);
+    assert_eq!(drawn.damage, whole(&app, root));
+    assert_eq!(drawn.written, whole(&app, root));
+    app.presented(drawn.token, Presentation::Shown);
+    assert_full(&mut app, root, &pixels);
+}
+
+#[test]
+fn the_formats_order_the_channels_and_keep_the_padding() {
+    let mut app = Embedded::new(
+        Instant::now,
+        [],
+        attributes().clear_color(Color::rgba(255, 0, 0, 51)),
+        panel,
+    );
+    let root = shown(&mut app, 1.0);
+    for (format, pixel) in [
+        (PixelFormat::Argb8888, [0, 0, 51, 51]),
+        (PixelFormat::Abgr8888, [51, 0, 0, 51]),
+    ] {
+        let mut pixels = vec![9; 168 * 20];
+        let token = app
+            .render_cpu(
+                root,
+                &mut PixelTarget {
+                    pixels: &mut pixels,
+                    width: 40,
+                    height: 20,
+                    stride: 168,
+                    format,
+                    age: 0,
+                },
+            )
+            .expect("the target fits")
+            .token;
+        app.presented(token, Presentation::Shown);
+        assert_eq!(pixels[..4], pixel, "{format:?}");
+        assert_eq!(pixels[160..168], [9; 8]);
+        assert_eq!(pixels[168..172], pixel);
+    }
+}
+
+#[test]
+fn a_discarded_frame_is_part_of_the_next() {
+    let on = switches();
+    let build = on.clone();
+    let mut app = embed(move || lamps(build));
+    let root = shown(&mut app, 1.0);
+    let mut one = show(&mut app, root);
+    let mut two = buffer(&app, root);
+
+    on[0].set(true);
+    let dropped = draw(&mut app, root, &mut two, 0);
+    app.presented(dropped.token, Presentation::Discarded);
+    assert!(
+        app.needs_render(root),
+        "the screen still shows the old frame"
+    );
+
+    on[1].set(true);
+    let drawn = draw(&mut app, root, &mut one, 1);
+    assert_ne!(drawn.written, whole(&app, root));
+    app.presented(drawn.token, Presentation::Shown);
+    assert_full(&mut app, root, &one);
+}
+
+#[test]
+fn a_frame_after_an_unreported_one_repaints_everything() {
+    let on = switches();
+    let build = on.clone();
+    let mut app = embed(move || lamps(build));
+    let root = shown(&mut app, 1.0);
+    let mut pixels = show(&mut app, root);
+    let first = draw(&mut app, root, &mut pixels, 1);
+    assert!(first.written.is_empty(), "nothing changed");
+    on[0].set(true);
+    let second = draw(&mut app, root, &mut pixels, 1);
+    assert_eq!(second.written, whole(&app, root));
+
+    app.presented(first.token, Presentation::Shown);
+    on[1].set(true);
+    let third = draw(&mut app, root, &mut pixels, 1);
+    assert_eq!(third.written, whole(&app, root), "the token was an old one");
+    app.presented(third.token, Presentation::Shown);
+}
+
+#[test]
+fn a_token_counts_for_its_own_surface_only() {
+    let mut app = embed(panel);
+    let root = shown(&mut app, 1.0);
+    let other = open(&mut app, panel).id();
+    app.configure(other, SIZE, 1.0);
+    let mut pixels = buffer(&app, root);
+    let mut second = buffer(&app, other);
+    let drawn = draw(&mut app, root, &mut pixels, 0);
+    let foreign = draw(&mut app, other, &mut second, 0);
+    app.presented(foreign.token, Presentation::Shown);
+    let again = draw(&mut app, root, &mut pixels, 1);
+    assert_eq!(again.written, whole(&app, root), "the first was unreported");
+    assert_ne!(drawn.token, foreign.token);
+}
+
+#[test]
+fn focus_moves_between_surfaces_and_takes_the_keys_along() {
+    let typed = Rc::new(RefCell::new(Vec::new()));
+    let focused = Rc::new(RefCell::new(BTreeSet::new()));
+    let field = |name: &'static str| {
+        let (typed, focused) = (Rc::clone(&typed), Rc::clone(&focused));
+        move || {
+            RenderEffect::new(move || {
+                if window::focused() {
+                    focused.borrow_mut().insert(name);
+                } else {
+                    focused.borrow_mut().remove(name);
+                }
+            });
+            panel().focusable().autofocus().on_key(move |event| {
+                typed.borrow_mut().push((name, event.key.clone()));
+                Handled::Yes
+            })
+        }
+    };
+    let mut app = embed(field("first"));
+    let root = shown(&mut app, 1.0);
+    let other = open(&mut app, field("second")).id();
+    app.configure(other, SIZE, 1.0);
+    show(&mut app, root);
+    show(&mut app, other);
+    assert!(focused.borrow().is_empty());
+    let enter = key_from_keysym(0xff0d, None).expect("the keysym names a key");
+    for (surface, name) in [(root, "first"), (other, "second"), (root, "first")] {
+        app.set_focus(Some(surface));
+        show(&mut app, root);
+        show(&mut app, other);
+        assert_eq!(*focused.borrow(), BTreeSet::from([name]));
+        app.handle_event(
+            surface,
+            InputEvent::Key(KeyEvent {
+                key: enter.clone(),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::default(),
+                text: None,
+            }),
+        );
+        assert_eq!(*typed.borrow(), [(name, enter.clone())]);
+        typed.borrow_mut().clear();
+    }
+    app.handle_event(root, InputEvent::WindowFocus(false));
+    show(&mut app, root);
+    assert!(focused.borrow().is_empty());
+}
+
+#[cfg(feature = "a11y")]
+#[test]
+fn an_assistive_tool_focuses_and_clicks_through_the_host() {
+    use accesskit::{Action, ActionRequest, Role, TreeId};
+
+    let presses = RwSignal::new(0);
+    let (count, shown_count) = (presses.clone(), presses.clone());
+    let mut app = embed(move || {
+        panel()
+            .width(px(30.0))
+            .height(px(10.0))
+            .focusable()
+            .role(smudge_core::semantics::Role::Button)
+            .accessible_label(move || format!("Pressed {}", shown_count.get()))
+            .on_press(move || count.update(|count| *count += 1))
+    });
+    let root = shown(&mut app, 1.0);
+    app.set_focus(Some(root));
+    assert!(app.accessibility(root).is_none(), "no frame ran yet");
+    show(&mut app, root);
+    let tree = app.accessibility(root).expect("the whole tree");
+    assert!(tree.tree.is_some());
+    assert!(app.accessibility(root).is_none(), "nothing changed since");
+    let (button, _) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::Button)
+        .expect("the tree has the button");
+    for action in [Action::Focus, Action::Click] {
+        app.accessibility_action(
+            root,
+            ActionRequest {
+                action,
+                target_tree: TreeId::ROOT,
+                target_node: *button,
+                data: None,
+            },
+        );
+    }
+    assert_eq!(presses.get(), 1);
+    while app.needs_render(root) {
+        show(&mut app, root);
+    }
+    let update = app.accessibility(root).expect("the tree changed");
+    assert_eq!(update.focus, *button);
+    let mut nodes = update.nodes.iter();
+    assert!(nodes.any(|(id, node)| id == button && node.label() == Some("Pressed 1")));
+}
+
+#[test]
+fn a_timer_fires_when_the_host_reaches_its_deadline() {
+    let fired = Rc::new(Cell::new(0));
+    let count = Rc::clone(&fired);
+    let (mut app, time) = clocked(move || {
+        timer::after(Duration::from_millis(100), move || {
+            count.set(count.get() + 1)
+        });
+        panel()
+    });
+    let start = time.get();
+    let woken = Arc::new(AtomicUsize::new(0));
+    let wakes = Arc::clone(&woken);
+    app.set_waker(move || {
+        wakes.fetch_add(1, Ordering::Relaxed);
+    });
+    let root = shown(&mut app, 1.0);
+    show(&mut app, root);
+    let due = start + Duration::from_millis(100);
+    assert_eq!(app.wants_advance(), Some(due));
+    time.set(start + Duration::from_millis(99));
+    app.advance();
+    assert_eq!((fired.get(), app.wants_advance()), (0, Some(due)));
+    time.set(due);
+    app.advance();
+    assert_eq!((fired.get(), app.wants_advance()), (1, None));
+    time.set(start);
+    app.advance();
+    time.set(due + Duration::from_secs(5));
+    app.advance();
+    assert_eq!((fired.get(), app.wants_advance()), (1, None));
+    assert_eq!(woken.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn a_message_from_another_thread_wakes_the_host_once() {
+    let heard = Rc::new(Cell::new(0));
+    let sum = Rc::clone(&heard);
+    let sender = Rc::new(RefCell::new(None));
+    let given = Rc::clone(&sender);
+    let mut app = embed(move || {
+        *given.borrow_mut() = Some(channel(move |value: u32| sum.set(sum.get() + value)));
+        panel()
+    });
+    let root = shown(&mut app, 1.0);
+    show(&mut app, root);
+    let woken = Arc::new(AtomicUsize::new(0));
+    let wakes = Arc::clone(&woken);
+    app.set_waker(move || {
+        wakes.fetch_add(1, Ordering::Relaxed);
+    });
+    assert_eq!(app.wants_advance(), None);
+    for round in 1..=2 {
+        let sender = sender.borrow().clone().expect("the build made a sender");
+        std::thread::spawn(move || {
+            assert!(sender.send(1).is_ok() && sender.send(2).is_ok());
+        })
+        .join()
+        .expect("the thread sends");
+        assert_eq!(woken.load(Ordering::Relaxed), round);
+        assert!(app.wants_advance().is_some());
+        app.advance();
+        assert_eq!(heard.get(), 3 * round as u32);
+        assert_eq!(app.wants_advance(), None);
+    }
+}
+
+#[test]
+fn a_hidden_surface_keeps_its_frame_and_lets_the_host_sleep() {
+    let on = switches();
+    let build = on.clone();
+    let mut app = embed(move || lamps(build));
+    let root = shown(&mut app, 1.0);
+    show(&mut app, root);
+    app.set_visible(root, false);
+    on[0].set(true);
+    assert!(app.wants_advance().is_some(), "the effects wait");
+    app.advance();
+    assert_eq!(app.wants_advance(), None);
+    assert!(!app.needs_render(root), "nobody sees it");
+    app.set_visible(root, true);
+    assert!(app.needs_render(root));
+}
+
+#[test]
+fn the_look_of_a_window_and_its_commands_reach_the_host() {
+    let title = RwSignal::new(String::from("One"));
+    let bound = title.clone();
+    let mut app = embed(move || {
+        RenderEffect::new(move || window::set_title(bound.get()));
+        panel()
+            .cursor(Cursor::Pointer)
+            .on_pointer_down(|_| window::start_move())
+            .on_press(window::quit)
+    });
+    let root = shown(&mut app, 1.0);
+    show(&mut app, root);
+    app.take_requests();
+    title.set(String::from("Two"));
+    show(&mut app, root);
+    let requests = app.take_requests();
+    assert!(
+        matches!(&requests[..], [HostRequest::Title(surface, title)] if *surface == root && title == "Two")
+    );
+    click(&mut app, root, Point { x: 5.0, y: 5.0 });
+    let requests = app.take_requests();
+    assert!(matches!(
+        requests[..],
+        [
+            HostRequest::Cursor(_, Cursor::Pointer),
+            HostRequest::Window(_, WindowCommand::Move),
+            ..
+        ]
+    ));
+    app.with_app(|_| window::quit());
+    let requests = app.take_requests();
+    assert!(matches!(
+        requests[..],
+        [HostRequest::Window(surface, WindowCommand::Quit)] if surface == root
+    ));
+    show(&mut app, root);
+}
+
+#[test]
+fn a_frame_that_closes_its_own_surface_draws_nothing_to_show() {
+    let closes = RwSignal::new(false);
+    let read = closes.clone();
+    let mut app = embed(panel);
+    shown(&mut app, 1.0);
+    let second = open(&mut app, move || {
+        RenderEffect::new(move || {
+            if read.get() {
+                window::close();
+            }
+        });
+        panel()
+    })
+    .id();
+    app.configure(second, SIZE, 1.0);
+    show(&mut app, second);
+    app.take_requests();
+    closes.set(true);
+    let mut pixels = buffer(&app, second);
+    let result = app.render_cpu(
+        second,
+        &mut PixelTarget {
+            pixels: &mut pixels,
+            width: 40,
+            height: 20,
+            stride: 160,
+            format: PixelFormat::Xrgb8888,
+            age: 0,
+        },
+    );
+    assert_eq!(result.err(), Some(EmbedError::NotConfigured));
+    assert!(matches!(
+        app.take_requests()[..],
+        [HostRequest::CloseSurface(_)]
+    ));
+}
+
+#[test]
+fn the_clipboard_of_the_host_replaces_the_app_s_own() {
+    let mut app = embed(panel);
+    let mut clipboard = MemoryClipboard::default();
+    smudge_core::clipboard::Clipboard::set(&mut clipboard, "from outside".to_owned());
+    app.set_clipboard(Box::new(clipboard));
+    let read =
+        app.with_app(|_| smudge_core::clipboard::with(|clipboard| clipboard.get()).flatten());
+    assert_eq!(read.as_deref(), Some("from outside"));
+}
+
+/// A panel that fills its surface, starts a timer of half a second with a
+/// press, and counts the timers that fired.
+fn delayed(fired: Rc<Cell<usize>>) -> impl IntoElement {
+    panel().grow(1.0).on_pointer_down(move |_| {
+        let fired = Rc::clone(&fired);
+        timer::after(Duration::from_millis(500), move || {
+            fired.set(fired.get() + 1);
+        });
+    })
+}
+
+fn press() -> InputEvent {
+    InputEvent::pointer_down(Point { x: 5.0, y: 5.0 }, PointerButton::Primary)
+}
+
+#[test]
+fn a_timer_that_an_event_starts_after_a_long_sleep_counts_from_the_event() {
+    let fired = Rc::new(Cell::new(0));
+    let count = Rc::clone(&fired);
+    let (mut app, time) = clocked(move || delayed(count));
+    let root = shown(&mut app, 1.0);
+    show(&mut app, root);
+    time.set(time.get() + Duration::from_secs(10));
+    app.handle_event(root, press());
+    app.advance();
+    let due = time.get() + Duration::from_millis(500);
+    assert_eq!((fired.get(), app.wants_advance()), (0, Some(due)));
+    time.set(due);
+    app.advance();
+    assert_eq!(fired.get(), 1);
+}
+
+#[test]
+fn a_timer_of_a_surface_the_host_opens_after_a_long_sleep_counts_from_then() {
+    let (mut app, time) = clocked(panel);
+    time.set(time.get() + Duration::from_secs(10));
+    let (_, fired) = app
+        .open_surface(attributes(), || {
+            let fired = Rc::new(Cell::new(false));
+            let fires = Rc::clone(&fired);
+            timer::after(Duration::from_secs(5), move || fires.set(true));
+            (fired, panel())
+        })
+        .expect("the app shows several surfaces");
+    app.take_requests();
+    app.advance();
+    assert!(!fired.get());
+    assert_eq!(
+        app.wants_advance(),
+        Some(time.get() + Duration::from_secs(5))
+    );
+}
+
+#[test]
+fn what_the_host_does_itself_wants_its_next_turn() {
+    let color = RwSignal::new("#ff0000");
+    let bound = color.clone();
+    let mut app = embed(panel);
+    app.with_app(|app| {
+        app.bind_stylesheet(move || {
+            let css = format!(".lit {{ background-color: {}; }}", bound.get());
+            Stylesheet::parse("lit.css", &css)
+        });
+    });
+    let bar = open(&mut app, || panel().class("lit").grow(1.0));
+    app.configure(bar.id(), SIZE, 1.0);
+    app.advance();
+    show(&mut app, bar.id());
+    app.take_requests();
+    assert_eq!(app.wants_advance(), None);
+
+    color.set("#00ff00");
+    assert!(app.wants_advance().is_some(), "a written signal waits");
+    app.advance();
+    assert!(app.needs_render(bar.id()));
+    assert_eq!(&show(&mut app, bar.id())[..3], [0, 255, 0]);
+    assert_eq!(app.wants_advance(), None);
+
+    app.take_requests();
+    bar.close();
+    assert!(app.wants_advance().is_some(), "a command waits");
+    app.advance();
+    assert!(matches!(
+        app.take_requests()[..],
+        [HostRequest::CloseSurface(surface)] if surface == bar.id()
+    ));
+    assert_eq!(app.wants_advance(), None);
+}
+
+#[test]
+fn a_frame_that_changes_nothing_asks_for_no_other_one() {
+    for outcome in [Presentation::Shown, Presentation::Discarded] {
+        let mut app = embed(panel);
+        let root = shown(&mut app, 1.0);
+        let mut pixels = show(&mut app, root);
+        let empty = draw(&mut app, root, &mut pixels, 1);
+        assert_eq!(empty.damage, []);
+        app.presented(empty.token, outcome);
+        assert!(!app.needs_render(root), "{outcome:?}");
+        assert_eq!(app.wants_advance(), None, "{outcome:?}");
+    }
+}
+
+#[test]
+fn closing_the_first_surface_cleans_up_what_its_build_made() {
+    let fired = Rc::new(Cell::new(0));
+    let count = Rc::clone(&fired);
+    let (mut app, time) = clocked(move || {
+        Owner::on_cleanup(|| CLEANED.set(CLEANED.get() + 1));
+        let ticks = timer::every(Duration::from_millis(100), move || {
+            count.set(count.get() + 1);
+        });
+        panel().on_hover(move |_| {
+            let _ = &ticks;
+        })
+    });
+    let root = shown(&mut app, 1.0);
+    show(&mut app, root);
+    let bar = open(&mut app, panel).id();
+    app.configure(bar, SIZE, 1.0);
+    show(&mut app, bar);
+    let cleaned = CLEANED.get();
+    app.close_surface(root);
+    assert_eq!(CLEANED.get(), cleaned + 1);
+    app.advance();
+    assert_eq!(app.wants_advance(), None);
+    time.set(time.get() + Duration::from_secs(1));
+    app.advance();
+    assert_eq!(fired.get(), 0);
+    assert_eq!(app.surfaces().collect::<Vec<_>>(), [bar]);
+    app.configure(root, SIZE, 1.0);
+    assert_eq!(app.pixel_size(root), None);
+}
+
+#[test]
+fn a_request_made_while_drawing_wants_the_next_turn() {
+    let done = RwSignal::new(false);
+    let read = done.clone();
+    let mut app = embed(move || {
+        RenderEffect::new(move || {
+            if read.get() {
+                window::quit();
+            }
+        });
+        panel()
+    });
+    let root = shown(&mut app, 1.0);
+    show(&mut app, root);
+    done.set(true);
+    show(&mut app, root);
+    assert!(!app.needs_render(root));
+    assert!(app.wants_advance().is_some());
+    assert!(matches!(
+        app.take_requests()[..],
+        [HostRequest::Window(_, WindowCommand::Quit)]
+    ));
+    assert_eq!(app.wants_advance(), None);
+}
+
+#[test]
+fn a_timer_is_told_apart_from_surfaces_that_wait_for_their_displays() {
+    let ms = Duration::from_millis;
+    let fired = Rc::new(RefCell::new(Vec::new()));
+    let fires = Rc::clone(&fired);
+    let (mut app, time) = clocked(panel);
+    let start = time.get();
+    let read = Rc::clone(&time);
+    let ticks = app.with_app(move |_| {
+        timer::every(ms(5), move || fires.borrow_mut().push(read.get() - start))
+    });
+    let displays = [ms(16), ms(7)].map(|period| {
+        let bar = app.open_surface(attributes(), || {
+            let on = switches();
+            (on.clone(), lamps(on))
+        });
+        let (bar, on) = bar.expect("the app shows several surfaces");
+        app.configure(bar.id(), SIZE, 1.0);
+        show(&mut app, bar.id());
+        (bar.id(), on, period)
+    });
+    app.take_requests();
+    let mut drawn = [0; 2];
+    let mut rounds = 0;
+    while time.get() < start + ms(112) {
+        rounds += 1;
+        assert!(rounds < 100, "the host polls");
+        app.advance();
+        for (at, (surface, on, period)) in displays.iter().enumerate() {
+            let passed = time.get() - start;
+            let refresh = passed.as_millis() % period.as_millis() == 0;
+            if refresh && app.needs_render(*surface) {
+                show(&mut app, *surface);
+                drawn[at] += 1;
+                on[0].update(|on| *on = !*on);
+                app.advance();
+            } else if passed.is_zero() {
+                on[0].set(true);
+                app.advance();
+            }
+        }
+        let next = displays.iter().filter_map(|(surface, _, period)| {
+            let passed = (time.get() - start).as_millis() / period.as_millis();
+            let refresh = start + *period * (passed as u32 + 1);
+            app.needs_render(*surface).then_some(refresh)
+        });
+        let next = next.chain(app.wants_advance()).min();
+        time.set(next.expect("the timer goes on"));
+    }
+    app.advance();
+    let due: Vec<_> = (1..=22).map(|at| ms(5 * at)).collect();
+    assert_eq!(*fired.borrow(), due);
+    assert_eq!(drawn, [6, 15]);
+    drop(ticks);
+}
+
+#[test]
+fn a_surface_without_pixels_hears_no_input_and_lets_go_of_its_press() {
+    let clicks = Rc::new(Cell::new(0));
+    let count = Rc::clone(&clicks);
+    let focused = Rc::new(Cell::new(false));
+    let sees = Rc::clone(&focused);
+    let mut app = embed(move || {
+        RenderEffect::new(move || sees.set(window::focused()));
+        panel()
+            .grow(1.0)
+            .on_press(move || count.set(count.get() + 1))
+    });
+    let root = shown(&mut app, 1.0);
+    app.set_focus(Some(root));
+    show(&mut app, root);
+    let place = Point { x: 5.0, y: 5.0 };
+    let release = InputEvent::pointer_up(place, PointerButton::Primary);
+    click(&mut app, root, place);
+    assert_eq!((clicks.get(), focused.get()), (1, true));
+
+    app.handle_event(root, press());
+    app.configure(root, Size::default(), 1.0);
+    app.configure(root, SIZE, 1.0);
+    show(&mut app, root);
+    app.handle_event(root, release);
+    assert_eq!((clicks.get(), focused.get()), (1, true));
+
+    app.configure(root, Size::default(), 1.0);
+    click(&mut app, root, place);
+    app.advance();
+    assert_eq!((clicks.get(), focused.get()), (1, false));
+}
+
+#[test]
+fn news_for_a_surface_that_is_gone_or_shown_changes_nothing() {
+    let mut app = embed(panel);
+    let root = shown(&mut app, 1.0);
+    let focused = Rc::new(Cell::new(false));
+    let sees = Rc::clone(&focused);
+    let live = open(&mut app, move || {
+        RenderEffect::new(move || sees.set(window::focused()));
+        panel()
+    });
+    app.configure(live.id(), SIZE, 1.0);
+    app.close_surface(root);
+    app.set_focus(Some(live.id()));
+    app.handle_event(root, InputEvent::WindowFocus(true));
+    app.set_focus(Some(root));
+    app.advance();
+    assert!(focused.get(), "the live surface keeps the focus");
+
+    app.refuse_surface(live.id(), SurfaceError::Refused);
+    assert_eq!(live.state(), SurfaceState::Open);
+    assert_eq!(app.surfaces().collect::<Vec<_>>(), [live.id()]);
+}
+
+#[test]
+fn a_press_lives_until_the_host_takes_it_for_a_move() {
+    for command in [WindowCommand::Move, WindowCommand::Resize(ResizeEdge::East)] {
+        for taken in [false, true] {
+            let clicks = Rc::new(Cell::new(0));
+            let count = Rc::clone(&clicks);
+            let resizes = command != WindowCommand::Move;
+            let mut app = embed(move || {
+                panel()
+                    .grow(1.0)
+                    .on_pointer_down(move |_| {
+                        if resizes {
+                            window::start_resize(ResizeEdge::East);
+                        } else {
+                            window::start_move();
+                        }
+                    })
+                    .on_press(move || count.set(count.get() + 1))
+            });
+            let root = shown(&mut app, 1.0);
+            show(&mut app, root);
+            app.handle_event(root, press());
+            let asked = app.take_requests();
+            assert!(asked.iter().any(
+                |request| matches!(request, HostRequest::Window(_, asked) if *asked == command)
+            ));
+            if taken {
+                let pointer = Pointer::MOUSE;
+                app.handle_event(root, InputEvent::PointerCancelled { pointer });
+            }
+            let place = Point { x: 5.0, y: 5.0 };
+            app.handle_event(root, InputEvent::pointer_up(place, PointerButton::Primary));
+            assert_eq!(clicks.get(), usize::from(!taken), "{command:?}");
+        }
+    }
+}
+
+#[test]
+fn a_tick_that_an_idle_app_gets_runs_in_every_frame_from_then_on() {
+    let mut app = embed(panel);
+    let root = shown(&mut app, 1.0);
+    show(&mut app, root);
+    assert!(!app.needs_render(root));
+    let ticks = Rc::new(Cell::new(0));
+    let count = Rc::clone(&ticks);
+    app.with_app(move |app| app.set_tick(move |_| count.set(count.get() + 1)));
+    for frame in 1..4 {
+        assert!(app.needs_render(root));
+        show(&mut app, root);
+        assert_eq!(ticks.get(), frame);
+    }
+}
+
+#[test]
+fn a_surface_whose_first_size_is_empty_has_no_focus_to_keep() {
+    let focused = Rc::new(Cell::new(false));
+    let sees = Rc::clone(&focused);
+    let mut app = embed(move || {
+        RenderEffect::new(move || sees.set(window::focused()));
+        panel()
+    });
+    let root = app.surfaces().next().expect("the app has a surface");
+    app.set_focus(Some(root));
+    app.configure(root, Size::default(), 1.0);
+    app.advance();
+    assert!(!focused.get());
+    app.set_focus(None);
+    app.configure(root, SIZE, 1.0);
+    app.advance();
+    assert!(!focused.get(), "the host took the focus away");
+    app.set_focus(Some(root));
+    app.advance();
+    assert!(focused.get());
+}
+
+#[test]
+fn a_first_surface_that_closes_in_its_own_build_asks_for_nothing() {
+    let mut app = embed(|| {
+        window::close();
+        panel()
+    });
+    assert_eq!(app.surfaces().count(), 0);
+    assert!(app.take_requests().is_empty());
+}
+
+#[test]
+fn a_timer_that_came_due_waits_for_the_host_to_advance() {
+    let fired = Rc::new(Cell::new(0));
+    let count = Rc::clone(&fired);
+    let (mut app, time) = clocked(move || {
+        timer::after(Duration::from_millis(100), move || {
+            count.set(count.get() + 1)
+        });
+        panel()
+    });
+    let root = shown(&mut app, 1.0);
+    show(&mut app, root);
+    let due = time.get() + Duration::from_millis(100);
+    time.set(due + Duration::from_millis(1));
+    let (position, pointer) = (Point { x: 5.0, y: 5.0 }, Pointer::MOUSE);
+    app.handle_event(root, InputEvent::PointerMoved { position, pointer });
+    app.set_focus(Some(root));
+    app.with_app(|_| ());
+    app.configure(root, SIZE, 2.0);
+    assert_eq!((fired.get(), app.wants_advance()), (0, Some(due)));
+    app.advance();
+    assert_eq!((fired.get(), app.wants_advance()), (1, None));
+}

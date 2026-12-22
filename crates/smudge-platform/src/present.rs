@@ -890,6 +890,12 @@ pub(crate) enum Presenter {
     /// The presenter of a window that another crate provides.
     #[cfg(not(target_arch = "wasm32"))]
     External(ExternalFrames),
+    /// The frames of a surface that a host program draws.
+    #[cfg(all(
+        feature = "embed",
+        not(any(target_arch = "wasm32", target_os = "android"))
+    ))]
+    Embedded(Box<crate::embed::target::Frames>),
     /// The CPU renderer, presenting to a surface in memory.
     #[cfg(all(test, not(target_arch = "wasm32")))]
     Fake(Box<crate::backend::fake::FakePresenter>),
@@ -923,6 +929,11 @@ impl Presenter {
                 .map_or(Attempt::Skipped, Attempt::Presented)),
             #[cfg(not(target_arch = "wasm32"))]
             Presenter::External(ref mut external) => Ok(external.present(frame, over)),
+            #[cfg(all(
+                feature = "embed",
+                not(any(target_arch = "wasm32", target_os = "android"))
+            ))]
+            Presenter::Embedded(_) => Ok(Attempt::Skipped),
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Presenter::Fake(ref mut fake) => Ok(fake.render_and_present(frame, over, driven)),
             #[cfg(feature = "gpu")]
@@ -951,6 +962,11 @@ impl Presenter {
             Presenter::Cpu(ref mut cpu) => cpu.frames.raster_pixels(presented.coverage),
             #[cfg(not(target_arch = "wasm32"))]
             Presenter::External(_) => None,
+            #[cfg(all(
+                feature = "embed",
+                not(any(target_arch = "wasm32", target_os = "android"))
+            ))]
+            Presenter::Embedded(_) => None,
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Presenter::Fake(ref mut fake) => fake.frames.raster_pixels(presented.coverage),
             #[cfg(feature = "gpu")]
@@ -979,6 +995,11 @@ impl Presenter {
             Presenter::Cpu(ref mut cpu) => cpu.frames.set_overlay(shown),
             #[cfg(not(target_arch = "wasm32"))]
             Presenter::External(_) => {}
+            #[cfg(all(
+                feature = "embed",
+                not(any(target_arch = "wasm32", target_os = "android"))
+            ))]
+            Presenter::Embedded(_) => {}
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Presenter::Fake(ref mut fake) => fake.frames.set_overlay(shown),
             #[cfg(feature = "gpu")]
@@ -1000,6 +1021,14 @@ impl Presenter {
                 external.resize((width.get(), height.get()));
                 Ok(())
             }
+            #[cfg(all(
+                feature = "embed",
+                not(any(target_arch = "wasm32", target_os = "android"))
+            ))]
+            Presenter::Embedded(ref mut frames) => {
+                frames.resize((width.get(), height.get()));
+                Ok(())
+            }
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Presenter::Fake(ref mut fake) => fake.resize(width.get(), height.get()),
             #[cfg(feature = "gpu")]
@@ -1015,6 +1044,11 @@ impl Presenter {
             Presenter::Cpu(_) => None,
             #[cfg(not(target_arch = "wasm32"))]
             Presenter::External(_) => None,
+            #[cfg(all(
+                feature = "embed",
+                not(any(target_arch = "wasm32", target_os = "android"))
+            ))]
+            Presenter::Embedded(_) => None,
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Presenter::Fake(_) => None,
             Presenter::Gpu(ref gpu) => Some(gpu.adapter_summary()),

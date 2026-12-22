@@ -308,9 +308,7 @@ pub fn quit() {
 
 /// Returns whether the window system can do what `capability` names.
 ///
-/// The windowing layer reports it before the first window shows. The closure
-/// that builds the first window runs before that, so read this in a handler
-/// or in a binding, which reruns when the report comes. An app in a headless
+/// It is known while the first window is built already. An app in a headless
 /// test supports [`Capability::SeveralWindows`] alone, and code with no live
 /// application above it supports nothing.
 ///

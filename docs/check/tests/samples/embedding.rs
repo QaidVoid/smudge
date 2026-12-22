@@ -1,0 +1,202 @@
+//! Mirrors docs/guide/embedding.md: its Rust samples, held as modules.
+//!
+//! Every ```rust block of the page appears here exactly as the page
+//! shows it, reindented one level inside the wrapper each block needs,
+//! and names the page leaves undefined are stubbed next to their
+//! block. The page is the source of truth: change it here and there
+//! together. The allows hold what page text may carry without a
+//! compiler's blessing, so page edits trip this check only for real
+//! API drift.
+#![cfg(not(target_arch = "wasm32"))]
+#![allow(dead_code)]
+#![allow(unused_imports)]
+
+
+mod pixel_buffer {
+    use std::time::Instant;
+
+    use smudge::core::input::{InputEvent, Pointer, PointerButton};
+    use smudge::core::window::SurfaceId;
+    use smudge::embed::{EmbedError, Embedded, PixelFormat, PixelTarget, Presentation};
+    use smudge::prelude::*;
+
+    fn counter(count: RwSignal<i32>) -> impl IntoElement {
+        let press = count.clone();
+        column()
+            .padding(px(24.0))
+            .child(button("Count up").on_press(move || press.update(|count| *count += 1)))
+            .child(label(move || format!("Clicked {} times", count.get())))
+    }
+
+    fn draw(app: &mut Embedded, surface: SurfaceId, pixels: &mut [u8]) -> Result<(), EmbedError> {
+        let mut target = PixelTarget {
+            pixels,
+            width: 280,
+            height: 140,
+            stride: 280 * 4,
+            format: PixelFormat::Xrgb8888,
+            age: 0,
+        };
+        let token = app.render_cpu(surface, &mut target)?.token;
+        app.presented(token, Presentation::Shown);
+        Ok(())
+    }
+
+    fn press_once(count: RwSignal<i32>) -> Result<Vec<u8>, EmbedError> {
+        let mut app = Embedded::new(Instant::now, [], WindowAttributes::new(), || counter(count));
+        let surface = app.surfaces().next().expect("an app starts with one surface");
+        app.configure(surface, Size::new(280.0, 140.0), 1.0);
+        let mut pixels = vec![0; 280 * 140 * 4];
+        draw(&mut app, surface, &mut pixels)?;
+
+        let position = Point { x: 40.0, y: 36.0 };
+        let (button, pointer) = (PointerButton::Primary, Pointer::MOUSE);
+        app.handle_event(surface, InputEvent::PointerMoved { position, pointer });
+        app.handle_event(surface, InputEvent::PointerDown { position, button, pointer });
+        app.handle_event(surface, InputEvent::PointerUp { position, button, pointer });
+
+        draw(&mut app, surface, &mut pixels)?;
+        Ok(pixels)
+    }
+
+    #[test]
+    fn the_press_counts_and_shows_in_the_pixels() {
+        let count = RwSignal::new(0);
+        let pressed = press_once(count.clone()).expect("the target fits");
+        assert_eq!(count.get(), 1);
+        let one = RwSignal::new(1);
+        let mut app = Embedded::new(Instant::now, [], WindowAttributes::new(), || counter(one));
+        let surface = app.surfaces().next().expect("an app starts with one surface");
+        app.configure(surface, Size::new(280.0, 140.0), 1.0);
+        let mut unpressed = vec![0; pressed.len()];
+        draw(&mut app, surface, &mut unpressed).expect("the target fits");
+        let label = 280 * 4 * 70..;
+        assert_eq!(pressed[label.clone()], unpressed[label]);
+    }
+}
+
+mod host_loop {
+    use smudge::core::window::SurfaceId;
+    use smudge::embed::{EmbedError, Embedded, HostRequest, PixelFormat, PixelTarget, Presentation};
+    use smudge::prelude::*;
+
+    fn run(app: &mut Embedded, host: &mut Host) -> Result<(), EmbedError> {
+        loop {
+            for (surface, event) in host.input() {
+                app.handle_event(surface, event);
+            }
+            app.advance();
+            for request in app.take_requests() {
+                match request {
+                    HostRequest::OpenSurface { surface, attributes, .. } => {
+                        host.add(surface);
+                        app.configure(surface, attributes.size, host.scale());
+                    }
+                    HostRequest::CloseSurface(surface) => host.remove(surface),
+                    HostRequest::Cursor(surface, cursor) => host.set_cursor(surface, cursor),
+                    _ => {}
+                }
+            }
+            for surface in app.surfaces().collect::<Vec<_>>() {
+                if !app.needs_render(surface) {
+                    continue;
+                }
+                let Some((width, height)) = app.pixel_size(surface) else {
+                    continue;
+                };
+                let buffer = host.buffer(surface, width, height);
+                let mut target = PixelTarget {
+                    stride: width * 4,
+                    format: PixelFormat::Argb8888,
+                    age: buffer.age,
+                    pixels: &mut buffer.pixels,
+                    width,
+                    height,
+                };
+                let frame = match app.render_cpu(surface, &mut target) {
+                    Ok(frame) => frame,
+                    Err(EmbedError::NotConfigured) => continue,
+                    Err(error) => return Err(error),
+                };
+                let token = frame.token;
+                let outcome = if host.show(surface, frame.damage) {
+                    Presentation::Shown
+                } else {
+                    Presentation::Discarded
+                };
+                app.presented(token, outcome);
+            }
+            let draws = app.surfaces().any(|surface| app.needs_render(surface));
+            host.wait(app.wants_advance(), draws);
+        }
+    }
+
+    struct Buffer {
+        pixels: Vec<u8>,
+        age: u8,
+    }
+
+    trait Shows {
+        fn input(&mut self) -> Vec<(SurfaceId, smudge::core::input::InputEvent)>;
+        fn add(&mut self, surface: SurfaceId);
+        fn remove(&mut self, surface: SurfaceId);
+        fn scale(&self) -> f32;
+        fn set_cursor(&mut self, surface: SurfaceId, cursor: smudge::core::window::Cursor);
+        fn buffer(&mut self, surface: SurfaceId, width: u32, height: u32) -> &mut Buffer;
+        fn show(&mut self, surface: SurfaceId, damage: &[smudge::core::geometry::PixelRect]) -> bool;
+        fn wait(&mut self, until: Option<std::time::Instant>, draws: bool);
+    }
+
+    type Host = dyn Shows;
+}
+
+fn open_a_title_bar(
+    app: &mut smudge::embed::Embedded,
+) -> Result<(), smudge::core::window::SurfaceError> {
+    use smudge::prelude::*;
+
+    let (bar, title) = app.open_surface(WindowAttributes::new(), || {
+        let title = RwSignal::new("Terminal".to_owned());
+        let shown = title.clone();
+        (title, label(move || shown.get()))
+    })?;
+    app.configure(bar.id(), Size::new(640.0, 28.0), 1.0);
+
+    title.set("Editor".to_owned());
+    Ok(())
+}
+
+fn set_the_look(app: &mut smudge::embed::Embedded) {
+    use smudge::core::stylesheet::Stylesheet;
+    use smudge::core::theme::ColorScheme;
+
+    app.with_app(|app| {
+        app.add_stylesheet(Stylesheet::parse("host.css", "button { border-radius: 0; }"));
+        app.set_color_scheme(Some(ColorScheme::Dark));
+        app.set_reduced_motion(true);
+    });
+}
+
+fn send_a_key(
+    app: &mut smudge::embed::Embedded,
+    surface: smudge::core::window::SurfaceId,
+    keysym: u32,
+    character: Option<&str>,
+    control: bool,
+) {
+    use smudge::core::input::{InputEvent, KeyEvent, Modifiers};
+    use smudge::embed::key_from_keysym;
+
+    if let Some(key) = key_from_keysym(keysym, character) {
+        app.handle_event(
+            surface,
+            InputEvent::Key(KeyEvent {
+                key,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers { control, ..Modifiers::default() },
+                text: character.filter(|_| !control).map(str::to_owned),
+            }),
+        );
+    }
+}

@@ -112,7 +112,8 @@ impl App {
     /// Reports what the window system can do, which
     /// [`window::supports`](crate::window::supports) reads.
     ///
-    /// The windowing layer calls this before the first window shows. An app
+    /// The windowing layer calls this in the setup it gives
+    /// [`App::prepared`], so the first build knows it already. An app
     /// it never told anything, such as one in a headless test, can open
     /// surfaces and has no other capability. When
     /// [`Capability::SeveralWindows`] is not among `capabilities`,
@@ -125,6 +126,17 @@ impl App {
         {
             known.set(capabilities);
         }
+    }
+
+    /// Returns whether the app asked for something about its windows that the
+    /// windowing layer has not taken yet, which is a command or a new window.
+    ///
+    /// A windowing layer that sleeps until something happens asks this first,
+    /// because code outside the app can hold a [`WindowHandle`] and close its
+    /// window at any time.
+    pub fn has_window_requests(&self) -> bool {
+        let shared = self.shared.borrow();
+        !shared.commands.is_empty() || !shared.requests.is_empty() || !shared.changes.is_empty()
     }
 
     /// Takes what happened to the app's surfaces since the last call: those

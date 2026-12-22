@@ -60,6 +60,15 @@ impl A11yDelivery {
         }
     }
 
+    /// Returns whether a reader is being served.
+    #[cfg(all(
+        feature = "embed",
+        not(any(target_arch = "wasm32", target_os = "android"))
+    ))]
+    pub(crate) fn is_active(&self) -> bool {
+        self.active
+    }
+
     /// Starts a reader once, even when a pending update reached the new
     /// reader before its request reached the event loop.
     fn start(&mut self, app: &mut App, generation: usize) -> bool {

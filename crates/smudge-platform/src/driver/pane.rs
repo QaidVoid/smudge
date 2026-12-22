@@ -5,10 +5,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 use std::sync::atomic::AtomicUsize;
+use std::time::Duration;
 
-use smudge_core::app::App;
-#[cfg(not(target_arch = "wasm32"))]
-use smudge_core::app::FrameOutput;
+use smudge_core::app::{App, FrameOutput};
 #[cfg(not(target_arch = "wasm32"))]
 use smudge_core::geometry::PixelRect;
 use smudge_core::geometry::Rect;
@@ -39,7 +38,7 @@ use super::{HoldDecision, hold_decision};
 use crate::a11y_delivery::{A11yDelivery, A11yWork, ReaderEvent};
 use crate::backend::{Backend, BackendEvent, SurfaceInfo, SurfaceRequest};
 use crate::error::PlatformError;
-use crate::present::{PresentStats, PresentStatsHandle, Presenter};
+use crate::present::{Attempt, PresentStats, PresentStatsHandle, PresentedFrame, Presenter};
 use crate::renderer::RendererChoice;
 use crate::window::{EventHook, FrameHook, WindowOptions};
 
@@ -220,8 +219,12 @@ impl Pane {
             if opened {
                 app.handle_event(InputEvent::WindowFocus(backend.focused()));
             }
-            let mut devtools =
-                crate::devtools::Devtools::new(app, logical_size(app.surface_size(), scale), scale);
+            let mut devtools = crate::devtools::Devtools::new(
+                app,
+                logical_size(app.surface_size(), scale),
+                scale,
+                !backend.is_embedded(),
+            );
             devtools.start_repaint(options.repaint);
             let redraw = Rc::clone(&redraw);
             devtools.set_wake(move || redraw());
@@ -424,19 +427,9 @@ impl Pane {
     /// Lets go of the surface and of everything the window showed, and keeps
     /// the app.
     ///
-    /// The input focus and the pointer go with the surface. A held press, a
-    /// composition, a hover and a file drag end here, because the events that
-    /// would end them may never arrive.
+    /// The input focus and the pointer go with the surface.
     pub(super) fn detach(&mut self, app: &mut App) {
-        for left in [
-            InputEvent::WindowFocus(false),
-            InputEvent::PointerLeft {
-                pointer: self.pointer,
-            },
-            InputEvent::FileHoverCancelled,
-        ] {
-            self.dispatch(app, left);
-        }
+        self.let_go(app);
         self.presenter = None;
         self.pacing.lose_surface();
         #[cfg(all(
@@ -458,6 +451,20 @@ impl Pane {
         self.cursor = Cursor::Default;
         self.cursor_visible = true;
         self.pointer_locked = false;
+    }
+
+    /// Ends the focus, a held press, a composition, a hover and a file drag,
+    /// because the events that would end them may never arrive.
+    pub(super) fn let_go(&mut self, app: &mut App) {
+        for left in [
+            InputEvent::WindowFocus(false),
+            InputEvent::PointerLeft {
+                pointer: self.pointer,
+            },
+            InputEvent::FileHoverCancelled,
+        ] {
+            self.dispatch(app, left);
+        }
     }
 
     /// Changes the size and the scale the app and the renderer work at.
@@ -525,6 +532,23 @@ impl Pane {
     /// Returns the frame when it was presented or attempted, which
     /// [`Pane::schedule`] takes.
     pub(super) fn redraw(&mut self, app: &mut App) -> Result<Option<Drawn>, PlatformError> {
+        self.redraw_with(app, |presenter, frame, over, driven| {
+            presenter.render_and_present(frame, over, driven)
+        })
+    }
+
+    /// Runs one frame as [`Pane::redraw`] does and presents it with `present`,
+    /// which takes the arguments of [`Presenter::render_and_present`].
+    pub(super) fn redraw_with(
+        &mut self,
+        app: &mut App,
+        present: impl FnOnce(
+            &mut Presenter,
+            &FrameOutput<'_>,
+            Option<&FrameOutput<'_>>,
+            bool,
+        ) -> Result<Attempt<(PresentedFrame, Duration)>, PlatformError>,
+    ) -> Result<Option<Drawn>, PlatformError> {
         if self.rendered
             && let Some(on_event) = &self.on_event
         {
@@ -571,7 +595,7 @@ impl Pane {
         #[cfg(feature = "_devtools")]
         let overlay_frame = overlay_start.elapsed();
         #[cfg(not(feature = "_devtools"))]
-        let over: Option<smudge_core::app::FrameOutput<'_>> = None;
+        let over: Option<FrameOutput<'_>> = None;
         let Some(presenter) = &mut self.presenter else {
             return Ok(None);
         };
@@ -593,7 +617,7 @@ impl Pane {
             output
         };
         let presented = self.pacing.attempt(driven, |driven| {
-            presenter.render_and_present(&output, over.as_ref(), driven)
+            present(presenter, &output, over.as_ref(), driven)
         })?;
         #[cfg(not(target_arch = "wasm32"))]
         if presenter.lost_surface() {
@@ -738,6 +762,28 @@ impl Pane {
         false
     }
 
+    /// Returns the extent of the surface in physical pixels, while there is
+    /// something to draw on.
+    #[cfg(all(
+        feature = "embed",
+        not(any(target_arch = "wasm32", target_os = "android"))
+    ))]
+    pub(crate) fn pixel_size(&self) -> Option<(u32, u32)> {
+        (self.is_shown() && self.pacing.drawable).then_some(self.physical)
+    }
+
+    /// Returns the frames a host program draws, while the surface has a size.
+    #[cfg(all(
+        feature = "embed",
+        not(any(target_arch = "wasm32", target_os = "android"))
+    ))]
+    pub(crate) fn frames(&mut self) -> Option<&mut crate::embed::target::Frames> {
+        match &mut self.presenter {
+            Some(Presenter::Embedded(frames)) => Some(frames),
+            _ => None,
+        }
+    }
+
     /// Returns whether the window has a surface.
     pub(crate) fn is_shown(&self) -> bool {
         self.presenter.is_some()
@@ -773,6 +819,10 @@ impl Pane {
             && pointer.kind != PointerKind::Touch
         {
             self.pointer = *pointer;
+        }
+        if self.backend.is_embedded() {
+            app.handle_event(input);
+            return;
         }
         #[cfg(feature = "_devtools")]
         if self.devtools.dispatch(app, input) {
@@ -1029,7 +1079,7 @@ impl Pane {
     /// incremental update sends the whole tree.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
     pub(super) fn update_a11y(&mut self, app: &mut App, app_woke: bool, before_wait: bool) {
-        if self.presenter.is_none() {
+        if self.presenter.is_none() || self.backend.is_embedded() {
             return;
         }
         match self.delivery.work(
@@ -1062,6 +1112,29 @@ impl Pane {
                 }
             }
         }
+    }
+
+    /// Returns the accessibility update a host program is due. The first call
+    /// starts to follow the tree and returns all of it.
+    #[cfg(all(
+        feature = "a11y",
+        feature = "embed",
+        not(any(target_arch = "wasm32", target_os = "android"))
+    ))]
+    pub(super) fn take_a11y_update(&mut self, app: &mut App) -> Option<accesskit::TreeUpdate> {
+        if self.presenter.is_none() || !self.rendered {
+            return None;
+        }
+        if !self.delivery.is_active() {
+            self.delivery = A11yDelivery::activate(app);
+        }
+        let woke = self.app_woke.get();
+        let driven = woke && self.driven(app);
+        if self.delivery.work(app, woke, false, driven) != A11yWork::Publish {
+            return None;
+        }
+        self.delivery
+            .update(&mut self.a11y, app, self.physical, self.scale, woke)
     }
 
     /// Returns whether the script or the window's present limit is complete.

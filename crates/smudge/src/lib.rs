@@ -134,6 +134,15 @@ pub use smudge_core::window as commands;
 #[cfg(feature = "window")]
 pub use smudge_platform as window;
 
+/// Running an app inside a host program, such as a compositor or a game, that
+/// brings the clock, the input and the pixels. Available with the `embed`
+/// feature, but not on the web and on Android.
+#[cfg(all(
+    feature = "embed",
+    not(any(target_arch = "wasm32", target_os = "android"))
+))]
+pub use smudge_platform::embed;
+
 /// GPU rendering and drawing into GPU views, available with the `gpu` feature.
 #[cfg(feature = "gpu")]
 pub use smudge_gpu as gpu;

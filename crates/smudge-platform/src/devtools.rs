@@ -171,8 +171,12 @@ impl Devtools {
     /// Creates the devtools of a window whose app shows `viewport` logical
     /// pixels at `scale`, open when [`OPEN_VARIABLE`] is `1`, with the
     /// toggle key [`KEY_VARIABLE`] names. `app` leaves the overlay's effects
-    /// to the overlay's own frame.
-    pub(crate) fn new(app: &mut App, viewport: Size, scale: f32) -> Devtools {
+    /// to the overlay's own frame. A window whose frames the overlay cannot
+    /// cover is not `coverable`, and its devtools stay closed.
+    pub(crate) fn new(app: &mut App, viewport: Size, scale: f32, coverable: bool) -> Devtools {
+        if !coverable {
+            return Devtools::with(app, viewport, scale, false, Shortcut::default());
+        }
         let open = std::env::var(OPEN_VARIABLE).is_ok_and(|value| value == "1");
         let toggle = std::env::var(KEY_VARIABLE)
             .ok()

@@ -79,6 +79,11 @@ mod desktop_theme;
 #[cfg(feature = "_devtools")]
 mod devtools;
 mod driver;
+#[cfg(all(
+    feature = "embed",
+    not(any(target_arch = "wasm32", target_os = "android"))
+))]
+pub mod embed;
 mod error;
 #[cfg(not(target_os = "android"))]
 mod events;

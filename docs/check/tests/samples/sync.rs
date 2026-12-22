@@ -59,6 +59,11 @@ const PAGES: &[(&str, &str, &str)] = &[
         include_str!("dynamic_content.rs"),
     ),
     (
+        "docs/guide/embedding.md",
+        include_str!("../../../guide/embedding.md"),
+        include_str!("embedding.rs"),
+    ),
+    (
         "docs/guide/hot-reload.md",
         include_str!("../../../guide/hot-reload.md"),
         // The page's first sample is the template `cargo smudge new`
