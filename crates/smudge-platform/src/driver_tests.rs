@@ -304,8 +304,7 @@ fn a_lost_connection_ends_the_run_with_an_error_after_one_cleanup() {
         let presents = system.screen.presents.borrow().len();
         driver.app.configure(|_| window::set_title("Pending"));
         driver.request_redraw();
-        let lost = winit::error::EventLoopError::ExitFailure(1);
-        let lost = BackendEvent::ConnectionLost(PlatformError::EventLoop(lost));
+        let lost = BackendEvent::ConnectionLost(PlatformError::Disconnected);
         system.send(&mut driver, lost);
         assert!(driver.closing());
         assert!(system.screen.requests.borrow().is_empty());
@@ -313,12 +312,7 @@ fn a_lost_connection_ends_the_run_with_an_error_after_one_cleanup() {
         assert_eq!(cleanups.get(), 0);
         let ended = driver.finish();
         assert_eq!(cleanups.get(), 1);
-        assert!(matches!(
-            ended,
-            Err(PlatformError::EventLoop(
-                winit::error::EventLoopError::ExitFailure(1)
-            ))
-        ));
+        assert!(matches!(ended, Err(PlatformError::Disconnected)));
     }
 }
 
@@ -811,12 +805,7 @@ fn a_surface_nothing_can_present_to_ends_the_run_with_the_error() {
     system.create(&mut driver, 120, 80, 1.0);
     assert!(driver.closing());
     assert_eq!(system.screen.presents.borrow().len(), presents);
-    assert!(matches!(
-        driver.finish(),
-        Err(PlatformError::EventLoop(
-            winit::error::EventLoopError::ExitFailure(2)
-        ))
-    ));
+    assert!(matches!(driver.finish(), Err(PlatformError::Backend(_))));
 }
 
 #[test]

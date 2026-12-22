@@ -15,7 +15,8 @@ use smudge_core::reactive::RwSignal;
 use smudge_core::style::{Align, Length, px};
 use smudge_core::theme::ColorScheme;
 use smudge_core::widget::panel;
-use smudge_platform::{WindowOptions, run_with};
+use smudge_core::window::WindowAttributes;
+use smudge_platform::run_with;
 use smudge_text::TextInputExt;
 use smudge_text::text_input;
 
@@ -56,15 +57,10 @@ fn main() -> ExitCode {
     };
 
     let result = run_with(
-        WindowOptions {
-            title: String::from("Smudge text inputs"),
-            size: Size {
-                width: 420.0,
-                height: 480.0,
-            },
-            clear_color: Color::rgb(16, 17, 21).into(),
-            ..WindowOptions::default()
-        },
+        WindowAttributes::new()
+            .title("Smudge text inputs")
+            .size(Size::new(420.0, 480.0))
+            .clear_color(Color::rgb(16, 17, 21)),
         build,
         |app| app.set_color_scheme(Some(ColorScheme::Dark)),
     );

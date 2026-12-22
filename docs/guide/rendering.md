@@ -9,10 +9,10 @@ use smudge::prelude::*;
 
 fn main() -> Result<(), PlatformError> {
     run_with(
-        WindowOptions {
-            clear_color: Color::rgb(16, 17, 21).into(),
-            ..WindowOptions::new("Notes", Size::new(640.0, 480.0))
-        },
+        WindowAttributes::new()
+            .title("Notes")
+            .size(Size::new(640.0, 480.0))
+            .clear_color(Color::rgb(16, 17, 21)),
         || label("Hello"),
         |app| app.set_color_scheme(Some(ColorScheme::Dark)),
     )
@@ -31,29 +31,54 @@ run_with(options, build, |app| {
 })?;
 ```
 
-## `WindowOptions`
+## Opening a window
 
-`WindowOptions::new(title, size)` sets the title and initial content size. All other fields keep their default values unless you override them.
+`WindowAttributes` describe a window. Each setting has a method of its name, and the ones you leave out keep their default. They live in `smudge::core::window` and in the prelude.
 
-| Field | Meaning |
+| Attribute | Meaning |
 |---|---|
 | `title` | The title bar text. |
 | `size` | The initial unmaximized content size in logical pixels. |
 | `position` | The initial top-left corner in logical desktop pixels. Defaults to `None`. Ignored on Wayland and the web, and when the saved point is off-screen or ambiguous on the current monitor layout. |
 | `maximized` | Requests a maximized window at startup. Defaults to `false`. The window system can decline, and the web ignores it. |
+| `fullscreen` | Requests a window that covers its screen at startup. Defaults to `false`. The web ignores it. |
+| `decorations` | Whether the window system draws the title bar and borders. A window that draws its own header turns this off and starts a move itself. |
+| `resizable` | Whether the user can resize the window. Defaults to `true`. |
+| `min_size` | The smallest content area the user can resize the window to, in logical pixels. |
+| `max_size` | The largest content area the user can resize the window to, in logical pixels. |
+| `app_id` | The identifier desktop environments use to group and pin the window. It applies on Linux and the BSDs, as the Wayland app id and the X11 class, and has no effect elsewhere. |
+| `icon` | The icon the window opens with, an `Image`. See [below](#window-commands-and-cursors) for where it shows. |
 | `clear_color` | The color behind everything. It defaults to `ColorToken::WINDOW`, which follows the root's `--window` property. A translucent literal fails before the window opens. If a token resolves to a translucent color, the app draws it opaque and reports a diagnostic once per distinct value. |
+| `role` | What the window is for, an ordinary window by default. |
+
+`WindowOptions` hold the settings of the run, with the attributes of its first window in the field `window`:
+
+| Field | Meaning |
+|---|---|
+| `window` | The `WindowAttributes` of the first window. |
 | `repaint` | `RepaintMode::Damage`, the default, repaints only what changed. `RepaintMode::Full` repaints the whole surface every frame, for comparison. |
 | `show_damage` | Tints the pixels each frame repainted. A debugging aid on the CPU renderer. |
 | `renderer` | Which renderer draws. See below. |
-| `decorations` | Whether the window system draws the title bar and borders. A window that draws its own header turns this off and starts a move itself. |
-| `min_size` | The smallest content area the user can resize the window to, in logical pixels. |
-| `app_id` | The identifier desktop environments use to group and pin the window. It applies on Linux and the BSDs, as the Wayland app id and the X11 class, and has no effect elsewhere. |
 | `stats` | A `PresentStatsHandle` to read what the latest present did. |
 | `on_frame` | A hook called after every presented frame with its statistics. |
 | `on_event` | A hook that can inject input before every frame but the first. |
 | `frame_limit` | Closes the window after this many presented frames. |
+| `web_canvas` | The id of the `<canvas>` to draw into on the web. See [the web guide](/guide/web). |
+| `client_frame` | A frame for windows whose decorations a backend has to draw itself. The backends here need none, so it has no effect. |
 
-The last three exist for measurement and automated runs. An application leaves them at `None`. To save and restore geometry, see [Remembering state between runs](#remembering-state-between-runs).
+`on_frame`, `on_event` and `frame_limit` exist for measurement and automated runs. An application leaves them at `None`. To save and restore geometry, see [Remembering state between runs](#remembering-state-between-runs).
+
+The functions that open a window take either type, so a run that changes no other setting passes the attributes alone. A run that does sets both:
+
+```rust
+let options = WindowOptions {
+    window: WindowAttributes::new().title("Notes"),
+    frame_limit: Some(60),
+    ..WindowOptions::default()
+};
+```
+
+In Smudge 0.6 every setting was a field of `WindowOptions`. To move to the checkout, put `title`, `size`, `min_size`, `position`, `maximized`, `decorations`, `app_id`, `icon` and `clear_color` into the attributes. `WindowOptions::new(title, size)` still sets the two. An app that matches on `PlatformError` handles `Backend` where it handled `EventLoop`, `Window` and `Surface`, and `Disconnected` when the connection to the window system breaks. It also needs a wildcard arm.
 
 ## Window commands and cursors
 
@@ -80,7 +105,7 @@ let header = panel()
     .on_pointer_down(|_| start_move());
 ```
 
-`set_title` and `set_icon` take effect from any handler, effect or timer, and the latest one wins. `WindowOptions::icon` sets the icon the window opens with. On Wayland the desktop takes the icon from the desktop file that `WindowOptions::app_id` names, and on macOS and the web a window has no icon of its own, so the icon changes nothing there.
+`set_title` and `set_icon` take effect from any handler, effect or timer, and the latest one wins. `WindowAttributes::icon` sets the icon the window opens with. On Wayland the desktop takes the icon from the desktop file that `WindowAttributes::app_id` names, and on macOS and the web a window has no icon of its own, so the icon changes nothing there.
 
 `focused()` reads whether the window holds the input focus, and a binding or an effect that reads it reruns when the window comes to the front or goes to the background. The keyboard focus inside the window stays where it is either way. An app with no window to report it, such as a headless test, counts as focused.
 
@@ -115,7 +140,7 @@ fn icon_from_svg(bytes: &'static [u8]) {
 }
 ```
 
-The icon arrives a frame or more after the window opens, because the SVG renders on a worker. Wayland and macOS show no icon from the window. To have it at the first frame, decode the pixels ahead of time and give them to `WindowOptions::icon`.
+The icon arrives a frame or more after the window opens, because the SVG renders on a worker. Wayland and macOS show no icon from the window. To have it at the first frame, decode the pixels ahead of time and give them to `WindowAttributes::icon`.
 
 ## The two renderers
 
@@ -279,11 +304,8 @@ fn load_state(saved: Option<&[u8]>) -> AppState {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn window_options(state: &AppState) -> WindowOptions {
-    let mut options = WindowOptions {
-        title: "Workspace".into(),
-        ..WindowOptions::default()
-    };
+fn window_attributes(state: &AppState) -> WindowAttributes {
+    let mut options = WindowAttributes::new().title("Workspace");
     if let Some(window) = &state.window {
         let [width, height] = window.size;
         if window.size.iter().all(|&side| side.is_finite() && side > 0.0) {
@@ -363,11 +385,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(error) => return Err(error.into()),
     };
     let state = load_state(saved.as_deref());
-    let options = window_options(&state);
+    let window = window_attributes(&state);
 
     let latest = Rc::new(RefCell::new(None));
     let observed = Rc::clone(&latest);
-    run_with(options, move || workspace(state, move |snapshot| {
+    run_with(window, move || workspace(state, move |snapshot| {
         *observed.borrow_mut() = Some(snapshot);
     }), |_| {})?;
 

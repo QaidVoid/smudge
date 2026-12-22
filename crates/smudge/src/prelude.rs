@@ -124,7 +124,7 @@ pub use smudge_core::theme::{
     Spacing, Theme,
 };
 pub use smudge_core::widget::{Panel, panel};
-pub use smudge_core::window::Cursor;
+pub use smudge_core::window::{Cursor, WindowAttributes};
 pub use smudge_text::{
     FontWeight, Label, LabelExt, RichText, RichTextExt, SelectableExt, Span, SpanStyle, TextArea,
     TextAreaExt, TextInput, TextInputExt, TextLayout, TextStyle, TextSystem, label, rich_text,

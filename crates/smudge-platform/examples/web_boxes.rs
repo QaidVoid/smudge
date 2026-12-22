@@ -17,6 +17,7 @@ use smudge_core::reactive::{self, RwSignal, prelude::*};
 use smudge_core::style::{Align, Length, px};
 use smudge_core::theme::ColorScheme;
 use smudge_core::widget::panel;
+use smudge_core::window::WindowAttributes;
 use smudge_platform::{PlatformError, PresentStatsHandle, WindowOptions, run_with};
 use smudge_text::label;
 
@@ -143,12 +144,10 @@ fn run() -> Result<(), PlatformError> {
 
     run_with(
         WindowOptions {
-            title: String::from("Smudge boxes"),
-            size: Size {
-                width: 960.0,
-                height: 640.0,
-            },
-            clear_color: Color::rgb(16, 17, 21).into(),
+            window: WindowAttributes::new()
+                .title("Smudge boxes")
+                .size(Size::new(960.0, 640.0))
+                .clear_color(Color::rgb(16, 17, 21)),
             stats: Some(stats.clone()),
             ..WindowOptions::default()
         },

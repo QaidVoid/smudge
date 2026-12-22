@@ -5,9 +5,11 @@
 //! runs in to a closure. The configure step of [`run_with`](crate::run_with)
 //! and [`run_view_with`](crate::run_view_with), event handlers and timers all
 //! run on the window's thread after the window opened, so each can borrow
-//! them. The handles implement the [`raw_window_handle`] traits in the
-//! version this crate's windowing library uses, which this module re-exports
-//! so a dialog library can be matched to it.
+//! them. In an app with several windows each gets the window it belongs to.
+//! The closure that builds a window runs before the window opens, so it can
+//! borrow nothing yet. The handles implement the [`raw_window_handle`] traits
+//! in the version this module re-exports, so a dialog library can be matched
+//! to it.
 //!
 //! The handles are lent, never kept, so they cannot hold the window open
 //! past the run. A dialog library copies the raw handle when it takes its
@@ -33,32 +35,48 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Weak};
 
-/// Raw native handle types and traits matching the window backend.
-pub use winit::raw_window_handle;
-use winit::raw_window_handle::{
+/// Raw native handle types and traits, in the version the handles implement.
+pub use raw_window_handle;
+use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
 };
-use winit::window::Window;
+use smudge_core::window::{self, SurfaceId};
+
+/// A window that has native handles, which other threads may hold too.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) trait NativeWindow: HasWindowHandle + HasDisplayHandle + Send + Sync {}
+/// A window that has native handles.
+#[cfg(target_arch = "wasm32")]
+pub(crate) trait NativeWindow: HasWindowHandle + HasDisplayHandle {}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<W: HasWindowHandle + HasDisplayHandle + Send + Sync> NativeWindow for W {}
+#[cfg(target_arch = "wasm32")]
+impl<W: HasWindowHandle + HasDisplayHandle> NativeWindow for W {}
 
 thread_local! {
-    /// The window the run loop on this thread opened, held weakly so the
-    /// window closes when the loop drops it.
-    static OPEN: RefCell<Weak<Window>> = const { RefCell::new(Weak::new()) };
+    /// The windows open on this thread, held weakly so that each closes when
+    /// the run loop drops it.
+    static OPEN: RefCell<Vec<(SurfaceId, Weak<dyn NativeWindow>)>> =
+        const { RefCell::new(Vec::new()) };
 }
 
-/// Records `window` as the window code on this thread borrows the handles of.
-pub(crate) fn opened(window: &Arc<Window>) {
-    OPEN.with(|open| *open.borrow_mut() = Arc::downgrade(window));
+/// Records `window` as the one that shows `surface`.
+pub(crate) fn opened(surface: SurfaceId, window: Weak<dyn NativeWindow>) {
+    OPEN.with_borrow_mut(|open| {
+        open.retain(|(other, window)| *other != surface && window.strong_count() > 0);
+        open.push((surface, window));
+    });
 }
 
-/// The native window and display handles of the open window, lent by
+/// The native window and display handles of an open window, lent by
 /// [`with_window_handles`].
 ///
 /// Pass a reference to it wherever a library takes a parent window through
 /// [`HasWindowHandle`] and [`HasDisplayHandle`].
 pub struct WindowHandles {
     /// The window, held only while the handles are lent.
-    window: Arc<Window>,
+    pub(crate) window: Arc<dyn NativeWindow>,
 }
 
 impl HasWindowHandle for WindowHandles {
@@ -78,16 +96,21 @@ impl HasDisplayHandle for WindowHandles {
 ///
 /// # Errors
 ///
-/// Returns [`HandleError::Unavailable`] when no window is open on this
-/// thread, as before the run starts, after it ends, on another thread, or in
-/// a headless test. Returns [`HandleError::NotSupported`] on the web, which
+/// Returns [`HandleError::Unavailable`] when the calling code belongs to no
+/// open window, as before the window opens, after it closed or the run ended,
+/// on another thread, in a headless test, or in a callback that runs outside
+/// the app. Returns [`HandleError::NotSupported`] on the web, which
 /// has no native window.
 pub fn with_window_handles<R>(lend: impl FnOnce(&WindowHandles) -> R) -> Result<R, HandleError> {
     if cfg!(target_arch = "wasm32") {
         return Err(HandleError::NotSupported);
     }
+    let surface = window::current().ok_or(HandleError::Unavailable)?;
     let window = OPEN
-        .with(|open| open.borrow().upgrade())
+        .with_borrow(|open| {
+            let (_, window) = open.iter().find(|(other, _)| *other == surface)?;
+            window.upgrade()
+        })
         .ok_or(HandleError::Unavailable)?;
     Ok(lend(&WindowHandles { window }))
 }

@@ -22,15 +22,10 @@ fn main() -> Result<(), PlatformError> {
     let gallery = view::Gallery::new();
     let dark = gallery.dark.clone();
     run_with(
-        WindowOptions {
-            title: String::from("Smudge gallery"),
-            size: Size {
-                width: 900.0,
-                height: 1000.0,
-            },
-            clear_color: Color::rgb(16, 17, 21).into(),
-            ..WindowOptions::default()
-        },
+        WindowAttributes::new()
+            .title("Smudge gallery")
+            .size(Size::new(900.0, 1000.0))
+            .clear_color(Color::rgb(16, 17, 21)),
         move || view::gallery_page(&gallery, None),
         move |app| {
             app.bind_color_scheme(move || {

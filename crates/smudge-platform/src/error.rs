@@ -3,25 +3,22 @@
 use std::error::Error;
 use std::fmt;
 
-#[cfg(not(target_os = "android"))]
-use softbuffer::SoftBufferError;
-#[cfg(not(target_os = "android"))]
-use winit::error::{EventLoopError, OsError};
+use smudge_core::window::Capability;
 
 /// Something that stopped a window from opening, running or presenting a
 /// frame.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum PlatformError {
-    /// The event loop could not be created or run to completion.
-    #[cfg(not(target_os = "android"))]
-    EventLoop(EventLoopError),
-    /// The operating system refused to create the window.
-    #[cfg(not(target_os = "android"))]
-    Window(OsError),
-    /// The software presentation surface could not be created, resized or
+    /// The window system failed: the event loop or the window could not be
+    /// created, or the presentation surface could not be created, resized or
     /// presented.
-    #[cfg(not(target_os = "android"))]
-    Surface(SoftBufferError),
+    Backend(BackendError),
+    /// The window system cannot do something that the run needs.
+    Unsupported(Capability),
+    /// The connection to the window system broke while the app was running,
+    /// for example because the compositor went away.
+    Disconnected,
     /// The renderer could not be set up for the window.
     ///
     /// This holds what went wrong: a value of the `SMUDGE_RENDERER`
@@ -30,7 +27,7 @@ pub enum PlatformError {
     /// renderer with no usable adapter, or a window the GPU renderer cannot
     /// present to.
     Renderer(String),
-    /// The window options gave a clear color that is not opaque.
+    /// The window attributes gave a clear color that is not opaque.
     ///
     /// Presentation copies only the color channels of the surface into the
     /// window, so a clear color with any transparency cannot be shown.
@@ -47,15 +44,12 @@ pub enum PlatformError {
 impl fmt::Display for PlatformError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            #[cfg(not(target_os = "android"))]
-            PlatformError::EventLoop(error) => write!(formatter, "the event loop failed: {error}"),
-            #[cfg(not(target_os = "android"))]
-            PlatformError::Window(error) => {
-                write!(formatter, "the window could not be created: {error}")
+            PlatformError::Backend(error) => error.fmt(formatter),
+            PlatformError::Unsupported(capability) => {
+                write!(formatter, "the window system does not support {capability}")
             }
-            #[cfg(not(target_os = "android"))]
-            PlatformError::Surface(error) => {
-                write!(formatter, "the presentation surface failed: {error}")
+            PlatformError::Disconnected => {
+                formatter.write_str("the connection to the window system broke")
             }
             PlatformError::Renderer(message) => {
                 write!(formatter, "the renderer could not be set up: {message}")
@@ -78,14 +72,51 @@ impl fmt::Display for PlatformError {
 impl Error for PlatformError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            #[cfg(not(target_os = "android"))]
-            PlatformError::EventLoop(error) => Some(error),
-            #[cfg(not(target_os = "android"))]
-            PlatformError::Window(error) => Some(error),
-            #[cfg(not(target_os = "android"))]
-            PlatformError::Surface(error) => Some(error),
-            PlatformError::Renderer(_) => None,
-            PlatformError::ClearColor | PlatformError::WebCanvas(_) => None,
+            PlatformError::Backend(error) => error.source(),
+            _ => None,
         }
     }
 }
+
+/// A failure of the window system, with its own report of it.
+///
+/// Its text says what failed and why. [`Error::source`] gives the report as
+/// the window system's library made it, whose type can change in any release.
+#[derive(Debug)]
+pub struct BackendError {
+    what: &'static str,
+    source: Box<dyn Error>,
+}
+
+impl BackendError {
+    /// Creates the error for `what` failed, as in "the window could not be
+    /// created", because of `source`.
+    pub fn new(what: &'static str, source: impl Into<Box<dyn Error>>) -> BackendError {
+        BackendError {
+            what,
+            source: source.into(),
+        }
+    }
+}
+
+impl fmt::Display for BackendError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}: {}", self.what, self.source)
+    }
+}
+
+impl Error for BackendError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(&*self.source)
+    }
+}
+
+impl From<BackendError> for PlatformError {
+    fn from(error: BackendError) -> PlatformError {
+        PlatformError::Backend(error)
+    }
+}
+
+#[cfg(test)]
+#[path = "error_tests.rs"]
+mod tests;

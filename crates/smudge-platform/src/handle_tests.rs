@@ -1,7 +1,8 @@
 use super::*;
 
-/// Fails to compile unless `T` is what a dialog library takes as a parent.
-fn parent_of_a_dialog<T: HasWindowHandle + HasDisplayHandle>() {}
+/// Fails to compile unless `T` is what a dialog library takes as a parent,
+/// which may show the dialog from a thread of its own.
+fn parent_of_a_dialog<T: HasWindowHandle + HasDisplayHandle + Send + Sync>() {}
 
 #[test]
 fn the_handles_serve_as_the_parent_of_a_dialog() {

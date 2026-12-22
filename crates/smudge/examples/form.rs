@@ -29,12 +29,10 @@ pub fn start_web() -> Result<(), wasm_bindgen::JsValue> {
 
 fn run_form() -> Result<(), PlatformError> {
     run_with(
-        WindowOptions {
-            title: String::from("Smudge form"),
-            size: WINDOW_SIZE,
-            clear_color: CLEAR.into(),
-            ..WindowOptions::default()
-        },
+        WindowAttributes::new()
+            .title("Smudge form")
+            .size(WINDOW_SIZE)
+            .clear_color(CLEAR),
         || form(RwSignal::new(String::new()), RwSignal::new(String::new())),
         |app| app.set_color_scheme(Some(ColorScheme::Dark)),
     )

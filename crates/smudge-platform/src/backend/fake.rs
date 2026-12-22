@@ -8,19 +8,23 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use raw_window_handle::{
+    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
+};
 use smudge_core::app::{App, FrameOutput, RepaintMode};
 use smudge_core::element::IntoElement;
 use smudge_core::geometry::{Color, PixelRect, Size};
 use smudge_core::timer::VirtualClock;
-use smudge_core::window::WindowState as Geometry;
+use smudge_core::window::{SurfaceId, WindowState as Geometry};
 use web_time::Instant;
-use winit::error::EventLoopError;
 
 use super::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, SurfaceRequest, Waker};
 use crate::driver::{Driver, Setup};
-use crate::error::PlatformError;
+use crate::error::{BackendError, PlatformError};
+use crate::handle::NativeWindow;
 use crate::present::{Attempt, CpuFrames, PresentStats, PresentedFrame, Presenter};
 use crate::renderer::RendererChoice;
 use crate::window::WindowOptions;
@@ -49,33 +53,63 @@ pub(crate) struct Screen {
     pub(crate) presenters: Cell<usize>,
 }
 
+/// The native handles of a [`FakeWindow`], which has none to lend.
+#[derive(Default)]
+pub(crate) struct FakeHandles;
+
+impl HasWindowHandle for FakeHandles {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        Err(HandleError::NotSupported)
+    }
+}
+
+impl HasDisplayHandle for FakeHandles {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        Err(HandleError::NotSupported)
+    }
+}
+
 /// The backend's side of the window.
-pub(crate) struct FakeWindow(Rc<Screen>);
+pub(crate) struct FakeWindow {
+    screen: Rc<Screen>,
+    handles: Arc<FakeHandles>,
+}
 
 impl FakeWindow {
     /// Records `request`, which a window without a surface refuses.
     pub(super) fn request(&mut self, request: &SurfaceRequest<'_>) -> bool {
         assert!(
-            self.0.open.get(),
+            self.screen.open.get(),
             "a window without a surface was asked for {request:?}"
         );
-        self.0.requests.borrow_mut().push(format!("{request:?}"));
+        self.screen
+            .requests
+            .borrow_mut()
+            .push(format!("{request:?}"));
         true
     }
 
+    /// Lends handles that name this window to the code of `surface`.
+    pub(super) fn lend_handles(&self, surface: SurfaceId) {
+        crate::handle::opened(
+            surface,
+            Arc::downgrade(&self.handles) as Weak<dyn NativeWindow>,
+        );
+    }
+
     pub(super) fn focused(&self) -> bool {
-        self.0.focused.get()
+        self.screen.focused.get()
     }
 
     /// Asks for a redraw while the window has a surface.
     pub(super) fn request_redraw(&self) {
-        self.0.redraw.set(self.0.open.get());
+        self.screen.redraw.set(self.screen.open.get());
     }
 
     /// Returns what does the same as [`FakeWindow::request_redraw`].
     pub(super) fn redraw_handle(&self) -> Rc<dyn Fn()> {
-        let window = FakeWindow(Rc::clone(&self.0));
-        Rc::new(move || window.request_redraw())
+        let screen = Rc::clone(&self.screen);
+        Rc::new(move || screen.redraw.set(screen.open.get()))
     }
 
     /// Creates a presenter for a surface of `width` by `height` physical
@@ -85,16 +119,16 @@ impl FakeWindow {
         (width, height): (u32, u32),
         show_damage: bool,
     ) -> Result<Presenter, PlatformError> {
-        if self.0.refuses.get() {
-            return Err(PlatformError::EventLoop(EventLoopError::ExitFailure(2)));
+        if self.screen.refuses.get() {
+            return Err(BackendError::new("the presenter could not be created", "refused").into());
         }
-        self.0.presenters.set(self.0.presenters.get() + 1);
+        self.screen.presenters.set(self.screen.presenters.get() + 1);
         let mut presenter = FakePresenter {
             frames: CpuFrames::new(width, height, show_damage),
             size: (width, height),
             buffer: Vec::new(),
             age: 0,
-            screen: Rc::clone(&self.0),
+            screen: Rc::clone(&self.screen),
         };
         presenter.clear();
         Ok(Presenter::Fake(Box::new(presenter)))
@@ -243,7 +277,7 @@ impl FakeLoop {
         let clock = self.clock.clone();
         let setup = Setup {
             options: WindowOptions {
-                clear_color: Color::WHITE.into(),
+                window: options.window.clear_color(Color::WHITE),
                 repaint: RepaintMode::Damage,
                 ..options
             },
@@ -258,7 +292,10 @@ impl FakeLoop {
         };
         Driver::open(
             setup,
-            Backend::Fake(FakeWindow(Rc::clone(&self.screen))),
+            Backend::Fake(FakeWindow {
+                screen: Rc::clone(&self.screen),
+                handles: Arc::default(),
+            }),
             self.waker.clone(),
             surface,
         )

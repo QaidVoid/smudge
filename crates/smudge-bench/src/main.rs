@@ -27,6 +27,7 @@ use smudge_core::app::{App, AppConfig, FrameStats, RepaintMode};
 use smudge_core::geometry::Color;
 use smudge_core::renderer::Renderer;
 use smudge_core::theme::ColorScheme;
+use smudge_core::window::WindowAttributes;
 use smudge_cpu::CpuRenderer;
 use smudge_platform::{
     PlatformError, PresentStats, PresentStatsHandle, RasterCoverage, RendererChoice, WindowOptions,
@@ -828,14 +829,15 @@ fn run_window_through(
 
     let result = launch(
         WindowOptions {
-            title: format!(
-                "smudge-bench {} {} {}",
-                scene.key,
-                mode_name(args.mode),
-                args.backend.name(),
-            ),
-            size: scene.viewport,
-            clear_color: CLEAR_COLOR.into(),
+            window: WindowAttributes::new()
+                .title(format!(
+                    "smudge-bench {} {} {}",
+                    scene.key,
+                    mode_name(args.mode),
+                    args.backend.name(),
+                ))
+                .size(scene.viewport)
+                .clear_color(CLEAR_COLOR),
             repaint: args.mode,
             renderer: args.renderer.choice(),
             stats: Some(stats.clone()),

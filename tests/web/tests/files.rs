@@ -191,11 +191,8 @@ async fn file_drag_reaches_the_canvas_zone_but_does_not_open_a_file_outside_it()
 
     run(
         WindowOptions {
+            window: WindowAttributes::new().size(Size::new(200.0, 120.0)),
             web_canvas: Some("styled-file-drop".into()),
-            size: Size {
-                width: 200.0,
-                height: 120.0,
-            },
             on_frame: Some(Rc::new(move |_, _| rendered.set(rendered.get() + 1))),
             ..WindowOptions::default()
         },

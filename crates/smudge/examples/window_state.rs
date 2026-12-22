@@ -36,10 +36,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 .iter()
                 .all(|&side| side.is_finite() && side > 0.0)
         });
-    let mut options = WindowOptions {
-        title: "Window geometry".into(),
-        ..WindowOptions::default()
-    };
+    let mut options = WindowAttributes::new().title("Window geometry");
     if let Some(geometry) = saved {
         let [width, height] = geometry.size;
         options.size = Size { width, height };

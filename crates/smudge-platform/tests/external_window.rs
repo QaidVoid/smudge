@@ -17,7 +17,8 @@ use smudge_core::paint::{DisplayItem, PaintOp};
 use smudge_core::reactive::{Owner, RwSignal, prelude::*};
 use smudge_core::style::px;
 use smudge_core::widget::panel;
-use smudge_core::{channel as messages, timer, window};
+use smudge_core::window::{self, WindowAttributes};
+use smudge_core::{channel as messages, timer};
 use smudge_platform::backend::{
     DriverHandle, ExternalEvent, ExternalPresenter, ExternalWindow, Outcome, Setup, SurfaceRequest,
 };
@@ -537,7 +538,7 @@ fn a_size_the_app_cannot_use_shows_nothing_and_one_too_early_changes_nothing() {
     run.send(configured((200, 80), 1.0));
     assert!(sender.send(()).is_ok());
     run.settle();
-    assert_eq!(size.get(), WindowOptions::default().size);
+    assert_eq!(size.get(), WindowOptions::default().window.size);
 
     run.open(100, 50, 1.0);
     run.shown();
@@ -617,14 +618,10 @@ fn the_window_and_the_app_can_each_end_the_run_once() {
 
 #[test]
 fn a_translucent_clear_color_stops_the_app_before_it_starts() {
-    let options = WindowOptions {
-        clear_color: Color::rgba(0, 0, 0, 100).into(),
-        size: Size {
-            width: 10.0,
-            height: 10.0,
-        },
-        ..WindowOptions::default()
-    };
+    let options = WindowAttributes::new()
+        .size(Size::new(10.0, 10.0))
+        .clear_color(Color::rgba(0, 0, 0, 100))
+        .into();
     let refused = Setup::new(options, panel, |_| {});
     assert!(matches!(refused, Err(PlatformError::ClearColor)));
 }

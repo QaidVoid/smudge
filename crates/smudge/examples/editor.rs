@@ -31,15 +31,10 @@ fn main() -> Result<(), PlatformError> {
     let status = RwSignal::new(String::from("Ready"));
 
     run_with(
-        WindowOptions {
-            title: String::from("Editor"),
-            size: Size {
-                width: 900.0,
-                height: 600.0,
-            },
-            clear_color: Color::rgb(16, 17, 21).into(),
-            ..WindowOptions::default()
-        },
+        WindowAttributes::new()
+            .title("Editor")
+            .size(Size::new(900.0, 600.0))
+            .clear_color(Color::rgb(16, 17, 21)),
         move || {
             let said = status.clone();
             let say = move |text: &'static str| {

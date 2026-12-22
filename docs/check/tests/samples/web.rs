@@ -18,7 +18,7 @@ use smudge::prelude::*;
 fn main() -> Result<(), PlatformError> {
     run(
         WindowOptions {
-            title: String::from("My app"),
+            window: WindowAttributes::new().title("My app"),
             web_canvas: Some(String::from("app")),
             ..WindowOptions::default()
         },

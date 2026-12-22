@@ -68,13 +68,13 @@ impl Setup {
     /// # Errors
     ///
     /// Returns [`PlatformError::ClearColor`] when the clear color of the
-    /// options is a translucent literal.
+    /// window is a translucent literal.
     pub fn new<E: IntoElement + 'static>(
         options: WindowOptions,
         build: impl FnOnce() -> E + 'static,
         configure: impl FnOnce(&mut App) + 'static,
     ) -> Result<Setup, PlatformError> {
-        if matches!(options.clear_color, ColorValue::Literal(color) if !color.is_opaque()) {
+        if matches!(options.window.clear_color, ColorValue::Literal(color) if !color.is_opaque()) {
             return Err(PlatformError::ClearColor);
         }
         Ok(Setup {
@@ -444,16 +444,20 @@ impl Driver {
         } = setup;
         let (physical, scale, geometry) = match &surface {
             Some(surface) => (surface.size, surface.scale, surface.geometry),
-            None => ((0, 0), 1.0, Geometry::default().with_size(options.size)),
+            None => (
+                (0, 0),
+                1.0,
+                Geometry::default().with_size(options.window.size),
+            ),
         };
         let viewport = match &surface {
             Some(_) => logical_size(physical, scale),
-            None => options.size,
+            None => options.window.size,
         };
         let mut app = (setup.build)(AppConfig {
             viewport,
             scale,
-            clear_color: options.clear_color,
+            clear_color: options.window.clear_color,
             repaint: options.repaint,
         });
         #[cfg(not(any(target_family = "wasm", target_os = "android")))]
@@ -468,6 +472,8 @@ impl Driver {
                 },
             )
         });
+        #[cfg(not(target_os = "android"))]
+        backend.lend_handles(app.root_surface());
         app.set_window_state(geometry);
         app.set_clipboard(backend.clipboard(&waker));
         app.configure(setup.configure);

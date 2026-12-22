@@ -17,8 +17,8 @@ use smudge_core::reactive::prelude::*;
 use smudge_core::style::px;
 use smudge_core::theme::ColorScheme;
 use smudge_core::widget::panel;
-use smudge_core::window::{self, Cursor, ResizeEdge};
-use smudge_platform::{WindowOptions, run_with};
+use smudge_core::window::{self, Cursor, ResizeEdge, WindowAttributes};
+use smudge_platform::run_with;
 use smudge_text::label;
 use smudge_widgets::{button, column, row, spacer};
 
@@ -54,17 +54,12 @@ fn main() -> ExitCode {
     };
 
     let result = run_with(
-        WindowOptions {
-            title: String::from("Smudge chrome"),
-            size: Size {
-                width: 480.0,
-                height: 320.0,
-            },
-            clear_color: Color::rgb(16, 17, 21).into(),
-            decorations: false,
-            app_id: Some(String::from("smudge-chrome")),
-            ..WindowOptions::default()
-        },
+        WindowAttributes::new()
+            .title("Smudge chrome")
+            .size(Size::new(480.0, 320.0))
+            .clear_color(Color::rgb(16, 17, 21))
+            .decorations(false)
+            .app_id("smudge-chrome"),
         build,
         |app| app.set_color_scheme(Some(ColorScheme::Dark)),
     );

@@ -112,12 +112,10 @@ use smudge::prelude::*;
 
 fn main() -> Result<(), PlatformError> {
     run_with(
-        WindowOptions {
-            title: String::from("Export"),
-            size: Size::new(320.0, 140.0),
-            clear_color: Color::WHITE.into(),
-            ..WindowOptions::default()
-        },
+        WindowAttributes::new()
+            .title("Export")
+            .size(Size::new(320.0, 140.0))
+            .clear_color(Color::WHITE),
         || export_view(String::from("island.map")),
         |_| {},
     )

@@ -5,10 +5,11 @@ use std::ops::ControlFlow as ScriptFlow;
 use std::rc::Rc;
 
 use smudge_core::app::{App, FrameStats, RepaintMode};
+use smudge_core::element::AnyElement;
 #[cfg(not(target_os = "android"))]
-use smudge_core::element::{AnyElement, IntoElement};
-use smudge_core::geometry::{Point, Size};
-use smudge_core::theme::{ColorToken, ColorValue};
+use smudge_core::element::IntoElement;
+use smudge_core::geometry::Size;
+use smudge_core::window::WindowAttributes;
 
 #[cfg(all(feature = "hot-reload", target_os = "linux"))]
 use crate::backend::PlatformEvent;
@@ -42,28 +43,40 @@ pub type FrameHook = Rc<dyn Fn(FrameStats, PresentStats)>;
 /// any counter it needs behind a `Cell` or an `Rc`.
 pub type EventHook = Rc<dyn Fn(&mut App)>;
 
-/// The settings a window opens with.
+/// What a backend that has to draw a window's decorations itself wraps the
+/// root of that window in.
+///
+/// It gets the root and returns the element that shows it with a title bar
+/// and borders around it.
+pub type ClientFrame = Rc<dyn Fn(AnyElement) -> AnyElement>;
+
+/// The settings an app runs with, and the attributes of its first window.
+///
+/// [`WindowAttributes`] convert into the options of a run that sets nothing
+/// else, so the functions that open a window take either of the two.
+///
+/// ```
+/// use smudge_core::geometry::Size;
+/// use smudge_core::window::WindowAttributes;
+/// use smudge_platform::{RendererChoice, WindowOptions};
+///
+/// let options = WindowOptions {
+///     window: WindowAttributes::new()
+///         .title("Counter")
+///         .size(Size::new(280.0, 140.0)),
+///     renderer: RendererChoice::Auto,
+///     ..WindowOptions::default()
+/// };
+/// assert_eq!(options.window.title, "Counter");
+/// ```
 #[derive(Clone)]
 pub struct WindowOptions {
-    /// The text shown in the window's title bar.
-    pub title: String,
-    /// The initial unmaximized content size in logical pixels.
-    pub size: Size,
-    /// The initial top-left corner in logical desktop pixels.
+    /// What the first window opens with.
     ///
-    /// This is a best-effort request. An off-screen or ambiguous position is
-    /// ignored, as is any position on Wayland or the web.
-    pub position: Option<Point>,
-    /// Whether to request a maximized window at startup.
-    ///
-    /// The window system can decline the request. The web ignores it.
-    pub maximized: bool,
-    /// The color the renderer fills the surface with before replaying the display list.
-    ///
-    /// A translucent literal is rejected before a window opens. Tokens resolve
-    /// in the app's root scope; a translucent token is reported and drawn
-    /// opaque. The default is `--window`, which follows the color scheme.
-    pub clear_color: ColorValue,
+    /// A translucent literal as its clear color is rejected before the window
+    /// opens. Tokens resolve in the root of the window; a translucent token
+    /// is reported and drawn opaque.
+    pub window: WindowAttributes,
     /// How much of the surface each frame repaints.
     pub repaint: RepaintMode,
     /// Whether every present tints the pixels the frame repainted.
@@ -133,37 +146,20 @@ pub struct WindowOptions {
     /// spinning. A frame the GPU renderer's surface had no texture for is
     /// attempted again after a short wait, and counts once it is presented.
     pub frame_limit: Option<u64>,
-    /// Whether the window system draws its own decorations around the
-    /// window.
+    /// The frame around the root of a window whose decorations the window
+    /// system leaves to the app.
     ///
-    /// An application that draws its own title bar turns this off and starts
-    /// moves and resizes itself through the window commands.
-    pub decorations: bool,
-    /// The smallest size the user can resize the window to, in logical
-    /// pixels.
-    ///
-    /// `None`, the default, puts no limit on the resize.
-    pub min_size: Option<Size>,
-    /// The name the window system reports for the application.
-    ///
-    /// On Wayland this is the `xdg_toplevel` app id, and on X11 both parts of
-    /// the WM_CLASS, so a desktop can match the window to a `.desktop` entry.
-    /// On the other platforms the field has no effect.
-    pub app_id: Option<String>,
-    /// The window's icon, which
-    /// [`window::set_icon`](smudge_core::window::set_icon) changes while it
-    /// runs.
-    ///
-    /// On Wayland the desktop takes the icon from the desktop file that
-    /// [`app_id`](Self::app_id) names, and on macOS and the web the window
-    /// has no icon, so the field has no effect there.
-    pub icon: Option<smudge_core::image::Image>,
+    /// A backend that opens its windows on such a system draws it when
+    /// [`WindowAttributes::decorations`] is on. The backends of this crate
+    /// get every decoration they need, so none of them uses it.
+    pub client_frame: Option<ClientFrame>,
     /// The id of a `<canvas>` element on the page that the window draws
     /// into, on the web.
     ///
     /// `None`, the default, appends a new canvas to the page's body. With an
     /// id, the window takes the page's own canvas, keeps the size and style
-    /// the page gives it instead of applying [`size`](Self::size), and
+    /// the page gives it instead of applying
+    /// [`WindowAttributes::size`], and
     /// follows that size as it changes. An id that names no element, or an
     /// element that is not a canvas, makes the run return
     /// [`PlatformError::WebCanvas`] before the event loop starts. Off the web
@@ -172,22 +168,26 @@ pub struct WindowOptions {
 }
 
 impl WindowOptions {
-    /// Sets the window title and its requested size in logical pixels.
-    /// All other options keep their defaults.
+    /// Sets the title and the requested size in logical pixels of the first
+    /// window. All other options keep their defaults.
     ///
     /// ```
     /// use smudge_core::geometry::Size;
     /// use smudge_platform::WindowOptions;
     ///
     /// let options = WindowOptions::new("Counter", Size::new(280.0, 140.0));
-    /// assert_eq!(options.title, "Counter");
-    /// assert_eq!(options.size, Size::new(280.0, 140.0));
-    /// assert_eq!(options.decorations, WindowOptions::default().decorations);
+    /// assert_eq!(options.window.title, "Counter");
+    /// assert_eq!(options.window.size, Size::new(280.0, 140.0));
     /// ```
     pub fn new(title: impl Into<String>, size: Size) -> Self {
-        Self {
-            title: title.into(),
-            size,
+        WindowAttributes::new().title(title).size(size).into()
+    }
+}
+
+impl From<WindowAttributes> for WindowOptions {
+    fn from(window: WindowAttributes) -> Self {
+        WindowOptions {
+            window,
             ..Self::default()
         }
     }
@@ -196,14 +196,7 @@ impl WindowOptions {
 impl Default for WindowOptions {
     fn default() -> Self {
         WindowOptions {
-            title: String::new(),
-            size: Size {
-                width: 1024.0,
-                height: 768.0,
-            },
-            position: None,
-            maximized: false,
-            clear_color: ColorToken::WINDOW.into(),
+            window: WindowAttributes::default(),
             repaint: RepaintMode::Damage,
             show_damage: false,
             renderer: RendererChoice::default(),
@@ -211,10 +204,7 @@ impl Default for WindowOptions {
             on_frame: None,
             on_event: None,
             frame_limit: None,
-            decorations: true,
-            min_size: None,
-            app_id: None,
-            icon: None,
+            client_frame: None,
             web_canvas: None,
         }
     }
@@ -223,11 +213,7 @@ impl Default for WindowOptions {
 impl std::fmt::Debug for WindowOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WindowOptions")
-            .field("title", &self.title)
-            .field("size", &self.size)
-            .field("position", &self.position)
-            .field("maximized", &self.maximized)
-            .field("clear_color", &self.clear_color)
+            .field("window", &self.window)
             .field("repaint", &self.repaint)
             .field("show_damage", &self.show_damage)
             .field("renderer", &self.renderer)
@@ -235,10 +221,7 @@ impl std::fmt::Debug for WindowOptions {
             .field("on_frame", &self.on_frame.is_some())
             .field("on_event", &self.on_event.is_some())
             .field("frame_limit", &self.frame_limit)
-            .field("decorations", &self.decorations)
-            .field("min_size", &self.min_size)
-            .field("app_id", &self.app_id)
-            .field("icon", &self.icon.is_some())
+            .field("client_frame", &self.client_frame.is_some())
             .field("web_canvas", &self.web_canvas)
             .finish()
     }
@@ -263,13 +246,12 @@ impl std::fmt::Debug for WindowOptions {
 ///
 /// # Errors
 ///
-/// Returns [`PlatformError::ClearColor`] when [`WindowOptions::clear_color`]
+/// Returns [`PlatformError::ClearColor`] when the clear color of the window
 /// is a translucent literal, [`PlatformError::Renderer`] when the
 /// [`WindowOptions::renderer`] choice or its environment override cannot be
-/// used, [`PlatformError::EventLoop`] when the event loop cannot be
-/// created or run, [`PlatformError::Window`] when the window cannot be
-/// created, and [`PlatformError::Surface`] when the presentation surface
-/// cannot be created, resized or presented.
+/// used, [`PlatformError::Disconnected`] when the connection to the window
+/// system breaks, and [`PlatformError::Backend`] when the window system
+/// fails otherwise.
 ///
 /// # Examples
 ///
@@ -277,25 +259,21 @@ impl std::fmt::Debug for WindowOptions {
 /// use smudge_core::geometry::{Color, Size};
 /// use smudge_core::style::px;
 /// use smudge_core::widget::panel;
-/// use smudge_platform::{WindowOptions, run};
+/// use smudge_core::window::WindowAttributes;
+/// use smudge_platform::run;
 ///
 /// run(
-///     WindowOptions {
-///         title: String::from("Smudge"),
-///         size: Size {
-///             width: 320.0,
-///             height: 200.0,
-///         },
-///         clear_color: Color::WHITE.into(),
-///         ..WindowOptions::default()
-///     },
+///     WindowAttributes::new()
+///         .title("Smudge")
+///         .size(Size::new(320.0, 200.0))
+///         .clear_color(Color::WHITE),
 ///     || panel().width(px(120.0)).height(px(40.0)).background(Color::BLACK),
 /// )?;
 /// # Ok::<(), smudge_platform::PlatformError>(())
 /// ```
 #[cfg(not(target_os = "android"))]
 pub fn run<E: IntoElement + 'static>(
-    options: WindowOptions,
+    options: impl Into<WindowOptions>,
     build: impl FnOnce() -> E + 'static,
 ) -> Result<(), PlatformError> {
     run_with(options, build, |_| {})
@@ -313,7 +291,7 @@ pub fn run<E: IntoElement + 'static>(
 /// Platform-specific:
 ///
 /// - **Web:** the window is a canvas appended to the page's body, at
-///   [`WindowOptions::size`] unless the page's style sheet sizes it with
+///   [`WindowAttributes::size`] unless the page's style sheet sizes it with
 ///   `!important`, and it follows the size the page gives it. With
 ///   [`WindowOptions::web_canvas`], the window draws into that canvas of the
 ///   page instead, at the size the page gives it. The loop runs
@@ -325,7 +303,7 @@ pub fn run<E: IntoElement + 'static>(
 ///
 /// # Errors
 ///
-/// Returns [`PlatformError::ClearColor`] when [`WindowOptions::clear_color`]
+/// Returns [`PlatformError::ClearColor`] when the clear color of the window
 /// is a translucent literal, checked before the event loop is created,
 /// [`PlatformError::WebCanvas`] on the web when
 /// [`WindowOptions::web_canvas`] names no canvas of the page, also checked
@@ -340,19 +318,15 @@ pub fn run<E: IntoElement + 'static>(
 /// use smudge_core::reactive::{self, prelude::*};
 /// use smudge_core::style::px;
 /// use smudge_core::widget::panel;
-/// use smudge_platform::{WindowOptions, run_with};
+/// use smudge_core::window::WindowAttributes;
+/// use smudge_platform::run_with;
 ///
 /// let (color, set_color) = reactive::signal_local(Color::BLACK);
 /// run_with(
-///     WindowOptions {
-///         title: String::from("Smudge"),
-///         size: Size {
-///             width: 320.0,
-///             height: 200.0,
-///         },
-///         clear_color: Color::WHITE.into(),
-///         ..WindowOptions::default()
-///     },
+///     WindowAttributes::new()
+///         .title("Smudge")
+///         .size(Size::new(320.0, 200.0))
+///         .clear_color(Color::WHITE),
 ///     move || panel().width(px(120.0)).background(move || color.get().into()),
 ///     move |app| {
 ///         let mut dark = false;
@@ -366,11 +340,11 @@ pub fn run<E: IntoElement + 'static>(
 /// ```
 #[cfg(not(target_os = "android"))]
 pub fn run_with<E: IntoElement + 'static>(
-    options: WindowOptions,
+    options: impl Into<WindowOptions>,
     build: impl FnOnce() -> E + 'static,
     configure: impl FnOnce(&mut App) + 'static,
 ) -> Result<(), PlatformError> {
-    prepare(setup(options, build, configure)?)?.run()
+    prepare(setup(options.into(), build, configure)?)?.run()
 }
 
 /// Opens a window that drives a script once per frame attempt after its initial
@@ -403,13 +377,13 @@ pub fn run_with<E: IntoElement + 'static>(
 /// ```
 #[cfg(not(target_os = "android"))]
 pub fn run_with_frame_script<E: IntoElement + 'static>(
-    options: WindowOptions,
+    options: impl Into<WindowOptions>,
     build: impl FnOnce() -> E + 'static,
     configure: impl FnOnce(&mut App) + 'static,
     before: impl FnMut(u64, &mut App) + 'static,
     after: impl FnMut(u64, &FrameStats, Option<PresentStats>) -> ScriptFlow<()> + 'static,
 ) -> Result<(), PlatformError> {
-    let mut setup = setup(options, build, configure)?;
+    let mut setup = setup(options.into(), build, configure)?;
     setup.script = Some(FrameScript {
         before: Box::new(before),
         after: Box::new(after),
@@ -493,7 +467,8 @@ pub fn run_with_frame_script<E: IntoElement + 'static>(
 /// use smudge_core::reactive::{RwSignal, prelude::*};
 /// use smudge_core::style::px;
 /// use smudge_core::widget::panel;
-/// use smudge_platform::{WindowOptions, run_view};
+/// use smudge_core::window::WindowAttributes;
+/// use smudge_platform::run_view;
 ///
 /// struct State {
 ///     width: RwSignal<f32>,
@@ -509,10 +484,7 @@ pub fn run_with_frame_script<E: IntoElement + 'static>(
 /// }
 ///
 /// run_view(
-///     WindowOptions {
-///         title: String::from("Smudge"),
-///         ..WindowOptions::default()
-///     },
+///     WindowAttributes::new().title("Smudge"),
 ///     State {
 ///         width: RwSignal::new(120.0),
 ///     },
@@ -522,7 +494,7 @@ pub fn run_with_frame_script<E: IntoElement + 'static>(
 /// ```
 #[cfg(not(target_os = "android"))]
 pub fn run_view<S: 'static>(
-    options: WindowOptions,
+    options: impl Into<WindowOptions>,
     state: S,
     view: fn(&S) -> AnyElement,
 ) -> Result<(), PlatformError> {
@@ -567,7 +539,8 @@ pub fn run_view<S: 'static>(
 /// use smudge_core::reactive::{RwSignal, prelude::*};
 /// use smudge_core::timer::every;
 /// use smudge_core::widget::panel;
-/// use smudge_platform::{WindowOptions, run_view_with};
+/// use smudge_core::window::WindowAttributes;
+/// use smudge_platform::run_view_with;
 ///
 /// struct State {
 ///     ticks: RwSignal<u32>,
@@ -584,10 +557,7 @@ pub fn run_view<S: 'static>(
 ///
 /// let ticks = RwSignal::new(0);
 /// run_view_with(
-///     WindowOptions {
-///         title: String::from("Smudge"),
-///         ..WindowOptions::default()
-///     },
+///     WindowAttributes::new().title("Smudge"),
 ///     State {
 ///         ticks: ticks.clone(),
 ///     },
@@ -603,7 +573,7 @@ pub fn run_view<S: 'static>(
 /// ```
 #[cfg(not(target_os = "android"))]
 pub fn run_view_with<S: 'static>(
-    options: WindowOptions,
+    options: impl Into<WindowOptions>,
     state: S,
     view: fn(&S) -> AnyElement,
     configure: impl FnOnce(&mut App) + 'static,
@@ -618,7 +588,7 @@ pub fn run_view_with<S: 'static>(
         let first = Rc::clone(&state);
         // Patches are applied only once the window is open, so the first
         // build runs the view as the binary was built.
-        let mut setup = setup(options, move || view(&first), configure)?;
+        let mut setup = setup(options.into(), move || view(&first), configure)?;
         setup.remount = Some(Box::new(move |app| {
             let view = crate::hot::current(view)?;
             Ok(app.remount(|| view(&state)))

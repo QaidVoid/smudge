@@ -45,6 +45,8 @@ use smudge_core::clipboard::Clipboard;
 use smudge_core::geometry::{Point, Rect};
 use smudge_core::image::Image;
 use smudge_core::input::{ImePurpose, InputEvent};
+#[cfg(not(target_os = "android"))]
+use smudge_core::window::SurfaceId;
 use smudge_core::window::{Cursor, WindowCommand, WindowState as Geometry};
 #[cfg(all(
     unix,
@@ -362,6 +364,22 @@ impl Backend {
             Backend::External(ref window) => window.request(request),
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Backend::Fake(ref mut window) => window.request(&request),
+        }
+    }
+
+    /// Lends the window's native handles to the code of `surface` for as long
+    /// as the window is there.
+    #[cfg(not(target_os = "android"))]
+    pub(crate) fn lend_handles(&self, surface: SurfaceId) {
+        match *self {
+            Backend::Winit(ref window) => {
+                let window = Arc::downgrade(&window.window);
+                crate::handle::opened(surface, window);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Backend::External(_) => {}
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            Backend::Fake(ref window) => window.lend_handles(surface),
         }
     }
 

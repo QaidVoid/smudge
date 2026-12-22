@@ -56,15 +56,10 @@ fn heading(text: &str) -> Element<Label> {
 
 fn main() -> Result<(), PlatformError> {
     run_with(
-        WindowOptions {
-            title: String::from("Scrolling"),
-            size: Size {
-                width: 720.0,
-                height: 560.0,
-            },
-            clear_color: Color::rgb(16, 17, 21).into(),
-            ..WindowOptions::default()
-        },
+        WindowAttributes::new()
+            .title("Scrolling")
+            .size(Size::new(720.0, 560.0))
+            .clear_color(Color::rgb(16, 17, 21)),
         || {
             let line =
                 "let total = values.iter().map(|value| value * factor).sum::<f64>(); ".repeat(8);

@@ -48,7 +48,14 @@ fn main() -> Result<(), PlatformError> {
 }
 ```
 
-The program is written for Smudge 0.6, the release on crates.io. In a checkout of the repository, the setup closure picks the dark theme like this instead:
+The program is written for Smudge 0.6, the release on crates.io. In a checkout of the repository, the window options and the setup closure look like this instead:
+
+```rust
+WindowAttributes::new()
+    .title("Counter")
+    .size(Size::new(280.0, 140.0))
+    .clear_color(Color::rgb(16, 17, 21)),
+```
 
 ```rust
 |app| app.set_color_scheme(Some(ColorScheme::Dark)),
@@ -78,7 +85,7 @@ Set `show_damage: true` and every present tints the pixels that frame repainted.
 
 ## The `WindowOptions` fields
 
-Use `WindowOptions::new(title, size)` to set the title and size and leave the other fields at their defaults. To override another field, use struct update syntax as the counter does for `clear_color`. [Windows and renderers](./rendering) describes them all. The ones you will change most:
+Use `WindowOptions::new(title, size)` to set the title and size and leave the other fields at their defaults. To override another field, use struct update syntax as the counter does for `clear_color`. In the checkout, the fields that describe the window itself, such as the title, the size and the clear color, are the `WindowAttributes` in the field `window`, and the functions that open a window take either type. [Windows and renderers](./rendering) describes them all. The ones you will change most:
 
 | Field | What it does |
 |---|---|

@@ -44,12 +44,10 @@ fn asset(name: &str) -> PathBuf {
 
 fn main() -> Result<(), PlatformError> {
     run_with(
-        WindowOptions {
-            title: String::from("Smudge images"),
-            size: WINDOW_SIZE,
-            clear_color: CLEAR.into(),
-            ..WindowOptions::default()
-        },
+        WindowAttributes::new()
+            .title("Smudge images")
+            .size(WINDOW_SIZE)
+            .clear_color(CLEAR),
         gallery,
         |app| app.set_color_scheme(Some(ColorScheme::Dark)),
     )

@@ -9,6 +9,7 @@ use smudge_core::app::RepaintMode;
 use smudge_core::element::IntoElement;
 use smudge_core::geometry::{Color, Point, Size};
 use smudge_core::widget::panel;
+use smudge_core::window::WindowAttributes;
 use smudge_core::window::WindowState as Geometry;
 
 use super::{WindowOptions, run_view, run_with};
@@ -31,14 +32,10 @@ use crate::present::Attempt;
 /// Returns options with an opaque clear color, so a test only has to change
 /// the field it checks.
 fn options(clear_color: Color) -> WindowOptions {
-    WindowOptions {
-        size: Size {
-            width: 100.0,
-            height: 100.0,
-        },
-        clear_color: clear_color.into(),
-        ..WindowOptions::default()
-    }
+    WindowAttributes::new()
+        .size(Size::new(100.0, 100.0))
+        .clear_color(clear_color)
+        .into()
 }
 
 #[cfg(all(
@@ -2191,4 +2188,16 @@ mod pointer_focus {
             button
         );
     }
+}
+
+#[test]
+fn an_event_loop_that_ends_itself_lost_its_connection() {
+    use winit::error::EventLoopError;
+
+    use crate::backend::winit::ended_by;
+
+    let lost = ended_by(EventLoopError::ExitFailure(1));
+    assert!(matches!(lost, PlatformError::Disconnected));
+    let failed = ended_by(EventLoopError::RecreationAttempt);
+    assert!(matches!(failed, PlatformError::Backend(_)));
 }

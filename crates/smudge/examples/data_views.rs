@@ -181,15 +181,10 @@ fn main() -> Result<(), PlatformError> {
     let caption_model = Rc::clone(&model);
 
     run_with(
-        WindowOptions {
-            title: String::from("Smudge data views"),
-            size: Size {
-                width: 760.0,
-                height: 480.0,
-            },
-            clear_color: Color::rgb(16, 17, 21).into(),
-            ..WindowOptions::default()
-        },
+        WindowAttributes::new()
+            .title("Smudge data views")
+            .size(Size::new(760.0, 480.0))
+            .clear_color(Color::rgb(16, 17, 21)),
         move || {
             let tree = tree_view(
                 move || Rc::clone(&tree_model),

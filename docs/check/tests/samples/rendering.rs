@@ -18,10 +18,10 @@ use smudge::prelude::*;
 
 fn main() -> Result<(), PlatformError> {
     run_with(
-        WindowOptions {
-            clear_color: Color::rgb(16, 17, 21).into(),
-            ..WindowOptions::new("Notes", Size::new(640.0, 480.0))
-        },
+        WindowAttributes::new()
+            .title("Notes")
+            .size(Size::new(640.0, 480.0))
+            .clear_color(Color::rgb(16, 17, 21)),
         || label("Hello"),
         |app| app.set_color_scheme(Some(ColorScheme::Dark)),
     )
@@ -34,6 +34,14 @@ fn override_color_scheme() -> Result<(), PlatformError> {
         app.set_color_scheme(Some(ColorScheme::Dark));
     })?;
     Ok(())
+}
+
+fn both_kinds_of_settings() {
+    let options = WindowOptions {
+        window: WindowAttributes::new().title("Notes"),
+        frame_limit: Some(60),
+        ..WindowOptions::default()
+    };
 }
 
 fn start_move() {
@@ -216,11 +224,8 @@ mod app_state {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn window_options(state: &AppState) -> WindowOptions {
-        let mut options = WindowOptions {
-            title: "Workspace".into(),
-            ..WindowOptions::default()
-        };
+    fn window_attributes(state: &AppState) -> WindowAttributes {
+        let mut options = WindowAttributes::new().title("Workspace");
         if let Some(window) = &state.window {
             let [width, height] = window.size;
             if window.size.iter().all(|&side| side.is_finite() && side > 0.0) {
@@ -296,11 +301,11 @@ mod app_state {
                 Err(error) => return Err(error.into()),
             };
             let state = load_state(saved.as_deref());
-            let options = window_options(&state);
+            let window = window_attributes(&state);
 
             let latest = Rc::new(RefCell::new(None));
             let observed = Rc::clone(&latest);
-            run_with(options, move || workspace(state, move |snapshot| {
+            run_with(window, move || workspace(state, move |snapshot| {
                 *observed.borrow_mut() = Some(snapshot);
             }), |_| {})?;
 
@@ -364,9 +369,9 @@ mod app_state {
                 window: Some(WindowGeometry { size: [width, 440.0], position: None, maximized: true }),
                 ..AppState::default()
             };
-            let options = window_options(&state);
-            assert_eq!(options.size, WindowOptions::default().size);
-            assert!(options.maximized, "an invalid size need not discard maximization");
+            let window = window_attributes(&state);
+            assert_eq!(window.size, WindowAttributes::default().size);
+            assert!(window.maximized, "an invalid size need not discard maximization");
         }
     }
 
@@ -387,19 +392,19 @@ mod app_state {
         };
         let json = serde_json::to_vec(&saved)?;
         let loaded = load_state(Some(&json));
-        let options = window_options(&loaded);
-        assert_eq!(options.size, Size { width: 760.0, height: 440.0 });
-        assert_eq!(options.position, Some(Point { x: 40.0, y: 80.0 }));
-        assert!(options.maximized);
+        let window = window_attributes(&loaded);
+        assert_eq!(window.size, Size { width: 760.0, height: 440.0 });
+        assert_eq!(window.position, Some(Point { x: 40.0, y: 80.0 }));
+        assert!(window.maximized);
 
         TextSystem::bundled_only().install();
         let snapshot = Rc::new(RefCell::new(None));
         let observed = Rc::clone(&snapshot);
         let mut app = App::new(
-            AppConfig { viewport: options.size, scale: 1.0, clear_color: Color::WHITE.into(), repaint: RepaintMode::Damage },
+            AppConfig { viewport: window.size, scale: 1.0, clear_color: Color::WHITE.into(), repaint: RepaintMode::Damage },
             move || workspace(loaded, move |value| *observed.borrow_mut() = Some(value)),
         );
-        let reported = WindowState::default().with_size(options.size).with_position(options.position).with_maximized(true);
+        let reported = WindowState::default().with_size(window.size).with_position(window.position).with_maximized(true);
         app.set_window_state(reported);
         app.frame();
         assert_eq!(snapshot.borrow().as_ref(), Some(&saved));

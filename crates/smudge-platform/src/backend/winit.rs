@@ -14,10 +14,12 @@ use smudge_core::clipboard::MemoryClipboard;
 use smudge_core::geometry::Point;
 use smudge_core::input::{ImePurpose, InputEvent};
 use smudge_core::window::{Cursor, WindowCommand, WindowState as Geometry};
-use softbuffer::{Context, Surface};
+use softbuffer::{Context, SoftBufferError, Surface};
 use web_time::Instant;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+#[cfg(not(target_arch = "wasm32"))]
+use winit::error::EventLoopError;
 use winit::event::{DeviceEvent, DeviceId, Ime, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::raw_window_handle::{
@@ -31,7 +33,7 @@ use winit::raw_window_handle::{
     target_os = "openbsd"
 ))]
 use winit::window::WindowAttributes;
-use winit::window::{CursorGrabMode, CursorIcon, ResizeDirection, Window, WindowId};
+use winit::window::{CursorGrabMode, CursorIcon, Fullscreen, ResizeDirection, Window, WindowId};
 
 use super::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, SurfaceRequest, Waker};
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
@@ -48,7 +50,7 @@ use crate::a11y_delivery::ReaderEvent;
 ))]
 use crate::driver::FIRST_FRAME_HOLD;
 use crate::driver::{DEFAULT_PERIOD, Driver, Setup, observe_size};
-use crate::error::PlatformError;
+use crate::error::{BackendError, PlatformError};
 use crate::events::EventTranslator;
 use crate::present::{CpuFrames, PresentStats, PresentedFrame, Presenter};
 use crate::renderer::RendererChoice;
@@ -140,7 +142,7 @@ pub(crate) fn prepare(setup: Setup) -> Result<Prepared, PlatformError> {
 
     let event_loop = EventLoop::<PlatformEvent>::with_user_event()
         .build()
-        .map_err(PlatformError::EventLoop)?;
+        .map_err(|error| BackendError::new("the event loop could not be created", error))?;
     let proxy = event_loop.create_proxy();
     Ok(Prepared {
         setup,
@@ -184,7 +186,7 @@ impl Prepared {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let ended = self.event_loop.run_app(&mut platform);
-            let lost = ended.err().map(PlatformError::EventLoop);
+            let lost = ended.err().map(ended_by);
             match platform.driver {
                 Some(mut driver) => {
                     if let Some(error) = lost {
@@ -195,6 +197,16 @@ impl Prepared {
                 None => lost.or(platform.error).map_or(Ok(()), Err),
             }
         }
+    }
+}
+
+/// Says why the event loop ended with `error`. It ends itself with a failure
+/// only when the window system's connection breaks.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn ended_by(error: EventLoopError) -> PlatformError {
+    match error {
+        EventLoopError::ExitFailure(_) => PlatformError::Disconnected,
+        error => BackendError::new("the event loop failed", error).into(),
     }
 }
 
@@ -232,7 +244,7 @@ impl Platform {
         event_loop: &ActiveEventLoop,
         setup: Setup,
     ) -> Result<Driver, PlatformError> {
-        let options = &setup.options;
+        let options = &setup.options.window;
         let display = event_loop
             .display_handle()
             .ok()
@@ -271,6 +283,11 @@ impl Platform {
         };
         let attributes = attributes
             .with_decorations(options.decorations)
+            .with_resizable(options.resizable)
+            .with_fullscreen(
+                (options.fullscreen && !cfg!(target_arch = "wasm32"))
+                    .then_some(Fullscreen::Borderless(None)),
+            )
             .with_maximized(wayland && options.maximized)
             .with_window_icon(options.icon.as_ref().and_then(window_icon))
             // The accessibility adapter must be attached before the window is
@@ -285,6 +302,13 @@ impl Platform {
         };
         let attributes = match options.min_size {
             Some(size) => attributes.with_min_inner_size(LogicalSize::new(
+                f64::from(size.width),
+                f64::from(size.height),
+            )),
+            None => attributes,
+        };
+        let attributes = match options.max_size {
+            Some(size) => attributes.with_max_inner_size(LogicalSize::new(
                 f64::from(size.width),
                 f64::from(size.height),
             )),
@@ -314,9 +338,8 @@ impl Platform {
         let window = Arc::new(
             event_loop
                 .create_window(attributes)
-                .map_err(PlatformError::Window)?,
+                .map_err(|error| BackendError::new("the window could not be created", error))?,
         );
-        crate::handle::opened(&window);
         #[cfg(all(
             unix,
             not(any(
@@ -356,6 +379,10 @@ impl Platform {
         if let Some(min) = options.min_size {
             restore_size.width = restore_size.width.max(min.width);
             restore_size.height = restore_size.height.max(min.height);
+        }
+        if let Some(max) = options.max_size {
+            restore_size.width = restore_size.width.min(max.width);
+            restore_size.height = restore_size.height.min(max.height);
         }
         let mut geometry = observe_size(
             Geometry::default().with_size(restore_size),
@@ -840,6 +867,11 @@ pub(super) fn create_presenter(
     }
 }
 
+/// Says that the software surface failed with `error`.
+fn presentation(error: SoftBufferError) -> PlatformError {
+    BackendError::new("the presentation surface failed", error).into()
+}
+
 /// The CPU renderer and the software surface it presents through.
 pub(crate) struct CpuPresenter {
     /// The surface that holds the pixels the window shows.
@@ -869,13 +901,11 @@ impl CpuPresenter {
         show_damage: bool,
     ) -> Result<CpuPresenter, PlatformError> {
         let shared = SharedWindow(Arc::clone(window));
-        let context = Context::new(shared.clone()).map_err(PlatformError::Surface)?;
-        let mut surface = Surface::new(&context, shared).map_err(PlatformError::Surface)?;
+        let context = Context::new(shared.clone()).map_err(presentation)?;
+        let mut surface = Surface::new(&context, shared).map_err(presentation)?;
         drop(context);
         if let (Some(width), Some(height)) = (NonZeroU32::new(width), NonZeroU32::new(height)) {
-            surface
-                .resize(width, height)
-                .map_err(PlatformError::Surface)?;
+            surface.resize(width, height).map_err(presentation)?;
         }
         Ok(CpuPresenter {
             surface,
@@ -893,9 +923,7 @@ impl CpuPresenter {
         width: NonZeroU32,
         height: NonZeroU32,
     ) -> Result<(), PlatformError> {
-        self.surface
-            .resize(width, height)
-            .map_err(PlatformError::Surface)?;
+        self.surface.resize(width, height).map_err(presentation)?;
         self.width = width.get();
         self.height = height.get();
         self.frames.resize(self.width, self.height);
@@ -933,7 +961,7 @@ impl CpuPresenter {
             return Ok(None);
         }
         let acquire_start = Instant::now();
-        let mut buffer = self.surface.buffer_mut().map_err(PlatformError::Surface)?;
+        let mut buffer = self.surface.buffer_mut().map_err(presentation)?;
         let acquire = acquire_start.elapsed();
         let age = buffer.age();
         let drawn = self.frames.draw(frame, over, age, &mut buffer);
@@ -952,9 +980,9 @@ impl CpuPresenter {
                 }));
             buffer
                 .present_with_damage(&self.reported)
-                .map_err(PlatformError::Surface)?;
+                .map_err(presentation)?;
         } else {
-            buffer.present().map_err(PlatformError::Surface)?;
+            buffer.present().map_err(presentation)?;
         }
         self.frames.presented(frame);
         let stats = PresentStats {

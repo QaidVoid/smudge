@@ -187,8 +187,9 @@ async fn form_draws_edits_and_uses_browser_clipboard_events() {
     let presented = Rc::clone(&frames);
     run_with(
         WindowOptions {
-            size: view::WINDOW_SIZE,
-            clear_color: view::CLEAR.into(),
+            window: WindowAttributes::new()
+                .size(view::WINDOW_SIZE)
+                .clear_color(view::CLEAR),
             on_frame: Some(Rc::new(move |_, _| presented.set(presented.get() + 1))),
             ..WindowOptions::default()
         },

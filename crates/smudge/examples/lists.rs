@@ -22,15 +22,10 @@ fn main() -> Result<(), PlatformError> {
     let filter = RwSignal::new(String::new());
 
     run_with(
-        WindowOptions {
-            title: String::from("Smudge lists"),
-            size: Size {
-                width: 420.0,
-                height: 560.0,
-            },
-            clear_color: Color::rgb(16, 17, 21).into(),
-            ..WindowOptions::default()
-        },
+        WindowAttributes::new()
+            .title("Smudge lists")
+            .size(Size::new(420.0, 560.0))
+            .clear_color(Color::rgb(16, 17, 21)),
         move || {
             let needle = filter.clone();
             let matches = Memo::new(move || {

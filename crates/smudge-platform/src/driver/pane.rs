@@ -267,11 +267,11 @@ impl Pane {
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
             reader_generation: backend.reader_generation(),
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-            a11y: smudge_a11y::Projection::new(options.title.clone()),
+            a11y: smudge_a11y::Projection::new(options.window.title.clone()),
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
             delivery: A11yDelivery::default(),
-            title: options.title,
-            icon: options.icon,
+            title: options.window.title,
+            icon: options.window.icon,
             backend,
         }
     }

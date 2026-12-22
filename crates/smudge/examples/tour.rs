@@ -83,15 +83,10 @@ const LOG_PERIOD: Duration = Duration::from_millis(400);
 
 fn main() -> Result<(), PlatformError> {
     run_with(
-        WindowOptions {
-            title: String::from("Smudge tour"),
-            size: Size {
-                width: 980.0,
-                height: 640.0,
-            },
-            clear_color: Color::rgb(16, 17, 21).into(),
-            ..WindowOptions::default()
-        },
+        WindowAttributes::new()
+            .title("Smudge tour")
+            .size(Size::new(980.0, 640.0))
+            .clear_color(Color::rgb(16, 17, 21)),
         || {
             split(Direction::Row, log_pane(), document_pane())
                 .min_first(220.0)

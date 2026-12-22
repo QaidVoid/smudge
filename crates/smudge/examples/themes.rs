@@ -47,14 +47,9 @@ fn main() -> Result<(), PlatformError> {
     let selected = RwSignal::new(0);
     let choice = selected.clone();
     run_with(
-        WindowOptions {
-            title: String::from("Smudge themes"),
-            size: Size {
-                width: 900.0,
-                height: 1000.0,
-            },
-            ..WindowOptions::default()
-        },
+        WindowAttributes::new()
+            .title("Smudge themes")
+            .size(Size::new(900.0, 1000.0)),
         move || page(choice),
         move |app| configure(app, selected),
     )

@@ -79,15 +79,10 @@ fn view(state: &State) -> AnyElement {
 
 fn main() -> Result<(), PlatformError> {
     run_view_with(
-        WindowOptions {
-            title: String::from("Hot"),
-            size: Size {
-                width: 380.0,
-                height: 480.0,
-            },
-            clear_color: ColorToken::WINDOW.into(),
-            ..WindowOptions::default()
-        },
+        WindowAttributes::new()
+            .title("Hot")
+            .size(Size::new(380.0, 480.0))
+            .clear_color(ColorToken::WINDOW),
         State {
             count: RwSignal::new(0_u32),
         },

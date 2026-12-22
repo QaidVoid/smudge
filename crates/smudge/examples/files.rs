@@ -34,15 +34,10 @@ fn main() -> Result<(), PlatformError> {
     let (picked, clear, zone) = (paths.clone(), paths.clone(), paths.clone());
 
     run_with(
-        WindowOptions {
-            title: String::from("Smudge files"),
-            size: Size {
-                width: 460.0,
-                height: 560.0,
-            },
-            clear_color: Color::rgb(16, 17, 21).into(),
-            ..WindowOptions::default()
-        },
+        WindowAttributes::new()
+            .title("Smudge files")
+            .size(Size::new(460.0, 560.0))
+            .clear_color(Color::rgb(16, 17, 21)),
         move || {
             let delivered = paths.clone();
             let picker_busy = RwSignal::new(false);

@@ -67,7 +67,14 @@ fn main() -> Result<(), PlatformError> {
 }
 ```
 
-The program is written for Smudge 0.6, the release on crates.io. In a checkout of the repository, the setup closure picks the dark theme like this instead:
+The program is written for Smudge 0.6, the release on crates.io. In a checkout of the repository, the window options and the setup closure look like this instead:
+
+```rust
+WindowAttributes::new()
+    .title("Counter")
+    .size(Size::new(280.0, 140.0))
+    .clear_color(Color::rgb(16, 17, 21)),
+```
 
 ```rust
 |app| app.set_color_scheme(Some(ColorScheme::Dark)),

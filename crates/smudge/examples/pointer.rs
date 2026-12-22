@@ -66,17 +66,13 @@ fn main() -> Result<(), PlatformError> {
     let flying = RwSignal::new(false);
     let angles = RwSignal::new((0.0_f32, 0.0_f32));
 
+    let mut window = WindowAttributes::new()
+        .title("Pointer")
+        .size(Size::new(520.0, 360.0))
+        .clear_color(Color::rgb(16, 17, 21));
+    window.icon = icon();
     run_with(
-        WindowOptions {
-            title: String::from("Pointer"),
-            size: Size {
-                width: 520.0,
-                height: 360.0,
-            },
-            clear_color: Color::rgb(16, 17, 21).into(),
-            icon: icon(),
-            ..WindowOptions::default()
-        },
+        window,
         move || {
             let (written, menu, shown) = (log.clone(), log.clone(), log.clone());
             let (start, pan, held) = (grab.clone(), offset.clone(), grab.clone());

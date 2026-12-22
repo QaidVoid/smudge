@@ -53,10 +53,7 @@ async fn a_sheet_styles_the_first_frame_and_updates_live() {
     let binding = accent.clone();
     run_with(
         WindowOptions {
-            size: Size {
-                width: 96.0,
-                height: 64.0,
-            },
+            window: WindowAttributes::new().size(Size::new(96.0, 64.0)),
             on_frame: Some(Rc::new(move |_, _| {
                 if presented.get() == 0 {
                     first_sample.set(Some(canvas_color(&page)));

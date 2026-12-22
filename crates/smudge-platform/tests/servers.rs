@@ -39,7 +39,7 @@ mod linux {
     use smudge_core::reactive::{RwSignal, prelude::*};
     use smudge_core::style::{Align, px};
     use smudge_core::widget::panel;
-    use smudge_core::window;
+    use smudge_core::window::{self, WindowAttributes};
     use smudge_platform::{WindowOptions, run_with};
     use smudge_text::label;
     use smudge_widgets::{button, column};
@@ -159,11 +159,9 @@ mod linux {
             return ExitCode::SUCCESS;
         }
         let options = WindowOptions {
-            title: String::from(TITLE),
-            size: Size {
-                width: 200.0,
-                height: 100.0,
-            },
+            window: WindowAttributes::new()
+                .title(TITLE)
+                .size(Size::new(200.0, 100.0)),
             on_frame: Some(std::rc::Rc::new(|_, _| println!("presented"))),
             ..WindowOptions::default()
         };

@@ -159,15 +159,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let layout = RwSignal::new(load_layout(&path, default.clone()));
     let mounted = layout.clone();
     run_with(
-        WindowOptions {
-            title: String::from("Docking workspace"),
-            size: Size {
-                width: 1000.0,
-                height: 680.0,
-            },
-            clear_color: Color::rgb(16, 17, 21).into(),
-            ..WindowOptions::default()
-        },
+        WindowAttributes::new()
+            .title("Docking workspace")
+            .size(Size::new(1000.0, 680.0))
+            .clear_color(Color::rgb(16, 17, 21)),
         move || workspace(mounted, default),
         |app| app.set_color_scheme(Some(ColorScheme::Dark)),
     )?;
