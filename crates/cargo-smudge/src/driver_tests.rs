@@ -631,3 +631,14 @@ fn walks_an_alias_spelling_whatever_its_target_stood() {
     );
     std::fs::remove_dir_all(&base).expect("the scratch could not go");
 }
+
+#[test]
+fn a_polling_error_fails_the_session_and_names_itself() {
+    assert_eq!(ending(Ok(None)), None);
+    assert_eq!(
+        ending(Err(io::Error::other("no such child"))),
+        Some(Control::Failed(String::from(
+            "the app could not be polled: no such child"
+        )))
+    );
+}

@@ -220,6 +220,18 @@ impl Session {
         }
     }
 
+    /// Waits for the session to end on its own, and answers its status once
+    /// everything it wrote arrived.
+    fn wait_to_end(&mut self, timeout: Duration) -> ExitStatus {
+        match wait_for_exit(|| self.child.try_wait(), timeout) {
+            Ok(status) => {
+                self.settle();
+                status
+            }
+            Err(failure) => self.fail_with(&format!("the session did not end: {failure:?}")),
+        }
+    }
+
     /// Asks the session to rebuild the app and start it again.
     fn restart(&mut self) {
         if let Err(error) = self.request("r") {
@@ -241,17 +253,23 @@ impl Session {
     fn fail_with(&mut self, reason: &str) -> ! {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        self.settle();
+        panic!(
+            "{reason}\n--- stdout ---\n{}\n--- stderr ---\n{}",
+            self.output(),
+            self.errors()
+        );
+    }
+
+    /// Waits until both streams of the ended session are read to their end,
+    /// for at most [`OUTPUT_TIMEOUT`].
+    fn settle(&self) {
         let started = Instant::now();
         while (Arc::strong_count(&self.out) > 1 || Arc::strong_count(&self.err) > 1)
             && started.elapsed() < OUTPUT_TIMEOUT
         {
             std::thread::sleep(Duration::from_millis(10));
         }
-        panic!(
-            "{reason}\n--- stdout ---\n{}\n--- stderr ---\n{}",
-            self.output(),
-            self.errors()
-        );
     }
 }
 
@@ -528,6 +546,135 @@ fn quit_rejects_a_session_that_only_ends_with_its_input() {
         matches!(failure, Err(QuitFailure::TimedOut(_))),
         "{failure:?}"
     );
+}
+
+/// Where the fixture's `main` starts, before it connects.
+const MAIN_START: &str = "    let Some(socket) = std::env::var_os(\"SMUDGE_HOT_SOCKET\") else {";
+
+/// Where the fixture's `main` is connected but sent no hello yet.
+const CONNECTED: &str = "    let mut hello = Vec::new();";
+
+/// Where the fixture's `main` has sent its hello.
+const GREETED: &str = "    let (sender, frames) = mpsc::channel();";
+
+/// Starts a session for a fresh fixture copy that runs `step` at the
+/// `place` its `main` names.
+fn start_ending(name: &str, place: &str, step: &str) -> Session {
+    let app = fixture(name);
+    edit(&app, &[(place, &format!("    {step}\n{place}"))]);
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    fs::create_dir_all(&target).expect("the shared target could not be made");
+    Session::start(&app, &target)
+}
+
+#[test]
+fn fails_when_the_app_fails() {
+    require_linker();
+    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    for (name, place) in [
+        ("fails-unconnected", MAIN_START),
+        ("fails-unannounced", CONNECTED),
+        ("fails-connected", GREETED),
+    ] {
+        let mut session = start_ending(name, place, "if true { std::process::exit(3) }");
+        let status = session.wait_to_end(FAT_TIMEOUT);
+        let errors = session.errors();
+        assert_eq!(status.code(), Some(1), "{name} ended otherwise:\n{errors}");
+        assert!(
+            errors.contains("the app failed: exit status: 3"),
+            "{name} names no cause:\n{errors}"
+        );
+        assert!(
+            !errors.contains("no app connected"),
+            "{name} reads as a timeout:\n{errors}"
+        );
+    }
+}
+
+#[test]
+fn fails_when_a_signal_ends_the_app() {
+    require_linker();
+    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let (_app, mut session) = start("fails-signaled");
+    let line = line_of(&session.output(), "app running as pid");
+    let pid = line.rsplit(' ').next().expect("the line names the pid");
+    let killed = Command::new("kill")
+        .args(["-KILL", pid])
+        .status()
+        .expect("the app could not be signaled");
+    assert!(killed.success());
+    let status = session.wait_to_end(STEP_TIMEOUT);
+    let errors = session.errors();
+    assert_eq!(status.code(), Some(1), "{errors}");
+    assert!(errors.contains("the app failed: signal: 9"), "{errors}");
+}
+
+#[test]
+fn fails_when_the_restarted_app_fails() {
+    require_linker();
+    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let (app, mut session) = start("fails-restarted");
+    edit(
+        &app,
+        &[(
+            MAIN_START,
+            &format!("    if true {{ std::process::exit(3) }}\n{MAIN_START}"),
+        )],
+    );
+    session.wait("patch 1: ", 1, STEP_TIMEOUT);
+    session.restart();
+    let status = session.wait_to_end(FAT_TIMEOUT);
+    let errors = session.errors();
+    assert_eq!(status.code(), Some(1), "{errors}");
+    assert!(
+        errors.contains("the app failed: exit status: 3"),
+        "{errors}"
+    );
+    assert!(
+        !session.output().contains("waiting for an edit"),
+        "the failure waited for an edit"
+    );
+}
+
+#[test]
+fn succeeds_when_the_app_exits_successfully() {
+    require_linker();
+    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    for (name, place) in [
+        ("ends-unconnected", MAIN_START),
+        ("ends-unannounced", CONNECTED),
+        ("ends-connected", GREETED),
+    ] {
+        let mut session = start_ending(name, place, "if true { return }");
+        let status = session.wait_to_end(FAT_TIMEOUT);
+        let errors = session.errors();
+        assert!(status.success(), "{name} ended with {status}:\n{errors}");
+        assert!(session.output().contains("the app exited"), "{name}");
+        assert!(
+            !errors.contains("no app connected"),
+            "{name} reads as a timeout:\n{errors}"
+        );
+    }
+}
+
+#[test]
+fn tells_a_running_app_that_never_connects() {
+    require_linker();
+    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let mut session = start_ending(
+        "never-connects",
+        MAIN_START,
+        "if true { std::thread::sleep(std::time::Duration::from_secs(60)) }",
+    );
+    session.wait("starting ", 1, FAT_TIMEOUT);
+    let started = Instant::now();
+    while !session.errors().contains("no app connected within 5s") {
+        if started.elapsed() > STEP_TIMEOUT {
+            session.fail_with("the timeout was never told");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    session.quit();
 }
 
 #[test]

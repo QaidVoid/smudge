@@ -2,9 +2,10 @@
 //! watches its sources and patches it on every save.
 
 use std::collections::{BTreeMap, HashMap};
+use std::io;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitCode};
+use std::process::{Child, Command, ExitCode, ExitStatus};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime};
 
@@ -51,14 +52,38 @@ pub(crate) struct Options {
     pub profile: Option<String>,
 }
 
+/// How long an app that broke off its handshake may take to exit, before
+/// the session takes it for one that keeps running.
+const EXIT_GRACE: Duration = Duration::from_secs(1);
+
 /// What one session ended with, and what the outer loop does next.
+#[derive(Debug, PartialEq, Eq)]
 enum Control {
-    /// The app exited, so the session ends.
+    /// The app exited successfully, so the session ends.
     Exited,
+    /// The app failed or could not be polled, for the reason it carries,
+    /// so the session ends and the command fails.
+    Failed(String),
     /// The build inputs changed, so the whole session restarts.
     Restart,
     /// The user asked to quit.
     Quit,
+}
+
+/// Why no session started.
+enum Interruption {
+    /// The app could not be built or connected, for the reason it carries,
+    /// which an edit may repair.
+    Unready(String),
+    /// The app ended before its connection stood, which no edit is waited
+    /// for.
+    Ended(Control),
+}
+
+impl From<String> for Interruption {
+    fn from(reason: String) -> Self {
+        Interruption::Unready(reason)
+    }
 }
 
 /// The original binary a patch is built against, read once per fat build.
@@ -297,25 +322,26 @@ pub(crate) fn run(options: Options) -> ExitCode {
         // An edit that lands while the build runs must count as one that
         // follows it, so the snapshot predates the build.
         let edited = started.then(|| edit_snapshot(&edit_root, &output));
-        let mut session = match bootstrap(&app, &options) {
-            Ok(session) => session,
-            Err(error) if !started => return fail(&error),
-            Err(error) => {
+        let control = match bootstrap(&app, &options) {
+            Ok(mut session) => {
+                started = true;
+                warm_up(&mut session);
+                supervise(&mut session, &commands)
+            }
+            Err(Interruption::Ended(control)) => control,
+            Err(Interruption::Unready(error)) if !started => return fail(&error),
+            Err(Interruption::Unready(error)) => {
                 // A rebuild that fails, such as on a compile error, keeps
                 // the session, which builds again after the next edit.
                 eprintln!("cargo smudge: {error}");
                 println!("waiting for an edit to build again");
-                match wait_for_edit(&edit_root, &output, edited.unwrap_or_default(), &commands) {
-                    Control::Restart => continue,
-                    Control::Exited | Control::Quit => return ExitCode::SUCCESS,
-                }
+                wait_for_edit(&edit_root, &output, edited.unwrap_or_default(), &commands)
             }
         };
-        started = true;
-        warm_up(&mut session);
-        match supervise(&mut session, &commands) {
+        match control {
+            Control::Restart => {}
             Control::Exited | Control::Quit => return ExitCode::SUCCESS,
-            Control::Restart => continue,
+            Control::Failed(reason) => return fail(&reason),
         }
     }
 }
@@ -382,7 +408,7 @@ fn commands_thread(sender: mpsc::Sender<String>) {
     let mut line = String::new();
     loop {
         line.clear();
-        match std::io::stdin().read_line(&mut line) {
+        match io::stdin().read_line(&mut line) {
             // A closed input, as under a task runner, leaves the session
             // running until the app exits or the process is stopped.
             Ok(0) | Err(_) => return,
@@ -406,7 +432,12 @@ fn commands_thread(sender: mpsc::Sender<String>) {
 
 /// Fat-builds the app, reads what the build recorded, starts the app and
 /// performs the handshake.
-fn bootstrap(app: &Path, options: &Options) -> Result<Session, String> {
+///
+/// # Errors
+///
+/// Returns why the app could not be built or connected, or how it ended
+/// before its connection stood.
+fn bootstrap(app: &Path, options: &Options) -> Result<Session, Interruption> {
     let target = target_dir_of(app)?;
     let dir = target.join("smudge-hot");
     let patches = dir.join("patches");
@@ -471,9 +502,9 @@ fn bootstrap(app: &Path, options: &Options) -> Result<Session, String> {
                 .status()
                 .map_err(|e| format!("cargo clean could not run: {e}"))?;
             if !status.success() {
-                return Err(format!(
-                    "cargo clean -p {package} failed; cargo's output is above"
-                ));
+                return Err(
+                    format!("cargo clean -p {package} failed; cargo's output is above").into(),
+                );
             }
         }
         record::write_bytes(request.as_bytes(), &dir.join("build-request.json"))?;
@@ -508,9 +539,7 @@ fn bootstrap(app: &Path, options: &Options) -> Result<Session, String> {
         .status()
         .map_err(|e| format!("cargo could not run: {e}"))?;
     if !status.success() {
-        return Err(String::from(
-            "the fat build failed; cargo's output is above",
-        ));
+        return Err(String::from("the fat build failed; cargo's output is above").into());
     }
     println!("fat build in {:?}", elapsed(started));
 
@@ -524,7 +553,8 @@ fn bootstrap(app: &Path, options: &Options) -> Result<Session, String> {
             "the recording of the app describes another build request; \
              remove {} and start the session again",
             dir.join("rustc.json").display()
-        ));
+        )
+        .into());
     }
     let units = crate_records(&dir)?;
     let tip_name = String::from(rustc.crate_name().unwrap_or_default());
@@ -791,7 +821,7 @@ fn bootstrap(app: &Path, options: &Options) -> Result<Session, String> {
         }
     }
     let Some(crate_root) = rustc.last_arg(".rs") else {
-        return Err(String::from("the recorded invocation names no crate root"));
+        return Err(String::from("the recorded invocation names no crate root").into());
     };
     // Cargo names the crate root relative to the working directory it runs
     // rustc in, which is the workspace root, not the directory this
@@ -810,10 +840,7 @@ fn bootstrap(app: &Path, options: &Options) -> Result<Session, String> {
     let tip_sources = unit_sources(&rustc, &rustc.artifact_stem().unwrap_or_default());
     for crate_record in &crates {
         let Some(dir) = crate_record.root.parent() else {
-            return Err(format!(
-                "the crate root of {} has no directory",
-                crate_record.name
-            ));
+            return Err(format!("the crate root of {} has no directory", crate_record.name).into());
         };
         let dir = dir.to_path_buf();
         if !watch.contains(&dir) {
@@ -956,14 +983,24 @@ fn bootstrap(app: &Path, options: &Options) -> Result<Session, String> {
         }
     };
     let stream = match accepted {
-        Some(stream) => match handshake(stream, &mut child, &original, &build) {
-            Ok(hand) => Some(hand),
+        Some(mut stream) => match handshake(&mut stream, &mut child, &original, &build) {
+            Ok(hand) => Some((stream, hand)),
             Err(error) => {
+                let status = exit_within(&mut child, EXIT_GRACE);
                 // The app of a failed handshake would otherwise keep
                 // running with nobody connected to it.
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(error);
+                return Err(match status {
+                    Some(status) if status.success() => {
+                        println!("the app exited");
+                        Interruption::Ended(Control::Exited)
+                    }
+                    Some(status) => Interruption::Ended(Control::Failed(format!(
+                        "{error}, and the app failed: {status}"
+                    ))),
+                    None => Interruption::Unready(error),
+                });
             }
         },
         None => {
@@ -2026,9 +2063,43 @@ fn socket_path(dir: &Path) -> Result<PathBuf, String> {
     Ok(runtime.join(format!("smudge-hot-{}.sock", std::process::id())))
 }
 
+/// How the session ends for what polling the app answered, or `None` while
+/// the app runs.
+fn ending(polled: io::Result<Option<ExitStatus>>) -> Option<Control> {
+    match polled {
+        Ok(None) => None,
+        Ok(Some(status)) if status.success() => {
+            println!("the app exited");
+            Some(Control::Exited)
+        }
+        Ok(Some(status)) => Some(Control::Failed(format!("the app failed: {status}"))),
+        Err(error) => Some(Control::Failed(format!(
+            "the app could not be polled: {error}"
+        ))),
+    }
+}
+
+/// The status `child` exits with within `grace`, or `None` when it keeps
+/// running or cannot be polled.
+fn exit_within(child: &mut Child, grace: Duration) -> Option<ExitStatus> {
+    let started = SystemTime::now();
+    loop {
+        let polled = child.try_wait().ok()?;
+        if polled.is_some() || elapsed(started) > grace {
+            return polled;
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
 /// Waits for the app to connect, answering its stream when it does and
-/// `None` once the timeout passes or the app exits first.
-fn accept(listener: &UnixListener, child: &mut Child) -> Result<Option<UnixStream>, String> {
+/// `None` once the timeout passes with the app still running.
+///
+/// # Errors
+///
+/// Returns why the socket failed, or how the app ended when it did so
+/// before it connected.
+fn accept(listener: &UnixListener, child: &mut Child) -> Result<Option<UnixStream>, Interruption> {
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let started = SystemTime::now();
     loop {
@@ -2037,11 +2108,11 @@ fn accept(listener: &UnixListener, child: &mut Child) -> Result<Option<UnixStrea
                 stream.set_nonblocking(false).map_err(|e| e.to_string())?;
                 return Ok(Some(stream));
             }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-            Err(error) => return Err(error.to_string()),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(error) => return Err(Interruption::Unready(error.to_string())),
         }
-        if child.try_wait().map_err(|e| e.to_string())?.is_some() {
-            return Ok(None);
+        if let Some(control) = ending(child.try_wait()) {
+            return Err(Interruption::Ended(control));
         }
         if elapsed(started) > CONNECT_TIMEOUT {
             return Ok(None);
@@ -2066,21 +2137,27 @@ struct Handshake {
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Reads the hello, checks it names the app this session started and
-/// answers what the builder needs from it.
+/// answers what the builder needs from it. The stream stays the caller's,
+/// so a refused hello does not close it and make the app exit.
 fn handshake(
-    mut stream: UnixStream,
+    stream: &mut UnixStream,
     child: &mut Child,
     original: &Original,
     build: &str,
-) -> Result<(UnixStream, Handshake), String> {
+) -> Result<Handshake, String> {
     stream
         .set_read_timeout(Some(ANSWER_TIMEOUT))
         .map_err(|e| e.to_string())?;
     stream
         .set_write_timeout(Some(ANSWER_TIMEOUT))
         .map_err(|e| e.to_string())?;
-    let (kind, hello) = wire::read_frame(&mut stream)
-        .map_err(|e| e.to_string())?
+    let (kind, hello) = wire::read_frame(stream)
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {
+                format!("the app connected but sent no hello within {ANSWER_TIMEOUT:?}")
+            }
+            _ => error.to_string(),
+        })?
         .ok_or_else(|| String::from("the app closed the socket before its hello"))?;
     if kind != HELLO {
         return Err(format!(
@@ -2145,14 +2222,11 @@ fn handshake(
         ));
     }
     println!("app running as pid {}", child.id());
-    Ok((
-        stream,
-        Handshake {
-            runtime_main,
-            view,
-            probe,
-        },
-    ))
+    Ok(Handshake {
+        runtime_main,
+        view,
+        probe,
+    })
 }
 
 /// Every instance of the generic function the state probe at `probe` is an
@@ -2279,16 +2353,10 @@ fn tell_uncarried(name: &str, reason: &str) {
 /// exits, the inputs change or the user asks to quit.
 fn supervise(session: &mut Session, commands: &mpsc::Receiver<String>) -> Control {
     loop {
-        match session.child.try_wait() {
-            Ok(Some(_)) => {
-                println!("the app exited");
-                return Control::Exited;
-            }
-            Ok(None) => {}
-            Err(error) => {
-                eprintln!("the app could not be polled: {error}");
-                return Control::Exited;
-            }
+        if let Some(control) = ending(session.child.try_wait()) {
+            let _ = session.child.kill();
+            let _ = session.child.wait();
+            return control;
         }
         match commands.try_recv() {
             Ok(command) if command == "quit" => {
