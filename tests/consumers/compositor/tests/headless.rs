@@ -7,7 +7,7 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use consumer_compositor::keyboard::key_event;
-use consumer_compositor::{Compositor, LEFT_BUTTON};
+use consumer_compositor::{Compositor, LEFT_BUTTON, RIGHT_BUTTON};
 use smithay::backend::input::{ButtonState, KeyState, Keycode};
 use smithay::input::keyboard::{Keysym, ModifiersState};
 use smithay::reexports::calloop::EventLoop;
@@ -92,6 +92,8 @@ struct Told {
     /// Whether the client has the pointer, and the keyboard.
     has_pointer: bool,
     has_keys: bool,
+    /// How often the client got the keyboard.
+    keys_given: usize,
     /// The pointer's buttons and the keys that went down and up, in order.
     buttons: Vec<bool>,
     keys: Vec<(u32, bool)>,
@@ -312,6 +314,13 @@ impl Client {
         surface.commit();
     }
 
+    /// Allows the window no other size.
+    fn fix_size(&self) {
+        self.window.set_min_size(WINDOW.0, WINDOW.1);
+        self.window.set_max_size(WINDOW.0, WINDOW.1);
+        self.surface.commit();
+    }
+
     /// Takes the pixels of the window away.
     fn hide(&self) {
         self.surface.attach(None, 0, 0);
@@ -326,6 +335,13 @@ impl Client {
             (&error.object_interface[..], error.object_id, error.code),
             ("xdg_surface", self.role.id().protocol_id(), code)
         );
+    }
+
+    /// Answers the last configuration that it left unanswered.
+    fn answer_late(&self) {
+        let serial = self.told.unanswered.expect("a configuration");
+        self.role.ack_configure(serial);
+        self.attach(&self.surface, self.told.wanted);
     }
 
     /// Reads what the compositor sent, without waiting for it.
@@ -453,7 +469,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Told {
         _: &QueueHandle<Told>,
     ) {
         match event {
-            wl_keyboard::Event::Enter { .. } => told.has_keys = true,
+            wl_keyboard::Event::Enter { .. } => {
+                told.has_keys = true;
+                told.keys_given += 1;
+            }
             wl_keyboard::Event::Leave { .. } => told.has_keys = false,
             wl_keyboard::Event::Key { key, state, .. } => {
                 let pressed = WEnum::Value(wl_keyboard::KeyState::Pressed);
@@ -544,14 +563,17 @@ fn colors(area: &[[u8; 4]]) -> usize {
     seen.len()
 }
 
-/// The area of the first window's title, without its close button.
-const TITLE: ((i32, i32), (i32, i32)) = ((20, 20), (120, 28));
+/// The area of the first window's title, without its buttons.
+const TITLE: ((i32, i32), (i32, i32)) = ((20, 20), (120, 30));
 
 /// The area of the first window's title bar.
-const BAR: ((i32, i32), (i32, i32)) = ((20, 20), (200, 28));
+const BAR: ((i32, i32), (i32, i32)) = ((20, 20), (200, 30));
 
 /// A place on the first window's close button.
 const CLOSE: (i32, i32) = (200, 34);
+
+/// A place on the first window's maximize button.
+const MAXIMIZE: (i32, i32) = (166, 34);
 
 /// The codes of some keys.
 const ESCAPE: u32 = 9;
@@ -568,7 +590,7 @@ fn a_window_shows_below_its_title() {
         let mut desk = Desk::new(scale);
         desk.open("Terminal");
         assert!(colors(&desk.area(TITLE.0, TITLE.1)) > 8, "text has edges");
-        let content = desk.area((22, 50), (196, 96));
+        let content = desk.area((22, 52), (196, 94));
         assert!(content.iter().all(|pixel| pixel[..3] == GREEN[..3]));
         let before = desk.area(TITLE.0, TITLE.1);
         desk.clients[0].window.set_title("Editor".to_owned());
@@ -595,12 +617,12 @@ fn the_close_button_lights_up_and_asks_the_client_to_close() {
     desk.point(CLOSE.0, CLOSE.1);
     desk.rest();
     let hovered = desk.area(BAR.0, BAR.1);
-    assert_ne!(hovered, plain);
+    assert!(hovered != plain);
     desk.assert_changed_within(BAR.0, BAR.1);
 
     desk.button(ButtonState::Pressed);
     desk.rest();
-    assert_ne!(desk.area(BAR.0, BAR.1), hovered);
+    assert!(desk.area(BAR.0, BAR.1) != hovered);
     assert_eq!(desk.clients[0].told.closes, 0);
     desk.button(ButtonState::Released);
     desk.rest();
@@ -624,26 +646,106 @@ fn a_drag_on_the_title_moves_the_window() {
     desk.button(ButtonState::Released);
     desk.point(300, 200);
     desk.rest();
-    assert_eq!(desk.area((70, 120), BAR.1), bar);
+    assert!(desk.area((70, 120), BAR.1) == bar);
     assert_eq!(colors(&desk.area(BAR.0, BAR.1)), 1);
     assert_eq!(desk.clients[0].told.closes, 0);
 }
 
 #[test]
-fn the_keyboard_reaches_the_close_button() {
+fn the_keyboard_opens_the_window_menu_and_works_in_it() {
     let mut desk = Desk::new(1.0);
     desk.open("Terminal");
-    desk.key_goes(LOGO, KeyState::Pressed);
-    desk.key(F10);
-    desk.key_goes(LOGO, KeyState::Released);
-    desk.key(TAB);
-    desk.key(ENTER);
-    desk.rest();
-    assert_eq!(desk.clients[0].told.closes, 1);
+    let plain = desk.area((0, 0), OUTPUT);
+    let open = |desk: &mut Desk| {
+        desk.key_goes(LOGO, KeyState::Pressed);
+        desk.key(F10);
+        desk.key_goes(LOGO, KeyState::Released);
+        desk.rest();
+    };
+    open(&mut desk);
+    assert!(desk.area((0, 0), OUTPUT) != plain, "the menu shows");
     desk.key(ESCAPE);
     desk.key(ENTER);
     desk.rest();
+    assert!(desk.area((0, 0), OUTPUT) == plain, "the menu is gone");
+    assert_eq!(desk.clients[0].told.closes, 0);
+
+    open(&mut desk);
+    for key in [TAB, TAB, ENTER] {
+        desk.key(key);
+    }
+    desk.rest();
     assert_eq!(desk.clients[0].told.closes, 1);
+    assert!(desk.area((0, 0), OUTPUT) == plain, "a choice ends the menu");
+    assert!(desk.clients[0].told.has_keys);
+}
+
+#[test]
+fn a_secondary_press_on_the_title_opens_a_menu_that_a_press_elsewhere_closes() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    let (beside, menu) = ((300, 200), ((60, 40), (120, 60)));
+    desk.click(beside, LEFT_BUTTON);
+    let plain = desk.area(menu.0, menu.1);
+    desk.click((60, 40), RIGHT_BUTTON);
+    desk.point(beside.0, beside.1);
+    desk.rest();
+    assert!(desk.area(menu.0, menu.1) != plain, "the menu shows");
+    desk.click(beside, LEFT_BUTTON);
+    assert!(desk.area(menu.0, menu.1) == plain, "the menu is gone");
+}
+
+#[test]
+fn a_window_maximizes_and_comes_back_to_its_place() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    let floating = (20, 50, 220, 150);
+    assert_eq!(desk.content(), floating);
+    desk.click(MAXIMIZE, LEFT_BUTTON);
+    assert_eq!(desk.content(), (0, 30, OUTPUT.0, OUTPUT.1));
+    desk.drag((100, 15), (150, 80));
+    assert_eq!(desk.content(), (0, 30, OUTPUT.0, OUTPUT.1));
+
+    desk.click((OUTPUT.0 - 54, 15), LEFT_BUTTON);
+    assert_eq!(desk.content(), floating);
+    desk.clients[0].window.set_maximized();
+    desk.rest();
+    assert_eq!(desk.content(), (0, 30, OUTPUT.0, OUTPUT.1));
+    desk.clients[0].window.unset_maximized();
+    desk.rest();
+    assert_eq!(desk.content(), floating);
+}
+
+#[test]
+fn an_edge_or_corner_resizes_the_window_and_the_opposite_one_stays() {
+    for (from, to, expected) in [
+        ((222, 100), (252, 110), (20, 50, 250, 150)),
+        ((222, 152), (252, 172), (20, 50, 250, 170)),
+        ((18, 100), (8, 110), (10, 50, 220, 150)),
+        ((18, 18), (8, 13), (10, 45, 220, 150)),
+        ((100, 152), (110, 182), (20, 50, 220, 180)),
+    ] {
+        let mut desk = Desk::new(1.0);
+        desk.open("Terminal");
+        desk.drag(from, to);
+        assert_eq!(desk.content(), expected, "from {from:?}");
+        assert!(desk.clients[0].told.buttons.is_empty());
+        desk.drag((to.0 + 3, 250), (to.0, 260));
+        assert_eq!(desk.content(), expected, "the edge let go");
+    }
+}
+
+#[test]
+fn a_window_of_a_fixed_size_offers_neither_maximizing_nor_edges() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    let resizable = desk.area(BAR.0, BAR.1);
+    desk.clients[0].fix_size();
+    desk.rest();
+    assert!(desk.area(BAR.0, BAR.1) != resizable, "a button is gone");
+    desk.drag((222, 100), (252, 110));
+    desk.click(MAXIMIZE, LEFT_BUTTON);
+    assert_eq!(desk.content(), (20, 50, 220, 150));
 }
 
 #[test]
@@ -672,7 +774,7 @@ fn a_button_pressed_in_a_client_belongs_to_it_until_it_comes_up() {
         told.has_pointer && told.motions > motions,
         "the drag goes on"
     );
-    assert_eq!(told.pointer, (180.0, -14.0));
+    assert_eq!(told.pointer, (180.0, -16.0));
     assert!(desk.area(BAR.0, BAR.1) == plain, "the bar hears nothing");
     desk.button(ButtonState::Released);
     desk.rest();
@@ -687,7 +789,7 @@ fn a_button_pressed_in_a_client_belongs_to_it_until_it_comes_up() {
 }
 
 #[test]
-fn a_client_gives_the_keyboard_up_while_the_title_bar_has_it() {
+fn a_client_gives_the_keyboard_up_while_the_menu_has_it() {
     let mut desk = Desk::new(1.0);
     desk.open("Terminal");
     assert!(desk.clients[0].told.has_keys);
@@ -738,11 +840,32 @@ fn a_drag_that_ends_before_the_compositor_looks_leaves_the_window_there() {
     compositor.pointer_button(LEFT_BUTTON, ButtonState::Released, 0);
     compositor.settle();
     desk.rest();
-    let dragged = (40, 58, 240, 158);
+    let dragged = (40, 60, 240, 160);
     assert_eq!(desk.content(), dragged);
     desk.point(200, 200);
     desk.rest();
     assert_eq!(desk.content(), dragged, "nothing holds the window");
+}
+
+#[test]
+fn a_window_that_maximizes_during_its_drag_stays_in_its_corner() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    desk.point(40, 34);
+    desk.button(ButtonState::Pressed);
+    desk.point(50, 44);
+    desk.rest();
+    assert_eq!(desk.content(), (30, 60, 230, 160));
+    desk.clients[0].window.set_maximized();
+    desk.rest();
+    desk.point(80, 90);
+    desk.rest();
+    assert_eq!(desk.content(), (0, 30, OUTPUT.0, OUTPUT.1));
+    desk.button(ButtonState::Released);
+    desk.clients[0].window.unset_maximized();
+    desk.rest();
+    assert_eq!(desk.content(), (30, 60, 230, 160));
+    assert!(desk.clients[0].told.buttons.is_empty());
 }
 
 #[test]
@@ -760,7 +883,7 @@ fn a_press_after_a_quick_drag_is_a_press_of_its_own() {
     compositor.settle();
     desk.button(ButtonState::Released);
     desk.rest();
-    assert_eq!(desk.content(), (40, 58, 240, 158));
+    assert_eq!(desk.content(), (40, 60, 240, 160));
     assert_eq!(desk.clients[0].told.closes, 1);
 }
 
@@ -856,7 +979,7 @@ fn a_window_that_hides_loses_its_title() {
     desk.rest();
     desk.clients[0].surface.commit();
     desk.rest();
-    assert_eq!(desk.content(), (20, 48, 220, 148));
+    assert_eq!(desk.content(), (20, 50, 220, 150));
     assert!(desk.area(TITLE.0, TITLE.1) == untitled);
 }
 
@@ -877,7 +1000,7 @@ fn a_held_surface_that_moves_hears_where_the_pointer_is_on_it() {
     desk.button(ButtonState::Pressed);
     desk.point(41, 71);
     desk.rest();
-    assert_eq!(desk.clients[0].told.pointer, (11.0, 13.0));
+    assert_eq!(desk.clients[0].told.pointer, (11.0, 11.0));
 
     place.set_position(40, 30);
     inside.commit();
@@ -885,13 +1008,13 @@ fn a_held_surface_that_moves_hears_where_the_pointer_is_on_it() {
     desk.rest();
     desk.point(42, 72);
     desk.rest();
-    assert_eq!(desk.clients[0].told.pointer, (-18.0, -6.0));
+    assert_eq!(desk.clients[0].told.pointer, (-18.0, -8.0));
     desk.point(80, 90);
     desk.rest();
     desk.button(ButtonState::Released);
     desk.point(81, 91);
     desk.rest();
-    assert_eq!(desk.clients[0].told.pointer, (21.0, 13.0));
+    assert_eq!(desk.clients[0].told.pointer, (21.0, 11.0));
 }
 
 #[test]
@@ -915,7 +1038,8 @@ fn a_popup_is_dismissed() {
 fn a_client_hears_only_of_what_the_compositor_can_do_and_gets_each_answer() {
     let mut desk = Desk::new(1.0);
     desk.open("Terminal");
-    assert_eq!(desk.clients[0].told.capabilities, []);
+    let maximize = (xdg_toplevel::WmCapabilities::Maximize as u32).to_ne_bytes();
+    assert_eq!(desk.clients[0].told.capabilities, maximize);
     for ask in [
         XdgToplevel::set_maximized,
         XdgToplevel::unset_maximized,
@@ -932,7 +1056,7 @@ fn a_client_hears_only_of_what_the_compositor_can_do_and_gets_each_answer() {
 
 #[test]
 fn a_button_of_a_window_that_is_gone_reaches_no_other() {
-    for place in [(80, 74), (100, 120)] {
+    for place in [(80, 74), (100, 120), (262, 120)] {
         let mut desk = Desk::new(1.0);
         desk.open("One");
         desk.open("Two");
@@ -1015,7 +1139,7 @@ fn a_covered_window_draws_no_frames() {
 
 #[test]
 fn no_gap_shows_between_a_title_bar_and_its_window() {
-    let mut desk = Desk::new(1.3);
+    let mut desk = Desk::new(1.21);
     desk.open("Terminal");
     for y in [31, 42, 53, 64, 75] {
         desk.drag((40, y + 3), (40, y + 14));
@@ -1038,7 +1162,218 @@ fn a_subsurface_that_grows_alone_widens_the_title_bar() {
     client.surface.commit();
     client.attach(&beside, (50, 50));
     desk.rest();
-    assert_eq!(desk.content(), (20, 48, 270, 148));
+    assert_eq!(desk.content(), (20, 50, 270, 150));
     let plain = desk.area((300, 250), (1, 1))[0];
-    assert!(!desk.area((225, 22), (40, 24)).contains(&plain));
+    assert!(!desk.area((225, 22), (40, 26)).contains(&plain));
+}
+
+#[test]
+fn a_click_where_windows_overlap_goes_to_the_one_that_shows() {
+    let mut desk = Desk::new(1.0);
+    desk.open("One");
+    desk.open("Two");
+    desk.click((100, 120), LEFT_BUTTON);
+    assert_eq!(desk.clients[1].told.buttons, [true, false]);
+    assert!(desk.clients[1].told.has_keys);
+    assert!(desk.clients[0].told.buttons.is_empty());
+}
+
+#[test]
+fn a_menu_that_opens_below_a_still_pointer_gets_the_press() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    desk.point(80, 95);
+    desk.rest();
+    assert!(desk.clients[0].told.has_pointer);
+    desk.key_goes(LOGO, KeyState::Pressed);
+    desk.key(F10);
+    desk.key_goes(LOGO, KeyState::Released);
+    desk.rest();
+    assert!(!desk.clients[0].told.has_pointer, "the menu covers it");
+    desk.button(ButtonState::Pressed);
+    desk.button(ButtonState::Released);
+    desk.rest();
+    let told = &desk.clients[0].told;
+    assert_eq!((told.closes, told.buttons.len()), (1, 0));
+    assert!(told.has_pointer, "the menu is gone");
+}
+
+#[test]
+fn a_shadow_that_takes_input_leaves_the_edge_to_the_compositor() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    let client = &desk.clients[0];
+    client.role.set_window_geometry(10, 10, 180, 80);
+    client.surface.commit();
+    desk.rest();
+    desk.point(202, 100);
+    desk.rest();
+    assert!(!desk.clients[0].told.has_pointer);
+    desk.drag((202, 100), (222, 100));
+    assert_eq!(desk.clients[0].told.wanted, (200, 80));
+    assert!(desk.clients[0].told.buttons.is_empty());
+}
+
+#[test]
+fn the_menu_of_a_window_with_a_fixed_size_only_closes_it() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    desk.clients[0].fix_size();
+    desk.rest();
+    desk.key_goes(LOGO, KeyState::Pressed);
+    desk.key(F10);
+    desk.key_goes(LOGO, KeyState::Released);
+    desk.key(TAB);
+    desk.key(ENTER);
+    desk.rest();
+    assert_eq!(desk.clients[0].told.closes, 1);
+    assert_eq!(desk.content(), (20, 50, 220, 150));
+}
+
+#[test]
+fn a_menu_closes_when_its_window_changes() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    desk.click((60, 40), RIGHT_BUTTON);
+    assert!(!desk.clients[0].told.has_keys, "the menu has the keyboard");
+    desk.clients[0].window.set_maximized();
+    desk.rest();
+    assert!(desk.clients[0].told.has_keys);
+    assert_eq!(desk.content(), (0, 30, OUTPUT.0, OUTPUT.1));
+}
+
+#[test]
+fn the_menu_stays_on_the_output() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    desk.drag((40, 34), (330, 274));
+    let above = ((285, 245), (110, 10));
+    let plain = desk.area(above.0, above.1)[0];
+    desk.click((390, 280), RIGHT_BUTTON);
+    let menu = desk.area(above.0, above.1);
+    assert!(!menu.contains(&plain), "the menu reaches up here");
+}
+
+#[test]
+fn a_resize_keeps_the_limits_of_the_client_and_the_side_that_was_not_pulled() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    desk.clients[0].window.set_max_size(120, 0);
+    desk.clients[0].surface.commit();
+    desk.rest();
+    desk.drag((100, 152), (100, 172));
+    assert_eq!(desk.clients[0].told.wanted, (200, 120));
+    desk.drag((222, 100), (212, 100));
+    assert_eq!(desk.clients[0].told.wanted, (120, 120));
+}
+
+#[test]
+fn the_other_edge_stays_until_the_client_has_drawn_the_last_size() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    desk.clients[0].told.waits = true;
+    desk.drag((18, 100), (8, 100));
+    desk.clients[0].surface.commit();
+    desk.rest();
+    assert_eq!(desk.content(), (20, 50, 220, 150));
+    desk.clients[0].answer_late();
+    desk.rest();
+    assert_eq!(desk.content(), (10, 50, 220, 150));
+}
+
+#[test]
+fn a_window_that_moves_before_it_has_its_last_size_stays_where_it_is_put() {
+    for answers_on_the_way in [false, true] {
+        let mut desk = Desk::new(1.0);
+        desk.open("Terminal");
+        desk.clients[0].told.waits = true;
+        desk.drag((18, 100), (8, 100));
+        desk.point(60, 34);
+        desk.button(ButtonState::Pressed);
+        desk.point(75, 49);
+        desk.rest();
+        if answers_on_the_way {
+            desk.clients[0].answer_late();
+            desk.rest();
+            assert_eq!(desk.content(), (25, 65, 235, 165));
+        }
+        desk.point(90, 64);
+        desk.button(ButtonState::Released);
+        desk.rest();
+        if !answers_on_the_way {
+            assert_eq!(desk.content(), (50, 80, 250, 180));
+            desk.clients[0].answer_late();
+            desk.rest();
+        }
+        assert_eq!(desk.content(), (40, 80, 250, 180));
+    }
+}
+
+#[test]
+fn an_edge_and_a_maximize_do_not_mix_while_the_client_is_late() {
+    for edge_first in [false, true] {
+        let mut desk = Desk::new(1.0);
+        desk.open("Terminal");
+        desk.clients[0].told.waits = true;
+        if edge_first {
+            desk.drag((18, 100), (8, 100));
+        }
+        desk.clients[0].window.set_maximized();
+        desk.rest();
+        if !edge_first {
+            desk.drag((18, 100), (8, 100));
+        }
+        let whole = (OUTPUT.0, OUTPUT.1 - 30);
+        assert_eq!(desk.clients[0].told.wanted, whole);
+        desk.clients[0].answer_late();
+        desk.rest();
+        assert_eq!(desk.content(), (0, 30, OUTPUT.0, OUTPUT.1));
+        desk.clients[0].window.unset_maximized();
+        desk.rest();
+        desk.clients[0].answer_late();
+        desk.rest();
+        assert_eq!(desk.content(), (20, 50, 220, 150));
+    }
+}
+
+#[test]
+fn a_window_that_has_its_own_size_keeps_it_when_it_asks_for_it() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    desk.drag((222, 100), (242, 100));
+    assert_eq!(desk.content(), (20, 50, 240, 150));
+    desk.clients[0].window.unset_maximized();
+    desk.rest();
+    assert_eq!(desk.content(), (20, 50, 240, 150));
+}
+
+#[test]
+fn a_window_that_goes_away_below_its_menu_does_not_get_the_keyboard() {
+    let hides: fn(&Client) = |client| client.hide();
+    let closes: fn(&Client) = |client| client.window.destroy();
+    for go_away in [hides, closes] {
+        let mut desk = Desk::new(1.0);
+        desk.open("One");
+        desk.open("Two");
+        desk.click((100, 74), RIGHT_BUTTON);
+        assert!(!desk.clients[1].told.has_keys, "the menu has the keyboard");
+        let given = desk.clients[1].told.keys_given;
+        go_away(&desk.clients[1]);
+        desk.rest();
+        assert!(desk.clients[0].told.has_keys);
+        assert_eq!(desk.clients[1].told.keys_given, given);
+    }
+}
+
+#[test]
+fn a_window_that_hides_loses_its_limits() {
+    let mut desk = Desk::new(1.0);
+    desk.open("Terminal");
+    desk.clients[0].fix_size();
+    desk.clients[0].hide();
+    desk.rest();
+    desk.clients[0].surface.commit();
+    desk.rest();
+    desk.drag((222, 100), (242, 100));
+    assert_eq!(desk.clients[0].told.wanted, (220, 100));
 }

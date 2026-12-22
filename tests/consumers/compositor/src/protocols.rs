@@ -81,17 +81,16 @@ impl XdgShellHandler for Compositor {
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         let step = 20 + 40 * self.windows.len() as i32;
-        let bar = self.bars.open(surface.clone());
         let role = self.new_role.take();
         let role = role.expect("a toplevel is made from an xdg_surface");
-        let framed = Framed::new(surface, role, bar, (step, step).into());
+        let framed = Framed::new(surface, role, self.bars.open_bar(), (step, step).into());
         self.windows.push(framed);
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         if let Some(bar) = self.bar_of(surface.wl_surface()) {
-            self.let_go(bar);
             self.windows.retain(|framed| framed.bar.id() != bar);
+            self.let_go(bar);
             self.bars.app.close_surface(bar);
             self.activate_top();
         }
@@ -103,16 +102,21 @@ impl XdgShellHandler for Compositor {
             .and_then(|bar| self.window(bar))
         {
             let title = framed.with_attributes(|attributes| attributes.title.clone());
-            framed.bar.set_title(title.unwrap_or_default());
+            let bar = framed.bar.id();
+            self.bars.app.set_title(bar, title.unwrap_or_default());
         }
     }
 
     fn maximize_request(&mut self, surface: ToplevelSurface) {
-        configure(&surface);
+        if let Some(bar) = self.bar_of(surface.wl_surface()) {
+            self.maximize(bar, true);
+        }
     }
 
     fn unmaximize_request(&mut self, surface: ToplevelSurface) {
-        configure(&surface);
+        if let Some(bar) = self.bar_of(surface.wl_surface()) {
+            self.maximize(bar, false);
+        }
     }
 
     fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<WlOutput>) {
@@ -171,13 +175,13 @@ impl Compositor {
             (false, false) => {}
             (false, true) => {
                 framed.is_mapped = true;
-                self.fit_bar(bar);
+                self.follow_client(bar);
                 self.raise(bar);
             }
-            (true, true) => self.fit_bar(bar),
+            (true, true) => self.follow_client(bar),
             (true, false) => {
-                self.let_go(bar);
                 self.hide(bar);
+                self.let_go(bar);
                 self.activate_top();
             }
         }
@@ -187,7 +191,7 @@ impl Compositor {
 /// Answers a request that a client waits for, also if nothing changed. A
 /// client that has not committed yet gets the answer with its first
 /// configuration.
-fn configure(surface: &ToplevelSurface) {
+pub fn configure(surface: &ToplevelSurface) {
     if surface.is_initial_configure_sent() {
         surface.send_configure();
     }

@@ -1,7 +1,8 @@
 //! A small Wayland compositor whose title bars Smudge draws.
 //!
 //! It stacks the windows of its clients on one output in memory, and gives
-//! each a title bar that moves and closes it.
+//! each a title bar and a window menu. A drag on the title moves the window,
+//! and one on its edges resizes it.
 //! Everything runs on one event loop: input reaches either a client or a
 //! title bar, a timer draws the next frame once something asks for one, and an
 //! idle compositor sleeps.
@@ -23,6 +24,7 @@ use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::{self, Interest, LoopHandle, PostAction, ping};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_surface::XdgSurface;
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::WmCapabilities;
 use smithay::reexports::wayland_server::{Display, DisplayHandle};
 use smithay::utils::{Logical, Point};
 use smithay::wayland::compositor::CompositorState;
@@ -36,9 +38,9 @@ use drawing::Screen;
 use pointer::{Hold, Target};
 use protocols::ClientState;
 use title_bars::TitleBars;
-use windows::Framed;
+use windows::{Framed, Menu};
 
-pub use pointer::LEFT_BUTTON;
+pub use pointer::{LEFT_BUTTON, RIGHT_BUTTON};
 
 /// What can go wrong between the compositor and its libraries.
 pub type Error = Box<dyn std::error::Error>;
@@ -58,6 +60,8 @@ pub struct Compositor {
     new_role: Option<XdgSurface>,
     /// The windows, with the topmost last. Some may not show yet.
     windows: Vec<Framed>,
+    /// The window menu, which has the keyboard while it shows.
+    menu: Option<Menu>,
     pointer: Point<f64, Logical>,
     /// When the pointer did something last, on the clock of its device.
     pointer_time: u32,
@@ -66,9 +70,7 @@ pub struct Compositor {
     /// The buttons that are down, and what they belong to.
     buttons: Vec<u32>,
     hold: Option<Hold>,
-    /// The title bar that has the keyboard instead of a client.
-    keys_to_bar: Option<SurfaceId>,
-    /// The held keys that no client heard of, with the bar that did.
+    /// The held keys that no client heard of, with the menu that did.
     taken_keys: Vec<(Keycode, Option<SurfaceId>)>,
     output: Output,
     screen: Screen,
@@ -121,7 +123,10 @@ impl Compositor {
 
         Ok(Compositor {
             compositor_state: CompositorState::new::<Compositor>(&display),
-            shell_state: XdgShellState::new_with_capabilities::<Compositor>(&display, []),
+            shell_state: XdgShellState::new_with_capabilities::<Compositor>(
+                &display,
+                [WmCapabilities::Maximize],
+            ),
             _decoration_state: XdgDecorationState::new::<Compositor>(&display),
             shm_state: ShmState::new::<Compositor>(&display, []),
             seat_state,
@@ -131,12 +136,12 @@ impl Compositor {
             bars: TitleBars::new(move || ping.ping()),
             new_role: None,
             windows: Vec::new(),
+            menu: None,
             pointer: (0.0, 0.0).into(),
             pointer_time: 0,
             over: None,
             buttons: Vec::new(),
             hold: None,
-            keys_to_bar: None,
             taken_keys: Vec::new(),
             screen: Screen::new(&output)?,
             output,
@@ -172,12 +177,33 @@ impl Compositor {
         self.screen.next_frame()
     }
 
-    /// Does what the title bars asked for. This follows each event they get,
-    /// so a request always meets the press it came from.
+    /// Does what the title bars and the menu asked for. This follows each
+    /// event they get, so a request always meets the press it came from.
     fn answer_requests(&mut self) {
         for request in self.bars.app.take_requests() {
-            if let HostRequest::Window(bar, WindowCommand::Move) = request {
-                self.start_move(bar);
+            let HostRequest::Window(from, command) = request else {
+                continue;
+            };
+            let menu = self.menu.as_ref().filter(|menu| menu.drawn.id() == from);
+            match (command, menu.map(|menu| menu.owner)) {
+                (WindowCommand::Close, Some(_)) => self.close_menu(),
+                (WindowCommand::Close, None) => {
+                    if let Some(framed) = self.window(from) {
+                        framed.toplevel.send_close();
+                    }
+                }
+                (WindowCommand::ToggleMaximize, owner) => {
+                    let bar = owner.unwrap_or(from);
+                    if let Some(framed) = self.window(bar).filter(|framed| framed.can_toggle()) {
+                        let maximized = !framed.state.maximized;
+                        self.maximize(bar, maximized);
+                    }
+                }
+                (WindowCommand::Move, None) => self.start_move(from),
+                (WindowCommand::ShowMenu(at), None) => {
+                    self.open_menu(from, (at.x as i32, at.y as i32));
+                }
+                _ => {}
             }
         }
     }

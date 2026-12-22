@@ -1,4 +1,4 @@
-//! The keyboard, which either a client or a title bar has.
+//! The keyboard, which either a client or the window menu has.
 
 use smithay::backend::input::KeyState;
 use smithay::input::keyboard::{KeyboardTarget, Keycode, Keysym, ModifiersState, keysyms};
@@ -8,11 +8,12 @@ use smudge::core::input::{InputEvent, KeyEvent, Modifiers};
 use smudge::embed::key_from_keysym;
 
 use crate::Compositor;
+use crate::title_bars::HEIGHT;
 
 impl Compositor {
-    /// Presses or releases a key. The logo key with F10 moves the keyboard to
-    /// the title bar of the active window, and Escape gives it back. A key
-    /// that is released reaches whoever heard it go down.
+    /// Presses or releases a key. The logo key with F10 opens the menu of the
+    /// active window, which has the keyboard until Escape or a choice closes
+    /// it. A key that is released reaches whoever heard it go down.
     pub fn key(&mut self, code: Keycode, state: KeyState, time: u32) {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
@@ -32,7 +33,7 @@ impl Compositor {
         }
     }
 
-    /// Lets the compositor and its title bars have a key, and returns whether they
+    /// Lets the compositor and its menu have a key, and returns whether they
     /// did.
     fn take_key(&mut self, code: Keycode, held: &ModifiersState, sym: Keysym, down: bool) -> bool {
         if !down {
@@ -40,21 +41,24 @@ impl Compositor {
             let Some(index) = taken.position(|(key, _)| *key == code) else {
                 return false;
             };
-            if let (_, Some(bar)) = self.taken_keys.remove(index) {
-                self.key_to_bar(bar, held, sym, false);
+            if let (_, Some(menu)) = self.taken_keys.remove(index) {
+                self.key_to_menu(menu, held, sym, false);
             }
             return true;
         }
+        let menu = self.menu.as_ref().map(|menu| menu.drawn.id());
         if held.logo && sym.raw() == keysyms::KEY_F10 {
             self.taken_keys.push((code, None));
-            self.give_keys(self.active().map(|framed| framed.bar.id()));
-        } else if let Some(bar) = self.keys_to_bar {
+            if let Some(active) = self.active().map(|framed| framed.bar.id()) {
+                self.open_menu(active, (0, HEIGHT));
+            }
+        } else if let Some(menu) = menu {
             if sym.raw() == keysyms::KEY_Escape {
                 self.taken_keys.push((code, None));
-                self.give_keys(None);
+                self.close_menu();
             } else {
-                self.taken_keys.push((code, Some(bar)));
-                self.key_to_bar(bar, held, sym, true);
+                self.taken_keys.push((code, Some(menu)));
+                self.key_to_menu(menu, held, sym, true);
             }
         } else {
             return false;
@@ -62,19 +66,22 @@ impl Compositor {
         true
     }
 
-    fn key_to_bar(&mut self, bar: SurfaceId, held: &ModifiersState, sym: Keysym, pressed: bool) {
+    fn key_to_menu(&mut self, menu: SurfaceId, held: &ModifiersState, sym: Keysym, pressed: bool) {
         if let Some(event) = key_event(held, sym, pressed) {
-            self.tell(bar, InputEvent::Key(event));
+            self.tell(menu, InputEvent::Key(event));
         }
     }
 
-    /// Lets a title bar have the keyboard, or the active client again. Only
-    /// one of them has it, because a client repeats a held key by itself until
-    /// it hears of the release or loses the keyboard.
-    pub fn give_keys(&mut self, bar: Option<SurfaceId>) {
-        self.keys_to_bar = bar;
-        self.bars.app.set_focus(bar);
-        let active = self.active().filter(|_| bar.is_none());
+    /// Gives the keyboard to the menu, or without one to the active client.
+    /// Only one of them has it, because a client repeats a held key by itself
+    /// until it hears of the release or loses the keyboard. For the app the
+    /// title bar of the active client has the focus, so that it shows as the
+    /// active one.
+    pub fn give_keys(&mut self) {
+        let menu = self.menu.as_ref().map(|menu| menu.drawn.id());
+        let bar = self.active().map(|framed| framed.bar.id());
+        self.bars.app.set_focus(menu.or(bar));
+        let active = self.active().filter(|_| menu.is_none());
         let client = active.map(|framed| framed.toplevel.wl_surface().clone());
         if let Some(keyboard) = self.seat.get_keyboard() {
             keyboard.set_focus(self, client, SERIAL_COUNTER.next_serial());

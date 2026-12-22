@@ -31,8 +31,8 @@ render_elements! {
     Shown<=PixmanRenderer>;
     /// A surface of a client.
     Client = WaylandSurfaceRenderElement<PixmanRenderer>,
-    /// A title bar.
-    Bar = MemoryRenderBufferRenderElement<PixmanRenderer>,
+    /// A title bar or the window menu.
+    Drawn = MemoryRenderBufferRenderElement<PixmanRenderer>,
 }
 
 /// The pixels of the output, and when they change next.
@@ -98,9 +98,10 @@ impl Compositor {
     /// Sets the timer for the next frame that anything asks for, no earlier
     /// than the output can show it.
     pub fn plan_frame(&mut self) {
-        let mut bars = self.windows.iter().map(|framed| &framed.bar);
+        let menu = self.menu.iter().map(|menu| &menu.drawn);
+        let mut drawn = menu.chain(self.windows.iter().map(|framed| &framed.bar));
         let app = &self.bars.app;
-        let is_waiting = self.screen.changed || bars.any(|bar| app.needs_render(bar.id()));
+        let is_waiting = self.screen.changed || drawn.any(|surface| app.needs_render(surface.id()));
         let wanted = match is_waiting {
             true => Some(self.screen.drawn),
             false => app.wants_advance(),
@@ -142,6 +143,11 @@ impl Compositor {
             ..
         } = &mut self.screen;
         let mut shown: Vec<Shown> = Vec::new();
+        if let Some(menu) = &mut self.menu {
+            let corner = menu.place.to_physical_precise_round(scale);
+            let element = self.bars.element(&mut menu.drawn, corner, renderer)?;
+            shown.push(element.into());
+        }
         let windows = self.windows.iter_mut().rev();
         for framed in windows.filter(|framed| framed.is_mapped) {
             let corner: Point<i32, Physical> = framed.location.to_physical_precise_round(scale);

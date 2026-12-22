@@ -3,22 +3,30 @@
 use smithay::backend::input::ButtonState;
 use smithay::input::pointer::{ButtonEvent, MotionEvent};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Logical, Point, SERIAL_COUNTER};
+use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size};
 use smudge::commands::SurfaceId;
 use smudge::core::geometry::Point as AppPoint;
 use smudge::core::input::{InputEvent, Pointer, PointerButton};
 
 use crate::Compositor;
+use crate::windows::Pull;
 
 /// The code of the left mouse button.
 pub const LEFT_BUTTON: u32 = 0x110;
+
+/// The code of the right mouse button.
+pub const RIGHT_BUTTON: u32 = 0x111;
 
 /// What is under the pointer. Hovering, a press, and the window that a press
 /// raises all follow from it.
 #[derive(Clone, PartialEq)]
 pub enum Target {
+    /// The window menu.
+    Menu(SurfaceId),
     /// The title bar of a window.
     Bar(SurfaceId),
+    /// An edge of the window with this title bar.
+    Edge(SurfaceId, Pull),
     /// A surface in the window with this title bar, and where the surface is.
     Client(SurfaceId, WlSurface, Point<f64, Logical>),
 }
@@ -26,30 +34,44 @@ pub enum Target {
 /// What the buttons belong to, from the first that goes down until the last
 /// comes up. It stays the same when a window closes in between.
 pub enum Hold {
-    /// A title bar, which the pointer pressed at this place of the output.
-    Bar(SurfaceId, Point<f64, Logical>),
+    /// A title bar or the menu, which the pointer pressed at this place of the
+    /// output.
+    Drawn(SurfaceId, Point<f64, Logical>),
     /// A surface in the window with this title bar, and where the surface was
     /// when the pointer pressed it.
     Client(SurfaceId, WlSurface, Point<f64, Logical>),
-    /// The window follows the pointer, which holds it at this place.
+    /// The window follows the pointer, and did so up to this place.
     Move(SurfaceId, Point<f64, Logical>),
+    /// An edge follows the pointer from the place and the size it had.
+    Resize(SurfaceId, Pull, Point<f64, Logical>, Size<i32, Logical>),
     /// Nothing that hears of them.
     Nothing,
 }
 
 impl Target {
     /// The title bar of the window that this belongs to.
-    fn window(&self) -> SurfaceId {
+    fn window(&self) -> Option<SurfaceId> {
         match self {
-            Target::Bar(bar) | Target::Client(bar, ..) => *bar,
+            Target::Menu(_) => None,
+            Target::Bar(bar) | Target::Edge(bar, _) | Target::Client(bar, ..) => Some(*bar),
         }
     }
 
-    /// The title bar, if this is one.
-    fn bar(&self) -> Option<SurfaceId> {
+    /// The surface of the app, if this is one.
+    fn drawn(&self) -> Option<SurfaceId> {
         match self {
-            Target::Bar(bar) => Some(*bar),
-            Target::Client(..) => None,
+            Target::Menu(drawn) | Target::Bar(drawn) => Some(*drawn),
+            Target::Edge(..) | Target::Client(..) => None,
+        }
+    }
+}
+
+impl Hold {
+    /// Whether the pointer moves or resizes the window with a title bar.
+    pub fn grabs(&self, bar: SurfaceId) -> bool {
+        match self {
+            Hold::Move(grabbed, _) | Hold::Resize(grabbed, ..) => *grabbed == bar,
+            Hold::Drawn(..) | Hold::Client(..) | Hold::Nothing => false,
         }
     }
 }
@@ -62,9 +84,9 @@ impl Compositor {
         self.pointer_time = time;
         match &self.hold {
             None => self.update_hover(true),
-            Some(Hold::Bar(surface, _)) => self.move_on(*surface),
+            Some(Hold::Drawn(surface, _)) => self.move_on(*surface),
             Some(Hold::Client(..)) => self.move_on_client(None),
-            Some(Hold::Move(..)) => self.pull_window(),
+            Some(Hold::Move(..) | Hold::Resize(..)) => self.pull_window(),
             Some(Hold::Nothing) => {}
         }
     }
@@ -76,17 +98,17 @@ impl Compositor {
         let pressed = state == ButtonState::Pressed;
         if pressed && self.hold.is_none() {
             self.update_hover(false);
-            self.hold = Some(self.press());
+            self.hold = Some(self.press(button));
         }
         self.buttons.retain(|held| *held != button);
         if pressed {
             self.buttons.push(button);
         }
         match &self.hold {
-            Some(Hold::Bar(surface, _)) => self.button_on(*surface, button, pressed),
+            Some(Hold::Drawn(surface, _)) => self.button_on(*surface, button, pressed),
             Some(Hold::Client(..)) => self.button_on_client(button, state),
-            Some(Hold::Move(..)) if !pressed && button == LEFT_BUTTON => {
-                self.hold = Some(Hold::Nothing);
+            Some(Hold::Move(..) | Hold::Resize(..)) if !pressed && button == LEFT_BUTTON => {
+                self.end_grab();
             }
             _ => {}
         }
@@ -96,13 +118,26 @@ impl Compositor {
         }
     }
 
-    /// Finds what is at a place, from the top down.
+    /// Finds what is at a place, from the top down. The strip around a window
+    /// comes before the shadow of its client, which may take input too.
     fn under(&self, location: Point<f64, Logical>) -> Option<Target> {
+        if let Some(menu) = &self.menu
+            && Rectangle::new(menu.place, menu.drawn.size())
+                .to_f64()
+                .contains(location)
+        {
+            return Some(Target::Menu(menu.drawn.id()));
+        }
         let mut shown = self.windows.iter().rev().filter(|framed| framed.is_mapped);
         shown.find_map(|framed| {
             let bar = framed.bar.id();
             if framed.bar_area().to_f64().contains(location) {
                 return Some(Target::Bar(bar));
+            }
+            if !framed.content_area().to_f64().contains(location)
+                && let Some(pull) = framed.edge_at(location)
+            {
+                return Some(Target::Edge(bar, pull));
             }
             let (surface, place) = framed.surface_under(location)?;
             Some(Target::Client(bar, surface, place))
@@ -120,15 +155,15 @@ impl Compositor {
             return;
         }
         let left = std::mem::replace(&mut self.over, target.clone());
-        let bar = target.as_ref().and_then(Target::bar);
-        if let Some(left) = left.as_ref().and_then(Target::bar)
-            && bar != Some(left)
+        let drawn = target.as_ref().and_then(Target::drawn);
+        if let Some(left) = left.as_ref().and_then(Target::drawn)
+            && drawn != Some(left)
         {
             let pointer = Pointer::MOUSE;
             self.tell(left, InputEvent::PointerLeft { pointer });
         }
-        if let Some(bar) = bar {
-            self.move_on(bar);
+        if let Some(drawn) = drawn {
+            self.move_on(drawn);
         }
         self.move_on_client(match target {
             Some(Target::Client(_, surface, place)) => Some((surface, place)),
@@ -137,44 +172,74 @@ impl Compositor {
     }
 
     /// Decides what a press belongs to, and raises the window it is on.
-    fn press(&mut self) -> Hold {
+    fn press(&mut self, button: u32) -> Hold {
         let target = self.over.clone();
-        if let Some(target) = &target {
-            self.raise(target.window());
+        if !matches!(target, Some(Target::Menu(_))) {
+            self.close_menu();
+        }
+        if let Some(bar) = target.as_ref().and_then(Target::window) {
+            self.raise(bar);
         }
         match target {
-            Some(Target::Bar(bar)) => Hold::Bar(bar, self.pointer),
+            Some(Target::Menu(drawn) | Target::Bar(drawn)) => Hold::Drawn(drawn, self.pointer),
             Some(Target::Client(bar, surface, place)) => Hold::Client(bar, surface, place),
-            None => Hold::Nothing,
+            Some(Target::Edge(bar, pull)) if button == LEFT_BUTTON => {
+                let from = self.pointer;
+                let size = self.window_mut(bar).map(|one| one.start_resize(pull));
+                size.map_or(Hold::Nothing, |size| Hold::Resize(bar, pull, from, size))
+            }
+            Some(Target::Edge(..)) | None => Hold::Nothing,
         }
     }
 
-    /// Lets a window follow the pointer after a press on its title. The press
-    /// ends for the bar, because the compositor keeps the rest of it.
+    /// Lets a window follow the pointer after a drag began on its title. The
+    /// press ends for the bar, because the compositor keeps the rest of it. A
+    /// maximized window stays where it is.
     pub fn start_move(&mut self, bar: SurfaceId) {
-        let Some(Hold::Bar(held, pressed_at)) = self.hold else {
+        let Some(Hold::Drawn(held, pressed_at)) = self.hold else {
             return;
         };
-        if let Some(framed) = self.window(bar).filter(|_| held == bar) {
-            self.hold = Some(Hold::Move(bar, pressed_at - framed.location.to_f64()));
+        let framed = self.window(bar);
+        if held == bar && framed.is_some_and(|framed| !framed.is_maximizing()) {
+            self.hold = Some(Hold::Move(bar, pressed_at));
             let pointer = Pointer::MOUSE;
             self.tell(bar, InputEvent::PointerCancelled { pointer });
             self.pull_window();
         }
     }
 
-    /// Moves the grabbed window to where the pointer is.
+    /// Moves or resizes the grabbed window to where the pointer is.
     fn pull_window(&mut self) {
-        if let Some(Hold::Move(bar, held_at)) = self.hold {
-            let location = (self.pointer - held_at).to_i32_round();
-            if let Some(framed) = self.window_mut(bar) {
-                framed.location = location;
-                self.screen.changed = true;
+        match self.hold {
+            Some(Hold::Move(bar, from)) => {
+                let moved = (self.pointer - from).to_i32_round();
+                self.hold = Some(Hold::Move(bar, from + moved.to_f64()));
+                if let Some(framed) = self.window_mut(bar) {
+                    framed.move_by(moved);
+                    self.screen.changed = true;
+                    self.report(bar);
+                }
             }
+            Some(Hold::Resize(bar, pull, from, size)) => {
+                let moved = (self.pointer - from).to_i32_round();
+                if let Some(framed) = self.window(bar) {
+                    framed.resize(pull, size, moved);
+                }
+            }
+            _ => {}
         }
     }
 
-    /// Hands an event to a title bar, and does what it asks for.
+    /// Lets go of the grabbed window.
+    fn end_grab(&mut self) {
+        if let Some(Hold::Resize(bar, ..)) = self.hold.replace(Hold::Nothing)
+            && let Some(framed) = self.window_mut(bar)
+        {
+            framed.end_resize();
+        }
+    }
+
+    /// Hands an event to a title bar or the menu, and does what it asks for.
     pub fn tell(&mut self, surface: SurfaceId, event: InputEvent) {
         self.bars.app.handle_event(surface, event);
         self.answer_requests();
@@ -187,10 +252,11 @@ impl Compositor {
     }
 
     fn button_on(&mut self, surface: SurfaceId, button: u32, pressed: bool) {
-        if button != LEFT_BUTTON {
-            return;
-        }
-        let button = PointerButton::Primary;
+        let button = match button {
+            LEFT_BUTTON => PointerButton::Primary,
+            RIGHT_BUTTON => PointerButton::Secondary,
+            _ => return,
+        };
         let position = self.place_on(surface);
         let pointer = Pointer::MOUSE;
         let event = match pressed {
@@ -208,9 +274,13 @@ impl Compositor {
         self.tell(surface, event);
     }
 
-    /// Returns where the pointer is on a title bar.
-    fn place_on(&self, bar: SurfaceId) -> AppPoint {
-        let corner = self.window(bar).map(|framed| framed.location);
+    /// Returns where the pointer is on a title bar or the menu.
+    fn place_on(&self, surface: SurfaceId) -> AppPoint {
+        let menu = self.menu.as_ref().filter(|menu| menu.drawn.id() == surface);
+        let corner = match menu {
+            Some(menu) => Some(menu.place),
+            None => self.window(surface).map(|framed| framed.location),
+        };
         let corner = corner.unwrap_or_default();
         let place = self.pointer - corner.to_f64();
         AppPoint {

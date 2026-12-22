@@ -1,4 +1,5 @@
-//! The title bars, which are the surfaces of one embedded app.
+//! The title bars and the window menu, which are the surfaces of one embedded
+//! app.
 
 use std::time::Instant;
 
@@ -8,30 +9,32 @@ use smithay::backend::renderer::element::memory::{
     MemoryRenderBuffer, MemoryRenderBufferRenderElement,
 };
 use smithay::backend::renderer::pixman::PixmanRenderer;
-use smithay::utils::{Buffer, Physical, Point, Rectangle, Transform};
+use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Size as Extent, Transform};
 use smithay::wayland::shell::xdg::ToplevelSurface;
 use smudge::commands::{self, Capability, SurfaceId, WindowHandle};
 use smudge::embed::{EmbedError, Embedded, PixelFormat, PixelTarget, Presentation};
 use smudge::prelude::*;
+use smudge::widgets::title_bar;
 
 /// The height of a title bar in logical pixels.
-pub const HEIGHT: i32 = 28;
+pub const HEIGHT: i32 = 30;
 
-/// The app that draws every title bar. Its first surface stays without a size,
-/// so only the bars cost anything.
+/// The width of the window menu and the height of its items.
+const ITEM: (i32, i32) = (120, 30);
+
+/// The app that draws every title bar and the window menu. Its first surface
+/// stays without a size, so only what shows costs anything.
 pub struct TitleBars {
     /// The app, for the input and the clock of the compositor.
     pub app: Embedded,
 }
 
-/// The title bar of one window.
-pub struct TitleBar {
+/// A surface of the app with its pixels.
+pub struct Drawn {
     handle: WindowHandle,
-    title: RwSignal<String>,
-    active: RwSignal<bool>,
-    configured: (i32, f64),
-    /// What the bar looks like now. The compositor draws from it whenever it
-    /// needs to, so its contents are always the last frame.
+    configured: ((i32, i32), f64),
+    /// What the surface looks like now. The compositor draws from it whenever
+    /// it needs to, so its contents are always the last frame.
     buffer: MemoryRenderBuffer,
 }
 
@@ -39,53 +42,78 @@ impl TitleBars {
     /// Creates the app, with `wake` to end the compositor's sleep from other
     /// threads.
     pub fn new(wake: impl Fn() + Send + Sync + 'static) -> TitleBars {
-        let can = [Capability::SeveralWindows];
+        let can = [
+            Capability::SeveralWindows,
+            Capability::Maximize,
+            Capability::WindowMenu,
+        ];
         let mut app = Embedded::new(Instant::now, can, WindowAttributes::new(), panel);
         app.set_waker(wake);
         app.take_requests();
         TitleBars { app }
     }
 
-    /// Opens the title bar of `window`, whose close button asks the client to
-    /// close it.
-    pub fn open(&mut self, window: ToplevelSurface) -> TitleBar {
-        let (handle, (title, active)) = self
+    /// Opens the title bar of a window. Its buttons arrive as requests of the
+    /// bar's surface.
+    pub fn open_bar(&mut self) -> Drawn {
+        self.open(title_bar)
+    }
+
+    /// Opens the menu of `window`, which offers another size if `maximized`
+    /// says which one the window has. What the menu asks for arrives as a
+    /// request of its own surface, which closes after each choice.
+    pub fn open_menu(
+        &mut self,
+        window: ToplevelSurface,
+        maximized: Option<bool>,
+        scale: f64,
+    ) -> Drawn {
+        let other_size = maximized.map(|maximized| match maximized {
+            true => item("Restore", commands::toggle_maximize),
+            false => item("Maximize", commands::toggle_maximize),
+        });
+        let items = 1 + i32::from(maximized.is_some());
+        let mut menu = self.open(move || {
+            column()
+                .background(ColorToken::SURFACE)
+                .children(other_size)
+                .child(item("Close", move || window.send_close()))
+        });
+        self.resize(&mut menu, (ITEM.0, ITEM.1 * items), scale);
+        menu
+    }
+
+    fn open<E: IntoElement + 'static>(&mut self, build: impl FnOnce() -> E + 'static) -> Drawn {
+        let opened = self
             .app
-            .open_surface(WindowAttributes::new(), move || {
-                let title = RwSignal::new(String::new());
-                let active = RwSignal::new(false);
-                let view = title_bar(title.clone(), active.clone(), move || window.send_close());
-                ((title, active), view)
-            })
-            .expect("an embedded app shows several surfaces");
-        TitleBar {
+            .open_surface(WindowAttributes::new(), || ((), build()));
+        let (handle, ()) = opened.expect("an embedded app shows several surfaces");
+        Drawn {
             handle,
-            title,
-            active,
-            configured: (0, 0.0),
+            configured: ((0, 0), 0.0),
             buffer: MemoryRenderBuffer::new(Fourcc::Xrgb8888, (0, 0), 1, Transform::Normal, None),
         }
     }
 
-    /// Gives a bar the width of its window.
-    pub fn resize(&mut self, bar: &mut TitleBar, width: i32, scale: f64) {
-        if bar.configured != (width, scale) {
-            bar.configured = (width, scale);
-            let size = Size::new(width as f32, HEIGHT as f32);
-            self.app.configure(bar.id(), size, scale as f32);
+    /// Gives a surface its size in logical pixels.
+    pub fn resize(&mut self, drawn: &mut Drawn, (width, height): (i32, i32), scale: f64) {
+        if drawn.configured != ((width, height), scale) {
+            drawn.configured = ((width, height), scale);
+            let size = Size::new(width as f32, height as f32);
+            self.app.configure(drawn.id(), size, scale as f32);
         }
     }
 
-    /// Draws what changed on a bar into its buffer.
-    fn draw(&mut self, bar: &mut TitleBar) -> Result<(), EmbedError> {
-        let surface = bar.id();
+    /// Draws what changed on a surface into its buffer.
+    fn draw(&mut self, drawn: &mut Drawn) -> Result<(), EmbedError> {
+        let surface = drawn.id();
         let Some((width, height)) = self.app.pixel_size(surface) else {
             return Ok(());
         };
         if !self.app.needs_render(surface) {
             return Ok(());
         }
-        let mut buffer = bar.buffer.render();
+        let mut buffer = drawn.buffer.render();
         buffer.resize((width as i32, height as i32));
         buffer.draw(|pixels| {
             let mut target = PixelTarget {
@@ -110,83 +138,50 @@ impl TitleBars {
         })
     }
 
-    /// Draws what changed on a bar, and returns what shows it at a place on
-    /// the output.
+    /// Draws what changed on a surface, and returns what shows it at a place
+    /// on the output.
     ///
     /// # Errors
     ///
     /// Returns an error when the app or the renderer cannot draw.
     pub fn element(
         &mut self,
-        bar: &mut TitleBar,
+        drawn: &mut Drawn,
         corner: Point<i32, Physical>,
         renderer: &mut PixmanRenderer,
     ) -> Result<MemoryRenderBufferRenderElement<PixmanRenderer>, crate::Error> {
-        self.draw(bar)?;
-        let (width, height) = self.app.pixel_size(bar.id()).unwrap_or_default();
+        self.draw(drawn)?;
+        let (width, height) = self.app.pixel_size(drawn.id()).unwrap_or_default();
         let whole = Rectangle::from_size((f64::from(width), f64::from(height)).into());
         let element = MemoryRenderBufferRenderElement::from_buffer(
             renderer,
             corner.to_f64(),
-            &bar.buffer,
+            &drawn.buffer,
             None,
             Some(whole),
-            Some((bar.configured.0, HEIGHT).into()),
+            Some(drawn.size()),
             Kind::Unspecified,
         )?;
         Ok(element)
     }
 }
 
-impl TitleBar {
-    /// The name of the bar's surface.
+impl Drawn {
+    /// The name of the surface.
     pub fn id(&self) -> SurfaceId {
         self.handle.id()
     }
 
-    /// Shows another title.
-    pub fn set_title(&self, title: String) {
-        if self.title.with(|shown| *shown != title) {
-            self.title.set(title);
-        }
-    }
-
-    /// Shows whether the bar's window is the active one.
-    pub fn set_active(&self, active: bool) {
-        if self.active.get() != active {
-            self.active.set(active);
-        }
+    /// The size of the surface in logical pixels.
+    pub fn size(&self) -> Extent<i32, Logical> {
+        self.configured.0.into()
     }
 }
 
-/// The view of a title bar: the title, by which the window moves, and a close
-/// button.
-fn title_bar(
-    title: RwSignal<String>,
-    active: RwSignal<bool>,
-    close: impl Fn() + 'static,
-) -> impl IntoElement {
-    let color = move || match active.get() {
-        true => Color::rgb(0x2f, 0x4f, 0x7f),
-        false => Color::rgb(0x40, 0x40, 0x46),
-    };
-    row()
-        .width(pct(100.0))
-        .height(pct(100.0))
-        .align_items(Align::Center)
-        .background(move || color().into())
-        .child(
-            label(move || title.get())
-                .text_color(Color::WHITE)
-                .max_lines(Some(1))
-                .padding(px(6.0))
-                .grow(1.0)
-                .on_pointer_down(|_| commands::start_move()),
-        )
-        .child(
-            button("Close")
-                .padding_xy(Size::new(8.0, 0.0))
-                .margin(px(3.0))
-                .on_press(close),
-        )
+/// An item of the window menu.
+fn item(text: &'static str, choose: impl Fn() + 'static) -> Element<Panel> {
+    button(text).height(px(ITEM.1 as f32)).on_press(move || {
+        choose();
+        commands::close();
+    })
 }

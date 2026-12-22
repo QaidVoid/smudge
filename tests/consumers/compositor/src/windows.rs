@@ -1,19 +1,35 @@
-//! The windows with their title bars: their order and their place.
+//! The windows with their title bars: their order, their size and their menu.
 
 use smithay::desktop::space::SpaceElement;
 use smithay::desktop::{Window, WindowSurfaceType};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_surface::XdgSurface;
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle, Serial, Size};
 use smithay::wayland::compositor::{SubsurfaceCachedState, get_parent, with_states};
 use smithay::wayland::shell::xdg::{
     SurfaceCachedState, ToplevelSurface, XdgToplevelSurfaceData, XdgToplevelSurfaceRoleAttributes,
 };
-use smudge::commands::SurfaceId;
+use smudge::commands::{SurfaceId, WindowState};
+use smudge::core::geometry::Point as AppPoint;
 
 use crate::Compositor;
 use crate::pointer::Hold;
-use crate::title_bars::{HEIGHT, TitleBar};
+use crate::protocols::configure;
+use crate::title_bars::{Drawn, HEIGHT};
+
+/// How far around a window its edges reach, in logical pixels.
+const EDGE: f64 = 5.0;
+
+/// How far a corner reaches along the edges beside it.
+const CORNER: f64 = 16.0;
+
+/// The smallest window that an edge can make, unless the client wants less.
+const SMALLEST: (i32, i32) = (140, 20);
+
+/// The directions an edge or corner pulls a window in: -1 for the left and the
+/// top, 1 for the right and the bottom, and 0 for a direction that stays.
+pub type Pull = (i32, i32);
 
 /// The window of a client below its title bar.
 pub struct Framed {
@@ -24,7 +40,7 @@ pub struct Framed {
     /// The object that hears of the errors of the client's main surface.
     pub role: XdgSurface,
     /// The title bar, whose surface names the window everywhere.
-    pub bar: TitleBar,
+    pub bar: Drawn,
     /// The first configuration since the window opened or hid. The client
     /// answers it, or a later one, before it shows pixels.
     pub configured_from: Option<Serial>,
@@ -32,6 +48,35 @@ pub struct Framed {
     pub is_mapped: bool,
     /// The top left corner of the title bar.
     pub location: Point<i32, Logical>,
+    /// What the title bar knows of the window.
+    pub state: WindowState,
+    /// Where the window was and what size it had before it was maximized.
+    floating: (Point<i32, Logical>, Size<i32, Logical>),
+    /// The edge that resizes the window, until the client has drawn the last
+    /// size or the window is maximized.
+    pulled: Option<Pulled>,
+}
+
+/// An edge of a window that the pointer pulled.
+#[derive(Clone, Copy)]
+struct Pulled {
+    pull: Pull,
+    /// The bottom right corner of the window, which stays when the left or the
+    /// top edge moves. A move of the window shifts it.
+    corner: Point<i32, Logical>,
+    /// The configuration that ended the resize once the pointer let go. The
+    /// client may still draw older sizes until it has drawn this one.
+    last: Option<Serial>,
+}
+
+/// The menu of a window.
+pub struct Menu {
+    /// The surface that shows it.
+    pub drawn: Drawn,
+    /// Its top left corner on the output, in logical pixels.
+    pub place: Point<i32, Logical>,
+    /// The title bar of the window.
+    pub owner: SurfaceId,
 }
 
 impl Compositor {
@@ -70,21 +115,23 @@ impl Compositor {
     /// Gives the keyboard and the look of the active window to the topmost.
     pub fn activate_top(&mut self) {
         self.screen.changed = true;
-        self.give_keys(None);
+        self.give_keys();
         let active = self.active().map(|framed| framed.bar.id());
         for framed in self.windows.iter().filter(|framed| framed.is_mapped) {
             let is_active = Some(framed.bar.id()) == active;
-            framed.bar.set_active(is_active);
             if framed.window.set_activated(is_active) {
                 framed.toplevel.send_pending_configure();
             }
         }
     }
 
-    /// Ends what the pointer does with a window that goes away. The buttons
-    /// that are down stay with it, so no other window hears of them.
+    /// Ends what the pointer and the menu do with a window that goes away. The
+    /// buttons that are down stay with it, so no other window hears of them.
     pub fn let_go(&mut self, bar: SurfaceId) {
-        if matches!(self.hold, Some(Hold::Move(moving, _)) if moving == bar) {
+        if self.menu.as_ref().is_some_and(|menu| menu.owner == bar) {
+            self.close_menu();
+        }
+        if self.hold.as_ref().is_some_and(|hold| hold.grabs(bar)) {
             self.hold = Some(Hold::Nothing);
         }
     }
@@ -94,19 +141,94 @@ impl Compositor {
     pub fn hide(&mut self, bar: SurfaceId) {
         let mut windows = self.windows.iter_mut();
         if let Some(framed) = windows.find(|framed| framed.bar.id() == bar) {
-            self.bars.resize(&mut framed.bar, 0, 1.0);
+            self.bars.resize(&mut framed.bar, (0, 0), 1.0);
+            self.bars.app.set_title(framed.bar.id(), "");
             framed.window.output_leave(&self.output);
             framed.unmap();
         }
     }
 
-    /// Gives a title bar the width of what its client drew.
-    pub fn fit_bar(&mut self, bar: SurfaceId) {
+    /// Follows what a client drew: the bar gets its width and its state, and a
+    /// menu closes that offers what the window had before.
+    pub fn follow_client(&mut self, bar: SurfaceId) {
         let scale = self.output.current_scale().fractional_scale();
         let mut windows = self.windows.iter_mut();
-        if let Some(framed) = windows.find(|framed| framed.bar.id() == bar) {
-            let width = framed.window.geometry().size.w;
-            self.bars.resize(&mut framed.bar, width, scale);
+        let Some(framed) = windows.find(|framed| framed.bar.id() == bar) else {
+            return;
+        };
+        let width = framed.window.geometry().size.w;
+        self.bars.resize(&mut framed.bar, (width, HEIGHT), scale);
+        let before = (framed.state.maximized, framed.state.resizable);
+        framed.follow_client();
+        let is_same = before == (framed.state.maximized, framed.state.resizable);
+        self.report(bar);
+        if !is_same && self.menu.as_ref().is_some_and(|menu| menu.owner == bar) {
+            self.close_menu();
+        }
+    }
+
+    /// Tells a title bar the state and the place of its window. The place
+    /// tells two clicks on one spot of the bar from a double click.
+    pub fn report(&mut self, bar: SurfaceId) {
+        if let Some(framed) = self.window(bar) {
+            let place = AppPoint {
+                x: framed.location.x as f32,
+                y: framed.location.y as f32,
+            };
+            let state = framed.state.with_position(Some(place));
+            self.bars.app.set_window_state(bar, state);
+        }
+    }
+
+    /// Asks a client to fill the output, or to take its old size again. The
+    /// pointer lets go of the window, because its place is not free any more.
+    /// A client that asks for what it has already only gets its answer.
+    pub fn maximize(&mut self, bar: SurfaceId, maximized: bool) {
+        if let Some(framed) = self.window(bar)
+            && framed.is_maximizing() == maximized
+        {
+            configure(&framed.toplevel);
+            return;
+        }
+        if self.hold.as_ref().is_some_and(|hold| hold.grabs(bar)) {
+            self.hold = Some(Hold::Nothing);
+        }
+        let whole = self.output_size();
+        if let Some(framed) = self.window_mut(bar) {
+            framed.set_maximized(maximized, whole);
+        }
+    }
+
+    /// Opens the menu of a window at a place on its title bar, or as near as
+    /// the output has room for it.
+    pub fn open_menu(&mut self, bar: SurfaceId, at: (i32, i32)) {
+        self.close_menu();
+        let whole = self.output_size();
+        let scale = self.output.current_scale().fractional_scale();
+        let mut windows = self.windows.iter();
+        let Some(framed) = windows.find(|framed| framed.bar.id() == bar) else {
+            return;
+        };
+        let size = framed.can_toggle().then_some(framed.state.maximized);
+        let drawn = self.bars.open_menu(framed.toplevel.clone(), size, scale);
+        let room = whole - drawn.size();
+        let place = framed.location + Point::from(at);
+        let place = (place.x.min(room.w).max(0), place.y.min(room.h).max(0));
+        self.menu = Some(Menu {
+            drawn,
+            place: place.into(),
+            owner: bar,
+        });
+        self.screen.changed = true;
+        self.give_keys();
+    }
+
+    /// Closes the window menu, if one shows.
+    pub fn close_menu(&mut self) {
+        if let Some(menu) = self.menu.take() {
+            self.bars.app.close_surface(menu.drawn.id());
+            self.screen.changed = true;
+            self.give_keys();
         }
     }
 }
@@ -116,7 +238,7 @@ impl Framed {
     pub fn new(
         toplevel: ToplevelSurface,
         role: XdgSurface,
-        bar: TitleBar,
+        bar: Drawn,
         location: Point<i32, Logical>,
     ) -> Framed {
         Framed {
@@ -127,7 +249,16 @@ impl Framed {
             configured_from: None,
             is_mapped: false,
             location,
+            state: WindowState::default(),
+            floating: Default::default(),
+            pulled: None,
         }
+    }
+
+    /// Whether the title bar and the menu may change between the whole output
+    /// and the old size.
+    pub fn can_toggle(&self) -> bool {
+        self.state.resizable || self.state.maximized
     }
 
     /// The area of the title bar.
@@ -151,6 +282,148 @@ impl Framed {
         let local = location - origin.to_f64();
         let (surface, offset) = self.window.surface_under(local, WindowSurfaceType::ALL)?;
         Some((surface, (origin + offset).to_f64()))
+    }
+
+    /// Finds the edge or corner around the window at a place outside of it. A
+    /// window that fills the output, or was asked to, has none.
+    pub fn edge_at(&self, place: Point<f64, Logical>) -> Option<Pull> {
+        if !self.state.resizable || self.state.maximized || self.is_maximizing() {
+            return None;
+        }
+        let size = self.window.geometry().size;
+        let (left, top) = self.location.to_f64().into();
+        let right = left + f64::from(size.w);
+        let bottom = top + f64::from(HEIGHT + size.h);
+        let side = |at: f64, start: f64, end: f64, reach: f64| {
+            i32::from(at >= end - reach) - i32::from(at < start + reach)
+        };
+        let outside = (
+            side(place.x, left, right, 0.0) != 0,
+            side(place.y, top, bottom, 0.0) != 0,
+        );
+        let near = side(place.x, left, right, -EDGE) == 0 && side(place.y, top, bottom, -EDGE) == 0;
+        let reach = |beside: bool| if beside { CORNER } else { 0.0 };
+        (near && (outside.0 || outside.1)).then(|| {
+            (
+                side(place.x, left, right, reach(outside.1)),
+                side(place.y, top, bottom, reach(outside.0)),
+            )
+        })
+    }
+
+    /// Whether the window is maximized, or was asked to be.
+    pub fn is_maximizing(&self) -> bool {
+        self.toplevel
+            .with_pending_state(|state| state.states.contains(State::Maximized))
+    }
+
+    /// Lets the pointer pull an edge, and returns the size the window has.
+    pub fn start_resize(&mut self, pull: Pull) -> Size<i32, Logical> {
+        let size = self.window.geometry().size;
+        self.pulled = Some(Pulled {
+            pull,
+            corner: self.location + Point::from((size.w, HEIGHT + size.h)),
+            last: None,
+        });
+        size
+    }
+
+    /// Asks the client for a size after its edge moved, within the limits that
+    /// it set. The side that is not pulled stays as it is.
+    pub fn resize(&self, pull: Pull, from: Size<i32, Logical>, moved: Point<i32, Logical>) {
+        let (smallest, largest) = self.size_limits();
+        let side = |pull: i32, from: i32, moved: i32, ours: i32, smallest: i32, largest: i32| {
+            let largest = if largest > 0 { largest } else { i32::MAX };
+            match pull {
+                0 => from,
+                _ => (from + pull * moved).max(smallest.max(ours)).min(largest),
+            }
+        };
+        let size = (
+            side(pull.0, from.w, moved.x, SMALLEST.0, smallest.w, largest.w),
+            side(pull.1, from.h, moved.y, SMALLEST.1, smallest.h, largest.h),
+        );
+        self.toplevel.with_pending_state(|state| {
+            state.states.set(State::Resizing);
+            state.size = Some(size.into());
+        });
+        self.toplevel.send_pending_configure();
+    }
+
+    /// Ends a resize. The opposite edge stays where it is until the client has
+    /// drawn the last size.
+    pub fn end_resize(&mut self) {
+        self.toplevel.with_pending_state(|state| {
+            state.states.unset(State::Resizing);
+        });
+        let last = self.toplevel.send_pending_configure();
+        self.pulled = self.pulled.filter(|_| last.is_some());
+        if let Some(pulled) = &mut self.pulled {
+            pulled.last = last;
+        }
+    }
+
+    /// Moves the window, also while its client still draws the last size of a
+    /// resize.
+    pub fn move_by(&mut self, moved: Point<i32, Logical>) {
+        self.location += moved;
+        if let Some(pulled) = &mut self.pulled {
+            pulled.corner += moved;
+        }
+    }
+
+    /// Asks the client to fill an area below its title bar, or to take its old
+    /// size again.
+    fn set_maximized(&mut self, maximized: bool, whole: Size<i32, Logical>) {
+        self.pulled = None;
+        if maximized && !self.state.maximized {
+            self.floating = (self.location, self.window.geometry().size);
+        }
+        self.toplevel.with_pending_state(|state| {
+            state.states.unset(State::Resizing);
+            if maximized {
+                state.states.set(State::Maximized);
+                state.size = Some((whole.w, whole.h - HEIGHT).into());
+            } else {
+                state.states.unset(State::Maximized);
+                state.size = Some(self.floating.1);
+            }
+        });
+        configure(&self.toplevel);
+    }
+
+    /// Takes over what the client drew itself for: its size, its limits and
+    /// whether it is maximized.
+    fn follow_client(&mut self) {
+        let (states, drawn) = self.with_attributes(|attributes| {
+            let states = attributes.current.states.clone();
+            (states, attributes.current_serial)
+        });
+        let (smallest, largest) = self.size_limits();
+        let is_fixed = smallest == largest && !smallest.is_empty();
+        let was_maximized = self.state.maximized;
+        self.state = WindowState::default()
+            .with_maximized(states.contains(State::Maximized))
+            .with_resizable(!is_fixed);
+        if self.state.maximized != was_maximized {
+            self.location = match self.state.maximized {
+                true => (0, 0).into(),
+                false => self.floating.0,
+            };
+        }
+        if let Some(Pulled { pull, corner, last }) = self.pulled {
+            let size = self.window.geometry().size;
+            if pull.0 < 0 {
+                self.location.x = corner.x - size.w;
+            }
+            if pull.1 < 0 {
+                self.location.y = corner.y - size.h - HEIGHT;
+            }
+            let has_ended = |last| drawn.is_some_and(|drawn| drawn.is_no_older_than(&last));
+            if last.is_some_and(has_ended) {
+                self.pulled = None;
+            }
+        }
     }
 
     /// Finds where a surface of the client is now, also while the pointer is
@@ -185,6 +458,7 @@ impl Framed {
     /// client said about its window.
     fn unmap(&mut self) {
         self.is_mapped = false;
+        self.pulled = None;
         self.configured_from = None;
         self.toplevel.reset_initial_configure_sent();
         self.with_attributes(|attributes| {
@@ -196,7 +470,6 @@ impl Framed {
             *cached.pending() = SurfaceCachedState::default();
             *cached.current() = SurfaceCachedState::default();
         });
-        self.bar.set_title(String::new());
         self.toplevel.with_pending_state(|state| {
             state.states = Default::default();
             state.size = None;
@@ -212,6 +485,16 @@ impl Framed {
             let data = states.data_map.get::<XdgToplevelSurfaceData>();
             let data = data.expect("a toplevel has attributes");
             read(&mut data.lock().expect("no reader panicked"))
+        })
+    }
+
+    /// Returns the smallest and the largest size a client allows its window,
+    /// with 0 for a side without a limit.
+    fn size_limits(&self) -> (Size<i32, Logical>, Size<i32, Logical>) {
+        with_states(self.toplevel.wl_surface(), |states| {
+            let mut cached = states.cached_state.get::<SurfaceCachedState>();
+            let limits = cached.current();
+            (limits.min_size, limits.max_size)
         })
     }
 }
