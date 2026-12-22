@@ -12,6 +12,8 @@
 mod my_app {
     use smudge::prelude::*;
 
+    smudge::android_main!(main);
+
     pub fn main() -> Result<(), PlatformError> {
         run_view(
             WindowOptions::new("My app", Size::new(320.0, 160.0)),

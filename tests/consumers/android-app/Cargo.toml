@@ -1,0 +1,17 @@
+[package]
+name = "consumer-android-app"
+description = "An Android app without unsafe code, which shows shapes and a bar that grows each second"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+smudge = { path = "../../../crates/smudge" }
+
+[package.metadata.smudge.android]
+id = "dev.smudge.consumer"
+label = "Smudge shapes"
+
+# Standalone, so this build's feature unification is the one an ordinary
+# consumer sees.
+[workspace]

@@ -14,6 +14,7 @@
 | [`smudge-cpu`](https://crates.io/crates/smudge-cpu) | The CPU renderer, which repaints only damaged regions. | [docs.rs](https://docs.rs/smudge-cpu) |
 | [`smudge-gpu`](https://crates.io/crates/smudge-gpu) | The GPU renderer. | [docs.rs](https://docs.rs/smudge-gpu) |
 | [`smudge-platform`](https://crates.io/crates/smudge-platform) | Windows, input, presentation, renderer choice, and the web build. | [docs.rs](https://docs.rs/smudge-platform) |
+| [`smudge-android`](https://crates.io/crates/smudge-android) | The Android window: its activity and view in Java, and the encoder that hands each frame to the system's canvas. The facade brings it along on Android. | [docs.rs](https://docs.rs/smudge-android) |
 | [`smudge-a11y`](https://crates.io/crates/smudge-a11y) | The bridge from the widget tree's semantics to the platform accessibility APIs. | [docs.rs](https://docs.rs/smudge-a11y) |
 | [`cargo-smudge`](https://crates.io/crates/cargo-smudge) | The `cargo smudge` subcommand: `new` and `init` make an app from the template, `dev` builds, runs and hot-patches it, and `android build` packs it for Android. | [docs.rs](https://docs.rs/cargo-smudge) |
 

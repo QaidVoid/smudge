@@ -3209,6 +3209,7 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "smudge-android",
  "smudge-core",
  "smudge-devtools",
  "smudge-gpu",
@@ -3231,6 +3232,16 @@ dependencies = [
  "proptest",
  "smudge-core",
  "smudge-widgets",
+]
+
+[[package]]
+name = "smudge-android"
+version = "0.6.0"
+dependencies = [
+ "jni-sys 0.4.1",
+ "smudge-core",
+ "smudge-platform",
+ "smudge-test",
 ]
 
 [[package]]

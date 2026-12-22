@@ -129,6 +129,39 @@ An event about the surface that comes while there is none changes nothing. A siz
 
 Each pane keeps the damage of its last three shown frames. A buffer of the age N gets the damage of its last N - 1 frames beside that of the new one. A frame enters this list only once the host said that it reached the screen, and the token that `render_cpu` returned says which frame the host means. A discarded frame hands its damage to the next one.
 
+## The Android window
+
+`smudge-android` provides the window on Android through that contract. It has a Java side of four classes. `SmudgeActivity` loads the app's library and forwards the lifecycle. `SmudgeView` covers the whole window, draws and keeps the time. `Replay` turns a picture into calls on a `Canvas`, and `Native` declares the native methods.
+
+**One thread runs the app.** The app, the driver and the encoder run on Android's UI thread, and Smudge starts no other. Android's render thread turns the recorded canvas into pixels.
+
+**Only Java calls Rust.** A native method does its work, writes what the app wants from Android into a header, and returns. Java then reads the header and carries it out. It asks the choreographer for a frame, sets one delayed message for the next deadline, or finishes the activity. No native method ever calls Java, so no call can find the driver busy with another one.
+
+```text
+ Android               SmudgeView                 Rust                   app
+      │                   │                          │                     │
+      │                   │                          │◄── a timer writes ──│
+      │                   │◄── returns "a frame" ────│                     │
+      │◄─ frame callback ─│                          │                     │
+      │── doFrame ───────►│                          │                     │
+      │                   │── frame(view) ──────────►│── frame() ─────────►│
+      │                   │                          │◄── list and damage ─│
+      │                   │                          │ encodes two streams │
+      │                   │◄── returns "a picture" ──│                     │
+      │                   │ copies the streams       │                     │
+      │◄─── invalidate ───│                          │                     │
+      │── onDraw ────────►│                          │                     │
+      │◄─ canvas calls ───│                          │                     │
+```
+
+The two streams hold integers and floats in memory that Rust owns, reuses and lets grow. They are cells that Rust only writes through shared references, because Java keeps a pointer to them between two calls. Java copies the picture, so it can draw the same one again whenever Android asks. A frame without damage copies nothing and draws nothing. When the view got a new size or density, or shows for the first time, `onDraw` runs a frame first, so a rotation never shows the picture of the old size.
+
+**Another thread** wakes the app through a pair of sockets, whose one end the UI thread's message queue watches. A signal that other native code writes between two calls takes the same way.
+
+**The app outlives its activity.** Android can destroy an activity and create the next one at any time, and it may destroy the old one last. Each view therefore has a number, and a call with any but the highest one changes nothing. The surface exists while the activity is started and its view has a size. People can also open the app twice, in two activities of one process. The app shows in the one that started last, and an older one that starts again takes it over with a new number. Every view keeps its own copy of the last picture that was encoded for it, so it never draws one of another size. The last activity that finishes ends the app before the next one can open, and that one runs `main` again. Android also replaces an activity whose app handles every change of the configuration itself, for example shortly after the phone started, when the system's own resources change.
+
+The module `wire` of the crate describes the methods, the header and every command of the streams.
+
 ## The end of a run
 
 A run ends when the first window closes, unless `RunUntil` says otherwise, when the app calls `window::quit`, or when an error stops it. A broken connection to the window system is such an error. The driver then sends no more requests. It drops the app, whose cleanup runs once, and only then returns the error from `run`.

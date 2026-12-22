@@ -1,0 +1,119 @@
+package dev.smudge;
+
+import android.app.Activity;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Looper;
+import android.os.MessageQueue.OnFileDescriptorEventListener;
+import android.os.ParcelFileDescriptor;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowManager.LayoutParams;
+
+/** The activity of an app, which shows it in one view that covers the whole window. */
+public final class SmudgeActivity extends Activity {
+    /** Readable while the app has work that no call brings. Open as long as the process lives. */
+    private static ParcelFileDescriptor wakes;
+
+    private SmudgeView view;
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        load();
+        coverScreen();
+        view = new SmudgeView(this);
+        setContentView(view);
+        view.create();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        view.started();
+    }
+
+    @Override
+    protected void onPause() {
+        endIfFinishing();
+        super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        endIfFinishing();
+        view.stopped();
+        super.onStop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        view.end(isFinishing());
+        super.onDestroy();
+    }
+
+    /** Ends the app before the next activity can open, which can be before {@link #onDestroy}. */
+    private void endIfFinishing() {
+        if (isFinishing()) {
+            view.end(true);
+        }
+    }
+
+    /** Loads the library that the manifest names, and calls it whenever it has work. */
+    private void load() {
+        if (wakes != null) {
+            return;
+        }
+        try {
+            ActivityInfo info =
+                    getPackageManager()
+                            .getActivityInfo(getComponentName(), PackageManager.GET_META_DATA);
+            System.loadLibrary(info.metaData.getString("android.app.lib_name"));
+        } catch (PackageManager.NameNotFoundException error) {
+            throw new IllegalStateException(error);
+        }
+        int descriptor = Native.wakes();
+        if (descriptor < 0) {
+            throw new IllegalStateException("no other thread could wake the app");
+        }
+        wakes = ParcelFileDescriptor.adoptFd(descriptor);
+        Looper.getMainLooper()
+                .getQueue()
+                .addOnFileDescriptorEventListener(
+                        wakes.getFileDescriptor(),
+                        OnFileDescriptorEventListener.EVENT_INPUT,
+                        (readable, events) -> {
+                            SmudgeView.follow(Native.woke());
+                            return OnFileDescriptorEventListener.EVENT_INPUT;
+                        });
+    }
+
+    /**
+     * Lets the view reach behind the system bars and the camera, and leaves the bars transparent.
+     * Android 15 does so by itself and ignores most of these calls. The decor view comes first,
+     * because the theme replaces what was set before it exists.
+     */
+    @SuppressWarnings("deprecation")
+    private void coverScreen() {
+        Window window = getWindow();
+        View decor = window.getDecorView();
+        window.addFlags(LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        window.setStatusBarColor(Color.TRANSPARENT);
+        window.setNavigationBarColor(Color.TRANSPARENT);
+        window.setStatusBarContrastEnforced(false);
+        window.setNavigationBarContrastEnforced(false);
+        LayoutParams attributes = window.getAttributes();
+        attributes.layoutInDisplayCutoutMode =
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                        ? LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                        : LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        window.setAttributes(attributes);
+        decor.setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+    }
+}

@@ -29,6 +29,7 @@ git_release_draft = true
 changelog_include = [
   "cargo-smudge",
   "smudge-a11y",
+  "smudge-android",
   "smudge-core",
   "smudge-cpu",
   "smudge-devtools",

@@ -1,0 +1,473 @@
+use std::cell::Cell;
+use std::sync::Arc;
+
+use smudge_core::app::FrameOutput;
+use smudge_core::geometry::{Color, Corners, Point, Rect};
+use smudge_core::paint::{DisplayList, ExternalTable, PaintOp};
+use smudge_core::path::{Path, PathPaint};
+use smudge_core::style::Edges;
+
+use super::Encoder;
+use crate::wire;
+
+const RED: Color = Color::rgb(255, 0, 0);
+const RED_ARGB: i32 = 0xffff_0000_u32 as i32;
+const CLEAR: Color = Color::rgba(0, 0, 0, 0);
+
+fn list(build: impl FnOnce(&mut DisplayList)) -> DisplayList {
+    let mut list = DisplayList::new();
+    build(&mut list);
+    list
+}
+
+fn encode(encoder: &mut Encoder, list: &DisplayList, clear_color: Color, scale: f32) {
+    let frame = FrameOutput {
+        list,
+        externals: &ExternalTable::default(),
+        damage: &[],
+        full: true,
+        clear_color,
+        scale,
+    };
+    encoder.encode(&frame, None, (100, 80));
+}
+
+/// The commands and the floats of the picture, as Java reads them.
+fn streams(encoder: &Encoder) -> (Vec<i32>, Vec<f32>) {
+    let ints: Vec<_> = encoder.ints().iter().map(Cell::get).collect();
+    let floats: Vec<_> = encoder.floats().iter().map(Cell::get).collect();
+    (
+        ints[wire::HEADER..ints[wire::INTS] as usize].to_vec(),
+        floats[..ints[wire::FLOATS] as usize].to_vec(),
+    )
+}
+
+/// The streams of a list on a surface of 100 by 80 pixels, without a clear.
+fn drawn(scale: f32, build: impl FnOnce(&mut DisplayList)) -> (Vec<i32>, Vec<f32>) {
+    let mut encoder = Encoder::new();
+    encode(&mut encoder, &list(build), CLEAR, scale);
+    streams(&encoder)
+}
+
+fn fill(x0: f32, y0: f32, x1: f32, y1: f32) -> PaintOp {
+    rounded(Rect::new(x0, y0, x1, y1), Corners::ZERO)
+}
+
+fn rounded(rect: Rect, radius: Corners) -> PaintOp {
+    PaintOp::FillRect {
+        rect,
+        radius,
+        color: RED,
+    }
+}
+
+fn border(rect: Rect, radius: f32, width: f32) -> PaintOp {
+    PaintOp::StrokeRect {
+        rect,
+        radius: Corners::all(radius),
+        width,
+        color: RED,
+    }
+}
+
+fn nothing() -> (Vec<i32>, Vec<f32>) {
+    (Vec::new(), Vec::new())
+}
+
+#[test]
+fn a_fill_keeps_its_edges_at_a_fractional_scale() {
+    let drawn = drawn(2.625, |list| list.push_op(fill(1.0, 2.0, 3.0, 5.0)));
+    let expected = (vec![wire::RECT, RED_ARGB], vec![2.625, 5.25, 7.875, 13.125]);
+    assert_eq!(drawn, expected);
+}
+
+#[test]
+fn the_shape_of_the_corners_chooses_the_command() {
+    let rect = Rect::new(0.0, 0.0, 20.0, 10.0);
+    let equal = drawn(2.0, |list| list.push_op(rounded(rect, Corners::all(3.0))));
+    assert_eq!(
+        equal,
+        (vec![wire::ROUND, RED_ARGB], vec![0.0, 0.0, 40.0, 20.0, 6.0])
+    );
+    let differing = Corners {
+        top_left: 1.0,
+        top_right: 100.0,
+        bottom_right: -4.0,
+        bottom_left: f32::NAN,
+    };
+    let differing = drawn(2.0, |list| list.push_op(rounded(rect, differing)));
+    assert_eq!(
+        differing,
+        (
+            vec![wire::CORNERS, RED_ARGB],
+            vec![0.0, 0.0, 40.0, 20.0, 2.0, 10.0, 0.0, 0.0]
+        ),
+        "a radius ends at half the shorter side, and a wrong one is square"
+    );
+}
+
+#[test]
+fn a_border_lies_inside_its_rectangle() {
+    let rect = Rect::new(0.0, 0.0, 20.0, 20.0);
+    let (ints, floats) = drawn(2.0, |list| list.push_op(border(rect, 5.0, 2.0)));
+    assert_eq!(ints, [wire::RING, RED_ARGB]);
+    assert_eq!(
+        floats,
+        [
+            [0.0, 0.0, 40.0, 40.0],
+            [10.0; 4],
+            [4.0, 4.0, 36.0, 36.0],
+            [6.0; 4],
+            [6.0; 4],
+        ]
+        .concat()
+    );
+}
+
+#[test]
+fn a_corner_between_two_widths_is_an_ellipse_or_square() {
+    let sides = PaintOp::StrokeSides {
+        rect: Rect::new(0.0, 0.0, 40.0, 40.0),
+        radius: Corners::all(8.0),
+        widths: Edges {
+            left: 2.0,
+            top: 4.0,
+            right: 8.0,
+            bottom: f32::NAN,
+        },
+        color: RED,
+    };
+    let (ints, floats) = drawn(1.0, |list| list.push_op(sides));
+    assert_eq!(ints, [wire::RING, RED_ARGB]);
+    assert_eq!(floats[8..12], [2.0, 4.0, 32.0, 40.0]);
+    assert_eq!(floats[12..16], [6.0, 0.0, 0.0, 6.0], "horizontal radii");
+    assert_eq!(floats[16..20], [4.0, 0.0, 0.0, 8.0], "vertical radii");
+}
+
+#[test]
+fn a_wide_side_cuts_the_corners_of_the_other_one_and_keeps_their_centers() {
+    let sides = |left, top, right, bottom| PaintOp::StrokeSides {
+        rect: Rect::new(0.0, 0.0, 100.0, 100.0),
+        radius: Corners::all(40.0),
+        widths: Edges {
+            left,
+            top,
+            right,
+            bottom,
+        },
+        color: RED,
+    };
+    for (widths, whole, across, down, inner) in [
+        (
+            [5.0, 5.0, 84.0, 5.0],
+            [5.0, 5.0, 40.0, 95.0],
+            [35.0, 0.0, 0.0, 35.0],
+            [35.0, 0.0, 0.0, 35.0],
+            [5.0, 5.0, 16.0, 95.0],
+        ),
+        (
+            [10.0, 90.0, 10.0, 0.0],
+            [10.0, 60.0, 90.0, 100.0],
+            [0.0, 0.0, 30.0, 30.0],
+            [0.0, 0.0, 40.0, 40.0],
+            [10.0, 90.0, 90.0, 100.0],
+        ),
+    ] {
+        let [left, top, right, bottom] = widths;
+        let (ints, floats) = drawn(1.0, |list| list.push_op(sides(left, top, right, bottom)));
+        assert_eq!(ints, [wire::RING_CUT, RED_ARGB], "{widths:?}");
+        assert_eq!(floats[8..], [whole, across, down, inner].concat());
+    }
+}
+
+#[test]
+fn a_border_without_an_inside_fills_and_one_without_a_width_is_gone() {
+    let rect = Rect::new(0.0, 0.0, 20.0, 20.0);
+    let wide = drawn(1.0, |list| list.push_op(border(rect, 0.0, 10.0)));
+    assert_eq!(
+        wide,
+        (vec![wire::RECT, RED_ARGB], vec![0.0, 0.0, 20.0, 20.0])
+    );
+    for width in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        let none = drawn(1.0, |list| list.push_op(border(rect, 0.0, width)));
+        assert_eq!(none, nothing(), "a width of {width}");
+    }
+}
+
+#[test]
+fn an_operation_that_shows_nothing_writes_nothing() {
+    let transparent = PaintOp::FillRect {
+        rect: Rect::new(0.0, 0.0, 10.0, 10.0),
+        radius: Corners::ZERO,
+        color: CLEAR,
+    };
+    let hidden = [
+        transparent,
+        fill(5.0, 5.0, 5.0, 9.0),
+        fill(9.0, 5.0, 5.0, 9.0),
+        fill(0.0, f32::NAN, 5.0, 9.0),
+        fill(0.0, 0.0, f32::INFINITY, 9.0),
+        fill(200.0, 0.0, 210.0, 9.0),
+    ];
+    for op in hidden {
+        let text = format!("{op:?}");
+        assert_eq!(drawn(1.0, |list| list.push_op(op)), nothing(), "{text}");
+    }
+    assert_eq!(
+        drawn(f32::NAN, |list| list.push_op(fill(0.0, 0.0, 5.0, 5.0))),
+        nothing()
+    );
+}
+
+#[test]
+fn offsets_add_up_and_end() {
+    let (_, floats) = drawn(2.0, |list| {
+        list.push_offset(Point { x: 1.0, y: 2.0 });
+        list.push_offset(Point { x: 10.0, y: 0.5 });
+        list.push_op(fill(0.0, 0.0, 1.0, 1.0));
+        list.pop_offset();
+        list.push_op(fill(0.0, 0.0, 1.0, 1.0));
+        list.pop_offset();
+        list.push_op(fill(0.0, 0.0, 1.0, 1.0));
+    });
+    assert_eq!(
+        floats,
+        [
+            [22.0, 5.0, 24.0, 7.0],
+            [2.0, 4.0, 4.0, 6.0],
+            [0.0, 0.0, 2.0, 2.0]
+        ]
+        .concat()
+    );
+}
+
+#[test]
+fn a_clip_names_what_its_edges_need() {
+    let whole = Rect::new(2.0, 2.0, 20.0, 20.0);
+    let inside = |clip: fn(&mut DisplayList, Rect), rect| {
+        drawn(1.0, |list| {
+            clip(list, rect);
+            list.push_op(fill(0.0, 0.0, 50.0, 50.0));
+            list.pop_clip();
+        })
+    };
+    let straight = |list: &mut DisplayList, rect| list.push_clip(rect);
+    let round = |list: &mut DisplayList, rect| list.push_rounded_clip(rect, Corners::all(4.0));
+    let part = Rect::new(2.5, 2.0, 20.0, 20.0);
+    let (ints, floats) = inside(straight, whole);
+    assert_eq!(ints, [wire::CLIP, wire::RECT, RED_ARGB, wire::RESTORE]);
+    assert_eq!(floats[..4], [2.0, 2.0, 20.0, 20.0]);
+    let (ints, floats) = inside(straight, part);
+    assert_eq!(ints[0], wire::CLIP_PART);
+    assert_eq!(floats[..4], [2.5, 2.0, 20.0, 20.0]);
+    let (ints, floats) = inside(round, whole);
+    assert_eq!(ints[0], wire::CLIP_CORNERS);
+    assert_eq!(floats[..8], [2.0, 2.0, 20.0, 20.0, 4.0, 4.0, 4.0, 4.0]);
+}
+
+#[test]
+fn a_clip_without_area_hides_everything_inside() {
+    for rect in [
+        Rect::new(5.0, 5.0, 5.0, 20.0),
+        Rect::new(0.0, 0.0, f32::NAN, 20.0),
+        Rect::new(300.0, 0.0, 400.0, 20.0),
+    ] {
+        let drawn = drawn(1.0, |list| {
+            list.push_clip(rect);
+            list.push_group(0.5);
+            list.push_clip(Rect::new(0.0, 0.0, 50.0, 50.0));
+            list.push_op(fill(0.0, 0.0, 50.0, 50.0));
+            list.pop_clip();
+            list.pop_group();
+            list.pop_clip();
+        });
+        assert_eq!(drawn, nothing(), "{rect:?}");
+    }
+}
+
+#[test]
+fn a_scope_that_draws_nothing_leaves_no_trace() {
+    let (ints, floats) = drawn(1.0, |list| {
+        list.push_op(fill(0.0, 0.0, 5.0, 5.0));
+        list.push_clip(Rect::new(0.0, 0.0, 10.0, 10.0));
+        list.push_group(0.5);
+        list.push_op(fill(20.0, 20.0, 30.0, 30.0));
+        list.pop_group();
+        list.pop_clip();
+        list.push_op(fill(0.0, 0.0, 6.0, 6.0));
+    });
+    assert_eq!(ints, [wire::RECT, RED_ARGB, wire::RECT, RED_ARGB]);
+    assert_eq!(floats, [0.0, 0.0, 5.0, 5.0, 0.0, 0.0, 6.0, 6.0]);
+}
+
+#[test]
+fn a_group_is_as_large_as_what_it_shows() {
+    let (ints, floats) = drawn(1.0, |list| {
+        list.push_group(0.5);
+        list.push_op(fill(10.5, 10.0, 20.0, 20.0));
+        list.push_clip(Rect::new(0.0, 0.0, 30.0, 25.0));
+        list.push_op(fill(15.0, 15.0, 90.0, 90.0));
+        list.pop_clip();
+        list.pop_group();
+    });
+    assert_eq!(
+        ints,
+        [
+            wire::GROUP,
+            128,
+            wire::RECT,
+            RED_ARGB,
+            wire::CLIP,
+            wire::RECT,
+            RED_ARGB,
+            wire::RESTORE,
+            wire::RESTORE,
+        ]
+    );
+    assert_eq!(floats[..4], [10.0, 10.0, 30.0, 25.0]);
+}
+
+#[test]
+fn the_opacity_decides_whether_a_group_needs_a_layer() {
+    let group = |opacity| {
+        drawn(1.0, |list| {
+            list.push_group(opacity);
+            list.push_op(fill(0.0, 0.0, 5.0, 5.0));
+            list.pop_group();
+        })
+        .0
+    };
+    let bare = vec![wire::RECT, RED_ARGB];
+    assert_eq!(group(1.0), bare);
+    assert_eq!(group(7.0), bare);
+    assert_eq!(group(f32::NAN), bare);
+    assert_eq!(group(0.0), []);
+    assert_eq!(group(-1.0), []);
+    assert_eq!(group(0.001), []);
+}
+
+#[test]
+fn deep_scopes_all_end_even_when_the_list_does_not_end_them() {
+    let depth = 5000;
+    let (ints, _) = drawn(1.0, |list| {
+        for level in 0..depth {
+            if level % 2 == 0 {
+                list.push_clip(Rect::new(0.0, 0.0, 50.0, 50.0));
+            } else {
+                list.push_group(0.5);
+            }
+        }
+        list.push_op(fill(0.0, 0.0, 5.0, 5.0));
+    });
+    let ends = ints.iter().rev().take_while(|int| **int == wire::RESTORE);
+    assert_eq!(ends.count(), depth);
+}
+
+#[test]
+fn ends_without_a_beginning_change_nothing() {
+    let drawn = drawn(1.0, |list| {
+        list.pop_clip();
+        list.pop_group();
+        list.pop_offset();
+        list.push_op(fill(0.0, 0.0, 5.0, 5.0));
+    });
+    assert_eq!(
+        drawn,
+        (vec![wire::RECT, RED_ARGB], vec![0.0, 0.0, 5.0, 5.0])
+    );
+}
+
+#[test]
+fn the_overlay_follows_the_app_on_the_same_surface() {
+    let below = list(|list| {
+        list.push_offset(Point { x: 50.0, y: 0.0 });
+        list.push_op(fill(0.0, 0.0, 5.0, 5.0));
+    });
+    let above = list(|list| list.push_op(fill(0.0, 0.0, 6.0, 6.0)));
+    let externals = ExternalTable::default();
+    let frame = |list, clear_color| FrameOutput {
+        list,
+        externals: &externals,
+        damage: &[],
+        full: true,
+        clear_color,
+        scale: 1.0,
+    };
+    let mut encoder = Encoder::new();
+    let over = frame(&above, CLEAR);
+    encoder.encode(&frame(&below, Color::rgb(1, 2, 3)), Some(&over), (100, 80));
+    let (ints, floats) = streams(&encoder);
+    assert_eq!(
+        ints,
+        [
+            wire::CLEAR,
+            0xff01_0203_u32 as i32,
+            wire::RECT,
+            RED_ARGB,
+            wire::RECT,
+            RED_ARGB
+        ]
+    );
+    assert_eq!(floats[4..], [0.0, 0.0, 6.0, 6.0]);
+    assert_eq!(
+        encoder.ints()[wire::WIDTH..=wire::HEIGHT],
+        [100, 80].map(Cell::new)
+    );
+}
+
+#[test]
+fn what_is_not_drawn_yet_counts_where_it_would_show() {
+    let path = |x| {
+        PaintOp::Path(Arc::new(PathPaint::filled(
+            Path::polygon([
+                Point { x, y: 0.0 },
+                Point {
+                    x: x + 10.0,
+                    y: 0.0,
+                },
+                Point { x, y: 10.0 },
+            ]),
+            RED,
+        )))
+    };
+    let mut encoder = Encoder::new();
+    let ops = list(|list| {
+        list.push_op(path(0.0));
+        list.push_op(path(500.0));
+        list.push_op(PaintOp::Shadow {
+            rect: Rect::new(0.0, 0.0, 10.0, 10.0),
+            radius: 0.0,
+            blur: 4.0,
+            color: RED,
+        });
+    });
+    encode(&mut encoder, &ops, CLEAR, 1.0);
+    assert_eq!(encoder.skipped(), 2);
+    assert_eq!(streams(&encoder), nothing());
+    encode(&mut encoder, &DisplayList::new(), CLEAR, 1.0);
+    assert_eq!(encoder.skipped(), 0);
+}
+
+#[test]
+fn a_picture_larger_than_the_memory_arrives_whole() {
+    let mut encoder = Encoder::new();
+    let first = encoder.memory();
+    let (ints, floats) = (encoder.ints().len(), encoder.floats().len());
+    let count = ints.max(floats) * 3;
+    let many = list(|list| {
+        for index in 0..count {
+            list.push_op(fill(0.0, 0.0, 1.0 + (index % 90) as f32, 5.0));
+        }
+    });
+    encode(&mut encoder, &many, CLEAR, 1.0);
+    assert_ne!(encoder.memory(), first, "Java learns that the memory moved");
+    let (ints, floats) = streams(&encoder);
+    assert_eq!(ints, [wire::RECT, RED_ARGB].repeat(count));
+    let widths = floats.chunks(4).map(|edges| edges[2]);
+    assert!(widths.eq((0..count).map(|index| 1.0 + (index % 90) as f32)));
+
+    let grown = encoder.memory();
+    encode(&mut encoder, &many, CLEAR, 1.0);
+    encode(&mut encoder, &DisplayList::new(), CLEAR, 1.0);
+    assert_eq!(encoder.memory(), grown, "the memory stays where it is");
+}

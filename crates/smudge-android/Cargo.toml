@@ -1,0 +1,25 @@
+[package]
+name = "smudge-android"
+description = "The Android window of the Smudge GUI library, drawn through the hardware canvas"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys = "0.4.1"
+smudge-core = { version = "0.6.0", path = "../smudge-core" }
+smudge-platform = { version = "0.6.0", path = "../smudge-platform", default-features = false }
+
+[dev-dependencies]
+smudge-core = { path = "../smudge-core" }
+smudge-platform = { path = "../smudge-platform", default-features = false }
+smudge-test = { path = "../smudge-test" }
+
+[package.metadata.docs.rs]
+default-target = "aarch64-linux-android"
+targets = ["aarch64-linux-android"]

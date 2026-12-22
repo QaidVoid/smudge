@@ -1,0 +1,111 @@
+//! Shapes at fixed places, a marker in each corner, and a bar that grows each
+//! second. `check/Check.java` knows the same places and colors, and compares
+//! them with what an Android device shows.
+#![forbid(unsafe_code)]
+
+use std::time::Duration;
+
+use smudge::core::style::{Edges, Length};
+use smudge::core::timer;
+use smudge::prelude::*;
+
+smudge::android_main!(main);
+
+/// Opens the app.
+///
+/// # Errors
+///
+/// Returns the error that kept the app from starting.
+pub fn main() -> Result<(), PlatformError> {
+    let window = WindowAttributes::new()
+        .title("Shapes")
+        .size(Size::new(320.0, 320.0))
+        .clear_color(Color::rgb(24, 28, 36));
+    let options = WindowOptions::from(window);
+    run(options, shapes)
+}
+
+/// A rectangle of one color.
+fn shape(x: f32, y: f32, width: f32, height: f32, color: Color) -> Element<Panel> {
+    panel()
+        .absolute()
+        .inset(Edges {
+            left: px(x),
+            top: px(y),
+            right: Length::Auto,
+            bottom: Length::Auto,
+        })
+        .width(px(width))
+        .height(px(height))
+        .background(color)
+}
+
+/// A marker in the corner whose two edges are zero.
+fn marker(edges: [Length; 4], color: Color) -> impl IntoElement + 'static {
+    let [left, top, right, bottom] = edges;
+    panel()
+        .absolute()
+        .inset(Edges {
+            left,
+            top,
+            right,
+            bottom,
+        })
+        .width(px(12.0))
+        .height(px(12.0))
+        .background(color)
+}
+
+fn shapes() -> impl IntoElement + 'static {
+    let count = RwSignal::new(1);
+    let ticks = count.clone();
+    timer::every(Duration::from_secs(1), move || {
+        ticks.update(|count| *count += 1);
+    })
+    .detach();
+    let red = Color::rgb(220, 50, 40);
+    let blue = Color::rgb(40, 90, 220);
+    let yellow = Color::rgb(240, 200, 40);
+    let green = Color::rgb(40, 160, 80);
+    let violet = Color::rgb(150, 70, 200);
+    let white = Color::rgb(255, 255, 255);
+    let zero = || px(0.0);
+    panel()
+        .width(pct(100.0))
+        .height(pct(100.0))
+        .child(shape(40.0, 40.0, 100.0, 60.0, red))
+        .child(shape(100.0, 70.0, 80.0, 60.0, blue))
+        .child(
+            shape(40.0, 150.0, 100.0, 80.0, green)
+                .corner_radius(16.0)
+                .border(8.0)
+                .border_color(yellow),
+        )
+        .child(
+            shape(260.0, 150.0, 100.0, 100.0, Color::rgb(24, 28, 36))
+                .corner_radius(40.0)
+                .border_edges(Edges {
+                    left: 5.0,
+                    top: 5.0,
+                    right: 84.0,
+                    bottom: 5.0,
+                })
+                .border_color(red),
+        )
+        .child(
+            shape(160.0, 150.0, 80.0, 80.0, blue)
+                .corner_radius(24.0)
+                .clip(true)
+                .child(shape(-10.0, -10.0, 60.0, 100.0, violet)),
+        )
+        .child(
+            shape(200.0, 40.0, 40.0, 40.0, white)
+                .opacity(0.5)
+                .child(shape(10.0, 10.0, 20.0, 20.0, red)),
+        )
+        .child(shape(40.0, 250.0, 0.0, 16.0, yellow).width(move || px(2.0 * count.get() as f32)))
+        .child(marker([zero(), zero(), Length::Auto, Length::Auto], red))
+        .child(marker([Length::Auto, zero(), zero(), Length::Auto], green))
+        .child(marker([Length::Auto, Length::Auto, zero(), zero()], blue))
+        .child(marker([zero(), Length::Auto, Length::Auto, zero()], yellow))
+}

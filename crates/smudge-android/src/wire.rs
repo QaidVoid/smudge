@@ -1,0 +1,119 @@
+//! What crosses the boundary between Java and Rust.
+//!
+//! Only Java calls Rust, always on Android's UI thread, through the class
+//! `dev.smudge.Native`. A call returns after its work is done and never calls
+//! back. What the app wants from Android waits in the header of the integer
+//! stream, and `SmudgeView.java` carries it out after the call returned, so
+//! no call can meet a driver that still runs another one.
+//!
+//! # The methods
+//!
+//! | Method | Takes | Does |
+//! | --- | --- | --- |
+//! | `wakes` | nothing | Returns a file descriptor that Java then owns. It becomes readable when the app has work that no other call brings, mostly from another thread |
+//! | `create` | view, width, height, density | The app shows in this view from now on. The first one starts the app |
+//! | `started` | view | The activity of the view is on the screen |
+//! | `resized` | view, width, height, density | The view has this size in pixels, and this number of pixels per logical pixel |
+//! | `frame` | view | The display refreshes. Draws a frame if the app asked for one |
+//! | `woke` | nothing | The descriptor became readable, or [`WAIT`] has passed |
+//! | `stopped` | view | The activity left the screen |
+//! | `destroyed` | view, finishing | The activity of the view ended. The app ends too when it finished, unless another view shows the app |
+//! | `ints`, `floats` | nothing | Return the memory of a stream as a direct buffer |
+//!
+//! The view that shows the app has the highest number. A call with any other
+//! number changes nothing, because Android can destroy an activity after it
+//! created the next one. An older view that shows again comes with a new
+//! number through `create`. A size is zero until the view has one.
+//!
+//! `create`, `started`, `resized`, `frame`, `woke`, `stopped` and `destroyed`
+//! return the number of the streams' memory, which starts at one and changes
+//! when a stream outgrew its memory. The buffers Java got before then point
+//! to freed memory, so it calls `ints` and `floats` again before it reads.
+//!
+//! # The streams
+//!
+//! Both streams are in the machine's byte order. They hold the last picture
+//! until the next one replaces it, and Java copies them when
+//! [`PICTURE`] says so. The integer stream begins with [`HEADER`] integers,
+//! whose places are the constants from [`INTS`] to [`WAIT`]. Every call
+//! writes [`REQUESTS`] and [`WAIT`] anew. The commands follow. Each is one of
+//! the constants from [`CLEAR`] on, then its integers, while its floats are
+//! the next ones of the float stream.
+//!
+//! Lengths are physical pixels from the top left corner of the view. Four
+//! edges are the left, the top, the right and the bottom one. Four radii go
+//! around the shape from its top left corner. A color is `0xAARRGGBB` with
+//! straight alpha. Every number is finite, and every clip and group ends with
+//! a [`RESTORE`].
+
+use std::ffi::CStr;
+
+/// The native methods, by name and signature.
+pub(crate) const METHODS: [(&CStr, &CStr); 10] = [
+    (c"wakes", c"()I"),
+    (c"create", c"(IIIF)I"),
+    (c"started", c"(I)I"),
+    (c"resized", c"(IIIF)I"),
+    (c"frame", c"(I)I"),
+    (c"woke", c"()I"),
+    (c"stopped", c"(I)I"),
+    (c"destroyed", c"(IZ)I"),
+    (c"ints", c"()Ljava/nio/ByteBuffer;"),
+    (c"floats", c"()Ljava/nio/ByteBuffer;"),
+];
+
+/// Where the length of the integer stream is, with its header.
+pub(crate) const INTS: usize = 0;
+/// Where the length of the float stream is.
+pub(crate) const FLOATS: usize = 1;
+/// Where the width is that the picture was drawn for.
+pub(crate) const WIDTH: usize = 2;
+/// Where the height is that the picture was drawn for.
+pub(crate) const HEIGHT: usize = 3;
+/// Where the requests are: [`FRAME`], [`PICTURE`] and [`FINISH`], added up.
+pub(crate) const REQUESTS: usize = 4;
+/// Where the time is after which to call `woke`, in milliseconds, or -1 to
+/// wait for another thread.
+pub(crate) const WAIT: usize = 5;
+/// How many integers come before the commands.
+pub(crate) const HEADER: usize = 6;
+
+/// Call `frame` at the next refresh of the display.
+pub(crate) const FRAME: i32 = 1;
+/// The streams hold a new picture.
+pub(crate) const PICTURE: i32 = 2;
+/// The app has ended, so finish the activity.
+pub(crate) const FINISH: i32 = 4;
+
+/// Fills the view. Integers: the color.
+pub(crate) const CLEAR: i32 = 1;
+/// Fills a rectangle. Integers: the color. Floats: four edges.
+pub(crate) const RECT: i32 = 2;
+/// Fills a rectangle with equal corners. Integers: the color. Floats: four
+/// edges and one radius.
+pub(crate) const ROUND: i32 = 3;
+/// Fills a rectangle whose corners differ. Integers: the color. Floats: four
+/// edges and four radii.
+pub(crate) const CORNERS: i32 = 4;
+/// Fills what lies between two rounded rectangles. Integers: the color.
+/// Floats: the outer four edges and four radii, the inner four edges, then
+/// four horizontal and four vertical inner radii.
+pub(crate) const RING: i32 = 5;
+/// Clips to whole pixels until the matching [`RESTORE`]. Floats: four edges.
+pub(crate) const CLIP: i32 = 6;
+/// Clips to edges inside pixels, which show in part. Floats: four edges.
+pub(crate) const CLIP_PART: i32 = 7;
+/// Clips to a rounded rectangle. Floats: four edges and four radii.
+pub(crate) const CLIP_CORNERS: i32 = 8;
+/// Draws what follows as one layer until the matching [`RESTORE`]. Integers:
+/// its alpha from 1 to 254. Floats: the four edges of its bounds.
+pub(crate) const GROUP: i32 = 9;
+/// Ends the innermost clip or group.
+pub(crate) const RESTORE: i32 = 10;
+/// Fills like [`RING`], where only a part of the inner rounded rectangle is
+/// open. Floats: those of a [`RING`], then the four edges of that part.
+pub(crate) const RING_CUT: i32 = 11;
+
+#[cfg(test)]
+#[path = "wire_tests.rs"]
+mod tests;

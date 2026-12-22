@@ -1,0 +1,226 @@
+//! The native methods, and every use of unsafe code in this crate.
+//!
+//! The [`wire`] module describes the methods. Android's UI thread runs all of
+//! them, which is also the thread that loads the library.
+
+use std::cell::RefCell;
+use std::ffi::{CString, c_char, c_int, c_void};
+use std::fmt::Display;
+use std::os::fd::IntoRawFd;
+use std::ptr;
+
+use jni_sys::{
+    JNI_ERR, JNI_OK, JNI_VERSION_1_6, JNIEnv, JNINativeMethod, JavaVM, jboolean, jclass, jfloat,
+    jint, jlong, jobject,
+};
+
+use crate::host::Host;
+use crate::wire;
+
+/// Android's priority of an error in the log.
+const ERROR: c_int = 6;
+
+#[link(name = "log")]
+unsafe extern "C" {
+    fn __android_log_write(priority: c_int, tag: *const c_char, text: *const c_char) -> c_int;
+}
+
+thread_local! {
+    static HOST: RefCell<Option<Host>> = const { RefCell::new(None) };
+}
+
+/// Exports what Android calls when it loads the app's library, so the
+/// activity can run `main`.
+///
+/// Write `smudge::android_main!(main);` once in the `src/lib.rs` of an app. It
+/// takes a function without arguments that returns a [`Result`], whose error
+/// it writes to Android's log. The function starts the app through one of the
+/// `run` functions, which hand it over and return at once.
+#[macro_export]
+macro_rules! android_main {
+    ($main:path) => {
+        const _: () = {
+            #[unsafe(no_mangle)]
+            extern "system" fn JNI_OnLoad(
+                vm: *mut ::core::ffi::c_void,
+                _: *mut ::core::ffi::c_void,
+            ) -> i32 {
+                // SAFETY: Android passes the virtual machine of the process,
+                // on the thread that loads the library.
+                unsafe { $crate::load(vm, || $main()) }
+            }
+        };
+    };
+}
+
+/// Registers the native methods and remembers `main` for the first view.
+/// Returns the version of the interface it needs, or that it failed.
+///
+/// # Safety
+///
+/// `vm` is the machine that `JNI_OnLoad` got, and this runs inside it.
+pub unsafe fn load<E: Display>(
+    vm: *mut c_void,
+    main: impl Fn() -> Result<(), E> + 'static,
+) -> jint {
+    std::panic::set_hook(Box::new(|panic| log(&panic.to_string())));
+    let host = Host::new(
+        move || {
+            if let Err(error) = main() {
+                log(&format!("main failed: {error}"));
+            }
+        },
+        log,
+    );
+    match host {
+        Ok(host) => HOST.set(Some(host)),
+        Err(error) => {
+            log(&format!("the app could not get a pair of sockets: {error}"));
+            return JNI_ERR;
+        }
+    }
+    let functions: [*mut c_void; wire::METHODS.len()] = [
+        wakes as *mut c_void,
+        create as *mut c_void,
+        started as *mut c_void,
+        resized as *mut c_void,
+        frame as *mut c_void,
+        woke as *mut c_void,
+        stopped as *mut c_void,
+        destroyed as *mut c_void,
+        ints as *mut c_void,
+        floats as *mut c_void,
+    ];
+    let mut methods = wire::METHODS.map(|(name, signature)| JNINativeMethod {
+        name: name.as_ptr().cast_mut(),
+        signature: signature.as_ptr().cast_mut(),
+        fnPtr: ptr::null_mut(),
+    });
+    for (method, function) in methods.iter_mut().zip(functions) {
+        method.fnPtr = function;
+    }
+    let vm: *mut JavaVM = vm.cast();
+    let mut env: *mut c_void = ptr::null_mut();
+    // SAFETY: the caller passes the live machine, and `env` is valid for the
+    // pointer the call writes.
+    let found = unsafe { ((**vm).v1_2.GetEnv)(vm, &raw mut env, JNI_VERSION_1_6) };
+    if found != JNI_OK {
+        return found;
+    }
+    let env: *mut JNIEnv = env.cast();
+    // SAFETY: `env` belongs to this thread, and the name ends with a zero.
+    let class = unsafe { ((**env).v1_1.FindClass)(env, c"dev/smudge/Native".as_ptr()) };
+    if class.is_null() {
+        return JNI_ERR;
+    }
+    // SAFETY: the class is live, the texts live for the whole process, and
+    // each function has the parameters and the result that its signature in
+    // the table names.
+    let registered = unsafe {
+        ((**env).v1_1.RegisterNatives)(env, class, methods.as_ptr(), methods.len() as jint)
+    };
+    if registered == JNI_OK {
+        JNI_VERSION_1_6
+    } else {
+        registered
+    }
+}
+
+/// Writes `text` to Android's log as an error of the tag `smudge`.
+fn log(text: &str) {
+    let text = CString::new(text.replace('\0', " ")).unwrap_or_default();
+    // SAFETY: both texts end with a zero and live until the call returns.
+    unsafe { __android_log_write(ERROR, c"smudge".as_ptr(), text.as_ptr()) };
+}
+
+/// Runs `call` with the host of this thread.
+///
+/// # Panics
+///
+/// Panics on a thread that did not load the library, and inside another call.
+fn with<R>(call: impl FnOnce(&mut Host) -> R) -> R {
+    HOST.with_borrow_mut(|host| {
+        call(
+            host.as_mut()
+                .expect("the UI thread loads the library before it calls it"),
+        )
+    })
+}
+
+extern "system" fn wakes(_: *mut JNIEnv, _: jclass) -> jint {
+    match with(|host| host.wakes()) {
+        Ok(descriptor) => descriptor.into_raw_fd(),
+        Err(error) => {
+            log(&format!("no other thread can wake the app: {error}"));
+            -1
+        }
+    }
+}
+
+extern "system" fn create(
+    _: *mut JNIEnv,
+    _: jclass,
+    view: jint,
+    width: jint,
+    height: jint,
+    density: jfloat,
+) -> jint {
+    with(|host| host.create(view, width, height, density))
+}
+
+extern "system" fn started(_: *mut JNIEnv, _: jclass, view: jint) -> jint {
+    with(|host| host.started(view))
+}
+
+extern "system" fn resized(
+    _: *mut JNIEnv,
+    _: jclass,
+    view: jint,
+    width: jint,
+    height: jint,
+    density: jfloat,
+) -> jint {
+    with(|host| host.resized(view, width, height, density))
+}
+
+extern "system" fn frame(_: *mut JNIEnv, _: jclass, view: jint) -> jint {
+    with(|host| host.frame(view))
+}
+
+extern "system" fn woke(_: *mut JNIEnv, _: jclass) -> jint {
+    with(Host::woke)
+}
+
+extern "system" fn stopped(_: *mut JNIEnv, _: jclass, view: jint) -> jint {
+    with(|host| host.stopped(view))
+}
+
+extern "system" fn destroyed(_: *mut JNIEnv, _: jclass, view: jint, finishing: jboolean) -> jint {
+    with(|host| host.destroyed(view, finishing))
+}
+
+extern "system" fn ints(env: *mut JNIEnv, _: jclass) -> jobject {
+    let (data, len) = with(|host| host.ints());
+    // SAFETY: Java passes the environment of this thread. The memory is
+    // initialized, and it stays until a call returns another number, after
+    // which Java drops the buffer unread. Java never writes to it, and Rust
+    // writes to it only through cells, which keeps the pointer valid.
+    unsafe { buffer(env, data.cast_mut().cast(), len * size_of::<i32>()) }
+}
+
+extern "system" fn floats(env: *mut JNIEnv, _: jclass) -> jobject {
+    let (data, len) = with(|host| host.floats());
+    // SAFETY: as for `ints`.
+    unsafe { buffer(env, data.cast_mut().cast(), len * size_of::<f32>()) }
+}
+
+/// Returns a direct buffer over `len` bytes at `data`.
+///
+/// # Safety
+///
+/// `env` belongs to this thread, and the bytes are initialized and stay for
+/// as long as Java reads the buffer.
+unsafe fn buffer(env: *mut JNIEnv, data: *mut c_void, len: usize) -> jobject {
+    // SAFETY: the caller keeps the promise above.
+    unsafe { ((**env).v1_4.NewDirectByteBuffer)(env, data, len as jlong) }
+}

@@ -140,8 +140,8 @@ pub use smudge_widgets::{
 };
 
 #[cfg(feature = "window")]
+pub use crate::window::{run, run_view, run_view_with, run_with};
+#[cfg(feature = "window")]
 pub use smudge_platform::{
     PlatformError, PresentStats, PresentStatsHandle, RendererChoice, RunUntil, WindowOptions,
 };
-#[cfg(all(feature = "window", not(target_os = "android")))]
-pub use smudge_platform::{run, run_view, run_view_with, run_with};

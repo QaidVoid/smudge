@@ -1,0 +1,42 @@
+#!/bin/sh
+# Builds the app and Check.java, installs both on one device and prints what
+# the check found. Usage: run.sh SERIAL [--release]. The tools come from
+# ANDROID_HOME and JAVA_HOME, as for `cargo smudge android build`. It turns
+# the screen, so it is meant for an emulator.
+set -eu
+serial="$1"
+shift
+here="$(cd "$(dirname "$0")" && pwd)"
+root="$(cd "$here/../../../.." && pwd)"
+target="${CARGO_TARGET_DIR:-$root/target}/consumers"
+tools="$(printf '%s\n' "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+platform="$ANDROID_HOME/platforms/android-36/android.jar"
+adb="$ANDROID_HOME/platform-tools/adb"
+data="${XDG_DATA_HOME:-$HOME/.local/share}"
+profile=debug
+[ "${1:-}" = --release ] && profile=release
+case "$("$adb" -s "$serial" shell getprop ro.product.cpu.abi | tr -d '\r')" in
+    x86_64) abi=x86_64 ;;
+    *) abi=arm64-v8a ;;
+esac
+
+cargo build -q --manifest-path "$root/Cargo.toml" -p cargo-smudge
+cp "$root/Cargo.lock" "$here/../Cargo.lock"
+( cd "$here/.." && CARGO_TARGET_DIR="$target" "${CARGO_TARGET_DIR:-$root/target}/debug/cargo-smudge" smudge android build --target "$abi" "$@" )
+
+work="$target/android-check"
+rm -rf "$work"
+mkdir -p "$work/classes"
+"$tools/aapt2" link -o "$work/raw.apk" -I "$platform" --manifest "$here/AndroidManifest.xml"
+"$JAVA_HOME/bin/javac" --release 17 -Xlint:all -Werror -cp "$platform" -d "$work/classes" "$here/Check.java"
+find "$work/classes" -name '*.class' -exec "$JAVA_HOME/bin/java" -cp "$tools/lib/d8.jar" com.android.tools.r8.D8 --min-api 29 --lib "$platform" --output "$work" {} +
+"$JAVA_HOME/bin/jar" --update --no-manifest --file "$work/raw.apk" -C "$work" classes.dex
+"$tools/zipalign" -f 4 "$work/raw.apk" "$work/aligned.apk"
+"$JAVA_HOME/bin/java" -jar "$tools/lib/apksigner.jar" sign --ks "$data/cargo-smudge/debug.keystore" --ks-pass pass:android --out "$work/check.apk" "$work/aligned.apk"
+
+"$adb" -s "$serial" install -r "$target/android/$profile/consumer-android-app.apk" >/dev/null
+"$adb" -s "$serial" install -r "$work/check.apk" >/dev/null
+"$adb" -s "$serial" logcat -c
+"$adb" -s "$serial" shell am instrument -w dev.smudge.consumer.check/.Check | tee "$work/result"
+"$adb" -s "$serial" logcat -d -s smudge-check:V smudge:V AndroidRuntime:E
+grep -q 'result=PASSED' "$work/result"

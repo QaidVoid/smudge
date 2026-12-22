@@ -7,11 +7,12 @@
 # text, the app's own fonts alone draw text and build on wasm, a headless
 # build needs no window, every configuration the small-binary guide
 # documents builds on native, the bundled-font and app-font ones build on
-# wasm, wasm with system fonts alone fails, and a build with no font source
-# fails instead of drawing no text. One builds and matches every pointer
-# event as an application crate does. Another is a small Wayland compositor
-# that draws its title bars through the `embed` feature. It needs the pixman
-# and xkbcommon development files and is skipped without them, except in CI.
+# wasm, wasm with system fonts alone fails, an app that forbids unsafe code
+# checks for Android, and a build with no font source fails instead of
+# drawing no text. One builds and matches every pointer event as an
+# application crate does. Another is a small Wayland compositor that draws
+# its title bars through the `embed` feature. It needs the pixman and
+# xkbcommon development files and is skipped without them, except in CI.
 # The check also reads the IR of generic reactive and text code compiled in an
 # application crate, which must reach the runtime and the text system through
 # calls into the core and the text crate and never address their thread-
@@ -122,6 +123,9 @@ echo 'consumer: the wasm font rule'
 ( cd headless && cargo check -q --target wasm32-unknown-unknown )
 check_headless wasm32-unknown-unknown --target wasm32-unknown-unknown
 expect_fail 'guide-app on wasm with system fonts only' sh -c 'cd guide-app && cargo check -q --target wasm32-unknown-unknown --no-default-features --features system-fonts'
+
+echo 'consumer: an app without unsafe code checks for Android and native'
+( cd android-app && RUSTFLAGS="-D warnings" cargo check -q --target aarch64-linux-android && cargo check -q )
 
 echo 'consumer: application code reaches the runtime and the text system through calls'
 for profile in dev release; do

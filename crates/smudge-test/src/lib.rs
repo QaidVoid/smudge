@@ -21,7 +21,10 @@
 //! `<test name>` is the name of the thread that compares, which the standard
 //! test runner names after the test.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
+
+#[expect(unsafe_code, reason = "a global allocator is an unsafe trait")]
+pub mod allocations;
 
 use std::cell::Cell;
 use std::fmt::Write as _;

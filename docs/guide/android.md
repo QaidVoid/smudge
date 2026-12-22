@@ -2,7 +2,15 @@
 
 <p class="lead"><code>cargo smudge android build</code> packs an app into an APK with the tools of the Android SDK. There is no Gradle project, no Java file and no manifest to keep.</p>
 
-Android support is not finished. The command builds, packs and signs an app that depends on `smudge-android`, the crate that holds the activity, and that crate is not released yet. App bundles for Google Play, icons and permissions are not there either.
+Android support is not finished. An app opens, draws, and keeps its state while the phone turns or another app is in front. This does not work yet:
+
+- Text, images, paths and shadows are not drawn. Fills, borders, corners, clips and opacity are.
+- Touch, the keyboard, the back gesture and the clipboard do not reach the app.
+- Nothing tells the app how much room the status bar, the navigation bar and a camera take. The app draws behind them.
+- The system's dark mode, its reduced motion setting and screen readers have no effect.
+- There are no app bundles for Google Play, no icons and no permissions.
+
+The app's log says once when it leaves out something it cannot draw.
 
 ## What you need
 
@@ -29,6 +37,8 @@ Android loads an app as a library, while a desktop starts a binary. Keep the app
 ```rust
 use smudge::prelude::*;
 
+smudge::android_main!(main);
+
 pub fn main() -> Result<(), PlatformError> {
     run_view(
         WindowOptions::new("My app", Size::new(320.0, 160.0)),
@@ -37,6 +47,10 @@ pub fn main() -> Result<(), PlatformError> {
     )
 }
 ```
+
+`android_main!` lets Android find that function, and does nothing on other systems. The function takes no arguments and returns a `Result`. On Android, `run_view` and the other `run` functions hand the app over to the activity and return at once, so what follows them in `main` runs before the first frame.
+
+The options for the window's size, position and decorations have no effect on Android, where the app fills the screen. When the app closes its window, the activity finishes.
 
 The binary in `src/main.rs` only calls it, by the name of the package with underscores:
 
@@ -84,3 +98,11 @@ A small release build wants link-time optimization, which the app's `Cargo.toml`
 ## The debug key
 
 Android installs only signed apps, so the first build makes a key and later builds use it again. It lies in `cargo-smudge/debug.keystore` in your data directory, which is `~/.local/share` on Linux, and only you can read it. Debug and release builds are both signed with it, so both install, but Google Play does not accept them. A device refuses an update signed with another key. Uninstall the app first if you removed the key or build on another machine.
+
+## When it does not start
+
+An error that `main` returns, and the message of a panic, go to Android's log under the tag `smudge`:
+
+```sh
+adb logcat -s smudge
+```

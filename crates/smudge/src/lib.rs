@@ -131,7 +131,7 @@ pub mod hot {
 pub use smudge_core::window as commands;
 
 /// Window creation, input and presentation, available with the `window` feature.
-#[cfg(feature = "window")]
+#[cfg(all(feature = "window", not(target_os = "android")))]
 pub use smudge_platform as window;
 
 /// Running an app inside a host program, such as a compositor or a game, that
@@ -142,6 +142,41 @@ pub use smudge_platform as window;
     not(any(target_arch = "wasm32", target_os = "android"))
 ))]
 pub use smudge_platform::embed;
+
+/// Window creation, input and presentation, available with the `window` feature.
+#[cfg(all(feature = "window", target_os = "android"))]
+pub mod window {
+    pub use smudge_android::{run, run_view, run_view_with, run_with};
+    pub use smudge_platform::*;
+}
+
+#[cfg(all(feature = "window", target_os = "android"))]
+pub use smudge_android::android_main;
+
+/// Lets Android start the app through its `main`. It does nothing on other
+/// systems, where the binary of the app calls the same function.
+///
+/// Write it once in the `src/lib.rs` of an app. It takes a function without
+/// arguments that returns a [`Result`]:
+///
+/// ```no_run
+/// use smudge::prelude::*;
+///
+/// smudge::android_main!(main);
+///
+/// pub fn main() -> Result<(), PlatformError> {
+///     run(WindowOptions::default(), || label("Hello"))
+/// }
+/// ```
+///
+/// On Android, `run` hands the app over to the activity and returns at once.
+/// An error that `main` returns, and the message of a panic, go to Android's
+/// log under the tag `smudge`.
+#[cfg(all(feature = "window", not(target_os = "android")))]
+#[macro_export]
+macro_rules! android_main {
+    ($main:path) => {};
+}
 
 /// GPU rendering and drawing into GPU views, available with the `gpu` feature.
 #[cfg(feature = "gpu")]

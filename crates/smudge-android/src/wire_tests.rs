@@ -1,0 +1,64 @@
+use std::collections::BTreeMap;
+
+use super::METHODS;
+
+const NATIVE: &str = include_str!("../java/dev/smudge/Native.java");
+const REPLAY: &str = include_str!("../java/dev/smudge/Replay.java");
+const WIRE: &str = include_str!("wire.rs");
+
+/// The numbers that `source` declares on lines starting with `prefix`, whose
+/// name is the last word before the equals sign or the colon.
+fn numbers(source: &str, prefix: &str) -> BTreeMap<String, i32> {
+    source
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix(prefix))
+        .filter_map(|line| line.trim_end_matches(';').split_once(" = "))
+        .filter_map(|(name, value)| {
+            let name = name.split(':').next()?;
+            Some((String::from(name), value.parse().ok()?))
+        })
+        .collect()
+}
+
+#[test]
+fn java_and_rust_agree_on_every_number() {
+    let rust = numbers(WIRE, "pub(crate) const ");
+    let java = numbers(REPLAY, "static final int ");
+    assert_eq!(rust.len(), 21, "a constant was added, or one is not read");
+    assert_eq!(java, rust);
+}
+
+#[test]
+fn java_declares_every_method_with_its_signature() {
+    let code = |name: &str| match name {
+        "int" => "I",
+        "float" => "F",
+        "boolean" => "Z",
+        "ByteBuffer" => "Ljava/nio/ByteBuffer;",
+        _ => panic!("the test does not know the type {name}"),
+    };
+    let declared: Vec<_> = NATIVE
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("static native "))
+        .map(|line| {
+            let (result, rest) = line.split_once(' ').expect("a result");
+            let (name, rest) = rest.split_once('(').expect("parameters");
+            let parameters: String = rest
+                .trim_end_matches(");")
+                .split(", ")
+                .filter_map(|parameter| parameter.split(' ').next())
+                .filter(|kind| !kind.is_empty())
+                .map(code)
+                .collect();
+            (
+                String::from(name),
+                format!("({parameters}){}", code(result)),
+            )
+        })
+        .collect();
+    let registered = METHODS.map(|(name, signature)| {
+        let text = |text: &std::ffi::CStr| String::from(text.to_str().expect("plain text"));
+        (text(name), text(signature))
+    });
+    assert_eq!(declared, registered);
+}

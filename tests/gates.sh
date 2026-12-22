@@ -21,7 +21,7 @@ logs="$target/gates"
 mkdir -p "$logs"
 
 wasm_crates=(smudge-core smudge-cpu smudge-image smudge-platform smudge-text smudge-widgets smudge-markdown smudge-devtools smudge)
-android_crates=("${wasm_crates[@]}" smudge-a11y smudge-gpu)
+android_crates=("${wasm_crates[@]}" smudge-a11y smudge-android)
 
 changed_files() {
     if jj root >/dev/null 2>&1; then
@@ -203,7 +203,7 @@ check_android() {
         args+=(-p "$crate")
     done
     CARGO_TARGET_DIR="$target/gate-android" CARGO_BUILD_JOBS=4 RUSTFLAGS="-D warnings" \
-        cargo check --target aarch64-linux-android --features smudge/devtools,smudge/gpu,smudge/image-jpeg,smudge/image-gif,smudge/image-svg,smudge/image-webp,smudge/image-ico "${args[@]}"
+        cargo check --target aarch64-linux-android --features smudge/devtools,smudge/image-jpeg,smudge/image-gif,smudge/image-svg,smudge/image-webp,smudge/image-ico "${args[@]}"
 }
 
 step tests run_tests &

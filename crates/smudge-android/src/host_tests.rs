@@ -1,0 +1,509 @@
+use std::cell::{Cell, RefCell};
+use std::io::{self, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::rc::Rc;
+use std::thread;
+use std::time::Duration;
+
+use smudge_core::channel::{UiSender, channel};
+use smudge_core::element::IntoElement;
+use smudge_core::geometry::{Color, Point};
+use smudge_core::reactive::{Owner, RwSignal, prelude::*};
+use smudge_core::style::{Shadow, px};
+use smudge_core::widget::panel;
+use smudge_core::{timer, window};
+use smudge_platform::{PlatformError, WindowOptions};
+
+use super::{Host, ring};
+use crate::{run, wire};
+
+const BAR: Color = Color::rgb(200, 30, 30);
+
+thread_local! {
+    static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+fn log(text: &str) {
+    LOG.with_borrow_mut(|log| log.push(String::from(text)));
+}
+
+/// What the app under test does besides drawing its bar.
+#[derive(Clone, Copy, PartialEq)]
+enum Acts {
+    Never,
+    /// Counts in every frame.
+    EachFrame,
+    /// Wants every frame and changes nothing in it.
+    Idles,
+    /// Counts after this time.
+    After(Duration),
+    /// Closes its window after this time.
+    Closes(Duration),
+}
+
+/// What outlives the app.
+#[derive(Clone, Default)]
+struct Life {
+    started: Rc<Cell<u32>>,
+    ended: Rc<Cell<u32>>,
+    count: Rc<RefCell<Option<RwSignal<u32>>>>,
+    sender: Rc<RefCell<Option<UiSender<u32>>>>,
+}
+
+/// The phone, which calls the host as the activity and the view do.
+struct Phone {
+    host: Host,
+    life: Life,
+}
+
+impl Phone {
+    /// A phone whose app shows a bar that is ten logical pixels wide for each
+    /// count, beginning at one.
+    fn new(acts: Acts) -> Phone {
+        let life = Life::default();
+        let main = {
+            let life = life.clone();
+            move || start(&life, acts).expect("the options are sound")
+        };
+        Phone {
+            host: Host::new(main, log).expect("a pair of sockets"),
+            life,
+        }
+    }
+
+    /// Shows the app in the new view `view`.
+    fn show(&mut self, view: i32, size: (i32, i32)) {
+        self.host.create(view, 0, 0, 2.0);
+        self.host.started(view);
+        self.host.resized(view, size.0, size.1, 2.0);
+    }
+
+    /// Runs a refresh of the display, and returns whether it asked to draw.
+    fn refresh(&mut self, view: i32) -> bool {
+        self.host.frame(view);
+        self.asks(wire::PICTURE)
+    }
+
+    fn header(&self, place: usize) -> i32 {
+        header(&self.host, place)
+    }
+
+    fn asks(&self, request: i32) -> bool {
+        self.header(wire::REQUESTS) & request != 0
+    }
+
+    /// Everything Java copies.
+    fn streams(&self) -> (Vec<i32>, Vec<f32>) {
+        let encoder = self.host.canvas.encoder.borrow();
+        let ints = encoder.ints()[wire::HEADER..].iter();
+        let floats = encoder.floats().iter();
+        (
+            ints.map(Cell::get).collect(),
+            floats.map(Cell::get).collect(),
+        )
+    }
+
+    /// The width of the bar in the last picture, in physical pixels.
+    fn bar(&self) -> f32 {
+        let color = i32::from_be_bytes([BAR.a, BAR.r, BAR.g, BAR.b]);
+        let (ints, floats) = self.streams();
+        let end = self.header(wire::INTS) as usize - wire::HEADER;
+        let place = ints[..end]
+            .windows(2)
+            .position(|pair| pair == [wire::RECT, color]);
+        assert!(place.is_some(), "the picture has the bar");
+        let end = self.header(wire::FLOATS) as usize;
+        floats[end - 2] - floats[end - 4]
+    }
+
+    fn count(&self, count: u32) {
+        let signal = self.life.count.borrow();
+        signal.as_ref().expect("the app has started").set(count);
+    }
+}
+
+fn header(host: &Host, place: usize) -> i32 {
+    host.canvas.encoder.borrow().ints()[place].get()
+}
+
+fn start(life: &Life, acts: Acts) -> Result<(), PlatformError> {
+    let count = RwSignal::new(1);
+    life.started.set(life.started.get() + 1);
+    life.count.replace(Some(count.clone()));
+    let (ended, sender) = (Rc::clone(&life.ended), Rc::clone(&life.sender));
+    let (drawn, received, counted) = (count.clone(), count.clone(), count);
+    run::run_with(
+        WindowOptions::default(),
+        move || {
+            let width = move || px(10.0 * drawn.get() as f32);
+            panel().child(panel().width(width).height(px(20.0)).background(BAR))
+        },
+        move |app| {
+            Owner::on_cleanup(move || ended.set(ended.get() + 1));
+            sender.replace(Some(channel(move |count| received.set(count))));
+            match acts {
+                Acts::Never => {}
+                Acts::EachFrame => app.set_tick(move |_| counted.update(|count| *count += 1)),
+                Acts::Idles => app.set_tick(|_| {}),
+                Acts::After(time) => {
+                    timer::after(time, move || counted.update(|count| *count += 1));
+                }
+                Acts::Closes(time) => {
+                    timer::after(time, window::close);
+                }
+            }
+        },
+    )
+}
+
+#[test]
+fn a_view_draws_once_it_has_started_and_has_a_size() {
+    let mut phone = Phone::new(Acts::Never);
+    phone.host.create(1, 0, 0, 2.0);
+    assert!(!phone.asks(wire::FRAME));
+    phone.host.resized(1, 200, 100, 2.0);
+    assert!(
+        !phone.asks(wire::FRAME),
+        "its activity is not on the screen"
+    );
+    phone.host.started(1);
+    assert!(phone.asks(wire::FRAME));
+    assert!(phone.refresh(1));
+    assert_eq!(phone.bar(), 20.0);
+    assert_eq!(phone.header(wire::WIDTH), 200);
+    assert_eq!(phone.header(wire::HEIGHT), 100);
+}
+
+#[test]
+fn a_refresh_that_changes_nothing_asks_for_no_drawing_and_keeps_the_picture() {
+    let mut phone = Phone::new(Acts::Never);
+    phone.show(1, (200, 100));
+    assert!(phone.refresh(1));
+    let picture = phone.streams();
+    for _ in 0..3 {
+        assert!(!phone.refresh(1));
+        assert!(!phone.asks(wire::FRAME));
+        assert_eq!(phone.streams(), picture);
+    }
+}
+
+#[test]
+fn an_app_that_wants_every_frame_draws_only_what_changed() {
+    let mut phone = Phone::new(Acts::Idles);
+    phone.show(1, (200, 100));
+    assert!(phone.refresh(1));
+    for _ in 0..3 {
+        assert!(phone.asks(wire::FRAME));
+        assert!(!phone.refresh(1));
+    }
+}
+
+#[test]
+fn java_reads_the_whole_picture_and_learns_when_its_memory_moved() {
+    let crowd = || {
+        run::run(WindowOptions::default(), || {
+            let bars = (0..2000).map(|_| {
+                panel()
+                    .width(px(10.0))
+                    .height(px(10.0))
+                    .absolute()
+                    .background(BAR)
+                    .into_any()
+            });
+            panel().children(bars)
+        })
+        .expect("the options are sound");
+    };
+    let mut host = Host::new(crowd, log).expect("a pair of sockets");
+    host.create(1, 200, 100, 2.0);
+    let before = (host.started(1), host.ints(), host.floats());
+    let after = (host.frame(1), host.ints(), host.floats());
+    assert_ne!(after.0, before.0);
+    assert!(header(&host, wire::INTS) > before.1.1 as i32);
+    assert!(after.1.1 as i32 >= header(&host, wire::INTS));
+    assert!(after.2.1 as i32 >= header(&host, wire::FLOATS));
+    let again = (host.frame(1), host.ints(), host.floats());
+    assert_eq!(again, after);
+}
+
+#[test]
+fn a_size_that_changes_before_the_first_frame_is_the_one_drawn() {
+    let mut phone = Phone::new(Acts::Never);
+    phone.show(1, (200, 100));
+    phone.host.resized(1, 100, 200, 3.0);
+    assert!(phone.refresh(1));
+    assert_eq!(phone.header(wire::WIDTH), 100);
+    assert_eq!(phone.header(wire::HEIGHT), 200);
+    assert_eq!(phone.bar(), 30.0);
+}
+
+#[test]
+fn a_frame_that_changes_the_app_asks_for_the_next_one() {
+    let mut phone = Phone::new(Acts::EachFrame);
+    phone.show(1, (400, 100));
+    for count in 2..6 {
+        assert!(phone.asks(wire::FRAME));
+        assert!(phone.refresh(1));
+        assert_eq!(phone.bar(), 20.0 * count as f32, "one refresh is one frame");
+    }
+}
+
+#[test]
+fn an_old_view_that_ends_late_changes_nothing() {
+    let mut phone = Phone::new(Acts::Never);
+    phone.show(1, (200, 100));
+    phone.refresh(1);
+    phone.count(3);
+    phone.host.stopped(1);
+    phone.show(2, (100, 200));
+    assert!(phone.refresh(2));
+    assert_eq!(phone.bar(), 60.0, "the app kept its state");
+    let picture = phone.streams();
+
+    phone.count(4);
+    phone.host.woke();
+    assert!(!phone.refresh(1));
+    phone.host.resized(1, 50, 50, 1.0);
+    phone.host.stopped(1);
+    phone.host.started(1);
+    phone.host.destroyed(1, true);
+    assert_eq!(phone.streams(), picture);
+    assert!(!phone.asks(wire::FINISH));
+    assert!(
+        phone.asks(wire::FRAME),
+        "the newer view still gets its frame"
+    );
+    assert!(phone.refresh(2));
+    assert_eq!(phone.bar(), 80.0);
+    assert_eq!(phone.header(wire::WIDTH), 100);
+    assert_eq!((phone.life.started.get(), phone.life.ended.get()), (1, 0));
+}
+
+#[test]
+fn a_new_view_takes_over_from_one_that_never_stopped() {
+    let mut phone = Phone::new(Acts::Never);
+    phone.show(1, (200, 100));
+    phone.refresh(1);
+    phone.show(2, (200, 100));
+    assert!(phone.refresh(2), "the new view gets a picture of its own");
+    assert_eq!((phone.life.started.get(), phone.life.ended.get()), (1, 0));
+}
+
+#[test]
+fn an_activity_that_finishes_closes_the_app_once_and_the_next_one_starts_it_anew() {
+    let mut phone = Phone::new(Acts::Never);
+    phone.show(1, (200, 100));
+    phone.refresh(1);
+    phone.count(5);
+    phone.host.stopped(1);
+    phone.host.destroyed(1, true);
+    phone.host.destroyed(1, true);
+    assert_eq!((phone.life.started.get(), phone.life.ended.get()), (1, 1));
+    assert!(!phone.asks(wire::FINISH), "there is no activity to finish");
+
+    phone.show(2, (200, 100));
+    assert!(phone.refresh(2));
+    assert_eq!(phone.bar(), 20.0);
+    assert_eq!((phone.life.started.get(), phone.life.ended.get()), (2, 1));
+}
+
+#[test]
+fn the_last_activity_that_finishes_ends_the_app_that_no_view_shows() {
+    let mut phone = Phone::new(Acts::Never);
+    phone.show(1, (200, 100));
+    phone.host.stopped(1);
+    phone.show(2, (200, 100));
+    phone.host.destroyed(2, false);
+    assert_eq!(phone.life.ended.get(), 0);
+    phone.host.destroyed(1, true);
+    assert_eq!((phone.life.started.get(), phone.life.ended.get()), (1, 1));
+}
+
+#[test]
+fn an_older_view_that_shows_again_comes_with_a_new_number() {
+    let mut phone = Phone::new(Acts::Never);
+    phone.show(1, (200, 100));
+    phone.host.stopped(1);
+    phone.show(2, (100, 200));
+    phone.refresh(2);
+    phone.count(3);
+    phone.host.stopped(2);
+    phone.show(3, (200, 100));
+    assert!(phone.refresh(3));
+    assert_eq!(phone.bar(), 60.0);
+    assert_eq!(phone.header(wire::WIDTH), 200);
+    phone.host.destroyed(2, false);
+    phone.count(4);
+    assert!(phone.refresh(3));
+    assert_eq!((phone.life.started.get(), phone.life.ended.get()), (1, 0));
+}
+
+#[test]
+fn an_app_without_a_view_lives_on_and_sets_no_timer() {
+    let hour = 3_600_000;
+    let mut phone = Phone::new(Acts::After(Duration::from_millis(hour)));
+    phone.show(1, (200, 100));
+    phone.refresh(1);
+    assert!((1..=hour as i32).contains(&phone.header(wire::WAIT)));
+    phone.host.stopped(1);
+    assert_eq!(phone.header(wire::WAIT), -1);
+    phone.host.destroyed(1, false);
+    assert_eq!(phone.header(wire::WAIT), -1);
+    phone.show(2, (200, 100));
+    phone.refresh(2);
+    assert!((1..=hour as i32).contains(&phone.header(wire::WAIT)));
+    assert_eq!((phone.life.started.get(), phone.life.ended.get()), (1, 0));
+}
+
+#[test]
+fn a_timer_that_came_due_without_a_view_runs_at_the_return() {
+    let wait = Duration::from_millis(5);
+    let mut phone = Phone::new(Acts::After(wait));
+    phone.show(1, (200, 100));
+    phone.host.stopped(1);
+    phone.host.destroyed(1, false);
+    thread::sleep(wait);
+    phone.show(2, (200, 100));
+    assert!(phone.refresh(2));
+    assert_eq!(phone.bar(), 40.0);
+}
+
+#[test]
+fn a_timer_is_due_when_the_wait_that_java_was_told_is_over() {
+    let mut phone = Phone::new(Acts::After(Duration::from_millis(20)));
+    phone.show(1, (200, 100));
+    phone.refresh(1);
+    let wait = phone.header(wire::WAIT);
+    if wait >= 0 {
+        assert!(wait <= 20, "{wait} ms");
+        thread::sleep(Duration::from_millis(wait as u64));
+        phone.host.woke();
+        assert!(phone.asks(wire::FRAME));
+        phone.refresh(1);
+    }
+    assert_eq!(phone.header(wire::WAIT), -1);
+    assert_eq!(phone.bar(), 40.0);
+}
+
+#[test]
+fn a_wake_that_a_signal_interrupts_is_written_again() {
+    struct Interrupted(Vec<io::ErrorKind>, Vec<u8>);
+    impl Write for Interrupted {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            match self.0.pop() {
+                Some(kind) => Err(kind.into()),
+                None => self.1.write(bytes),
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut socket = Interrupted(vec![io::ErrorKind::Interrupted; 2], Vec::new());
+    ring(&mut socket);
+    assert_eq!(socket.1, [1]);
+    let mut full = Interrupted(vec![io::ErrorKind::WouldBlock], Vec::new());
+    ring(&mut full);
+    assert_eq!(full.1, [], "it is readable already");
+}
+
+#[test]
+fn another_thread_makes_the_descriptor_readable_until_the_app_was_called() {
+    let mut phone = Phone::new(Acts::Never);
+    phone.show(1, (200, 100));
+    phone.refresh(1);
+    let descriptor = phone.host.wakes().expect("a descriptor");
+    let mut watched = UnixStream::from(descriptor);
+    let sender = phone.life.sender.borrow().clone().expect("a sender");
+    let sent = thread::spawn(move || (2..5).all(|count| sender.send(count).is_ok()));
+    assert!(sent.join().expect("the thread sends"));
+    assert_eq!(watched.read(&mut [0]).ok(), Some(1), "the thread sleeps on");
+
+    phone.host.woke();
+    assert!(phone.asks(wire::FRAME));
+    assert!(phone.refresh(1));
+    assert_eq!(phone.bar(), 80.0);
+    let left = watched.read(&mut [0]);
+    assert!(
+        left.is_err(),
+        "the descriptor would wake the thread forever"
+    );
+}
+
+#[test]
+fn a_signal_written_between_two_calls_makes_the_descriptor_readable() {
+    let mut phone = Phone::new(Acts::Never);
+    phone.show(1, (200, 100));
+    phone.refresh(1);
+    let descriptor = phone.host.wakes().expect("a descriptor");
+    let mut watched = UnixStream::from(descriptor);
+    assert!(watched.read(&mut [0]).is_err(), "the app is idle");
+    phone.count(3);
+    phone.count(4);
+    assert_eq!(
+        watched.read(&mut [0; 8]).ok(),
+        Some(1),
+        "one call is enough"
+    );
+    phone.host.woke();
+    assert!(phone.asks(wire::FRAME));
+    assert!(phone.refresh(1));
+    assert_eq!(phone.bar(), 80.0);
+}
+
+#[test]
+fn an_app_that_closes_itself_finishes_its_activity() {
+    let mut phone = Phone::new(Acts::Closes(Duration::ZERO));
+    phone.show(1, (200, 100));
+    phone.host.woke();
+    assert!(phone.asks(wire::FINISH));
+    assert!(!phone.asks(wire::FRAME));
+    assert_eq!(phone.life.ended.get(), 1);
+    phone.host.stopped(1);
+    phone.host.destroyed(1, true);
+    assert!(!phone.asks(wire::FINISH));
+    assert_eq!((phone.life.started.get(), phone.life.ended.get()), (1, 1));
+}
+
+#[test]
+fn a_main_without_an_app_says_so_and_finishes_the_activity() {
+    let mut host = Host::new(|| {}, log).expect("a pair of sockets");
+    host.create(1, 0, 0, 2.0);
+    assert_eq!(LOG.take(), ["main returned without running an app"]);
+    assert_eq!(header(&host, wire::REQUESTS), wire::FINISH);
+}
+
+#[test]
+fn sizes_and_densities_that_make_no_sense_do_no_harm() {
+    let mut phone = Phone::new(Acts::Never);
+    phone.show(1, (-5, 100));
+    assert!(!phone.asks(wire::FRAME));
+    for density in [f32::NAN, f32::INFINITY, 0.0, -1.0] {
+        phone.host.resized(1, 0, 0, 2.0);
+        phone.host.resized(1, 200, 100, density);
+        assert!(phone.refresh(1));
+        assert_eq!(phone.bar(), 10.0, "a density of {density} counts as one");
+    }
+}
+
+#[test]
+fn the_log_names_missing_drawing_once() {
+    let shadowed = || {
+        run::run(WindowOptions::default(), || {
+            let shadow = Shadow::new(Point { x: 0.0, y: 2.0 }, 4.0, BAR);
+            panel()
+                .width(px(20.0))
+                .height(px(20.0))
+                .shadows(Rc::<[Shadow]>::from([shadow]))
+        })
+        .expect("the options are sound");
+    };
+    let mut host = Host::new(shadowed, log).expect("a pair of sockets");
+    host.create(1, 200, 100, 2.0);
+    host.started(1);
+    host.frame(1);
+    host.resized(1, 100, 200, 2.0);
+    host.frame(1);
+    assert_eq!(LOG.take().len(), 1);
+}

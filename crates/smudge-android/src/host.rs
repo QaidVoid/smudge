@@ -1,0 +1,397 @@
+//! The app of the process, and the view that shows it.
+//!
+//! The methods of [`Host`] are the native methods that the [`wire`] module
+//! describes, and return what those return.
+
+use std::cell::{Cell, RefCell};
+use std::io::{self, Read, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Instant;
+
+use smudge_core::app::FrameOutput;
+use smudge_platform::PlatformError;
+use smudge_platform::backend::{
+    DriverHandle, ExternalEvent, ExternalPresenter, ExternalWindow, Outcome, SurfaceRequest,
+};
+
+use crate::encode::Encoder;
+use crate::{run, wire};
+
+/// The app and the view of this process.
+pub(crate) struct Host {
+    canvas: Rc<Canvas>,
+    app: Option<DriverHandle>,
+    view: Option<View>,
+    /// The surface the app draws on: its size in physical pixels, and its
+    /// scale.
+    surface: Option<((u32, u32), f32)>,
+    /// When the app wants to turn again.
+    until: Option<Instant>,
+    /// Calls the app's `main`, which hands the app over.
+    main: Box<dyn Fn()>,
+    log: fn(&str),
+    /// Whether the log has said that the app draws what this crate skips.
+    told: bool,
+    /// Readable while the app has work that no call brings.
+    woken: UnixStream,
+}
+
+/// The view that shows the app now.
+struct View {
+    number: i32,
+    size: (u32, u32),
+    scale: f32,
+    /// Whether its activity is on the screen.
+    started: bool,
+}
+
+impl Host {
+    /// Creates a host without a view, which calls `main` for its first one
+    /// and writes what goes wrong to `log`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error that kept the process from getting a pair of
+    /// sockets.
+    pub(crate) fn new(main: impl Fn() + 'static, log: fn(&str)) -> io::Result<Host> {
+        let (woken, wake) = UnixStream::pair()?;
+        woken.set_nonblocking(true)?;
+        wake.set_nonblocking(true)?;
+        Ok(Host {
+            canvas: Rc::new(Canvas {
+                encoder: RefCell::new(Encoder::new()),
+                open: Cell::new(false),
+                redraw: Cell::new(false),
+                picture: Cell::new(false),
+                called: Cell::new(false),
+                wake: Arc::new(wake),
+            }),
+            app: None,
+            view: None,
+            surface: None,
+            until: None,
+            main: Box::new(main),
+            log,
+            told: false,
+            woken,
+        })
+    }
+
+    /// Returns a descriptor of its own that becomes readable when the app has
+    /// work that no call brings, mostly from another thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error that kept the process from opening it.
+    pub(crate) fn wakes(&self) -> io::Result<OwnedFd> {
+        self.woken.try_clone().map(OwnedFd::from)
+    }
+
+    pub(crate) fn create(&mut self, view: i32, width: i32, height: i32, density: f32) -> i32 {
+        self.call(|host| {
+            host.view = None;
+            host.follow();
+            host.view = Some(View {
+                number: view,
+                size: size(width, height),
+                scale: scale(density),
+                started: false,
+            });
+            if host.app.is_none() {
+                host.launch();
+            }
+            host.turn();
+        })
+    }
+
+    pub(crate) fn started(&mut self, view: i32) -> i32 {
+        self.change(view, |view| view.started = true)
+    }
+
+    pub(crate) fn resized(&mut self, view: i32, width: i32, height: i32, density: f32) -> i32 {
+        self.change(view, |view| {
+            view.size = size(width, height);
+            view.scale = scale(density);
+        })
+    }
+
+    pub(crate) fn stopped(&mut self, view: i32) -> i32 {
+        self.change(view, |view| view.started = false)
+    }
+
+    pub(crate) fn destroyed(&mut self, view: i32, finishing: bool) -> i32 {
+        self.call(|host| {
+            if host.shows(view) {
+                host.view = None;
+                host.follow();
+            }
+            if finishing
+                && host.view.is_none()
+                && let Some(app) = &mut host.app
+            {
+                app.event(ExternalEvent::Closed);
+            }
+            host.turn();
+        })
+    }
+
+    pub(crate) fn frame(&mut self, view: i32) -> i32 {
+        self.call(|host| {
+            if !host.shows(view) {
+                return;
+            }
+            if host.canvas.redraw.take()
+                && let Some(app) = &mut host.app
+            {
+                app.event(ExternalEvent::Redraw);
+            }
+            host.turn();
+        })
+    }
+
+    /// Runs what another thread sent or what is due. The descriptor is emptied
+    /// before that, so what arrives meanwhile makes it readable again.
+    pub(crate) fn woke(&mut self) -> i32 {
+        self.call(|host| {
+            let mut bytes = [0; 64];
+            while matches!((&host.woken).read(&mut bytes), Ok(read) if read > 0) {}
+            host.turn();
+        })
+    }
+
+    /// Returns the integer stream's memory and its length. It stays there
+    /// until a method returns another number.
+    pub(crate) fn ints(&self) -> (*const Cell<i32>, usize) {
+        let encoder = self.canvas.encoder.borrow();
+        let data = encoder.ints();
+        (data.as_ptr(), data.len())
+    }
+
+    /// Returns the float stream's memory like [`Host::ints`].
+    pub(crate) fn floats(&self) -> (*const Cell<f32>, usize) {
+        let encoder = self.canvas.encoder.borrow();
+        let data = encoder.floats();
+        (data.as_ptr(), data.len())
+    }
+
+    /// Runs one call from Java and answers it. What the app asks for meanwhile
+    /// travels in the answer.
+    fn call(&mut self, run: impl FnOnce(&mut Host)) -> i32 {
+        self.canvas.called.set(true);
+        run(self);
+        self.canvas.called.set(false);
+        self.answer()
+    }
+
+    /// Returns whether the app is shown by the view with this number.
+    fn shows(&self, number: i32) -> bool {
+        self.view.as_ref().is_some_and(|view| view.number == number)
+    }
+
+    /// Applies `change` to the view with this number, unless a newer one took
+    /// its place.
+    fn change(&mut self, number: i32, change: impl FnOnce(&mut View)) -> i32 {
+        self.call(|host| {
+            match &mut host.view {
+                Some(view) if view.number == number => change(view),
+                _ => return,
+            }
+            host.follow();
+            host.turn();
+        })
+    }
+
+    /// Starts the app that `main` hands over.
+    fn launch(&mut self) {
+        (self.main)();
+        let Some(setup) = run::take() else {
+            (self.log)("main returned without running an app");
+            return;
+        };
+        let wake = Arc::clone(&self.canvas.wake);
+        let window = Rc::new(Window(Rc::clone(&self.canvas)));
+        match DriverHandle::open(setup, window, move || ring(&*wake)) {
+            Ok(app) => self.app = Some(app),
+            Err(error) => (self.log)(&format!("the app could not start: {error}")),
+        }
+    }
+
+    /// Gives the app the surface that the view has now, or takes it away.
+    fn follow(&mut self) {
+        let surface = self
+            .view
+            .as_ref()
+            .filter(|view| view.started && view.size.0 > 0 && view.size.1 > 0)
+            .map(|view| (view.size, view.scale));
+        let Some(app) = self.app.as_mut().filter(|_| surface != self.surface) else {
+            return;
+        };
+        self.canvas.open.set(surface.is_some());
+        app.event(match (self.surface, surface) {
+            (_, None) => ExternalEvent::SurfaceLost,
+            (None, Some((size, scale))) => ExternalEvent::SurfaceCreated { size, scale },
+            (Some(_), Some((size, scale))) => ExternalEvent::Configured { size, scale },
+        });
+        if surface.is_none() {
+            self.canvas.redraw.set(false);
+        }
+        self.surface = surface;
+    }
+
+    /// Runs what is due in the app, and ends it once it closes.
+    fn turn(&mut self) {
+        self.until = self.app.as_mut().and_then(DriverHandle::turn);
+        if let Some(app) = self.app.take_if(|app| app.closing()) {
+            if let Err(error) = app.finish() {
+                (self.log)(&format!("the app ended: {error}"));
+            }
+            self.canvas.open.set(false);
+            self.canvas.redraw.set(false);
+            self.surface = None;
+            self.until = None;
+        }
+    }
+
+    /// Writes what the app wants from Android into the header, and returns
+    /// the number of the streams' memory. A frame that is asked for runs what
+    /// is due already, so the header names no time that has passed with it.
+    fn answer(&mut self) -> i32 {
+        let encoder = self.canvas.encoder.borrow();
+        let redraw = self.canvas.redraw.get();
+        let mut requests = 0;
+        if redraw {
+            requests |= wire::FRAME;
+        }
+        if self.canvas.picture.take() {
+            requests |= wire::PICTURE;
+        }
+        if self.app.is_none() && self.view.is_some() {
+            requests |= wire::FINISH;
+        }
+        let now = Instant::now();
+        let until = self.until.filter(|until| !redraw || *until > now);
+        let wait = until.map_or(-1, |until| {
+            let wait = until.saturating_duration_since(now).as_nanos();
+            i32::try_from(wait.div_ceil(1_000_000)).unwrap_or(i32::MAX)
+        });
+        encoder.ask(requests, wait);
+        let skipped = encoder.skipped();
+        if skipped > 0 && !self.told {
+            self.told = true;
+            (self.log)(&format!(
+                "left {skipped} drawing operations out, which Android does not show yet"
+            ));
+        }
+        encoder.memory()
+    }
+}
+
+/// A size from Java, where a negative one is empty.
+fn size(width: i32, height: i32) -> (u32, u32) {
+    let whole = |length: i32| u32::try_from(length).unwrap_or(0);
+    (whole(width), whole(height))
+}
+
+/// A density from Java, or one where it is no sensible number.
+fn scale(density: f32) -> f32 {
+    if (0.1..=100.0).contains(&density) {
+        density
+    } else {
+        1.0
+    }
+}
+
+/// What the window and its frames leave for the next answer.
+struct Canvas {
+    encoder: RefCell<Encoder>,
+    /// Whether there is a surface.
+    open: Cell<bool>,
+    /// Whether the app asked for a frame.
+    redraw: Cell<bool>,
+    /// Whether the encoder holds a picture that Java has not been told of.
+    picture: Cell<bool>,
+    /// Whether a call from Java runs.
+    called: Cell<bool>,
+    /// Ends the sleep of the thread, through the other end of
+    /// [`Host::woken`].
+    wake: Arc<UnixStream>,
+}
+
+/// Makes the other end readable. A wake that finds the socket full is dropped,
+/// because a socket with bytes in it is readable already. One that a signal
+/// interrupts is repeated.
+fn ring(mut wake: impl Write) {
+    while matches!(wake.write(&[1]), Err(error) if error.kind() == io::ErrorKind::Interrupted) {}
+}
+
+/// The window of the app, which only notes what the driver asks for.
+struct Window(Rc<Canvas>);
+
+impl ExternalWindow for Window {
+    fn request(&self, _: SurfaceRequest<'_>) -> bool {
+        false
+    }
+
+    /// Notes the wish, which travels in the answer to the call that runs. Other
+    /// native code on this thread can write a signal between two calls, and
+    /// then the wish has to bring a call itself.
+    fn request_redraw(&self) {
+        let canvas = &self.0;
+        if canvas.open.get() && !canvas.redraw.replace(true) && !canvas.called.get() {
+            ring(&*canvas.wake);
+        }
+    }
+
+    fn presenter(&self, size: (u32, u32)) -> Result<Box<dyn ExternalPresenter>, PlatformError> {
+        Ok(Box::new(Frames {
+            canvas: Rc::clone(&self.0),
+            size,
+            overlaid: false,
+            stale: true,
+        }))
+    }
+}
+
+/// Encodes the frames of one surface.
+struct Frames {
+    canvas: Rc<Canvas>,
+    size: (u32, u32),
+    /// Whether the last picture had an overlay.
+    overlaid: bool,
+    /// Whether the surface has no picture of its size yet.
+    stale: bool,
+}
+
+impl ExternalPresenter for Frames {
+    /// Encodes the frame, unless the picture that Java holds shows it already.
+    fn present(&mut self, frame: &FrameOutput<'_>, overlay: Option<&FrameOutput<'_>>) -> Outcome {
+        let damaged = |frame: &FrameOutput<'_>| frame.full || !frame.damage.is_empty();
+        let changed = self.stale
+            || self.overlaid != overlay.is_some()
+            || damaged(frame)
+            || overlay.is_some_and(damaged);
+        if !changed {
+            return Outcome::Unchanged;
+        }
+        self.canvas
+            .encoder
+            .borrow_mut()
+            .encode(frame, overlay, self.size);
+        self.canvas.picture.set(true);
+        self.overlaid = overlay.is_some();
+        self.stale = false;
+        Outcome::Shown
+    }
+
+    fn resize(&mut self, size: (u32, u32)) {
+        self.stale |= self.size != size;
+        self.size = size;
+    }
+}
+
+#[cfg(test)]
+#[path = "host_tests.rs"]
+mod tests;

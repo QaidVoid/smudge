@@ -22,8 +22,9 @@ smudge-widgets = { version = "0.6.0", path = "../smudge-widgets", default-featur
 
 [features]
 default = ["window", "a11y", "bundled-fonts"]
-# Windowing, input and presentation through the platform crate.
-window = ["dep:smudge-platform"]
+# Windowing, input and presentation through the platform crate, and through
+# the Android crate on that system.
+window = ["dep:smudge-platform", "dep:smudge-android"]
 # The accessibility projection that screen readers read. Implies `window`,
 # which feeds it. It has no effect on the web, which has no accessibility
 # backend.
@@ -158,3 +159,6 @@ required-features = ["window"]
 
 [target.wasm32-unknown-unknown.dev-dependencies]
 wasm-bindgen = "0.2.129"
+
+[target.'cfg(target_os = "android")'.dependencies]
+smudge-android = { version = "0.6.0", path = "../smudge-android", optional = true }
