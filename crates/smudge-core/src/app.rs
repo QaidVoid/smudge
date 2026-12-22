@@ -188,9 +188,6 @@ pub struct FrameStats {
 /// assert!(empty, "a frame with no changes damages nothing");
 /// ```
 pub struct App {
-    /// The separate inspector whose effects this app leaves for its own frame.
-    #[cfg(feature = "devtools")]
-    inspector: std::rc::Weak<Scope>,
     /// The surfaces other than the one in `surface`, which go before it.
     others: Others,
     /// The surface the methods act on: the root, unless a [`SurfaceMut`]
@@ -304,12 +301,10 @@ impl App {
             .replace(Some(Rc::downgrade(&hooks)));
         let mut tree = WidgetTree::new();
         tree.set_epoch(timers.borrow().clock.now());
-        let shared = Rc::new(RefCell::new(crate::window::SharedBook::default()));
+        let shared = Rc::new(RefCell::new(crate::window::SharedBook::new(root)));
         let root = root.clone();
         let surface = Surface::new(SurfaceId::next(), lifetime, tree, config, &shared);
         let mut app = App {
-            #[cfg(feature = "devtools")]
-            inspector: std::rc::Weak::new(),
             others: Others::default(),
             root,
             root_id: surface.id,
@@ -1366,10 +1361,17 @@ impl App {
     /// [`on_file_hover`](crate::element::Element::on_file_hover) or
     /// [`on_file_drop`](crate::element::Element::on_file_drop).
     ///
+    /// While a modal dialog blocks the surface, as [`App::is_inert`] tells,
+    /// it ignores every event of the pointer, the keyboard, the input method
+    /// and a file drag.
+    ///
     /// # Panics
     ///
     /// For window focus changes, see [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
     pub fn handle_event(&mut self, event: InputEvent) {
+        if !self.takes(&event) {
+            return;
+        }
         if let InputEvent::WindowFocus(true) = event {
             self.take_focus_from_others();
         }
@@ -1841,7 +1843,8 @@ impl App {
     ///
     /// The inspector finds this app through [`Owner::inspected_root`].
     ///
-    /// The window calls this once when it installs its inspector.
+    /// Each surface has an inspector of its own. The window calls this once
+    /// when it installs its inspector.
     /// The association keeps neither app alive.
     #[cfg(feature = "devtools")]
     pub fn set_frame_inspector(&mut self, inspector: &App) {
@@ -1849,7 +1852,7 @@ impl App {
         scope
             .inspected
             .replace(Rc::downgrade(self.surface.owner.0.data()));
-        self.inspector = Rc::downgrade(scope);
+        self.surface.inspector = Rc::downgrade(scope);
     }
 
     fn settle_reveals(&mut self, fixed_end: &mut usize) -> RevealSettlement {
@@ -1893,7 +1896,7 @@ impl App {
 
     fn has_pending_effects(&self) -> bool {
         #[cfg(feature = "devtools")]
-        if let Some(scope) = self.inspector.upgrade() {
+        if let Some(scope) = self.surface.inspector.upgrade() {
             return reactive::runtime::has_pending_except(&scope);
         }
         reactive::runtime::has_pending_effects()
@@ -1901,7 +1904,7 @@ impl App {
 
     fn flush_effects(&self) -> bool {
         #[cfg(feature = "devtools")]
-        if let Some(scope) = self.inspector.upgrade() {
+        if let Some(scope) = self.surface.inspector.upgrade() {
             return reactive::runtime::flush_except(&scope);
         }
         reactive::flush()
@@ -2161,9 +2164,10 @@ impl App {
     ///
     /// This is the same path a press of Enter or Space takes. A stale ID,
     /// a disabled node or a node in a hidden or exiting subtree returns
-    /// `false`. `true` means a handler ran.
+    /// `false`, and so does every node while a modal dialog blocks the
+    /// surface. `true` means a handler ran.
     pub fn press(&mut self, id: WidgetId) -> bool {
-        self.surface.tree.run_press(id)
+        !self.is_inert() && self.surface.tree.run_press(id)
     }
 
     /// Steps the value of `id` one step up, or down when `up` is `false`, as
@@ -2204,36 +2208,43 @@ impl App {
     }
 
     /// Moves an editor's selection, using the offsets its accessibility text
-    /// exposes. Hidden, disabled, or composing editors decline the request.
+    /// exposes. Hidden, disabled, or composing editors decline the request, and
+    /// so does every editor while a modal dialog blocks the surface.
     pub fn set_text_selection(
         &mut self,
         id: WidgetId,
         selection: crate::semantics::TextSelection,
     ) -> bool {
-        self.surface
-            .tree
-            .edit_accessible_text(id, crate::tree::Dirty::Paint, |widget| {
-                widget.set_text_selection(selection)
-            })
+        !self.is_inert()
+            && self
+                .surface
+                .tree
+                .edit_accessible_text(id, crate::tree::Dirty::Paint, |widget| {
+                    widget.set_text_selection(selection)
+                })
     }
 
     /// Replaces the selected text in an editor as one undo step. The action
     /// focuses the field without using the system clipboard.
     pub fn replace_selected_text(&mut self, id: WidgetId, text: &str) -> bool {
-        self.surface
-            .tree
-            .edit_accessible_text(id, crate::tree::Dirty::Layout, |widget| {
-                widget.replace_selected_text(text)
-            })
+        !self.is_inert()
+            && self
+                .surface
+                .tree
+                .edit_accessible_text(id, crate::tree::Dirty::Layout, |widget| {
+                    widget.replace_selected_text(text)
+                })
     }
 
     /// Replaces the whole text of an editor as one undo step.
     pub fn set_text_value(&mut self, id: WidgetId, text: &str) -> bool {
-        self.surface
-            .tree
-            .edit_accessible_text(id, crate::tree::Dirty::Layout, |widget| {
-                widget.set_text_value(text)
-            })
+        !self.is_inert()
+            && self
+                .surface
+                .tree
+                .edit_accessible_text(id, crate::tree::Dirty::Layout, |widget| {
+                    widget.set_text_value(text)
+                })
     }
 
     /// Runs the link at `index` of the links `id` reports, as a screen
@@ -2243,7 +2254,7 @@ impl App {
     /// or an index past its links returns `false`. `true` means the link's
     /// action ran.
     pub fn press_link(&mut self, id: WidgetId, index: usize) -> bool {
-        self.surface.tree.run_link(id, index)
+        !self.is_inert() && self.surface.tree.run_link(id, index)
     }
 
     /// Moves the keyboard focus to `id`, as an accessibility action would.
@@ -2257,7 +2268,7 @@ impl App {
     /// afterwards, the next frame scrolls it into view as
     /// [`Element::on_reveal`](crate::element::Element::on_reveal) describes.
     pub fn request_focus(&mut self, id: WidgetId) -> bool {
-        self.surface.tree.request_focus(id)
+        !self.is_inert() && self.surface.tree.request_focus(id)
     }
 
     /// Focuses an indexed stop of a widget and reveals it in the next frame.
@@ -2265,7 +2276,7 @@ impl App {
     /// Like [`App::request_focus`], an explicit request can name a widget
     /// outside a trap. A successful request enables keyboard focus visibility.
     pub fn request_focus_stop(&mut self, id: WidgetId, index: usize) -> bool {
-        self.surface.tree.request_focus_stop(id, index)
+        !self.is_inert() && self.surface.tree.request_focus_stop(id, index)
     }
 
     /// Clears the keyboard focus at once, so the next key starts at the

@@ -210,6 +210,19 @@ impl InputEvent {
             pointer: Pointer::MOUSE,
         }
     }
+
+    /// Returns whether a surface that a modal dialog blocks hears the event,
+    /// because it takes something away or tells about the window.
+    pub(crate) fn reaches_inert(&self) -> bool {
+        matches!(
+            self,
+            InputEvent::PointerLeft { .. }
+                | InputEvent::PointerCancelled { .. }
+                | InputEvent::FileHoverCancelled
+                | InputEvent::WindowFocus(_)
+                | InputEvent::ModifiersChanged(_)
+        )
+    }
 }
 
 /// Tells one pointer from the others the platform reports at the same time.

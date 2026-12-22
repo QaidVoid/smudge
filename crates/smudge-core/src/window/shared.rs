@@ -17,8 +17,9 @@ use super::*;
 /// This never waits for the window system. `build` runs once the running
 /// handler has returned, and [`WindowHandle::state`] tells when the window is
 /// there. With no live application above the running code nothing opens and
-/// the state is [`SurfaceState::Closed`]. On the web, where an app has one
-/// window, the state is [`SurfaceState::Failed`].
+/// the state is [`SurfaceState::Closed`]. Where the window system shows only
+/// one window, as on the web, `build` never runs and the state is
+/// [`SurfaceState::Failed`].
 ///
 /// # Examples
 ///
@@ -47,7 +48,7 @@ pub fn open<E: IntoElement>(
     };
     let book = book.borrow();
     let handle = WindowHandle::new(&book.shared);
-    if cfg!(target_arch = "wasm32") {
+    if !book.shared.borrow().shows_several() {
         let missing = SurfaceError::Unsupported(Capability::SeveralWindows);
         handle.report(SurfaceState::Failed(missing));
         book.shared.borrow_mut().forget(handle.id());
@@ -192,6 +193,9 @@ struct Follower {
 /// What the surfaces of one app share.
 #[derive(Default)]
 pub(crate) struct SharedBook {
+    /// What the window system can do.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) capabilities: Option<RwSignal<Vec<Capability>>>,
     /// The commands queued since the windowing layer last took them.
     pub(crate) commands: Vec<(SurfaceId, WindowCommand)>,
     /// The surfaces that wait to be built.
@@ -214,6 +218,16 @@ pub(crate) struct SharedBook {
 }
 
 impl SharedBook {
+    /// Creates the book of an app with the owner `root`.
+    pub(crate) fn new(root: &Owner) -> SharedBook {
+        let _ = root;
+        SharedBook {
+            #[cfg(not(target_arch = "wasm32"))]
+            capabilities: Some(root.with(|| RwSignal::new(vec![Capability::SeveralWindows]))),
+            ..SharedBook::default()
+        }
+    }
+
     /// Lets the bindings reach the tree behind `queue`.
     pub(crate) fn adopt(
         &mut self,
@@ -234,6 +248,17 @@ impl SharedBook {
     pub(crate) fn handle(&self, surface: SurfaceId) -> Option<WindowHandle> {
         let mut handles = self.handles.iter();
         handles.find(|handle| handle.id() == surface).cloned()
+    }
+
+    /// Returns whether the window system shows more than one window, without
+    /// subscribing the running effect to it.
+    pub(crate) fn shows_several(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        return false;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.capabilities
+            .as_ref()
+            .is_some_and(|known| known.read(|known| known.contains(&Capability::SeveralWindows)))
     }
 
     /// Takes back what waits to be built or reported of `surface`, which is

@@ -150,6 +150,8 @@ pub enum WindowCommand {
     Close,
     /// Give the window the input focus.
     Focus,
+    /// End the run, whichever windows are open.
+    Quit,
 }
 
 /// The window state the windowing layer reports to the application.
@@ -294,6 +296,41 @@ pub fn set_icon(icon: Option<crate::image::Image>) {
 /// With no application above the running code the call does nothing.
 pub fn close() {
     queue(WindowCommand::Close);
+}
+
+/// Queues a command to end the run with every window of the app.
+///
+/// With no application above the running code the call does nothing, and on
+/// the web, where the page owns the canvas, it has no effect.
+pub fn quit() {
+    queue(WindowCommand::Quit);
+}
+
+/// Returns whether the window system can do what `capability` names.
+///
+/// The windowing layer reports it before the first window shows. The closure
+/// that builds the first window runs before that, so read this in a handler
+/// or in a binding, which reruns when the report comes. An app in a headless
+/// test supports [`Capability::SeveralWindows`] alone, and code with no live
+/// application above it supports nothing.
+///
+/// ```
+/// use smudge_core::widget::panel;
+/// use smudge_core::window::{self, Capability};
+///
+/// let detach = panel().hidden(|| !window::supports(Capability::SeveralWindows));
+/// ```
+pub fn supports(capability: Capability) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = capability;
+        false
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    running_book().is_some_and(|book| {
+        let signal = book.borrow().shared.borrow().capabilities.clone();
+        signal.is_some_and(|known| known.with(|known| known.contains(&capability)))
+    })
 }
 
 /// Reads the window's content size in logical pixels.

@@ -8,7 +8,9 @@ use smudge_core::animation::Spring;
 use smudge_core::app::{App, AppConfig, RepaintMode};
 use smudge_core::element::{Element, for_each, show};
 use smudge_core::geometry::{Color, PixelRect, Point, Size};
-use smudge_core::input::{InputEvent, Pointer, PointerButton, PointerId};
+use smudge_core::input::{
+    GesturePhase, Handled, InputEvent, Key, KeyEvent, Modifiers, Pointer, PointerButton, PointerId,
+};
 use smudge_core::reactive::prelude::*;
 use smudge_core::reactive::{Owner, RenderEffect, RwSignal, provide_context, use_context};
 use smudge_core::semantics::Role;
@@ -18,8 +20,8 @@ use smudge_core::theme::ColorScheme;
 use smudge_core::timer::{self, VirtualClock};
 use smudge_core::widget::{Panel, panel};
 use smudge_core::window::{
-    self, SurfaceError, SurfaceId, SurfaceState, WindowAttributes, WindowChange, WindowCommand,
-    WindowHandle, WindowState,
+    self, Capability, SurfaceError, SurfaceId, SurfaceRole, SurfaceState, ToplevelKind,
+    WindowAttributes, WindowChange, WindowCommand, WindowHandle, WindowState,
 };
 use web_time::Instant;
 
@@ -649,6 +651,137 @@ fn a_surface_that_loses_the_focus_cancels_its_fingers_alone() {
     assert_eq!(*log.borrow(), ["cancel"]);
 }
 
+#[test]
+fn a_modal_dialog_keeps_input_from_the_surface_that_opened_it() {
+    let presses = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&presses);
+    let keys = Rc::new(Cell::new(0));
+    let typed = Rc::clone(&keys);
+    let mut app = App::new(config(), move || {
+        panel()
+            .width(px(50.0))
+            .height(px(50.0))
+            .focusable()
+            .hover(|style| style.background(Color::BLACK))
+            .on_press(move || counted.set(counted.get() + 1))
+            .on_key(move |_| {
+                typed.set(typed.get() + 1);
+                Handled::Yes
+            })
+    });
+    let at = Point { x: 5.0, y: 5.0 };
+    let button = PointerButton::Primary;
+    let press = |app: &mut App| {
+        app.handle_event(InputEvent::pointer_moved(at));
+        app.handle_event(InputEvent::pointer_down(at, button));
+        app.handle_event(InputEvent::pointer_up(at, button));
+        app.handle_event(InputEvent::Key(KeyEvent {
+            key: Key::Enter,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::default(),
+            text: None,
+        }));
+    };
+    app.frame();
+    press(&mut app);
+    let before = (presses.get(), keys.get());
+    assert!(before.0 > 0 && before.1 > 0);
+    app.handle_event(InputEvent::pointer_down(at, button));
+
+    let modal = SurfaceRole::Toplevel(ToplevelKind::Dialog { modal: true });
+    let dialog = app.open_surface(WindowAttributes::new().role(modal), panel);
+    assert!(app.is_inert());
+    app.handle_event(InputEvent::pointer_up(at, button));
+    press(&mut app);
+    assert_eq!((presses.get(), keys.get()), before);
+    assert!(!app.surface_mut(dialog.id()).expect("it is open").is_inert());
+
+    app.set_surface_state(dialog.id(), SurfaceState::Closed);
+    assert!(!app.is_inert());
+    press(&mut app);
+    assert!(presses.get() > before.0 && keys.get() > before.1);
+}
+
+#[test]
+fn a_window_system_with_one_window_fails_the_open_at_once() {
+    let mut app = App::new(config(), panel);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&seen);
+    let built = Rc::new(Cell::new(false));
+    let mut watch = None;
+    app.configure(|_| {
+        watch = Some(RenderEffect::new(move || {
+            log.borrow_mut()
+                .push(window::supports(Capability::SeveralWindows));
+        }));
+    });
+    app.set_capabilities([Capability::DialogParent]);
+    app.frame();
+    assert_eq!(*seen.borrow(), [true, false]);
+    let build = Rc::clone(&built);
+    let mut handle = None;
+    app.configure(|_| {
+        assert!(window::supports(Capability::DialogParent));
+        handle = Some(window::open(WindowAttributes::new(), move || {
+            build.set(true);
+            panel()
+        }));
+    });
+    let handle = handle.expect("the configure step ran");
+    let missing = SurfaceError::Unsupported(Capability::SeveralWindows);
+    assert_eq!(handle.state(), SurfaceState::Failed(missing));
+    assert!(app.take_window_changes().is_empty());
+    assert!(
+        !built.get(),
+        "nothing is built for a window that cannot open"
+    );
+}
+
+#[test]
+fn a_modal_dialog_takes_the_fingers_off_the_surface_that_opened_it() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let pad = Rc::clone(&log);
+    let mut app = App::new(config(), move || touched("long", &pad));
+    let root = app.root_surface();
+    app.frame();
+    touch(&mut app, root);
+    let modal = SurfaceRole::Toplevel(ToplevelKind::Dialog { modal: true });
+    app.open_surface(WindowAttributes::new().role(modal), panel);
+    assert_eq!(*log.borrow(), ["cancel"]);
+    touch(&mut app, root);
+    assert_eq!(app.next_deadline(), None, "no finger rests on it");
+}
+
+#[test]
+fn a_modal_dialog_ends_the_pinch_over_the_surface_that_opened_it() {
+    let phases = Rc::new(RefCell::new(Vec::new()));
+    let heard = Rc::clone(&phases);
+    let mut app = App::new(config(), move || {
+        panel().on_gesture(move |step| heard.borrow_mut().push(step.phase))
+    });
+    app.frame();
+    let pinch = |phase| InputEvent::Pinch { phase, scale: 1.5 };
+    app.handle_event(InputEvent::PointerMoved {
+        position: Point { x: 5.0, y: 5.0 },
+        pointer: Pointer::MOUSE,
+    });
+    app.handle_event(pinch(GesturePhase::Started));
+    app.handle_event(pinch(GesturePhase::Changed));
+    let modal = SurfaceRole::Toplevel(ToplevelKind::Dialog { modal: true });
+    app.open_surface(small().role(modal), panel);
+    app.handle_event(pinch(GesturePhase::Changed));
+    app.handle_event(pinch(GesturePhase::Ended));
+    assert_eq!(
+        *phases.borrow(),
+        [
+            GesturePhase::Started,
+            GesturePhase::Changed,
+            GesturePhase::Cancelled
+        ]
+    );
+}
+
 /// A row that `step` replaces on every write, and that fades out.
 fn replaced_row(step: &RwSignal<u32>, built: &Rc<Cell<u32>>) -> Element<Panel> {
     let (step, built) = (step.clone(), Rc::clone(built));
@@ -794,6 +927,21 @@ fn only_one_surface_has_the_input_focus() {
 }
 
 #[test]
+fn no_surface_is_built_for_a_window_that_cannot_open() {
+    let mut app = App::new(config(), panel);
+    app.set_capabilities([]);
+    let built = Cell::new(false);
+    let handle = app.open_surface(small(), || {
+        built.set(true);
+        panel()
+    });
+    let missing = SurfaceError::Unsupported(Capability::SeveralWindows);
+    assert_eq!(handle.state(), SurfaceState::Failed(missing));
+    assert!(!built.get());
+    assert!(app.take_window_changes().is_empty());
+}
+
+#[test]
 fn a_request_that_ends_before_it_is_built_never_is() {
     let built = Rc::new(Cell::new(0));
     let handles = Rc::new(RefCell::new(Vec::new()));
@@ -825,6 +973,75 @@ fn a_request_that_ends_before_it_is_built_never_is() {
         app.take_window_changes().is_empty(),
         "nobody opens a window for a surface that is gone"
     );
+}
+
+#[test]
+fn a_blocked_surface_takes_no_accessibility_action() {
+    let presses = Rc::new(Cell::new(0));
+    let keys = Rc::new(Cell::new(0));
+    let (counted, typed) = (Rc::clone(&presses), Rc::clone(&keys));
+    let mut app = App::new(config(), move || {
+        panel()
+            .width(px(50.0))
+            .height(px(50.0))
+            .role(Role::Button)
+            .focusable()
+            .on_press(move || counted.set(counted.get() + 1))
+            .on_key(move |_| {
+                typed.set(typed.get() + 1);
+                Handled::Yes
+            })
+    });
+    app.frame();
+    let node = app.semantics_nodes()[0].id;
+    let modal = SurfaceRole::Toplevel(ToplevelKind::Dialog { modal: true });
+    let dialog = app.open_surface(small().role(modal), panel);
+    assert!(!app.press(node));
+    assert!(!app.request_focus(node));
+    assert!(!app.request_focus_stop(node, 0));
+    assert!(!app.step_value(node, true));
+    assert_eq!((presses.get(), keys.get()), (0, 0));
+    assert_eq!(app.focused(), None);
+
+    app.set_surface_state(dialog.id(), SurfaceState::Closed);
+    assert!(app.press(node) && app.step_value(node, true));
+    assert_eq!(presses.get(), 1);
+    assert!(keys.get() > 0);
+}
+
+#[test]
+fn an_effect_that_opens_a_window_opens_one() {
+    let opened = Rc::new(Cell::new(0));
+    let count = Rc::clone(&opened);
+    let mut app = App::new(config(), panel);
+    app.configure(|_| {
+        RenderEffect::new(move || {
+            count.set(count.get() + 1);
+            window::open(small(), panel);
+        });
+    });
+    app.set_capabilities([Capability::SeveralWindows]);
+    app.frame();
+    app.set_capabilities([Capability::SeveralWindows, Capability::DialogParent]);
+    app.frame();
+    assert_eq!(opened.get(), 1);
+    assert_eq!(app.take_window_changes().len(), 1);
+}
+
+#[test]
+fn an_unchanged_set_of_capabilities_wakes_nothing() {
+    let runs = Rc::new(Cell::new(0));
+    let count = Rc::clone(&runs);
+    let mut app = App::new(config(), panel);
+    app.configure(|_| {
+        RenderEffect::new(move || {
+            count.set(count.get() + 1);
+            window::supports(Capability::SeveralWindows)
+        });
+    });
+    app.set_capabilities([Capability::SeveralWindows]);
+    app.frame();
+    assert_eq!(runs.get(), 1);
 }
 
 #[test]

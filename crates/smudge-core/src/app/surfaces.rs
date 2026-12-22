@@ -8,11 +8,13 @@ use super::{App, AppConfig, FrameStats};
 use crate::damage::DamageAccumulator;
 use crate::element::{IntoElement, UpdateQueue, mount_app_root};
 use crate::geometry::{Color, Point};
-use crate::input::Modifiers;
+use crate::input::{InputEvent, Modifiers};
 use crate::paint::DisplayList;
 #[cfg(feature = "devtools")]
 use crate::paint::ExternalTable;
 use crate::reactive::Owner;
+#[cfg(feature = "devtools")]
+use crate::reactive::runtime::Scope;
 use crate::tree::WidgetTree;
 use crate::window::{self, SharedBook, SurfaceId, WindowBook};
 
@@ -47,9 +49,16 @@ pub(super) struct Surface {
     /// frame.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) unseen_since: Option<usize>,
+    /// The surface that takes no input while this one, a modal dialog, is
+    /// there.
+    pub(super) blocks: Option<SurfaceId>,
     /// Whether the surface closed while one was lent, so it goes when the
     /// loan ends.
     pub(super) closed: bool,
+    /// The separate inspector whose effects the surface leaves for its own
+    /// frame.
+    #[cfg(feature = "devtools")]
+    pub(super) inspector: std::rc::Weak<Scope>,
     /// The old build's signal values, still on offer to the parts of the
     /// new build that mount in the frames after a remount.
     #[cfg(all(feature = "hot-reload", target_os = "linux"))]
@@ -105,7 +114,10 @@ impl Surface {
             force_full: true,
             #[cfg(not(target_arch = "wasm32"))]
             unseen_since: None,
+            blocks: None,
             closed: false,
+            #[cfg(feature = "devtools")]
+            inspector: std::rc::Weak::new(),
             #[cfg(all(feature = "hot-reload", target_os = "linux"))]
             carrying: None,
             resolved_clear: Color::TRANSPARENT,
@@ -305,6 +317,24 @@ impl App {
         if let Ok(at) = self.slot(from) {
             std::mem::swap(&mut self.surface, &mut self.others[at].surface);
         }
+    }
+
+    /// Returns whether a modal dialog that this surface opened is still there,
+    /// so the surface takes no input.
+    pub fn is_inert(&self) -> bool {
+        let id = Some(self.surface.id);
+        let mut others = self.others.iter().map(|slot| &slot.surface);
+        others.any(|other| other.blocks == id && !other.is_over())
+    }
+
+    /// Returns whether the surface takes `event`.
+    ///
+    /// While a modal dialog blocks it, as [`App::is_inert`] tells, it takes
+    /// only what ends something, such as a pointer that leaves, and what
+    /// concerns its window. [`App::handle_event`] ignores the rest. A
+    /// windowing layer that acts on an event itself asks this first.
+    pub fn takes(&self, event: &InputEvent) -> bool {
+        event.reaches_inert() || !self.is_inert()
     }
 
     /// Runs `act` on every surface.

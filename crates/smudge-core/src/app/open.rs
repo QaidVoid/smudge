@@ -3,8 +3,13 @@
 use super::surfaces::{Slot, Surface, SurfaceOwner};
 use super::{App, AppConfig};
 use crate::element::IntoElement;
-use crate::reactive::Owner;
-use crate::window::{SurfaceId, SurfaceState, WindowAttributes, WindowChange, WindowHandle};
+use crate::geometry::Point;
+use crate::input::GesturePhase;
+use crate::reactive::{DeferredWakes, Owner, prelude::*};
+use crate::window::{
+    Capability, SurfaceError, SurfaceId, SurfaceRole, SurfaceState, ToplevelKind, WindowAttributes,
+    WindowChange, WindowHandle,
+};
 
 impl App {
     /// Opens a surface that shows what `build` returns, under the app's root
@@ -17,6 +22,9 @@ impl App {
     /// frames and events at once. The windowing layer opens a window for it
     /// when it next takes [`App::take_window_changes`].
     ///
+    /// Where the window system shows only one window, `build` never runs and
+    /// the handle fails like that of [`window::open`](crate::window::open).
+    ///
     /// # Panics
     ///
     /// Panics when `build` panics.
@@ -26,8 +34,14 @@ impl App {
         build: impl FnOnce() -> E,
     ) -> WindowHandle {
         let handle = WindowHandle::new(&self.shared);
+        let several = self.shared.borrow().shows_several();
+        if !several {
+            let missing = SurfaceError::Unsupported(Capability::SeveralWindows);
+            self.set_surface_state(handle.id(), SurfaceState::Failed(missing));
+            return handle;
+        }
         let owner = self.root.surface();
-        self.mount_surface(handle.id(), self.root_id, owner, attributes, build);
+        self.mount_surface(handle.id(), self.surface.id, owner, attributes, build);
         handle
     }
 
@@ -61,6 +75,12 @@ impl App {
             &surface.window,
         );
         surface.mount(build);
+        if attributes.role == SurfaceRole::Toplevel(ToplevelKind::Dialog { modal: true })
+            && let Some(mut parent) = self.surface_mut(parent)
+        {
+            parent.let_go();
+            surface.blocks = Some(parent.id());
+        }
         let slot = Slot {
             id,
             surface: Box::new(surface),
@@ -73,6 +93,38 @@ impl App {
             parent,
             attributes: Box::new(attributes),
         });
+    }
+
+    /// Ends every hold the user has on the surface, whose end it may never
+    /// hear of.
+    fn let_go(&mut self) {
+        DeferredWakes::run(|_| {
+            let tree = &mut self.surface.tree;
+            tree.ime_preedit("", None);
+            tree.release_pointer_lock();
+            tree.release_press();
+            tree.pointer_left();
+            tree.file_hover_cancel();
+            tree.touchpad_gesture(GesturePhase::Cancelled, 1.0, Point::default());
+        });
+    }
+
+    /// Reports what the window system can do, which
+    /// [`window::supports`](crate::window::supports) reads.
+    ///
+    /// The windowing layer calls this before the first window shows. An app
+    /// it never told anything, such as one in a headless test, can open
+    /// surfaces and has no other capability. When
+    /// [`Capability::SeveralWindows`] is not among `capabilities`,
+    /// [`window::open`](crate::window::open) fails from then on.
+    pub fn set_capabilities(&mut self, capabilities: impl IntoIterator<Item = Capability>) {
+        let signal = self.shared.borrow().capabilities.clone();
+        let capabilities: Vec<_> = capabilities.into_iter().collect();
+        if let Some(known) = signal
+            && known.read(|known| *known != capabilities)
+        {
+            known.set(capabilities);
+        }
     }
 
     /// Takes what happened to the app's surfaces since the last call: those

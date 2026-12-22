@@ -4220,3 +4220,17 @@ fn check_label_after_callback_rebuild(nested: bool, initial: bool) {
         Some(Role::Label)
     );
 }
+
+#[test]
+fn a_dialog_window_reports_its_role_and_whether_it_is_modal() {
+    for modal in [false, true] {
+        let mut app = app_with(|| Element::new(Panel).role(Role::Group));
+        let mut projection = Projection::new("Delete the file?");
+        projection.set_dialog(modal);
+        let update = update_after_frame(&mut app, &mut projection, true);
+
+        let window = node_with_role(&update, AccessKitRole::Dialog);
+        assert_eq!(window.label(), Some("Delete the file?"));
+        assert_eq!(window.is_modal(), modal);
+    }
+}

@@ -62,6 +62,8 @@ fn synthetic_id(serial: u32) -> NodeId {
 pub struct Projection {
     /// The window title, which names the window root.
     title: String,
+    /// Whether the window is a dialog, and then whether it is modal.
+    dialog: Option<bool>,
     /// The focus named by the last update.
     focus: NodeId,
     /// The app's focus revision at the last successful update.
@@ -120,10 +122,18 @@ impl Projection {
         self.title = title.into();
     }
 
+    /// Presents the window root as a dialog, which with `modal` has to be
+    /// answered before the window that opened it. Call it before the first
+    /// update.
+    pub fn set_dialog(&mut self, modal: bool) {
+        self.dialog = Some(modal);
+    }
+
     /// Creates a projection for a window with `title`.
     pub fn new(title: impl Into<String>) -> Projection {
         Projection {
             title: title.into(),
+            dialog: None,
             focus: WINDOW_ROOT,
             focus_revision: 0,
             retry_full: None,
@@ -638,7 +648,13 @@ impl Projection {
 
     /// Builds the window root, which holds `roots` and fills the surface.
     fn window_node(&self, roots: Vec<NodeId>, (width, height): (f64, f64)) -> Node {
-        let mut window = Node::new(AccessKitRole::Window);
+        let mut window = Node::new(match self.dialog {
+            Some(_) => AccessKitRole::Dialog,
+            None => AccessKitRole::Window,
+        });
+        if self.dialog == Some(true) {
+            window.set_modal();
+        }
         window.set_label(self.title.clone());
         window.set_bounds(AccessKitRect {
             x0: 0.0,
