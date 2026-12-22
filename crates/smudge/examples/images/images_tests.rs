@@ -2,6 +2,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use smudge::core::app::{App, AppConfig, RepaintMode};
+use smudge::core::input::{InputEvent, Pointer, PointerButton, PointerId};
 use smudge::core::paint::{DisplayItem, PaintOp};
 use smudge::core::semantics::Role;
 use smudge::core::timer::VirtualClock;
@@ -114,4 +115,45 @@ fn the_gallery_draws_bundled_assets_and_reports_the_missing_file() {
     assert_ne!(orbit_id(&painted_images(&mut app)), orbit_id(&first));
     app.set_viewport(WINDOW_SIZE, 2.0);
     let _ = wait_for_gallery(&mut app, &wake, 192);
+}
+
+#[test]
+fn a_pinch_zooms_a_picture_around_the_place_under_the_fingers() {
+    let mut app = App::new(
+        AppConfig {
+            viewport: WINDOW_SIZE,
+            scale: 1.0,
+            clear_color: CLEAR.into(),
+            repaint: RepaintMode::Damage,
+        },
+        || {
+            panel().align_items(Align::Start).child(zoomable(
+                load_image_bytes(MOUNTAINS),
+                160.0,
+                100.0,
+            ))
+        },
+    );
+    app.frame();
+    let finger = |id| Pointer::touch(PointerId(id));
+    for (id, x) in [(1, 60.0), (2, 100.0)] {
+        app.handle_event(InputEvent::PointerDown {
+            position: Point { x, y: 50.0 },
+            button: PointerButton::Primary,
+            pointer: finger(id),
+        });
+    }
+    app.handle_event(InputEvent::PointerMoved {
+        position: Point { x: 140.0, y: 50.0 },
+        pointer: finger(2),
+    });
+    app.frame();
+    let mut zoomed = None;
+    app.visit_nodes(|_, _, rect| {
+        if rect.width() == 320.0 {
+            zoomed = Some(rect);
+        }
+    });
+    let zoomed = zoomed.expect("the picture is twice as wide");
+    assert_eq!((zoomed.x0, zoomed.y0, zoomed.y1), (-60.0, -50.0, 150.0));
 }

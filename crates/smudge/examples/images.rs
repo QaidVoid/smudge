@@ -3,7 +3,8 @@
 //! Run on desktop with
 //! `cargo run -p smudge --example images --features image-gif,image-svg,markdown`.
 //! Move the window between displays with different scales to see the compass
-//! rasterize again. The missing file is intentional.
+//! rasterize again. Pinch a picture on a touch screen to zoom it. The missing
+//! file is intentional.
 
 use smudge::core::theme::ColorScheme;
 use std::path::{Path, PathBuf};
@@ -64,7 +65,9 @@ fn gallery() -> impl IntoElement {
                 height: 12.0,
             })
             .child(label("Image gallery").font_size(24.0))
-            .child(label("The status below each picture follows the loader."))
+            .child(label(
+                "The status below each picture follows the loader. Pinch a picture to zoom it.",
+            ))
             .child(
                 row()
                     .wrap(true)
@@ -118,6 +121,37 @@ fn field_note() -> impl IntoElement {
         )
 }
 
+/// A picture that two fingers zoom and move inside its own box, which keeps
+/// the place under them where it is.
+fn zoomable(source: ImageSource, width: f32, height: f32) -> Element<Panel> {
+    let zoom = RwSignal::new(1.0_f32);
+    let offset = RwSignal::new(Point::default());
+    let (wide, high, shown) = (zoom.clone(), zoom.clone(), offset.clone());
+    panel()
+        .size(Size::new(width, height))
+        .clip(true)
+        .scroll_offset(move || shown.get())
+        .on_gesture(move |step| {
+            let before = zoom.get();
+            let after = (before * step.scale).clamp(1.0, 6.0);
+            let place = |offset: f32, finger: f32, moved: f32, side: f32| {
+                ((offset + finger - moved) * after / before - finger)
+                    .clamp(0.0, side * (after - 1.0))
+            };
+            zoom.set(after);
+            offset.update(|offset| {
+                offset.x = place(offset.x, step.position.x, step.delta.x, width);
+                offset.y = place(offset.y, step.position.y, step.delta.y, height);
+            });
+        })
+        .child(
+            image(source)
+                .shrink(0.0)
+                .width(move || px(width * wide.get()))
+                .height(move || px(height * high.get())),
+        )
+}
+
 fn card(title: &'static str, source: ImageSource, width: f32, height: f32) -> impl IntoElement {
     let status = source.clone();
     let placeholder = source.clone();
@@ -133,9 +167,7 @@ fn card(title: &'static str, source: ImageSource, width: f32, height: f32) -> im
         .background(ColorToken::SURFACE)
         .child(label(title).font_weight(600))
         .child(
-            image(source)
-                .width(px(width))
-                .height(px(height))
+            zoomable(source, width, height)
                 .corner_radius(6.0)
                 .background(move || match placeholder.state() {
                     LoadState::Failed(_) => Color::rgb(92, 36, 43).into(),

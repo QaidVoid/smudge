@@ -441,6 +441,44 @@ fn middle_drag() {
 }
 
 #[test]
+fn pinch_to_zoom() {
+    use smudge::core::input::{GestureEvent, GesturePhase};
+
+    let zoom = RwSignal::new(1.0_f32);
+    let size = zoom.clone();
+    let photo = panel()
+        .width(move || px(320.0 * size.get()))
+        .height(px(200.0))
+        .on_gesture(move |step: GestureEvent| {
+            zoom.update(|zoom| *zoom = (*zoom * step.scale).clamp(1.0, 8.0));
+            if step.phase == GesturePhase::Ended {
+                println!("zoomed");
+            }
+        });
+}
+
+#[test]
+fn pointer_events() {
+    use smudge::core::input::{InputEvent, Pointer, PointerButton, PointerId};
+
+    let at = Point { x: 40.0, y: 60.0 };
+    let mouse = InputEvent::pointer_down(at, PointerButton::Primary);
+    let finger = InputEvent::PointerDown {
+        position: at,
+        button: PointerButton::Primary,
+        pointer: Pointer::touch(PointerId(1)),
+    };
+
+    fn describe(event: &InputEvent) -> Option<Point> {
+        match event {
+            InputEvent::PointerDown { position, .. } => Some(*position),
+            InputEvent::PointerLeft { .. } => None,
+            _ => None,
+        }
+    }
+}
+
+#[test]
 fn dialog() {
     use smudge::core::input::{Handled, Key};
     

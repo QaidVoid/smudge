@@ -559,6 +559,8 @@ Any element can handle input:
 | `on_button_down(f)` | A `ButtonEvent` for any button: which button, the position relative to the node and the modifiers held. Return `Handled::Yes` to take the press, `Handled::No` to let it bubble. |
 | `on_button_move(f)`, `on_button_up(f)` | A `ButtonEvent` for each move and for the release of a press the node took, wherever the pointer goes. |
 | `on_context_menu(f)` | The point to open a context menu at, relative to the node: from a right press, or from the context menu key or Shift+F10 while the node or a descendant has the focus. |
+| `on_long_press(f)` | The position relative to the node, once a finger rested there for half a second. |
+| `on_gesture(f)` | A `GestureEvent` for each step of a pinch or pan of two fingers. |
 | `on_press_outside(f)` | A press anywhere outside the node, for closing popovers. |
 | `on_wheel(f)` | The scroll delta. Return `Handled::Yes` to take it, `Handled::No` to let it bubble to an outer handler. |
 | `on_key(f)` | A `KeyEvent`. Return `Handled::Yes` to stop it, `Handled::No` to let it bubble. |
@@ -639,6 +641,75 @@ let view = panel()
 ```
 
 A right press that no button handler takes asks the nearest `on_context_menu` in the chain for its menu, at the pointer. The context menu key and Shift+F10 ask the focused node's chain, at the focused node's top left corner, when no key handler took the key.
+
+### Touch, pens and gestures
+
+A finger presses through the same handlers as the primary mouse button, so `on_press`, `on_pointer_down`, `on_drag` and `on_button_down` work on a touch screen as they are. These rules differ, because a finger has no hover and also scrolls:
+
+- A tap runs no hover handler and shows no hover style.
+- Over content that can scroll, a press waits until the finger is lifted. The node under it looks pressed after a tenth of a second.
+- A finger that moves more than eight logical pixels is no tap any more, so lifting it runs no `on_press`, even when it comes back. A press that waits also ends when a list moves another row under the finger, when the node is disabled or when a dialog opens.
+- A finger that moves more than eight logical pixels along an axis scrolls the innermost view that can move that way, and presses nothing. When it is lifted in motion, the content keeps moving and slows to a stop. A finger that lands on moving content stops it and presses nothing. The content also stops when the app writes the offset itself.
+- A finger that drags along an axis nothing scrolls on drags the node under it, such as a slider in a list that scrolls down.
+- A finger that rests for half a second is a long press. It selects a word in a text field, opens the menu of `on_context_menu`, or runs your own `on_long_press(f)`. It also picks up a drag source inside a view that scrolls. When that source has a context menu too, as a dock tab does, moving on drags it and lifting the finger where it is opens the menu.
+- When the system takes a finger away, for example for a gesture of its own, `on_pointer_cancel` runs and nothing is pressed. Neither `on_pointer_up` nor `on_button_up` runs then, so clear what a press or a held button started in `on_pointer_cancel` as well.
+- Each press belongs to the pointer that made it. A press of the mouse ends the one a finger holds, and a pen leaves the press of the mouse alone.
+
+`scroll` and `text_area` scroll under a finger. A view of your own that keeps its offset in a signal does too once it has `on_pan(room, scroll)`, where `room` answers how far it can still scroll and `scroll` moves it by a step and stops at the ends.
+
+`on_gesture(f)` hears two fingers that pinch or pan. Each `GestureEvent` carries the phase, the point between the fingers, the factor their distance changed by and how far that point moved. The `images` example zooms its pictures this way:
+
+```rust
+use smudge::core::input::{GestureEvent, GesturePhase};
+
+let zoom = RwSignal::new(1.0_f32);
+let size = zoom.clone();
+let photo = panel()
+    .width(move || px(320.0 * size.get()))
+    .height(px(200.0))
+    .on_gesture(move |step: GestureEvent| {
+        zoom.update(|zoom| *zoom = (*zoom * step.scale).clamp(1.0, 8.0));
+        if step.phase == GesturePhase::Ended {
+            println!("zoomed");
+        }
+    });
+```
+
+`ButtonEvent::pointer` says which pointer pressed. Its `kind` is a mouse, a finger, a pen or the eraser of a pen, and `pressure` and `tilt` are set when the device reports them. A pen hovers and presses like a mouse, and does not scroll.
+
+What reaches the app depends on the system:
+
+| System | Fingers | Pinch on a touchpad | Pan on a touchpad | Pen |
+|---|---|---|---|---|
+| Linux on Wayland | Touch | Not reported | Wheel | Not reported |
+| Linux on X11 | Touch | Not reported | Wheel | As the mouse |
+| Windows | Touch, with pressure if the device has it | Not reported | Wheel | As a finger, with pressure |
+| macOS | No touch screens | `InputEvent::Pinch` | Wheel | As the mouse |
+| Web | Touch, with pressure if the browser has it | Not reported | Wheel | As the mouse |
+
+`InputEvent::Pan` is for systems that report a pan apart from the wheel. None in the table does. The window layer reports no pen as a pen yet, so `PointerKind::Pen` reaches an app only from events it builds itself.
+
+**Moving from an earlier version.** Every pointer variant of `InputEvent` has a `pointer` field, and `PointerLeft` has fields where it had none. Code that builds events of the mouse calls `InputEvent::pointer_moved`, `pointer_down`, `pointer_up` and `pointer_left`. Code that matches them adds `..`:
+
+```rust
+use smudge::core::input::{InputEvent, Pointer, PointerButton, PointerId};
+
+let at = Point { x: 40.0, y: 60.0 };
+let mouse = InputEvent::pointer_down(at, PointerButton::Primary);
+let finger = InputEvent::PointerDown {
+    position: at,
+    button: PointerButton::Primary,
+    pointer: Pointer::touch(PointerId(1)),
+};
+
+fn describe(event: &InputEvent) -> Option<Point> {
+    match event {
+        InputEvent::PointerDown { position, .. } => Some(*position),
+        InputEvent::PointerLeft { .. } => None,
+        _ => None,
+    }
+}
+```
 
 ### Locking the pointer
 
