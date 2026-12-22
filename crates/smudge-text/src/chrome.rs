@@ -608,6 +608,18 @@ pub(crate) fn click_at(chrome: &InputChrome, position: Point, pressed_at: Instan
     chrome.touched();
 }
 
+/// Selects the word at `position`, which a drag then extends word by word.
+pub(crate) fn select_word(chrome: &InputChrome, position: Point) {
+    if chrome.holds_press() {
+        return;
+    }
+    chrome.dragging.set(true);
+    chrome.last_click.set(None);
+    let (x, y) = layout_position(chrome, position);
+    chrome.editor.select_word_at_point(x, y);
+    chrome.touched();
+}
+
 /// Extends the selection while the pointer is held down and moves.
 pub(crate) fn handle_move(chrome: &InputChrome, position: Point) {
     if !chrome.dragging.get() {
@@ -625,8 +637,8 @@ pub(crate) fn handle_move(chrome: &InputChrome, position: Point) {
     chrome.touched();
 }
 
-/// Ends the drag when the button comes up.
-pub(crate) fn handle_release(chrome: &InputChrome, _position: Point) {
+/// Ends the drag when the button comes up or the press is cancelled.
+pub(crate) fn handle_release(chrome: &InputChrome) {
     chrome.dragging.set(false);
 }
 
@@ -668,6 +680,17 @@ pub(crate) fn handle_wheel(chrome: &InputChrome, delta: Point) -> Handled {
     chrome.scroll_y.set(y);
     chrome.edits.update(|edits| *edits += 1);
     Handled::Yes
+}
+
+/// Returns how far the text can scroll from where it is, as the rectangle of
+/// the steps it can take.
+pub(crate) fn scroll_room(chrome: &InputChrome) -> Rect {
+    let Some((content, _)) = chrome.laid_out.get() else {
+        return Rect::default();
+    };
+    let (horizontal, max_y) = chrome.scroll_limits(content);
+    let (x, y) = (chrome.scroll_x.get(), chrome.scroll_y.get());
+    Rect::new(horizontal.start() - x, -y, horizontal.end() - x, max_y - y)
 }
 
 /// Records the keyboard focus moving into or out of the widget.

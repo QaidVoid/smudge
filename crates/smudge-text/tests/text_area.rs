@@ -1549,3 +1549,62 @@ fn a_visible_blink_draws_the_rewrapped_area_caret_on_the_first_frame() {
     harness.assert_matches(&expected);
     harness.assert_matches_full_repaint();
 }
+
+/// An area whose first line holds the caret and that a finger scrolled.
+fn panned() -> (Harness, RwSignal<String>) {
+    let lines: Vec<String> = (0..40).map(|line| format!("row{line}")).collect();
+    let (mut harness, value) = mounted(&lines.join("\n"));
+    focus(&mut harness);
+    harness.press_key_with(Key::Home, command());
+    harness.settle();
+    harness.touch_down(1, Point { x: 60.0, y: 90.0 });
+    harness.touch_move(1, Point { x: 60.0, y: 10.0 });
+    harness.touch_cancel(1);
+    harness.settle();
+    (harness, value)
+}
+
+#[test]
+fn a_finger_scrolls_the_text_without_moving_the_caret() {
+    let (mut harness, value) = panned();
+    harness.type_text("X");
+    assert!(value.get().starts_with("Xrow0\nrow1"), "{:?}", value.get());
+
+    let (mut harness, value) = panned();
+    harness.click(Point { x: 190.0, y: 5.0 });
+    harness.type_text("X");
+    let text = value.get();
+    assert!(
+        text.contains('X') && !text.lines().next().is_some_and(|line| line.contains('X')),
+        "a click lands further down: {text:?}"
+    );
+}
+
+#[test]
+fn an_area_lets_go_of_a_finger_that_was_taken_away() {
+    let (mut harness, value) = mounted("foo bar");
+    let point = Point { x: 1.0, y: 8.0 };
+    harness.touch_down(1, point);
+    harness.touch_cancel(1);
+    harness.move_to(point);
+    harness.move_to(Point { x: 190.0, y: 8.0 });
+    harness.type_text("X");
+    assert!(value.get().contains("foo bar"), "{:?}", value.get());
+}
+
+#[test]
+fn a_long_press_in_an_area_that_scrolls_selects_the_word() {
+    let lines: Vec<String> = (0..40).map(|line| format!("row{line}")).collect();
+    let (mut harness, value) = mounted(&lines.join("\n"));
+    let point = Point { x: 10.0, y: 8.0 };
+    harness.touch_down(1, point);
+    harness.advance(Duration::from_millis(500));
+    harness.touch_up(1, point);
+    harness.type_text("X");
+    let text = value.get();
+    assert_eq!(text.lines().count(), 40);
+    assert!(
+        text.lines().any(|line| line == "X"),
+        "a whole word was replaced: {text:?}"
+    );
+}

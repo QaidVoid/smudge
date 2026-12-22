@@ -2428,3 +2428,59 @@ fn hiding_and_showing_a_long_input_preserves_its_scroll_position() {
         "a hidden box cannot pull the caret's scroll into zero width"
     );
 }
+
+#[test]
+fn a_long_press_selects_the_word_and_a_drag_extends_it() {
+    let (mut harness, value) = mounted("foo bar");
+    let point = Point {
+        x: VIEWPORT.0 - 10.0,
+        y: VIEWPORT.1 / 2.0,
+    };
+    harness.touch_down(1, point);
+    harness.advance(Duration::from_millis(500));
+    harness.touch_up(1, point);
+    harness.type_text("X");
+    assert_eq!(
+        value.get(),
+        "foo X",
+        "the word under the finger was selected"
+    );
+
+    harness.touch_down(1, point);
+    harness.advance(Duration::from_millis(500));
+    harness.touch_move(1, Point { x: 1.0, ..point });
+    harness.touch_up(1, Point { x: 1.0, ..point });
+    harness.type_text("Y");
+    assert_eq!(value.get(), "Y", "the drag took the first word in too");
+}
+
+#[test]
+fn a_tap_places_the_caret_and_focuses_the_input() {
+    let (mut harness, value) = mounted("foo bar");
+    let point = Point {
+        x: 1.0,
+        y: VIEWPORT.1 / 2.0,
+    };
+    harness.touch_down(1, point);
+    harness.touch_up(1, point);
+    harness.type_text("X");
+    assert_eq!(value.get(), "Xfoo bar");
+}
+
+#[test]
+fn an_input_lets_go_of_a_finger_that_was_taken_away() {
+    let (mut harness, value) = mounted("foo bar");
+    let point = Point {
+        x: 1.0,
+        y: VIEWPORT.1 / 2.0,
+    };
+    harness.touch_down(1, point);
+    harness.touch_cancel(1);
+    harness.move_to(point);
+    harness.move_to(Point {
+        x: VIEWPORT.0 - 1.0,
+        ..point
+    });
+    harness.type_text("X");
+    assert!(value.get().contains("foo bar"), "{:?}", value.get());
+}

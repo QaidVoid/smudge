@@ -33,7 +33,8 @@ use smudge_core::window::Cursor;
 use crate::chrome::{
     Direction, InputChrome, ParagraphCache, Placeholder, apply_active, apply_move, caret_node,
     handle_clipboard, handle_commit, handle_focus, handle_move, handle_preedit, handle_press,
-    handle_release, handle_wheel, is_shortcut, paint_paragraphs, paint_selection, types_text,
+    handle_release, handle_wheel, is_shortcut, paint_paragraphs, paint_selection, scroll_room,
+    select_word, types_text,
 };
 use crate::style::TextStyle;
 use crate::system::TextSystem;
@@ -400,7 +401,10 @@ fn build_area(editor: Editor) -> Element<TextArea> {
     let clipboard_chrome = Rc::clone(&chrome);
     let press_chrome = Rc::clone(&chrome);
     let move_chrome = Rc::clone(&chrome);
+    let word_chrome = Rc::clone(&chrome);
+    let (room_chrome, pan_chrome) = (Rc::clone(&chrome), Rc::clone(&chrome));
     let up_chrome = Rc::clone(&chrome);
+    let cancel_chrome = Rc::clone(&chrome);
     let wheel_chrome = Rc::clone(&chrome);
     let focus_chrome = Rc::clone(&chrome);
     let active_chrome = Rc::clone(&chrome);
@@ -458,10 +462,18 @@ fn build_area(editor: Editor) -> Element<TextArea> {
     .on_key(move |event| handle_key(&key_chrome, event))
     .on_clipboard(move |action| handle_clipboard(&clipboard_chrome, action))
     .on_pointer_down(move |position| handle_press(&press_chrome, position))
+    .on_long_press(move |position| select_word(&word_chrome, position))
     .keep_pointer_drag()
     .on_pointer_move(move |position| handle_move(&move_chrome, position))
-    .on_pointer_up(move |position| handle_release(&up_chrome, position))
+    .on_pointer_up(move |_| handle_release(&up_chrome))
+    .on_pointer_cancel(move || handle_release(&cancel_chrome))
     .on_wheel(move |delta| handle_wheel(&wheel_chrome, delta))
+    .on_pan(
+        move || scroll_room(&room_chrome),
+        move |step| {
+            handle_wheel(&pan_chrome, step);
+        },
+    )
     .on_focus(move |focused| handle_focus(&focus_chrome, focused))
     .on_ime_commit(move |text| handle_commit(&commit_chrome, text))
     .on_ime_preedit(move |text, cursor| handle_preedit(&preedit_chrome, text, cursor))
