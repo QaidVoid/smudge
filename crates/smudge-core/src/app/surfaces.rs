@@ -1,0 +1,322 @@
+//! The surfaces of an app: opening, lending and closing them.
+
+use std::cell::RefCell;
+use std::ops::{Deref, DerefMut};
+use std::rc::Rc;
+
+use super::{App, AppConfig, FrameStats};
+use crate::damage::DamageAccumulator;
+use crate::element::{IntoElement, UpdateQueue, mount_app_root};
+use crate::geometry::{Color, Point};
+use crate::input::Modifiers;
+use crate::paint::DisplayList;
+#[cfg(feature = "devtools")]
+use crate::paint::ExternalTable;
+use crate::reactive::Owner;
+use crate::tree::WidgetTree;
+use crate::window::{self, SharedBook, SurfaceId, WindowBook};
+
+/// One tree of the app and everything that belongs to it alone.
+pub(super) struct Surface {
+    pub(super) id: SurfaceId,
+    /// The widget tree the frame lays out and paints.
+    pub(super) tree: WidgetTree,
+    /// The updates that reactive effects have queued.
+    pub(super) queue: UpdateQueue,
+    /// The damage collected for the frame that is running.
+    pub(super) damage: DamageAccumulator,
+    /// The display list of the last frame that built one.
+    pub(super) list: DisplayList,
+    /// The last list's registrations if a remount replaced its tree.
+    #[cfg(feature = "devtools")]
+    pub(super) remounted_externals: Option<ExternalTable>,
+    /// The settings the frame uses.
+    pub(super) config: AppConfig,
+    /// The pointer position the last pointer event reported, in logical
+    /// pixels.
+    pub(super) pointer: Point,
+    /// The keyboard modifiers the last key event reported.
+    pub(super) modifiers: Modifiers,
+    /// The timings and counts of the last frame.
+    pub(super) stats: FrameStats,
+    /// The state the window reports, shared with every owner of the tree.
+    pub(super) window: Rc<RefCell<WindowBook>>,
+    /// Whether the next frame repaints the whole surface.
+    pub(super) force_full: bool,
+    /// The number of the flush since which the surface is known to wait for a
+    /// frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) unseen_since: Option<usize>,
+    /// Whether the surface closed while one was lent, so it goes when the
+    /// loan ends.
+    pub(super) closed: bool,
+    /// The old build's signal values, still on offer to the parts of the
+    /// new build that mount in the frames after a remount.
+    #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+    pub(super) carrying: Option<crate::reactive::carry::Offered>,
+    pub(super) resolved_clear: Color,
+    pub(super) warned_clear: std::collections::HashSet<Color>,
+    /// Whether a remount replaced the text fields since the window last
+    /// asked, so the input method's composition belongs to none of them.
+    pub(super) ime_reset: bool,
+    /// The owner that the build closure, the signals it created and every
+    /// node's owner live under.
+    ///
+    /// A child of the surface's owner. [`App::remount`] cleans it up and
+    /// replaces it, which disposes everything the previous build created.
+    pub(super) build_owner: Owner,
+    /// The owner that the build owner and the window state live under. It is
+    /// cleaned up when the surface goes.
+    pub(super) owner: SurfaceOwner,
+}
+
+impl Surface {
+    /// Creates a surface whose tree is still empty, and installs it as what
+    /// the code under `owner` belongs to.
+    pub(super) fn new(
+        id: SurfaceId,
+        owner: SurfaceOwner,
+        mut tree: WidgetTree,
+        config: AppConfig,
+        shared: &Rc<RefCell<SharedBook>>,
+    ) -> Surface {
+        tree.set_scale(config.scale);
+        let root = &owner.0;
+        let window = window::new_book(root, id, config.scale, shared);
+        let queue = UpdateQueue::default();
+        let data = root.data();
+        data.window_book.replace(Some(Rc::downgrade(&window)));
+        data.update_queue.replace(Some(queue.downgrade()));
+        data.scope.app_root.replace(Rc::downgrade(data));
+        shared.borrow_mut().adopt(&window, queue.downgrade(), root);
+        Surface {
+            id,
+            tree,
+            queue,
+            damage: DamageAccumulator::new(),
+            list: DisplayList::new(),
+            #[cfg(feature = "devtools")]
+            remounted_externals: None,
+            config,
+            pointer: Point::default(),
+            modifiers: Modifiers::default(),
+            stats: FrameStats::default(),
+            window,
+            force_full: true,
+            #[cfg(not(target_arch = "wasm32"))]
+            unseen_since: None,
+            closed: false,
+            #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+            carrying: None,
+            resolved_clear: Color::TRANSPARENT,
+            warned_clear: std::collections::HashSet::new(),
+            ime_reset: false,
+            build_owner: root.child(),
+            owner,
+        }
+    }
+
+    /// Mounts what `build` returns as the root of the empty tree.
+    pub(super) fn mount<E: IntoElement>(&mut self, build: impl FnOnce() -> E) {
+        #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+        let _mounting = crate::reactive::carry::Mounting::enter(self.build_owner.data());
+        mount_app_root(build, &mut self.tree, &self.queue, &self.build_owner);
+    }
+
+    /// Whether the owner that opened the surface is gone.
+    pub(super) fn is_abandoned(&self) -> bool {
+        self.owner.0.data().cleaned.get()
+    }
+
+    /// Whether the surface only waits to be dropped.
+    pub(super) fn is_over(&self) -> bool {
+        self.closed || self.is_abandoned()
+    }
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        self.owner.0.data().scope.app_root.take();
+    }
+}
+
+/// A surface as the app holds it, boxed so that a loan moves no more than a
+/// pointer.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) type Held = Box<Surface>;
+/// A surface as the app holds it. A web build lends none.
+#[cfg(target_arch = "wasm32")]
+pub(super) type Held = Surface;
+
+/// The place of a surface that is not the root.
+pub(super) struct Slot {
+    /// The surface that lives here.
+    pub(super) id: SurfaceId,
+    /// That surface, or the one its loan took the place of.
+    pub(super) surface: Held,
+}
+
+/// The surfaces of an app besides the one its methods act on, ordered by
+/// their names.
+///
+/// A web build shows one surface, so it holds no others and does not carry
+/// the code to make them.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) type Others = Vec<Slot>;
+/// The surfaces of an app besides the one its methods act on, which a web
+/// build never has.
+#[cfg(target_arch = "wasm32")]
+pub(super) type Others = [Slot; 0];
+
+/// Requests cleanup when construction unwinds or the surface goes, even when
+/// user code holds another handle to the owner.
+pub(super) struct SurfaceOwner(pub(super) Owner);
+
+impl Drop for SurfaceOwner {
+    fn drop(&mut self) {
+        let _wake = self.0.data().scope.wake.take();
+        self.0.cleanup();
+    }
+}
+
+/// A surface of an app, lent by [`App::surface_mut`].
+///
+/// While it lives, every method of [`App`] that concerns one tree or one
+/// window acts on this surface instead of the root: a frame, an input event,
+/// the viewport, the focus, the cursor, the window state and the
+/// accessibility tree. The methods that concern the whole app, such as those
+/// for timers, stylesheets and the clipboard, do the same as ever. Dropping
+/// it gives the app its root surface back.
+///
+/// # Examples
+///
+/// ```
+/// use smudge_core::app::{App, AppConfig, RepaintMode};
+/// use smudge_core::geometry::{Color, Size};
+/// use smudge_core::widget::panel;
+/// use smudge_core::window::WindowAttributes;
+///
+/// let mut app = App::new(
+///     AppConfig {
+///         viewport: Size { width: 320.0, height: 240.0 },
+///         scale: 1.0,
+///         clear_color: Color::WHITE.into(),
+///         repaint: RepaintMode::Damage,
+///     },
+///     panel,
+/// );
+/// let size = Size { width: 80.0, height: 40.0 };
+/// let tools = app.open_surface(WindowAttributes::new().size(size), panel);
+///
+/// let mut surface = app.surface_mut(tools.id()).expect("it is open");
+/// surface.set_viewport(size, 2.0);
+/// assert_eq!(surface.surface_size(), (160, 80));
+/// drop(surface);
+/// assert_eq!(app.surface_size(), (320, 240));
+/// ```
+pub struct SurfaceMut<'a> {
+    app: &'a mut App,
+    /// The name of the slot the surface came from, when the loan moved it.
+    from: Option<SurfaceId>,
+}
+
+impl SurfaceMut<'_> {
+    /// Returns the name of the surface.
+    pub fn id(&self) -> SurfaceId {
+        self.app.surface.id
+    }
+}
+
+impl Deref for SurfaceMut<'_> {
+    type Target = App;
+
+    fn deref(&self) -> &App {
+        self.app
+    }
+}
+
+impl DerefMut for SurfaceMut<'_> {
+    fn deref_mut(&mut self) -> &mut App {
+        self.app
+    }
+}
+
+impl Drop for SurfaceMut<'_> {
+    fn drop(&mut self) {
+        if let Some(from) = self.from {
+            self.app.swap(from);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.app.drop_closed();
+        }
+    }
+}
+
+impl App {
+    /// Returns the names of the app's surfaces. The root is always among
+    /// them, also while it has no window.
+    pub fn surfaces(&self) -> impl Iterator<Item = SurfaceId> + '_ {
+        std::iter::once(&self.surface)
+            .chain(self.others.iter().map(|slot| &slot.surface))
+            .filter(|surface| surface.id == self.root_id || !surface.is_over())
+            .map(|surface| surface.id)
+    }
+
+    /// Lends a surface, on which the methods of the app act until it is
+    /// dropped, or returns `None` when the app has no such surface or it has
+    /// closed.
+    pub fn surface_mut(&mut self, surface: SurfaceId) -> Option<SurfaceMut<'_>> {
+        if surface == self.surface.id {
+            return Some(SurfaceMut {
+                app: self,
+                from: None,
+            });
+        }
+        let slot = &self.others[self.place(surface)?];
+        if surface != self.root_id && slot.surface.is_over() {
+            return None;
+        }
+        let from = slot.id;
+        self.swap(from);
+        Some(SurfaceMut {
+            app: self,
+            from: Some(from),
+        })
+    }
+
+    /// Returns where among the others `surface` is now.
+    pub(super) fn place(&self, surface: SurfaceId) -> Option<usize> {
+        let holds = |slot: &Slot| slot.surface.id == surface;
+        self.slot(surface)
+            .ok()
+            .filter(|at| holds(&self.others[*at]))
+            .or_else(|| self.others.iter().position(holds))
+    }
+
+    /// Returns where the slot of `surface` is, or where it belongs.
+    pub(super) fn slot(&self, surface: SurfaceId) -> Result<usize, usize> {
+        let order = surface.order();
+        self.others
+            .binary_search_by_key(&order, |slot| slot.id.order())
+    }
+
+    /// Makes the surface in the slot `from` the one the methods act on, and
+    /// leaves that one in its place. No slot goes during a loan.
+    fn swap(&mut self, from: SurfaceId) {
+        if let Ok(at) = self.slot(from) {
+            std::mem::swap(&mut self.surface, &mut self.others[at].surface);
+        }
+    }
+
+    /// Runs `act` on every surface.
+    pub(super) fn each_surface(&mut self, mut act: impl FnMut(&mut Surface)) {
+        act(&mut self.surface);
+        for other in &mut self.others {
+            act(&mut other.surface);
+        }
+    }
+
+    /// Returns whether `test` holds for any surface.
+    pub(super) fn any_surface(&self, test: impl Fn(&Surface) -> bool) -> bool {
+        test(&self.surface) || self.others.iter().any(|slot| test(&slot.surface))
+    }
+}

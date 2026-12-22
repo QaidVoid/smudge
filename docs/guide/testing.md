@@ -178,7 +178,7 @@ A target directory set in Cargo's configuration file or with `--target-dir` does
 
 ## Window commands
 
-Headless, nothing applies the window commands a handler queues, so they wait in the app for a test to take. `App::take_window_commands` returns them in the order the handlers queued them and empties the queue:
+Headless, nothing applies the window commands a handler queues, so they wait in the app for a test to take. `App::take_window_commands` returns them in the order the handlers queued them, each with the surface it is for, and empties the queue:
 
 ```rust
 use smudge::commands::{self, WindowCommand};
@@ -201,7 +201,8 @@ fn the_close_button_asks_to_close_the_window() {
     let at = Point { x: 20.0, y: 20.0 };
     app.handle_event(InputEvent::pointer_down(at, PointerButton::Primary));
     app.handle_event(InputEvent::pointer_up(at, PointerButton::Primary));
-    assert_eq!(app.take_window_commands(), vec![WindowCommand::Close]);
+    let root = app.root_surface();
+    assert_eq!(app.take_window_commands(), vec![(root, WindowCommand::Close)]);
 }
 ```
 

@@ -1,0 +1,188 @@
+//! Opening and closing the surfaces of an app.
+
+use super::surfaces::{Slot, Surface, SurfaceOwner};
+use super::{App, AppConfig};
+use crate::element::IntoElement;
+use crate::reactive::Owner;
+use crate::window::{SurfaceId, SurfaceState, WindowAttributes, WindowChange, WindowHandle};
+
+impl App {
+    /// Opens a surface that shows what `build` returns, under the app's root
+    /// owner, so it stays open until something closes it.
+    ///
+    /// Code inside the app opens a surface with
+    /// [`window::open`](crate::window::open) instead.
+    /// This is for code that holds the app, such as the configure step of a
+    /// run or a host that draws the surfaces itself. The surface can take
+    /// frames and events at once. The windowing layer opens a window for it
+    /// when it next takes [`App::take_window_changes`].
+    ///
+    /// # Panics
+    ///
+    /// Panics when `build` panics.
+    pub fn open_surface<E: IntoElement>(
+        &mut self,
+        attributes: WindowAttributes,
+        build: impl FnOnce() -> E,
+    ) -> WindowHandle {
+        let handle = WindowHandle::new(&self.shared);
+        let owner = self.root.surface();
+        self.mount_surface(handle.id(), self.root_id, owner, attributes, build);
+        handle
+    }
+
+    /// Adds the surface `id`, which shares the services and the look of the
+    /// others.
+    fn mount_surface<E: IntoElement>(
+        &mut self,
+        id: SurfaceId,
+        parent: SurfaceId,
+        owner: Owner,
+        attributes: WindowAttributes,
+        build: impl FnOnce() -> E,
+    ) {
+        let (from, to) = (self.root.data(), owner.data());
+        to.timer_book.replace(from.timer_book.borrow().clone());
+        to.channel_book.replace(from.channel_book.borrow().clone());
+        to.clipboard.replace(from.clipboard.borrow().clone());
+        #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+        to.hot_patch_book
+            .replace(from.hot_patch_book.borrow().clone());
+        let config = AppConfig {
+            viewport: attributes.size,
+            clear_color: attributes.clear_color,
+            ..self.surface.config
+        };
+        let tree = self.surface.tree.beside();
+        let mut surface = Surface::new(id, SurfaceOwner(owner), tree, config, &self.shared);
+        self.shared.borrow().catch_up(
+            &mut surface.tree,
+            &self.surface.window.borrow(),
+            &surface.window,
+        );
+        surface.mount(build);
+        let slot = Slot {
+            id,
+            surface: Box::new(surface),
+        };
+        if let Err(at) = self.slot(id) {
+            self.others.insert(at, slot);
+        }
+        self.shared.borrow_mut().changes.push(WindowChange::Open {
+            surface: id,
+            parent,
+            attributes: Box::new(attributes),
+        });
+    }
+
+    /// Takes what happened to the app's surfaces since the last call: those
+    /// that opened and need a window, and those that closed by themselves
+    /// because the code that opened them is gone.
+    ///
+    /// Mounts what [`window::open`](crate::window::open) asked for, so the
+    /// surfaces it names can take frames and events. The windowing layer calls
+    /// this after it hands events over and after a frame, and answers with
+    /// [`App::set_surface_state`].
+    ///
+    /// # Panics
+    ///
+    /// Panics when the build of a new surface panics.
+    pub fn take_window_changes(&mut self) -> Vec<WindowChange> {
+        self.drop_abandoned();
+        loop {
+            let request = self.shared.borrow_mut().requests.pop_front();
+            let Some(request) = request else {
+                break;
+            };
+            let id = request.handle.id();
+            if request.owner.data().cleaned.get() {
+                self.set_surface_state(id, SurfaceState::Closed);
+                continue;
+            }
+            self.mount_surface(
+                id,
+                request.parent,
+                request.owner,
+                request.attributes,
+                request.build,
+            );
+        }
+        std::mem::take(&mut self.shared.borrow_mut().changes)
+    }
+
+    /// Reports what became of the window of `surface`, which
+    /// [`WindowHandle::state`] reads.
+    ///
+    /// A surface that failed or closed goes away with everything its build
+    /// created, whose cleanup runs before this returns. A press and a finger
+    /// on it are cancelled first, so no release is reported. One that still
+    /// waits to be built never is, and no [`WindowChange::Open`] reports one
+    /// that nobody has heard of. While a surface is lent, the state changes at
+    /// once and the rest waits for the end of the loan. The root surface is
+    /// the exception: it keeps its tree, so its window can be shown again.
+    pub fn set_surface_state(&mut self, surface: SurfaceId, state: SurfaceState) {
+        let ends = state.is_over() && surface != self.root_id;
+        let handle = self.shared.borrow().handle(surface);
+        let mut request = None;
+        if ends {
+            request = self.shared.borrow_mut().withdraw(surface);
+            self.any_closed = true;
+            if self.surface.id == surface {
+                self.surface.closed = true;
+            } else if let Some(at) = self.place(surface) {
+                self.others[at].surface.closed = true;
+            }
+            self.drop_closed();
+        }
+        drop(request);
+        if let Some(handle) = handle {
+            handle.report(state);
+        }
+        if ends {
+            self.shared.borrow_mut().forget(surface);
+        }
+    }
+
+    /// Ends every surface but the root in `state`, which says that its window
+    /// closed or failed. The windowing layer does this when the run ends or
+    /// the window system is gone.
+    pub fn end_surfaces(&mut self, state: SurfaceState) {
+        loop {
+            let open = self.shared.borrow().first_open();
+            let Some(surface) = open else {
+                return;
+            };
+            self.set_surface_state(surface, state);
+        }
+    }
+
+    /// Drops the surfaces that closed, unless one is lent.
+    pub(super) fn drop_closed(&mut self) {
+        if !self.any_closed || self.surface.id != self.root_id {
+            return;
+        }
+        self.any_closed = false;
+        while let Some(at) = self.others.iter().position(|slot| slot.surface.closed) {
+            let mut gone = self.others.remove(at).surface;
+            if !gone.is_abandoned() {
+                gone.tree.release_press();
+            }
+        }
+    }
+
+    /// Drops the surfaces whose opener was cleaned up, unless one is lent.
+    fn drop_abandoned(&mut self) {
+        if self.surface.id != self.root_id {
+            return;
+        }
+        let abandoned = |slot: &Slot| slot.surface.is_abandoned();
+        while let Some(at) = self.others.iter().position(abandoned) {
+            let id = self.others[at].id;
+            self.set_surface_state(id, SurfaceState::Closed);
+            self.shared
+                .borrow_mut()
+                .changes
+                .push(WindowChange::Closed(id));
+        }
+    }
+}

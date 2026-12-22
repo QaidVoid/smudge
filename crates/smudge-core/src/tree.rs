@@ -1212,6 +1212,29 @@ impl WidgetTree {
         self.recheck_eligibility_clip = old_eligibility;
     }
 
+    /// Creates an empty tree that looks like this one: the stylesheets, the
+    /// color scheme, the system's colors, the writing direction and the
+    /// motion setting. The two share the rules the stylesheets were indexed
+    /// to.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn beside(&self) -> WidgetTree {
+        WidgetTree {
+            style_hooks: self.style_hooks,
+            cascade: self.cascade.as_ref().map(|cascade| cascade.beside()),
+            writing_direction: self.writing_direction,
+            theme: self.theme.clone(),
+            scheme: self.scheme,
+            scheme_override: self.scheme_override,
+            scheme_system: self.scheme_system,
+            accent_system: self.accent_system,
+            more_contrast: self.more_contrast,
+            now: self.now,
+            started: self.started,
+            reduced_motion: self.reduced_motion,
+            ..WidgetTree::new()
+        }
+    }
+
     /// Creates an empty tree.
     pub(crate) fn new() -> WidgetTree {
         let mut tree = WidgetTree {
@@ -2289,6 +2312,22 @@ impl WidgetTree {
         self.exited = exited;
     }
 
+    /// Returns whether a node waits for the next paint.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn waits_for_paint(&self) -> bool {
+        !self.paint_queue.is_empty() || !self.animating.is_empty()
+    }
+
+    /// Ends every exit as if its fade was over, for a tree that nobody sees.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn end_exits(&mut self) {
+        let waiting = self.paint_queue.iter().chain(&self.animating);
+        let exits =
+            waiting.filter(|id| self.nodes.get(**id).is_some_and(|node| node.exit.is_some()));
+        self.exited.extend(exits);
+        self.finish_exits();
+    }
+
     /// Queues for paint every node whose motion was still moving at the
     /// last paint, a spring or a widget that animates.
     ///
@@ -2306,6 +2345,23 @@ impl WidgetTree {
                 self.paint_queue.push(id);
             }
         }
+    }
+
+    /// Forgets the queued nodes that are gone, and the damage when there are
+    /// more pieces of it than nodes. A tree that takes updates without a frame
+    /// would keep both for everything that came, went or moved.
+    ///
+    /// Returns whether damage was forgotten, so the next frame must repaint
+    /// everything.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn trim_pending(&mut self) -> bool {
+        let nodes = &self.nodes;
+        self.paint_queue.retain(|id| nodes.contains_key(*id));
+        let much = self.pending_damage.len() > self.nodes.len();
+        if much {
+            self.pending_damage.clear();
+        }
+        much
     }
 
     /// Raises the node's dirty flag to `dirty` and queues it for painting the

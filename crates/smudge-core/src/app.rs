@@ -1,9 +1,13 @@
 //! The application: the single entry point that runs a frame from reactive
 //! effects to damage.
 //!
-//! An [`App`] owns the reactive runtime, the widget tree, the update queue and
-//! the damage for one window. [`App::frame`] runs the whole pipeline in order,
-//! so a window, a headless test and a benchmark all drive the same code.
+//! An [`App`] owns the reactive runtime and one or more surfaces, each with a
+//! widget tree, an update queue and damage of its own. [`App::frame`] runs the
+//! whole pipeline in order, so a window, a headless test and a benchmark all
+//! drive the same code.
+//!
+//! The surface the app was created with is its root. [`App::surface_mut`]
+//! lends another one, on which every method then acts.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -11,8 +15,7 @@ use std::time::Duration;
 
 use web_time::Instant;
 
-use crate::damage::DamageAccumulator;
-use crate::element::{IntoElement, UpdateQueue, mount_app_root};
+use crate::element::{IntoElement, mount_app_root};
 use crate::geometry::{Color, PixelRect, Point, Rect, Size};
 use crate::input::{InputEvent, Modifiers, Pointer, PointerKind};
 use crate::paint::{DisplayList, ExternalTable};
@@ -23,6 +26,14 @@ use crate::style::WritingDirection;
 use crate::theme::{ColorScheme, ColorValue, Theme};
 use crate::timer::{self, Clock, TimerBook};
 use crate::tree::{WidgetId, WidgetTree};
+use crate::window::SurfaceId;
+
+#[cfg(not(target_arch = "wasm32"))]
+mod open;
+mod surfaces;
+
+pub use surfaces::SurfaceMut;
+use surfaces::{Held, Others, Surface, SurfaceOwner};
 
 /// How many flush and apply rounds can run without settling or reducing a rejected batch.
 const MAX_FLUSH_ROUNDS: u32 = 16;
@@ -180,98 +191,58 @@ pub struct App {
     /// The separate inspector whose effects this app leaves for its own frame.
     #[cfg(feature = "devtools")]
     inspector: std::rc::Weak<Scope>,
-    /// The widget tree the frame lays out and paints.
-    tree: WidgetTree,
-    /// The updates that reactive effects have queued.
-    queue: UpdateQueue,
-    /// The name of the app's surface.
-    surface: crate::window::SurfaceId,
-    /// The damage collected for the frame that is running.
-    damage: DamageAccumulator,
-    /// The display list of the last frame that built one.
-    list: DisplayList,
-    /// The last list's registrations if a remount replaced its tree.
-    #[cfg(feature = "devtools")]
-    remounted_externals: Option<ExternalTable>,
+    /// The surfaces other than the one in `surface`, which go before it.
+    others: Others,
+    /// The surface the methods act on: the root, unless a [`SurfaceMut`]
+    /// lends another one.
+    surface: Held,
+    /// What the surfaces share: the commands and requests their code queued,
+    /// and the bindings that reach all of them.
+    shared: Rc<RefCell<crate::window::SharedBook>>,
     #[cfg(feature = "devtools")]
     desktop_theme: Option<crate::stylesheet::cascade::DesktopLoad>,
     #[cfg(feature = "devtools")]
     desktop_load_revision: u64,
-    /// The settings the frame uses.
-    config: AppConfig,
-    /// The pointer position the last pointer event reported, in logical
-    /// pixels.
-    pointer: Point,
-    /// The keyboard modifiers the last key event reported.
-    modifiers: Modifiers,
-    /// The timings and counts of the last frame.
-    stats: FrameStats,
-    /// The callback that runs at the start of every frame.
+    /// The callback that runs at the start of every frame of the root
+    /// surface.
     tick: Option<Box<dyn FnMut(Instant)>>,
     /// The timers of the app and the clock they read.
     timers: Rc<RefCell<TimerBook>>,
     /// The channels other threads send values through, and the book the
     /// frame drains them from.
     channels: Rc<RefCell<crate::channel::ChannelBook>>,
-    /// The window commands handlers queue and the state the window reports,
-    /// shared with every owner of the tree.
-    window: Rc<RefCell<crate::window::WindowBook>>,
     /// The hot patch hooks the app registered, which the root owner reaches
     /// through a weak link, like the timers and the channels.
     #[cfg(all(feature = "hot-reload", target_os = "linux"))]
     hooks: Rc<RefCell<crate::hot::HotPatchBook>>,
-    /// Whether the next frame repaints the whole surface.
-    force_full: bool,
-    /// The old build's signal values, still on offer to the parts of the
-    /// new build that mount in the frames after a remount.
-    #[cfg(all(feature = "hot-reload", target_os = "linux"))]
-    carrying: Option<crate::reactive::carry::Offered>,
-    resolved_clear: Color,
-    warned_clear: std::collections::HashSet<Color>,
     /// Whether motion is reduced, as the app itself set it, which wins over
     /// the system's setting.
     reduced_motion_app: Option<bool>,
     /// Whether the system asks for reduced motion, as the windowing layer
     /// last reported it.
     reduced_motion_system: bool,
-    /// Whether a remount replaced the text fields since the window last
-    /// asked, so the input method's composition belongs to none of them.
-    ime_reset: bool,
-    /// The owner that the build closure, the signals it created and every
-    /// node's owner live under.
-    ///
-    /// A child of the root owner. [`App::remount`] cleans it up and replaces
-    /// it, which disposes everything the previous build created.
-    build_owner: Owner,
-    /// The owner that the build owner, the theme bindings and the books of
-    /// timers, channels, window commands and the clipboard live under.
-    ///
-    /// Held so those stay alive for as long as the app does, across every
-    /// remount, and so the cleanup at the end stops the theme bindings.
-    root: AppRoot,
+    /// The owner of the root surface, whichever surface is lent. The theme
+    /// bindings and everything [`App::configure`] creates live under it,
+    /// across every remount.
+    root: Owner,
+    /// The name of the root surface.
+    root_id: SurfaceId,
     /// The clipboard the app's handlers copy and paste through, when one is
     /// installed.
     clipboard: Option<crate::clipboard::Slot>,
+    /// Whether a surface closed that is not dropped yet.
+    #[cfg(not(target_arch = "wasm32"))]
+    any_closed: bool,
+    /// How many flushes there were, which decides whose waiting updates are
+    /// applied next.
+    #[cfg(not(target_arch = "wasm32"))]
+    flushes: usize,
 }
 
-/// Requests cleanup when construction unwinds or the application drops, even
-/// when user code holds another handle to the owner.
-struct AppRoot {
-    owner: Owner,
-}
-
-impl Drop for AppRoot {
-    fn drop(&mut self) {
-        let _wake = self.owner.data().scope.wake.take();
-        self.owner.cleanup();
-    }
-}
-
-impl Drop for App {
-    fn drop(&mut self) {
-        self.root.owner.data().scope.app_root.take();
-    }
-}
+/// How many flushes a surface without frames queues updates from before its
+/// tree takes them.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_BACKLOG: usize = 32;
 
 impl App {
     /// Creates an app and mounts the element that `build` returns.
@@ -317,20 +288,14 @@ impl App {
             config.scale = 1.0;
         }
         reactive::init();
-        let lifetime = AppRoot {
-            owner: Owner::root(),
-        };
-        let root = &lifetime.owner;
+        let lifetime = SurfaceOwner(Owner::root());
+        let root = &lifetime.0;
         let timers = Rc::new(RefCell::new(TimerBook::new(clock)));
         root.data().timer_book.replace(Some(Rc::downgrade(&timers)));
         let channels = Rc::new(RefCell::new(crate::channel::ChannelBook::default()));
         root.data()
             .channel_book
             .replace(Some(Rc::downgrade(&channels)));
-        let window = crate::window::new_book(root, config.scale);
-        root.data()
-            .window_book
-            .replace(Some(Rc::downgrade(&window)));
         #[cfg(all(feature = "hot-reload", target_os = "linux"))]
         let hooks = Rc::new(RefCell::new(crate::hot::HotPatchBook::new()));
         #[cfg(all(feature = "hot-reload", target_os = "linux"))]
@@ -338,54 +303,36 @@ impl App {
             .hot_patch_book
             .replace(Some(Rc::downgrade(&hooks)));
         let mut tree = WidgetTree::new();
-        tree.set_scale(config.scale);
         tree.set_epoch(timers.borrow().clock.now());
-        let queue = UpdateQueue::default();
-        root.data().update_queue.replace(Some(queue.downgrade()));
-        let build_owner = root.child();
+        let shared = Rc::new(RefCell::new(crate::window::SharedBook::default()));
+        let root = root.clone();
+        let surface = Surface::new(SurfaceId::next(), lifetime, tree, config, &shared);
         let mut app = App {
-            tree,
-            queue,
-            surface: crate::window::SurfaceId::next(),
-            damage: DamageAccumulator::new(),
-            list: DisplayList::new(),
             #[cfg(feature = "devtools")]
-            remounted_externals: None,
+            inspector: std::rc::Weak::new(),
+            others: Others::default(),
+            root,
+            root_id: surface.id,
+            surface: surface.into(),
+            shared,
             #[cfg(feature = "devtools")]
             desktop_theme: None,
             #[cfg(feature = "devtools")]
             desktop_load_revision: 0,
-            config,
-            pointer: Point::default(),
-            modifiers: Modifiers::default(),
-            stats: FrameStats::default(),
             tick: None,
             timers,
             channels,
-            window,
             #[cfg(all(feature = "hot-reload", target_os = "linux"))]
             hooks,
-            force_full: true,
-            #[cfg(all(feature = "hot-reload", target_os = "linux"))]
-            carrying: None,
-            resolved_clear: Color::TRANSPARENT,
-            warned_clear: std::collections::HashSet::new(),
             reduced_motion_app: None,
             reduced_motion_system: false,
-            ime_reset: false,
-            build_owner,
-            root: lifetime,
-            #[cfg(feature = "devtools")]
-            inspector: std::rc::Weak::new(),
             clipboard: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            any_closed: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            flushes: 0,
         };
-        let root = app.root.owner.data();
-        root.scope.app_root.replace(Rc::downgrade(root));
-        {
-            #[cfg(all(feature = "hot-reload", target_os = "linux"))]
-            let _mounting = crate::reactive::carry::Mounting::enter(app.build_owner.data());
-            mount_app_root(build, &mut app.tree, &app.queue, &app.build_owner);
-        }
+        app.surface.mount(build);
         app
     }
 
@@ -402,14 +349,14 @@ impl App {
     /// Outside the window this gives long-lived registration a scope of its
     /// own, for the same reason.
     pub fn configure(&mut self, setup: impl FnOnce(&mut App)) {
-        let root = self.root.owner.clone();
+        let root = self.root.clone();
         root.with(|| setup(self));
     }
 
-    /// Returns the name of the surface the app was created with. It stays the
-    /// same for as long as the app lives.
-    pub fn root_surface(&self) -> crate::window::SurfaceId {
-        self.surface
+    /// Returns the name of the surface the app was created with, which lives
+    /// as long as the app does.
+    pub fn root_surface(&self) -> SurfaceId {
+        self.root_id
     }
 
     /// Throws the whole tree away and mounts the element that `build` returns
@@ -563,36 +510,45 @@ impl App {
         #[cfg(all(feature = "hot-reload", target_os = "linux"))]
         let carried = {
             let kept = crate::hot::take_kept();
-            self.carrying = None;
-            kept.map(|kept| crate::reactive::carry::take(self.build_owner.data(), kept))
+            self.surface.carrying = None;
+            kept.map(|kept| crate::reactive::carry::take(self.surface.build_owner.data(), kept))
         };
-        let focus = self.tree.focus_path();
+        let focus = self.surface.tree.focus_path();
         #[cfg(feature = "devtools")]
-        self.remounted_externals
-            .get_or_insert_with(|| self.tree.externals().clone());
-        self.tree.unmount_root();
-        self.build_owner.cleanup();
-        self.tree.retire_stale_reveals();
-        self.build_owner = self.root.owner.child();
+        self.surface
+            .remounted_externals
+            .get_or_insert_with(|| self.surface.tree.externals().clone());
+        self.surface.tree.unmount_root();
+        self.surface.build_owner.cleanup();
+        self.surface.tree.retire_stale_reveals();
+        self.surface.build_owner = self.surface.owner.0.child();
         #[cfg(all(feature = "hot-reload", target_os = "linux"))]
         {
-            self.carrying = carried.map(|taken| taken.offer(self.build_owner.data()));
+            self.surface.carrying =
+                carried.map(|taken| taken.offer(self.surface.build_owner.data()));
         }
         {
             #[cfg(all(feature = "hot-reload", target_os = "linux"))]
-            let _mounting = crate::reactive::carry::Mounting::enter(self.build_owner.data());
-            mount_app_root(build, &mut self.tree, &self.queue, &self.build_owner);
-            self.queue.apply(&mut self.tree);
+            let _mounting =
+                crate::reactive::carry::Mounting::enter(self.surface.build_owner.data());
+            mount_app_root(
+                build,
+                &mut self.surface.tree,
+                &self.surface.queue,
+                &self.surface.build_owner,
+            );
+            self.surface.queue.apply(&mut self.surface.tree);
         }
-        self.tree.finish_kept_moves();
-        let focus_restored = focus.is_some_and(|path| self.tree.restore_focus(&path));
+        self.surface.tree.finish_kept_moves();
+        let focus_restored = focus.is_some_and(|path| self.surface.tree.restore_focus(&path));
         // Input that arrives before the next frame hits the new tree, so it
         // is laid out now, and that frame lays it out again after its flush.
-        self.tree.layout_ahead(self.config.viewport);
-        self.force_full = true;
-        self.ime_reset = true;
+        self.surface.tree.layout_ahead(self.surface.config.viewport);
+        self.surface.force_full = true;
+        self.surface.ime_reset = true;
         #[cfg(all(feature = "hot-reload", target_os = "linux"))]
         let (signals_kept, signals_left) = self
+            .surface
             .carrying
             .as_ref()
             .map_or((0, 0), |offer| offer.counts());
@@ -617,13 +573,13 @@ impl App {
     ///
     /// See [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
     pub fn set_viewport(&mut self, viewport: Size, scale: f32) {
-        self.config.viewport = viewport;
-        self.force_full = true;
+        self.surface.config.viewport = viewport;
+        self.surface.force_full = true;
         if scale.is_finite() && scale > 0.0 {
-            self.config.scale = scale;
+            self.surface.config.scale = scale;
             DeferredWakes::run(|writes| {
-                writes.set(&self.window.borrow().scale, scale);
-                self.tree.set_scale(scale);
+                writes.set(&self.surface.window.borrow().scale, scale);
+                self.surface.tree.set_scale(scale);
             });
         }
     }
@@ -631,8 +587,8 @@ impl App {
     /// Changes how much of the surface each frame repaints, and makes the next
     /// frame repaint the whole surface.
     pub fn set_repaint_mode(&mut self, mode: RepaintMode) {
-        self.config.repaint = mode;
-        self.force_full = true;
+        self.surface.config.repaint = mode;
+        self.surface.force_full = true;
     }
 
     /// Adds an app stylesheet after the ones already registered.
@@ -651,8 +607,10 @@ impl App {
     /// }
     /// ```
     pub fn add_stylesheet(&mut self, sheet: crate::stylesheet::Stylesheet) {
-        let slot = self.tree.reserve_app_stylesheet();
-        self.tree.replace_app_stylesheet(slot, sheet);
+        self.each_surface(|surface| {
+            let slot = surface.tree.reserve_app_stylesheet();
+            surface.tree.replace_app_stylesheet(slot, sheet.clone());
+        });
     }
 
     /// Adds an app stylesheet whose content follows a reactive closure.
@@ -660,15 +618,16 @@ impl App {
     /// The sheet keeps its original position in the app's source order even
     /// when it changes. The binding lives on the app, not on a mounted node.
     pub fn bind_stylesheet(&mut self, get: impl Fn() -> crate::stylesheet::Stylesheet + 'static) {
-        let slot = self.tree.reserve_app_stylesheet();
+        let mut slot = 0;
+        self.each_surface(|surface| slot = surface.tree.reserve_app_stylesheet());
         let get = crate::hot::wrap(get);
-        let queue = self.queue.clone();
-        self.root.owner.with(|| {
+        let shared = Rc::downgrade(&self.shared);
+        self.root.with(|| {
             RenderEffect::new_unwrapped(move || {
                 let sheet = get();
-                queue.push(Box::new(move |tree| {
-                    tree.replace_app_stylesheet(slot, sheet)
-                }));
+                if let Some(shared) = shared.upgrade() {
+                    shared.borrow_mut().bind_stylesheet(slot, sheet);
+                }
             });
         });
     }
@@ -722,9 +681,13 @@ impl App {
     ) {
         let (sheets, load) =
             crate::stylesheet::cascade::DesktopLoad::prepare(paths, files, |sheet| {
-                self.tree.first_sheet_announcement(sheet)
+                self.surface.tree.first_sheet_announcement(sheet)
             });
-        self.tree.set_desktop_stylesheets(sheets, load.clone());
+        self.each_surface(|surface| {
+            surface
+                .tree
+                .set_desktop_stylesheets(sheets.clone(), load.clone());
+        });
         load.finish();
         #[cfg(feature = "devtools")]
         {
@@ -750,7 +713,7 @@ impl App {
     /// even if an overridden rule changes without causing damage. It can wrap.
     #[cfg(feature = "devtools")]
     pub fn style_revision(&self) -> u64 {
-        self.tree.style_revision
+        self.surface.tree.style_revision
     }
 
     /// Returns the file paths and all diagnostics of the last desktop theme
@@ -770,8 +733,11 @@ impl App {
     ///
     /// See [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
     pub fn set_color_scheme(&mut self, scheme: Option<ColorScheme>) {
-        self.tree.scheme_override = scheme;
-        Self::refresh_color_scheme(&mut self.tree, &self.window);
+        self.shared.borrow_mut().scheme = Some(scheme);
+        self.each_surface(|surface| {
+            surface.tree.scheme_override = scheme;
+            crate::window::refresh_color_scheme(&mut surface.tree, &surface.window);
+        });
     }
 
     /// Reports the platform's color scheme without replacing an app override.
@@ -781,18 +747,9 @@ impl App {
     ///
     /// See [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
     pub fn set_system_color_scheme(&mut self, scheme: Option<ColorScheme>) {
-        self.tree.scheme_system = scheme;
-        Self::refresh_color_scheme(&mut self.tree, &self.window);
-    }
-
-    fn refresh_color_scheme(tree: &mut WidgetTree, window: &RefCell<crate::window::WindowBook>) {
-        let scheme = tree
-            .scheme_override
-            .or(tree.scheme_system)
-            .unwrap_or(ColorScheme::Light);
-        DeferredWakes::run(|writes| {
-            writes.set(&window.borrow().color_scheme, scheme);
-            tree.set_color_scheme(scheme);
+        self.each_surface(|surface| {
+            surface.tree.scheme_system = scheme;
+            crate::window::refresh_color_scheme(&mut surface.tree, &surface.window);
         });
     }
 
@@ -824,7 +781,7 @@ impl App {
     /// }
     /// ```
     pub fn set_system_accent(&mut self, accent: Option<Color>) {
-        self.tree.set_system_accent(accent);
+        self.each_surface(|surface| surface.tree.set_system_accent(accent));
     }
 
     /// Reports whether the platform requests higher contrast.
@@ -852,7 +809,7 @@ impl App {
     /// }
     /// ```
     pub fn set_system_contrast(&mut self, more: bool) {
-        self.tree.set_system_contrast(more);
+        self.each_surface(|surface| surface.tree.set_system_contrast(more));
     }
 
     /// Sets the application's scheme override from a reactive closure.
@@ -863,25 +820,20 @@ impl App {
     /// See [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
     pub fn bind_color_scheme(&mut self, get: impl Fn() -> Option<ColorScheme> + 'static) {
         let get = crate::hot::wrap(get);
-        let queue = self.queue.clone();
-        let window = Rc::downgrade(&self.window);
-        self.root.owner.with(|| {
+        let shared = Rc::downgrade(&self.shared);
+        self.root.with(|| {
             RenderEffect::new_unwrapped(move || {
                 let scheme = get();
-                let window = window.clone();
-                queue.push(Box::new(move |tree| {
-                    if let Some(window) = window.upgrade() {
-                        tree.scheme_override = scheme;
-                        Self::refresh_color_scheme(tree, &window);
-                    }
-                }));
+                if let Some(shared) = shared.upgrade() {
+                    shared.borrow_mut().bind_scheme(scheme);
+                }
             });
         });
     }
 
     /// The computed token scope of the app's root element.
     pub fn root_theme(&self) -> &Theme {
-        self.tree.root_theme()
+        self.surface.tree.root_theme()
     }
 
     /// Sets the application's writing direction for the next layout. It
@@ -912,9 +864,11 @@ impl App {
     /// app.set_writing_direction(WritingDirection::RightToLeft);
     /// ```
     pub fn set_writing_direction(&mut self, direction: WritingDirection) {
-        DeferredWakes::run(|writes| {
-            writes.set(&self.window.borrow().direction, direction);
-            self.tree.set_writing_direction(direction);
+        self.each_surface(|surface| {
+            DeferredWakes::run(|writes| {
+                writes.set(&surface.window.borrow().direction, direction);
+                surface.tree.set_writing_direction(direction);
+            });
         });
     }
 
@@ -976,9 +930,11 @@ impl App {
 
     fn refresh_reduced_motion(&mut self) {
         let reduced = self.reduced_motion();
-        DeferredWakes::run(|writes| {
-            writes.set(&self.window.borrow().reduced_motion, reduced);
-            self.tree.set_reduced_motion(reduced);
+        self.each_surface(|surface| {
+            DeferredWakes::run(|writes| {
+                writes.set(&surface.window.borrow().reduced_motion, reduced);
+                surface.tree.set_reduced_motion(reduced);
+            });
         });
     }
 
@@ -992,7 +948,7 @@ impl App {
     /// Whether a node of the app has ever mounted with a transition,
     /// variant spring, or animated presence.
     pub fn has_transitions(&self) -> bool {
-        self.tree.transitions_mounted()
+        self.any_surface(|surface| surface.tree.transitions_mounted())
     }
 
     /// Whether this app has mounted a transition or read the reduced-motion
@@ -1000,9 +956,11 @@ impl App {
     ///
     /// The windowing layer uses this to start observing the system setting.
     pub fn wants_system_reduced_motion(&self) -> bool {
-        self.has_transitions()
-            || self.tree.sheet_observes_motion()
-            || self.window.borrow().read_reduced_motion.get()
+        self.any_surface(|surface| {
+            surface.tree.transitions_mounted()
+                || surface.tree.sheet_observes_motion()
+                || surface.window.borrow().read_reduced_motion.get()
+        })
     }
 
     /// Whether a mounted element has a file-hover handler.
@@ -1010,7 +968,7 @@ impl App {
     /// A platform can use this before requesting a dropped file list during
     /// hover, since some sources materialize temporary files on first read.
     pub fn wants_file_hover(&self) -> bool {
-        self.tree.wants_file_hover()
+        self.surface.tree.wants_file_hover()
     }
 
     /// Whether anything still moves, so the next frame has motion to
@@ -1021,16 +979,18 @@ impl App {
     /// A window keeps drawing paced frames while it is true, as it does for
     /// a tick, and goes idle once every motion has finished.
     pub fn is_animating(&self) -> bool {
-        self.tree.is_animating()
+        self.surface.tree.is_animating()
     }
 
     fn clear_value(&self, required: bool) -> (Color, Option<Color>) {
-        let mut color = match self.config.clear_color {
+        let mut color = match self.surface.config.clear_color {
             ColorValue::Literal(color) => color,
-            ColorValue::Token(token) => self.tree.root_theme().lookup_color(token, required),
+            ColorValue::Token(token) => {
+                self.surface.tree.root_theme().lookup_color(token, required)
+            }
         };
         let transparent = (!color.is_opaque()
-            && matches!(self.config.clear_color, ColorValue::Token(_)))
+            && matches!(self.surface.config.clear_color, ColorValue::Token(_)))
         .then_some(color);
         if transparent.is_some() {
             color.a = 255;
@@ -1047,7 +1007,12 @@ impl App {
     /// clone to seed or read the text. Installing again replaces the
     /// previous clipboard.
     pub fn set_clipboard(&mut self, clipboard: Box<dyn crate::clipboard::Clipboard>) {
-        self.clipboard = Some(crate::clipboard::install(self.root.owner.data(), clipboard));
+        let slot = crate::clipboard::install(clipboard);
+        self.each_surface(|surface| {
+            let owner = surface.owner.0.data();
+            owner.clipboard.replace(Some(Rc::downgrade(&slot)));
+        });
+        self.clipboard = Some(slot);
     }
 
     /// Sets the callback that a wake in this app's tree runs to request a
@@ -1063,7 +1028,7 @@ impl App {
     /// [`set_wake_callback`](crate::reactive::set_wake_callback) for the
     /// exact rules.
     pub fn set_wake_callback(&self, callback: impl Fn() + 'static) {
-        self.root.owner.set_wake_callback(callback);
+        self.surface.owner.0.set_wake_callback(callback);
     }
 
     /// Sets the callback that a message from another thread runs to ask for
@@ -1092,32 +1057,32 @@ impl App {
     /// primary release that comes with no press held, before the next
     /// primary press, reaches no handler.
     pub fn release_press(&mut self) {
-        self.tree.release_press();
+        self.surface.tree.release_press();
     }
 
     /// Takes every window command queued so far, in the order the handlers
-    /// queued them.
+    /// queued them, each with the surface it is for.
     ///
     /// The windowing layer calls this after it hands an input event over, so
     /// a command starts its move or resize while the press that queued it is
     /// still being handled. A headless application has no windowing layer and
     /// no need to take the commands, so they stay queued for a test to
     /// inspect. Taking them empties the queue.
-    pub fn take_window_commands(&mut self) -> Vec<crate::window::WindowCommand> {
-        crate::window::take_commands(&self.window)
+    pub fn take_window_commands(&mut self) -> Vec<(SurfaceId, crate::window::WindowCommand)> {
+        std::mem::take(&mut self.shared.borrow_mut().commands)
     }
 
     /// Takes the title that [`window::set_title`](crate::window::set_title)
     /// set since the last call, if any, which the windowing layer shows.
     pub fn take_window_title(&mut self) -> Option<String> {
-        crate::window::take_title(&self.window)
+        crate::window::take_title(&self.surface.window)
     }
 
     /// Takes the icon that [`window::set_icon`](crate::window::set_icon) set
     /// since the last call, if any: `Some(None)` takes the icon away. The
     /// windowing layer shows it.
     pub fn take_window_icon(&mut self) -> Option<Option<crate::image::Image>> {
-        crate::window::take_icon(&self.window)
+        crate::window::take_icon(&self.surface.window)
     }
 
     /// Reports the window's [`size`](crate::window::size),
@@ -1130,7 +1095,7 @@ impl App {
     ///
     /// See [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
     pub fn set_window_state(&mut self, state: crate::window::WindowState) {
-        crate::window::set_state(&self.window, state);
+        crate::window::set_state(&self.surface.window, state);
     }
 
     /// Returns the cursor the pointer should show.
@@ -1143,11 +1108,11 @@ impl App {
     /// windowing layer reads it after every input event and every frame and
     /// shows it on the window.
     pub fn cursor(&self) -> crate::window::Cursor {
-        self.tree.cursor()
+        self.surface.tree.cursor()
     }
 
-    /// Sets a callback that runs once at the start of every frame with the
-    /// current time.
+    /// Sets a callback that runs once at the start of every frame of the
+    /// root surface with the current time.
     ///
     /// The time comes from the app's [`Clock`], the same one its timers
     /// read, so a test that runs the app on a virtual clock drives both.
@@ -1178,21 +1143,23 @@ impl App {
     }
 
     /// Returns the earliest time a timer fires at or a finger that rests
-    /// becomes a long press, or `None` when neither is due.
+    /// becomes a long press on any surface, or `None` when neither is due.
     ///
     /// A platform that has no tick callback waits until this deadline, so a
     /// pending timer wakes the window when it comes due instead of the
     /// window polling.
     pub fn next_deadline(&self) -> Option<Instant> {
         let timer = self.timers.borrow().next_deadline();
-        match (timer, self.tree.touch_deadline()) {
-            (Some(timer), Some(touch)) => Some(timer.min(touch)),
-            (timer, touch) => timer.or(touch),
-        }
+        std::iter::once(&self.surface)
+            .chain(self.others.iter().map(|slot| &slot.surface))
+            .filter(|surface| !surface.is_over())
+            .filter_map(|surface| surface.tree.touch_deadline())
+            .chain(timer)
+            .min()
     }
 
-    /// Runs the timers and the long press that are due on the app's clock,
-    /// outside a frame.
+    /// Runs the timers and the long presses that are due on the app's clock,
+    /// on every surface and outside a frame.
     ///
     /// A timer that writes a signal wakes the app through the callback set
     /// with [`App::set_wake_callback`], like any write between frames, and a
@@ -1202,7 +1169,12 @@ impl App {
     /// as well, so a caller that draws every frame needs no call.
     pub fn run_due_timers(&mut self) {
         timer::fire_due(&self.timers);
-        self.tree.run_touch_deadlines(self.now());
+        let now = self.now();
+        self.each_surface(|surface| {
+            if !surface.is_over() {
+                surface.tree.run_touch_deadlines(now);
+            }
+        });
     }
 
     /// Delivers the values other threads sent through the app's channels,
@@ -1215,6 +1187,98 @@ impl App {
     /// draws frames needs no call.
     pub fn deliver_messages(&mut self) {
         crate::channel::drain_all(&self.channels);
+    }
+
+    /// Returns whether a message of another thread or a reactive effect waits
+    /// for a frame to run it.
+    ///
+    /// A platform whose frames stopped, or whose root surface has no window,
+    /// calls [`App::run_waiting_work`] while this is `true`.
+    pub fn has_waiting_work(&self) -> bool {
+        #[cfg(feature = "devtools")]
+        let effects = reactive::runtime::has_pending_uninspecting();
+        #[cfg(not(feature = "devtools"))]
+        let effects = reactive::runtime::has_pending_effects();
+        effects || crate::channel::has_pending(&self.channels)
+    }
+
+    /// Delivers the messages of other threads and runs the reactive effects
+    /// that wait for a frame, without one.
+    ///
+    /// A frame does the same first, so a platform that draws needs no call. It
+    /// calls this when no frame comes, because the window is covered or gone,
+    /// so an effect that opens a window or sets the color scheme still runs.
+    /// Nothing is laid out or painted, and what changed shows in the next
+    /// frame of its surface.
+    ///
+    /// # Panics
+    ///
+    /// Panics in debug builds when one effect keeps waking itself, as
+    /// [`App::frame`] does.
+    pub fn run_waiting_work(&mut self) {
+        crate::channel::drain_all(&self.channels);
+        let flushed = self.flush_effects();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.apply_backlog(flushed, false);
+        #[cfg(target_arch = "wasm32")]
+        let _ = flushed;
+    }
+
+    /// Hands the surfaces that draw no frames the updates queued for them, so
+    /// the updates of a hidden surface do not pile up.
+    ///
+    /// Every surface has its turn once in [`MAX_BACKLOG`] flushes, a few of
+    /// them after each one, so that no frame pays for all of them. With
+    /// `drawing`, the surface the app acts on runs its frame now and is left
+    /// out.
+    ///
+    /// Nobody sees an element of such a surface leave, so its exits end at
+    /// once. A surface counts as one without frames after enough flushes for
+    /// every surface to have drawn several.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn apply_backlog(&mut self, flushed: bool, drawing: bool) {
+        if drawing {
+            self.surface.unseen_since = None;
+        }
+        if !flushed {
+            return;
+        }
+        self.flushes += 1;
+        let now = self.flushes;
+        let count = self.others.len() + 1;
+        let current = self.surface.id;
+        for at in (now % MAX_BACKLOG..count).step_by(MAX_BACKLOG) {
+            let surface = self.numbered(at);
+            if surface.is_over() || drawing && surface.id == current {
+                continue;
+            }
+            surface.queue.apply(&mut surface.tree);
+            surface.force_full |= surface.tree.trim_pending();
+            if !surface.tree.waits_for_paint() {
+                surface.unseen_since = None;
+                continue;
+            }
+            let since = *surface.unseen_since.get_or_insert(now);
+            if now - since >= MAX_BACKLOG.max(count * 4) {
+                surface.tree.end_exits();
+            }
+        }
+    }
+
+    /// Returns the surface with the number `at`, which a loan leaves as it is:
+    /// zero is the root, and the others follow in their order.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn numbered(&mut self, at: usize) -> &mut Surface {
+        let lent = self.surface.id;
+        let at = match at.checked_sub(1) {
+            None => self.slot(lent).ok(),
+            Some(at) if self.others[at].id == lent => None,
+            at => at,
+        };
+        match at {
+            Some(at) => &mut self.others[at].surface,
+            None => &mut self.surface,
+        }
     }
 
     /// Returns whether a frame tick callback is set.
@@ -1236,25 +1300,25 @@ impl App {
         // An open offer of the old build's values ends only with frames, so
         // an idle app draws the few it takes rather than keep them.
         #[cfg(all(feature = "hot-reload", target_os = "linux"))]
-        if self.carrying.is_some() {
+        if self.surface.carrying.is_some() {
             return true;
         }
-        if self.force_full
-            || self.tree.has_pending_work()
-            || self.queue.has_pending()
+        if self.surface.force_full
+            || self.surface.tree.has_pending_work()
+            || self.surface.queue.has_pending()
             || crate::channel::has_pending(&self.channels)
         {
             return true;
         }
-        if let ColorValue::Token(token) = self.config.clear_color
+        if let ColorValue::Token(token) = self.surface.config.clear_color
             && self.has_pending_effects()
-            && self.tree.root_theme().try_color(token).is_none()
+            && self.surface.tree.root_theme().try_color(token).is_none()
         {
             return true;
         }
         let (clear, translucent) = self.clear_value(false);
-        clear != self.resolved_clear
-            || translucent.is_some_and(|value| !self.warned_clear.contains(&value))
+        clear != self.surface.resolved_clear
+            || translucent.is_some_and(|value| !self.surface.warned_clear.contains(&value))
     }
 
     /// Handles one input event between frames.
@@ -1306,63 +1370,73 @@ impl App {
     ///
     /// For window focus changes, see [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
     pub fn handle_event(&mut self, event: InputEvent) {
+        if let InputEvent::WindowFocus(true) = event {
+            self.take_focus_from_others();
+        }
         match event {
             InputEvent::PointerMoved { position, pointer } => {
-                self.pointer = position;
+                self.surface.pointer = position;
                 let now = self.touched_at(pointer);
-                self.tree.input_moved(pointer, position, now);
+                self.surface.tree.input_moved(pointer, position, now);
             }
             InputEvent::PointerDown {
                 position,
                 button,
                 pointer,
             } => {
-                self.pointer = position;
+                self.surface.pointer = position;
                 let now = self.touched_at(pointer);
-                self.tree.input_down(pointer, position, button, now);
+                self.surface.tree.input_down(pointer, position, button, now);
             }
             InputEvent::PointerUp {
                 position,
                 button,
                 pointer,
             } => {
-                self.pointer = position;
+                self.surface.pointer = position;
                 let now = self.touched_at(pointer);
-                self.tree.input_up(pointer, position, button, now);
+                self.surface.tree.input_up(pointer, position, button, now);
             }
-            InputEvent::PointerLeft { pointer } => self.tree.input_left(pointer),
-            InputEvent::PointerCancelled { pointer } => self.tree.input_cancelled(pointer),
+            InputEvent::PointerLeft { pointer } => self.surface.tree.input_left(pointer),
+            InputEvent::PointerCancelled { pointer } => {
+                self.surface.tree.input_cancelled(pointer);
+            }
             InputEvent::PointerHandedOver { position, pointer } => {
                 let now = self.now();
-                self.tree.contact_handed_over(pointer, position, now);
+                self.surface
+                    .tree
+                    .contact_handed_over(pointer, position, now);
             }
             InputEvent::Pinch { phase, scale } => {
-                self.tree.touchpad_gesture(phase, scale, Point::default());
+                let tree = &mut self.surface.tree;
+                tree.touchpad_gesture(phase, scale, Point::default());
             }
-            InputEvent::Pan { phase, delta } => self.tree.touchpad_gesture(phase, 1.0, delta),
-            InputEvent::Wheel { delta } => self.tree.wheel(delta),
+            InputEvent::Pan { phase, delta } => {
+                self.surface.tree.touchpad_gesture(phase, 1.0, delta);
+            }
+            InputEvent::Wheel { delta } => self.surface.tree.wheel(delta),
             InputEvent::Key(key) => {
-                self.tree.modifiers = key.modifiers;
-                self.tree.key(&key);
-                self.modifiers = key.modifiers;
+                self.surface.tree.modifiers = key.modifiers;
+                self.surface.tree.key(&key);
+                self.surface.modifiers = key.modifiers;
             }
             InputEvent::ModifiersChanged(modifiers) => {
-                self.modifiers = modifiers;
-                self.tree.modifiers = modifiers;
+                self.surface.modifiers = modifiers;
+                self.surface.tree.modifiers = modifiers;
             }
-            InputEvent::Clipboard(action) => self.tree.clipboard(action),
-            InputEvent::ImeCommit { text } => self.tree.ime_commit(&text),
-            InputEvent::ImePreedit { text, cursor } => self.tree.ime_preedit(&text, cursor),
-            InputEvent::PointerMotion { delta } => self.tree.pointer_motion(delta),
+            InputEvent::Clipboard(action) => self.surface.tree.clipboard(action),
+            InputEvent::ImeCommit { text } => self.surface.tree.ime_commit(&text),
+            InputEvent::ImePreedit { text, cursor } => self.surface.tree.ime_preedit(&text, cursor),
+            InputEvent::PointerMotion { delta } => self.surface.tree.pointer_motion(delta),
             InputEvent::FileHovered { files, position } => {
-                self.pointer = position;
-                self.tree.file_hover(&files, position);
+                self.surface.pointer = position;
+                self.surface.tree.file_hover(&files, position);
             }
             InputEvent::FileDropped { files, position } => {
-                self.pointer = position;
-                self.tree.file_drop(&files, position);
+                self.surface.pointer = position;
+                self.surface.tree.file_drop(&files, position);
             }
-            InputEvent::FileHoverCancelled => self.tree.file_hover_cancel(),
+            InputEvent::FileHoverCancelled => self.surface.tree.file_hover_cancel(),
             InputEvent::WindowFocus(focused) => {
                 // A window that loses the input focus drops its input method
                 // context, so a composition must not outlive the focus. The
@@ -1370,15 +1444,31 @@ impl App {
                 // ends a press whose release the window may never deliver,
                 // so a drag and the holds it keeps end with the focus.
                 DeferredWakes::run(|writes| {
-                    writes.set(&self.window.borrow().focused, focused);
+                    writes.set(&self.surface.window.borrow().focused, focused);
                     if !focused {
-                        self.tree.ime_preedit("", None);
-                        self.tree.release_pointer_lock();
-                        self.tree.close_transient_overlays();
-                        self.tree.release_press();
+                        self.surface.tree.ime_preedit("", None);
+                        self.surface.tree.release_pointer_lock();
+                        self.surface.tree.close_transient_overlays();
+                        self.surface.tree.release_press();
                     }
                 });
             }
+        }
+    }
+
+    /// Ends the input focus of every other surface, since the window system
+    /// can name the new holder before it tells the old one.
+    fn take_focus_from_others(&mut self) {
+        use crate::reactive::Read;
+        let focused = |surface: &Surface| surface.window.borrow().focused.read(|focused| *focused);
+        while let Some(other) = self
+            .others
+            .iter()
+            .find(|slot| focused(&slot.surface))
+            .map(|slot| slot.surface.id)
+            && let Some(mut other) = self.surface_mut(other)
+        {
+            other.handle_event(InputEvent::WindowFocus(false));
         }
     }
 
@@ -1389,7 +1479,7 @@ impl App {
     /// carries a position, so it lags the real pointer until the first event
     /// arrives.
     pub fn pointer_position(&self) -> Point {
-        self.pointer
+        self.surface.pointer
     }
 
     /// Returns whether a node holds the pointer lock, so the windowing layer
@@ -1401,7 +1491,7 @@ impl App {
     /// reads `true`, the node is enabled and neither it nor any ancestor
     /// is hidden or fading out.
     pub fn pointer_locked(&self) -> bool {
-        self.tree.pointer_lock_holder().is_some()
+        self.surface.tree.pointer_lock_holder().is_some()
     }
 
     /// Returns the keyboard modifiers the last key or modifiers event
@@ -1409,13 +1499,13 @@ impl App {
     ///
     /// They start at none and change only when one of those events arrives.
     pub fn modifiers(&self) -> Modifiers {
-        self.modifiers
+        self.surface.modifiers
     }
 
     /// Returns the root owner, for the crate's own tests.
     #[cfg(test)]
     pub(crate) fn root(&self) -> &Owner {
-        &self.root.owner
+        &self.root
     }
 
     /// Returns the node that holds the keyboard focus, when one does.
@@ -1427,7 +1517,7 @@ impl App {
     /// removing or hiding a trap returns the focus to the node that held it
     /// when the trap mounted or last showed.
     pub fn focused(&self) -> Option<WidgetId> {
-        self.tree.focused()
+        self.surface.tree.focused()
     }
 
     /// Returns a counter that advances whenever the keyboard focus changes
@@ -1437,26 +1527,26 @@ impl App {
     /// Requesting the current point again leaves the counter unchanged.
     /// The counter wraps after [`u64::MAX`].
     pub fn focus_revision(&self) -> u64 {
-        self.tree.focus_revision
+        self.surface.tree.focus_revision
     }
 
     /// Returns the owner and zero-based index of the focused widget stop.
     /// An ordinary focused widget has no indexed stop. Accessibility
     /// projections use this to focus a widget's virtual child.
     pub fn focused_stop(&self) -> Option<(WidgetId, usize)> {
-        self.tree.focused_stop()
+        self.surface.tree.focused_stop()
     }
 
     /// Returns the count of indexed focus stops this widget reports, or zero
     /// when the id is stale or the widget has only ordinary node focus.
     pub fn focus_stops(&self, id: WidgetId) -> usize {
-        self.tree.focus_stops(id)
+        self.surface.tree.focus_stops(id)
     }
 
     /// Returns an indexed stop's laid-out rectangle in window coordinates.
     /// Missing widgets, stops and not-yet-laid-out rectangles return `None`.
     pub fn focus_stop_rect(&self, id: WidgetId, index: usize) -> Option<Rect> {
-        self.tree.focus_stop_rect(id, index)
+        self.surface.tree.focus_stop_rect(id, index)
     }
 
     /// Returns whether the keyboard navigation mode is on.
@@ -1466,7 +1556,7 @@ impl App {
     /// the keyboard focus bit only while it holds the focus and this mode is
     /// on.
     pub fn keyboard_navigation(&self) -> bool {
-        self.tree.keyboard_nav()
+        self.surface.tree.keyboard_nav()
     }
 
     /// Returns the area the focused widget reports to the input method, in
@@ -1478,7 +1568,7 @@ impl App {
     /// operating system so the input method can anchor its candidate window to
     /// it.
     pub fn ime_area(&self) -> Option<Rect> {
-        self.tree.ime_area()
+        self.surface.tree.ime_area()
     }
 
     /// Returns what the text the focused widget takes is for, as its
@@ -1486,7 +1576,7 @@ impl App {
     /// ordinary text when no widget that takes keys holds the focus. A
     /// window passes it to the input method with the area.
     pub fn ime_purpose(&self) -> crate::input::ImePurpose {
-        self.tree.ime_purpose()
+        self.surface.tree.ime_purpose()
     }
 
     /// Returns whether the input method has to start over, and clears the
@@ -1501,7 +1591,7 @@ impl App {
     /// X11 a late composition event can still arrive after it, and macOS
     /// keeps the composition when its input method turns off.
     pub fn take_ime_reset(&mut self) -> bool {
-        std::mem::take(&mut self.ime_reset)
+        std::mem::take(&mut self.surface.ime_reset)
     }
 
     /// Returns the surface size in physical pixels.
@@ -1510,8 +1600,8 @@ impl App {
     /// pixel. A viewport or scale that gives a negative or NaN size gives zero
     /// on that axis.
     pub fn surface_size(&self) -> (u32, u32) {
-        let width = (self.config.viewport.width * self.config.scale).round();
-        let height = (self.config.viewport.height * self.config.scale).round();
+        let width = (self.surface.config.viewport.width * self.surface.config.scale).round();
+        let height = (self.surface.config.viewport.height * self.surface.config.scale).round();
         (width.max(0.0) as u32, height.max(0.0) as u32)
     }
 
@@ -1566,35 +1656,37 @@ impl App {
     /// again. Each round's flush starts new counts. Neither limit stops a body
     /// that never returns or effects that keep creating new ones.
     pub fn frame(&mut self) -> FrameOutput<'_> {
-        let quiet = QuietWakes::enter(&self.root.owner);
+        let quiet = QuietWakes::enter(&self.surface.owner.0);
         crate::channel::drain_all(&self.channels);
         timer::fire_due(&self.timers);
 
         let now = self.now();
-        self.tree.set_now(now);
-        if let Some(tick) = &mut self.tick {
+        self.surface.tree.set_now(now);
+        if self.surface.id == self.root_id
+            && let Some(tick) = &mut self.tick
+        {
             tick(now);
         }
-        self.tree.run_touch_deadlines(now);
-        self.tree.step_flings(now);
+        self.surface.tree.run_touch_deadlines(now);
+        self.surface.tree.step_flings(now);
 
         let mut rounds = 0u32;
         let mut rounds_left = MAX_FLUSH_ROUNDS;
         let mut drain_rounds = 0;
-        self.tree.reveals_ordered = false;
+        self.surface.tree.reveals_ordered = false;
         let mut fixed_end = usize::MAX;
         let mut after_rejection = None;
         let mut prepared = false;
-        self.stats.layout_ran = false;
-        self.stats.flush = Duration::ZERO;
-        self.stats.layout = Duration::ZERO;
+        self.surface.stats.layout_ran = false;
+        self.surface.stats.flush = Duration::ZERO;
+        self.surface.stats.layout = Duration::ZERO;
         let settled = loop {
             rounds = rounds.saturating_add(1);
             let updated = after_rejection
                 .take()
                 .unwrap_or_else(|| self.flush_and_apply());
 
-            if self.tree.draining_before.is_none() {
+            if self.surface.tree.draining_before.is_none() {
                 drain_rounds = 0;
             }
             let budget = if drain_rounds > 0 {
@@ -1606,37 +1698,37 @@ impl App {
             let deadline = *budget == 0;
             if !updated || deadline {
                 if !prepared {
-                    self.tree.finish_exits();
+                    self.surface.tree.finish_exits();
                     prepared = true;
                 }
-                self.tree.finish_kept_moves();
-                if self.tree.has_staged_destinations()
-                    && !self.tree.take_ordinary_batch()
+                self.surface.tree.finish_kept_moves();
+                if self.surface.tree.has_staged_destinations()
+                    && !self.surface.tree.take_ordinary_batch()
                     && !updated
                     && !self.has_pending_updates()
                 {
-                    self.tree.retire_stale_reveals();
+                    self.surface.tree.retire_stale_reveals();
                     if self.has_pending_updates() {
                         if !deadline {
                             continue;
                         }
                     } else {
-                        self.tree.take_ordinary_batch();
+                        self.surface.tree.take_ordinary_batch();
                     }
                 }
                 let layout_start = Instant::now();
-                if self.tree.layout_round(self.config.viewport) {
-                    self.stats.layout_ran = true;
+                if self.surface.tree.layout_round(self.surface.config.viewport) {
+                    self.surface.stats.layout_ran = true;
                     fixed_end = usize::MAX;
                 }
-                self.stats.layout += layout_start.elapsed();
-                if !updated && !self.tree.layout_is_dirty() && !self.has_pending_updates() {
+                self.surface.stats.layout += layout_start.elapsed();
+                if !updated && !self.surface.tree.layout_is_dirty() && !self.has_pending_updates() {
                     match self.settle_reveals(&mut fixed_end) {
                         RevealSettlement::Settled => break true,
                         RevealSettlement::Pending => {}
                         RevealSettlement::Rejected => {
                             after_rejection = Some(self.flush_and_apply());
-                            if self.tree.draining_before.is_some() {
+                            if self.surface.tree.draining_before.is_some() {
                                 drain_rounds = MAX_FLUSH_ROUNDS;
                                 continue;
                             }
@@ -1646,7 +1738,7 @@ impl App {
             }
             if deadline {
                 #[cfg(feature = "devtools")]
-                reactive::runtime::trace_round_cycle(&self.root.owner);
+                reactive::runtime::trace_round_cycle(&self.surface.owner.0);
                 debug_assert!(
                     !deadline,
                     "the update queue did not settle in {MAX_FLUSH_ROUNDS} rounds, \
@@ -1655,83 +1747,89 @@ impl App {
                 break false;
             }
         };
-        self.stats.flush_rounds = rounds;
-        self.stats.measure_queries = self.tree.take_measure_queries();
-        let retry_reveal = self.tree.finish_frame_layout(settled);
+        self.surface.stats.flush_rounds = rounds;
+        self.surface.stats.measure_queries = self.surface.tree.take_measure_queries();
+        let retry_reveal = self.surface.tree.finish_frame_layout(settled);
         drop(quiet);
         if !settled || retry_reveal {
-            self.root.owner.wake();
+            self.surface.owner.0.wake();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.others.is_empty() {
+            self.apply_backlog(rounds > 1, true);
         }
 
-        self.tree.queue_animations();
-        self.damage.clear();
+        self.surface.tree.queue_animations();
+        self.surface.damage.clear();
         let paint_start = Instant::now();
-        let (painted, retest_pointer) = self.tree.paint(&mut self.damage);
-        self.stats.nodes_painted = painted;
-        self.stats.paint = paint_start.elapsed();
-        self.tree.settle_flings();
+        let (painted, retest_pointer) = self.surface.tree.paint(&mut self.surface.damage);
+        self.surface.stats.nodes_painted = painted;
+        self.surface.stats.paint = paint_start.elapsed();
+        self.surface.tree.settle_flings();
 
         let (clear, transparent) = self.clear_value(true);
         if let Some(transparent) = transparent
-            && self.warned_clear.insert(transparent)
+            && self.surface.warned_clear.insert(transparent)
         {
             crate::diagnostics::warn(
                 "the clear color token resolved to translucent; drawing it opaque",
             );
         }
-        let full = self.force_full
-            || clear != self.resolved_clear
-            || self.config.repaint == RepaintMode::Full;
-        self.resolved_clear = clear;
-        self.force_full = false;
+        let full = self.surface.force_full
+            || clear != self.surface.resolved_clear
+            || self.surface.config.repaint == RepaintMode::Full;
+        self.surface.resolved_clear = clear;
+        self.surface.force_full = false;
 
         let list_start = Instant::now();
-        if full || self.stats.nodes_painted > 0 || !self.damage.is_empty() {
-            self.tree.build_display_list(&mut self.list);
+        if full || self.surface.stats.nodes_painted > 0 || !self.surface.damage.is_empty() {
+            self.surface.tree.build_display_list(&mut self.surface.list);
             #[cfg(feature = "devtools")]
             {
-                self.remounted_externals = None;
+                self.surface.remounted_externals = None;
             }
         }
-        self.stats.list = list_start.elapsed();
+        self.surface.stats.list = list_start.elapsed();
 
         if let Some(retest) = retest_pointer {
-            self.tree.retest_pointer_after_clip(retest);
-            if self.tree.has_pending_work() {
-                self.root.owner.wake();
+            self.surface.tree.retest_pointer_after_clip(retest);
+            if self.surface.tree.has_pending_work() {
+                self.surface.owner.0.wake();
             }
         }
 
         if full {
-            self.damage.add_full();
+            self.surface.damage.add_full();
         }
 
         #[cfg(all(feature = "hot-reload", target_os = "linux"))]
         if self
+            .surface
             .carrying
             .as_mut()
             .is_some_and(|carrying| !carrying.frame_ended())
         {
-            self.carrying = None;
+            self.surface.carrying = None;
         }
 
         let (width, height) = self.surface_size();
         let damage_start = Instant::now();
         let (damage, damage_pixels_before_merge) =
-            self.damage
-                .finish_measured(self.config.scale, width, height);
-        self.stats.damage = damage_start.elapsed();
-        self.stats.damage_rects = damage.len() as u32;
-        self.stats.damage_pixels = damage.iter().map(|rect| rect.area()).sum();
-        self.stats.damage_pixels_before_merge = damage_pixels_before_merge;
+            self.surface
+                .damage
+                .finish_measured(self.surface.config.scale, width, height);
+        self.surface.stats.damage = damage_start.elapsed();
+        self.surface.stats.damage_rects = damage.len() as u32;
+        self.surface.stats.damage_pixels = damage.iter().map(|rect| rect.area()).sum();
+        self.surface.stats.damage_pixels_before_merge = damage_pixels_before_merge;
 
         FrameOutput {
-            list: &self.list,
-            externals: self.tree.externals(),
+            list: &self.surface.list,
+            externals: self.surface.tree.externals(),
             damage,
             full,
-            clear_color: self.resolved_clear,
-            scale: self.config.scale,
+            clear_color: self.surface.resolved_clear,
+            scale: self.surface.config.scale,
         }
     }
 
@@ -1747,31 +1845,31 @@ impl App {
     /// The association keeps neither app alive.
     #[cfg(feature = "devtools")]
     pub fn set_frame_inspector(&mut self, inspector: &App) {
-        let scope = &inspector.root.owner.data().scope;
+        let scope = &inspector.root.data().scope;
         scope
             .inspected
-            .replace(Rc::downgrade(self.root.owner.data()));
+            .replace(Rc::downgrade(self.surface.owner.0.data()));
         self.inspector = Rc::downgrade(scope);
     }
 
     fn settle_reveals(&mut self, fixed_end: &mut usize) -> RevealSettlement {
-        self.tree.finish_layout_reveals();
-        if !self.tree.has_deferred_reveals() {
+        self.surface.tree.finish_layout_reveals();
+        if !self.surface.tree.has_deferred_reveals() {
             return RevealSettlement::Settled;
         }
-        *fixed_end = self.tree.order_reveals(*fixed_end);
+        *fixed_end = self.surface.tree.order_reveals(*fixed_end);
         let mut fixed = *fixed_end;
         while !self.has_pending_updates() {
-            let more = self.tree.deliver_reveals(&mut fixed, fixed_end);
-            self.tree.run_layout_handlers();
-            if self.tree.layout_is_dirty() || self.has_pending_updates() {
+            let more = self.surface.tree.deliver_reveals(&mut fixed, fixed_end);
+            self.surface.tree.run_layout_handlers();
+            if self.surface.tree.layout_is_dirty() || self.has_pending_updates() {
                 if more {
                     return RevealSettlement::Rejected;
                 }
                 break;
             }
             if !more {
-                self.tree.finish_measured_reveal();
+                self.surface.tree.finish_measured_reveal();
                 if !self.has_pending_updates() {
                     return RevealSettlement::Settled;
                 }
@@ -1784,13 +1882,13 @@ impl App {
     fn flush_and_apply(&mut self) -> bool {
         let start = Instant::now();
         let flushed = self.flush_effects();
-        let applied = self.queue.apply(&mut self.tree);
-        self.stats.flush += start.elapsed();
+        let applied = self.surface.queue.apply(&mut self.surface.tree);
+        self.surface.stats.flush += start.elapsed();
         flushed || applied
     }
 
     fn has_pending_updates(&self) -> bool {
-        self.queue.has_pending() || self.has_pending_effects()
+        self.surface.queue.has_pending() || self.has_pending_effects()
     }
 
     fn has_pending_effects(&self) -> bool {
@@ -1811,7 +1909,7 @@ impl App {
 
     /// Returns the timings and counts of the last frame.
     pub fn stats(&self) -> &FrameStats {
-        &self.stats
+        &self.surface.stats
     }
 
     /// Visits every visible node of the tree in paint order, for diagnostics.
@@ -1850,7 +1948,7 @@ impl App {
     /// assert_eq!(depths, [0, 1]);
     /// ```
     pub fn visit_nodes(&self, mut visit: impl FnMut(usize, &'static str, Rect)) {
-        self.tree.visit_nodes(&mut visit);
+        self.surface.tree.visit_nodes(&mut visit);
     }
 
     /// Calls `visit` with every node of the tree, hidden ones included,
@@ -1858,28 +1956,28 @@ impl App {
     /// [`crate::inspect`].
     #[cfg(feature = "devtools")]
     pub fn visit_tree(&self, mut visit: impl FnMut(crate::inspect::TreeEntry)) {
-        self.tree.visit_tree(&mut visit);
+        self.surface.tree.visit_tree(&mut visit);
     }
 
     /// Returns the topmost node at `position`, in logical pixels, disabled
     /// ones included, or `None` where no node is. See [`crate::inspect`].
     #[cfg(feature = "devtools")]
     pub fn node_at(&self, position: Point) -> Option<WidgetId> {
-        self.tree.node_at(position)
+        self.surface.tree.node_at(position)
     }
 
     /// Returns where the keyboard focus is and the order Tab visits nodes
     /// in. See [`crate::inspect`].
     #[cfg(feature = "devtools")]
     pub fn focus_info(&self) -> crate::inspect::FocusInfo {
-        self.tree.focus_info()
+        self.surface.tree.focus_info()
     }
 
     /// Returns what the pointer is over, what it holds and which nodes take
     /// a press. See [`crate::inspect`].
     #[cfg(feature = "devtools")]
     pub fn pointer_info(&self) -> crate::inspect::PointerInfo {
-        self.tree.pointer_info()
+        self.surface.tree.pointer_info()
     }
 
     /// Returns the visible nodes that assistive technology cannot describe
@@ -1887,14 +1985,14 @@ impl App {
     /// role and a text input without a name. See [`crate::inspect`].
     #[cfg(feature = "devtools")]
     pub fn accessibility_warnings(&self) -> Vec<crate::inspect::A11yWarning> {
-        self.tree.accessibility_warnings()
+        self.surface.tree.accessibility_warnings()
     }
 
     /// Returns the `limit` effects of this app that ran most, most first.
     /// See [`crate::inspect`].
     #[cfg(feature = "devtools")]
     pub fn busiest_effects(&self, limit: usize) -> Vec<crate::inspect::EffectRuns> {
-        crate::reactive::runtime::busiest(&self.root.owner, limit)
+        crate::reactive::runtime::busiest(&self.surface.owner.0, limit)
     }
 
     /// Returns the cycles of this app's bindings that a flush cut short,
@@ -1906,21 +2004,21 @@ impl App {
     /// in, so a cycle that persists repeats there.
     #[cfg(feature = "devtools")]
     pub fn cycles(&self) -> Vec<crate::inspect::CycleInfo> {
-        crate::reactive::runtime::cycles(&self.root.owner)
+        crate::reactive::runtime::cycles(&self.surface.owner.0)
     }
 
     /// Calls `visit` with the app's root owner and every owner under it,
     /// parents first, with what each holds. See [`crate::inspect`].
     #[cfg(feature = "devtools")]
     pub fn visit_owners(&self, mut visit: impl FnMut(crate::inspect::OwnerEntry)) {
-        crate::reactive::runtime::visit_owners(&self.root.owner, &mut visit);
+        crate::reactive::runtime::visit_owners(&self.surface.owner.0, &mut visit);
     }
 
     /// Returns the display list the last frame drew, in logical pixels, for
     /// the devtools to draw again elsewhere. See [`crate::inspect`].
     #[cfg(feature = "devtools")]
     pub fn display_list(&self) -> &DisplayList {
-        &self.list
+        &self.surface.list
     }
 
     /// Returns the external content for replaying [`App::display_list`].
@@ -1928,22 +2026,23 @@ impl App {
     /// a new display list replaces it.
     #[cfg(feature = "devtools")]
     pub fn externals(&self) -> &ExternalTable {
-        self.remounted_externals
+        self.surface
+            .remounted_externals
             .as_ref()
-            .unwrap_or_else(|| self.tree.externals())
+            .unwrap_or_else(|| self.surface.tree.externals())
     }
 
     /// Returns the color each frame clears the surface with.
     #[cfg(feature = "devtools")]
     pub fn clear_color(&self) -> Color {
-        self.resolved_clear
+        self.surface.resolved_clear
     }
 
     /// Returns a copy of what the inspector shows of `id`, or `None` when
     /// the node is gone. See [`crate::inspect`].
     #[cfg(feature = "devtools")]
     pub fn node_details(&self, id: WidgetId) -> Option<crate::inspect::NodeDetails> {
-        self.tree.node_details(id)
+        self.surface.tree.node_details(id)
     }
 
     /// Projects every visible node that reports a role, in paint order.
@@ -1955,7 +2054,7 @@ impl App {
     /// nothing. The bounds are in logical pixels, as the last layout pass
     /// left them.
     pub fn semantics_nodes(&self) -> Vec<SemanticsNode> {
-        self.tree.semantics_nodes()
+        self.surface.tree.semantics_nodes()
     }
 
     /// Returns the projected nodes that no projected ancestor holds, in paint
@@ -1964,7 +2063,7 @@ impl App {
     /// These are the nodes an accessibility backend attaches to the root it
     /// adds for the window.
     pub fn semantics_roots(&self) -> Vec<WidgetId> {
-        self.tree.semantics_roots()
+        self.surface.tree.semantics_roots()
     }
 
     /// Projects one node with the children the projection gives it.
@@ -1973,13 +2072,13 @@ impl App {
     /// is hidden, when a modal dialog keeps the node out of the projection,
     /// or when neither the element nor the widget reports a role for it.
     pub fn semantics_node(&self, id: WidgetId) -> Option<SemanticsNode> {
-        self.tree.semantics_node(id)
+        self.surface.tree.semantics_node(id)
     }
 
     /// Returns whether [`App::semantics_node`] projects `id`, without
     /// building the node's description, which a text widget makes costly.
     pub fn is_projected(&self, id: WidgetId) -> bool {
-        self.tree.is_projected(id)
+        self.surface.tree.is_projected(id)
     }
 
     /// Returns whether the projection has unread changes.
@@ -1987,7 +2086,7 @@ impl App {
     /// A marked widget may still have the same accessible description, so
     /// resolving the pending work can produce an empty incremental update.
     pub fn has_a11y_changes(&self) -> bool {
-        self.tree.has_a11y_changes()
+        self.surface.tree.has_a11y_changes()
     }
 
     /// Takes the projected nodes that changed since the last call.
@@ -2013,7 +2112,7 @@ impl App {
     /// If a widget panics while resolving its role, the marks and announcements
     /// remain pending for the next call.
     pub fn take_a11y_changes(&mut self) -> A11yChanges {
-        self.tree.take_a11y_changes()
+        self.surface.tree.take_a11y_changes()
     }
 
     /// Resolves pending accessibility changes with a backend and acknowledges
@@ -2047,12 +2146,14 @@ impl App {
         &mut self,
         resolve: impl FnOnce(&Self, A11yChanges) -> (T, Option<Vec<SemanticsNode>>),
     ) -> (T, Vec<Announcement>) {
-        let (changes, tops) = self.tree.pending_a11y_changes();
+        let (changes, tops) = self.surface.tree.pending_a11y_changes();
         let reset = changes.reset;
         let (result, full) = resolve(self, changes);
         (
             result,
-            self.tree.finish_a11y_changes(tops, reset, full.as_deref()),
+            self.surface
+                .tree
+                .finish_a11y_changes(tops, reset, full.as_deref()),
         )
     }
 
@@ -2062,7 +2163,7 @@ impl App {
     /// a disabled node or a node in a hidden or exiting subtree returns
     /// `false`. `true` means a handler ran.
     pub fn press(&mut self, id: WidgetId) -> bool {
-        self.tree.run_press(id)
+        self.surface.tree.run_press(id)
     }
 
     /// Steps the value of `id` one step up, or down when `up` is `false`, as
@@ -2075,7 +2176,7 @@ impl App {
     /// keeps the keyboard from, is left alone and `false` is returned.
     /// `true` means the key reached the node.
     pub fn step_value(&mut self, id: WidgetId, up: bool) -> bool {
-        if self.tree.behind_trap(id) || !self.request_focus(id) {
+        if self.surface.tree.behind_trap(id) || !self.request_focus(id) {
             return false;
         }
         let key = if up {
@@ -2083,7 +2184,7 @@ impl App {
         } else {
             crate::input::Key::ArrowDown
         };
-        let held = self.modifiers;
+        let held = self.surface.modifiers;
         for pressed in [true, false] {
             self.handle_event(InputEvent::Key(crate::input::KeyEvent {
                 key: key.clone(),
@@ -2099,7 +2200,7 @@ impl App {
 
     /// Whether the live widget reports accessibility text editing support.
     pub fn text_editable(&self, id: WidgetId) -> bool {
-        self.tree.text_editable(id)
+        self.surface.tree.text_editable(id)
     }
 
     /// Moves an editor's selection, using the offsets its accessibility text
@@ -2109,7 +2210,8 @@ impl App {
         id: WidgetId,
         selection: crate::semantics::TextSelection,
     ) -> bool {
-        self.tree
+        self.surface
+            .tree
             .edit_accessible_text(id, crate::tree::Dirty::Paint, |widget| {
                 widget.set_text_selection(selection)
             })
@@ -2118,7 +2220,8 @@ impl App {
     /// Replaces the selected text in an editor as one undo step. The action
     /// focuses the field without using the system clipboard.
     pub fn replace_selected_text(&mut self, id: WidgetId, text: &str) -> bool {
-        self.tree
+        self.surface
+            .tree
             .edit_accessible_text(id, crate::tree::Dirty::Layout, |widget| {
                 widget.replace_selected_text(text)
             })
@@ -2126,7 +2229,8 @@ impl App {
 
     /// Replaces the whole text of an editor as one undo step.
     pub fn set_text_value(&mut self, id: WidgetId, text: &str) -> bool {
-        self.tree
+        self.surface
+            .tree
             .edit_accessible_text(id, crate::tree::Dirty::Layout, |widget| {
                 widget.set_text_value(text)
             })
@@ -2139,7 +2243,7 @@ impl App {
     /// or an index past its links returns `false`. `true` means the link's
     /// action ran.
     pub fn press_link(&mut self, id: WidgetId, index: usize) -> bool {
-        self.tree.run_link(id, index)
+        self.surface.tree.run_link(id, index)
     }
 
     /// Moves the keyboard focus to `id`, as an accessibility action would.
@@ -2153,7 +2257,7 @@ impl App {
     /// afterwards, the next frame scrolls it into view as
     /// [`Element::on_reveal`](crate::element::Element::on_reveal) describes.
     pub fn request_focus(&mut self, id: WidgetId) -> bool {
-        self.tree.request_focus(id)
+        self.surface.tree.request_focus(id)
     }
 
     /// Focuses an indexed stop of a widget and reveals it in the next frame.
@@ -2161,7 +2265,7 @@ impl App {
     /// Like [`App::request_focus`], an explicit request can name a widget
     /// outside a trap. A successful request enables keyboard focus visibility.
     pub fn request_focus_stop(&mut self, id: WidgetId, index: usize) -> bool {
-        self.tree.request_focus_stop(id, index)
+        self.surface.tree.request_focus_stop(id, index)
     }
 
     /// Clears the keyboard focus at once, so the next key starts at the
@@ -2171,7 +2275,16 @@ impl App {
     /// holds the app, and behaves the same way, including inside an active
     /// focus trap.
     pub fn clear_focus(&mut self) {
-        self.tree.clear_focus(crate::element::GestureOrder::now());
+        self.surface
+            .tree
+            .clear_focus(crate::element::GestureOrder::now());
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for App {
+    fn drop(&mut self) {
+        self.end_surfaces(crate::window::SurfaceState::Closed);
     }
 }
 

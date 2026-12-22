@@ -412,6 +412,11 @@ impl UpdateQueue {
         Rc::downgrade(&self.0)
     }
 
+    /// Returns the queue behind an upgraded weak handle.
+    pub(crate) fn from_shared(queue: Rc<RefCell<VecDeque<Update>>>) -> UpdateQueue {
+        UpdateQueue(queue)
+    }
+
     pub(crate) fn has_pending(&self) -> bool {
         !self.0.borrow().is_empty()
     }

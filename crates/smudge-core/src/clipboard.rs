@@ -111,15 +111,12 @@ pub(crate) type Slot = Rc<RefCell<Box<dyn Clipboard>>>;
 /// A weak view of a clipboard slot, as an owner holds it.
 pub(crate) type WeakSlot = Weak<RefCell<Box<dyn Clipboard>>>;
 
-/// Stores `clipboard` as the clipboard of the app whose root owner is
-/// `root`, replacing any clipboard it had.
+/// Prepares `clipboard` for the root owners of an app's surfaces.
 ///
 /// The app keeps the strong reference, so the clipboard lives as long as the
 /// app does; owners hold only weak references.
-pub(crate) fn install(root: &Rc<runtime::OwnerData>, clipboard: Box<dyn Clipboard>) -> Slot {
-    let slot: Slot = Rc::new(RefCell::new(clipboard));
-    root.clipboard.replace(Some(Rc::downgrade(&slot)));
-    slot
+pub(crate) fn install(clipboard: Box<dyn Clipboard>) -> Slot {
+    Rc::new(RefCell::new(clipboard))
 }
 #[cfg(test)]
 #[path = "clipboard_tests.rs"]

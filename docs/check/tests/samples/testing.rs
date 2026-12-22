@@ -158,5 +158,6 @@ fn the_close_button_asks_to_close_the_window() {
     let at = Point { x: 20.0, y: 20.0 };
     app.handle_event(InputEvent::pointer_down(at, PointerButton::Primary));
     app.handle_event(InputEvent::pointer_up(at, PointerButton::Primary));
-    assert_eq!(app.take_window_commands(), vec![WindowCommand::Close]);
+    let root = app.root_surface();
+    assert_eq!(app.take_window_commands(), vec![(root, WindowCommand::Close)]);
 }

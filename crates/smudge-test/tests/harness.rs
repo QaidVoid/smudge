@@ -12,9 +12,10 @@ use smudge_core::element::Element;
 use smudge_core::geometry::{Color, PixelRect, Point, Size};
 use smudge_core::input::{InputEvent, Key, Modifiers};
 use smudge_core::paint::PaintOp;
-use smudge_core::reactive::{prelude::*, signal_local};
+use smudge_core::reactive::{RwSignal, prelude::*, signal_local};
 use smudge_core::style::px;
 use smudge_core::widget::{PaintCx, Widget, panel};
+use smudge_core::window::WindowAttributes;
 use smudge_test::Harness;
 
 /// A widget with a type parameter, which paints nothing.
@@ -502,4 +503,62 @@ fn native_paths(files: &[smudge_core::dropped_file::DroppedFile]) -> Vec<std::pa
         .iter()
         .map(|file| file.path().expect("desktop test path").to_owned())
         .collect()
+}
+
+#[test]
+fn a_second_surface_is_driven_and_compared_on_its_own() {
+    let (color, set_color) = signal_local(Color::BLACK);
+    let (root_color, tool_color) = (color.clone(), color);
+    let block = |color: smudge_core::reactive::ReadSignal<Color>| {
+        panel()
+            .width(px(20.0))
+            .height(px(10.0))
+            .background(move || color.get().into())
+    };
+    let mut harness = Harness::new(60.0, 40.0, 1.0, move || panel().child(block(root_color)));
+    let attributes = WindowAttributes::new().size(Size::new(30.0, 20.0));
+    let tools = harness.app().open_surface(attributes, move || {
+        panel().child(block(tool_color).on_press(move || set_color.set(Color::WHITE)))
+    });
+    harness.frame();
+    let mut surface = harness.surface(tools.id());
+    assert!(surface.frame().full);
+    surface.click(Point { x: 5.0, y: 5.0 });
+    assert!(surface.woken());
+    let block = PixelRect {
+        x: 0,
+        y: 0,
+        width: 20,
+        height: 10,
+    };
+    assert_eq!(surface.frame().damage, [block]);
+    assert_eq!(surface.pixel(5, 5), Some([255; 4]));
+    surface.assert_matches_full_repaint();
+    let shown = surface.png();
+    drop(surface);
+
+    assert_eq!(harness.pixel(5, 5), Some([0, 0, 0, 255]));
+    assert_eq!(harness.frame().damage, [block]);
+    assert_eq!(harness.pixel(5, 5), Some([255; 4]));
+    harness.assert_matches_full_repaint();
+    assert_eq!(harness.surface(tools.id()).png(), shown);
+}
+
+#[test]
+fn the_root_that_a_harness_lends_shows_what_the_harness_shows() {
+    let width = RwSignal::new(10.0_f32);
+    let shown = width.clone();
+    let mut harness = Harness::new(40.0, 20.0, 1.0, move || {
+        panel()
+            .width(move || px(shown.get()))
+            .background(Color::BLACK)
+    });
+    harness.frame();
+    let root = harness.app().root_surface();
+    let mut lent = harness.surface(root);
+    assert!(lent.frame().damage.is_empty());
+    assert_eq!(lent.pixel(5, 5), Some([0, 0, 0, 255]));
+    drop(lent);
+    width.set(20.0);
+    assert!(harness.woken());
 }

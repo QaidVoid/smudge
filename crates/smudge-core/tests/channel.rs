@@ -807,7 +807,13 @@ fn a_message_delivered_outside_a_frame_draws_in_the_next_one() {
     assert!(app.take_window_commands().is_empty());
     app.deliver_messages();
     let commands = app.take_window_commands();
-    assert_eq!(commands, [smudge_core::window::WindowCommand::Close]);
+    assert_eq!(
+        commands,
+        [(
+            app.root_surface(),
+            smudge_core::window::WindowCommand::Close
+        )]
+    );
     assert!(woke.get(), "the write asks for a frame");
     assert!(items(&mut app).contains(&bar(30.0)));
 }

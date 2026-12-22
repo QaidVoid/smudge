@@ -27,6 +27,18 @@ fn config() -> AppConfig {
     }
 }
 
+/// Takes the commands of an app that has only its root surface.
+fn commands(app: &mut App) -> Vec<window::WindowCommand> {
+    let root = app.root_surface();
+    let commands = app.take_window_commands().into_iter();
+    commands
+        .map(|(surface, command)| {
+            assert_eq!(surface, root);
+            command
+        })
+        .collect()
+}
+
 #[test]
 fn a_press_handler_that_moves_the_window_queues_one_command() {
     let mut app = App::new(config(), || {
@@ -45,7 +57,7 @@ fn a_press_handler_that_moves_the_window_queues_one_command() {
     app.handle_event(InputEvent::pointer_up(press, PointerButton::Primary));
 
     assert_eq!(
-        app.take_window_commands(),
+        commands(&mut app),
         vec![window::WindowCommand::Move],
         "the press that released over the panel queued exactly one command"
     );
@@ -76,7 +88,7 @@ fn taking_the_commands_empties_the_queue() {
     app.handle_event(InputEvent::pointer_up(second, PointerButton::Primary));
 
     assert_eq!(
-        app.take_window_commands(),
+        commands(&mut app),
         vec![
             window::WindowCommand::Resize(ResizeEdge::NorthEast),
             window::WindowCommand::ToggleMaximize,
@@ -315,10 +327,7 @@ fn releasing_a_press_restores_hover_without_running_on_press() {
     let header = Point { x: 20.0, y: 20.0 };
     harness.move_to(header);
     harness.button_down(header);
-    assert_eq!(
-        harness.app().take_window_commands(),
-        vec![window::WindowCommand::Move]
-    );
+    assert_eq!(commands(harness.app()), vec![window::WindowCommand::Move]);
     harness.frame();
     assert_eq!(header_height(&mut harness), 60.0, "the press style shows");
     // The window system took the press for the move, so its release never

@@ -1866,6 +1866,20 @@ pub(crate) fn has_pending_except(excluded: &Rc<Scope>) -> bool {
     with_runtime(|runtime| !runtime.flushing && runtime.eligible_queue(excluded).is_some())
 }
 
+/// Whether an effect waits that belongs to no inspector, whichever app it
+/// inspects.
+#[cfg(feature = "devtools")]
+pub(crate) fn has_pending_uninspecting() -> bool {
+    let inspects = |scope: &Scope| scope.inspected.borrow().strong_count() > 0;
+    with_runtime(|runtime| {
+        let mut waiting = runtime.queue.iter();
+        !runtime.flushing
+            && waiting.any(|&id| {
+                matches!(runtime.arena.get(id), Some(Node::Effect { scope, .. }) if !inspects(scope))
+            })
+    })
+}
+
 /// Drains other effects in wake order, leaving the inspector's for its frame.
 #[cfg(feature = "devtools")]
 pub(crate) fn flush_except(excluded: &Rc<Scope>) -> bool {

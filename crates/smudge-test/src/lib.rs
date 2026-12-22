@@ -32,7 +32,7 @@ use std::time::Duration;
 
 use web_time::Instant;
 
-use smudge_core::app::{App, AppConfig, FrameOutput, RepaintMode};
+use smudge_core::app::{App, AppConfig, FrameOutput, RepaintMode, SurfaceMut};
 use smudge_core::dropped_file::DroppedFile;
 use smudge_core::element::IntoElement;
 use smudge_core::geometry::{Color, PixelRect, Point, Rect, Size};
@@ -40,6 +40,7 @@ use smudge_core::input::{InputEvent, Key, KeyEvent, Modifiers, Pointer, PointerB
 use smudge_core::paint::{DisplayList, ExternalTable};
 use smudge_core::theme::ColorValue;
 use smudge_core::timer::VirtualClock;
+use smudge_core::window::SurfaceId;
 use smudge_cpu::{CpuRenderer, XrgbRenderer};
 
 /// A variable font for tests: the basic Latin letters of Noto Sans, with
@@ -286,6 +287,17 @@ pub struct FrameReport {
 pub struct Harness {
     /// The app whose frames the harness runs.
     app: App,
+    /// What the root surface shows.
+    screen: Screen,
+    /// What the other surfaces show that a test has asked for.
+    others: Vec<(SurfaceId, Screen)>,
+    /// The clock the app's timers read, which only
+    /// [`Harness::advance`] moves.
+    clock: VirtualClock,
+}
+
+/// What one surface shows, and the frame it shows it from.
+struct Screen {
     /// The renderer that accumulates the damaged rectangles.
     renderer: CpuRenderer,
     /// The renderer that draws the damaged rectangles into `buffer`.
@@ -305,11 +317,8 @@ pub struct Harness {
     scale: f32,
     /// The clear color of the last frame.
     clear_color: Color,
-    /// Whether a signal write woke the app since the last frame began.
+    /// Whether a signal write woke the surface since its last frame began.
     woken: Rc<Cell<bool>>,
-    /// The clock the app's timers read, which only
-    /// [`Harness::advance`] moves.
-    clock: VirtualClock,
 }
 
 impl Harness {
@@ -355,33 +364,69 @@ impl Harness {
             clock.clone().into(),
             build,
         );
-        let woken = Rc::new(Cell::new(false));
-        app.set_wake_callback({
-            let woken = Rc::clone(&woken);
-            move || woken.set(true)
-        });
-        let (surface_width, surface_height) = app.surface_size();
-        let initial_clear = match clear {
-            ColorValue::Literal(color) => color,
-            ColorValue::Token(_) => Color::TRANSPARENT,
-        };
+        let mut screen = Screen::new(&app);
+        if let ColorValue::Literal(color) = clear {
+            screen.clear_color = color;
+        }
         Harness {
-            renderer: CpuRenderer::new(surface_width, surface_height),
-            direct: XrgbRenderer::new(surface_width, surface_height),
-            buffer: vec![0; surface_width as usize * surface_height as usize],
             app,
-            framed: false,
-            list: DisplayList::new(),
-            externals: ExternalTable::default(),
-            damage: Vec::new(),
-            scale,
-            clear_color: initial_clear,
-            woken,
+            screen,
+            others: Vec::new(),
             clock,
         }
     }
 
-    /// Runs one frame and repaints its damage into the surface.
+    /// Lends a surface of the app, so a test can frame it, drive it and read
+    /// what it shows. What it shows stays with the harness from one loan to
+    /// the next, until the surface closes. The root shows what the methods of
+    /// the harness itself show.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the app has no such surface or it has closed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use smudge_core::geometry::{Color, Size};
+    /// use smudge_core::widget::panel;
+    /// use smudge_core::window::WindowAttributes;
+    /// use smudge_test::Harness;
+    ///
+    /// let mut harness = Harness::new(120.0, 80.0, 1.0, panel);
+    /// let small = WindowAttributes::new().size(Size::new(20.0, 10.0));
+    /// let tools = harness
+    ///     .app()
+    ///     .open_surface(small, || panel().background(Color::BLACK));
+    ///
+    /// let mut tools = harness.surface(tools.id());
+    /// assert!(tools.frame().full);
+    /// assert_eq!(tools.pixel(0, 0), Some([0, 0, 0, 255]));
+    /// ```
+    pub fn surface(&mut self, surface: SurfaceId) -> SurfaceHarness<'_> {
+        let open: Vec<SurfaceId> = self.app.surfaces().collect();
+        self.others.retain(|(id, _)| open.contains(id));
+        let is_root = surface == self.app.root_surface();
+        let app = self.app.surface_mut(surface);
+        let app = app.expect("the app has a surface of this name");
+        if is_root {
+            return SurfaceHarness {
+                app,
+                screen: &mut self.screen,
+            };
+        }
+        let known = self.others.iter().position(|(id, _)| *id == surface);
+        let at = known.unwrap_or_else(|| {
+            self.others.push((surface, Screen::new(&app)));
+            self.others.len() - 1
+        });
+        SurfaceHarness {
+            app,
+            screen: &mut self.others[at].1,
+        }
+    }
+
+    /// Runs one frame of the root surface and repaints its damage into it.
     ///
     /// The renderer is resized first when the app's surface no longer matches
     /// it, which happens after [`Harness::app`] changes the viewport. A
@@ -394,48 +439,7 @@ impl Harness {
     /// binding keeps waking itself. A clear token must be defined by this
     /// frame or the lookup also panics in debug builds. See [`App::frame`].
     pub fn frame(&mut self) -> FrameReport {
-        let Harness {
-            app,
-            renderer,
-            direct,
-            buffer,
-            framed,
-            list,
-            externals,
-            damage,
-            scale,
-            clear_color,
-            woken,
-            ..
-        } = self;
-        woken.set(false);
-        let (width, height) = app.surface_size();
-        if (renderer.width(), renderer.height()) != (width, height) {
-            renderer.resize(width, height);
-            direct.resize(width, height);
-            buffer.resize(width as usize * height as usize, 0);
-        }
-        let full = {
-            let output = app.frame();
-            renderer.render(&output);
-            direct.render_into(&output, buffer);
-            *list = output.list.clone();
-            externals.clone_from(output.externals);
-            *damage = output.damage.to_vec();
-            *scale = output.scale;
-            *clear_color = output.clear_color;
-            *framed = true;
-            output.full
-        };
-
-        let stats = app.stats();
-        FrameReport {
-            damage: damage.clone(),
-            full,
-            nodes_painted: stats.nodes_painted,
-            layout_ran: stats.layout_ran,
-            clear_color: *clear_color,
-        }
+        self.screen.frame(&mut self.app)
     }
 
     /// Returns whether a signal write woke the app since the last frame
@@ -450,7 +454,7 @@ impl Harness {
     /// itself, so a test that replaces it through [`Harness::app`] turns this
     /// off.
     pub fn woken(&self) -> bool {
-        self.woken.get()
+        self.screen.woken.get()
     }
 
     /// Runs frames until the app asks for no more, as a window would, and
@@ -655,12 +659,7 @@ impl Harness {
     /// Returns the premultiplied RGBA8 pixel at `x`, `y` in physical pixels
     /// of the current surface, or `None` outside it.
     pub fn pixel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
-        if x >= self.renderer.width() || y >= self.renderer.height() {
-            return None;
-        }
-        let at = (y as usize * self.renderer.width() as usize + x as usize) * 4;
-        let bytes = self.renderer.pixels().get(at..at + 4)?;
-        Some([bytes[0], bytes[1], bytes[2], bytes[3]])
+        self.screen.pixel(x, y)
     }
 
     /// Returns the smallest rectangle, in physical pixels of the current
@@ -670,6 +669,192 @@ impl Harness {
     /// A test reads where something drew, such as the ink of a text, without
     /// depending on the exact pixels a snapshot would pin.
     pub fn ink_bounds(&self) -> Option<Rect> {
+        self.screen.ink_bounds()
+    }
+
+    /// Encodes the current surface as a PNG image.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the PNG encoder fails, which it cannot when encoding into
+    /// memory. See [`CpuRenderer::encode_png`].
+    pub fn png(&self) -> Vec<u8> {
+        self.screen.renderer.encode_png()
+    }
+
+    /// Asserts that the surface equals a full repaint of the last frame.
+    ///
+    /// Call it after at least one call to [`Harness::frame`], because it
+    /// compares against the display list and settings that frame left. A fresh
+    /// renderer replays that list over the whole surface, and its bytes must
+    /// match the surface the damaged frames produced. Its color channels must
+    /// also match the window buffer the damaged frames were drawn into.
+    ///
+    /// # Panics
+    ///
+    /// Panics at the first pixel whose bytes differ, naming the pixel, both
+    /// values and the damage of the last frame. It also writes the damaged and
+    /// the full image to the directory the [crate documentation](crate#failure-images)
+    /// describes. A difference in the window buffer panics the same way,
+    /// without images.
+    ///
+    /// Also panics when no frame has run yet, because there is nothing to
+    /// compare.
+    pub fn assert_matches_full_repaint(&self) {
+        self.screen.assert_matches_full_repaint();
+    }
+
+    /// Asserts that the surface equals the surface of `expected`, byte for
+    /// byte.
+    ///
+    /// Both harnesses must have run at least one frame on surfaces of one size,
+    /// which a fresh mount of the same scene at the same viewport and scale
+    /// gives. Where [`Harness::assert_matches_full_repaint`] repaints the
+    /// display list the frame left and so cannot see a stale list, this
+    /// comparison fails whenever the two trees disagree about what the screen
+    /// shows.
+    ///
+    /// # Panics
+    ///
+    /// Panics at the first pixel whose bytes differ, naming the pixel, both
+    /// values and the damage of the last frame of `self`. It also writes both
+    /// images to the directory the [crate documentation](crate#failure-images)
+    /// describes.
+    ///
+    /// Also panics when either harness has not run a frame yet, because there
+    /// is nothing to compare, or when the two surfaces differ in size, because
+    /// the frames were made for different viewports.
+    pub fn assert_matches(&self, expected: &Harness) {
+        assert!(
+            self.screen.framed && expected.screen.framed,
+            "assert_matches compares two surfaces, so call Harness::frame on \
+             both harnesses first"
+        );
+        assert_eq!(
+            self.screen.size(),
+            expected.screen.size(),
+            "assert_matches compares surfaces of one size, so both harnesses \
+             must run at the same viewport and scale"
+        );
+        assert_surfaces_equal(
+            &self.screen.renderer,
+            &expected.screen.renderer,
+            &self.screen.damage,
+            "the surface differs from the expected surface",
+            "expected.png",
+        );
+    }
+
+    /// Returns one line per visible node: its depth as indentation, the name of
+    /// its widget type without the path or generic arguments, and its absolute
+    /// rectangle.
+    ///
+    /// The root is at depth zero and each level indents by two spaces. The
+    /// rectangle is printed as its two corners, `x0, y0, x1, y1`, in logical
+    /// pixels. A hidden node and its subtree are left out, because they are
+    /// laid out as empty and paint nothing.
+    pub fn layout_dump(&self) -> String {
+        let mut dump = String::new();
+        self.app.visit_nodes(|depth, type_name, rect| {
+            let path = type_name.split('<').next().unwrap_or(type_name);
+            let name = path.rsplit("::").next().unwrap_or(path);
+            let _ = writeln!(
+                dump,
+                "{:indent$}{name} [{}, {}, {}, {}]",
+                "",
+                rect.x0,
+                rect.y0,
+                rect.x1,
+                rect.y1,
+                indent = depth * 2
+            );
+        });
+        dump
+    }
+}
+
+impl Screen {
+    /// Creates what the lent surface of `app` shows before its first frame,
+    /// and watches for its wakes.
+    fn new(app: &App) -> Screen {
+        let woken = Rc::new(Cell::new(false));
+        app.set_wake_callback({
+            let woken = Rc::clone(&woken);
+            move || woken.set(true)
+        });
+        let (width, height) = app.surface_size();
+        Screen {
+            renderer: CpuRenderer::new(width, height),
+            direct: XrgbRenderer::new(width, height),
+            buffer: vec![0; width as usize * height as usize],
+            framed: false,
+            list: DisplayList::new(),
+            externals: ExternalTable::default(),
+            damage: Vec::new(),
+            scale: 1.0,
+            clear_color: Color::TRANSPARENT,
+            woken,
+        }
+    }
+
+    fn size(&self) -> (u32, u32) {
+        (self.renderer.width(), self.renderer.height())
+    }
+
+    /// Runs one frame of the lent surface of `app` and draws its damage.
+    fn frame(&mut self, app: &mut App) -> FrameReport {
+        let Screen {
+            renderer,
+            direct,
+            buffer,
+            framed,
+            list,
+            externals,
+            damage,
+            scale,
+            clear_color,
+            woken,
+        } = self;
+        woken.set(false);
+        let (width, height) = app.surface_size();
+        if (renderer.width(), renderer.height()) != (width, height) {
+            renderer.resize(width, height);
+            direct.resize(width, height);
+            buffer.resize(width as usize * height as usize, 0);
+        }
+        let full = {
+            let output = app.frame();
+            renderer.render(&output);
+            direct.render_into(&output, buffer);
+            *list = output.list.clone();
+            externals.clone_from(output.externals);
+            *damage = output.damage.to_vec();
+            *scale = output.scale;
+            *clear_color = output.clear_color;
+            *framed = true;
+            output.full
+        };
+
+        let stats = app.stats();
+        FrameReport {
+            damage: damage.clone(),
+            full,
+            nodes_painted: stats.nodes_painted,
+            layout_ran: stats.layout_ran,
+            clear_color: *clear_color,
+        }
+    }
+
+    fn pixel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
+        if x >= self.renderer.width() || y >= self.renderer.height() {
+            return None;
+        }
+        let at = (y as usize * self.renderer.width() as usize + x as usize) * 4;
+        let bytes = self.renderer.pixels().get(at..at + 4)?;
+        Some([bytes[0], bytes[1], bytes[2], bytes[3]])
+    }
+
+    fn ink_bounds(&self) -> Option<Rect> {
         // The surface holds premultiplied pixels, rounded as the renderer
         // rounds them.
         let clear = self.clear_color;
@@ -697,35 +882,7 @@ impl Harness {
         })
     }
 
-    /// Encodes the current surface as a PNG image.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the PNG encoder fails, which it cannot when encoding into
-    /// memory. See [`CpuRenderer::encode_png`].
-    pub fn png(&self) -> Vec<u8> {
-        self.renderer.encode_png()
-    }
-
-    /// Asserts that the surface equals a full repaint of the last frame.
-    ///
-    /// Call it after at least one call to [`Harness::frame`], because it
-    /// compares against the display list and settings that frame left. A fresh
-    /// renderer replays that list over the whole surface, and its bytes must
-    /// match the surface the damaged frames produced. Its color channels must
-    /// also match the window buffer the damaged frames were drawn into.
-    ///
-    /// # Panics
-    ///
-    /// Panics at the first pixel whose bytes differ, naming the pixel, both
-    /// values and the damage of the last frame. It also writes the damaged and
-    /// the full image to the directory the [crate documentation](crate#failure-images)
-    /// describes. A difference in the window buffer panics the same way,
-    /// without images.
-    ///
-    /// Also panics when no frame has run yet, because there is nothing to
-    /// compare.
-    pub fn assert_matches_full_repaint(&self) {
+    fn assert_matches_full_repaint(&self) {
         assert!(
             self.framed,
             "assert_matches_full_repaint compares against the last frame, so call \
@@ -772,73 +929,71 @@ impl Harness {
             );
         }
     }
+}
 
-    /// Asserts that the surface equals the surface of `expected`, byte for
-    /// byte.
-    ///
-    /// Both harnesses must have run at least one frame on surfaces of one size,
-    /// which a fresh mount of the same scene at the same viewport and scale
-    /// gives. Where [`Harness::assert_matches_full_repaint`] repaints the
-    /// display list the frame left and so cannot see a stale list, this
-    /// comparison fails whenever the two trees disagree about what the screen
-    /// shows.
+/// A surface next to the root of a [`Harness`], lent by [`Harness::surface`].
+pub struct SurfaceHarness<'a> {
+    app: SurfaceMut<'a>,
+    screen: &'a mut Screen,
+}
+
+impl SurfaceHarness<'_> {
+    /// Returns the app, whose methods act on this surface.
+    pub fn app(&mut self) -> &mut App {
+        &mut self.app
+    }
+
+    /// Runs one frame like [`Harness::frame`].
     ///
     /// # Panics
     ///
-    /// Panics at the first pixel whose bytes differ, naming the pixel, both
-    /// values and the damage of the last frame of `self`. It also writes both
-    /// images to the directory the [crate documentation](crate#failure-images)
-    /// describes.
-    ///
-    /// Also panics when either harness has not run a frame yet, because there
-    /// is nothing to compare, or when the two surfaces differ in size, because
-    /// the frames were made for different viewports.
-    pub fn assert_matches(&self, expected: &Harness) {
-        assert!(
-            self.framed && expected.framed,
-            "assert_matches compares two surfaces, so call Harness::frame on \
-             both harnesses first"
-        );
-        assert_eq!(
-            (self.renderer.width(), self.renderer.height()),
-            (expected.renderer.width(), expected.renderer.height()),
-            "assert_matches compares surfaces of one size, so both harnesses \
-             must run at the same viewport and scale"
-        );
-        assert_surfaces_equal(
-            &self.renderer,
-            &expected.renderer,
-            &self.damage,
-            "the surface differs from the expected surface",
-            "expected.png",
-        );
+    /// Panics under the conditions of [`App::frame`].
+    pub fn frame(&mut self) -> FrameReport {
+        self.screen.frame(&mut self.app)
     }
 
-    /// Returns one line per visible node: its depth as indentation, the name of
-    /// its widget type without the path or generic arguments, and its absolute
-    /// rectangle.
+    /// Returns whether a signal write woke the surface since its last frame
+    /// began, like [`Harness::woken`]. Writes from before the first loan do
+    /// not count.
+    pub fn woken(&self) -> bool {
+        self.screen.woken.get()
+    }
+
+    /// Sends one input event to the surface.
+    pub fn event(&mut self, event: InputEvent) {
+        self.app.handle_event(event);
+    }
+
+    /// Moves the pointer to `position` and clicks the primary button there.
+    pub fn click(&mut self, position: Point) {
+        let button = PointerButton::Primary;
+        self.event(InputEvent::pointer_moved(position));
+        self.event(InputEvent::pointer_down(position, button));
+        self.event(InputEvent::pointer_up(position, button));
+    }
+
+    /// Returns a pixel like [`Harness::pixel`].
+    pub fn pixel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
+        self.screen.pixel(x, y)
+    }
+
+    /// Encodes the surface as a PNG image, like [`Harness::png`].
     ///
-    /// The root is at depth zero and each level indents by two spaces. The
-    /// rectangle is printed as its two corners, `x0, y0, x1, y1`, in logical
-    /// pixels. A hidden node and its subtree are left out, because they are
-    /// laid out as empty and paint nothing.
-    pub fn layout_dump(&self) -> String {
-        let mut dump = String::new();
-        self.app.visit_nodes(|depth, type_name, rect| {
-            let path = type_name.split('<').next().unwrap_or(type_name);
-            let name = path.rsplit("::").next().unwrap_or(path);
-            let _ = writeln!(
-                dump,
-                "{:indent$}{name} [{}, {}, {}, {}]",
-                "",
-                rect.x0,
-                rect.y0,
-                rect.x1,
-                rect.y1,
-                indent = depth * 2
-            );
-        });
-        dump
+    /// # Panics
+    ///
+    /// Panics when the PNG encoder fails.
+    pub fn png(&self) -> Vec<u8> {
+        self.screen.renderer.encode_png()
+    }
+
+    /// Asserts that the surface equals a full repaint of its last frame, like
+    /// [`Harness::assert_matches_full_repaint`].
+    ///
+    /// # Panics
+    ///
+    /// Panics at the first pixel that differs, or when no frame has run yet.
+    pub fn assert_matches_full_repaint(&self) {
+        self.screen.assert_matches_full_repaint();
     }
 }
 
@@ -967,3 +1122,7 @@ pub const COLR_ALPHA_OVERLAP_FONT: &[u8] =
 
 /// An OFL subset with square and asymmetric EBDT masks beside CBDT and sbix.
 pub const MONO_STRIKES_FONT: &[u8] = include_bytes!("../assets/fonts/SmudgeMonochromeTest.ttf");
+
+#[cfg(test)]
+#[path = "lib_tests.rs"]
+mod tests;

@@ -48,7 +48,8 @@ pub(crate) struct Cascade {
     /// Contextual paints that `inherit` must follow, even across nodes
     /// without a transition of their own.
     ink: RefCell<HashMap<WidgetId, Rc<TextPaint>>>,
-    warned: RefCell<HashSet<u64>>,
+    /// The problems reported already, once for all the trees of an app.
+    warned: Rc<RefCell<HashSet<u64>>>,
     desktop: Option<DesktopLoad>,
 }
 
@@ -236,6 +237,9 @@ pub(crate) trait StyleEngine {
         details: &mut crate::inspect::NodeStyles,
         parent: &dyn Fn(WidgetId) -> Option<(Parent<'a>, Interaction)>,
     );
+    /// Returns a cascade with the same sheets and no matched node.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn beside(&self) -> Box<dyn StyleEngine>;
     fn set_media_environment(&mut self, env: MediaEnvironment) -> bool;
     fn observes_motion(&self) -> bool;
     fn register_default(&mut self, sheet: Stylesheet) -> bool;
@@ -312,6 +316,18 @@ impl StyleEngine for Cascade {
 
     fn observes_motion(&self) -> bool {
         self.index.observes_motion()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn beside(&self) -> Box<dyn StyleEngine> {
+        let mut cascade = Cascade {
+            index: self.index.clone(),
+            desktop: self.desktop.clone(),
+            warned: Rc::clone(&self.warned),
+            ..Cascade::default()
+        };
+        cascade.reset_matches();
+        Box::new(cascade)
     }
 
     fn register_default(&mut self, sheet: Stylesheet) -> bool {

@@ -420,3 +420,23 @@ fn a_cycle_is_reported_by_the_app_it_happened_in() {
     assert!(!cycling.app().cycles().is_empty());
     assert!(quiet.app().cycles().is_empty(), "the other app had none");
 }
+
+#[test]
+fn the_owners_of_a_surface_leave_out_the_windows_it_opened() {
+    let mut harness = Harness::new(40.0, 20.0, 1.0, panel);
+    let owners = |harness: &mut Harness| {
+        let (mut owners, mut signals) = (0, 0);
+        harness.app().visit_owners(|owner| {
+            owners += 1;
+            signals += owner.signals;
+        });
+        (owners, signals)
+    };
+    let before = owners(&mut harness);
+    let attributes = smudge_core::window::WindowAttributes::new();
+    harness.app().open_surface(attributes, || {
+        let _ = RwSignal::new(0_u32);
+        panel()
+    });
+    assert_eq!(owners(&mut harness), before);
+}

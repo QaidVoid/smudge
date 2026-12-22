@@ -11,7 +11,7 @@ use crate::tree::WidgetId;
 
 use super::matcher::{self, Subject};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Index {
     media_environment: MediaEnvironment,
     defaults: Vec<Stylesheet>,
@@ -22,6 +22,7 @@ pub(super) struct Index {
     pub(super) ancestor_states: u8,
 }
 
+#[derive(Clone)]
 struct Source {
     sheet: Stylesheet,
     origin: u8,

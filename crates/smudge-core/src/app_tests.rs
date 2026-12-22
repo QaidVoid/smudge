@@ -1897,9 +1897,7 @@ fn settled_geometry_tab_wrapping_to_the_same_stop_preserves_the_request() {
                 fixed.set(Some(Rect::new(0.0, 400.0, 8.0, 420.0)));
             }
             if case != "measured" {
-                app.root
-                    .owner
-                    .with(|| RevealOrder::now().prepare(None, || false));
+                app.root.with(|| RevealOrder::now().prepare(None, || false));
             } else {
                 request.set(Some(RevealOrder::now()));
             }
@@ -2982,9 +2980,7 @@ fn expired_preparations_restore_ordinary_rectangle_replacement() {
         last.set(Some(Rect::new(0.0, 0.0, 8.0, 20.0)));
         if ending == "rejected" {
             App::new(scroll_config(), panel).frame();
-            app.root
-                .owner
-                .with(|| RevealOrder::now().prepare(None, || false));
+            app.root.with(|| RevealOrder::now().prepare(None, || false));
         }
         app.frame();
         assert_eq!(offset.get(), 0.0, "{ending}");
@@ -3227,7 +3223,7 @@ fn hidden_fixed_rectangles_yield_to_the_live_fallback_in_one_frame() {
     app.frame();
     let rejected = Rc::new(Cell::new(0));
     let fallback = Rc::new(Cell::new(false));
-    app.root.owner.with(|| {
+    app.root.with(|| {
         for request in &requests {
             request.set(Some(Rect::new(0.0, 0.0, 8.0, 20.0)));
         }
@@ -3251,7 +3247,7 @@ fn hidden_fixed_rectangles_yield_to_the_live_fallback_in_one_frame() {
     assert!(fallback.get());
     assert!(!app.stats().layout_ran);
     assert!(!app.needs_frame());
-    assert!(app.tree.fixed_candidate_checks <= requests.len());
+    assert!(app.surface.tree.fixed_candidate_checks <= requests.len());
 }
 
 #[test]
@@ -3282,7 +3278,7 @@ fn a_fixed_target_made_eligible_by_a_rejected_preparation_wins_before_fallback()
                 .child(target)
         });
         app.frame();
-        app.root.owner.with(|| {
+        app.root.with(|| {
             request.set(Some(Rect::new(0.0, 780.0, 8.0, 800.0)));
             RevealOrder::now().prepare(None, || panic!("live rectangle lost to fallback"));
             RevealOrder::now().prepare(None, move || {
@@ -3311,7 +3307,7 @@ fn yielding_measured_requests_and_preparations_keep_gesture_order() {
         app.frame();
         let id = visible.mounted().unwrap().0;
         let remaining = Rc::new(Cell::new(100));
-        let owner = app.root.owner.clone();
+        let owner = app.root.clone();
         let fallback = Rc::new(Cell::new(false));
         let accepted = fallback.clone();
         owner.with(|| {
@@ -3337,7 +3333,7 @@ fn yielding_measured_requests_and_preparations_keep_gesture_order() {
                     })
                 });
             } else {
-                app.tree.request_measured_reveal(
+                app.surface.tree.request_measured_reveal(
                     id,
                     order,
                     Box::new(move |_, _| {
@@ -3668,7 +3664,7 @@ mod reveal_boundary {
                     }
                 }
                 let release = owner.clone();
-                app.queue.push(Box::new(move |_| {
+                app.surface.queue.push(Box::new(move |_| {
                     release.take();
                 }));
                 request.set(Some(Rect::new(0.0, 680.0, 8.0, 700.0)));
@@ -4393,7 +4389,7 @@ fn removing_a_staged_query_flushes_its_cleanup_before_ordinary_delivery() {
     });
     app.frame();
     let capture = captured.take().unwrap();
-    app.tree.request_measured_reveal(
+    app.surface.tree.request_measured_reveal(
         removed.mounted().unwrap().0,
         RevealOrder::now(),
         Box::new(move |_, _| {
@@ -4466,8 +4462,18 @@ fn measured_reveal_settles_when_opposite_pins_move_its_viewport() {
         request.set(Some(RevealOrder::now()));
         app.frame();
         assert_eq!(offsets.take(), expected);
-        let view = app.tree.rect(viewport.mounted().unwrap().0).unwrap();
-        let y = app.tree.rect(marker.mounted().unwrap().0).unwrap().y0 + top;
+        let view = app
+            .surface
+            .tree
+            .rect(viewport.mounted().unwrap().0)
+            .unwrap();
+        let y = app
+            .surface
+            .tree
+            .rect(marker.mounted().unwrap().0)
+            .unwrap()
+            .y0
+            + top;
         assert!(view.y0 <= y && y + 20.0 <= view.y1);
         assert!(!app.stats().layout_ran);
         assert!(!app.needs_frame());
@@ -4485,7 +4491,7 @@ fn superseded_caret_preparations_notify_the_waiting_caller() {
             app.frame();
             let called = Rc::new(Cell::new(false));
             let seen = called.clone();
-            let flag = app.root.owner.with(|| {
+            let flag = app.root.with(|| {
                 GestureOrder::selection_changed().prepare_caret(&view, move || {
                     seen.set(true);
                     true
@@ -4495,7 +4501,7 @@ fn superseded_caret_preparations_notify_the_waiting_caller() {
                 app.frame();
             }
             assert!(!flag.get());
-            app.root.owner.with(|| {
+            app.root.with(|| {
                 if selection_wins {
                     GestureOrder::selection_changed();
                 } else {
@@ -4522,7 +4528,7 @@ fn discarding_the_app_retires_queued_and_accepted_caret_preparations() {
         app.frame();
         let called = Rc::new(Cell::new(false));
         let seen = called.clone();
-        let flag = app.root.owner.with(|| {
+        let flag = app.root.with(|| {
             GestureOrder::selection_changed().prepare_caret(&view, move || {
                 seen.set(true);
                 true
@@ -4564,7 +4570,7 @@ fn caret_preparation_checks_its_handle_after_layout_handlers() {
         app.frame();
         let calls = Rc::new(Cell::new(0));
         let called = calls.clone();
-        let flag = app.root.owner.with(|| {
+        let flag = app.root.with(|| {
             GestureOrder::selection_changed().prepare_caret(&view, move || {
                 called.set(called.get() + 1);
                 ending != "rejected"
@@ -4650,7 +4656,7 @@ fn a_pin_moved_by_the_reveal_handler_keeps_the_marker_in_the_first_frame() {
             app.frame();
             request.set(Some(RevealOrder::now()));
             app.frame();
-            let rect = app.tree.rect(marker.mounted().unwrap().0).unwrap();
+            let rect = app.surface.tree.rect(marker.mounted().unwrap().0).unwrap();
             assert_eq!(rect.x0, if marker_x == 0.0 { 0.0 } else { -40.0 });
             assert_eq!(rect.y1, bottom, "pin sequence {pins:?}");
             assert_eq!(offsets.take(), expected);
@@ -4719,7 +4725,7 @@ fn a_fixed_panel_can_reveal_its_full_height_with_any_pin() {
 fn a_selection_wake_can_release_its_initiating_owner() {
     let mut app = App::new(scroll_config(), panel);
     app.frame();
-    let owner = app.root.owner.child();
+    let owner = app.root.child();
     let cleaned = Rc::new(Cell::new(false));
     owner.with(|| {
         let cleaned = cleaned.clone();
@@ -4942,7 +4948,7 @@ fn a_completed_caret_does_not_scroll_a_remounted_view() {
             ))
         });
         app.frame();
-        let order = app.root.owner.with(GestureOrder::selection_changed);
+        let order = app.root.with(GestureOrder::selection_changed);
         caret.set(Some(order));
         app.frame();
         mounted.set(true);
@@ -4970,7 +4976,7 @@ fn a_completed_caret_does_not_scroll_a_remounted_view() {
         caret.set(Some(order));
         app.frame();
         assert_eq!(&*offsets.borrow(), &[580.0], "{ending} replayed on rebind");
-        caret.set(Some(app.root.owner.with(GestureOrder::selection_changed)));
+        caret.set(Some(app.root.with(GestureOrder::selection_changed)));
         app.frame();
         assert_eq!(&*offsets.borrow(), &[580.0, 580.0], "{ending}");
     }
@@ -5050,7 +5056,7 @@ fn a_rejected_preparation_settles_visibility_before_the_next_candidate() {
                     )
             });
             app.frame();
-            app.root.owner.with(|| {
+            app.root.with(|| {
                 RevealOrder::now().prepare(None, move || {
                     fallback.set(true);
                     true

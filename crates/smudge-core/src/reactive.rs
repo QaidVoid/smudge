@@ -901,6 +901,19 @@ impl Owner {
     /// Creates an owner under `parent`, or a root owner when it is `None`.
     fn under(parent: Option<Rc<OwnerData>>) -> Owner {
         let scope = runtime::owner_scope(parent.as_deref());
+        Owner::with_scope(parent, scope)
+    }
+
+    /// Creates the root owner of a surface under this owner.
+    ///
+    /// Contexts reach it and cleaning this owner up cleans it up too, but its
+    /// scope is its own, so its effects wake its own window.
+    pub(crate) fn surface(&self) -> Owner {
+        let parent = (!self.inner.cleaned.get()).then(|| Rc::clone(&self.inner));
+        Owner::with_scope(parent, runtime::owner_scope(None))
+    }
+
+    fn with_scope(parent: Option<Rc<OwnerData>>, scope: Rc<runtime::Scope>) -> Owner {
         let inner = Rc::new(OwnerData {
             parent: parent.as_ref().map(Rc::downgrade),
             scope,
@@ -1025,7 +1038,12 @@ impl Owner {
     ///
     /// The callback runs outside the runtime, so it may write signals.
     pub(crate) fn wake(&self) {
-        let callback = self.inner.scope.wake.borrow().clone();
+        Self::wake_scope(&self.inner.scope);
+    }
+
+    /// Runs the wake callback of `scope`, when one is set.
+    pub(crate) fn wake_scope(scope: &runtime::Scope) {
+        let callback = scope.wake.borrow().clone();
         if let Some(callback) = callback {
             callback();
         }

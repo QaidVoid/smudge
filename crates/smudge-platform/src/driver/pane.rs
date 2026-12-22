@@ -869,7 +869,7 @@ impl Pane {
                     .request(SurfaceRequest::Icon(self.icon.as_ref()));
             }
         }
-        for command in app.take_window_commands() {
+        for (_, command) in app.take_window_commands() {
             match command {
                 WindowCommand::Move | WindowCommand::Resize(_) if shown => {
                     if self.backend.request(SurfaceRequest::Command(command)) {

@@ -1256,7 +1256,7 @@ mod pointer_focus {
             press(&mut window);
             assert!(matches!(
                 window.app().take_window_commands().as_slice(),
-                [smudge_core::window::WindowCommand::Move]
+                [(_, smudge_core::window::WindowCommand::Move)]
             ));
             let button = focused(&mut window);
             assert!(!window.woken() && !window.app().needs_frame());

@@ -2493,7 +2493,13 @@ fn a_later_siblings_effect_can_use_the_app_until_root_cleanup_starts() {
         if clean_root {
             assert!(commands.is_empty());
         } else {
-            assert_eq!(commands, [smudge_core::window::WindowCommand::Close]);
+            assert_eq!(
+                commands,
+                [(
+                    app.root_surface(),
+                    smudge_core::window::WindowCommand::Close
+                )]
+            );
         }
         let expected = (!clean_root).then_some((Some("later"), Some("app")));
         assert_eq!(seen.try_recv().unwrap(), expected);

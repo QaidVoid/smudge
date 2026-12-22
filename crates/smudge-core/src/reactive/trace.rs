@@ -198,7 +198,8 @@ impl Runtime {
     }
 
     /// Calls `visit` with `owner` and every owner under it, parents first,
-    /// with what each holds.
+    /// with what each holds. A surface that code under it opened has a scope
+    /// of its own and is left out.
     pub(crate) fn visit_owners(
         &self,
         owner: &OwnerData,
@@ -225,6 +226,7 @@ impl Runtime {
             .children
             .iter()
             .filter_map(std::rc::Weak::upgrade)
+            .filter(|child| Rc::ptr_eq(&child.scope, &owner.scope))
             .collect();
         drop(state);
         for child in children {

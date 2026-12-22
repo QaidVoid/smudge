@@ -11,6 +11,11 @@
 //! them to the window. A headless application has no windowing layer, so the
 //! queue keeps the commands for a test to inspect.
 //!
+//! An app can show several windows. [`open`] opens one from anywhere in the
+//! app and [`WindowAttributes`] say how. Each window is a surface, named by a
+//! [`SurfaceId`], and everything here reads and commands the surface the
+//! running code belongs to.
+//!
 //! The windowing layer applies the commands after the input event whose
 //! handler queued them, while that event is still being handled. An
 //! interactive move or resize is only honored while the press that started it
@@ -62,10 +67,23 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::element::{AnyElement, IntoElement, UpdateQueue, WeakUpdateQueue};
 use crate::geometry::{Point, Size};
-use crate::reactive::{Owner, RwSignal, prelude::*, runtime};
+use crate::image::Image;
+use crate::reactive::{DeferredWakes, Owner, RwSignal, prelude::*, runtime};
 use crate::style::WritingDirection;
-use crate::theme::ColorScheme;
+use crate::stylesheet::Stylesheet;
+use crate::theme::{ColorScheme, ColorToken, ColorValue};
+use crate::tree::WidgetTree;
+
+mod attributes;
+mod shared;
+
+pub use attributes::{
+    Capability, SurfaceError, SurfaceRole, SurfaceState, ToplevelKind, WindowAttributes,
+};
+pub(crate) use shared::SharedBook;
+pub use shared::{WindowChange, WindowHandle, open};
 
 /// Names a surface: one tree of an app, with what it is drawn on.
 ///
@@ -84,6 +102,11 @@ impl SurfaceId {
     pub(crate) fn next() -> SurfaceId {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         SurfaceId(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Returns a number that is greater for every later name.
+    pub(crate) fn order(self) -> u64 {
+        self.0
     }
 }
 
@@ -111,7 +134,7 @@ pub enum ResizeEdge {
 /// One request to change the window, as
 /// [`App::take_window_commands`](crate::App::take_window_commands) hands it
 /// to the windowing layer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum WindowCommand {
     /// Start an interactive move, as if the user grabbed the window's title
@@ -122,8 +145,11 @@ pub enum WindowCommand {
     Resize(ResizeEdge),
     /// Restore the window if it is maximized, or maximize it if it is not.
     ToggleMaximize,
-    /// Close the window and end the run, as a close button does.
+    /// Close the window, as a close button does. Closing the first window
+    /// ends the run unless the run is set up to go on.
     Close,
+    /// Give the window the input focus.
+    Focus,
 }
 
 /// The window state the windowing layer reports to the application.
@@ -262,8 +288,9 @@ pub fn set_icon(icon: Option<crate::image::Image>) {
     }
 }
 
-/// Queues a command to close the window and end the run.
+/// Queues a command to close the window, as a close button does.
 ///
+/// Closing the first window ends the run, unless the run is set up to go on.
 /// With no application above the running code the call does nothing.
 pub fn close() {
     queue(WindowCommand::Close);
@@ -434,8 +461,15 @@ pub fn color_scheme() -> ColorScheme {
 /// code belongs to, or drops it when no live application is above the code.
 fn queue(command: WindowCommand) {
     if let Some(book) = running_book() {
-        book.borrow_mut().commands.push(command);
+        let book = book.borrow();
+        book.shared.borrow_mut().commands.push((book.id, command));
     }
+}
+
+/// Returns the name of the surface the running code belongs to, or `None`
+/// with no live application above it.
+pub fn current() -> Option<SurfaceId> {
+    running_book().map(|book| book.borrow().id)
 }
 
 /// Returns the window book selected by the shared app lookup.
@@ -463,13 +497,25 @@ pub(crate) fn take_icon(book: &Rc<RefCell<WindowBook>>) -> Option<Option<crate::
     book.borrow_mut().icon.take()
 }
 
-/// Takes every command queued so far, in the order they were queued.
-pub(crate) fn take_commands(book: &Rc<RefCell<WindowBook>>) -> Vec<WindowCommand> {
-    std::mem::take(&mut book.borrow_mut().commands)
+/// Sets the scheme a surface shows from what the app and the system ask for.
+pub(crate) fn refresh_color_scheme(tree: &mut WidgetTree, window: &RefCell<WindowBook>) {
+    let scheme = tree
+        .scheme_override
+        .or(tree.scheme_system)
+        .unwrap_or(ColorScheme::Light);
+    DeferredWakes::run(|writes| {
+        writes.set(&window.borrow().color_scheme, scheme);
+        tree.set_color_scheme(scheme);
+    });
 }
 
-/// Creates the book of a new application with signals that live under its root.
-pub(crate) fn new_book(root: &Owner, scale: f32) -> Rc<RefCell<WindowBook>> {
+/// Creates the book of a new surface with signals that live under its root.
+pub(crate) fn new_book(
+    root: &Owner,
+    id: SurfaceId,
+    scale: f32,
+    shared: &Rc<RefCell<SharedBook>>,
+) -> Rc<RefCell<WindowBook>> {
     let (size, position, maximized, focused, reduced_motion, color_scheme, scale, direction) = root
         .with(|| {
             (
@@ -484,7 +530,8 @@ pub(crate) fn new_book(root: &Owner, scale: f32) -> Rc<RefCell<WindowBook>> {
             )
         });
     Rc::new(RefCell::new(WindowBook {
-        commands: Vec::new(),
+        id,
+        shared: Rc::clone(shared),
         title: None,
         icon: None,
         size,
@@ -499,19 +546,20 @@ pub(crate) fn new_book(root: &Owner, scale: f32) -> Rc<RefCell<WindowBook>> {
     }))
 }
 
-/// The queued commands and the window state of one application.
+/// The window state of one surface.
 ///
-/// The application owns the book. Window commands reach it from any owner
-/// under the application's root, and the windowing layer drains it and feeds
-/// the state signal back.
+/// The surface owns the book. Any owner under the surface's root reaches it,
+/// and the windowing layer feeds the state signals.
 pub(crate) struct WindowBook {
-    /// The commands queued since the windowing layer last took them.
-    commands: Vec<WindowCommand>,
+    /// The surface the book belongs to.
+    pub(crate) id: SurfaceId,
+    /// What the surfaces of the app share.
+    pub(crate) shared: Rc<RefCell<SharedBook>>,
     /// The title set since the windowing layer last took it.
     title: Option<String>,
     /// The icon set since the windowing layer last took it, `Some(None)`
     /// when it was taken away.
-    icon: Option<Option<crate::image::Image>>,
+    icon: Option<Option<Image>>,
     /// The unmaximized content size the windowing layer last reported.
     size: RwSignal<Size>,
     /// The desktop position the windowing layer last reported.

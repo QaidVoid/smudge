@@ -1,0 +1,306 @@
+//! What a window is opened with, and what became of it.
+
+use super::*;
+
+/// The settings a window opens with.
+///
+/// Every setting is a request, which the window system may refuse or change.
+/// More settings may follow, so the attributes are built from the default and
+/// the methods named after the settings:
+///
+/// ```
+/// use smudge_core::geometry::Size;
+/// use smudge_core::window::WindowAttributes;
+///
+/// let attributes = WindowAttributes::new()
+///     .title("Colors")
+///     .size(Size::new(240.0, 320.0))
+///     .resizable(false);
+/// assert_eq!(attributes.title, "Colors");
+/// assert!(attributes.decorations);
+/// ```
+#[derive(Clone)]
+#[non_exhaustive]
+pub struct WindowAttributes {
+    /// The text shown in the window's title bar.
+    pub title: String,
+    /// The initial unmaximized content size in logical pixels.
+    pub size: Size,
+    /// The smallest content size the user can resize the window to, in
+    /// logical pixels. `None`, the default, puts no limit on the resize.
+    pub min_size: Option<Size>,
+    /// The largest content size the user can resize the window to, in
+    /// logical pixels. `None`, the default, puts no limit on the resize.
+    pub max_size: Option<Size>,
+    /// The initial top-left corner in logical desktop pixels.
+    ///
+    /// An off-screen or ambiguous position is ignored, as is any position on
+    /// Wayland or the web.
+    pub position: Option<Point>,
+    /// Whether the window starts maximized. The web ignores it.
+    pub maximized: bool,
+    /// Whether the window starts covering the whole screen it opens on. The
+    /// web ignores it.
+    pub fullscreen: bool,
+    /// Whether the window system draws its own decorations around the
+    /// window, which is the default.
+    ///
+    /// An application that draws its own title bar turns this off and starts
+    /// moves and resizes itself through the window commands.
+    pub decorations: bool,
+    /// Whether the user can resize the window, which is the default.
+    pub resizable: bool,
+    /// The name the window system reports for the application.
+    ///
+    /// On Wayland this is the `xdg_toplevel` app id, and on X11 both parts of
+    /// the WM_CLASS, so a desktop can match the window to a `.desktop` entry.
+    /// On the other platforms the setting has no effect.
+    pub app_id: Option<String>,
+    /// The window's icon, which [`set_icon`] changes while it is open.
+    ///
+    /// On Wayland the desktop takes the icon from the desktop file that
+    /// [`app_id`](Self::app_id) names, and on macOS and the web the window
+    /// has no icon, so the setting has no effect there.
+    pub icon: Option<Image>,
+    /// The color the renderer fills the surface with before it draws.
+    ///
+    /// It has to be opaque, because presentation copies only the color
+    /// channels into the window. The default is the theme's window color.
+    pub clear_color: ColorValue,
+    /// What the window is for.
+    pub role: SurfaceRole,
+}
+
+impl WindowAttributes {
+    /// Returns the default attributes: a decorated, resizable window of 1024
+    /// by 768 logical pixels without a title.
+    pub fn new() -> WindowAttributes {
+        WindowAttributes::default()
+    }
+
+    /// Returns these attributes with the title set to `title`.
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = title.into();
+        self
+    }
+
+    /// Returns these attributes with the initial content size set to `size`.
+    pub fn size(mut self, size: Size) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Returns these attributes with the smallest content size set to `size`.
+    pub fn min_size(mut self, size: Size) -> Self {
+        self.min_size = Some(size);
+        self
+    }
+
+    /// Returns these attributes with the largest content size set to `size`.
+    pub fn max_size(mut self, size: Size) -> Self {
+        self.max_size = Some(size);
+        self
+    }
+
+    /// Returns these attributes with the initial position set to `position`.
+    pub fn position(mut self, position: Point) -> Self {
+        self.position = Some(position);
+        self
+    }
+
+    /// Returns these attributes with the window maximized at the start, or
+    /// not.
+    pub fn maximized(mut self, maximized: bool) -> Self {
+        self.maximized = maximized;
+        self
+    }
+
+    /// Returns these attributes with the window covering its screen at the
+    /// start, or not.
+    pub fn fullscreen(mut self, fullscreen: bool) -> Self {
+        self.fullscreen = fullscreen;
+        self
+    }
+
+    /// Returns these attributes with the window system's decorations on or
+    /// off.
+    pub fn decorations(mut self, decorations: bool) -> Self {
+        self.decorations = decorations;
+        self
+    }
+
+    /// Returns these attributes with resizing by the user allowed or not.
+    pub fn resizable(mut self, resizable: bool) -> Self {
+        self.resizable = resizable;
+        self
+    }
+
+    /// Returns these attributes with the application's name set to `app_id`.
+    pub fn app_id(mut self, app_id: impl Into<String>) -> Self {
+        self.app_id = Some(app_id.into());
+        self
+    }
+
+    /// Returns these attributes with the icon set to `icon`.
+    pub fn icon(mut self, icon: Image) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Returns these attributes with the clear color set to `color`.
+    pub fn clear_color(mut self, color: impl Into<ColorValue>) -> Self {
+        self.clear_color = color.into();
+        self
+    }
+
+    /// Returns these attributes with the role set to `role`.
+    pub fn role(mut self, role: SurfaceRole) -> Self {
+        self.role = role;
+        self
+    }
+}
+
+impl Default for WindowAttributes {
+    fn default() -> WindowAttributes {
+        WindowAttributes {
+            title: String::new(),
+            size: Size::new(1024.0, 768.0),
+            min_size: None,
+            max_size: None,
+            position: None,
+            maximized: false,
+            fullscreen: false,
+            decorations: true,
+            resizable: true,
+            app_id: None,
+            icon: None,
+            clear_color: ColorToken::WINDOW.into(),
+            role: SurfaceRole::default(),
+        }
+    }
+}
+
+impl std::fmt::Debug for WindowAttributes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WindowAttributes")
+            .field("title", &self.title)
+            .field("size", &self.size)
+            .field("min_size", &self.min_size)
+            .field("max_size", &self.max_size)
+            .field("position", &self.position)
+            .field("maximized", &self.maximized)
+            .field("fullscreen", &self.fullscreen)
+            .field("decorations", &self.decorations)
+            .field("resizable", &self.resizable)
+            .field("app_id", &self.app_id)
+            .field("icon", &self.icon.is_some())
+            .field("clear_color", &self.clear_color)
+            .field("role", &self.role)
+            .finish()
+    }
+}
+
+/// What a surface is for, which decides what the window system makes of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SurfaceRole {
+    /// A window of its own.
+    Toplevel(ToplevelKind),
+}
+
+impl Default for SurfaceRole {
+    fn default() -> SurfaceRole {
+        SurfaceRole::Toplevel(ToplevelKind::Normal)
+    }
+}
+
+/// The kinds of windows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ToplevelKind {
+    /// An ordinary window.
+    #[default]
+    Normal,
+    /// A dialog of the surface whose code opened it.
+    Dialog {
+        /// Whether the dialog has to be answered first: the surface that
+        /// opened it takes no pointer and no keyboard input until the dialog
+        /// is gone.
+        modal: bool,
+    },
+    /// A window with tools that accompanies the others.
+    Utility,
+}
+
+/// Something only some window systems can do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Capability {
+    /// Showing more than one window.
+    SeveralWindows,
+    /// Keeping a dialog above the window whose code opened it.
+    DialogParent,
+}
+
+impl std::fmt::Display for Capability {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Capability::SeveralWindows => "showing more than one window",
+            Capability::DialogParent => "keeping a dialog above its parent",
+        })
+    }
+}
+
+/// Why a surface has no window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SurfaceError {
+    /// The window system cannot do what the attributes ask for.
+    Unsupported(Capability),
+    /// The window system refused the window.
+    Refused,
+    /// The window opened, and later nothing could be drawn to it anymore.
+    Lost,
+    /// The connection to the window system is gone.
+    Disconnected,
+}
+
+impl std::fmt::Display for SurfaceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SurfaceError::Unsupported(capability) => {
+                write!(f, "the window system does not support {capability}")
+            }
+            SurfaceError::Refused => f.write_str("the window system refused the window"),
+            SurfaceError::Lost => f.write_str("the window can no longer be drawn to"),
+            SurfaceError::Disconnected => {
+                f.write_str("the connection to the window system is gone")
+            }
+        }
+    }
+}
+
+impl std::error::Error for SurfaceError {}
+
+/// Where the window of a surface is in its life.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SurfaceState {
+    /// The window system has not shown the window yet.
+    #[default]
+    Opening,
+    /// The window is there.
+    Open,
+    /// The window never opened, or its window system took it away for good.
+    Failed(SurfaceError),
+    /// The window was closed.
+    Closed,
+}
+
+impl SurfaceState {
+    /// Returns whether the window is gone or never came, which no later
+    /// state follows.
+    pub fn is_over(self) -> bool {
+        matches!(self, SurfaceState::Failed(_) | SurfaceState::Closed)
+    }
+}
