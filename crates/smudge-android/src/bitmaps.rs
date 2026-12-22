@@ -7,6 +7,8 @@
 
 use std::cell::Cell;
 
+use smudge_core::image::Image;
+
 use crate::encode::Stream;
 use crate::wire;
 
@@ -42,11 +44,33 @@ struct Bitmap {
     /// Whether a pixel is four bytes of premultiplied RGBA instead of one
     /// byte of coverage.
     color: bool,
-    /// The pixels, or nothing once Java has them, unless they are kept. Java
-    /// has a buffer over them, so they only change through the cells.
-    pixels: Vec<Cell<u8>>,
+    /// The pixels, or nothing once Java has them, unless they are kept.
+    pixels: Pixels,
     /// Whether the pixels stay after Java has them.
     kept: bool,
+}
+
+/// The memory with the pixels of a bitmap.
+pub(crate) enum Pixels {
+    /// Java has a buffer over them, so they only change through the cells.
+    Own(Vec<Cell<u8>>),
+    /// The colors of an image, which never change.
+    Image(Image),
+}
+
+impl Pixels {
+    /// Copies the bytes into memory that Java can have a buffer over.
+    pub(crate) fn new(pixels: impl IntoIterator<Item = u8>) -> Pixels {
+        Pixels::Own(pixels.into_iter().map(Cell::new).collect())
+    }
+
+    /// Returns where the pixels are, and how many bytes.
+    pub(crate) fn memory(&self) -> (*const u8, usize) {
+        match self {
+            Pixels::Own(pixels) => (pixels.as_ptr().cast(), pixels.len()),
+            Pixels::Image(image) => (image.pixels().as_ptr(), image.pixels().len()),
+        }
+    }
 }
 
 impl Bitmaps {
@@ -57,7 +81,7 @@ impl Bitmaps {
             let place = &mut self.places[place];
             place.change = Change::None;
             if let Some(bitmap) = place.bitmap.as_mut().filter(|bitmap| !bitmap.kept) {
-                bitmap.pixels = Vec::new();
+                bitmap.pixels = Pixels::Own(Vec::new());
             }
         }
     }
@@ -68,7 +92,7 @@ impl Bitmaps {
         &mut self,
         (width, height): (u32, u32),
         color: bool,
-        pixels: Vec<Cell<u8>>,
+        pixels: Pixels,
         kept: bool,
     ) -> usize {
         let free = self.places.iter().position(|place| place.bitmap.is_none());
@@ -92,16 +116,18 @@ impl Bitmaps {
         if self.places[number].change == Change::None {
             self.change(number, Change::Grown);
         }
-        self.places[number]
-            .bitmap
-            .as_ref()
-            .map_or(&[], |bitmap| &bitmap.pixels)
+        self.kept(number)
     }
 
     /// Lends the pixels of a bitmap that keeps them.
     pub(crate) fn kept(&self, number: usize) -> &[Cell<u8>] {
-        let bitmap = self.places[number].bitmap.as_ref();
-        bitmap.map_or(&[], |bitmap| &bitmap.pixels)
+        match &self.places[number].bitmap {
+            Some(Bitmap {
+                pixels: Pixels::Own(pixels),
+                ..
+            }) => pixels,
+            _ => &[],
+        }
     }
 
     /// Notes that the pixels of a bitmap can go once Java has them.
@@ -110,7 +136,7 @@ impl Bitmaps {
         if let Some(bitmap) = &mut place.bitmap {
             bitmap.kept = false;
             if place.change == Change::None {
-                bitmap.pixels = Vec::new();
+                bitmap.pixels = Pixels::Own(Vec::new());
             }
         }
     }
@@ -150,10 +176,8 @@ impl Bitmaps {
 
     /// Lends the pixels of a bitmap that the last picture changed, or nothing
     /// for any other number.
-    pub(crate) fn changed(&self, number: usize) -> &[Cell<u8>] {
-        self.places
-            .get(number)
-            .and_then(|place| place.bitmap.as_ref())
-            .map_or(&[], |bitmap| &bitmap.pixels)
+    pub(crate) fn changed(&self, number: usize) -> Option<&Pixels> {
+        let bitmap = self.places.get(number)?.bitmap.as_ref()?;
+        Some(&bitmap.pixels)
     }
 }

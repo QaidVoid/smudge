@@ -8,6 +8,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.RenderNode;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Debug;
 import android.os.Handler;
@@ -39,8 +40,8 @@ import java.util.function.BooleanSupplier;
  * in the background and back, turned, behind another activity, in two activities at once, in one
  * that Android made anew, and closed and opened. With the argument {@code pixels} it compares pages
  * of cells with the CPU renderer instead, for which {@code src/pixels.rs} is the app's side. With
- * the argument {@code scroll} it measures a list that scrolls for that many seconds. It runs in the
- * app's process.
+ * the argument {@code scroll} it measures a list that scrolls for that many seconds, of cards with
+ * the argument {@code cards} and of text without. It runs in the app's process.
  */
 public final class Check extends Instrumentation {
     private static final String TAG = "smudge-check";
@@ -88,10 +89,13 @@ public final class Check extends Instrumentation {
     /** For how many seconds to scroll and measure, or 0 to check something else. */
     private int seconds;
 
+    private boolean cards;
+
     @Override
     public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
         pixels = arguments.containsKey("pixels");
+        cards = arguments.containsKey("cards");
         seconds = Integer.parseInt(arguments.getString("scroll", "0"));
         start();
     }
@@ -160,6 +164,7 @@ public final class Check extends Instrumentation {
                             first.endRecording();
                         });
             }
+            objects(page);
             if (!compareCells("")) {
                 break;
             }
@@ -182,6 +187,27 @@ public final class Check extends Instrumentation {
                 () -> activity.hasWindowFocus() && view().getHeight() == cover.getHeight());
         ask("0");
         compareCells("recreated, ");
+    }
+
+    /** Counts the objects that drawing the same picture again creates. */
+    @SuppressWarnings("deprecation")
+    private void objects(int page) {
+        View view = view();
+        RenderNode node = new RenderNode("count");
+        node.setPosition(0, 0, view.getWidth(), view.getHeight());
+        AtomicInteger count = new AtomicInteger();
+        runOnMainSync(
+                () -> {
+                    Canvas canvas = node.beginRecording();
+                    view.draw(canvas);
+                    Debug.startAllocCounting();
+                    Debug.resetThreadAllocCount();
+                    view.draw(canvas);
+                    count.set(Debug.getThreadAllocCount());
+                    Debug.stopAllocCounting();
+                    node.endRecording();
+                });
+        expect(count.get() == 0, "drawing page " + page + " again makes " + count + " objects");
     }
 
     /** The nanoseconds of one step in the counts of {@link Frames}, and the number of steps. */
@@ -238,6 +264,10 @@ public final class Check extends Instrumentation {
             return String.format(Locale.ROOT, "%d%% within %.2f ms ", percent, limit);
         }
 
+        synchronized int count() {
+            return frames;
+        }
+
         synchronized String total() {
             long expected = frames + missed;
             double share = 100.0 * missed / Math.max(expected, 1);
@@ -256,7 +286,7 @@ public final class Check extends Instrumentation {
      */
     private void scroll() throws Exception {
         Frames frames = new Frames();
-        ask("rows");
+        ask(cards ? "cards" : "rows");
         Display display = view().getDisplay();
         OnFrameMetricsAvailableListener listener =
                 (window, metrics, unreported) ->
@@ -275,7 +305,7 @@ public final class Check extends Instrumentation {
         activity.getWindow().removeOnFrameMetricsAvailableListener(listener);
         thread.quitSafely();
         expect(late - early <= 5 * 1024, "the memory went from " + early + " to " + late + " KiB");
-        Log.i(TAG, frames.total());
+        expect(frames.count() > 0, frames.total());
         String[] names = {"UI thread", "render thread", "whole frame"};
         for (int part = 0; part < names.length; part++) {
             String shares = frames.share(part, 50) + frames.share(part, 95) + frames.share(part, 99);
@@ -304,10 +334,15 @@ public final class Check extends Instrumentation {
         }
     }
 
+    /** Whether this is the emulator of Android 16, which draws free paths without soft edges. */
+    private static final boolean JAGGED =
+            Build.VERSION.SDK_INT == 36 && Build.HARDWARE.equals("ranchu");
+
     /** Asks the app for a page or for the letters, and waits until it shows them. */
     private void ask(String what) throws Exception {
         View view = view();
         String size = " " + view.getWidth() + " " + view.getHeight() + " " + density();
+        size += JAGGED ? " jagged" : "";
         write("ask", (what + size).getBytes(StandardCharsets.UTF_8));
         read("ready");
         waitForIdleSync();

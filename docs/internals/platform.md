@@ -166,7 +166,7 @@ The two streams hold integers and floats in memory that Rust owns, reuses and le
 
 **The last pixels.** The layout ends at a whole logical pixel, which can be up to half of one before the edge of the surface. At a density of 2.625 that leaves a strip of one physical pixel on many phones. The encoder moves every edge that lies at the end of the layout to the end of the surface, so a background covers the strip.
 
-**Memory.** When Android asks an app to free memory because it is hidden, which can come before the activity stops, both sides drop the picture, the memory of the streams and the pages of glyphs, and the first frame back makes them anew.
+**Memory.** When Android asks an app to free memory because it is hidden, which can come before the activity stops, both sides drop the picture, the memory of the streams, and every page, image and path, and the first frame back makes them anew.
 
 **Another thread** wakes the app through a pair of sockets, whose one end the UI thread's message queue watches. A signal that other native code writes between two calls takes the same way.
 
@@ -191,6 +191,26 @@ A glyph is rasterized once and copied into a page, a bitmap of 512 by 512 pixels
 **What a frame sends.** The bitmaps that are new or got more glyphs travel with the picture that needs them first. Java copies their pixels before any other call, and Rust keeps only the strips that are not part of a page yet. A frame whose text did not change sends none.
 
 The pages belong to the window and not to its surface, so an app that returns to the front has its glyphs already, unless Android asked it to free memory in between. After that, and in a view that takes the app over, there is no page yet, and the first picture brings the ones it draws from.
+
+## Shadows, images and paths on Android
+
+The canvas draws fills, borders and clips itself. The other operations need something that outlives a frame, which Rust numbers and Java keeps. A picture says which of these are new and which go, after its commands, and Java applies that before it draws. A frame that brings nothing new creates no Java object.
+
+**Shadows** come from the CPU renderer's own mask, through the module `shadows` of `smudge-cpu`. A mask is one quarter of a shadow, measured in blurs and not in pixels, so shadows of many sizes share it. It is drawn in nine parts, with mirrored corners and a stretched middle. A shadow with a very large radius and a tiny blur would need a huge mask to keep its edge, so it gets one with exactly the pixels that show.
+
+**Images** become one Android bitmap each, whatever size they are drawn at. The canvas scales and filters them. Java keeps a shader for each bitmap in each size under a number that Rust gives out, so images that scroll need no new objects. An image with a side of more than 4096 pixels is made smaller first. An image with a tint is sent as its coverage alone, and the paint brings the color. Android 10 adds a translucent tint as if its color were opaque, so such an image draws opaque into a small layer that has the opacity instead.
+
+**The limit.** Images and shadow masks are copies of what the app or a short calculation can bring again. Together they take at most three times what the last picture drew, but may always take 4 MiB and never more than 64 MiB. Beyond that, the ones that were unused for the longest time go. Nothing that the current picture draws goes, so a picture that shows more than the limit holds is still whole. An image that the app dropped goes with the next picture, however much room is left.
+
+**Paths** are kept by content, counted from their first point. A path that only moves, scales, or changes its color or line width is the same path, and so is an equal one in another row. Java makes it once. The cache holds the paths of the last picture and no others.
+
+**Clips.** The canvas clips each shape by itself. On a pixel that a clip covers in part, a shape below would shine through an opaque one above it. The encoder therefore looks for shapes that overlap on such an edge, and gives only these clips a layer, which draws the shapes together and clips the result.
+
+Android 10 clips without soft edges, so a pixel at the edge of a rounded clip would show as a whole or not at all. Java finds out once, by clipping a bitmap of one pixel. Where clips are hard, every clip with a soft edge becomes a layer, and its outside is erased from the layer at the end. Clips at whole pixels need none of this.
+
+**Scrolling** moves content by whole physical pixels, as text always does, so an icon and its label keep their distance.
+
+An operation that the encoder does not know draws nothing. The log says so once.
 
 ## The end of a run
 

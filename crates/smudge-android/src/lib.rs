@@ -27,6 +27,10 @@ mod host;
 )]
 mod jni;
 #[cfg(any(target_os = "android", all(test, unix)))]
+mod paths;
+#[cfg(any(target_os = "android", all(test, unix)))]
+mod pictures;
+#[cfg(any(target_os = "android", all(test, unix)))]
 mod run;
 #[cfg(any(target_os = "android", all(test, unix)))]
 mod wire;

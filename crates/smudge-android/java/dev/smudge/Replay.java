@@ -2,7 +2,10 @@ package dev.smudge;
 
 import android.graphics.Bitmap;
 import android.graphics.BitmapShader;
+import android.graphics.BlendMode;
 import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.DashPathEffect;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -46,15 +49,42 @@ final class Replay {
     static final int RESTORE = 10;
     static final int RING_CUT = 11;
     static final int GLYPHS = 12;
+    static final int STRETCH = 13;
+    static final int IMAGE = 14;
+    static final int FILL_PATH = 15;
+    static final int STROKE_PATH = 16;
 
     static final int GLYPHS_MOST = 4096;
 
     static final int BITMAP = 1;
     static final int REFILL = 2;
     static final int FREE = 3;
+    static final int PATH = 4;
+    static final int PATH_FREE = 5;
+
+    static final int END = 0;
+    static final int MOVE = 1;
+    static final int LINE = 2;
+    static final int QUAD = 3;
+    static final int CUBIC = 4;
+    static final int CLOSE = 5;
+
+    private static final Paint.Cap[] CAPS = {Paint.Cap.BUTT, Paint.Cap.ROUND, Paint.Cap.SQUARE};
+    private static final Paint.Join[] JOINS = {
+        Paint.Join.MITER, Paint.Join.ROUND, Paint.Join.BEVEL
+    };
 
     /** The two triangles of each glyph, as places in the list of its corners. */
     private static final short[] TRIANGLES = triangles();
+
+    /**
+     * Whether a clip takes a pixel at its edge as a whole or not at all, as on Android 10. What a
+     * clip holds then goes into a layer, and the outside of the clip is erased from it.
+     */
+    private static final boolean HARD_CLIPS = hardClips();
+
+    /** The radii of a rectangle. */
+    private static final float[] SQUARE = new float[8];
 
     /** Any matrix that no shader has. */
     private static final Matrix MOVED = new Matrix();
@@ -93,12 +123,56 @@ final class Replay {
     private Bitmap[] bitmaps = new Bitmap[0];
     private BitmapShader[] shaders = new BitmapShader[0];
 
+    /**
+     * The shaders of the images under the numbers that Rust gives them, the number of the bitmap of
+     * each or -1, and the size that it stretches it to. A shader costs objects to change.
+     */
+    private BitmapShader[] imageShaders = new BitmapShader[0];
+
+    private int[] imageBitmaps = new int[0];
+    private float[] imageSizes = new float[0];
+
+    private Path[] paths = new Path[0];
+    private DashPathEffect[] dashes = new DashPathEffect[0];
+
     /** Copies the pixels of a bitmap one to one. */
     private final Paint glyphs = new Paint();
+
+    /** Stretches the pixels of a bitmap without soft edges. */
+    private final Paint smooth = new Paint();
+
+    private final Paint images = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final Paint strokes = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint eraser = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Matrix matrix = new Matrix();
+
+    /**
+     * The clips and groups that are open where clips are hard, with two numbers for each: the place
+     * of its command and that of its floats, if something has to be erased at its end, or else -1.
+     */
+    private int[] scopes = new int[32];
+
+    private int open;
 
     Replay() {
         glyphs.setAntiAlias(false);
         glyphs.setFilterBitmap(false);
+        smooth.setAntiAlias(false);
+        smooth.setFilterBitmap(true);
+        strokes.setStyle(Paint.Style.STROKE);
+        eraser.setBlendMode(BlendMode.DST_OUT);
+    }
+
+    private static boolean hardClips() {
+        Bitmap pixel = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(pixel);
+        Path most = new Path();
+        most.addRect(0, 0, 0.75f, 1, Path.Direction.CW);
+        canvas.clipPath(most);
+        canvas.drawColor(Color.BLACK);
+        boolean hard = Color.alpha(pixel.getPixel(0, 0)) == 255;
+        pixel.recycle();
+        return hard;
     }
 
     private static short[] triangles() {
@@ -135,7 +209,7 @@ final class Replay {
         return intBuffer.get(place);
     }
 
-    /** Copies the picture and its bitmaps, so it can be drawn at any time. */
+    /** Copies the picture with its bitmaps and paths, so it can be drawn at any time. */
     void fetch() {
         int intCount = header(INTS);
         int floatCount = header(FLOATS);
@@ -149,11 +223,11 @@ final class Replay {
         intBuffer.get(ints, 0, intCount);
         floatBuffer.position(0);
         floatBuffer.get(floats, 0, floatCount);
-        bitmaps(ints[BITMAPS], intCount);
+        changes(ints[BITMAPS], intCount);
     }
 
-    /** Applies the changes of the bitmaps, which stand between two places of the integers. */
-    private void bitmaps(int from, int end) {
+    /** Applies the changes of bitmaps and paths between two places of the integers. */
+    private void changes(int from, int end) {
         int at = from;
         while (at < end) {
             int change = ints[at++];
@@ -181,6 +255,13 @@ final class Replay {
                 case FREE:
                     free(number);
                     break;
+                case PATH:
+                    at = path(number, at);
+                    break;
+                case PATH_FREE:
+                    paths[number] = null;
+                    dashes[number] = null;
+                    break;
                 default:
                     throw new IllegalStateException("unknown change " + change);
             }
@@ -194,6 +275,59 @@ final class Replay {
         }
     }
 
+    /** Makes a path from the record at this place, and returns the place after it. */
+    private int path(int number, int from) {
+        if (number >= paths.length) {
+            paths = Arrays.copyOf(paths, number + 16);
+            dashes = Arrays.copyOf(dashes, number + 16);
+        }
+        int at = from;
+        int f = ints[at++];
+        Path path = new Path();
+        path.setFillType(ints[at++] == 0 ? Path.FillType.WINDING : Path.FillType.EVEN_ODD);
+        int lengths = ints[at++];
+        if (lengths > 0) {
+            float[] pattern = Arrays.copyOfRange(floats, f + 1, f + 1 + lengths);
+            dashes[number] = new DashPathEffect(pattern, floats[f]);
+            f += 1 + lengths;
+        }
+        while (true) {
+            int segment = ints[at++];
+            switch (segment) {
+                case MOVE:
+                    path.moveTo(floats[f], floats[f + 1]);
+                    f += 2;
+                    break;
+                case LINE:
+                    path.lineTo(floats[f], floats[f + 1]);
+                    f += 2;
+                    break;
+                case QUAD:
+                    path.quadTo(floats[f], floats[f + 1], floats[f + 2], floats[f + 3]);
+                    f += 4;
+                    break;
+                case CUBIC:
+                    path.cubicTo(
+                            floats[f],
+                            floats[f + 1],
+                            floats[f + 2],
+                            floats[f + 3],
+                            floats[f + 4],
+                            floats[f + 5]);
+                    f += 6;
+                    break;
+                case CLOSE:
+                    path.close();
+                    break;
+                case END:
+                    paths[number] = path;
+                    return at;
+                default:
+                    throw new IllegalStateException("unknown segment " + segment);
+            }
+        }
+    }
+
     /**
      * Lets the pixels of a bitmap go now and not when the garbage is collected. A picture that
      * Android has recorded keeps them for itself.
@@ -201,6 +335,12 @@ final class Replay {
     private void free(int number) {
         if (number < bitmaps.length && bitmaps[number] != null) {
             release(shaders[number]);
+            for (int image = 0; image < imageBitmaps.length; image++) {
+                if (imageBitmaps[image] == number) {
+                    release(imageShaders[image]);
+                    imageBitmaps[image] = -1;
+                }
+            }
             bitmaps[number].recycle();
             bitmaps[number] = null;
             shaders[number] = null;
@@ -239,6 +379,7 @@ final class Replay {
         final int end = ints[BITMAPS];
         int at = HEADER;
         int f = 0;
+        open = 0;
         while (at < end) {
             int command = ints[at++];
             switch (command) {
@@ -284,12 +425,12 @@ final class Replay {
                     f += 24;
                     break;
                 case CLIP:
+                    scope(-1, f);
                     canvas.save();
                     canvas.clipRect(floats[f], floats[f + 1], floats[f + 2], floats[f + 3]);
                     f += 4;
                     break;
                 case CLIP_PART:
-                    canvas.save();
                     path.rewind();
                     path.addRect(
                             floats[f],
@@ -297,33 +438,124 @@ final class Replay {
                             floats[f + 2],
                             floats[f + 3],
                             Path.Direction.CW);
-                    canvas.clipPath(path);
+                    clip(canvas, at++, f);
                     f += 4;
                     break;
                 case CLIP_CORNERS:
-                    canvas.save();
                     corners(f);
-                    canvas.clipPath(path);
+                    clip(canvas, at++, f);
                     f += 8;
                     break;
                 case GROUP:
+                    scope(-1, f);
                     canvas.saveLayerAlpha(
                             floats[f], floats[f + 1], floats[f + 2], floats[f + 3], ints[at++]);
                     f += 4;
                     break;
                 case RESTORE:
+                    erase(canvas);
                     canvas.restore();
                     break;
                 case GLYPHS:
-                    glyphs.setShader(shaders[ints[at]]);
-                    glyphs.setColor(ints[at + 1]);
-                    f = glyphs(canvas, f, ints[at + 2]);
+                    f = parts(canvas, glyphs, at, f);
                     at += 3;
+                    break;
+                case STRETCH:
+                    f = parts(canvas, smooth, at, f);
+                    at += 3;
+                    break;
+                case IMAGE:
+                    image(canvas, at, f);
+                    at += 3;
+                    f += 8;
+                    break;
+                case FILL_PATH:
+                    paint.setColor(ints[at + 1]);
+                    freePath(canvas, ints[at], paint, f);
+                    at += 2;
+                    f += 3;
+                    break;
+                case STROKE_PATH:
+                    strokes.setColor(ints[at + 1]);
+                    strokes.setStrokeCap(CAPS[ints[at + 2]]);
+                    strokes.setStrokeJoin(JOINS[ints[at + 3]]);
+                    strokes.setStrokeWidth(floats[f + 3]);
+                    strokes.setStrokeMiter(floats[f + 4]);
+                    strokes.setPathEffect(dashes[ints[at]]);
+                    freePath(canvas, ints[at], strokes, f);
+                    at += 4;
+                    f += 5;
                     break;
                 default:
                     throw new IllegalStateException("unknown command " + command);
             }
         }
+    }
+
+    /**
+     * Clips to the path, which has the four edges at {@code from}. Opens a layer too if the number
+     * at {@code at} asks for one.
+     */
+    private void clip(Canvas canvas, int at, int from) {
+        boolean layer = ints[at] != 0;
+        if (!HARD_CLIPS) {
+            canvas.save();
+            canvas.clipPath(path);
+            if (layer) {
+                canvas.saveLayer(
+                        floats[from], floats[from + 1], floats[from + 2], floats[from + 3], null);
+            }
+            return;
+        }
+        if (layer) {
+            scope(-1, from);
+            canvas.save();
+        }
+        scope(at - 1, from);
+        around(from);
+        canvas.saveLayer(outer, null);
+    }
+
+    /** Notes a clip or a group that starts, where clips are hard. */
+    private void scope(int at, int from) {
+        if (!HARD_CLIPS) {
+            return;
+        }
+        if (2 * open == scopes.length) {
+            scopes = Arrays.copyOf(scopes, 2 * scopes.length);
+        }
+        scopes[2 * open] = at;
+        scopes[2 * open + 1] = from;
+        open++;
+    }
+
+    /** Erases what lies outside the innermost clip, where clips are hard. */
+    private void erase(Canvas canvas) {
+        if (!HARD_CLIPS) {
+            return;
+        }
+        open--;
+        int at = scopes[2 * open];
+        if (at < 0) {
+            return;
+        }
+        int from = scopes[2 * open + 1];
+        boolean round = ints[at] == CLIP_CORNERS;
+        if (round) {
+            radii(innerRadii, from + 4, from + 4);
+        }
+        inner.set(floats[from], floats[from + 1], floats[from + 2], floats[from + 3]);
+        around(from);
+        canvas.drawDoubleRoundRect(outer, SQUARE, inner, round ? innerRadii : SQUARE, eraser);
+    }
+
+    /** Makes the outer rectangle the whole pixels around the four edges at {@code from}. */
+    private void around(int from) {
+        outer.set(
+                (float) Math.floor(floats[from]),
+                (float) Math.floor(floats[from + 1]),
+                (float) Math.ceil(floats[from + 2]),
+                (float) Math.ceil(floats[from + 3]));
     }
 
     /**
@@ -343,8 +575,11 @@ final class Replay {
         path.op(hole, Path.Op.DIFFERENCE);
     }
 
-    /** Draws glyphs and returns the place of the floats after them. */
-    private int glyphs(Canvas canvas, int from, int count) {
+    /** Draws parts of a bitmap and returns the place of the floats after them. */
+    private int parts(Canvas canvas, Paint paint, int at, int from) {
+        paint.setShader(shaders[ints[at]]);
+        paint.setColor(ints[at + 1]);
+        int count = ints[at + 2];
         int length = 8 * count;
         System.arraycopy(floats, from, POINTS, 0, length);
         System.arraycopy(floats, from + length, SOURCES, 0, length);
@@ -360,8 +595,79 @@ final class Replay {
                 TRIANGLES,
                 0,
                 6 * count,
-                glyphs);
+                paint);
         return from + 2 * length;
+    }
+
+    /**
+     * Stretches a bitmap over the rounded rectangle at {@code from}. The canvas moves and not the
+     * shader, so an image that scrolls keeps its shader. A tint that lets something show through
+     * draws opaque into a layer, because Android 10 adds it as if its color were opaque.
+     */
+    private void image(Canvas canvas, int at, int from) {
+        int color = ints[at + 1];
+        float width = floats[from + 2] - floats[from];
+        float height = floats[from + 3] - floats[from + 1];
+        images.setShader(imageShader(ints[at + 2], ints[at], even(width), even(height)));
+        images.setColor(color | 0xff000000);
+        if (Color.alpha(color) == 255) {
+            canvas.save();
+        } else {
+            around(from);
+            canvas.saveLayerAlpha(outer, Color.alpha(color));
+        }
+        canvas.translate(floats[from], floats[from + 1]);
+        float radius = floats[from + 4];
+        if (radius == floats[from + 5]
+                && radius == floats[from + 6]
+                && radius == floats[from + 7]) {
+            canvas.drawRoundRect(0, 0, width, height, radius, radius, images);
+        } else {
+            radii(outerRadii, from + 4, from + 4);
+            path.rewind();
+            path.addRoundRect(0, 0, width, height, outerRadii, Path.Direction.CW);
+            canvas.drawPath(path, images);
+        }
+        canvas.restore();
+    }
+
+    /** Returns a shader that stretches the bitmap to this size, and makes it when it is not one. */
+    private BitmapShader imageShader(int shader, int number, float width, float height) {
+        if (shader >= imageBitmaps.length) {
+            int length = imageBitmaps.length;
+            imageShaders = Arrays.copyOf(imageShaders, shader + 16);
+            imageSizes = Arrays.copyOf(imageSizes, 2 * shader + 32);
+            imageBitmaps = Arrays.copyOf(imageBitmaps, shader + 16);
+            Arrays.fill(imageBitmaps, length, shader + 16, -1);
+        }
+        if (imageBitmaps[shader] == number
+                && imageSizes[2 * shader] == width
+                && imageSizes[2 * shader + 1] == height) {
+            return imageShaders[shader];
+        }
+        Bitmap bitmap = bitmaps[number];
+        imageBitmaps[shader] = number;
+        imageSizes[2 * shader] = width;
+        imageSizes[2 * shader + 1] = height;
+        imageShaders[shader] =
+                new BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+        matrix.setScale(width / bitmap.getWidth(), height / bitmap.getHeight());
+        imageShaders[shader].setLocalMatrix(matrix);
+        return imageShaders[shader];
+    }
+
+    /** Rounds a length to a small part of a pixel, because it depends a little on its place. */
+    private static float even(float length) {
+        return Math.round(length * 256) / 256f;
+    }
+
+    /** Draws a free path at the place and in the scale at {@code from}. */
+    private void freePath(Canvas canvas, int number, Paint paint, int from) {
+        canvas.save();
+        canvas.translate(floats[from], floats[from + 1]);
+        canvas.scale(floats[from + 2], floats[from + 2]);
+        canvas.drawPath(paths[number], paint);
+        canvas.restore();
     }
 
     /** Makes the path a rectangle with the four edges and the four radii at {@code from}. */

@@ -258,6 +258,8 @@ An opacity group draws its contents together, then applies opacity to the result
 
 Both renderers try a color glyph's COLRv1 paint, COLRv0 layers, then color and monochrome bitmap strikes before using its outline. They choose strikes at the physical text size and try the next strike when a decode fails. Both reuse cached results: the CPU blits a rasterized glyph from its mask cache, while the GPU replays a cached vector scene or image at the glyph's position. These caches have bounded generations, so unused glyphs and decoded strikes age out. The CPU caps both the glyph pixel bytes and the number of entries in each generation, including spaces. A single larger image may use a generation without other pixel data. A glyph in the older generation is reused in place if it cannot fit into the current one. Text opacity is applied when the whole glyph is drawn, so animating it reuses the cached picture. The GPU renderer also shares each font file it draws from, and lets go of a file once 64 frames in a row drew no text in it. The memory is freed when your app and the text system no longer hold the file either.
 
+On Android neither of them draws to the screen. Smudge hands each frame to the system's own canvas, whose render thread draws it on the phone's GPU. Glyphs and shadows still come from the CPU renderer's code, so text has the same pixels there. The other shapes match the CPU renderer up to small differences at their edges, which [Known limits](/reference/limits#drawing) lists. The fields `renderer` and `show_damage` have no effect there.
+
 ### Choosing one
 
 `RendererChoice` picks the renderer:

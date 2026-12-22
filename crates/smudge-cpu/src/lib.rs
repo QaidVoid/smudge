@@ -29,6 +29,8 @@ pub mod glyphs;
 #[cfg(not(target_family = "wasm"))]
 mod pixels;
 mod renderer;
+#[cfg(not(target_family = "wasm"))]
+pub mod shadows;
 mod xrgb;
 
 #[cfg(not(target_family = "wasm"))]

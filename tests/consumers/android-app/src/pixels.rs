@@ -13,35 +13,15 @@ use std::time::{Duration, Instant};
 
 use smudge::core::app::{App, AppConfig, RepaintMode};
 use smudge::core::paint::{DisplayItem, PaintOp};
-use smudge::core::style::{Edges, Length};
 use smudge::core::timer;
 use smudge::prelude::*;
 use smudge::widgets::{ListScroll, virtual_list_keyed_with_scroll};
 use smudge_cpu::CpuRenderer;
 
+use crate::cells::{Cell, Limit, at, avatar, card, cells};
+
 /// The directory that turns the mode on.
 const DIR: &str = "/data/data/dev.smudge.consumer/files/pixels";
-
-/// The room around the content of a cell, in logical pixels.
-const GAP: f32 = 4.0;
-
-/// How much a cell may differ from the CPU renderer.
-#[derive(Clone, Copy)]
-enum Limit {
-    /// The same glyphs at the same places, with almost the same edges.
-    Text,
-    /// Colors that differ little on average, and are not all grey.
-    Emoji,
-}
-
-/// One thing to compare, on a white ground.
-struct Cell {
-    name: &'static str,
-    limit: Limit,
-    /// The size in logical pixels.
-    size: (f32, f32),
-    build: Box<dyn Fn() -> AnyElement>,
-}
 
 /// A cell and its place on a page.
 struct Placed {
@@ -62,8 +42,8 @@ enum Shown {
     /// Nothing, under the first page that the check recorded before the
     /// letters and draws itself.
     Kept(Surface),
-    /// Rows that scroll by on their own.
-    Rows,
+    /// Rows that scroll by on their own, of text or else of cards.
+    Rows(bool, Surface),
 }
 
 /// A surface in physical pixels, with its number of physical pixels per
@@ -73,6 +53,8 @@ struct Surface {
     width: u32,
     height: u32,
     scale: f32,
+    /// Whether the device draws free paths without soft edges.
+    jagged: bool,
 }
 
 /// Returns whether the check asked for this mode.
@@ -97,7 +79,7 @@ pub(crate) fn run() -> Result<(), PlatformError> {
                 Shown::Page(number, _) => (1, *number as u32),
                 Shown::Letters(step, _) => (2, *step),
                 Shown::Kept(_) => (3, 0),
-                Shown::Rows => (4, 0),
+                Shown::Rows(cards, _) => (4, u32::from(*cards)),
             },
             element,
         ))
@@ -124,12 +106,13 @@ fn step(shown: &RwSignal<Shown>) {
             width: width.parse().unwrap_or(1),
             height: height.parse().unwrap_or(1),
             scale: scale.parse().unwrap_or(1.0),
+            jagged: next() == "jagged",
         };
         if let Ok(number) = what.parse() {
             shown.set(Shown::Page(number, surface));
             answer("ready", "");
-        } else if what == "rows" {
-            shown.set(Shown::Rows);
+        } else if what == "rows" || what == "cards" {
+            shown.set(Shown::Rows(what == "cards", surface));
             answer("ready", "");
         } else {
             shown.set(Shown::Letters(0, surface));
@@ -168,33 +151,50 @@ fn element(shown: Shown) -> AnyElement {
         Shown::Letters(step, _) => label("ABCDEFGHJKLMNOPRSTUVXYZabdefgh")
             .font_size(60.0 + step as f32 / 8.0)
             .into_any(),
-        Shown::Rows => rows(),
+        Shown::Rows(cards, surface) => rows(cards, surface),
     }
 }
 
-/// How many rows scroll by, how high each is, and how far the list moves in a
-/// second, in logical pixels.
-const ROWS: (usize, f32, f32) = (10_000, 24.0, 800.0);
-
-/// Builds a list of rows of text, and scrolls it from its start to its end.
-fn rows() -> AnyElement {
-    let (count, height, speed) = ROWS;
+/// Builds a list that scrolls to its end and back. It has 10,000 rows of text,
+/// or 300 cards with a picture and a shadow inside a rounded clip, which needs a
+/// layer in every frame.
+fn rows(cards: bool, surface: Surface) -> AnyElement {
+    let (count, height, seconds) = if cards {
+        (300, 72.0, 20.0)
+    } else {
+        (10_000, 24.0, 300.0)
+    };
     let items: Rc<[usize]> = (0..count).collect();
     let scroll = ListScroll::new();
+    let picture = avatar();
+    let build = move |row: &usize| {
+        if cards {
+            let card = card(*row, &picture).width(pct(100.0));
+            return panel().padding(px(6.0)).child(card).into_any();
+        }
+        label(characters(*row).as_str())
+            .height(px(height))
+            .into_any()
+    };
     let list = virtual_list_keyed_with_scroll(
         move || items.clone(),
         |row| *row,
         height,
-        move |row| label(characters(*row).as_str()).height(px(height)),
+        build,
         None,
         &scroll,
     );
     let start = Instant::now();
     timer::every(Duration::from_millis(4), move || {
-        scroll.seek(start.elapsed().as_secs_f32() * speed);
+        let way = start.elapsed().as_secs_f32() / seconds % 2.0;
+        scroll.seek_fraction(way.min(2.0 - way));
     })
     .detach();
-    list.width(pct(100.0)).height(pct(100.0)).into_any()
+    list.width(px(surface.width as f32 / surface.scale))
+        .height(pct(100.0))
+        .clip(true)
+        .corner_radius(if cards { 24.0 } else { 0.0 })
+        .into_any()
 }
 
 /// The text of a row: a character that no row near it has, and more of the
@@ -233,23 +233,13 @@ fn page(number: usize, surface: Surface) -> AnyElement {
         .into_any()
 }
 
-/// The inset of an element whose upper left corner is at this place.
-fn at(x: f32, y: f32) -> Edges<Length> {
-    Edges {
-        left: px(x),
-        top: px(y),
-        right: Length::Auto,
-        bottom: Length::Auto,
-    }
-}
-
 /// Puts the cells into rows on as many pages as the surface needs.
 fn pages(surface: Surface) -> Vec<Vec<Placed>> {
     let width = surface.width as f32 / surface.scale;
     let height = surface.height as f32 / surface.scale;
     let mut pages: Vec<Vec<Placed>> = vec![Vec::new()];
     let (mut x, mut y, mut row) = (0.0, 0.0, 0.0_f32);
-    for cell in cells(surface.scale) {
+    for cell in cells(surface.scale, (width, height)) {
         let (wide, high) = cell.size;
         if x + wide > width && x > 0.0 {
             (x, y, row) = (0.0, y + row, 0.0);
@@ -265,71 +255,6 @@ fn pages(surface: Surface) -> Vec<Vec<Placed>> {
         x += wide;
     }
     pages
-}
-
-/// Every cell, for a surface with this scale.
-fn cells(scale: f32) -> Vec<Cell> {
-    let mut cells = Vec::new();
-    let mut text = |name, limit, size, build: Box<dyn Fn() -> Element<Label>>| {
-        cells.push(Cell {
-            name,
-            limit,
-            size,
-            build: Box::new(move || {
-                let place = at(GAP + 0.3, GAP + 0.4);
-                panel()
-                    .absolute()
-                    .inset(place)
-                    .child(build().text_color(Color::rgb(20, 20, 24)))
-                    .into_any()
-            }),
-        });
-    };
-    let wide = (176.0, 40.0);
-    let sample = "Hamburg 0123";
-    let sized = |size: f32| Box::new(move || label("Hamburg 0123, fi").font_size(size));
-    text("10 pixels", Limit::Text, wide, sized(10.0));
-    text("14 pixels", Limit::Text, wide, sized(14.0));
-    text("19.5 pixels", Limit::Text, wide, sized(19.5));
-    let large = move || label("Rags 08").font_size(36.0);
-    text("36 pixels", Limit::Text, (176.0, 60.0), Box::new(large));
-    let weighted = |weight: u16| Box::new(move || label(sample).font_weight(weight));
-    text("weight 300", Limit::Text, wide, weighted(300));
-    text("weight 600", Limit::Text, wide, weighted(600));
-    text("weight 900", Limit::Text, wide, weighted(900));
-    let slanted = move || label(sample).italic(true);
-    text("slanted", Limit::Text, wide, Box::new(slanted));
-    let mono = move || {
-        label(sample)
-            .font_family(FontFamily::Monospace)
-            .font_weight(700)
-    };
-    text("monospace, bold", Limit::Text, wide, Box::new(mono));
-    let right = || label("שלום 123 עולם").font_size(18.0);
-    text("Hebrew, from the right", Limit::Text, wide, Box::new(right));
-    let arabic = || label("مرحبا بالعالم").font_size(18.0);
-    text(
-        "Arabic, from the right",
-        Limit::Text,
-        wide,
-        Box::new(arabic),
-    );
-    let emoji = |size: f32| Box::new(move || label("😀🍎🚗").font_size(size));
-    let devanagari = || label("नमस्ते दुनिया").font_size(18.0);
-    text("Devanagari", Limit::Text, wide, Box::new(devanagari));
-    let chinese = || label("你好，世界 漢字").font_size(18.0);
-    text("Chinese", Limit::Text, wide, Box::new(chinese));
-    text("emoji, 20 pixels", Limit::Emoji, wide, emoji(20.0));
-    text("emoji, 40 pixels", Limit::Emoji, (176.0, 70.0), emoji(40.0));
-    let huge = move || label("g").font_size(600.0 / scale);
-    let size = 600.0 / scale;
-    text(
-        "a glyph of 600 pixels",
-        Limit::Text,
-        (size, size * 1.4),
-        Box::new(huge),
-    );
-    cells
 }
 
 /// Draws a page with the CPU renderer, and returns its pixels and how many
@@ -380,7 +305,7 @@ fn compare(number: usize, surface: Surface, copy: &[u8]) -> String {
             stride: surface.width as usize,
         };
         let found = area.measure(&wanted, copy);
-        let verdict = if found.within(cell.limit) {
+        let verdict = if found.within(cell.limit, surface.jagged) {
             "ok"
         } else {
             "FAILED"
@@ -407,8 +332,14 @@ struct Area {
 
 /// How a cell differs from the CPU renderer.
 struct Found {
-    /// The largest difference of a channel.
-    most: u8,
+    /// The largest difference of a channel where the picture is smooth.
+    inside: u8,
+    /// The largest difference of a channel at an edge, but for those of
+    /// `stray`.
+    edge: u8,
+    /// How many pixels at an edge differ by more than [`EDGE`], and by how
+    /// much at most.
+    stray: (usize, u8),
     /// The mean difference of the channels where either of them drew.
     mean: f32,
     /// The ink over the ink that the renderer drew.
@@ -421,7 +352,7 @@ struct Found {
 
 impl Area {
     fn measure(&self, wanted: &[u8], copy: &[u8]) -> Found {
-        let (mut most, mut colorful) = (0, 0);
+        let (mut inside, mut edge, mut stray, mut colorful) = (0, 0, (0, 0), 0);
         let (mut sum, mut channels) = (0.0, 0.0_f32);
         let mut inks = [[0.0_f64; 3]; 2];
         for y in self.top..self.bottom {
@@ -436,21 +367,27 @@ impl Area {
                 }
                 let [red, green, blue] = [0, 1, 2].map(|channel| pair[1][channel]);
                 colorful = colorful.max(red.max(green).max(blue) - red.min(green).min(blue));
-                let drawn = pair.iter().any(|pixel| *pixel != [255; 3]);
-                for (wanted, found) in pair[0].iter().zip(pair[1]) {
-                    let apart = wanted.abs_diff(*found);
-                    most = most.max(apart);
-                    if drawn {
-                        sum += f32::from(apart);
-                        channels += 1.0;
-                    }
+                let apart = [0, 1, 2].map(|channel| pair[0][channel].abs_diff(pair[1][channel]));
+                let most = apart[0].max(apart[1]).max(apart[2]);
+                if self.smooth(wanted, x, y) {
+                    inside = inside.max(most);
+                } else if most > EDGE {
+                    stray = (stray.0 + 1, stray.1.max(most));
+                } else {
+                    edge = edge.max(most);
+                }
+                if pair.iter().any(|pixel| *pixel != [255; 3]) {
+                    sum += apart.iter().map(|apart| f32::from(*apart)).sum::<f32>();
+                    channels += 3.0;
                 }
             }
         }
         let [wanted, found] = inks;
         let center = |axis: usize| (found[axis] / found[0] - wanted[axis] / wanted[0]) as f32;
         Found {
-            most,
+            inside,
+            edge,
+            stray,
             mean: sum / channels,
             ink: (found[0] / wanted[0]) as f32,
             apart: (center(1), center(2)),
@@ -459,16 +396,54 @@ impl Area {
     }
 }
 
+/// The most that a channel may differ at the edge of a shape.
+const EDGE: u8 = 48;
+
+/// The step between two neighbors from which on they lie at an edge.
+const STEP: u8 = 24;
+
+impl Area {
+    /// Returns whether the neighbors of a pixel in the cell are close to it.
+    fn smooth(&self, picture: &[u8], x: usize, y: usize) -> bool {
+        let pixel = |x: usize, y: usize| &picture[(y * self.stride + x) * 4..][..3];
+        let own = pixel(x, y);
+        let rows = y.saturating_sub(1).max(self.top)..(y + 2).min(self.bottom);
+        rows.into_iter().all(|y| {
+            let columns = x.saturating_sub(1).max(self.left)..(x + 2).min(self.right);
+            columns.into_iter().all(|x| {
+                let mut channels = own.iter().zip(pixel(x, y));
+                channels.all(|(own, other)| own.abs_diff(*other) <= STEP)
+            })
+        })
+    }
+}
+
 impl Found {
-    fn within(&self, limit: Limit) -> bool {
+    fn within(&self, limit: Limit, jagged: bool) -> bool {
         match limit {
             Limit::Text => {
                 (0.9..=1.1).contains(&self.ink)
                     && self.apart.0.abs() <= 0.25
                     && self.apart.1.abs() <= 0.5
-                    && self.most <= 8
+                    && self.inside.max(self.edge) <= 8
+                    && self.stray.0 == 0
             }
             Limit::Emoji => self.mean <= 8.0 && self.colorful > 100,
+            Limit::Shape { inside, stray } => {
+                self.inside <= inside && self.stray.0 <= stray.0 && self.stray.1 <= stray.1
+            }
+            Limit::Shadow => self.inside.max(self.edge) <= 8 && self.stray.0 == 0,
+            Limit::Path {
+                inside,
+                jagged: most,
+            } => {
+                let most = if jagged { most } else { (48, 110) };
+                self.inside <= inside
+                    && (0.98..=1.02).contains(&self.ink)
+                    && self.apart.0.abs().max(self.apart.1.abs()) < 0.75
+                    && self.stray.0 <= most.0
+                    && self.stray.1 <= most.1
+            }
         }
     }
 }
@@ -477,8 +452,15 @@ impl std::fmt::Display for Found {
     fn fmt(&self, line: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             line,
-            "at most {}, mean {:.2}, ink {:.3}, center {:+.2} {:+.2}",
-            self.most, self.mean, self.ink, self.apart.0, self.apart.1
+            "inside {}, edge {}, {} more up to {}, mean {:.2}, ink {:.3}, center {:+.2} {:+.2}",
+            self.inside,
+            self.edge,
+            self.stray.0,
+            self.stray.1,
+            self.mean,
+            self.ink,
+            self.apart.0,
+            self.apart.1
         )
     }
 }

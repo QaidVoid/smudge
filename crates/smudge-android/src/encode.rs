@@ -5,14 +5,20 @@
 //! finite or lies outside its clips.
 
 use std::cell::Cell;
+use std::sync::Arc;
 
 use smudge_core::app::FrameOutput;
 use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
-use smudge_core::paint::{DisplayItem, GlyphRun, PaintOp};
+use smudge_core::image::Image;
+use smudge_core::paint::{DisplayItem, ExternalTable, GlyphRun, PaintOp};
+use smudge_core::path::{LineCap, LineJoin, PathPaint};
 use smudge_core::style::Edges;
+use smudge_cpu::shadows::{REACH, ShadowKey};
 
 use crate::atlas::{self, Atlas, Quad};
-use crate::bitmaps::Bitmaps;
+use crate::bitmaps::{Bitmaps, Pixels};
+use crate::paths::Paths;
+use crate::pictures::{self, Pictures};
 use crate::wire;
 
 /// Writes frames into streams that it keeps and reuses.
@@ -20,19 +26,26 @@ pub(crate) struct Encoder {
     ints: Stream<i32>,
     floats: Stream<f32>,
     scopes: Vec<Scope>,
-    offsets: Vec<Point>,
+    offsets: Vec<[Point; 2]>,
     /// The surface in physical pixels.
     surface: PixelRect,
     /// The number of physical pixels per logical pixel.
     scale: f32,
-    /// The sum of the open offsets, in logical pixels.
+    /// The sum of the open offsets, in logical pixels, rounded to a whole
+    /// number of physical ones, so shapes keep their distance from text, which
+    /// lies on whole pixels.
     offset: Point,
+    /// The same sum without the rounding, which tells what reaches `end`.
+    exact: Point,
     /// Where the layout of the list ends, in whole logical pixels, which is up
     /// to half of one before or after the surface does.
     end: Point,
     skipped: u32,
     bitmaps: Bitmaps,
     atlas: Atlas,
+    /// Reachable for its tests, which give it a smaller limit.
+    pub(crate) pictures: Pictures,
+    paths: Paths,
     /// The glyphs that wait to be written, because more of them can come
     /// from the same bitmaps.
     quads: Vec<Quad>,
@@ -81,6 +94,11 @@ impl<T: Copy + Default> Stream<T> {
             cell.set(value);
         }
     }
+
+    /// Returns how many numbers were written.
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
 }
 
 /// A clip or a group that is open, or the whole list.
@@ -92,6 +110,44 @@ struct Scope {
     /// The lengths of both streams before it.
     start: (usize, usize),
     kind: Kind,
+    /// Its outline, when that covers some pixels only in part.
+    soft: Option<Soft>,
+}
+
+/// The outline of a clip that covers some pixels only in part. Android clips
+/// each shape there on its own, so one that covers another would let it shine
+/// through. Shapes that overlap there are drawn into a layer, which is clipped
+/// once.
+struct Soft {
+    edges: [f32; 4],
+    radii: [f32; 4],
+    /// The pixels its operations drew on, rounded to whole ones, so shapes
+    /// that only meet do not overlap.
+    drawn: PixelRect,
+    /// Whether it needs the layer.
+    layer: bool,
+}
+
+impl Soft {
+    /// Notes an operation on `area`.
+    fn drew(&mut self, area: PixelRect) {
+        let overlap = self.drawn.intersect(area);
+        self.layer |= overlap.is_some_and(|overlap| self.cuts(overlap));
+        self.drawn = self.drawn.union(area);
+    }
+
+    /// Returns whether the outline covers some pixel of `area` in part.
+    fn cuts(&self, area: PixelRect) -> bool {
+        let [left, top, right, bottom] = self.edges;
+        let [x0, y0] = [area.x, area.y].map(|edge| edge as f32);
+        let [x1, y1] = [area.x + area.width, area.y + area.height].map(|edge| edge as f32);
+        let side = x0 < left || y0 < top || x1 > right || y1 > bottom;
+        let [top_left, top_right, bottom_right, bottom_left] = self.radii;
+        side || (x0 < left + top_left && y0 < top + top_left)
+            || (x1 > right - top_right && y0 < top + top_right)
+            || (x1 > right - bottom_right && y1 > bottom - bottom_right)
+            || (x0 < left + bottom_left && y1 > bottom - bottom_left)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -117,10 +173,13 @@ impl Encoder {
             surface: PixelRect::default(),
             scale: 1.0,
             offset: Point::default(),
+            exact: Point::default(),
             end: Point::default(),
             skipped: 0,
             bitmaps: Bitmaps::default(),
             atlas: Atlas::new(atlas::LIMIT),
+            pictures: Pictures::new(pictures::LIMIT),
+            paths: Paths::default(),
             quads: Vec::new(),
             waiting: PixelRect::default(),
         }
@@ -140,6 +199,8 @@ impl Encoder {
     pub(crate) fn forget(&mut self) {
         self.bitmaps = Bitmaps::default();
         self.atlas = Atlas::new(atlas::LIMIT);
+        self.pictures = Pictures::new(pictures::LIMIT);
+        self.paths = Paths::default();
     }
 
     /// Replaces the picture with `frame` for a surface of `size` physical
@@ -161,13 +222,17 @@ impl Encoder {
         };
         self.bitmaps.begin();
         self.atlas.begin(&mut self.bitmaps);
+        self.pictures.begin(&mut self.bitmaps);
+        self.paths.begin();
         self.list(frame);
         if let Some(overlay) = overlay {
             self.list(overlay);
         }
         self.atlas.end(&mut self.bitmaps);
         self.ints.set(wire::BITMAPS, [self.ints.len as i32]);
+        self.pictures.end(&mut self.bitmaps);
         self.bitmaps.write(&mut self.ints);
+        self.paths.write(&mut self.ints, &mut self.floats);
         self.ints.set(wire::INTS, [self.ints.len as i32]);
         self.ints.set(wire::FLOATS, [self.floats.len as i32]);
         self.ints.set(wire::WIDTH, [size.0 as i32]);
@@ -203,13 +268,14 @@ impl Encoder {
     }
 
     /// Lends the pixels of a bitmap that the last picture brings or changes.
-    pub(crate) fn bitmap(&self, number: i32) -> &[Cell<u8>] {
-        usize::try_from(number).map_or(&[], |number| self.bitmaps.changed(number))
+    pub(crate) fn bitmap(&self, number: i32) -> Option<&Pixels> {
+        self.bitmaps.changed(usize::try_from(number).ok()?)
     }
 
     fn list(&mut self, frame: &FrameOutput<'_>) {
         self.scale = frame.scale;
         self.offset = Point::default();
+        self.exact = Point::default();
         self.end = Point {
             x: (self.surface.width as f32 / self.scale).round(),
             y: (self.surface.height as f32 / self.scale).round(),
@@ -222,18 +288,22 @@ impl Encoder {
         }
         for item in frame.list.items() {
             match item {
-                DisplayItem::Op(op) => self.op(op),
+                DisplayItem::Op(op) => self.op(op, frame.externals),
                 DisplayItem::PushClip(rect) => self.clip(*rect, Corners::ZERO),
                 DisplayItem::PushRoundedClip { rect, radii } => self.clip(*rect, *radii),
                 DisplayItem::PushGroup(opacity) => self.group(*opacity),
                 DisplayItem::PopClip | DisplayItem::PopGroup => self.close(),
                 DisplayItem::PushOffset(by) => {
-                    self.offsets.push(self.offset);
-                    self.offset.x += by.x;
-                    self.offset.y += by.y;
+                    self.offsets.push([self.offset, self.exact]);
+                    let whole = |length: f32| (length * self.scale).round() / self.scale;
+                    self.exact.x += by.x;
+                    self.exact.y += by.y;
+                    self.offset.x = whole(self.exact.x);
+                    self.offset.y = whole(self.exact.y);
                 }
                 DisplayItem::PopOffset => {
-                    self.offset = self.offsets.pop().unwrap_or(self.offset);
+                    let before = self.offsets.pop();
+                    [self.offset, self.exact] = before.unwrap_or([self.offset, self.exact]);
                 }
                 _ => self.skipped += 1,
             }
@@ -253,6 +323,7 @@ impl Encoder {
             drawn: PixelRect::default(),
             start: (self.ints.len, self.floats.len),
             kind,
+            soft: None,
         });
     }
 
@@ -285,10 +356,17 @@ impl Encoder {
             self.floats
                 .set(scope.start.1, bounds.map(|edge| edge as f32));
         }
+        if scope.soft.is_some_and(|soft| soft.layer) {
+            self.ints.set(scope.start.0 + 1, [1]);
+            self.ints.put([wire::RESTORE]);
+        }
         if scope.kind != Kind::Plain {
             self.ints.put([wire::RESTORE]);
         }
         self.drew(area);
+        if scope.kind == Kind::Group {
+            self.overlap(area);
+        }
     }
 
     /// Notes that the innermost scope drew on `area`.
@@ -298,20 +376,52 @@ impl Encoder {
         }
     }
 
+    /// Notes a shape on `area`, in whole pixels, for every clip around it up to
+    /// the innermost group, which is a shape of its own when it ends.
+    fn overlap(&mut self, area: PixelRect) {
+        let scopes = self.scopes.iter_mut().rev();
+        let scopes = scopes.take_while(|scope| scope.kind != Kind::Group);
+        for soft in scopes.filter_map(|scope| scope.soft.as_mut()) {
+            soft.drew(area);
+        }
+    }
+
+    /// Returns `area` without the pixels that `rect` covers by less than half.
+    fn rounded(&self, rect: Rect, area: PixelRect) -> Option<PixelRect> {
+        let rect = rect.translated(self.offset);
+        let [x0, y0, x1, y1] =
+            [rect.x0, rect.y0, rect.x1, rect.y1].map(|edge| (edge * self.scale).round() as u32);
+        let whole = PixelRect {
+            x: x0,
+            y: y0,
+            width: x1.saturating_sub(x0),
+            height: y1.saturating_sub(y0),
+        };
+        whole.intersect(area)
+    }
+
     /// Returns the pixels that `rect` touches inside the innermost scope.
     fn touched(&self, rect: Rect) -> Option<PixelRect> {
         if rect.is_empty() {
             return None;
         }
+        let [right, bottom] = self.ends(rect);
         let mut rect = rect.translated(self.offset);
-        if rect.x1 == self.end.x {
+        if right {
             rect.x1 = self.surface.width as f32 / self.scale;
         }
-        if rect.y1 == self.end.y {
+        if bottom {
             rect.y1 = self.surface.height as f32 / self.scale;
         }
         PixelRect::from_logical(rect, self.scale, self.surface.width, self.surface.height)?
             .intersect(self.visible()?)
+    }
+
+    /// Returns whether `rect` reaches the right and the bottom end of the
+    /// layout.
+    fn ends(&self, rect: Rect) -> [bool; 2] {
+        let rect = rect.translated(self.exact);
+        [rect.x1 == self.end.x, rect.y1 == self.end.y]
     }
 
     /// Returns the edges of `rect` in physical pixels, or `None` when it has
@@ -321,12 +431,13 @@ impl Encoder {
         if rect.is_empty() {
             return None;
         }
+        let [right, bottom] = self.ends(rect);
         let rect = rect.translated(self.offset);
         let mut edges = [rect.x0, rect.y0, rect.x1, rect.y1].map(|edge| edge * self.scale);
-        if rect.x1 == self.end.x {
+        if right {
             edges[2] = self.surface.width as f32;
         }
-        if rect.y1 == self.end.y {
+        if bottom {
             edges[3] = self.surface.height as f32;
         }
         solid(edges)
@@ -353,15 +464,26 @@ impl Encoder {
         };
         self.open(Some(visible), Kind::Clip);
         let radii = self.radii(radii, edges);
-        if radii != [0.0; 4] {
-            self.ints.put([wire::CLIP_CORNERS]);
+        if radii == [0.0; 4] && edges.iter().all(|edge| edge.fract() == 0.0) {
+            self.ints.put([wire::CLIP]);
+            self.floats.put(edges);
+            return;
+        }
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.soft = Some(Soft {
+                edges,
+                radii,
+                drawn: PixelRect::default(),
+                layer: false,
+            });
+        }
+        if radii == [0.0; 4] {
+            self.ints.put([wire::CLIP_PART, 0]);
+            self.floats.put(edges);
+        } else {
+            self.ints.put([wire::CLIP_CORNERS, 0]);
             self.floats.put(edges);
             self.floats.put(radii);
-        } else {
-            let whole = edges.iter().all(|edge| edge.fract() == 0.0);
-            let command = if whole { wire::CLIP } else { wire::CLIP_PART };
-            self.ints.put([command]);
-            self.floats.put(edges);
         }
     }
 
@@ -382,7 +504,7 @@ impl Encoder {
         }
     }
 
-    fn op(&mut self, op: &PaintOp) {
+    fn op(&mut self, op: &PaintOp, externals: &ExternalTable) {
         let Some(area) = self.touched(op.bounds()) else {
             return;
         };
@@ -408,7 +530,24 @@ impl Encoder {
                 widths,
                 color,
             } => self.border(rect, radius, widths, color),
+            PaintOp::Shadow {
+                rect,
+                radius,
+                blur,
+                color,
+            } => self.shadow(rect, radius, blur, color, area),
             PaintOp::Glyphs(ref run) => self.glyphs(run, area),
+            PaintOp::Image {
+                rect,
+                radius,
+                ref image,
+                tint,
+            } => self.image(rect, radius, image, tint),
+            PaintOp::Path(ref paint) => self.path(paint, area),
+            PaintOp::External { rect, radius, id } => {
+                let fallback = externals.get(id).and_then(|found| found.fallback.as_ref());
+                fallback.is_some_and(|image| self.image(rect, radius, image, None))
+            }
             _ => {
                 self.skipped += 1;
                 false
@@ -416,6 +555,9 @@ impl Encoder {
         };
         if drew {
             self.drew(area);
+            if let Some(area) = self.rounded(op.bounds(), area) {
+                self.overlap(area);
+            }
         }
     }
 
@@ -469,6 +611,133 @@ impl Encoder {
         }
         self.quads.clear();
         self.waiting = PixelRect::default();
+    }
+
+    /// Writes a shadow inside `area`, and returns whether it has anything to
+    /// show. Its mask is one quarter, which the corners mirror and the middle
+    /// between them stretches.
+    fn shadow(
+        &mut self,
+        rect: Rect,
+        radius: f32,
+        blur: f32,
+        color: Color,
+        area: PixelRect,
+    ) -> bool {
+        if !blur.is_finite() || blur <= 0.0 {
+            return self.fill(rect, Corners::all(radius), color);
+        }
+        let Some(edges) = self.edges(rect).filter(|_| color.a > 0) else {
+            return false;
+        };
+        let unit = (blur * 0.5 * self.scale).max(1e-5);
+        let [left, top, right, bottom] = edges;
+        let radius = self.radii(Corners::all(radius), edges)[0];
+        let key = ShadowKey::new((right - left) / unit, (bottom - top) / unit, radius / unit);
+        let Some(key) = key else {
+            let bitmap = self
+                .pictures
+                .sharp(&mut self.bitmaps, edges, radius, unit, area);
+            self.ints
+                .put([wire::STRETCH, bitmap as i32, argb(color), 1]);
+            let [x, y, width, height] =
+                [area.x, area.y, area.width, area.height].map(|length| length as f32);
+            self.floats.put(corners([x, y, x + width, y + height]));
+            self.floats.put(corners([0.0, 0.0, width, height]));
+            return true;
+        };
+        let bitmap = self.pictures.shadow(&mut self.bitmaps, key);
+        let (span, size) = (key.span(), key.size());
+        let reach = REACH * unit;
+        let across = thirds(
+            (left - reach, right + reach),
+            (area.x as f32, (area.x + area.width) as f32),
+            span.0 * unit,
+            size.0,
+        );
+        let down = thirds(
+            (top - reach, bottom + reach),
+            (area.y as f32, (area.y + area.height) as f32),
+            span.1 * unit,
+            size.1,
+        );
+        self.ints
+            .put([wire::STRETCH, bitmap as i32, argb(color), 9]);
+        for part in [0, 1] {
+            for down in &down {
+                for across in &across {
+                    let ([left, right], [top, bottom]) = (across[part], down[part]);
+                    self.floats.put(corners([left, top, right, bottom]));
+                }
+            }
+        }
+        true
+    }
+
+    /// Writes an image stretched over `rect`, and returns whether it has
+    /// anything to show. A tint colors its alpha.
+    fn image(&mut self, rect: Rect, radius: Corners, image: &Image, tint: Option<Color>) -> bool {
+        let color = tint.unwrap_or(Color::WHITE);
+        let Some(edges) = self.edges(rect).filter(|_| color.a > 0) else {
+            return false;
+        };
+        let radii = self.radii(radius, edges);
+        let bitmap = self
+            .pictures
+            .image(&mut self.bitmaps, image, tint.is_some());
+        let size = [edges[2] - edges[0], edges[3] - edges[1]];
+        let shader = self.pictures.shader(bitmap, size) as i32;
+        self.ints
+            .put([wire::IMAGE, bitmap as i32, argb(color), shader]);
+        self.floats.put(edges);
+        self.floats.put(radii);
+        true
+    }
+
+    /// Writes the fill and the stroke of a free path, and returns whether it
+    /// has anything to show.
+    fn path(&mut self, paint: &Arc<PathPaint>, area: PixelRect) -> bool {
+        let stroke = paint.stroke.as_ref();
+        let stroke = stroke.filter(|stroke| stroke.draws() && stroke.color.a > 0);
+        let fill = paint.fill.filter(|color| color.a > 0);
+        if !paint.path.is_drawable() || (fill.is_none() && stroke.is_none()) {
+            return false;
+        }
+        if fill.is_some()
+            && stroke.is_some()
+            && let Some(area) = self.rounded(paint.bounds(), area)
+        {
+            self.overlap(area);
+        }
+        let (number, start) = self.paths.number(paint);
+        let number = number as i32;
+        let place = [
+            (self.offset.x + start.x) * self.scale,
+            (self.offset.y + start.y) * self.scale,
+            self.scale,
+        ];
+        if let Some(color) = fill {
+            self.ints.put([wire::FILL_PATH, number, argb(color)]);
+            self.floats.put(place);
+        }
+        if let Some(stroke) = stroke {
+            let cap = match stroke.cap {
+                LineCap::Round => 1,
+                LineCap::Square => 2,
+                _ => 0,
+            };
+            let join = match stroke.join {
+                LineJoin::Round => 1,
+                LineJoin::Bevel => 2,
+                _ => 0,
+            };
+            let color = argb(stroke.color);
+            self.ints.put([wire::STROKE_PATH, number, color, cap, join]);
+            self.floats.put(place);
+            self.floats
+                .put([stroke.width, stroke.effective_miter_limit()]);
+        }
+        true
     }
 
     /// Writes a filled rectangle, and returns whether it has anything to show.
@@ -565,6 +834,26 @@ impl Encoder {
 fn solid(edges: [f32; 4]) -> Option<[f32; 4]> {
     let finite = edges.iter().all(|edge| edge.is_finite());
     (finite && edges[0] < edges[2] && edges[1] < edges[3]).then_some(edges)
+}
+
+/// Splits one direction of a shadow between `ends` into the two sides that
+/// show the mask and the middle that repeats its last pixel. Returns the ends
+/// of each part on the view, inside `shown`, and in the mask, whose `pixels`
+/// lie over `span` pixels of the view.
+fn thirds(ends: (f32, f32), shown: (f32, f32), span: f32, pixels: u32) -> [[[f32; 2]; 2]; 3] {
+    let middle = ends.0 * 0.5 + ends.1 * 0.5;
+    let inner = [(ends.0 + span).min(middle), (ends.1 - span).max(middle)];
+    let last = (pixels - 1) as f32;
+    let source = |distance: f32| 0.5 + distance / span * last;
+    let part = |from: f32, to: f32, source: &dyn Fn(f32) -> f32| {
+        let view = [from, to].map(|end| end.clamp(shown.0, shown.1));
+        [view, view.map(source)]
+    };
+    [
+        part(shown.0, inner[0], &|end| source(end - ends.0)),
+        part(inner[0], inner[1], &|_| source(span)),
+        part(inner[1], shown.1, &|end| source(ends.1 - end)),
+    ]
 }
 
 /// Returns the corners between `edges`: the two upper ones from the left, then

@@ -18,6 +18,8 @@ use smudge::core::timer;
 use smudge::prelude::*;
 
 #[cfg(feature = "pixels")]
+mod cells;
+#[cfg(feature = "pixels")]
 mod pixels;
 
 smudge::android_main!(main);

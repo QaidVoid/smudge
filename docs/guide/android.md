@@ -4,13 +4,12 @@
 
 Android support is not finished. An app opens, draws, and keeps its state while the phone turns or another app is in front. This does not work yet:
 
-- Images, paths and shadows are not drawn. Text, fills, borders, corners, clips and opacity are.
 - Touch, the keyboard, the back gesture and the clipboard do not reach the app.
 - Nothing tells the app how much room the status bar, the navigation bar and a camera take. The app draws behind them.
 - The system's dark mode, its reduced motion setting and screen readers have no effect.
 - There are no app bundles for Google Play, no icons and no permissions.
 
-The app's log says once when it leaves out something it cannot draw.
+Drawing looks as it does on the desktop, apart from a few edges. [Known limits](/reference/limits#drawing) lists them.
 
 ## What you need
 

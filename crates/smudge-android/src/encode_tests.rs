@@ -4,7 +4,7 @@ use std::sync::Arc;
 use smudge_core::app::FrameOutput;
 use smudge_core::geometry::{Color, Corners, Point, Rect};
 use smudge_core::paint::{DisplayList, ExternalTable, PaintOp};
-use smudge_core::path::{Path, PathPaint};
+use smudge_core::path::{Path, PathPaint, Stroke};
 use smudge_core::style::Edges;
 
 use super::Encoder;
@@ -223,10 +223,10 @@ fn an_operation_that_shows_nothing_writes_nothing() {
 fn what_reaches_the_end_of_the_layout_reaches_the_last_pixel() {
     let (ints, floats) = drawn(2.625, |list| {
         list.push_group(0.5);
-        list.push_offset(Point { x: 1.0, y: 0.0 });
-        list.push_clip(Rect::new(-1.0, 0.0, 37.0, 30.0));
-        list.push_op(fill(-1.0, 0.0, 36.0, 30.0));
-        list.push_op(fill(36.0, 29.0, 37.0, 30.0));
+        list.push_offset(Point { x: 8.0, y: 0.0 });
+        list.push_clip(Rect::new(-8.0, 0.0, 30.0, 30.0));
+        list.push_op(fill(-8.0, 0.0, 29.0, 30.0));
+        list.push_op(fill(29.0, 29.0, 30.0, 30.0));
         list.pop_clip();
         list.pop_offset();
         list.pop_group();
@@ -241,6 +241,11 @@ fn what_reaches_the_end_of_the_layout_reaches_the_last_pixel() {
     assert_eq!(floats[16..], [0.0, 0.0, 102.375, 81.375]);
     let (_, shorter) = drawn(2.75, |list| list.push_op(fill(0.0, 0.0, 36.0, 29.0)));
     assert_eq!(shorter, surface, "at another density");
+    let (_, scrolled) = drawn(2.625, |list| {
+        list.push_offset(Point { x: -0.5, y: -0.5 });
+        list.push_op(fill(0.0, 0.0, 38.5, 30.5));
+    });
+    assert_eq!(scrolled[2..], surface[2..], "below an offset");
 }
 
 #[test]
@@ -308,6 +313,112 @@ fn a_clip_names_what_its_edges_need() {
     let (ints, floats) = inside(round, whole);
     assert_eq!(ints[0], wire::CLIP_CORNERS);
     assert_eq!(floats[..8], [2.0, 2.0, 20.0, 20.0, 4.0, 4.0, 4.0, 4.0]);
+}
+
+/// Returns whether a clip around `ops` draws them into a layer.
+fn layered(scale: f32, clip: Rect, radius: f32, ops: &[PaintOp]) -> bool {
+    let (ints, _) = drawn(scale, |list| {
+        list.push_rounded_clip(clip, Corners::all(radius));
+        ops.iter().for_each(|op| list.push_op(op.clone()));
+        list.pop_clip();
+    });
+    let layer = ints[1] == 1;
+    let ends = ints.iter().rev().take_while(|int| **int == wire::RESTORE);
+    assert_eq!(ends.count(), if layer { 2 } else { 1 }, "{ints:?}");
+    layer
+}
+
+#[test]
+fn shapes_that_overlap_on_a_soft_clip_edge_are_clipped_as_one() {
+    let clip = Rect::new(0.0, 0.0, 40.0, 2.0);
+    let (below, above) = (fill(0.0, 0.0, 30.0, 9.0), fill(10.0, 1.0, 40.0, 9.0));
+    let both = [below.clone(), above];
+    assert!(layered(1.25, clip, 0.0, &both), "the edge at 2.5 is soft");
+    assert!(!layered(1.25, clip, 0.0, &both[..1]), "one shape is enough");
+    let apart = [below.clone(), fill(30.0, 0.0, 40.0, 9.0)];
+    assert!(!layered(1.25, clip, 0.0, &apart), "they only meet");
+    let inside = [below.clone(), fill(5.0, 0.0, 9.0, 1.0)];
+    assert!(
+        !layered(1.25, clip, 0.0, &inside),
+        "the edge shows only one"
+    );
+
+    let round = Rect::new(0.0, 0.0, 40.0, 40.0);
+    let rows = |y: f32| [fill(0.0, y, 40.0, y + 9.0), fill(0.0, y, 40.0, y + 9.0)];
+    assert!(
+        layered(1.0, round, 8.0, &rows(2.0)),
+        "both reach the corners"
+    );
+    assert!(!layered(1.0, round, 8.0, &rows(20.0)), "no corner is near");
+}
+
+#[test]
+fn the_line_of_a_path_overlaps_its_fill_on_a_soft_clip_edge() {
+    let corners = [(0.0, 0.0), (12.0, 0.0), (12.0, 40.0), (0.0, 40.0)];
+    let path = Path::polygon(corners.map(|(x, y)| Point { x, y }));
+    let line = PathPaint::stroked(path.clone(), Stroke::new(8.0, Color::WHITE));
+    let both = PathPaint::filled(path, RED).with_stroke(Stroke::new(8.0, Color::WHITE));
+    for (paint, layer) in [(line, 0), (both, 1)] {
+        let (ints, _) = drawn(1.0, |list| {
+            list.push_clip(Rect::new(0.0, 0.0, 10.5, 40.0));
+            list.push_op(PaintOp::Path(Arc::new(paint)));
+            list.pop_clip();
+        });
+        assert_eq!(ints[..2], [wire::CLIP_PART, layer]);
+    }
+}
+
+#[test]
+fn a_soft_clip_sees_through_the_clips_inside_and_takes_a_group_as_one_shape() {
+    let picture = |group: bool| {
+        let (ints, _) = drawn(1.0, |list| {
+            list.push_clip(Rect::new(0.0, 0.0, 40.5, 40.0));
+            if group {
+                list.push_group(0.5);
+            } else {
+                list.push_clip(Rect::new(0.0, 0.0, 60.0, 30.0));
+            }
+            list.push_op(fill(0.0, 0.0, 50.0, 50.0));
+            list.push_op(fill(20.0, 0.0, 50.0, 50.0));
+            if group {
+                list.pop_group();
+            } else {
+                list.pop_clip();
+            }
+            list.pop_clip();
+        });
+        ints[..2].to_vec()
+    };
+    assert_eq!(picture(false), [wire::CLIP_PART, 1]);
+    assert_eq!(picture(true), [wire::CLIP_PART, 0]);
+}
+
+#[test]
+fn an_offset_moves_shapes_by_whole_pixels() {
+    let (_, floats) = drawn(1.0, |list| {
+        for y in [-0.3, -0.6, -7.5] {
+            list.push_offset(Point { x: 0.0, y });
+            list.push_op(fill(0.0, 10.25, 5.0, 20.0));
+            list.pop_offset();
+        }
+    });
+    let tops: Vec<f32> = floats.chunks(4).map(|edges| edges[1]).collect();
+    assert_eq!(tops, [10.25, 9.25, 2.25]);
+}
+
+#[test]
+fn offsets_inside_each_other_are_rounded_once() {
+    let (_, floats) = drawn(1.0, |list| {
+        for _ in 0..2 {
+            list.push_offset(Point { x: 0.0, y: -0.4 });
+            list.push_op(fill(0.0, 10.0, 5.0, 20.0));
+        }
+        list.pop_offset();
+        list.push_op(fill(0.0, 10.0, 5.0, 20.0));
+        list.pop_offset();
+    });
+    let tops: Vec<f32> = floats.chunks(4).map(|edges| edges[1]).collect();
+    assert_eq!(tops, [10.0, 9.0, 10.0]);
 }
 
 #[test]
@@ -458,39 +569,6 @@ fn the_overlay_follows_the_app_on_the_same_surface() {
         encoder.ints()[wire::WIDTH..=wire::HEIGHT],
         [100, 80].map(Cell::new)
     );
-}
-
-#[test]
-fn what_is_not_drawn_yet_counts_where_it_would_show() {
-    let path = |x| {
-        PaintOp::Path(Arc::new(PathPaint::filled(
-            Path::polygon([
-                Point { x, y: 0.0 },
-                Point {
-                    x: x + 10.0,
-                    y: 0.0,
-                },
-                Point { x, y: 10.0 },
-            ]),
-            RED,
-        )))
-    };
-    let mut encoder = Encoder::new();
-    let ops = list(|list| {
-        list.push_op(path(0.0));
-        list.push_op(path(500.0));
-        list.push_op(PaintOp::Shadow {
-            rect: Rect::new(0.0, 0.0, 10.0, 10.0),
-            radius: 0.0,
-            blur: 4.0,
-            color: RED,
-        });
-    });
-    encode(&mut encoder, &ops, CLEAR, 1.0);
-    assert_eq!(encoder.skipped(), 2);
-    assert_eq!(streams(&encoder), nothing());
-    encode(&mut encoder, &DisplayList::new(), CLEAR, 1.0);
-    assert_eq!(encoder.skipped(), 0);
 }
 
 #[test]

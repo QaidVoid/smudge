@@ -9,7 +9,7 @@ use smudge_cpu::CpuRenderer;
 use smudge_text::{FontFamily, FontWeight, TextLayout, TextStyle, TextSystem};
 
 use super::{Atlas, LIMIT, PAGE};
-use crate::bitmaps::Bitmaps;
+use crate::bitmaps::{Bitmaps, Pixels};
 use crate::encode::Encoder;
 use crate::wire;
 
@@ -46,6 +46,14 @@ fn copy<T: Copy>(cells: &[Cell<T>]) -> Vec<T> {
     cells.iter().map(Cell::get).collect()
 }
 
+/// What Java copies from a bitmap that the last picture changed.
+fn bytes(pixels: Option<&Pixels>) -> Vec<u8> {
+    match pixels.expect("the last picture changed the bitmap") {
+        Pixels::Own(pixels) => copy(pixels),
+        Pixels::Image(image) => image.pixels().to_vec(),
+    }
+}
+
 impl Java {
     fn fetch(&mut self, encoder: &mut Encoder, size: (u32, u32)) -> Picture {
         let ints = copy(encoder.ints());
@@ -64,17 +72,17 @@ impl Java {
                         width: rest[0] as usize,
                         height: rest[1] as usize,
                         color: rest[2] != 0,
-                        pixels: RefCell::new(copy(encoder.bitmap(*number))),
+                        pixels: RefCell::new(bytes(encoder.bitmap(*number))),
                     }));
-                    sent += encoder.bitmap(*number).len();
-                    self.made += encoder.bitmap(*number).len();
+                    sent += bytes(encoder.bitmap(*number)).len();
+                    self.made += bytes(encoder.bitmap(*number)).len();
                     records = &rest[3..];
                     changes += 1;
                 }
                 wire::REFILL => {
                     let bitmap = self.bitmaps[place].as_ref().expect("a bitmap to fill");
                     let mut pixels = bitmap.pixels.borrow_mut();
-                    pixels.copy_from_slice(&copy(encoder.bitmap(*number)));
+                    pixels.copy_from_slice(&bytes(encoder.bitmap(*number)));
                     sent += pixels.len();
                     changes += 1;
                 }
@@ -297,19 +305,27 @@ fn text_has_the_pixels_of_the_cpu_renderer() {
         runs.extend(text(emoji, &style, x, 250.0, Color::rgb(90, 0, 0)));
     }
     runs.extend(text("g", &sized(300.0), 330.7, -100.0, Color::BLACK));
-    let mut list = DisplayList::new();
-    for run in runs {
-        list.push_op(PaintOp::Glyphs(Arc::new(run)));
-    }
-    list.push_clip(Rect::new(8.0, 304.0, 104.0, 312.0));
-    list.push_offset(Point { x: 0.3, y: -0.4 });
-    for run in text(sample, &sized(14.0), 6.0, 299.0, Color::BLACK) {
-        list.push_op(PaintOp::Glyphs(Arc::new(run)));
-    }
-    list.pop_offset();
-    list.pop_clip();
-    list.finish();
+    let clipped = text(sample, &sized(14.0), 6.0, 299.0, Color::BLACK);
+    let ops = |runs: &[GlyphRun]| {
+        runs.iter()
+            .cloned()
+            .map(Arc::new)
+            .map(PaintOp::Glyphs)
+            .collect()
+    };
+    let (runs, clipped): (Vec<_>, Vec<_>) = (ops(&runs), ops(&clipped));
     for scale in [1.0, 2.0, 2.625] {
+        let mut list = DisplayList::new();
+        runs.iter().for_each(|run| list.push_op(run.clone()));
+        list.push_clip(Rect::new(8.0, 304.0, 104.0, 312.0));
+        list.push_offset(Point {
+            x: 1.0 / scale,
+            y: -2.0 / scale,
+        });
+        clipped.iter().for_each(|run| list.push_op(run.clone()));
+        list.pop_offset();
+        list.pop_clip();
+        list.finish();
         let size = (1400, 850);
         let picture = shown(
             &mut Encoder::new(),

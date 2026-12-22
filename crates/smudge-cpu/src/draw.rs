@@ -1084,36 +1084,22 @@ impl Canvas<'_> {
             );
             return;
         }
-        let std_dev = (blur * 0.5 * self.scale).max(1e-5);
-        let inv_std_dev = std_dev.recip();
-        let width = shape.x1 - shape.x0;
-        let height = shape.y1 - shape.y0;
-        let min_edge = width.min(height);
-        let radius = shape.radius.top_left;
-        let r0 = radius.hypot(std_dev * 1.15).min(min_edge * 0.5);
-        let r1 = radius.hypot(std_dev * 2.0).min(min_edge * 0.5);
-        let exponent = 2.0 * r1 / r0;
-        let inv_exponent = exponent.recip();
-        let delta = 1.25
-            * std_dev
-            * ((-(0.5 * inv_std_dev * width).powi(2)).exp()
-                - (-(0.5 * inv_std_dev * height).powi(2)).exp());
-        let width = width + delta.min(0.0);
-        let height = height - delta.max(0.0);
-        let strength = 0.5 * erf7(inv_std_dev * 0.5 * (width.max(height) - 0.5 * radius));
+        let shadow = ShadowShape::new(
+            shape.x1 - shape.x0,
+            shape.y1 - shape.y0,
+            shape.radius.top_left,
+            (blur * 0.5 * self.scale).max(1e-5),
+        );
         let center_x = shape.x0 * 0.5 + shape.x1 * 0.5;
         let center_y = shape.y0 * 0.5 + shape.y1 * 0.5;
         self.fill(
             area,
             color,
             |x, y| {
-                let x0 = (x as f32 + 0.5 - center_x).abs() - (width * 0.5 - r1);
-                let y0 = (y as f32 + 0.5 - center_y).abs() - (height * 0.5 - r1);
-                let d_pos =
-                    (x0.max(0.0).powf(exponent) + y0.max(0.0).powf(exponent)).powf(inv_exponent);
-                let d = d_pos + x0.max(y0).min(0.0) - r1;
-                (strength * (erf7(inv_std_dev * (min_edge + d)) - erf7(inv_std_dev * d)))
-                    .clamp(0.0, 1.0)
+                shadow.coverage(
+                    (x as f32 + 0.5 - center_x).abs(),
+                    (y as f32 + 0.5 - center_y).abs(),
+                )
             },
             |_| 0..0,
         );
@@ -1783,6 +1769,57 @@ impl Shape {
             }
         };
         area.min((inside + 0.5).clamp(0.0, 1.0))
+    }
+}
+
+/// A blurred rounded rectangle around the origin.
+pub(crate) struct ShadowShape {
+    inv_std_dev: f32,
+    min_edge: f32,
+    /// How far the straight sides reach from the center, less `corner`.
+    straight: (f32, f32),
+    corner: f32,
+    exponent: f32,
+    inv_exponent: f32,
+    strength: f32,
+}
+
+impl ShadowShape {
+    /// Prepares a rectangle with a corner radius of at most half its shorter
+    /// side, blurred by a positive standard deviation.
+    pub(crate) fn new(width: f32, height: f32, radius: f32, std_dev: f32) -> ShadowShape {
+        let inv_std_dev = std_dev.recip();
+        let min_edge = width.min(height);
+        let r0 = radius.hypot(std_dev * 1.15).min(min_edge * 0.5);
+        let r1 = radius.hypot(std_dev * 2.0).min(min_edge * 0.5);
+        let exponent = 2.0 * r1 / r0;
+        let delta = 1.25
+            * std_dev
+            * ((-(0.5 * inv_std_dev * width).powi(2)).exp()
+                - (-(0.5 * inv_std_dev * height).powi(2)).exp());
+        let width = width + delta.min(0.0);
+        let height = height - delta.max(0.0);
+        ShadowShape {
+            inv_std_dev,
+            min_edge,
+            straight: (width * 0.5 - r1, height * 0.5 - r1),
+            corner: r1,
+            exponent,
+            inv_exponent: exponent.recip(),
+            strength: 0.5 * erf7(inv_std_dev * 0.5 * (width.max(height) - 0.5 * radius)),
+        }
+    }
+
+    /// Returns how much the shadow covers a point at these distances from the
+    /// center, from 0 to 1.
+    pub(crate) fn coverage(&self, across: f32, down: f32) -> f32 {
+        let x0 = across - self.straight.0;
+        let y0 = down - self.straight.1;
+        let d_pos = (x0.max(0.0).powf(self.exponent) + y0.max(0.0).powf(self.exponent))
+            .powf(self.inv_exponent);
+        let d = d_pos + x0.max(y0).min(0.0) - self.corner;
+        let inner = erf7(self.inv_std_dev * (self.min_edge + d));
+        (self.strength * (inner - erf7(self.inv_std_dev * d))).clamp(0.0, 1.0)
     }
 }
 

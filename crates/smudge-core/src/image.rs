@@ -192,6 +192,25 @@ impl Image {
     pub fn id(&self) -> u64 {
         self.data.id
     }
+
+    /// Returns whether another image holds the same pixels, as every clone
+    /// does.
+    ///
+    /// A cache that keeps a clone of each image can tell by it that the app
+    /// has dropped an image.
+    ///
+    /// ```
+    /// use smudge_core::image::Image;
+    ///
+    /// let cached = Image::from_premultiplied_rgba(1, 1, vec![255; 4]).unwrap();
+    /// let shown = cached.clone();
+    /// assert!(cached.is_shared());
+    /// drop(shown);
+    /// assert!(!cached.is_shared());
+    /// ```
+    pub fn is_shared(&self) -> bool {
+        Arc::strong_count(&self.data) > 1
+    }
 }
 
 impl PartialEq for Image {

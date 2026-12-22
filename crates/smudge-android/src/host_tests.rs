@@ -2,15 +2,18 @@ use std::cell::{Cell, RefCell};
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use smudge_core::channel::{UiSender, channel};
 use smudge_core::element::{Element, IntoElement};
-use smudge_core::geometry::{Color, Point};
+use smudge_core::geometry::{Color, Corners, Point};
+use smudge_core::image::Image;
 use smudge_core::paint::PaintOp;
+use smudge_core::path::{Path, PathPaint};
 use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
-use smudge_core::style::{Shadow, px};
+use smudge_core::style::{Direction, px};
 use smudge_core::timer;
 use smudge_core::widget::{PaintCx, Widget, panel};
 use smudge_core::window::{
@@ -20,6 +23,7 @@ use smudge_platform::{PlatformError, WindowOptions};
 use smudge_text::label;
 
 use super::{Host, ring};
+use crate::bitmaps::Pixels;
 use crate::{run, wire};
 
 const BAR: Color = Color::rgb(200, 30, 30);
@@ -288,8 +292,11 @@ fn picture(host: &Host) -> (Vec<i32>, Vec<f32>, Vec<Vec<u8>>) {
     let floats = encoder.floats()[..numbers(wire::FLOATS)].iter();
     let bitmaps = (0..).map(|number| encoder.bitmap(number));
     let pixels = bitmaps
-        .take_while(|pixels| !pixels.is_empty())
-        .map(|pixels| pixels.iter().map(Cell::get).collect());
+        .map_while(|pixels| pixels)
+        .map(|pixels| match pixels {
+            Pixels::Own(pixels) => pixels.iter().map(Cell::get).collect(),
+            Pixels::Image(image) => image.pixels().to_vec(),
+        });
     (
         ints.map(Cell::get).collect(),
         floats.map(Cell::get).collect(),
@@ -297,11 +304,41 @@ fn picture(host: &Host) -> (Vec<i32>, Vec<f32>, Vec<Vec<u8>>) {
     )
 }
 
+/// Draws an image, a shadow and a path.
+struct Drawing;
+
+impl Widget for Drawing {
+    fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
+        let image = Image::from_premultiplied_rgba(2, 1, vec![90; 8]);
+        let color = Color::BLACK;
+        let circle = Path::circle(Point { x: 20.0, y: 20.0 }, 8.0);
+        out.push(PaintOp::Image {
+            rect: cx.rect,
+            radius: Corners::ZERO,
+            image: image.expect("a whole image"),
+            tint: None,
+        });
+        out.push(PaintOp::Shadow {
+            rect: cx.rect,
+            radius: 2.0,
+            blur: 6.0,
+            color,
+        });
+        out.push(PaintOp::Path(Arc::new(PathPaint::filled(circle, color))));
+    }
+}
+
 #[test]
-fn a_new_or_trimmed_view_gets_the_whole_text_again() {
+fn a_new_or_trimmed_view_gets_the_whole_picture_again() {
     let text = || {
         let text = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-        let build = move || label(text).font_size(90.0);
+        let build = move || {
+            let drawing = Element::new(Drawing).width(px(40.0)).height(px(40.0));
+            panel()
+                .direction(Direction::Column)
+                .child(drawing)
+                .child(label(text).font_size(90.0))
+        };
         run::run(WindowOptions::default(), build).expect("the options are sound");
     };
     let mut host = Host::new(text, log).expect("a pair of sockets");
@@ -322,7 +359,8 @@ fn a_new_or_trimmed_view_gets_the_whole_text_again() {
         shown
     };
     let first = show(1);
-    assert!(first.2.len() > 2, "the text fills more than one page");
+    assert!(first.2.len() > 4, "{} bitmaps", first.2.len());
+    assert!(first.0.contains(&wire::PATH));
     assert!(first == show(2), "the second view draws something else");
 }
 
@@ -777,21 +815,10 @@ fn sizes_and_densities_that_make_no_sense_do_no_harm() {
 
 #[test]
 fn the_log_names_missing_drawing_once() {
-    let shadowed = || {
-        run::run(WindowOptions::default(), || {
-            let shadow = Shadow::new(Point { x: 0.0, y: 2.0 }, 4.0, BAR);
-            panel()
-                .width(px(20.0))
-                .height(px(20.0))
-                .shadows(Rc::<[Shadow]>::from([shadow]))
-        })
-        .expect("the options are sound");
-    };
-    let mut host = Host::new(shadowed, log).expect("a pair of sockets");
-    host.create(1, 200, 100, 2.0);
-    host.started(1);
-    host.frame(1, 0);
-    host.resized(1, 100, 200, 2.0);
-    host.frame(1, 0);
+    let mut host = Host::new(|| {}, log).expect("a pair of sockets");
+    host.tell(0);
+    assert!(LOG.take().is_empty());
+    host.tell(3);
+    host.tell(4);
     assert_eq!(LOG.take().len(), 1);
 }

@@ -16,7 +16,7 @@ use smudge_core::geometry::{Color, PixelRect, Point};
 use smudge_core::paint::GlyphRun;
 use smudge_cpu::glyphs::{GlyphKey, GlyphMask, Glyphs};
 
-use crate::bitmaps::Bitmaps;
+use crate::bitmaps::{Bitmaps, Pixels};
 
 /// The width and the height of a page.
 const PAGE: u32 = 512;
@@ -329,7 +329,7 @@ impl Pages {
             self.bytes -= strip.bytes;
         }
         self.bytes += whole.bytes;
-        let number = bitmaps.add((PAGE, PAGE), color, pixels, false);
+        let number = bitmaps.add((PAGE, PAGE), color, Pixels::Own(pixels), false);
         self.put(number, whole);
         for entry in self.entries.values_mut() {
             if let Entry::Slot(slot) = entry
@@ -524,7 +524,7 @@ impl Pages {
         {
             self.remove(number, bitmaps);
         }
-        let number = bitmaps.add(size, color, pixels, kept);
+        let number = bitmaps.add(size, color, Pixels::Own(pixels), kept);
         self.bytes += bytes;
         let page = Page {
             height: size.1,

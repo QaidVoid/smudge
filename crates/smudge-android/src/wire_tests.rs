@@ -24,7 +24,7 @@ fn numbers(source: &str, prefix: &str) -> BTreeMap<String, i32> {
 fn java_and_rust_agree_on_every_number() {
     let rust = numbers(WIRE, "pub(crate) const ");
     let java = numbers(REPLAY, "static final int ");
-    assert_eq!(rust.len(), 27, "a constant was added, or one is not read");
+    assert_eq!(rust.len(), 39, "a constant was added, or one is not read");
     assert_eq!(java, rust);
 }
 

@@ -46,16 +46,16 @@
 //! Lengths are physical pixels from the top left corner of the view. Four
 //! edges are the left, the top, the right and the bottom one. Four radii go
 //! around the shape from its top left corner. A color is `0xAARRGGBB` with
-//! straight alpha. Every number is finite, and every clip and group ends with
-//! a [`RESTORE`].
+//! straight alpha. Every number is finite, and every clip, layer and group ends
+//! with a [`RESTORE`] of its own.
 //!
-//! # The bitmaps
+//! # The bitmaps and the paths
 //!
-//! Java keeps bitmaps under numbers that start at zero, and the commands draw
-//! from them. What changes in them with a picture stands after its commands,
+//! Java keeps bitmaps and paths, each under numbers that start at zero, and
+//! the commands draw from them. What changes in them with a picture stands after its commands,
 //! from [`BITMAPS`] to the end of the integer stream. Java applies it when it
 //! copies the picture, before any other call, because Rust lets the pixels go
-//! after that. The records are [`BITMAP`], [`REFILL`] and [`FREE`].
+//! after that. The records are the constants from [`BITMAP`] on.
 //!
 //! A pixel is one byte of coverage or four bytes of premultiplied RGBA, in
 //! rows without padding. Android's render thread may still draw an earlier
@@ -123,9 +123,12 @@ pub(crate) const CORNERS: i32 = 4;
 pub(crate) const RING: i32 = 5;
 /// Clips to whole pixels until the matching [`RESTORE`]. Floats: four edges.
 pub(crate) const CLIP: i32 = 6;
-/// Clips to edges inside pixels, which show in part. Floats: four edges.
+/// Clips to edges inside pixels, which show in part. Integers: one to draw
+/// what follows into a layer that is clipped once, which another [`RESTORE`]
+/// ends, or zero to clip every shape. Floats: four edges.
 pub(crate) const CLIP_PART: i32 = 7;
-/// Clips to a rounded rectangle. Floats: four edges and four radii.
+/// Clips to a rounded rectangle. Integers: that of [`CLIP_PART`]. Floats: four
+/// edges and four radii.
 pub(crate) const CLIP_CORNERS: i32 = 8;
 /// Draws what follows as one layer until the matching [`RESTORE`]. Integers:
 /// its alpha from 1 to 254. Floats: the four edges of its bounds.
@@ -142,6 +145,25 @@ pub(crate) const RING_CUT: i32 = 11;
 /// glyph the same corners in the bitmap.
 pub(crate) const GLYPHS: i32 = 12;
 
+/// Draws parts of a bitmap stretched and smooth, with the numbers of
+/// [`GLYPHS`].
+pub(crate) const STRETCH: i32 = 13;
+/// Draws a whole bitmap over a rounded rectangle, smooth. Integers: the number
+/// of the bitmap, the color, which tints coverage, and the number of the shader
+/// that Java keeps for this bitmap in this size. Floats: four edges and four
+/// radii.
+pub(crate) const IMAGE: i32 = 14;
+/// Fills a path. Integers: its number and the color. Floats: the place of its
+/// origin from the left and from the top, and the number of physical pixels
+/// for each of its units.
+pub(crate) const FILL_PATH: i32 = 15;
+/// Strokes a path. Integers: its number, the color, its ends, which are zero
+/// for flat, one for round and two for square, and its joins, which are zero
+/// for a miter, one for round and two for a bevel. Floats: the three of
+/// [`FILL_PATH`], the width and the limit of a miter, both in units of the
+/// path.
+pub(crate) const STROKE_PATH: i32 = 16;
+
 /// The most glyphs of one [`GLYPHS`]. Java counts their corners in a short.
 pub(crate) const GLYPHS_MOST: usize = 4096;
 
@@ -153,6 +175,27 @@ pub(crate) const BITMAP: i32 = 1;
 pub(crate) const REFILL: i32 = 2;
 /// Lets a bitmap go. Integers: its number.
 pub(crate) const FREE: i32 = 3;
+/// Makes a path. Integers: its number, where its floats start, one to fill it
+/// by the even-odd rule or zero for the winding one, and how many lengths its
+/// dashes have. Its segments follow, each a constant from [`MOVE`] on, up to
+/// [`END`]. Floats: with dashes, where they start and then their lengths, and
+/// for every segment its points.
+pub(crate) const PATH: i32 = 4;
+/// Lets a path go. Integers: its number.
+pub(crate) const PATH_FREE: i32 = 5;
+
+/// Ends the segments of a path.
+pub(crate) const END: i32 = 0;
+/// Moves to a point.
+pub(crate) const MOVE: i32 = 1;
+/// Draws a line to a point.
+pub(crate) const LINE: i32 = 2;
+/// Draws a curve with one control point to a second point.
+pub(crate) const QUAD: i32 = 3;
+/// Draws a curve with two control points to a third point.
+pub(crate) const CUBIC: i32 = 4;
+/// Closes the outline.
+pub(crate) const CLOSE: i32 = 5;
 
 #[cfg(test)]
 #[path = "wire_tests.rs"]

@@ -17,6 +17,7 @@ use smudge_platform::backend::{
     DriverHandle, ExternalEvent, ExternalPresenter, ExternalWindow, Outcome, SurfaceRequest,
 };
 
+use crate::bitmaps::Pixels;
 use crate::encode::Encoder;
 use crate::{run, wire};
 
@@ -210,7 +211,7 @@ impl Host {
     pub(crate) fn bitmap(&self, number: i32) -> (*const u8, usize) {
         let encoder = self.canvas.encoder.borrow();
         let pixels = encoder.bitmap(number);
-        (pixels.as_ptr().cast(), pixels.len())
+        pixels.map_or((std::ptr::dangling(), 0), Pixels::memory)
     }
 
     /// Runs one call from Java and answers it. What the app asks for meanwhile
@@ -351,14 +352,20 @@ impl Host {
             i32::try_from(wait.div_ceil(1_000_000)).unwrap_or(i32::MAX)
         });
         encoder.ask(requests, wait);
-        let skipped = encoder.skipped();
+        let (skipped, memory) = (encoder.skipped(), encoder.memory());
+        drop(encoder);
+        self.tell(skipped);
+        memory
+    }
+
+    /// Logs once that pictures leave operations out.
+    fn tell(&mut self, skipped: u32) {
         if skipped > 0 && !self.told {
             self.told = true;
             (self.log)(&format!(
-                "left {skipped} drawing operations out, which Android does not show yet"
+                "left {skipped} drawing operations out, which this version does not know"
             ));
         }
-        encoder.memory()
     }
 }
 
