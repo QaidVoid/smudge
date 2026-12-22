@@ -8,7 +8,8 @@
 # build needs no window, every configuration the small-binary guide
 # documents builds on native, the bundled-font and app-font ones build on
 # wasm, wasm with system fonts alone fails, and a build with no font source
-# fails instead of drawing no text. It also reads the IR of generic reactive
+# fails instead of drawing no text. One builds and matches every pointer
+# event as an application crate does. It also reads the IR of generic reactive
 # and text code compiled in an application crate, which must reach the
 # runtime and the text system through calls into the core and the text crate
 # and never address their thread-locals, because a hot patch built from that
@@ -78,6 +79,9 @@ fi
 
 echo 'consumer: dock serialization is opt-in on native and wasm'
 ( cd headless && cargo test -q --features serde && cargo check -q --tests --features serde --target wasm32-unknown-unknown )
+
+echo 'consumer: pointer events are built and matched from another crate'
+( cd pointer-events && cargo test -q )
 
 echo 'consumer: a library that forwards the font choice builds on its own'
 ( cd library && cargo check -q && cargo check -q --target wasm32-unknown-unknown )

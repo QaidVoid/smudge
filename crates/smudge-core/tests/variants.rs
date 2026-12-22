@@ -324,17 +324,17 @@ fn a_pressed_patch_applies_while_the_press_is_held() {
     });
     harness.frame();
 
-    harness.event(InputEvent::PointerDown {
-        position: Point { x: 10.0, y: 10.0 },
-        button: PointerButton::Primary,
-    });
+    harness.event(InputEvent::pointer_down(
+        Point { x: 10.0, y: 10.0 },
+        PointerButton::Primary,
+    ));
     harness.frame();
     harness.assert_matches(&button_in_color(PRESSED));
 
-    harness.event(InputEvent::PointerUp {
-        position: Point { x: 10.0, y: 10.0 },
-        button: PointerButton::Primary,
-    });
+    harness.event(InputEvent::pointer_up(
+        Point { x: 10.0, y: 10.0 },
+        PointerButton::Primary,
+    ));
     harness.frame();
     harness.assert_matches(&button_in_color(IDLE));
 }
@@ -503,7 +503,7 @@ fn a_layout_change_after_the_pointer_left_hovers_nothing() {
     });
     harness.frame();
     harness.move_to(Point { x: 60.0, y: 10.0 });
-    harness.event(InputEvent::PointerLeft);
+    harness.event(InputEvent::pointer_left());
 
     set_grow.set(true);
     harness.frame();

@@ -46,7 +46,7 @@ use std::rc::{Rc, Weak};
 use crate::animation::Spring;
 use crate::dropped_file::DroppedFile;
 use crate::geometry::{Color, Corners, Point, Rect, Size};
-use crate::input::{ButtonEvent, ClipboardAction, Handled, KeyEvent};
+use crate::input::{ButtonEvent, ClipboardAction, GestureEvent, Handled, KeyEvent};
 use crate::paint::PaintOp;
 use crate::reactive::{
     Owner, RenderEffect, RwSignal,
@@ -64,7 +64,7 @@ use crate::theme::{
     ColorToken, ColorValue, CornerRadii, CornerValues, LengthValue, RadiusToken, RadiusValue,
     SpaceToken, Spacing,
 };
-use crate::tree::interaction::Handlers;
+use crate::tree::interaction::{Handlers, PanHandlers};
 use crate::tree::overlay::Opening;
 pub use crate::tree::overlay::{Layer, Placement};
 use crate::tree::{Dirty, WidgetId, WidgetTree};
@@ -2829,15 +2829,9 @@ impl<W: Widget> Element<W> {
     /// app.frame();
     ///
     /// let corner = Point { x: 10.0, y: 5.0 };
-    /// app.handle_event(InputEvent::PointerMoved { position: corner });
-    /// app.handle_event(InputEvent::PointerDown {
-    ///     position: corner,
-    ///     button: PointerButton::Primary,
-    /// });
-    /// app.handle_event(InputEvent::PointerUp {
-    ///     position: corner,
-    ///     button: PointerButton::Primary,
-    /// });
+    /// app.handle_event(InputEvent::pointer_moved(corner));
+    /// app.handle_event(InputEvent::pointer_down(corner, PointerButton::Primary));
+    /// app.handle_event(InputEvent::pointer_up(corner, PointerButton::Primary));
     /// assert_eq!(presses.get(), 1);
     /// ```
     pub fn on_press(mut self, handler: impl FnMut() + 'static) -> Self {
@@ -2915,6 +2909,10 @@ impl<W: Widget> Element<W> {
     /// Runs `handler` when the button of a press that the node took through
     /// [`on_button_down`](Self::on_button_down) is released, wherever the
     /// pointer is.
+    ///
+    /// A finger or another pointer that the system takes away releases
+    /// nothing, so a node that keeps state while a button is held clears it
+    /// in [`on_pointer_cancel`](Self::on_pointer_cancel) as well.
     pub fn on_button_up(mut self, handler: impl FnMut(ButtonEvent) + 'static) -> Self {
         self.handlers.on_button_up = Some(Box::new(crate::hot::wrap1_mut(handler)));
         self
@@ -2925,7 +2923,11 @@ impl<W: Widget> Element<W> {
     /// rectangle.
     ///
     /// A secondary press on the node or on a descendant asks for it at the
-    /// pointer, unless a button handler took the press. The context menu key
+    /// pointer, unless a button handler took the press. So does a finger that
+    /// rests there for half a second. Over a
+    /// [`drag_source`](Self::drag_source) inside the node, the menu waits
+    /// until that finger is lifted, and a finger that moves on drags the
+    /// source instead. The context menu key
     /// and Shift+F10 ask for it at the top left of the focused node, while
     /// the node or a descendant holds the focus and no key handler took the
     /// key. The nearest node with a context menu hears it, and its ancestors
@@ -3100,6 +3102,11 @@ impl<W: Widget> Element<W> {
     /// autoscroll while this node handles the drag. This does not take presses
     /// by itself. Use it for controls that need their captured pointer moves,
     /// such as an editor extending a selection.
+    ///
+    /// A finger that drags on the node drags it along every axis and scrolls
+    /// nothing around it, unless the node has
+    /// [`on_long_press`](Self::on_long_press), which such a drag then waits
+    /// for.
     pub fn keep_pointer_drag(mut self) -> Self {
         let watchers = self.handlers.watchers.get_or_insert_with(Default::default);
         watchers.keep_pointer_drag = true;
@@ -3373,6 +3380,93 @@ impl<W: Widget> Element<W> {
         self
     }
 
+    /// Lets a finger that drags on the node or a descendant scroll it.
+    ///
+    /// `room` answers how far the node can still scroll, as the rectangle of
+    /// the steps it can take from where it is: from as far left and up as it
+    /// goes to as far right and down. `scroll` scrolls it by a step in
+    /// logical pixels, positive to the right and down, so the content moves
+    /// the other way and follows the finger. Lifting a moving finger keeps
+    /// the steps coming, slower and slower, until the content stops, `room`
+    /// has none left that way or the app scrolls the content itself. A step
+    /// can be longer than the room that is left, so `scroll` stops at the
+    /// ends, and `room` answers with what `scroll` has just written.
+    ///
+    /// While the node has room, a press under the finger waits for the
+    /// finger to be lifted. The finger scrolls once it moved eight logical
+    /// pixels along an axis, and then presses nothing. Of nested nodes, the
+    /// deepest that can scroll the way the finger goes takes it, until the
+    /// finger is lifted. The mouse and a pen do not scroll this way. Both
+    /// closures run inside the node's owner.
+    ///
+    /// ```
+    /// use smudge_core::geometry::Rect;
+    /// use smudge_core::reactive::{RwSignal, prelude::*};
+    /// use smudge_core::widget::panel;
+    ///
+    /// let offset = RwSignal::new(0.0_f32);
+    /// let read = offset.clone();
+    /// let view = panel().on_pan(
+    ///     move || Rect::new(0.0, -read.get(), 0.0, 500.0 - read.get()),
+    ///     move |step| {
+    ///         offset.update(|offset| *offset = (*offset + step.y).clamp(0.0, 500.0));
+    ///     },
+    /// );
+    /// ```
+    pub fn on_pan(
+        mut self,
+        room: impl Fn() -> Rect + 'static,
+        scroll: impl FnMut(Point) + 'static,
+    ) -> Self {
+        let watchers = self.handlers.watchers.get_or_insert_with(Default::default);
+        watchers.pan = Some(PanHandlers {
+            room: Box::new(crate::hot::wrap(room)),
+            scroll: Box::new(crate::hot::wrap1_mut(scroll)),
+        });
+        self
+    }
+
+    /// Runs `handler` when a finger rests on the node or a descendant for
+    /// half a second, with its position relative to the top left of the
+    /// node's rectangle.
+    ///
+    /// The nearest node with this handler or
+    /// [`on_context_menu`](Self::on_context_menu) hears it. The press under
+    /// the finger then belongs to a drag: [`on_pointer_down`](Self::on_pointer_down)
+    /// has run, the moves and the release follow, nothing scrolls under the
+    /// finger, and lifting it runs no [`on_press`](Self::on_press).
+    pub fn on_long_press(mut self, handler: impl FnMut(Point) + 'static) -> Self {
+        let watchers = self.handlers.watchers.get_or_insert_with(Default::default);
+        watchers.long_press = Some(Box::new(crate::hot::wrap1_mut(handler)));
+        self
+    }
+
+    /// Runs `handler` through a pinch or a pan of two fingers on the node or
+    /// its descendants, for content that zooms.
+    ///
+    /// It hears [`GesturePhase::Started`](crate::input::GesturePhase::Started)
+    /// when the second finger comes down, which ends the press or the scroll
+    /// the first one had, then each step, and the end when a finger is
+    /// lifted. The deepest node with this handler under both fingers takes
+    /// the gesture. If it is disabled or hidden meanwhile, the gesture is
+    /// cancelled. A touchpad gesture that the platform reports goes to the
+    /// deepest one under the pointer.
+    ///
+    /// ```
+    /// use smudge_core::reactive::{RwSignal, prelude::*};
+    /// use smudge_core::widget::panel;
+    ///
+    /// let zoom = RwSignal::new(1.0_f32);
+    /// let photo = panel().on_gesture(move |step| {
+    ///     zoom.update(|zoom| *zoom = (*zoom * step.scale).clamp(1.0, 8.0));
+    /// });
+    /// ```
+    pub fn on_gesture(mut self, handler: impl FnMut(GestureEvent) + 'static) -> Self {
+        let watchers = self.handlers.watchers.get_or_insert_with(Default::default);
+        watchers.gesture = Some(Box::new(crate::hot::wrap1_mut(handler)));
+        self
+    }
+
     /// Runs `handler` when the pointer moves while a press that started on
     /// the node is held, which is how a drag reaches the node it started on.
     ///
@@ -3403,12 +3497,16 @@ impl<W: Widget> Element<W> {
     }
 
     /// Runs `handler` when this node's captured primary press is cancelled,
-    /// for example when an ancestor claims its drag or the window loses focus.
-    /// Use it to clear state armed by [`Self::on_pointer_down`] without
-    /// treating the cancellation as a release.
+    /// for example when an ancestor claims its drag or the window loses focus,
+    /// or when the system takes away the pointer whose button the node holds.
+    /// Use it to clear state armed by [`Self::on_pointer_down`] or
+    /// [`Self::on_button_down`] without treating the cancellation as a
+    /// release.
     ///
     /// A cancellation calls this handler instead of [`Self::on_pointer_up`].
-    /// An ordinary release still calls `on_pointer_up`.
+    /// An ordinary release still calls `on_pointer_up`. A node without this
+    /// handler hears a press that the window or an ancestor ended as a
+    /// release, and hears nothing of a finger or a pen that was taken away.
     pub fn on_pointer_cancel(mut self, handler: impl FnMut() + 'static) -> Self {
         let watchers = self.handlers.watchers.get_or_insert_with(Default::default);
         watchers.pointer_cancel = Some(Box::new(crate::hot::wrap_mut(handler)));

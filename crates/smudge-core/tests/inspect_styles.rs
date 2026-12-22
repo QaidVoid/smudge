@@ -122,10 +122,7 @@ fn imported_rules_follow_filtering_and_state_priority_without_losing_their_locat
             ("0.5", false),
         ]
     );
-    h.event(InputEvent::PointerDown {
-        position: INSIDE,
-        button: PointerButton::Primary,
-    });
+    h.event(InputEvent::pointer_down(INSIDE, PointerButton::Primary));
     h.frame();
     let down = styles(&mut h, id);
     let active = down

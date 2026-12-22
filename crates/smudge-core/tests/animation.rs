@@ -307,10 +307,7 @@ fn variant_transition_uses_the_last_frame_not_intermediate_pointer_state() {
     });
     harness.frame();
     assert_eq!(shown(&harness), rgba(RESTING));
-    harness.event(InputEvent::PointerDown {
-        position: INSIDE,
-        button: PointerButton::Primary,
-    });
+    harness.event(InputEvent::pointer_down(INSIDE, PointerButton::Primary));
     harness.frame();
     assert_eq!(shown(&harness), rgba(RESTING));
     for _ in 0..120 {

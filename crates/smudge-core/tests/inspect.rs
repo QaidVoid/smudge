@@ -65,11 +65,10 @@ fn the_details_follow_the_nodes_states() {
     let picked = harness.app().node_at(inside).expect("the child is there");
     harness
         .app()
-        .handle_event(InputEvent::PointerMoved { position: inside });
-    harness.app().handle_event(InputEvent::PointerDown {
-        position: inside,
-        button: PointerButton::Primary,
-    });
+        .handle_event(InputEvent::pointer_moved(inside));
+    harness
+        .app()
+        .handle_event(InputEvent::pointer_down(inside, PointerButton::Primary));
     let states = harness
         .app()
         .node_details(picked)
@@ -371,11 +370,10 @@ fn the_pointer_view_follows_hover_and_a_held_press() {
     let inside = Point { x: 30.0, y: 20.0 };
     harness
         .app()
-        .handle_event(InputEvent::PointerMoved { position: inside });
-    harness.app().handle_event(InputEvent::PointerDown {
-        position: inside,
-        button: PointerButton::Primary,
-    });
+        .handle_event(InputEvent::pointer_moved(inside));
+    harness
+        .app()
+        .handle_event(InputEvent::pointer_down(inside, PointerButton::Primary));
     let pointer = harness.app().pointer_info();
     let child = Rect::new(0.0, 0.0, 60.0, 40.0);
     assert_eq!(pointer.hovered.first(), Some(&child), "deepest first");

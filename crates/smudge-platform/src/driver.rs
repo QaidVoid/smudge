@@ -528,13 +528,17 @@ impl Driver {
                 pane.redraw_if_needed(app);
                 Ok(())
             }
-            BackendEvent::Input(inputs) => {
-                if inputs.contains(&InputEvent::WindowFocus(true)) {
+            BackendEvent::Input(mut inputs) => {
+                if inputs
+                    .iter()
+                    .any(|input| matches!(input, InputEvent::WindowFocus(true)))
+                {
                     self.returned_to();
                 }
-                for input in inputs {
+                for input in inputs.drain(..) {
                     self.input(input);
                 }
+                self.pane.spare_inputs = inputs;
                 self.update_ime(false);
                 Ok(())
             }

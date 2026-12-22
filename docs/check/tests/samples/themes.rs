@@ -70,10 +70,10 @@ fn the_inbox_reacts_to_its_unread_class() {
     check_unread(&app, Color::rgb(35, 85, 142));
 
     let position = Point { x: 60.0, y: 24.0 };
-    app.handle_event(InputEvent::PointerMoved { position });
+    app.handle_event(InputEvent::pointer_moved(position));
     app.frame();
     check_unread(&app, Color::rgb(42, 103, 173));
-    app.handle_event(InputEvent::PointerDown { position, button: PointerButton::Primary });
+    app.handle_event(InputEvent::pointer_down(position, PointerButton::Primary));
     app.frame();
     check_unread(&app, Color::rgb(23, 59, 102));
 }

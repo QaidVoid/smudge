@@ -39,14 +39,11 @@ fn pointer_events_move_the_recorded_position() {
     assert_eq!(app.pointer_position(), Point::default());
 
     let position = Point { x: 12.5, y: 30.0 };
-    app.handle_event(InputEvent::PointerMoved { position });
+    app.handle_event(InputEvent::pointer_moved(position));
     assert_eq!(app.pointer_position(), position);
 
     let release = Point { x: 40.0, y: 8.0 };
-    app.handle_event(InputEvent::PointerUp {
-        position: release,
-        button: PointerButton::Primary,
-    });
+    app.handle_event(InputEvent::pointer_up(release, PointerButton::Primary));
     assert_eq!(app.pointer_position(), release);
 }
 
@@ -87,9 +84,7 @@ fn an_app_frame_runs_after_an_event() {
     app.frame();
     assert_eq!(app.stats().damage_rects, 0);
 
-    app.handle_event(InputEvent::PointerMoved {
-        position: Point { x: 5.0, y: 5.0 },
-    });
+    app.handle_event(InputEvent::pointer_moved(Point { x: 5.0, y: 5.0 }));
     app.frame();
     assert_eq!(
         app.stats().damage_rects,
@@ -102,12 +97,12 @@ fn an_app_frame_runs_after_an_event() {
 fn wheel_and_focus_events_change_nothing_recorded() {
     let mut app = app();
     let position = Point { x: 7.0, y: 9.0 };
-    app.handle_event(InputEvent::PointerMoved { position });
+    app.handle_event(InputEvent::pointer_moved(position));
 
     app.handle_event(InputEvent::Wheel {
         delta: Point { x: 0.0, y: 120.0 },
     });
-    app.handle_event(InputEvent::PointerLeft);
+    app.handle_event(InputEvent::pointer_left());
     app.handle_event(InputEvent::WindowFocus(false));
     app.handle_event(InputEvent::ImeCommit {
         text: String::from("smudge"),
@@ -120,10 +115,10 @@ fn wheel_and_focus_events_change_nothing_recorded() {
 #[test]
 fn events_between_frames_do_not_disturb_the_frame() {
     let mut app = app();
-    app.handle_event(InputEvent::PointerDown {
-        position: Point { x: 3.0, y: 3.0 },
-        button: PointerButton::Primary,
-    });
+    app.handle_event(InputEvent::pointer_down(
+        Point { x: 3.0, y: 3.0 },
+        PointerButton::Primary,
+    ));
     let first = app.frame();
     assert!(first.full, "the first frame repaints the whole surface");
     assert!(app.frame().damage.is_empty());

@@ -30,12 +30,12 @@ fn scene(child: impl IntoElement) -> impl IntoElement {
 
 /// Presses `button` at `position`.
 fn down(harness: &mut Harness, position: Point, button: PointerButton) {
-    harness.event(InputEvent::PointerDown { position, button });
+    harness.event(InputEvent::pointer_down(position, button));
 }
 
 /// Releases `button` at `position`.
 fn up(harness: &mut Harness, position: Point, button: PointerButton) {
-    harness.event(InputEvent::PointerUp { position, button });
+    harness.event(InputEvent::pointer_up(position, button));
 }
 
 /// The modifiers with Shift held.

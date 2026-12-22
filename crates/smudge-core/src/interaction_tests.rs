@@ -8,7 +8,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::geometry::{Point, Size};
-use crate::input::PointerButton;
+use crate::input::{Pointer, PointerButton};
 use crate::paint::PaintOp;
 use crate::style::{Length, Style};
 use crate::tree::interaction::{Handlers, Interaction};
@@ -61,12 +61,12 @@ fn hovering_a_target_hovers_every_ancestor() {
         height: 100.0
     }));
 
-    tree.pointer_move(Point { x: 10.0, y: 10.0 });
+    tree.pointer_move(Pointer::MOUSE, Point { x: 10.0, y: 10.0 });
     assert!(hovered(&tree, leaf));
     assert!(hovered(&tree, mid), "the target's ancestors hover with it");
     assert!(hovered(&tree, root));
 
-    tree.pointer_move(Point { x: 90.0, y: 90.0 });
+    tree.pointer_move(Pointer::MOUSE, Point { x: 90.0, y: 90.0 });
     assert!(!hovered(&tree, leaf));
     assert!(!hovered(&tree, mid));
     assert!(!hovered(&tree, root), "the pointer left every node");
@@ -85,7 +85,7 @@ fn a_target_without_handlers_lets_its_ancestors_respond() {
         height: 100.0
     }));
 
-    tree.pointer_move(Point { x: 10.0, y: 10.0 });
+    tree.pointer_move(Pointer::MOUSE, Point { x: 10.0, y: 10.0 });
     assert!(
         hovered(&tree, root),
         "the root is the nearest node that can respond"
@@ -95,11 +95,19 @@ fn a_target_without_handlers_lets_its_ancestors_respond() {
         "hover follows the target chain, which starts at the target"
     );
 
-    tree.pointer_down(Point { x: 10.0, y: 10.0 }, PointerButton::Primary);
+    tree.pointer_down(
+        Pointer::MOUSE,
+        Point { x: 10.0, y: 10.0 },
+        PointerButton::Primary,
+    );
     assert!(pressed(&tree, root), "the press captures the ancestor");
     assert_eq!(presses.get(), 0, "the press is not released yet");
 
-    tree.pointer_up(Point { x: 10.0, y: 10.0 }, PointerButton::Primary);
+    tree.pointer_up(
+        Pointer::MOUSE,
+        Point { x: 10.0, y: 10.0 },
+        PointerButton::Primary,
+    );
     assert_eq!(presses.get(), 1);
     assert!(!pressed(&tree, root));
 }
@@ -126,14 +134,22 @@ fn a_press_with_no_target_is_outside_every_node() {
         height: 100.0
     }));
 
-    tree.pointer_down(Point { x: 75.0, y: 25.0 }, PointerButton::Primary);
+    tree.pointer_down(
+        Pointer::MOUSE,
+        Point { x: 75.0, y: 25.0 },
+        PointerButton::Primary,
+    );
     assert_eq!(
         closes.get(),
         1,
         "the press landed beyond the popup, on a node without handlers"
     );
 
-    tree.pointer_down(Point { x: 10.0, y: 10.0 }, PointerButton::Primary);
+    tree.pointer_down(
+        Pointer::MOUSE,
+        Point { x: 10.0, y: 10.0 },
+        PointerButton::Primary,
+    );
     assert_eq!(
         closes.get(),
         1,
@@ -152,10 +168,18 @@ fn releasing_a_capture_whose_node_is_removed_does_nothing() {
         height: 100.0
     }));
 
-    tree.pointer_down(Point { x: 10.0, y: 10.0 }, PointerButton::Primary);
+    tree.pointer_down(
+        Pointer::MOUSE,
+        Point { x: 10.0, y: 10.0 },
+        PointerButton::Primary,
+    );
     tree.remove(leaf);
-    tree.pointer_move(Point { x: 90.0, y: 90.0 });
-    tree.pointer_up(Point { x: 90.0, y: 90.0 }, PointerButton::Primary);
+    tree.pointer_move(Pointer::MOUSE, Point { x: 90.0, y: 90.0 });
+    tree.pointer_up(
+        Pointer::MOUSE,
+        Point { x: 90.0, y: 90.0 },
+        PointerButton::Primary,
+    );
     tree.pointer_left();
     tree.debug_assert_consistent();
 }
@@ -174,8 +198,16 @@ fn a_second_primary_down_clears_the_first_capture() {
         height: 100.0,
     }));
 
-    tree.pointer_down(Point { x: 10.0, y: 10.0 }, PointerButton::Primary);
-    tree.pointer_down(Point { x: 50.0, y: 10.0 }, PointerButton::Primary);
+    tree.pointer_down(
+        Pointer::MOUSE,
+        Point { x: 10.0, y: 10.0 },
+        PointerButton::Primary,
+    );
+    tree.pointer_down(
+        Pointer::MOUSE,
+        Point { x: 50.0, y: 10.0 },
+        PointerButton::Primary,
+    );
 
     assert!(!pressed(&tree, first), "the first capture was replaced");
     assert!(pressed(&tree, second));
@@ -214,18 +246,18 @@ fn drag_observers_follow_the_current_path_after_reparenting() {
     };
     tree.layout(size);
     let at = Point { x: 10.0, y: 10.0 };
-    tree.pointer_down(at, PointerButton::Primary);
+    tree.pointer_down(Pointer::MOUSE, at, PointerButton::Primary);
     tree.move_subtree(inner, root, 0);
     tree.move_subtree(outer, inner, 0);
     tree.move_subtree(leaf, outer, 0);
     tree.finish_kept_moves();
     tree.layout(size);
-    tree.pointer_move(at);
+    tree.pointer_move(Pointer::MOUSE, at);
     assert_eq!(*moves.borrow(), [outer, inner]);
 
     moves.borrow_mut().clear();
     tree.apply_layout(outer, |layout| layout.hidden = true);
     tree.layout(size);
-    tree.pointer_move(at);
+    tree.pointer_move(Pointer::MOUSE, at);
     assert_eq!(*moves.borrow(), [inner]);
 }

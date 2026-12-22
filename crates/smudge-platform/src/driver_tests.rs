@@ -13,7 +13,7 @@ use smudge_core::dropped_file::DroppedFile;
 use smudge_core::element::IntoElement;
 use smudge_core::geometry::{Color, PixelRect, Point, Size};
 use smudge_core::image::Image;
-use smudge_core::input::{InputEvent, PointerButton};
+use smudge_core::input::{InputEvent, Pointer, PointerButton, PointerId};
 use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
 use smudge_core::style::{pct, px};
 use smudge_core::theme::ColorValue;
@@ -50,9 +50,9 @@ fn click() -> BackendEvent {
     let position = Point { x: 5.0, y: 5.0 };
     let button = PointerButton::Primary;
     BackendEvent::Input(vec![
-        InputEvent::PointerMoved { position },
-        InputEvent::PointerDown { position, button },
-        InputEvent::PointerUp { position, button },
+        InputEvent::pointer_moved(position),
+        InputEvent::pointer_down(position, button),
+        InputEvent::pointer_up(position, button),
     ])
 }
 
@@ -237,11 +237,11 @@ fn a_press_ends_when_its_surface_goes_away() {
     system.create(&mut driver, 120, 80, 1.0);
     let position = Point { x: 5.0, y: 5.0 };
     let button = PointerButton::Primary;
-    let down = InputEvent::PointerDown { position, button };
+    let down = InputEvent::pointer_down(position, button);
     system.send(&mut driver, BackendEvent::Input(vec![down]));
     system.lose(&mut driver);
     system.create(&mut driver, 120, 80, 1.0);
-    let up = InputEvent::PointerUp { position, button };
+    let up = InputEvent::pointer_up(position, button);
     system.send(&mut driver, BackendEvent::Input(vec![up]));
     assert_eq!(count.get(), 0);
     system.send(&mut driver, click());
@@ -719,34 +719,40 @@ fn every_surface_shows_the_latest_title_and_icon() {
 
 #[test]
 fn the_pointer_and_dragged_files_leave_with_the_surface() {
-    let dragged = Rc::new(Cell::new(false));
-    let drags = Rc::clone(&dragged);
-    let build = move || {
-        let drags = Rc::clone(&drags);
-        panel()
-            .width(pct(100.0))
-            .height(pct(100.0))
-            .background(Color::rgb(30, 30, 200))
-            .hover(|style| style.background(Color::rgb(200, 30, 30)))
-            .on_file_hover(move |files| drags.set(files.is_some()))
-    };
-    let (mut system, mut driver) = started(build);
-    system.create(&mut driver, 40, 30, 1.0);
-    let position = Point { x: 5.0, y: 5.0 };
-    let files = vec![DroppedFile::from_path("notes.txt")];
-    system.send(
-        &mut driver,
-        BackendEvent::Input(vec![
-            InputEvent::PointerMoved { position },
-            InputEvent::FileHovered { files, position },
-        ]),
-    );
-    assert!(dragged.get());
-    assert_eq!(system.screen.pixels.borrow()[0], 0x00c8_1e1e);
-    system.lose(&mut driver);
-    assert!(!dragged.get());
-    system.create(&mut driver, 40, 30, 1.0);
-    assert_eq!(system.screen.pixels.borrow()[0], 0x001e_1ec8);
+    for pointer in [Pointer::MOUSE, Pointer::pen(PointerId(9))] {
+        let dragged = Rc::new(Cell::new(false));
+        let drags = Rc::clone(&dragged);
+        let build = move || {
+            let drags = Rc::clone(&drags);
+            panel()
+                .width(pct(100.0))
+                .height(pct(100.0))
+                .background(Color::rgb(30, 30, 200))
+                .hover(|style| style.background(Color::rgb(200, 30, 30)))
+                .on_file_hover(move |files| drags.set(files.is_some()))
+        };
+        let (mut system, mut driver) = started(build);
+        system.create(&mut driver, 40, 30, 1.0);
+        let position = Point { x: 5.0, y: 5.0 };
+        let files = vec![DroppedFile::from_path("notes.txt")];
+        system.send(
+            &mut driver,
+            BackendEvent::Input(vec![
+                InputEvent::PointerMoved { position, pointer },
+                InputEvent::PointerMoved {
+                    position,
+                    pointer: Pointer::touch(PointerId(1)),
+                },
+                InputEvent::FileHovered { files, position },
+            ]),
+        );
+        assert!(dragged.get());
+        assert_eq!(system.screen.pixels.borrow()[0], 0x00c8_1e1e);
+        system.lose(&mut driver);
+        assert!(!dragged.get());
+        system.create(&mut driver, 40, 30, 1.0);
+        assert_eq!(system.screen.pixels.borrow()[0], 0x001e_1ec8);
+    }
 }
 
 #[test]

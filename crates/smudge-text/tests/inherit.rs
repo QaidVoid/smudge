@@ -240,9 +240,7 @@ fn a_button_label_uses_the_buttons_color_on_every_spring_frame() {
             .expect("the button painted its label")
     };
     assert_eq!(shown(&mut app), RED);
-    app.handle_event(InputEvent::PointerMoved {
-        position: Point { x: 8.0, y: 8.0 },
-    });
+    app.handle_event(InputEvent::pointer_moved(Point { x: 8.0, y: 8.0 }));
     assert_eq!(shown(&mut app), button.get());
     let mut moving = 0;
     for _ in 0..90 {

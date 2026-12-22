@@ -1113,7 +1113,7 @@ fn a_widget_reports_its_own_state_and_the_element_overrides_it() {
 /// frames that settle it.
 fn wheel_at(app: &mut App, at: smudge_core::geometry::Point, down: f32) {
     use smudge_core::input::InputEvent;
-    app.handle_event(InputEvent::PointerMoved { position: at });
+    app.handle_event(InputEvent::pointer_moved(at));
     app.handle_event(InputEvent::Wheel {
         delta: smudge_core::geometry::Point { x: 0.0, y: down },
     });
@@ -2661,10 +2661,10 @@ fn a_window_binding_reconciles_its_widget_at_the_root_and_under_a_group() {
             app.set_color_scheme(Some(scheme));
             check(&mut app, scheme == ColorScheme::Light);
         }
-        app.handle_event(InputEvent::PointerDown {
-            position: Point { x: 5., y: 5. },
-            button: PointerButton::Primary,
-        });
+        app.handle_event(InputEvent::pointer_down(
+            Point { x: 5., y: 5. },
+            PointerButton::Primary,
+        ));
         check(&mut app, true);
         for focused in [false, true] {
             app.handle_event(InputEvent::WindowFocus(focused));

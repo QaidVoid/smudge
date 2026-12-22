@@ -80,7 +80,8 @@ fn main() -> Result<(), PlatformError> {
         move || {
             let (written, menu, shown) = (log.clone(), log.clone(), log.clone());
             let (start, pan, held) = (grab.clone(), offset.clone(), grab.clone());
-            let (fly, land, look) = (flying.clone(), flying.clone(), angles.clone());
+            let (fly, land, crash) = (flying.clone(), flying.clone(), flying.clone());
+            let look = angles.clone();
             let (where_, how) = (offset.clone(), angles.clone());
             let lock = flying.clone();
             let state = flying.clone();
@@ -135,6 +136,7 @@ fn main() -> Result<(), PlatformError> {
                                 land.set(false);
                             }
                         })
+                        .on_pointer_cancel(move || crash.set(false))
                         .on_pointer_motion(move |delta| {
                             look.update(|(heading, pitch)| {
                                 *heading += delta.x * 0.2;

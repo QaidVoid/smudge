@@ -17,13 +17,16 @@ use crate::animation::ClipCorners;
 use crate::dropped_file::DroppedFile;
 use crate::element::GestureOrder;
 use crate::geometry::{Corners, Point, Rect};
-use crate::input::{ButtonEvent, ClipboardAction, Drag, Handled, Key, KeyEvent, PointerButton};
+use crate::input::{
+    ButtonEvent, ClipboardAction, Drag, GestureEvent, Handled, Key, KeyEvent, Pointer,
+    PointerButton, PointerId,
+};
 use crate::reactive::{RwSignal, prelude::*};
 use crate::style::WritingDirection;
 
 use super::{
     ClipCauses, ClipFootprint, ClipRetest, Dirty, EarlyRelease, HoverClipRoots, HoverClipSample,
-    HoverResponseChanges, HoverRetarget, PointerPresence, WidgetId, WidgetTree,
+    HoverResponseChanges, HoverRetarget, PointerPresence, WidgetId, WidgetTree, touch,
 };
 
 pub(super) struct PendingPressHover {
@@ -355,6 +358,15 @@ pub(crate) enum ArrowNav {
     Linear,
 }
 
+/// How a node scrolls under a finger.
+pub(crate) struct PanHandlers {
+    /// Answers how far the node can still scroll, as the rectangle of the
+    /// steps it can take from where it is.
+    pub(crate) room: Box<dyn Fn() -> Rect>,
+    /// Scrolls the node by a step.
+    pub(crate) scroll: Box<dyn FnMut(Point)>,
+}
+
 /// Input and layout observers and fallback handlers that leave ordinary
 /// handlers in place.
 #[derive(Default)]
@@ -365,6 +377,12 @@ pub(crate) struct Watchers {
     pub(crate) keep_pointer_drag: bool,
     /// Clears state armed by a cancelled primary press.
     pub(crate) pointer_cancel: Option<Box<dyn FnMut()>>,
+    /// Scrolls the node under a finger, or leaves a drag to the ancestors.
+    pub(crate) pan: Option<PanHandlers>,
+    /// Runs when a finger rests on the node or a descendant.
+    pub(crate) long_press: Option<Box<dyn FnMut(Point)>>,
+    /// Runs through a pinch or a two-finger pan over the node.
+    pub(crate) gesture: Option<Box<dyn FnMut(GestureEvent)>>,
     /// Whether a descendant press can focus this node as a fallback.
     pub(crate) focus_on_descendant_press: bool,
     /// Observes a primary focus gesture from the previous focus chain.
@@ -421,10 +439,19 @@ pub(crate) struct DragState {
 /// as a drag, in logical pixels.
 const DRAG_SLOP: f32 = 4.0;
 
-fn past_drag_slop(start: Point, end: Point) -> bool {
+pub(super) fn past_slop(start: Point, end: Point, slop: f32) -> bool {
     let dx = end.x - start.x;
     let dy = end.y - start.y;
-    dx * dx + dy * dy >= DRAG_SLOP * DRAG_SLOP
+    dx * dx + dy * dy >= slop * slop
+}
+
+/// The node that took the press of a button and hears its release.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct ButtonHolder {
+    /// The pointer whose button it is, as it was at the press.
+    pointer: Pointer,
+    button: PointerButton,
+    node: WidgetId,
 }
 
 /// What a drag-over delivery runs.
@@ -527,8 +554,23 @@ impl Handlers {
 }
 
 impl WidgetTree {
+    /// Returns whether a pointer that hovers is inside the window, which a
+    /// finger does not.
     pub(super) fn pointer_inside(&self) -> bool {
+        self.pointer_reported() && !self.touch.pressing()
+    }
+
+    fn pointer_reported(&self) -> bool {
         self.pointer_presence == PointerPresence::Inside
+    }
+
+    fn past_drag_slop(&self, start: Point, end: Point) -> bool {
+        let slop = if self.touch.pressing() {
+            touch::SLOP
+        } else {
+            DRAG_SLOP
+        };
+        past_slop(start, end, slop)
     }
 
     /// Returns whether a held press or a drag in the air pins the pointer:
@@ -547,11 +589,11 @@ impl WidgetTree {
     /// even when the pointer returns over the captured node. Without a press,
     /// the hovered chain becomes the new target and its ancestors, and the
     /// node under the pointer hears its `on_pointer_move`.
-    pub(crate) fn pointer_move(&mut self, position: Point) {
+    pub(crate) fn pointer_move(&mut self, pointer: Pointer, position: Point) {
         self.pointer = position;
         self.pointer_presence = PointerPresence::Inside;
         self.acknowledge_painted_clip_footprints();
-        self.run_button_moves(position);
+        self.run_button_moves(pointer, position);
         if self.drag.is_some() {
             self.deliver_drag_over();
         }
@@ -575,7 +617,7 @@ impl WidgetTree {
             }
             return;
         }
-        if self.holds_pointer() {
+        if self.holds_pointer() || self.touch.pressing() {
             return;
         }
         self.pending_press_hover = None;
@@ -593,7 +635,7 @@ impl WidgetTree {
         }
     }
 
-    /// Routes a pointer down at `position`.
+    /// Routes a press of `pointer` at `position`.
     ///
     /// A primary press makes the node under the pointer the target, runs its
     /// `on_pointer_down` with the position, sets its pressed bit and captures
@@ -614,8 +656,20 @@ impl WidgetTree {
     /// handlers from the deepest node under the pointer up, deepest first, and the first that
     /// takes it hears the button's moves and release. A secondary press that
     /// no button handler took asks the chain for its context menu.
-    pub(crate) fn pointer_down(&mut self, position: Point, button: PointerButton) {
+    ///
+    /// While another pointer holds the primary press, a press of any other
+    /// button leaves the pointer where that one has it.
+    pub(crate) fn pointer_down(
+        &mut self,
+        pointer: Pointer,
+        position: Point,
+        button: PointerButton,
+    ) {
         let order = GestureOrder::now();
+        let held = self
+            .touch
+            .held_by_another(pointer.id)
+            .then_some((self.pointer, self.pointer_presence));
         self.pointer = position;
         self.pointer_presence = PointerPresence::Inside;
         self.acknowledge_painted_clip_footprints();
@@ -632,11 +686,12 @@ impl WidgetTree {
         }
         let target = self.target(position);
         self.run_press_watchers(self.hit_any(position, true));
-        let wait_for_hover = self.hover_event_waits_for_layout();
+        let touching = self.touch.pressing();
+        let wait_for_hover = !touching && self.hover_event_waits_for_layout();
         let pending_hover = (wait_for_hover && button == PointerButton::Primary)
             .then(|| self.freeze_press_hover(position));
         if !was_held || button == PointerButton::Primary {
-            if !wait_for_hover {
+            if !wait_for_hover && !touching {
                 let pick = self.hover_pick_for_event(position, was_held);
                 self.set_pointer_event_hover(pick, was_held, None);
             }
@@ -646,13 +701,18 @@ impl WidgetTree {
         // deepest node under the pointer, so a node with only those takes
         // no primary press from a pressable node around it.
         let deepest = self.hit_any(position, false);
-        let taken = self.run_button_down(deepest, button, position);
+        let taken = self.run_button_down(deepest, pointer, button, position);
         if button == PointerButton::Secondary && !taken {
             self.run_context_menu(deepest, position);
         }
         if button != PointerButton::Primary {
+            if let Some((position, presence)) = held {
+                self.pointer = position;
+                self.pointer_presence = presence;
+            }
             return;
         }
+        self.touch.set_presser(Some(pointer.id));
         self.early_release = EarlyRelease::None;
         let target = target.filter(|&id| self.is_present(id));
         // A press outside the active focus trap is not a focus gesture: the
@@ -732,7 +792,7 @@ impl WidgetTree {
         }
     }
 
-    /// Routes a pointer up at `position`.
+    /// Routes a release of `pointer` at `position`.
     ///
     /// The node that took the button's press through its button handlers
     /// hears the release first, wherever the pointer is. Releasing the
@@ -748,11 +808,12 @@ impl WidgetTree {
     /// `on_pointer_up` unless the press was already cancelled by a drag claim
     /// or by [`WidgetTree::release_press`]. After the pointer leaves, a
     /// release at its last reported position does not count as reentry.
-    pub(crate) fn pointer_up(&mut self, position: Point, button: PointerButton) {
-        self.run_button_up(button, position);
+    pub(crate) fn pointer_up(&mut self, pointer: Pointer, position: Point, button: PointerButton) {
+        self.run_button_up(pointer, button, position);
         if button != PointerButton::Primary {
             return;
         }
+        self.touch.set_presser(None);
         self.pending_press_hover = None;
         let was_held = self.holds_pointer();
         if self.early_release != EarlyRelease::Cancelled || was_held {
@@ -780,12 +841,15 @@ impl WidgetTree {
         if self.pointer_presence == PointerPresence::Unreported {
             self.pointer_presence = PointerPresence::Inside;
         }
-        let pick = if self.pointer_inside() {
+        let mut pick = if self.pointer_reported() {
             self.hover_pick(position)
         } else {
             HoverPick::default()
         };
         let hovered = pick.target;
+        if self.touch.pressing() {
+            pick = HoverPick::default();
+        }
         let Some(captured) = captured else {
             self.reconcile_hover_after_hold(pick);
             if early != EarlyRelease::None {
@@ -808,7 +872,9 @@ impl WidgetTree {
         // The release counts over the captured node by the hover target, which
         // passes over disabled content, so a press is not lost to a disabled
         // control inside the node it started on.
-        if hovered.is_some_and(|hovered| self.chain(Some(hovered)).contains(&captured)) {
+        if !self.touch.spent()
+            && hovered.is_some_and(|hovered| self.chain(Some(hovered)).contains(&captured))
+        {
             self.run_press(captured);
         }
         self.run_pointer_up(captured, position);
@@ -873,14 +939,13 @@ impl WidgetTree {
     /// at the pointer, while the nodes still live, and drops the pointer
     /// locks they asked for.
     pub(crate) fn end_holds_of(&mut self, removed: &[WidgetId]) {
-        let held: Vec<PointerButton> = self
+        while let Some(at) = self
             .button_holders
             .iter()
-            .filter(|(_, id)| removed.contains(id))
-            .map(|(button, _)| *button)
-            .collect();
-        for button in held {
-            self.run_button_up(button, self.pointer);
+            .position(|holder| removed.contains(&holder.node))
+        {
+            let holder = self.button_holders[at];
+            self.run_button_up(holder.pointer, holder.button, self.pointer);
         }
         self.pointer_locks.retain(|(id, _)| !removed.contains(id));
     }
@@ -919,38 +984,71 @@ impl WidgetTree {
     /// because the window system may refuse the gesture it was released
     /// for.
     pub(crate) fn release_press(&mut self) {
-        let held_hover = self.holds_pointer();
-        if held_hover
-            || self.drag.is_some()
-            || self
-                .button_holders
-                .iter()
-                .any(|(button, _)| *button == PointerButton::Primary)
-        {
-            self.early_release = EarlyRelease::Cancelled;
-        }
-        self.drag_left();
-        self.end_drag();
-        // A drag in the air ends with the press that held it, and its
-        // source hears that nothing took the payload.
-        if let Some(drag) = self.dnd.take()
-            && drag.payload.is_some()
-        {
-            if let Some(old) = drag.target {
-                self.set_bit(old, Interaction::DROP, false);
+        self.drop_contacts();
+        self.end_press(None);
+    }
+
+    /// Ends what the pointer `cancelled` holds, whose nodes hear only the
+    /// cancellation, or for [`WidgetTree::release_press`] what any pointer
+    /// holds.
+    pub(super) fn end_press(&mut self, cancelled: Option<PointerId>) {
+        let ends_press = cancelled.is_none_or(|id| self.touch.presser() == Some(id));
+        let held_hover = ends_press && self.holds_pointer();
+        if ends_press {
+            self.touch.set_presser(None);
+            if held_hover
+                || self.drag.is_some()
+                || self
+                    .button_holders
+                    .iter()
+                    .any(|holder| holder.button == PointerButton::Primary)
+            {
+                self.early_release = EarlyRelease::Cancelled;
             }
-            self.close_preview(drag.source);
-            self.run_drag_end(drag.source, false);
+            self.drag_left();
+            self.end_drag();
+            // A drag in the air ends with the press that held it, and its
+            // source hears that nothing took the payload.
+            if let Some(drag) = self.dnd.take()
+                && drag.payload.is_some()
+            {
+                if let Some(old) = drag.target {
+                    self.set_bit(old, Interaction::DROP, false);
+                }
+                self.close_preview(drag.source);
+                self.run_drag_end(drag.source, false);
+            }
         }
-        let buttons = self
-            .button_holders
-            .iter()
-            .map(|(held, _)| *held)
-            .collect::<Vec<_>>();
-        for button in buttons {
-            self.run_button_up(button, self.pointer);
+        let mut next = 0;
+        while let Some(&holder) = self.button_holders.get(next) {
+            if cancelled.is_none() {
+                self.run_button_up(holder.pointer, holder.button, self.pointer);
+            } else if cancelled != Some(holder.pointer.id) {
+                next += 1;
+            } else {
+                self.button_holders.remove(next);
+                let captured = ends_press && self.pressed == Some(holder.node);
+                if !captured
+                    && !self.button_holders.iter().any(|other| {
+                        cancelled == Some(other.pointer.id) && other.node == holder.node
+                    })
+                {
+                    self.run_pointer_cancel(holder.node);
+                }
+            }
         }
-        self.cancel_capture(self.pointer);
+        if !ends_press {
+            return;
+        }
+        if cancelled.is_none() {
+            self.cancel_capture(self.pointer);
+        } else {
+            self.pending_press_hover = None;
+            if let Some(id) = self.pressed.take() {
+                self.set_bit(id, Interaction::PRESSED, false);
+                self.run_pointer_cancel(id);
+            }
+        }
         if held_hover || self.hover_membership_dirty {
             self.hover_retarget = HoverRetarget::Pointer;
             self.clear_disabled_hover_membership();
@@ -1005,6 +1103,7 @@ impl WidgetTree {
             return;
         };
         let order = GestureOrder::now();
+        self.catch_fling(Some(target));
         let delta = if self.modifiers.shift && delta.x == 0.0 {
             Point { x: delta.y, y: 0.0 }
         } else {
@@ -1051,6 +1150,7 @@ impl WidgetTree {
                 && !self.holds_pointer())
             || self.reveal_focus
             || self.has_reveal_request()
+            || self.has_fresh_fling()
             || !self.paint_queue.is_empty()
             || !self.pending_damage.is_empty()
     }
@@ -1255,7 +1355,7 @@ impl WidgetTree {
     /// it. When that ancestor is disabled, the press
     /// lands nowhere: a disabled control swallows presses on its content
     /// rather than passing them to the nodes around it.
-    fn target(&self, position: Point) -> Option<WidgetId> {
+    pub(super) fn target(&self, position: Point) -> Option<WidgetId> {
         let id = self.press_landing(self.hit_any(position, false), position)?;
         let disabled = self.nodes.get(id)?.interaction.has(Interaction::DISABLED);
         (!disabled).then_some(id)
@@ -2731,7 +2831,7 @@ impl WidgetTree {
     /// Returns `position`, in window coordinates, relative to the top left of
     /// the rectangle of `id`, which is where the node's pointer handlers
     /// measure from. A stale id leaves it as it is.
-    fn local_position(&self, id: WidgetId, position: Point) -> Point {
+    pub(super) fn local_position(&self, id: WidgetId, position: Point) -> Point {
         let origin = self
             .nodes
             .get(id)
@@ -2875,7 +2975,7 @@ impl WidgetTree {
             return;
         };
         let mut may_claim = drag.claim_pending
-            && past_drag_slop(drag.began_at, position)
+            && self.past_drag_slop(drag.began_at, position)
             && !self.pressed.is_some_and(|id| {
                 self.nodes
                     .get(id)
@@ -2883,10 +2983,10 @@ impl WidgetTree {
                     .is_some_and(|watchers| watchers.keep_pointer_drag)
             })
             && self.dnd.as_ref().is_none_or(|drag| drag.payload.is_none())
-            && !self
-                .button_holders
-                .iter()
-                .any(|(button, _)| *button == PointerButton::Primary);
+            && !self.button_holders.iter().any(|holder| {
+                holder.button == PointerButton::Primary
+                    && Some(holder.pointer.id) == self.touch.presser()
+            });
         let began_at = drag.began_at;
         let mut taken = false;
         for &id in observers {
@@ -3125,7 +3225,7 @@ impl WidgetTree {
         let payload = match drag.payload.clone() {
             Some(payload) => payload,
             None => {
-                if !past_drag_slop(drag.began_at, position) {
+                if !self.past_drag_slop(drag.began_at, position) {
                     self.dnd = Some(drag);
                     return;
                 }
@@ -3275,8 +3375,8 @@ impl WidgetTree {
         }) {
             self.pointer_presence = PointerPresence::Outside;
         }
-        let target = self
-            .pointer_inside()
+        let inside = self.pointer_reported();
+        let target = inside
             .then(|| self.drop_target_at(position, &payload))
             .flatten();
         let source_eligible = drag.target.is_none() || self.can_receive_input(drag.source);
@@ -3290,7 +3390,7 @@ impl WidgetTree {
                 self.run_drop(id, payload, local);
                 true
             }
-            None if source_eligible && self.pointer_inside() => {
+            None if source_eligible && inside => {
                 self.run_drag_miss(drag.source, position);
                 false
             }
@@ -3639,20 +3739,27 @@ impl WidgetTree {
 
     /// A withdrawn control may still hold a drag that only its release
     /// handler can end. An explicit cancellation handler replaces that fallback.
-    fn notify_pointer_cancel(&mut self, id: WidgetId, position: Point) {
+    pub(super) fn notify_pointer_cancel(&mut self, id: WidgetId, position: Point) {
+        if !self.run_pointer_cancel(id) {
+            self.run_pointer_up(id, position);
+        }
+    }
+
+    /// Runs `on_pointer_cancel` of the node and returns whether it has one.
+    fn run_pointer_cancel(&mut self, id: WidgetId) -> bool {
         let Some(owner) = self.owner(id).cloned() else {
-            return;
+            return true;
         };
-        if let Some(handler) = self
+        let handler = self
             .nodes
             .get_mut(id)
             .and_then(|node| node.handlers.watchers.as_mut())
-            .and_then(|w| w.pointer_cancel.as_mut())
-        {
+            .and_then(|w| w.pointer_cancel.as_mut());
+        let heard = handler.is_some();
+        if let Some(handler) = handler {
             owner.with(handler);
-        } else {
-            self.run_pointer_up(id, position);
         }
+        heard
     }
 
     /// A saved target must still be present. Only its own disabled state
@@ -3662,34 +3769,42 @@ impl WidgetTree {
     }
 
     /// Checks the node itself on a path already visited by hit testing.
-    fn enabled_hit(&self, id: WidgetId) -> bool {
+    pub(super) fn enabled_hit(&self, id: WidgetId) -> bool {
         self.nodes
             .get(id)
             .is_some_and(|node| !node.interaction.has(Interaction::DISABLED) && !node.withdrawn())
     }
 
-    /// Builds the button event a node hears for `button` with the pointer
-    /// at `position`.
-    fn button_event(&self, id: WidgetId, button: PointerButton, position: Point) -> ButtonEvent {
+    /// Builds the button event a node hears for `button` of `pointer` at
+    /// `position`.
+    fn button_event(
+        &self,
+        id: WidgetId,
+        pointer: Pointer,
+        button: PointerButton,
+        position: Point,
+    ) -> ButtonEvent {
         ButtonEvent {
             button,
             position: self.local_position(id, position),
             modifiers: self.modifiers,
+            pointer,
         }
     }
 
-    /// Offers a press of `button` at `position` to the button handlers of
-    /// `target`'s chain, deepest first, and returns whether one took it. The
-    /// node that took it holds the button until its release, in place of
+    /// Offers a press of `button` of `pointer` at `position` to the button
+    /// handlers of `target`'s chain, deepest first, and returns whether one
+    /// took it. The node that took it holds the button until its release, in place of
     /// any node that held it before, and the node it replaced hears the
     /// release at once, because the release of its own press never arrives.
     fn run_button_down(
         &mut self,
         target: Option<WidgetId>,
+        pointer: Pointer,
         button: PointerButton,
         position: Point,
     ) -> bool {
-        self.run_button_up(button, position);
+        self.run_button_up(pointer, button, position);
         for id in self.chain(target) {
             if !self.enabled_hit(id) {
                 continue;
@@ -3697,7 +3812,7 @@ impl WidgetTree {
             let Some(owner) = self.owner(id).cloned() else {
                 continue;
             };
-            let event = self.button_event(id, button, position);
+            let event = self.button_event(id, pointer, button, position);
             let mut handled = Handled::No;
             owner.with(|| {
                 if let Some(on_button_down) = self
@@ -3709,24 +3824,32 @@ impl WidgetTree {
                 }
             });
             if handled == Handled::Yes {
-                self.button_holders.push((button, id));
+                self.button_holders.push(ButtonHolder {
+                    pointer,
+                    button,
+                    node: id,
+                });
                 return true;
             }
         }
         false
     }
 
-    /// Runs `on_button_move` of every node that holds a button, with the
-    /// pointer at `position`.
-    fn run_button_moves(&mut self, position: Point) {
-        for (button, id) in self.button_holders.clone() {
-            if !self.can_receive_input(id) {
+    /// Runs `on_button_move` of every node that holds a button of `pointer`,
+    /// which is at `position`.
+    pub(super) fn run_button_moves(&mut self, pointer: Pointer, position: Point) {
+        for at in 0..self.button_holders.len() {
+            let Some(&holder) = self.button_holders.get(at) else {
+                return;
+            };
+            let (button, id) = (holder.button, holder.node);
+            if holder.pointer.id != pointer.id || !self.can_receive_input(id) {
                 continue;
             }
             let Some(owner) = self.owner(id).cloned() else {
                 continue;
             };
-            let event = self.button_event(id, button, position);
+            let event = self.button_event(id, pointer, button, position);
             owner.with(|| {
                 if let Some(on_button_move) = self
                     .nodes
@@ -3739,23 +3862,28 @@ impl WidgetTree {
         }
     }
 
-    /// Ends the hold on `button`: the node that took its press hears the
-    /// release at `position`.
-    fn run_button_up(&mut self, button: PointerButton, position: Point) {
+    /// Ends the hold on `button` of `pointer`: the node that took its press
+    /// hears the release at `position`.
+    pub(super) fn run_button_up(
+        &mut self,
+        pointer: Pointer,
+        button: PointerButton,
+        position: Point,
+    ) {
         let Some(at) = self
             .button_holders
             .iter()
-            .position(|(held, _)| *held == button)
+            .position(|holder| holder.pointer.id == pointer.id && holder.button == button)
         else {
             return;
         };
         // A holder that became disabled or hidden while the button was held
         // still hears its release, so it lets go of what it holds.
-        let (_, id) = self.button_holders.remove(at);
+        let id = self.button_holders.remove(at).node;
         let Some(owner) = self.owner(id).cloned() else {
             return;
         };
-        let event = self.button_event(id, button, position);
+        let event = self.button_event(id, pointer, button, position);
         owner.with(|| {
             if let Some(on_button_up) = self
                 .nodes
@@ -3770,7 +3898,7 @@ impl WidgetTree {
     /// Runs the context menu handler of the nearest node in `start`'s chain
     /// that has one, with `position` relative to that node, and returns
     /// whether a node heard it.
-    fn run_context_menu(&mut self, start: Option<WidgetId>, position: Point) -> bool {
+    pub(super) fn run_context_menu(&mut self, start: Option<WidgetId>, position: Point) -> bool {
         let Some(id) = self.chain(start).into_iter().find(|&id| {
             self.enabled_hit(id)
                 && self

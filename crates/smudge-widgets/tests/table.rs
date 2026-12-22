@@ -352,10 +352,7 @@ fn dragging_the_rtl_inline_end_left_widens_the_correct_column() {
         y: edge.y,
     };
     harness.move_to(edge);
-    harness.event(InputEvent::PointerDown {
-        position: edge,
-        button: PointerButton::Primary,
-    });
+    harness.event(InputEvent::pointer_down(edge, PointerButton::Primary));
     harness.move_to(outward);
     harness.frame();
     let intermediate = first_role(&mut harness, Role::ColumnHeader).bounds;
@@ -365,10 +362,7 @@ fn dragging_the_rtl_inline_end_left_widens_the_correct_column() {
         ..outward
     };
     harness.move_to(farther);
-    harness.event(InputEvent::PointerUp {
-        position: farther,
-        button: PointerButton::Primary,
-    });
+    harness.event(InputEvent::pointer_up(farther, PointerButton::Primary));
     harness.settle();
     let after = first_role(&mut harness, Role::ColumnHeader).bounds;
     assert_eq!(
@@ -392,10 +386,7 @@ fn wheel_before_a_frame_does_not_change_a_captured_resize_delta() {
         y: (before.y0 + before.y1) / 2.0,
     };
     harness.move_to(edge);
-    harness.event(InputEvent::PointerDown {
-        position: edge,
-        button: PointerButton::Primary,
-    });
+    harness.event(InputEvent::pointer_down(edge, PointerButton::Primary));
     harness.move_to(Point { y: 100.0, ..edge });
     wheel(&mut harness, 45.0, 0.0);
     let moved = Point {
@@ -403,10 +394,7 @@ fn wheel_before_a_frame_does_not_change_a_captured_resize_delta() {
         y: 100.0,
     };
     harness.move_to(moved);
-    harness.event(InputEvent::PointerUp {
-        position: moved,
-        button: PointerButton::Primary,
-    });
+    harness.event(InputEvent::pointer_up(moved, PointerButton::Primary));
     harness.settle();
     let after = first_role(&mut harness, Role::ColumnHeader).bounds;
     assert_eq!(after.x0, before.x0 - 45.0, "the wheel scrolled the header");

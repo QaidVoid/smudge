@@ -90,27 +90,15 @@ fn pressing_moving_off_and_releasing_does_not_press() {
 
     let inside = Point { x: 10.0, y: 5.0 };
     let outside = Point { x: 80.0, y: 50.0 };
-    harness.event(InputEvent::PointerDown {
-        position: inside,
-        button: PointerButton::Primary,
-    });
+    harness.event(InputEvent::pointer_down(inside, PointerButton::Primary));
     harness.move_to(outside);
-    harness.event(InputEvent::PointerUp {
-        position: outside,
-        button: PointerButton::Primary,
-    });
+    harness.event(InputEvent::pointer_up(outside, PointerButton::Primary));
     assert_eq!(presses.get(), 0, "the release happened off the panel");
 
-    harness.event(InputEvent::PointerDown {
-        position: inside,
-        button: PointerButton::Primary,
-    });
+    harness.event(InputEvent::pointer_down(inside, PointerButton::Primary));
     harness.move_to(outside);
     harness.move_to(inside);
-    harness.event(InputEvent::PointerUp {
-        position: inside,
-        button: PointerButton::Primary,
-    });
+    harness.event(InputEvent::pointer_up(inside, PointerButton::Primary));
     assert_eq!(
         presses.get(),
         1,
@@ -272,10 +260,7 @@ fn moves_during_a_held_press_stay_with_the_captured_node() {
     harness.move_to(inside);
     assert_eq!(*log.borrow(), [("panel", true)]);
 
-    harness.event(InputEvent::PointerDown {
-        position: inside,
-        button: PointerButton::Primary,
-    });
+    harness.event(InputEvent::pointer_down(inside, PointerButton::Primary));
     harness.move_to(outside);
     assert_eq!(
         *log.borrow(),
@@ -283,10 +268,7 @@ fn moves_during_a_held_press_stay_with_the_captured_node() {
         "the captured node keeps the pointer while the press is held"
     );
 
-    harness.event(InputEvent::PointerUp {
-        position: outside,
-        button: PointerButton::Primary,
-    });
+    harness.event(InputEvent::pointer_up(outside, PointerButton::Primary));
     assert_eq!(
         *log.borrow(),
         [("panel", true), ("panel", false)],
@@ -358,14 +340,8 @@ fn another_button_during_a_held_press_keeps_the_capture() {
     let inside = Point { x: 10.0, y: 5.0 };
     let outside = Point { x: 80.0, y: 50.0 };
     harness.move_to(inside);
-    harness.event(InputEvent::PointerDown {
-        position: inside,
-        button: PointerButton::Primary,
-    });
-    harness.event(InputEvent::PointerDown {
-        position: outside,
-        button: PointerButton::Secondary,
-    });
+    harness.event(InputEvent::pointer_down(inside, PointerButton::Primary));
+    harness.event(InputEvent::pointer_down(outside, PointerButton::Secondary));
 
     assert_eq!(
         *log.borrow(),
@@ -1542,7 +1518,7 @@ fn check_reentering_capture_with_a_disabled_animating_clip(press: bool) {
     let corner = Point { x: 1.0, y: 1.0 };
     harness.frame();
     harness.button_down(corner);
-    harness.event(InputEvent::PointerLeft);
+    harness.event(InputEvent::pointer_left());
     disable.set(true);
     harness.frame();
     assert_eq!(*child.borrow(), [("child", true), ("child", false)]);
@@ -3901,7 +3877,7 @@ fn check_release_after_pointer_left(cancel: bool, frame_first: bool) {
     if cancel {
         harness.app().release_press();
     }
-    harness.event(InputEvent::PointerLeft);
+    harness.event(InputEvent::pointer_left());
     if frame_first {
         harness.frame();
     }
@@ -3947,7 +3923,7 @@ fn a_hover_only_hold_ends_outside_without_inventing_reentry() {
     assert_eq!(*child.borrow(), [("child", true)]);
 
     harness.move_to(last_inside);
-    harness.event(InputEvent::PointerLeft);
+    harness.event(InputEvent::pointer_left());
     harness.frame();
     harness.button_up(last_inside);
     harness.frame();
@@ -3981,7 +3957,7 @@ fn a_standalone_up_preserves_the_last_pointer_leave_until_reentry() {
     assert_eq!(*hovered.borrow(), [("target", true)]);
     assert_eq!(*releases.borrow(), [spot]);
 
-    harness.event(InputEvent::PointerLeft);
+    harness.event(InputEvent::pointer_left());
     harness.button_up(spot);
     harness.frame();
     assert_eq!(*hovered.borrow(), [("target", true), ("target", false)]);
@@ -4142,7 +4118,7 @@ fn release_after_leaf_removal_and_pointer_left_does_not_reenter_the_parent() {
     harness.frame();
     assert!(parent.borrow().is_empty());
 
-    harness.event(InputEvent::PointerLeft);
+    harness.event(InputEvent::pointer_left());
     show_child.set(false);
     harness.frame();
     assert!(parent.borrow().is_empty());
@@ -4213,14 +4189,14 @@ fn a_press_released_over_a_disabled_control_inside_the_node_still_presses_it() {
     });
     harness.frame();
 
-    harness.event(InputEvent::PointerDown {
-        position: Point { x: 50.0, y: 35.0 },
-        button: PointerButton::Primary,
-    });
-    harness.event(InputEvent::PointerUp {
-        position: Point { x: 5.0, y: 5.0 },
-        button: PointerButton::Primary,
-    });
+    harness.event(InputEvent::pointer_down(
+        Point { x: 50.0, y: 35.0 },
+        PointerButton::Primary,
+    ));
+    harness.event(InputEvent::pointer_up(
+        Point { x: 5.0, y: 5.0 },
+        PointerButton::Primary,
+    ));
 
     assert_eq!(
         presses.get(),
@@ -4245,16 +4221,16 @@ fn a_node_disabled_during_its_press_does_not_run_on_press() {
     });
     harness.frame();
 
-    harness.event(InputEvent::PointerDown {
-        position: Point { x: 50.0, y: 35.0 },
-        button: PointerButton::Primary,
-    });
+    harness.event(InputEvent::pointer_down(
+        Point { x: 50.0, y: 35.0 },
+        PointerButton::Primary,
+    ));
     set_disabled.set(true);
     harness.frame();
-    harness.event(InputEvent::PointerUp {
-        position: Point { x: 10.0, y: 10.0 },
-        button: PointerButton::Primary,
-    });
+    harness.event(InputEvent::pointer_up(
+        Point { x: 10.0, y: 10.0 },
+        PointerButton::Primary,
+    ));
 
     assert_eq!(
         presses.get(),
@@ -4342,7 +4318,7 @@ fn a_drag_sends_every_move_and_the_release_to_the_pressed_node() {
     let outside = Point { x: 90.0, y: 50.0 };
     harness.button_down(inside);
     harness.move_to(beside);
-    harness.event(InputEvent::PointerLeft);
+    harness.event(InputEvent::pointer_left());
     harness.move_to(outside);
     harness.button_up(outside);
     assert_eq!(
@@ -4848,7 +4824,7 @@ fn a_press_taken_away_or_a_pointer_left_runs_the_leave_of_the_drag_it_ends() {
         "a press the window takes away runs the leave of the hover it held"
     );
     harness.button_down(spot);
-    harness.event(InputEvent::PointerLeft);
+    harness.event(InputEvent::pointer_left());
     assert_eq!(
         leaves.borrow().as_slice(),
         ["first", "first", "first", "first"],
@@ -5089,7 +5065,7 @@ fn content_moving_under_a_pointer_outside_the_window_delivers_no_drag_over() {
         [("second", Point { x: 10.0, y: 5.0 })],
         "the press reaches the row under the pointer"
     );
-    harness.event(InputEvent::PointerLeft);
+    harness.event(InputEvent::pointer_left());
     gap.set(20.0);
     harness.frame();
 
@@ -10304,10 +10280,7 @@ fn check_inline_release_reconciles_final_padding(
         harness.move_to(corner);
     }
     if secondary_after {
-        harness.event(InputEvent::PointerDown {
-            position: corner,
-            button: PointerButton::Secondary,
-        });
+        harness.event(InputEvent::pointer_down(corner, PointerButton::Secondary));
     }
     assert!(harness.frame().layout_ran);
     assert!(bridge.borrow().is_empty());
@@ -11465,10 +11438,10 @@ fn a_blocked_primary_down_does_not_displace_a_later_unheld_button() {
     assert_eq!(*old.borrow(), [("old", true)]);
     harness.button_up(first);
     harness.button_down(Point { x: 5.0, y: 45.0 });
-    harness.event(InputEvent::PointerDown {
-        position: Point { x: 5.0, y: 75.0 },
-        button: PointerButton::Secondary,
-    });
+    harness.event(InputEvent::pointer_down(
+        Point { x: 5.0, y: 75.0 },
+        PointerButton::Secondary,
+    ));
     harness.frame();
     assert_eq!(*old.borrow(), [("old", true), ("old", false)]);
     assert!(blocked.borrow().is_empty());
@@ -13315,10 +13288,10 @@ fn a_pointer_down_rechecks_a_target_whose_ancestor_hover_just_hid_it() {
         )
     });
     harness.frame();
-    harness.event(InputEvent::PointerDown {
-        position: Point { x: 10.0, y: 10.0 },
-        button: PointerButton::Primary,
-    });
+    harness.event(InputEvent::pointer_down(
+        Point { x: 10.0, y: 10.0 },
+        PointerButton::Primary,
+    ));
     assert_eq!(downs.get(), 0);
     assert_eq!(harness.app().focused(), None);
 }
@@ -13560,4 +13533,29 @@ fn check_popup_after_host_leave(frame_while_hidden: bool) {
     harness.move_to(Point { x: 80.0, y: 80.0 });
     harness.settle();
     assert_eq!(*popup.borrow(), [("popup", true), ("popup", false)]);
+}
+
+#[test]
+fn only_the_primary_release_ends_a_press_that_another_button_joined() {
+    let (presses, on_press) = press_counter();
+    let mut harness = Harness::new(100.0, 60.0, 1.0, move || {
+        scene(
+            panel()
+                .width(px(40.0))
+                .height(px(20.0))
+                .on_press(on_press)
+                .on_button_down(|_| Handled::Yes),
+        )
+    });
+    harness.frame();
+    let at = Point { x: 10.0, y: 5.0 };
+    let (primary, secondary) = (PointerButton::Primary, PointerButton::Secondary);
+
+    harness.event(InputEvent::pointer_down(at, primary));
+    harness.event(InputEvent::pointer_down(at, secondary));
+    harness.event(InputEvent::pointer_up(at, secondary));
+    assert_eq!(presses.get(), 0, "the primary button is still held");
+    harness.event(InputEvent::pointer_down(at, secondary));
+    harness.event(InputEvent::pointer_up(at, primary));
+    assert_eq!(presses.get(), 1, "the secondary button is still held");
 }

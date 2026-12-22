@@ -1122,6 +1122,12 @@ impl FieldDrag {
         }
     }
 
+    /// Puts the hold down without a click.
+    fn cancel(&self) {
+        self.dragging.set(false);
+        self.hold.release();
+    }
+
     /// Puts a drag down that ended without reaching the field, as when the
     /// window lost the focus while the button was held. A hold a press has
     /// just taken stays, because the end belongs to the drag it replaces.
@@ -1267,11 +1273,12 @@ impl IntoElement for NumberField {
                 Rc::clone(&drag),
                 Rc::clone(&drag),
             );
-            let step_drag = Rc::clone(&drag);
+            let (step_drag, cancelled_drag) = (Rc::clone(&drag), Rc::clone(&drag));
             surface = surface
                 .on_button_down(move |event| press_drag.press(&event))
                 .on_button_move(move |event| move_drag.drag(event.position, event.modifiers.shift))
                 .on_button_up(move |_| up_drag.release())
+                .on_pointer_cancel(move || cancelled_drag.cancel())
                 .on_drag(move |step| match step {
                     Drag::Moved(_) if step_drag.dragging.get() => Handled::Yes,
                     Drag::Ended => {

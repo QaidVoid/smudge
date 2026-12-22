@@ -268,11 +268,14 @@ fn click_latency_includes_all_three_events_but_not_clearing_the_field() {
             || synthetic_time(epoch, &time),
             |app, event| {
                 let cost = match (&event, dispatched) {
-                    (InputEvent::PointerMoved { position }, 0) if *position == FIELD_POINT => 13,
+                    (InputEvent::PointerMoved { position, .. }, 0) if *position == FIELD_POINT => {
+                        13
+                    }
                     (
                         InputEvent::PointerDown {
                             position,
                             button: PointerButton::Primary,
+                            ..
                         },
                         1,
                     ) if *position == FIELD_POINT => 17,
@@ -280,6 +283,7 @@ fn click_latency_includes_all_three_events_but_not_clearing_the_field() {
                         InputEvent::PointerUp {
                             position,
                             button: PointerButton::Primary,
+                            ..
                         },
                         2,
                     ) if *position == FIELD_POINT => 19,
@@ -387,9 +391,10 @@ fn streaming_code_pushes_twenty_bytes_per_frame_and_resets_each_repeat() {
             assert!(driver.borrow_mut().take_injection().is_none());
             assert_eq!(source.text(), complete);
         }
-        app.handle_event(super::InputEvent::PointerMoved {
-            position: super::Point { x: 640.0, y: 400.0 },
-        });
+        app.handle_event(super::InputEvent::pointer_moved(super::Point {
+            x: 640.0,
+            y: 400.0,
+        }));
         app.handle_event(super::InputEvent::Wheel {
             delta: super::Point { x: 0.0, y: -400.0 },
         });

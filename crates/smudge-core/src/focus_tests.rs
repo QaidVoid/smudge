@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::geometry::{Point, Size};
-use crate::input::{Handled, Key, KeyEvent, Modifiers, PointerButton};
+use crate::input::{Handled, Key, KeyEvent, Modifiers, Pointer, PointerButton};
 use crate::paint::PaintOp;
 use crate::style::{Length, Style};
 use crate::tree::interaction::{ArrowNav, Handlers, Interaction};
@@ -53,9 +53,9 @@ fn press_tab(tree: &mut WidgetTree, shift: bool) {
 
 /// Moves the pointer to (`x`, `y`) and clicks the primary button there.
 fn click(tree: &mut WidgetTree, x: f32, y: f32) {
-    tree.pointer_move(Point { x, y });
-    tree.pointer_down(Point { x, y }, PointerButton::Primary);
-    tree.pointer_up(Point { x, y }, PointerButton::Primary);
+    tree.pointer_move(Pointer::MOUSE, Point { x, y });
+    tree.pointer_down(Pointer::MOUSE, Point { x, y }, PointerButton::Primary);
+    tree.pointer_up(Pointer::MOUSE, Point { x, y }, PointerButton::Primary);
 }
 
 /// Returns whether the node holds the focused bit.

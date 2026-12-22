@@ -36,7 +36,7 @@ use smudge_core::app::{App, AppConfig, FrameOutput, RepaintMode};
 use smudge_core::dropped_file::DroppedFile;
 use smudge_core::element::IntoElement;
 use smudge_core::geometry::{Color, PixelRect, Point, Rect, Size};
-use smudge_core::input::{InputEvent, Key, KeyEvent, Modifiers, PointerButton};
+use smudge_core::input::{InputEvent, Key, KeyEvent, Modifiers, Pointer, PointerButton, PointerId};
 use smudge_core::paint::{DisplayList, ExternalTable};
 use smudge_core::theme::ColorValue;
 use smudge_core::timer::VirtualClock;
@@ -494,7 +494,7 @@ impl Harness {
 
     /// Injects a pointer move to `position`, in logical pixels.
     pub fn move_to(&mut self, position: Point) {
-        self.event(InputEvent::PointerMoved { position });
+        self.event(InputEvent::pointer_moved(position));
     }
 
     /// Injects a primary-button click at `position`, in logical pixels.
@@ -503,14 +503,8 @@ impl Harness {
     /// that position, the three events a real click delivers in order.
     pub fn click(&mut self, position: Point) {
         self.move_to(position);
-        self.event(InputEvent::PointerDown {
-            position,
-            button: PointerButton::Primary,
-        });
-        self.event(InputEvent::PointerUp {
-            position,
-            button: PointerButton::Primary,
-        });
+        self.event(InputEvent::pointer_down(position, PointerButton::Primary));
+        self.event(InputEvent::pointer_up(position, PointerButton::Primary));
     }
 
     /// Injects a press and release of `key`, without modifiers or repeat.
@@ -568,18 +562,50 @@ impl Harness {
     /// [`Harness::move_to`](Self::move_to) to drag.
     pub fn button_down(&mut self, position: Point) {
         self.move_to(position);
-        self.event(InputEvent::PointerDown {
-            position,
-            button: PointerButton::Primary,
-        });
+        self.event(InputEvent::pointer_down(position, PointerButton::Primary));
     }
 
     /// Injects the release of a primary-button press at `position`, in
     /// logical pixels.
     pub fn button_up(&mut self, position: Point) {
+        self.event(InputEvent::pointer_up(position, PointerButton::Primary));
+    }
+
+    /// Injects a finger that comes down at `position`, in logical pixels.
+    ///
+    /// Every method that takes `finger` names the same finger by the same
+    /// number until it is lifted. Its moves happen at the time of the app's
+    /// clock, so step the clock with [`Harness::advance`](Self::advance)
+    /// between them to give the finger a speed.
+    pub fn touch_down(&mut self, finger: u64, position: Point) {
+        self.event(InputEvent::PointerDown {
+            position,
+            button: PointerButton::Primary,
+            pointer: Pointer::touch(PointerId(finger)),
+        });
+    }
+
+    /// Injects a move of `finger` to `position`, in logical pixels.
+    pub fn touch_move(&mut self, finger: u64, position: Point) {
+        self.event(InputEvent::PointerMoved {
+            position,
+            pointer: Pointer::touch(PointerId(finger)),
+        });
+    }
+
+    /// Injects `finger` being lifted at `position`, in logical pixels.
+    pub fn touch_up(&mut self, finger: u64, position: Point) {
         self.event(InputEvent::PointerUp {
             position,
             button: PointerButton::Primary,
+            pointer: Pointer::touch(PointerId(finger)),
+        });
+    }
+
+    /// Injects the system taking `finger` away without lifting it.
+    pub fn touch_cancel(&mut self, finger: u64) {
+        self.event(InputEvent::PointerCancelled {
+            pointer: Pointer::touch(PointerId(finger)),
         });
     }
 

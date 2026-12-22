@@ -405,7 +405,7 @@ impl Platform {
                 ))
             ))]
             show_after_hold: x11.then_some(maximize),
-            translator: EventTranslator::new(),
+            translator: EventTranslator::new().with_touch_echo(x11),
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
             adapter,
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
@@ -667,7 +667,9 @@ impl ApplicationHandler<PlatformEvent> for Platform {
         };
         let scale = driver.scale();
         let drops_composition = driver.drops_composition();
+        let spare = std::mem::take(&mut driver.pane.spare_inputs);
         let backend = driver.pane.backend.winit();
+        backend.translator.recycle(spare);
         // The accessibility adapter sees every event before the app does,
         // because it reacts to moves, resizes and focus changes itself.
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
@@ -739,8 +741,9 @@ impl ApplicationHandler<PlatformEvent> for Platform {
             return;
         };
         // The end of an event batch is when a run of per-file events with
-        // nothing between them is complete and reports.
-        if let Some(input) = driver.pane.backend.winit().translator.flush_files() {
+        // nothing between them is complete and reports, and when no finger
+        // follows a cursor move any more.
+        if let Some(input) = driver.pane.backend.winit().translator.flush() {
             driver.input(input);
         }
         #[cfg(all(

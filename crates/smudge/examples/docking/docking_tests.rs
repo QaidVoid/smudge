@@ -67,15 +67,9 @@ fn reset_restores_the_workspace_after_floating_a_tab() -> Result<(), DockError> 
     let primary = PointerButton::Primary;
     let tab = center(&app, Role::Tab, "notes.txt");
     let target = center(&app, Role::Label, "Drop tabs here to float them");
-    app.handle_event(InputEvent::PointerDown {
-        position: tab,
-        button: primary,
-    });
-    app.handle_event(InputEvent::PointerMoved { position: target });
-    app.handle_event(InputEvent::PointerUp {
-        position: target,
-        button: primary,
-    });
+    app.handle_event(InputEvent::pointer_down(tab, primary));
+    app.handle_event(InputEvent::pointer_moved(target));
+    app.handle_event(InputEvent::pointer_up(target, primary));
     app.frame();
     assert!(layout.read(|layout| {
         layout
@@ -85,14 +79,8 @@ fn reset_restores_the_workspace_after_floating_a_tab() -> Result<(), DockError> 
     }));
 
     let reset = center(&app, Role::Button, "Reset layout");
-    app.handle_event(InputEvent::PointerDown {
-        position: reset,
-        button: primary,
-    });
-    app.handle_event(InputEvent::PointerUp {
-        position: reset,
-        button: primary,
-    });
+    app.handle_event(InputEvent::pointer_down(reset, primary));
+    app.handle_event(InputEvent::pointer_up(reset, primary));
     app.frame();
     assert_eq!(layout.get(), default);
     Ok(())

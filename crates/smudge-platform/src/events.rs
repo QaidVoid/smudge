@@ -11,10 +11,13 @@ use std::path::PathBuf;
 
 use smudge_core::dropped_file::DroppedFile;
 use smudge_core::geometry::Point;
-use smudge_core::input::{InputEvent, Key, KeyEvent, Modifiers, PointerButton};
+use smudge_core::input::{
+    GesturePhase, InputEvent, Key, KeyEvent, Modifiers, Pointer, PointerButton, PointerId,
+};
 use winit::dpi::PhysicalPosition;
 use winit::event::{
-    ElementState, Ime, KeyEvent as WinitKeyEvent, MouseButton, MouseScrollDelta, WindowEvent,
+    DeviceId, ElementState, Ime, KeyEvent as WinitKeyEvent, MouseButton, MouseScrollDelta, Touch,
+    TouchPhase, WindowEvent,
 };
 use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
 
@@ -36,7 +39,7 @@ pub(crate) struct EventTranslator {
     /// The platforms report a drag one file at a time, so consecutive
     /// per-file events gather into one input event, which the event of
     /// another kind that interrupts the run or the end of the event batch
-    /// reports through [`EventTranslator::flush_files`].
+    /// reports through [`EventTranslator::flush`].
     files: Option<GatheredFiles>,
     /// Whether the app heard the hover of the drag still in the air.
     ///
@@ -50,6 +53,20 @@ pub(crate) struct EventTranslator {
     /// An input method can stop without clearing its preedit, so a stop
     /// clears the text on its behalf, and only while there is some.
     composing: bool,
+    /// The fingers on the screen: the device, the number it gave each and the
+    /// id the app knows it by.
+    fingers: Vec<(DeviceId, u64, PointerId)>,
+    /// The id the last finger got. The mouse is 0, and a number a device
+    /// gives can equal it or that of another device.
+    last_finger: u64,
+    /// Whether the platform moves the cursor to a finger right before it
+    /// reports the finger, as X11 does.
+    echoes_touch: bool,
+    /// A cursor move that may be the echo of a finger, held until the next
+    /// event or the end of the event batch tells.
+    echo: Option<(PhysicalPosition<f64>, Point)>,
+    /// The buffer of the last input events, to fill again.
+    spare: Vec<InputEvent>,
 }
 
 /// The per-file window events gathered into one input event.
@@ -70,7 +87,26 @@ impl EventTranslator {
             files: None,
             hovering: false,
             composing: false,
+            fingers: Vec::new(),
+            last_finger: 0,
+            echoes_touch: false,
+            echo: None,
+            spare: Vec::new(),
         }
+    }
+
+    /// Sets whether the platform moves the cursor to a finger right before
+    /// it reports the finger, so those moves are left out.
+    pub(crate) fn with_touch_echo(mut self, echoes_touch: bool) -> EventTranslator {
+        self.echoes_touch = echoes_touch;
+        self
+    }
+
+    /// Takes the buffer of handled events back, so the next event needs no
+    /// new one.
+    pub(crate) fn recycle(&mut self, mut buffer: Vec<InputEvent>) {
+        buffer.clear();
+        self.spare = buffer;
     }
 
     /// Translates one window event into the input events it is.
@@ -82,29 +118,41 @@ impl EventTranslator {
     /// interrupts it reaches the app. `scale` is the number of physical
     /// pixels per logical pixel and must be positive.
     pub(crate) fn window_event(&mut self, event: &WindowEvent, scale: f32) -> Vec<InputEvent> {
+        let mut reported = std::mem::take(&mut self.spare);
+        match (event, self.echo.take()) {
+            (WindowEvent::Touch(touch), Some((echo, _))) if echo == touch.location => {}
+            (_, Some((_, position))) => reported.push(self.cursor_moved(position)),
+            _ => {}
+        }
         match event {
-            WindowEvent::HoveredFile(path) => return self.gather_file(path, false),
-            WindowEvent::DroppedFile(path) => return self.gather_file(path, true),
+            WindowEvent::HoveredFile(path) => {
+                self.gather_file(path, false, &mut reported);
+                return reported;
+            }
+            WindowEvent::DroppedFile(path) => {
+                self.gather_file(path, true, &mut reported);
+                return reported;
+            }
             // A drag that never reported files reaches no app, and neither
             // does its cancellation, while one whose hover was reported
             // hears this cancellation.
             WindowEvent::HoveredFileCancelled => {
-                let reported = self.hovering;
-                self.hovering = false;
                 self.files = None;
-                return if reported {
-                    vec![InputEvent::FileHoverCancelled]
-                } else {
-                    Vec::new()
-                };
+                if std::mem::take(&mut self.hovering) {
+                    reported.push(InputEvent::FileHoverCancelled);
+                }
+                return reported;
             }
             _ => {}
         }
-        let mut reported = Vec::new();
         if let Some(gathered) = self.files.take() {
             reported.push(self.file_event(gathered));
         }
-        if let Some(input) = self.translate(event, scale) {
+        if let WindowEvent::CursorMoved { position, .. } = event
+            && self.echoes_touch
+        {
+            self.echo = Some((*position, logical_point(*position, scale)));
+        } else if let Some(input) = self.translate(event, scale) {
             reported.push(input);
         }
         reported
@@ -119,28 +167,37 @@ impl EventTranslator {
         self.composing = false;
     }
 
-    /// Reports the files gathered since the last event, when there are any.
+    /// Reports the files gathered since the last event, or a held cursor
+    /// move, when there is one.
     ///
     /// The event loop calls this once an event batch ends, which is when a
-    /// run of per-file events with nothing between them is complete.
-    pub(crate) fn flush_files(&mut self) -> Option<InputEvent> {
+    /// run of per-file events with nothing between them is complete, and when
+    /// no finger follows a cursor move any more. Only the last event of the
+    /// batch can leave something behind, so it is never both.
+    pub(crate) fn flush(&mut self) -> Option<InputEvent> {
+        if let Some((_, position)) = self.echo.take() {
+            return Some(self.cursor_moved(position));
+        }
         let gathered = self.files.take()?;
         Some(self.file_event(gathered))
+    }
+
+    fn cursor_moved(&mut self, position: Point) -> InputEvent {
+        self.position = Some(position);
+        InputEvent::pointer_moved(position)
     }
 
     /// Gathers one per-file event into the run it belongs to.
     ///
     /// A file of the other kind ends the run before it: a hover that a drop
     /// interrupts is reported first, and the drop gathers from scratch.
-    fn gather_file(&mut self, path: &Path, dropped: bool) -> Vec<InputEvent> {
+    fn gather_file(&mut self, path: &Path, dropped: bool, reported: &mut Vec<InputEvent>) {
         match self.files.take() {
             Some(mut gathered) if gathered.dropped == dropped => {
                 gathered.paths.push(path.to_owned());
                 self.files = Some(gathered);
-                Vec::new()
             }
             gathered => {
-                let mut reported = Vec::new();
                 if let Some(gathered) = gathered {
                     reported.push(self.file_event(gathered));
                 }
@@ -148,7 +205,6 @@ impl EventTranslator {
                     dropped,
                     paths: vec![path.to_owned()],
                 });
-                reported
             }
         }
     }
@@ -193,19 +249,29 @@ impl EventTranslator {
     pub(crate) fn translate(&mut self, event: &WindowEvent, scale: f32) -> Option<InputEvent> {
         match event {
             WindowEvent::CursorMoved { position, .. } => {
-                let position = logical_point(*position, scale);
-                self.position = Some(position);
-                Some(InputEvent::PointerMoved { position })
+                Some(self.cursor_moved(logical_point(*position, scale)))
             }
-            WindowEvent::CursorLeft { .. } => Some(InputEvent::PointerLeft),
+            WindowEvent::CursorLeft { .. } => Some(InputEvent::pointer_left()),
             WindowEvent::MouseInput { state, button, .. } => {
                 let button = pointer_button(*button);
                 let position = self.position?;
                 Some(match state {
-                    ElementState::Pressed => InputEvent::PointerDown { position, button },
-                    ElementState::Released => InputEvent::PointerUp { position, button },
+                    ElementState::Pressed => InputEvent::pointer_down(position, button),
+                    ElementState::Released => InputEvent::pointer_up(position, button),
                 })
             }
+            WindowEvent::Touch(touch) => self.touch(touch, scale),
+            WindowEvent::PinchGesture { delta, phase, .. } => Some(InputEvent::Pinch {
+                phase: gesture_phase(*phase),
+                scale: pinch_scale(*delta),
+            }),
+            WindowEvent::PanGesture { delta, phase, .. } => Some(InputEvent::Pan {
+                phase: gesture_phase(*phase),
+                delta: Point {
+                    x: delta.x / scale,
+                    y: delta.y / scale,
+                },
+            }),
             WindowEvent::MouseWheel { delta, .. } => Some(InputEvent::Wheel {
                 delta: wheel_delta(*delta, scale),
             }),
@@ -241,6 +307,65 @@ impl EventTranslator {
             }
             _ => None,
         }
+    }
+
+    /// Translates one event of a finger. A finger whose start was not
+    /// reported is left out, and one that starts again before its end was
+    /// reported keeps its id, so the app ends what it held.
+    fn touch(&mut self, touch: &Touch, scale: f32) -> Option<InputEvent> {
+        let position = logical_point(touch.location, scale);
+        let known = self
+            .fingers
+            .iter()
+            .position(|&(device, id, _)| (device, id) == (touch.device_id, touch.id));
+        let id = match (touch.phase, known) {
+            (TouchPhase::Started | TouchPhase::Moved, Some(at)) => self.fingers[at].2,
+            (TouchPhase::Started, None) => {
+                self.last_finger += 1;
+                let id = PointerId(self.last_finger);
+                self.fingers.push((touch.device_id, touch.id, id));
+                id
+            }
+            (_, Some(at)) => self.fingers.swap_remove(at).2,
+            (_, None) => return None,
+        };
+        let mut pointer = Pointer::touch(id);
+        pointer.pressure = touch.force.map(|force| force.normalized() as f32);
+        let button = PointerButton::Primary;
+        Some(match touch.phase {
+            TouchPhase::Started => InputEvent::PointerDown {
+                position,
+                button,
+                pointer,
+            },
+            TouchPhase::Moved => InputEvent::PointerMoved { position, pointer },
+            TouchPhase::Ended => InputEvent::PointerUp {
+                position,
+                button,
+                pointer,
+            },
+            TouchPhase::Cancelled => InputEvent::PointerCancelled { pointer },
+        })
+    }
+}
+
+/// Converts the phase of a touchpad gesture.
+fn gesture_phase(phase: TouchPhase) -> GesturePhase {
+    match phase {
+        TouchPhase::Started => GesturePhase::Started,
+        TouchPhase::Moved => GesturePhase::Changed,
+        TouchPhase::Ended => GesturePhase::Ended,
+        TouchPhase::Cancelled => GesturePhase::Cancelled,
+    }
+}
+
+/// Converts how much a pinch magnifies to a factor. The platform can report
+/// a value that is not a number, which changes nothing.
+fn pinch_scale(delta: f64) -> f32 {
+    if delta.is_finite() {
+        (1.0 + delta as f32).max(0.01)
+    } else {
+        1.0
     }
 }
 

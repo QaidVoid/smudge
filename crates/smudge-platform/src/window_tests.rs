@@ -1060,10 +1060,10 @@ mod pointer_focus {
     use crate::a11y_delivery::{A11yDelivery, A11yWork};
 
     fn press(window: &mut Harness) {
-        window.event(InputEvent::PointerDown {
-            position: Point { x: 5.0, y: 5.0 },
-            button: PointerButton::Primary,
-        });
+        window.event(InputEvent::pointer_down(
+            Point { x: 5.0, y: 5.0 },
+            PointerButton::Primary,
+        ));
     }
 
     #[cfg(feature = "a11y")]

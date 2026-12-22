@@ -14,7 +14,9 @@ use std::time::Duration;
 
 use smudge_core::app::{App, AppConfig, FrameOutput, RepaintMode};
 use smudge_core::geometry::{Color, PixelRect, Point, Rect, Size};
-use smudge_core::input::{InputEvent, Key, KeyEvent, Modifiers, PointerButton};
+use smudge_core::input::{
+    InputEvent, Key, KeyEvent, Modifiers, Pointer, PointerButton, PointerId, PointerKind,
+};
 use smudge_core::inspect::{A11yWarning, BoxModel, FocusInfo, NodeDetails, PointerInfo, TreeEntry};
 use smudge_core::paint::{DisplayItem, DisplayList};
 use smudge_core::reactive::{RwSignal, prelude::*};
@@ -131,9 +133,14 @@ pub(crate) struct Devtools {
     /// so that release reaches neither side. A new press of a button takes
     /// it out.
     ended_buttons: Vec<PointerButton>,
+    /// The fingers that came down on the panel, which stay with the overlay
+    /// until they are lifted.
+    panel_fingers: Vec<PointerId>,
     /// The button the last event pressed, or `None` when that event was no
     /// press.
     just_pressed: Option<PointerButton>,
+    /// The mouse or the pen that moved last.
+    pointer: Pointer,
     /// Whether the pointer is over the panel, as the last move found.
     over: bool,
     /// Whether keys go to the overlay, after a press on the panel and until
@@ -227,7 +234,9 @@ impl Devtools {
             panel_buttons: Vec::new(),
             app_buttons: Vec::new(),
             ended_buttons: Vec::new(),
+            panel_fingers: Vec::new(),
             just_pressed: None,
+            pointer: Pointer::MOUSE,
             over: false,
             keys: false,
             window_focused: true,
@@ -400,7 +409,7 @@ impl Devtools {
             return false;
         }
         let position = match event {
-            InputEvent::PointerMoved { position }
+            InputEvent::PointerMoved { position, .. }
             | InputEvent::PointerDown { position, .. }
             | InputEvent::PointerUp { position, .. } => *position,
             _ => return false,
@@ -409,10 +418,14 @@ impl Devtools {
             return false;
         }
         if self.over {
-            self.app.handle_event(InputEvent::PointerLeft);
+            self.app.handle_event(InputEvent::PointerLeft {
+                pointer: self.pointer,
+            });
             self.over = false;
         }
-        app.handle_event(InputEvent::PointerLeft);
+        app.handle_event(InputEvent::PointerLeft {
+            pointer: self.pointer,
+        });
         if let InputEvent::PointerDown { button, .. } = event {
             hold(&mut self.ended_buttons, *button);
         }
@@ -772,7 +785,18 @@ impl Devtools {
             return false;
         }
         self.just_pressed = None;
+        if let InputEvent::PointerMoved { pointer, .. }
+        | InputEvent::PointerDown { pointer, .. }
+        | InputEvent::PointerUp { pointer, .. }
+        | InputEvent::PointerCancelled { pointer } = &event
+            && pointer.kind == PointerKind::Touch
+        {
+            let finger = pointer.id;
+            self.dispatch_finger(app, event, finger);
+            return false;
+        }
         match &event {
+            InputEvent::PointerMoved { pointer, .. } => self.pointer = *pointer,
             InputEvent::PointerDown { button, .. } => {
                 self.just_pressed = Some(*button);
                 self.ended_buttons.retain(|ended| ended != button);
@@ -784,6 +808,11 @@ impl Devtools {
             InputEvent::WindowFocus(false) => {
                 self.end_panel_press();
                 self.end_app_press();
+                self.panel_fingers.clear();
+            }
+            InputEvent::PointerCancelled { .. } => {
+                self.panel_buttons.clear();
+                self.app_buttons.clear();
             }
             _ => {}
         }
@@ -803,24 +832,30 @@ impl Devtools {
             return false;
         }
         match event {
-            InputEvent::PointerMoved { position } => {
+            InputEvent::PointerMoved { position, .. } => {
                 let over = self.takes_pointer(position);
                 if over != self.over {
                     if over {
-                        app.handle_event(InputEvent::PointerLeft);
+                        app.handle_event(InputEvent::PointerLeft {
+                            pointer: self.pointer,
+                        });
                     } else {
-                        self.app.handle_event(InputEvent::PointerLeft);
+                        self.app.handle_event(InputEvent::PointerLeft {
+                            pointer: self.pointer,
+                        });
                     }
                     self.over = over;
                 }
                 self.target(app, over).handle_event(event);
             }
-            InputEvent::PointerLeft => {
+            InputEvent::PointerLeft { .. } => {
                 let over = self.over;
                 self.target(app, over).handle_event(event);
                 self.over = false;
             }
-            InputEvent::PointerDown { position, button } => {
+            InputEvent::PointerDown {
+                position, button, ..
+            } => {
                 let over = self.takes_pointer(position);
                 if over {
                     hold(&mut self.panel_buttons, button);
@@ -842,7 +877,7 @@ impl Devtools {
                 self.app_buttons.retain(|held| *held != button);
                 self.target(app, over).handle_event(event);
             }
-            InputEvent::Wheel { .. } => {
+            InputEvent::Wheel { .. } | InputEvent::Pinch { .. } | InputEvent::Pan { .. } => {
                 let over = self.over;
                 self.target(app, over).handle_event(event);
             }
@@ -860,13 +895,48 @@ impl Devtools {
                 self.target(app, !keys)
                     .handle_event(InputEvent::WindowFocus(false));
             }
-            InputEvent::ModifiersChanged(_) => {
+            InputEvent::ModifiersChanged(_) | InputEvent::PointerCancelled { .. } => {
                 self.app.handle_event(event.clone());
                 app.handle_event(event);
             }
             _ => app.handle_event(event),
         }
         false
+    }
+
+    /// Hands the event of a finger to the side it came down on. In pick mode
+    /// a finger outside the panel selects the node under it, and its later
+    /// events reach an app that never heard it come down. When the end of an
+    /// earlier finger with its id was lost, the side that finger was on
+    /// hears that it is gone.
+    fn dispatch_finger(&mut self, app: &mut App, event: InputEvent, finger: PointerId) {
+        if self.open
+            && let InputEvent::PointerDown {
+                position, pointer, ..
+            } = event
+        {
+            let over = self.over_panel(position);
+            self.panel_fingers.retain(|held| *held != finger);
+            self.target(app, !over)
+                .handle_event(InputEvent::PointerCancelled { pointer });
+            if !over && self.tools.is_picking() {
+                self.tools.select(app.node_at(position));
+                self.tools.stop_picking();
+                return;
+            }
+            if over {
+                self.panel_fingers.push(finger);
+            }
+            self.focus_keys(app, over);
+        }
+        let over = self.panel_fingers.contains(&finger);
+        if matches!(
+            event,
+            InputEvent::PointerUp { .. } | InputEvent::PointerCancelled { .. }
+        ) {
+            self.panel_fingers.retain(|held| *held != finger);
+        }
+        self.target(app, over).handle_event(event);
     }
 
     /// Shows or hides the panel. A press held on the panel ends there, the
@@ -877,11 +947,18 @@ impl Devtools {
             let position = self.app.pointer_position();
             for &button in &self.panel_buttons {
                 self.app
-                    .handle_event(InputEvent::PointerUp { position, button });
+                    .handle_event(InputEvent::pointer_up(position, button));
             }
             self.end_panel_press();
+            for finger in self.panel_fingers.drain(..) {
+                self.app.handle_event(InputEvent::PointerCancelled {
+                    pointer: Pointer::touch(finger),
+                });
+            }
             if self.over {
-                self.app.handle_event(InputEvent::PointerLeft);
+                self.app.handle_event(InputEvent::PointerLeft {
+                    pointer: self.pointer,
+                });
             }
             self.focus_keys(app, false);
             self.tools.forget_marks();

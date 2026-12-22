@@ -12,7 +12,7 @@ use smudge_core::app::FrameOutput;
 #[cfg(not(target_arch = "wasm32"))]
 use smudge_core::geometry::PixelRect;
 use smudge_core::geometry::Rect;
-use smudge_core::input::{ImePurpose, InputEvent};
+use smudge_core::input::{ImePurpose, InputEvent, Pointer, PointerKind};
 use smudge_core::window::{Cursor, WindowCommand, WindowState as Geometry};
 use web_time::Instant;
 
@@ -115,6 +115,11 @@ pub(crate) struct Pane {
     pub(super) cursor_visible: bool,
     /// Whether the window last locked the pointer for the app.
     pub(super) pointer_locked: bool,
+    /// The mouse or the pen that moved last.
+    pub(super) pointer: Pointer,
+    /// The buffer of the last [`BackendEvent::Input`], for the backend to
+    /// fill again.
+    pub(crate) spare_inputs: Vec<InputEvent>,
     /// The devtools overlay, its app, and where input goes.
     #[cfg(feature = "_devtools")]
     pub(super) devtools: crate::devtools::Devtools,
@@ -248,6 +253,8 @@ impl Pane {
             cursor: Cursor::Default,
             cursor_visible: true,
             pointer_locked: false,
+            pointer: Pointer::MOUSE,
+            spare_inputs: Vec::new(),
             #[cfg(feature = "_devtools")]
             devtools,
             #[cfg(feature = "_devtools")]
@@ -396,7 +403,9 @@ impl Pane {
     pub(super) fn detach(&mut self, app: &mut App) {
         for left in [
             InputEvent::WindowFocus(false),
-            InputEvent::PointerLeft,
+            InputEvent::PointerLeft {
+                pointer: self.pointer,
+            },
             InputEvent::FileHoverCancelled,
         ] {
             self.dispatch(app, left);
@@ -742,6 +751,11 @@ impl Pane {
     /// devtools route it there, and shows or hides the overlay when the
     /// input was its key.
     pub(super) fn dispatch(&mut self, app: &mut App, input: InputEvent) {
+        if let InputEvent::PointerMoved { pointer, .. } = &input
+            && pointer.kind != PointerKind::Touch
+        {
+            self.pointer = *pointer;
+        }
         #[cfg(feature = "_devtools")]
         if self.devtools.dispatch(app, input) {
             if let Some(presenter) = &mut self.presenter {

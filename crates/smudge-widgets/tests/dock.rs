@@ -1185,7 +1185,7 @@ fn escape_and_a_release_outside_the_window_leave_the_layout_alone() {
     harness.move_to(Point { x: 450.0, y: 120.0 });
     harness.frame();
     assert_shade(&harness, probe, base);
-    harness.event(InputEvent::PointerLeft);
+    harness.event(InputEvent::pointer_left());
     harness.button_up(Point { x: 450.0, y: 120.0 });
     harness.settle();
     assert_eq!(

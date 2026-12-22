@@ -513,7 +513,7 @@ fn a_drag_that_leaves_the_window_relights_its_target_on_reentry() {
     harness.move_to(point(150.0, 60.0));
     harness.frame();
     assert_eq!(harness.pixel(130, 50), Some([40, 90, 40, 255]));
-    harness.event(InputEvent::PointerLeft);
+    harness.event(InputEvent::pointer_left());
     harness.frame();
     assert_eq!(
         harness.pixel(130, 50),

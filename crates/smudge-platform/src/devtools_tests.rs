@@ -5,7 +5,9 @@ use std::time::Duration;
 use smudge_core::app::{App, AppConfig, FrameOutput, RepaintMode};
 use smudge_core::element::Element;
 use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect, Size};
-use smudge_core::input::{Handled, InputEvent, Key, KeyEvent, Modifiers, PointerButton};
+use smudge_core::input::{
+    Handled, InputEvent, Key, KeyEvent, Modifiers, Pointer, PointerButton, PointerId,
+};
 use smudge_core::paint::{DisplayItem, DisplayList, ExternalTable, PaintOp};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{pct, px};
@@ -95,20 +97,14 @@ fn settle(devtools: &mut Devtools) {
 
 /// A press and a release of the primary button at `position`.
 fn click(devtools: &mut Devtools, app: &mut App, position: Point) {
-    devtools.dispatch(app, InputEvent::PointerMoved { position });
+    devtools.dispatch(app, InputEvent::pointer_moved(position));
     devtools.dispatch(
         app,
-        InputEvent::PointerDown {
-            position,
-            button: PointerButton::Primary,
-        },
+        InputEvent::pointer_down(position, PointerButton::Primary),
     );
     devtools.dispatch(
         app,
-        InputEvent::PointerUp {
-            position,
-            button: PointerButton::Primary,
-        },
+        InputEvent::pointer_up(position, PointerButton::Primary),
     );
 }
 
@@ -152,26 +148,15 @@ fn a_press_over_the_panel_does_not_reach_the_app() {
 #[test]
 fn a_press_that_began_on_the_panel_keeps_the_pointer_until_it_ends() {
     let (mut app, mut devtools, heard) = apps(true);
-    devtools.dispatch(&mut app, InputEvent::PointerMoved { position: ON_BODY });
+    devtools.dispatch(&mut app, InputEvent::pointer_moved(ON_BODY));
     devtools.dispatch(
         &mut app,
-        InputEvent::PointerDown {
-            position: ON_BODY,
-            button: PointerButton::Primary,
-        },
+        InputEvent::pointer_down(ON_BODY, PointerButton::Primary),
     );
+    devtools.dispatch(&mut app, InputEvent::pointer_moved(OFF_PANEL));
     devtools.dispatch(
         &mut app,
-        InputEvent::PointerMoved {
-            position: OFF_PANEL,
-        },
-    );
-    devtools.dispatch(
-        &mut app,
-        InputEvent::PointerUp {
-            position: OFF_PANEL,
-            button: PointerButton::Primary,
-        },
+        InputEvent::pointer_up(OFF_PANEL, PointerButton::Primary),
     );
     devtools.app.frame();
     assert_eq!(heard.presses.get(), 0);
@@ -330,7 +315,7 @@ fn watched() -> (App, Devtools, Watched) {
 #[test]
 fn moves_and_the_wheel_over_the_panel_do_not_reach_the_app() {
     let (mut app, mut devtools, watched) = watched();
-    devtools.dispatch(&mut app, InputEvent::PointerMoved { position: ON_BODY });
+    devtools.dispatch(&mut app, InputEvent::pointer_moved(ON_BODY));
     devtools.dispatch(
         &mut app,
         InputEvent::Wheel {
@@ -343,12 +328,7 @@ fn moves_and_the_wheel_over_the_panel_do_not_reach_the_app() {
         "the app is not hovered under the panel"
     );
     assert_eq!(watched.wheels.get(), 0);
-    devtools.dispatch(
-        &mut app,
-        InputEvent::PointerMoved {
-            position: OFF_PANEL,
-        },
-    );
+    devtools.dispatch(&mut app, InputEvent::pointer_moved(OFF_PANEL));
     devtools.dispatch(
         &mut app,
         InputEvent::Wheel {
@@ -362,33 +342,22 @@ fn moves_and_the_wheel_over_the_panel_do_not_reach_the_app() {
 #[test]
 fn a_press_that_began_on_the_app_keeps_the_pointer_over_the_panel() {
     let (mut app, mut devtools, watched) = watched();
+    devtools.dispatch(&mut app, InputEvent::pointer_moved(OFF_PANEL));
     devtools.dispatch(
         &mut app,
-        InputEvent::PointerMoved {
-            position: OFF_PANEL,
-        },
+        InputEvent::pointer_down(OFF_PANEL, PointerButton::Primary),
     );
-    devtools.dispatch(
-        &mut app,
-        InputEvent::PointerDown {
-            position: OFF_PANEL,
-            button: PointerButton::Primary,
-        },
-    );
-    devtools.dispatch(&mut app, InputEvent::PointerMoved { position: ON_BODY });
+    devtools.dispatch(&mut app, InputEvent::pointer_moved(ON_BODY));
     assert!(
         watched.drags.get() > 0,
         "the app's drag goes on over the panel"
     );
     devtools.dispatch(
         &mut app,
-        InputEvent::PointerUp {
-            position: ON_BODY,
-            button: PointerButton::Primary,
-        },
+        InputEvent::pointer_up(ON_BODY, PointerButton::Primary),
     );
     let drags = watched.drags.get();
-    devtools.dispatch(&mut app, InputEvent::PointerMoved { position: ON_PANEL });
+    devtools.dispatch(&mut app, InputEvent::pointer_moved(ON_PANEL));
     assert_eq!(
         watched.drags.get(),
         drags,
@@ -400,26 +369,20 @@ fn a_press_that_began_on_the_app_keeps_the_pointer_over_the_panel() {
 fn hiding_the_panel_during_a_press_on_it_ends_the_press() {
     let (mut app, mut devtools, _) = apps(true);
     let start = panel_origin(&devtools);
-    devtools.dispatch(&mut app, InputEvent::PointerMoved { position: ON_PANEL });
+    devtools.dispatch(&mut app, InputEvent::pointer_moved(ON_PANEL));
     devtools.dispatch(
         &mut app,
-        InputEvent::PointerDown {
-            position: ON_PANEL,
-            button: PointerButton::Primary,
-        },
+        InputEvent::pointer_down(ON_PANEL, PointerButton::Primary),
     );
     let toggle = Shortcut::default().modifiers;
     devtools.dispatch(&mut app, key("d", toggle));
     devtools.dispatch(
         &mut app,
-        InputEvent::PointerUp {
-            position: ON_PANEL,
-            button: PointerButton::Primary,
-        },
+        InputEvent::pointer_up(ON_PANEL, PointerButton::Primary),
     );
     devtools.dispatch(&mut app, key("d", toggle));
-    devtools.dispatch(&mut app, InputEvent::PointerMoved { position: ON_PANEL });
-    devtools.dispatch(&mut app, InputEvent::PointerMoved { position: ON_BODY });
+    devtools.dispatch(&mut app, InputEvent::pointer_moved(ON_PANEL));
+    devtools.dispatch(&mut app, InputEvent::pointer_moved(ON_BODY));
     devtools.app.frame();
     assert_eq!(
         panel_origin(&devtools),
@@ -475,21 +438,13 @@ fn panel_origin(devtools: &Devtools) -> Point {
 fn a_press_held_on_the_app_while_the_panel_opens_stays_with_the_app() {
     let (mut app, mut devtools, watched) = watched();
     devtools.show(&mut app, false);
+    devtools.dispatch(&mut app, InputEvent::pointer_moved(OFF_PANEL));
     devtools.dispatch(
         &mut app,
-        InputEvent::PointerMoved {
-            position: OFF_PANEL,
-        },
-    );
-    devtools.dispatch(
-        &mut app,
-        InputEvent::PointerDown {
-            position: OFF_PANEL,
-            button: PointerButton::Primary,
-        },
+        InputEvent::pointer_down(OFF_PANEL, PointerButton::Primary),
     );
     devtools.dispatch(&mut app, key("d", Shortcut::default().modifiers));
-    devtools.dispatch(&mut app, InputEvent::PointerMoved { position: ON_BODY });
+    devtools.dispatch(&mut app, InputEvent::pointer_moved(ON_BODY));
     assert!(
         watched.drags.get() > 0,
         "the app's drag goes on over the panel"
@@ -540,26 +495,18 @@ fn a_press_that_moves_the_keys_keeps_an_unfocused_window_unfocused() {
 #[test]
 fn a_smaller_window_pulls_the_panel_inside() {
     let (mut app, mut devtools, _) = apps(true);
-    devtools.dispatch(&mut app, InputEvent::PointerMoved { position: ON_PANEL });
+    devtools.dispatch(&mut app, InputEvent::pointer_moved(ON_PANEL));
     devtools.dispatch(
         &mut app,
-        InputEvent::PointerDown {
-            position: ON_PANEL,
-            button: PointerButton::Primary,
-        },
+        InputEvent::pointer_down(ON_PANEL, PointerButton::Primary),
     );
     devtools.dispatch(
         &mut app,
-        InputEvent::PointerMoved {
-            position: Point { x: 700.0, y: 500.0 },
-        },
+        InputEvent::pointer_moved(Point { x: 700.0, y: 500.0 }),
     );
     devtools.dispatch(
         &mut app,
-        InputEvent::PointerUp {
-            position: Point { x: 700.0, y: 500.0 },
-            button: PointerButton::Primary,
-        },
+        InputEvent::pointer_up(Point { x: 700.0, y: 500.0 }, PointerButton::Primary),
     );
     devtools.app.frame();
     let small = Size {
@@ -1086,7 +1033,7 @@ fn app_and_desktop_styles_change_the_window_but_not_the_standalone_panel() {
         height,
     }];
     let mut draw = |app: &mut App, position, expected| {
-        devtools.dispatch(app, InputEvent::PointerMoved { position });
+        devtools.dispatch(app, InputEvent::pointer_moved(position));
         devtools.capture_app_theme(app);
         let frame = app.frame();
         let over = devtools.app.frame();
@@ -1132,7 +1079,7 @@ fn inspecting() -> (App, Devtools) {
     let (mut app, mut devtools, _) = apps(true);
     let at = overlay_text(&devtools, "Inspector");
     click(&mut devtools, &mut app, at);
-    devtools.dispatch(&mut app, InputEvent::PointerLeft);
+    devtools.dispatch(&mut app, InputEvent::pointer_left());
     app.frame();
     devtools.app.frame();
     devtools.inspect(&app, false, true);
@@ -1209,12 +1156,7 @@ fn desktop_status_tracks_reloads_and_late_diagnostics_without_a_selection() {
     assert!(inspector_shows(&devtools, "active.css"));
     assert!(!inspector_shows(&devtools, "active.css:1:"));
 
-    devtools.dispatch(
-        &mut app,
-        InputEvent::PointerMoved {
-            position: OFF_PANEL,
-        },
-    );
+    devtools.dispatch(&mut app, InputEvent::pointer_moved(OFF_PANEL));
     refresh_without_damage(&mut app, &mut devtools);
     assert!(inspector_shows(&devtools, "active.css:1:"));
     assert!(inspector_shows(
@@ -1222,7 +1164,7 @@ fn desktop_status_tracks_reloads_and_late_diagnostics_without_a_selection() {
         "custom property has no fallback"
     ));
 
-    devtools.dispatch(&mut app, InputEvent::PointerLeft);
+    devtools.dispatch(&mut app, InputEvent::pointer_left());
     app.set_desktop_theme_files(
         Vec::new(),
         vec![Err(Diagnostic {
@@ -1263,16 +1205,11 @@ fn an_overridden_hover_match_updates_the_inspector_without_repainting_the_app() 
     assert!(inspector_shows(&devtools, "app.css:1:"));
     assert!(!inspector_shows(&devtools, "hover.css:1:"));
 
-    devtools.dispatch(
-        &mut app,
-        InputEvent::PointerMoved {
-            position: OFF_PANEL,
-        },
-    );
+    devtools.dispatch(&mut app, InputEvent::pointer_moved(OFF_PANEL));
     refresh_without_damage(&mut app, &mut devtools);
     assert!(inspector_shows(&devtools, "hover.css:1:"));
 
-    devtools.dispatch(&mut app, InputEvent::PointerLeft);
+    devtools.dispatch(&mut app, InputEvent::pointer_left());
     refresh_without_damage(&mut app, &mut devtools);
     assert!(!inspector_shows(&devtools, "hover.css:1:"));
 }
@@ -1849,12 +1786,7 @@ fn the_hit_testing_overlay_outlines_what_takes_a_press() {
     let mut switches = devtools.tools.switches();
     switches.hit_testing = true;
     devtools.tools.set_switches(switches);
-    devtools.dispatch(
-        &mut app,
-        InputEvent::PointerMoved {
-            position: OFF_PANEL,
-        },
-    );
+    devtools.dispatch(&mut app, InputEvent::pointer_moved(OFF_PANEL));
     devtools.observe(&app, false, true);
     let whole = Rect::new(0.0, 0.0, VIEWPORT.width, VIEWPORT.height);
     let strokes: Vec<(Rect, Color)> = devtools
@@ -1958,25 +1890,16 @@ fn a_middle_drag_that_began_on_the_app_stays_with_it_over_the_panel() {
 
     devtools.dispatch(
         &mut app,
-        InputEvent::PointerDown {
-            position: OFF_PANEL,
-            button: PointerButton::Middle,
-        },
+        InputEvent::pointer_down(OFF_PANEL, PointerButton::Middle),
     );
-    devtools.dispatch(&mut app, InputEvent::PointerMoved { position: on_panel });
+    devtools.dispatch(&mut app, InputEvent::pointer_moved(on_panel));
     devtools.dispatch(
         &mut app,
-        InputEvent::PointerUp {
-            position: on_panel,
-            button: PointerButton::Middle,
-        },
+        InputEvent::pointer_up(on_panel, PointerButton::Middle),
     );
     devtools.dispatch(
         &mut app,
-        InputEvent::PointerDown {
-            position: on_panel,
-            button: PointerButton::Secondary,
-        },
+        InputEvent::pointer_down(on_panel, PointerButton::Secondary),
     );
 
     assert_eq!(
@@ -2025,12 +1948,12 @@ fn pressable(open: bool) -> (App, Devtools, Rc<RefCell<Vec<&'static str>>>) {
 
 /// A press of `button` at `position`.
 fn down(position: Point, button: PointerButton) -> InputEvent {
-    InputEvent::PointerDown { position, button }
+    InputEvent::pointer_down(position, button)
 }
 
 /// A release of `button` at `position`.
 fn up(position: Point, button: PointerButton) -> InputEvent {
-    InputEvent::PointerUp { position, button }
+    InputEvent::pointer_up(position, button)
 }
 
 /// Clicks the button that folds the panel, and checks that the overlay alone
@@ -2168,7 +2091,7 @@ fn a_pick_cancelled_with_the_focus_keeps_its_late_release() {
     devtools.dispatch(&mut app, InputEvent::WindowFocus(false));
     let moved = Point { x: 600.0, y: 400.0 };
     let released = Point { x: 650.0, y: 450.0 };
-    devtools.dispatch(&mut app, InputEvent::PointerMoved { position: moved });
+    devtools.dispatch(&mut app, InputEvent::pointer_moved(moved));
     devtools.dispatch(&mut app, up(released, PointerButton::Primary));
     assert_eq!(app.pointer_position(), moved);
     assert_ne!(devtools.app.pointer_position(), released);
@@ -2187,7 +2110,7 @@ fn a_handoff_frees_only_the_button_that_started_it() {
             devtools.dispatch(&mut app, down(OFF_PANEL, started));
             devtools.release_app_press(&mut app);
             devtools.dispatch(&mut app, up(ON_BODY, started));
-            devtools.dispatch(&mut app, InputEvent::PointerMoved { position: ON_BODY });
+            devtools.dispatch(&mut app, InputEvent::pointer_moved(ON_BODY));
             assert_eq!(
                 app.pointer_position(),
                 ON_BODY,
@@ -2200,7 +2123,7 @@ fn a_handoff_frees_only_the_button_that_started_it() {
                 up(ON_BODY, held)
             };
             devtools.dispatch(&mut app, end);
-            devtools.dispatch(&mut app, InputEvent::PointerMoved { position: ON_PANEL });
+            devtools.dispatch(&mut app, InputEvent::pointer_moved(ON_PANEL));
             assert_eq!(app.pointer_position(), ON_BODY);
             assert_eq!(devtools.app.pointer_position(), ON_PANEL);
         }
@@ -2213,9 +2136,113 @@ fn a_handoff_during_a_drag_frees_the_primary_button() {
     devtools.dispatch(&mut app, down(OFF_PANEL, PointerButton::Primary));
     devtools.dispatch(&mut app, down(OFF_PANEL, PointerButton::Middle));
     let dragged = Point { x: 600.0, y: 400.0 };
-    devtools.dispatch(&mut app, InputEvent::PointerMoved { position: dragged });
+    devtools.dispatch(&mut app, InputEvent::pointer_moved(dragged));
     devtools.release_app_press(&mut app);
     devtools.dispatch(&mut app, up(ON_BODY, PointerButton::Middle));
-    devtools.dispatch(&mut app, InputEvent::PointerMoved { position: ON_PANEL });
+    devtools.dispatch(&mut app, InputEvent::pointer_moved(ON_PANEL));
     assert_eq!(devtools.app.pointer_position(), ON_PANEL);
+}
+
+/// Sends one event of a finger to whichever side holds it.
+fn send_finger(devtools: &mut Devtools, app: &mut App, id: u64, down: bool, position: Point) {
+    let (button, pointer) = (PointerButton::Primary, Pointer::touch(PointerId(id)));
+    let event = if down {
+        InputEvent::PointerDown {
+            position,
+            button,
+            pointer,
+        }
+    } else {
+        InputEvent::PointerUp {
+            position,
+            button,
+            pointer,
+        }
+    };
+    assert!(!devtools.dispatch(app, event));
+    devtools.app.frame();
+}
+
+#[test]
+fn each_finger_stays_with_the_side_it_came_down_on() {
+    let (mut app, mut devtools, watched) = watched();
+    send_finger(&mut devtools, &mut app, 1, true, ON_BODY);
+    send_finger(&mut devtools, &mut app, 2, true, OFF_PANEL);
+    let mut drag = |id, position| {
+        let pointer = Pointer::touch(PointerId(id));
+        devtools.dispatch(&mut app, InputEvent::PointerMoved { position, pointer });
+        watched.drags.get()
+    };
+    assert_eq!(drag(1, OFF_PANEL), 0);
+    assert_eq!(drag(2, ON_BODY), 1);
+}
+
+#[test]
+fn hiding_the_panel_lets_go_of_the_finger_on_it() {
+    let (mut app, mut devtools, heard) = apps(true);
+    send_finger(&mut devtools, &mut app, 1, true, ON_BODY);
+    devtools.dispatch(&mut app, key("d", Shortcut::default().modifiers));
+    send_finger(&mut devtools, &mut app, 1, false, OFF_PANEL);
+    send_finger(&mut devtools, &mut app, 2, true, OFF_PANEL);
+    send_finger(&mut devtools, &mut app, 2, false, OFF_PANEL);
+    assert_eq!(
+        heard.presses.get(),
+        1,
+        "only the second finger was the app's"
+    );
+}
+
+#[test]
+fn a_finger_picks_a_node_without_pressing_it() {
+    let (mut app, mut devtools, heard) = apps(true);
+    for tab in ["Inspector", "Pick"] {
+        let at = overlay_text(&devtools, tab);
+        click(&mut devtools, &mut app, at);
+        devtools.app.frame();
+    }
+    send_finger(&mut devtools, &mut app, 1, true, OFF_PANEL);
+    send_finger(&mut devtools, &mut app, 1, false, OFF_PANEL);
+    assert_eq!(heard.presses.get(), 0);
+    assert!(!devtools.tools.is_picking());
+    click(&mut devtools, &mut app, OFF_PANEL);
+    assert_eq!(heard.presses.get(), 1);
+}
+
+#[test]
+fn a_finger_on_the_panel_does_not_claim_its_id_after_the_focus_was_lost() {
+    let (mut app, mut devtools, heard) = apps(true);
+    send_finger(&mut devtools, &mut app, 1, true, ON_BODY);
+    devtools.dispatch(&mut app, InputEvent::WindowFocus(false));
+    devtools.dispatch(&mut app, InputEvent::WindowFocus(true));
+    let moved = InputEvent::PointerMoved {
+        position: OFF_PANEL,
+        pointer: Pointer::touch(PointerId(1)),
+    };
+    devtools.dispatch(&mut app, moved);
+    assert_eq!(devtools.app.pointer_position(), ON_BODY);
+    send_finger(&mut devtools, &mut app, 1, true, OFF_PANEL);
+    send_finger(&mut devtools, &mut app, 1, false, OFF_PANEL);
+    assert_eq!(heard.presses.get(), 1);
+}
+
+#[test]
+fn a_finger_whose_end_was_lost_on_the_panel_presses_the_app_the_next_time() {
+    let (mut app, mut devtools, heard) = apps(true);
+    send_finger(&mut devtools, &mut app, 1, true, ON_BODY);
+    send_finger(&mut devtools, &mut app, 1, true, OFF_PANEL);
+    send_finger(&mut devtools, &mut app, 1, false, OFF_PANEL);
+    assert_eq!(heard.presses.get(), 1);
+}
+
+#[test]
+fn a_pen_that_moves_onto_the_panel_leaves_the_app() {
+    let (mut app, mut devtools, watched) = watched();
+    let pointer = Pointer::pen(PointerId(9));
+    let mut hover = |position| {
+        devtools.dispatch(&mut app, InputEvent::PointerMoved { position, pointer });
+        watched.hovers.get()
+    };
+    assert_eq!(hover(OFF_PANEL), 1);
+    assert_eq!(hover(ON_BODY), 1);
+    assert_eq!(hover(OFF_PANEL), 2, "it enters the app again");
 }

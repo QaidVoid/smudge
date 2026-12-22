@@ -85,13 +85,10 @@ fn higher_interaction_layers_override_base_inline_and_require_all_states() {
     harness.move_to(INSIDE);
     harness.frame();
     assert_eq!(pixel(&harness, INSIDE), GREEN);
-    harness.event(InputEvent::PointerDown {
-        position: INSIDE,
-        button: PointerButton::Primary,
-    });
+    harness.event(InputEvent::pointer_down(INSIDE, PointerButton::Primary));
     harness.frame();
     assert_eq!(pixel(&harness, INSIDE), BLUE);
-    harness.event(InputEvent::PointerLeft);
+    harness.event(InputEvent::pointer_left());
     harness.frame();
     assert_eq!(pixel(&harness, INSIDE), RED);
 }
@@ -617,14 +614,8 @@ fn a_stylesheet_active_decoration_does_not_steal_the_parents_click() {
         .add_stylesheet(sheet("decoration.css", "tile:active { background: red; }"));
     harness.frame();
     harness.move_to(INSIDE);
-    harness.event(InputEvent::PointerDown {
-        position: INSIDE,
-        button: PointerButton::Primary,
-    });
-    harness.event(InputEvent::PointerUp {
-        position: INSIDE,
-        button: PointerButton::Primary,
-    });
+    harness.event(InputEvent::pointer_down(INSIDE, PointerButton::Primary));
+    harness.event(InputEvent::pointer_up(INSIDE, PointerButton::Primary));
     harness.frame();
     assert_eq!(clicks.get(), 1);
 }
@@ -851,10 +842,7 @@ fn a_stylesheet_hover_child_does_not_swallow_an_uncaptured_release() {
         .app()
         .add_stylesheet(sheet("hover.css", "tile:hover { background: red; }"));
     harness.frame();
-    harness.event(InputEvent::PointerUp {
-        position: INSIDE,
-        button: PointerButton::Primary,
-    });
+    harness.event(InputEvent::pointer_up(INSIDE, PointerButton::Primary));
     assert_eq!(releases.get(), 1);
 }
 

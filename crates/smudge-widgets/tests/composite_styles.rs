@@ -56,14 +56,8 @@ fn a_primary_buttons_menu_keeps_its_own_text_and_check_ink() {
     });
     h.frame();
     let position = Point { x: 80.0, y: 30.0 };
-    h.event(InputEvent::PointerDown {
-        position,
-        button: PointerButton::Secondary,
-    });
-    h.event(InputEvent::PointerUp {
-        position,
-        button: PointerButton::Secondary,
-    });
+    h.event(InputEvent::pointer_down(position, PointerButton::Secondary));
+    h.event(InputEvent::pointer_up(position, PointerButton::Secondary));
     for (scheme, theme) in [
         (ColorScheme::Light, Theme::light()),
         (ColorScheme::Dark, Theme::dark()),
@@ -141,10 +135,7 @@ fn a_primary_buttons_hover_border_survives_its_pressed_background() {
     h.frame();
     let hover = Theme::light().color(ColorToken::ACCENT_HOVER);
     assert_eq!(h.pixel(30, 5), Some([hover.r, hover.g, hover.b, 255]));
-    h.event(InputEvent::PointerDown {
-        position,
-        button: PointerButton::Primary,
-    });
+    h.event(InputEvent::pointer_down(position, PointerButton::Primary));
     let frame = h.frame();
     assert!(!frame.layout_ran);
     assert_eq!(h.pixel(30, 5), Some([0x12, 0x34, 0x56, 255]));

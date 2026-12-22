@@ -246,14 +246,8 @@ fn a_right_press_opens_a_context_menu_at_the_pointer_and_the_menu_key_at_the_foc
     });
     harness.frame();
     let at = Point { x: 60.0, y: 40.0 };
-    harness.event(InputEvent::PointerDown {
-        position: at,
-        button: PointerButton::Secondary,
-    });
-    harness.event(InputEvent::PointerUp {
-        position: at,
-        button: PointerButton::Secondary,
-    });
+    harness.event(InputEvent::pointer_down(at, PointerButton::Secondary));
+    harness.event(InputEvent::pointer_up(at, PointerButton::Secondary));
     harness.frame();
     let rename = node(&mut harness, "Rename")
         .expect("the menu opened")

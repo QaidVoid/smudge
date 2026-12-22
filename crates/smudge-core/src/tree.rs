@@ -52,6 +52,8 @@ pub(crate) mod overlay;
 mod paint_pass;
 #[path = "retained.rs"]
 mod retained;
+#[path = "touch.rs"]
+pub(crate) mod touch;
 #[cfg(feature = "devtools")]
 #[path = "tree_inspect.rs"]
 mod tree_inspect;
@@ -1026,7 +1028,7 @@ pub(crate) struct WidgetTree {
     pressed: Option<WidgetId>,
     /// The nodes whose button handlers took a press, each with the button,
     /// while the button is held.
-    button_holders: Vec<(crate::input::PointerButton, WidgetId)>,
+    button_holders: Vec<interaction::ButtonHolder>,
     /// The keyboard modifiers the last key or modifiers event reported,
     /// which the button handlers hear.
     pub(crate) modifiers: crate::input::Modifiers,
@@ -1046,6 +1048,8 @@ pub(crate) struct WidgetTree {
     /// release that arrives with no press held belongs to that press and
     /// reaches no handler. The next primary press clears it.
     early_release: EarlyRelease,
+    /// The fingers on the screen, what they scroll and what still coasts.
+    touch: touch::Touch,
     /// The node that holds the keyboard focus, when one does.
     focused: Option<FocusPoint>,
     /// Distinguishes separate visits to the same keyboard focus point.
@@ -1270,6 +1274,7 @@ impl WidgetTree {
             dnd: None,
             file_hover: None,
             early_release: EarlyRelease::None,
+            touch: touch::Touch::default(),
             focused: None,
             focus_revision: 0,
             stale_focus: None,
@@ -2175,7 +2180,7 @@ impl WidgetTree {
     /// Whether a spring was still moving at the last paint, so the next
     /// frame has motion to paint.
     pub(crate) fn is_animating(&self) -> bool {
-        !self.animating.is_empty() || !self.exited.is_empty()
+        !self.animating.is_empty() || !self.exited.is_empty() || self.is_flinging()
     }
 
     /// Gives the node `id` a presence that fades it in under `enter` when it

@@ -1,0 +1,13 @@
+[package]
+name = "consumer-pointer-events"
+description = "A consumer that builds every pointer event and matches the ones it knows"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+smudge = { path = "../../../crates/smudge", default-features = false, features = ["bundled-fonts"] }
+
+# Standalone, so the events and the pointer are seen as another crate sees
+# them.
+[workspace]

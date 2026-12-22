@@ -35,13 +35,13 @@ fn a_press_repaints_the_button_and_the_label_only() {
     app.frame();
 
     let at = Point { x: 40.0, y: 36.0 };
-    app.handle_event(InputEvent::PointerDown { position: at, button: PointerButton::Primary });
+    app.handle_event(InputEvent::pointer_down(at, PointerButton::Primary));
     app.frame();
     // The pressed color repaints the button alone, with no layout.
     assert!(!app.stats().layout_ran);
     assert_eq!(app.stats().nodes_painted, 1);
 
-    app.handle_event(InputEvent::PointerUp { position: at, button: PointerButton::Primary });
+    app.handle_event(InputEvent::pointer_up(at, PointerButton::Primary));
     app.frame();
     // The release counts, and the new text lays out and repaints the label.
     assert_eq!(count.get(), 1);
@@ -199,8 +199,8 @@ fn the_close_button_asks_to_close_the_window() {
     app.frame();
 
     let at = Point { x: 20.0, y: 20.0 };
-    app.handle_event(InputEvent::PointerDown { position: at, button: PointerButton::Primary });
-    app.handle_event(InputEvent::PointerUp { position: at, button: PointerButton::Primary });
+    app.handle_event(InputEvent::pointer_down(at, PointerButton::Primary));
+    app.handle_event(InputEvent::pointer_up(at, PointerButton::Primary));
     assert_eq!(app.take_window_commands(), vec![WindowCommand::Close]);
 }
 ```

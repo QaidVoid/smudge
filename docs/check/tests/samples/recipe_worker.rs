@@ -190,9 +190,9 @@ mod a_held_worker {
             let bounds = self.node(Role::Button).bounds;
             let position = Point { x: bounds.x0 + 8.0, y: bounds.y0 + 8.0 };
             let button = PointerButton::Primary;
-            self.app.handle_event(InputEvent::PointerMoved { position });
-            self.app.handle_event(InputEvent::PointerDown { position, button });
-            self.app.handle_event(InputEvent::PointerUp { position, button });
+            self.app.handle_event(InputEvent::pointer_moved(position));
+            self.app.handle_event(InputEvent::pointer_down(position, button));
+            self.app.handle_event(InputEvent::pointer_up(position, button));
             self.app.frame();
         }
 

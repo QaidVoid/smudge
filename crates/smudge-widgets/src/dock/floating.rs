@@ -143,6 +143,7 @@ impl Window {
         let drag = Rc::new(Cell::new(None::<(Rect, Point)>));
         let start = Rc::clone(&drag);
         let end = Rc::clone(&drag);
+        let cancelled = Rc::clone(&drag);
         let window = Rc::clone(self);
         let moving = Rc::clone(self);
         let origin = position.clone();
@@ -165,6 +166,7 @@ impl Window {
                 }
             })
             .on_pointer_up(move |_| end.set(None))
+            .on_pointer_cancel(move || cancelled.set(None))
     }
 }
 

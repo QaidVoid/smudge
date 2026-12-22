@@ -1227,3 +1227,26 @@ fn a_press_too_short_to_drag_leaves_the_field_to_the_keyboard() {
     harness.press_key(Key::Enter);
     assert_eq!(value.get(), 40.0);
 }
+
+#[test]
+fn a_field_lets_go_of_a_finger_that_was_taken_away() {
+    let value = RwSignal::new(12.0);
+    let bound = value.clone();
+    let mut harness = window(move || {
+        column()
+            .width(px(120.0))
+            .child(number_field("Size", bound.clone(), 0.0..=100.0, 1.0).drag_speed(1.0))
+    });
+    let y = middle(&with_role(&mut harness, Role::SpinButton)).y;
+    harness.touch_down(1, Point { x: 30.0, y });
+    harness.touch_cancel(1);
+    harness.frame();
+    let field = with_role(&mut harness, Role::SpinButton);
+    assert!(harness.app().request_focus(field.id));
+    harness.frame();
+    harness.move_to(Point { x: 30.0, y });
+    harness.event(InputEvent::Wheel {
+        delta: Point { x: 0.0, y: -200.0 },
+    });
+    assert!(value.get() > 12.0, "the wheel steps the field again");
+}

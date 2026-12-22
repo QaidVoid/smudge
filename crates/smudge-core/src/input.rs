@@ -6,9 +6,10 @@
 //! code never sees a windowing library. Positions are logical pixels, with the
 //! origin at the top left of the window.
 
-use crate::geometry::Point;
+use web_time::Instant;
 
 use crate::dropped_file::DroppedFile;
+use crate::geometry::Point;
 
 /// One input event, translated from the windowing system or injected by a
 /// test.
@@ -17,26 +18,78 @@ use crate::dropped_file::DroppedFile;
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum InputEvent {
-    /// The pointer moved to a new position in logical pixels.
+    /// A pointer moved to a new position in logical pixels.
     PointerMoved {
         /// The position of the pointer in logical pixels.
         position: Point,
+        /// The pointer that moved.
+        pointer: Pointer,
     },
-    /// The pointer left the window.
-    PointerLeft,
-    /// A pointer button was pressed.
+    /// A pointer left the window. A button it holds stays held, and a pen
+    /// that leaves its range while its tip is down reports
+    /// [`InputEvent::PointerCancelled`] first.
+    PointerLeft {
+        /// The pointer that left.
+        pointer: Pointer,
+    },
+    /// A pointer button was pressed, or a finger or the tip of a pen came
+    /// down, which reports [`PointerButton::Primary`].
     PointerDown {
         /// The position of the pointer in logical pixels.
         position: Point,
         /// The button that was pressed.
         button: PointerButton,
+        /// The pointer that pressed it.
+        pointer: Pointer,
     },
-    /// A pointer button was released.
+    /// A pointer button was released, or a finger or the tip of a pen was
+    /// lifted.
     PointerUp {
         /// The position of the pointer in logical pixels.
         position: Point,
         /// The button that was released.
         button: PointerButton,
+        /// The pointer that released it.
+        pointer: Pointer,
+    },
+    /// The system took a pointer away, as when a system gesture starts under
+    /// a finger. Everything the pointer holds ends without a release, so
+    /// nothing is pressed.
+    PointerCancelled {
+        /// The pointer that was taken away.
+        pointer: Pointer,
+    },
+    /// A finger that went down in another view was handed over to this one.
+    ///
+    /// It enters where and when it went down, and the moves it made before
+    /// the handover follow as [`InputEvent::PointerMoved`] with their own
+    /// times. The finger can scroll and take part in gestures, and it presses
+    /// nothing.
+    PointerHandedOver {
+        /// Where the finger went down, in logical pixels.
+        position: Point,
+        /// The finger, with the time it went down.
+        pointer: Pointer,
+    },
+    /// Two fingers on a touchpad pinched over the pointer's position.
+    ///
+    /// Two fingers on a touch screen need no such event, because the app
+    /// recognizes them from their pointers.
+    Pinch {
+        /// Where the pinch is in its course.
+        phase: GesturePhase,
+        /// How much the distance between the fingers grew since the last
+        /// event, as a factor.
+        scale: f32,
+    },
+    /// Fingers on a touchpad moved together over the pointer's position, on
+    /// a platform that reports them apart from [`InputEvent::Wheel`].
+    Pan {
+        /// Where the pan is in its course.
+        phase: GesturePhase,
+        /// How far the fingers moved since the last event, in logical
+        /// pixels, positive to the right and down.
+        delta: Point,
     },
     /// The pointer moved by this much while a node held the pointer lock, in
     /// the device's own units, which the platforms report unscaled and
@@ -124,6 +177,177 @@ pub enum InputEvent {
     FileHoverCancelled,
 }
 
+impl InputEvent {
+    /// The mouse moved to `position`.
+    pub fn pointer_moved(position: Point) -> InputEvent {
+        InputEvent::PointerMoved {
+            position,
+            pointer: Pointer::MOUSE,
+        }
+    }
+
+    /// The mouse pressed `button` at `position`.
+    pub fn pointer_down(position: Point, button: PointerButton) -> InputEvent {
+        InputEvent::PointerDown {
+            position,
+            button,
+            pointer: Pointer::MOUSE,
+        }
+    }
+
+    /// The mouse released `button` at `position`.
+    pub fn pointer_up(position: Point, button: PointerButton) -> InputEvent {
+        InputEvent::PointerUp {
+            position,
+            button,
+            pointer: Pointer::MOUSE,
+        }
+    }
+
+    /// The mouse left the window.
+    pub fn pointer_left() -> InputEvent {
+        InputEvent::PointerLeft {
+            pointer: Pointer::MOUSE,
+        }
+    }
+}
+
+/// Tells one pointer from the others the platform reports at the same time.
+///
+/// The mouse is 0. The platform numbers its other pointers, and it can reuse
+/// a number once the finger was lifted or the pen left.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PointerId(
+    /// The number the platform gave the pointer.
+    pub u64,
+);
+
+/// The kind of device a pointer belongs to.
+///
+/// More kinds may be named, so a match on it needs a wildcard arm.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PointerKind {
+    /// A mouse, or a touchpad that moves the mouse pointer.
+    Mouse,
+    /// A finger on a touch screen. It has no hover, and it scrolls by
+    /// dragging.
+    Touch,
+    /// The tip of a pen.
+    Pen,
+    /// The eraser end of a pen.
+    Eraser,
+}
+
+/// The pointer an event is about: a mouse, one finger, or one end of a pen.
+///
+/// ```
+/// use smudge_core::input::{Pointer, PointerId, PointerKind};
+///
+/// let finger = Pointer::touch(PointerId(1)).with_pressure(0.4);
+/// assert_eq!(finger.kind, PointerKind::Touch);
+/// ```
+#[derive(Copy, Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Pointer {
+    /// Which pointer it is.
+    pub id: PointerId,
+    /// The kind of device it belongs to.
+    pub kind: PointerKind,
+    /// How hard it presses, from 0 to 1, when the device tells.
+    pub pressure: Option<f32>,
+    /// How far a pen leans to the right and towards the user, in degrees
+    /// from upright, when the device tells.
+    pub tilt: Option<(f32, f32)>,
+    /// When the device took this sample, or `None` when the platform does
+    /// not tell. The app then uses its clock's time at the event. A scroll
+    /// view's fling takes its speed from these times.
+    pub time: Option<Instant>,
+}
+
+impl Pointer {
+    /// The mouse.
+    pub const MOUSE: Pointer = Pointer::new(PointerId(0), PointerKind::Mouse);
+
+    const fn new(id: PointerId, kind: PointerKind) -> Pointer {
+        Pointer {
+            id,
+            kind,
+            pressure: None,
+            tilt: None,
+            time: None,
+        }
+    }
+
+    /// A finger on a touch screen.
+    pub fn touch(id: PointerId) -> Pointer {
+        Pointer::new(id, PointerKind::Touch)
+    }
+
+    /// The tip of a pen.
+    pub fn pen(id: PointerId) -> Pointer {
+        Pointer::new(id, PointerKind::Pen)
+    }
+
+    /// The eraser end of a pen.
+    pub fn eraser(id: PointerId) -> Pointer {
+        Pointer::new(id, PointerKind::Eraser)
+    }
+
+    /// Returns the pointer with its pressure, from 0 to 1.
+    pub fn with_pressure(mut self, pressure: f32) -> Pointer {
+        self.pressure = Some(pressure);
+        self
+    }
+
+    /// Returns the pointer with its tilt, in degrees from upright.
+    pub fn with_tilt(mut self, x: f32, y: f32) -> Pointer {
+        self.tilt = Some((x, y));
+        self
+    }
+
+    /// Returns the pointer with the time the device took the sample.
+    pub fn with_time(mut self, time: Instant) -> Pointer {
+        self.time = Some(time);
+        self
+    }
+}
+
+/// Where a gesture is in its course.
+///
+/// More phases may be named, so a match on it needs a wildcard arm.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum GesturePhase {
+    /// The gesture started.
+    Started,
+    /// The fingers moved.
+    Changed,
+    /// The gesture ended.
+    Ended,
+    /// The system took the gesture away.
+    Cancelled,
+}
+
+/// One step of a pinch or a two-finger pan, as a node hears it through
+/// [`Element::on_gesture`](crate::element::Element::on_gesture).
+#[derive(Copy, Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct GestureEvent {
+    /// Where the gesture is in its course.
+    pub phase: GesturePhase,
+    /// The middle between the fingers, or the mouse pointer over a
+    /// touchpad gesture, in logical pixels relative to the top left of the
+    /// node's rectangle. A zoom keeps this point in place.
+    pub position: Point,
+    /// How much the distance between the fingers grew since the last step,
+    /// as a factor.
+    pub scale: f32,
+    /// How far the middle between the fingers moved since the last step, in
+    /// logical pixels.
+    pub delta: Point,
+}
+
 /// One of the pointer buttons an event can refer to.
 ///
 /// More buttons may be named, so a match on it needs a wildcard arm.
@@ -161,6 +385,9 @@ pub struct ButtonEvent {
     pub position: Point,
     /// The keyboard modifiers held at the time.
     pub modifiers: Modifiers,
+    /// The pointer that holds the button, with its kind and, for a pen, its
+    /// pressure and tilt.
+    pub pointer: Pointer,
 }
 
 /// An editing action requested by a clipboard shortcut or platform menu.

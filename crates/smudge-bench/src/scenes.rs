@@ -904,12 +904,10 @@ fn start_scroll_repeat(app: &mut App, distance: f32) {
 
 fn scroll_repeat_events(distance: f32) -> [InputEvent; 2] {
     [
-        InputEvent::PointerMoved {
-            position: Point {
-                x: VIEWPORT.0 / 2.0,
-                y: VIEWPORT.1 / 2.0,
-            },
-        },
+        InputEvent::pointer_moved(Point {
+            x: VIEWPORT.0 / 2.0,
+            y: VIEWPORT.1 / 2.0,
+        }),
         InputEvent::Wheel {
             delta: Point {
                 x: 0.0,
@@ -1373,17 +1371,9 @@ fn step_input_with(
             driver,
             app,
             [
-                InputEvent::PointerMoved {
-                    position: FIELD_POINT,
-                },
-                InputEvent::PointerDown {
-                    position: FIELD_POINT,
-                    button: PointerButton::Primary,
-                },
-                InputEvent::PointerUp {
-                    position: FIELD_POINT,
-                    button: PointerButton::Primary,
-                },
+                InputEvent::pointer_moved(FIELD_POINT),
+                InputEvent::pointer_down(FIELD_POINT, PointerButton::Primary),
+                InputEvent::pointer_up(FIELD_POINT, PointerButton::Primary),
             ],
             now,
             dispatch,
@@ -1477,12 +1467,10 @@ fn step_settings(driver: &Shared, app: &mut App, frame: u64) {
     }
     if frame.is_multiple_of(SETTINGS_HOVER_FRAMES) {
         let index = (frame / SETTINGS_HOVER_FRAMES) % SETTINGS_ROWS;
-        app.handle_event(InputEvent::PointerMoved {
-            position: Point {
-                x: 16.0,
-                y: (index as f32 + 0.5) * SETTINGS_ROW_HEIGHT,
-            },
-        });
+        app.handle_event(InputEvent::pointer_moved(Point {
+            x: 16.0,
+            y: (index as f32 + 0.5) * SETTINGS_ROW_HEIGHT,
+        }));
     }
 }
 

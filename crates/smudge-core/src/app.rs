@@ -14,7 +14,7 @@ use web_time::Instant;
 use crate::damage::DamageAccumulator;
 use crate::element::{IntoElement, UpdateQueue, mount_app_root};
 use crate::geometry::{Color, PixelRect, Point, Rect, Size};
-use crate::input::{InputEvent, Modifiers};
+use crate::input::{InputEvent, Modifiers, Pointer, PointerKind};
 use crate::paint::{DisplayList, ExternalTable};
 use crate::reactive::runtime::Scope;
 use crate::reactive::{self, DeferredWakes, Owner, RenderEffect};
@@ -1005,8 +1005,9 @@ impl App {
     }
 
     /// Whether anything still moves, so the next frame has motion to
-    /// paint: a spring that has not arrived, or a widget whose
-    /// [`animating`](crate::widget::Widget::animating) reports true.
+    /// paint: a spring that has not arrived, a scroll that a finger flung, or
+    /// a widget whose [`animating`](crate::widget::Widget::animating) reports
+    /// true.
     ///
     /// A window keeps drawing paced frames while it is true, as it does for
     /// a tick, and goes idle once every motion has finished.
@@ -1161,17 +1162,28 @@ impl App {
         self.timers.borrow().clock.now()
     }
 
-    /// Returns the earliest time a timer fires at, or `None` when none is
-    /// scheduled.
+    /// Returns the time a finger reports at. Other pointers need none, so
+    /// their many moves read no clock.
+    fn touched_at(&self, pointer: Pointer) -> Option<Instant> {
+        (pointer.kind == PointerKind::Touch).then(|| self.now())
+    }
+
+    /// Returns the earliest time a timer fires at or a finger that rests
+    /// becomes a long press, or `None` when neither is due.
     ///
     /// A platform that has no tick callback waits until this deadline, so a
     /// pending timer wakes the window when it comes due instead of the
     /// window polling.
     pub fn next_deadline(&self) -> Option<Instant> {
-        self.timers.borrow().next_deadline()
+        let timer = self.timers.borrow().next_deadline();
+        match (timer, self.tree.touch_deadline()) {
+            (Some(timer), Some(touch)) => Some(timer.min(touch)),
+            (timer, touch) => timer.or(touch),
+        }
     }
 
-    /// Runs the timers that are due on the app's clock, outside a frame.
+    /// Runs the timers and the long press that are due on the app's clock,
+    /// outside a frame.
     ///
     /// A timer that writes a signal wakes the app through the callback set
     /// with [`App::set_wake_callback`], like any write between frames, and a
@@ -1181,6 +1193,7 @@ impl App {
     /// as well, so a caller that draws every frame needs no call.
     pub fn run_due_timers(&mut self) {
         timer::fire_due(&self.timers);
+        self.tree.run_touch_deadlines(self.now());
     }
 
     /// Delivers the values other threads sent through the app's channels,
@@ -1247,7 +1260,18 @@ impl App {
     /// goes to the deepest node in the hovered chain that has a wheel handler.
     /// Every button also reaches the button handlers from the deepest node
     /// under the pointer up, and a secondary press that none takes asks for
-    /// the context menu. Raw motion goes to the node that holds the pointer
+    /// the context menu.
+    ///
+    /// A finger presses the way the mouse's primary button does, without
+    /// hover. Over content that scrolls the press waits until the finger is
+    /// lifted, and a finger that moves eight logical pixels first scrolls the
+    /// content and presses nothing. The first finger presses, and further
+    /// ones only scroll and take part in gestures. A finger that rests for
+    /// half a second asks for the nearest
+    /// [`on_long_press`](crate::element::Element::on_long_press) or context
+    /// menu.
+    ///
+    /// Raw motion goes to the node that holds the pointer
     /// lock, and Escape and the window losing the input focus end the lock.
     /// Key events are routed to the focused node and bubble to its ancestors
     /// until a handler takes them, starting at the root when nothing anchors
@@ -1274,19 +1298,39 @@ impl App {
     /// For window focus changes, see [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
     pub fn handle_event(&mut self, event: InputEvent) {
         match event {
-            InputEvent::PointerMoved { position } => {
+            InputEvent::PointerMoved { position, pointer } => {
                 self.pointer = position;
-                self.tree.pointer_move(position);
+                let now = self.touched_at(pointer);
+                self.tree.input_moved(pointer, position, now);
             }
-            InputEvent::PointerDown { position, button } => {
+            InputEvent::PointerDown {
+                position,
+                button,
+                pointer,
+            } => {
                 self.pointer = position;
-                self.tree.pointer_down(position, button);
+                let now = self.touched_at(pointer);
+                self.tree.input_down(pointer, position, button, now);
             }
-            InputEvent::PointerUp { position, button } => {
+            InputEvent::PointerUp {
+                position,
+                button,
+                pointer,
+            } => {
                 self.pointer = position;
-                self.tree.pointer_up(position, button);
+                let now = self.touched_at(pointer);
+                self.tree.input_up(pointer, position, button, now);
             }
-            InputEvent::PointerLeft => self.tree.pointer_left(),
+            InputEvent::PointerLeft { pointer } => self.tree.input_left(pointer),
+            InputEvent::PointerCancelled { pointer } => self.tree.input_cancelled(pointer),
+            InputEvent::PointerHandedOver { position, pointer } => {
+                let now = self.now();
+                self.tree.contact_handed_over(pointer, position, now);
+            }
+            InputEvent::Pinch { phase, scale } => {
+                self.tree.touchpad_gesture(phase, scale, Point::default());
+            }
+            InputEvent::Pan { phase, delta } => self.tree.touchpad_gesture(phase, 1.0, delta),
             InputEvent::Wheel { delta } => self.tree.wheel(delta),
             InputEvent::Key(key) => {
                 self.tree.modifiers = key.modifiers;
@@ -1522,6 +1566,8 @@ impl App {
         if let Some(tick) = &mut self.tick {
             tick(now);
         }
+        self.tree.run_touch_deadlines(now);
+        self.tree.step_flings(now);
 
         let mut rounds = 0u32;
         let mut rounds_left = MAX_FLUSH_ROUNDS;
@@ -1614,6 +1660,7 @@ impl App {
         let (painted, retest_pointer) = self.tree.paint(&mut self.damage);
         self.stats.nodes_painted = painted;
         self.stats.paint = paint_start.elapsed();
+        self.tree.settle_flings();
 
         let (clear, transparent) = self.clear_value(true);
         if let Some(transparent) = transparent

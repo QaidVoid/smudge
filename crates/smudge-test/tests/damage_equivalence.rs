@@ -1638,14 +1638,12 @@ impl Edit {
             Edit::Scroll(offset) => scene.scroll.write(offset),
             Edit::InnerScroll(offset) => scene.inner_scroll.write(offset),
             Edit::Move(position) => harness.move_to(position),
-            Edit::DownAt(position) => harness.event(InputEvent::PointerDown {
-                position,
-                button: PointerButton::Primary,
-            }),
-            Edit::UpAt(position) => harness.event(InputEvent::PointerUp {
-                position,
-                button: PointerButton::Primary,
-            }),
+            Edit::DownAt(position) => {
+                harness.event(InputEvent::pointer_down(position, PointerButton::Primary))
+            }
+            Edit::UpAt(position) => {
+                harness.event(InputEvent::pointer_up(position, PointerButton::Primary))
+            }
             Edit::Tab(shift) => {
                 let modifiers = Modifiers {
                     shift,

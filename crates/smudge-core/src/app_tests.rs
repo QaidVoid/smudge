@@ -1355,10 +1355,7 @@ fn a_measured_reveal_from_an_input_handler_follows_its_gesture() {
             modifiers: Default::default(),
             text: None,
         })),
-        Some(InputEvent::PointerDown {
-            position,
-            button: PointerButton::Primary,
-        }),
+        Some(InputEvent::pointer_down(position, PointerButton::Primary)),
         Some(InputEvent::Wheel {
             delta: Point { x: 0.0, y: 1.0 },
         }),
@@ -1417,7 +1414,7 @@ fn a_measured_reveal_from_an_input_handler_follows_its_gesture() {
         });
         app.frame();
         if let Some(event) = event {
-            app.handle_event(InputEvent::PointerMoved { position });
+            app.handle_event(InputEvent::pointer_moved(position));
             app.handle_event(event);
         } else {
             tab(&mut app);
@@ -1826,9 +1823,7 @@ fn check_wrapped_focus_after_wheel(shift: bool, prepared: bool) {
         app.root().with(|| jump.prepare(None, || true));
         app.frame();
     }
-    app.handle_event(InputEvent::PointerMoved {
-        position: Point { x: 5.0, y: 5.0 },
-    });
+    app.handle_event(InputEvent::pointer_moved(Point { x: 5.0, y: 5.0 }));
     press_tab(&mut app, shift);
     app.handle_event(InputEvent::ModifiersChanged(Modifiers::default()));
     app.handle_event(InputEvent::Wheel {

@@ -40,15 +40,9 @@ fn a_press_handler_that_moves_the_window_queues_one_command() {
     app.frame();
 
     let press = Point { x: 10.0, y: 5.0 };
-    app.handle_event(InputEvent::PointerMoved { position: press });
-    app.handle_event(InputEvent::PointerDown {
-        position: press,
-        button: PointerButton::Primary,
-    });
-    app.handle_event(InputEvent::PointerUp {
-        position: press,
-        button: PointerButton::Primary,
-    });
+    app.handle_event(InputEvent::pointer_moved(press));
+    app.handle_event(InputEvent::pointer_down(press, PointerButton::Primary));
+    app.handle_event(InputEvent::pointer_up(press, PointerButton::Primary));
 
     assert_eq!(
         app.take_window_commands(),
@@ -75,20 +69,11 @@ fn taking_the_commands_empties_the_queue() {
     app.frame();
 
     let first = Point { x: 10.0, y: 5.0 };
-    app.handle_event(InputEvent::PointerDown {
-        position: first,
-        button: PointerButton::Primary,
-    });
+    app.handle_event(InputEvent::pointer_down(first, PointerButton::Primary));
     let second = Point { x: 50.0, y: 10.0 };
-    app.handle_event(InputEvent::PointerMoved { position: second });
-    app.handle_event(InputEvent::PointerDown {
-        position: second,
-        button: PointerButton::Primary,
-    });
-    app.handle_event(InputEvent::PointerUp {
-        position: second,
-        button: PointerButton::Primary,
-    });
+    app.handle_event(InputEvent::pointer_moved(second));
+    app.handle_event(InputEvent::pointer_down(second, PointerButton::Primary));
+    app.handle_event(InputEvent::pointer_up(second, PointerButton::Primary));
 
     assert_eq!(
         app.take_window_commands(),
@@ -346,7 +331,7 @@ fn releasing_a_press_restores_hover_without_running_on_press() {
         40.0,
         "the pressed state, and the style it drew, ended with the press"
     );
-    harness.event(InputEvent::PointerLeft);
+    harness.event(InputEvent::pointer_left());
 
     harness.move_to(Point { x: 120.0, y: 10.0 });
     assert!(
@@ -631,7 +616,7 @@ fn the_cursor_resets_when_the_pointer_leaves() {
 
     harness.move_to(Point { x: 20.0, y: 10.0 });
     assert_eq!(harness.app().cursor(), Cursor::Pointer);
-    harness.event(InputEvent::PointerLeft);
+    harness.event(InputEvent::pointer_left());
     assert_eq!(harness.app().cursor(), Cursor::Default);
 }
 
@@ -721,14 +706,14 @@ fn the_latest_title_and_icon_reach_the_windowing_layer_once() {
     app.frame();
     assert_eq!(app.take_window_title(), None, "nothing set yet");
 
-    app.handle_event(InputEvent::PointerDown {
-        position: Point { x: 10.0, y: 10.0 },
-        button: PointerButton::Primary,
-    });
-    app.handle_event(InputEvent::PointerUp {
-        position: Point { x: 10.0, y: 10.0 },
-        button: PointerButton::Primary,
-    });
+    app.handle_event(InputEvent::pointer_down(
+        Point { x: 10.0, y: 10.0 },
+        PointerButton::Primary,
+    ));
+    app.handle_event(InputEvent::pointer_up(
+        Point { x: 10.0, y: 10.0 },
+        PointerButton::Primary,
+    ));
 
     assert_eq!(app.take_window_title().as_deref(), Some("*map.map"));
     assert_eq!(app.take_window_title(), None, "taking it empties it");
