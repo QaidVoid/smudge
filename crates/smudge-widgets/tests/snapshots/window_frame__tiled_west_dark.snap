@@ -1,0 +1,6 @@
+---
+source: crates/smudge-widgets/tests/window_frame.rs
+expression: "picture(scheme, state, true)"
+extension: png
+snapshot_kind: binary
+---

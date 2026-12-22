@@ -146,9 +146,9 @@ Work can also arrive from another thread, through a channel of the app. `set_wak
 | `refuse_surface` | The host turns the surface down. The app reads the reason from its `WindowHandle` and can open another one instead. A surface that has a size already stays. |
 | `set_visible` | The host says whether anything of the surface can be seen. A hidden one asks for no frames. |
 | `close_surface` | The host closes the surface, as the close button of a window does. Its cleanup runs. The app goes on, also without its first surface. |
-| The app closes the surface | The host gets `HostRequest::CloseSurface`. |
+| The app closes the surface | The host gets `HostRequest::CloseSurface`. A surface that the host opened with `open_surface` stays, and the host gets `WindowCommand::Close` as a request. |
 
-`HostRequest::Window` carries what the app asks of its window, such as a move that starts with the press the app handles now. The title, the icon and the cursor have requests of their own. A cursor belongs to its surface: the host remembers the last one of each, and shows that of the surface the pointer is over. The host decides what each one means, and it can ignore them.
+`HostRequest::Window` carries what the app asks of its window, such as a move that starts with the press the app handles now. `set_window_state` reports what became of it, for example that the surface is maximized. The title, the icon and the cursor have requests of their own. A cursor belongs to its surface: the host remembers the last one of each, and shows that of the surface the pointer is over. The host decides what each one means, and it can ignore them.
 
 ### The look and other settings
 
@@ -164,6 +164,26 @@ app.with_app(|app| {
     app.set_reduced_motion(true);
 });
 ```
+
+### Title bars for other programs
+
+`title_bar` is a widget for the windows of other programs too. The host opens a surface for each bar and tells it about the window, and the bar looks and behaves like that of a [window frame](./styling#window-frames):
+
+```rust
+use smudge::commands::WindowState;
+use smudge::prelude::*;
+use smudge::widgets::title_bar;
+
+let (bar, ()) = app.open_surface(WindowAttributes::new(), || ((), title_bar()))?;
+app.configure(bar.id(), Size::new(640.0, 30.0), 1.0);
+app.set_title(bar.id(), "Terminal");
+app.set_window_state(bar.id(), WindowState::default().with_maximized(true));
+app.set_focus(Some(bar.id()));
+```
+
+`set_title` and `set_window_state` report what the host knows, so they set off no request. What the user does with the bar arrives as `HostRequest::Window` with the command: `Move`, `ToggleMaximize`, `Minimize`, `ShowMenu` or `Close`. The state stays as it is until the host carried the command out and reports the new one. `Move` comes once the pointer dragged a few pixels, so the host starts it only while the button is still down. A second press right after a click asks for `ToggleMaximize`. Report the place of the window in `WindowState::with_position` too, so that a window that moved between the two presses is not maximized. `set_focus` makes a bar the active one, whether or not the host sends it any keys. `Close` is a wish too. The bar stays until the host calls `close_surface`, for example because the program asks about unsaved changes first. The other two buttons and the menu are there when the capabilities given to `Embedded::new` hold `Capability::Minimize`, `Capability::Maximize` and `Capability::WindowMenu`.
+
+The resize edges are not part of the bar, because they lie around the whole window. The host finds them itself.
 
 ### One app or several
 

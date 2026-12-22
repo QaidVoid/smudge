@@ -1,5 +1,5 @@
-//! Small marks the widgets draw as paths, in the text color of their node:
-//! a check mark and chevrons.
+//! Small marks the widgets draw as paths, in the text color of their node: a
+//! check mark, chevrons and the symbols on the buttons of a window.
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -19,6 +19,14 @@ pub(crate) enum Shape {
     Down,
     /// A chevron that points up.
     Up,
+    /// The line of a minimize button.
+    Minimize,
+    /// The window of a maximize button.
+    Maximize,
+    /// The two windows of a restore button.
+    Restore,
+    /// The cross of a close button.
+    Close,
 }
 
 /// A small mark drawn as a stroked path across its content box.
@@ -47,13 +55,39 @@ impl Widget for Mark {
             x: area.x0 + x * area.width(),
             y: area.y0 + y * area.height(),
         };
-        let (points, width) = match self.shape {
-            Shape::Check => ([at(0.15, 0.55), at(0.4, 0.78), at(0.85, 0.25)], 1.8),
-            Shape::Down => ([at(0.2, 0.35), at(0.5, 0.65), at(0.8, 0.35)], 1.5),
-            Shape::Up => ([at(0.2, 0.65), at(0.5, 0.35), at(0.8, 0.65)], 1.5),
+        let line = |points: &[Point]| Path::polyline(points.iter().copied());
+        let (path, width) = match self.shape {
+            Shape::Check => (line(&[at(0.15, 0.55), at(0.4, 0.78), at(0.85, 0.25)]), 1.8),
+            Shape::Down => (line(&[at(0.2, 0.35), at(0.5, 0.65), at(0.8, 0.35)]), 1.5),
+            Shape::Up => (line(&[at(0.2, 0.65), at(0.5, 0.35), at(0.8, 0.65)]), 1.5),
+            Shape::Minimize => (line(&[at(0.15, 0.5), at(0.85, 0.5)]), 1.2),
+            Shape::Maximize => {
+                let corners = [
+                    at(0.15, 0.15),
+                    at(0.85, 0.15),
+                    at(0.85, 0.85),
+                    at(0.15, 0.85),
+                ];
+                (Path::polygon(corners), 1.2)
+            }
+            Shape::Restore => {
+                let front = Path::polygon([
+                    at(0.15, 0.35),
+                    at(0.65, 0.35),
+                    at(0.65, 0.85),
+                    at(0.15, 0.85),
+                ]);
+                let behind = front.move_to(at(0.35, 0.15)).line_to(at(0.85, 0.15));
+                (behind.line_to(at(0.85, 0.65)), 1.2)
+            }
+            Shape::Close => {
+                let falling = line(&[at(0.18, 0.18), at(0.82, 0.82)]);
+                let rising = falling.move_to(at(0.82, 0.18)).line_to(at(0.18, 0.82));
+                (rising, 1.2)
+            }
         };
         let op = PaintOp::Path(Arc::new(PathPaint::stroked(
-            Path::polyline(points),
+            path,
             Stroke::new(width, color)
                 .with_cap(LineCap::Round)
                 .with_join(LineJoin::Round),

@@ -50,6 +50,7 @@ mod toasts;
 mod tree_view;
 mod virtual_list;
 mod virtual_list_keyed;
+mod window_frame;
 
 pub use button::{ButtonExt, button};
 pub use canvas::{Canvas, CanvasExt, Painter, canvas};
@@ -85,8 +86,13 @@ pub use virtual_list_keyed::{
     ListScroll, reorderable_list, virtual_column_keyed, virtual_column_keyed_revealing,
     virtual_list_keyed, virtual_list_keyed_revealing, virtual_list_keyed_with_scroll,
 };
+pub use window_frame::{
+    WindowButton, WindowFrame, title_area, title_bar, window_button, window_button_with_icon,
+    window_frame,
+};
 
-/// Returns the default sheet that the controls register when they mount.
+/// Returns the default sheet that the controls register when they mount. The
+/// [`window_frame`] and its parts have one of their own beside it.
 ///
 /// The sheet is parsed once per thread. Each call shares the same rules.
 /// An app can override the controls' appearance with its own stylesheet.

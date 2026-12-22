@@ -200,3 +200,18 @@ fn send_a_key(
         );
     }
 }
+
+fn draw_a_title_bar(
+    app: &mut smudge::embed::Embedded,
+) -> Result<(), smudge::commands::SurfaceError> {
+    use smudge::commands::WindowState;
+    use smudge::prelude::*;
+    use smudge::widgets::title_bar;
+
+    let (bar, ()) = app.open_surface(WindowAttributes::new(), || ((), title_bar()))?;
+    app.configure(bar.id(), Size::new(640.0, 30.0), 1.0);
+    app.set_title(bar.id(), "Terminal");
+    app.set_window_state(bar.id(), WindowState::default().with_maximized(true));
+    app.set_focus(Some(bar.id()));
+    Ok(())
+}

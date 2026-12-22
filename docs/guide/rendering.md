@@ -65,7 +65,7 @@ run_with(options, build, |app| {
 | `frame_limit` | Ends the run after the first window presented this many frames. |
 | `run_until` | When closing a window ends the run. See [below](#when-the-run-ends). |
 | `web_canvas` | The id of the `<canvas>` to draw into on the web. See [the web guide](/guide/web). |
-| `client_frame` | A frame for windows whose decorations a backend has to draw itself. The backends here need none, so it has no effect. |
+| `client_frame` | A frame for windows whose decorations a backend has to draw itself, such as `Rc::new(\|content\| window_frame(content).into_any())`. The backends here need none, so it has no effect. |
 
 `on_frame`, `on_event` and `frame_limit` exist for measurement and automated runs. An application leaves them at `None`. `stats` and `on_frame` cover the windows opened later too, `on_event` and `frame_limit` only the first one. To save and restore geometry, see [Remembering state between runs](#remembering-state-between-runs).
 
@@ -172,21 +172,25 @@ let options = WindowOptions {
 
 ## Window commands and cursors
 
-A window without decorations needs a way to be moved, resized and closed. The functions in `smudge::commands` queue one command, which the window system applies against the press that is being handled. The module is the core's `window` module, also reachable as `smudge::core::window`, under a name that does not clash with `smudge::window`, the windowing layer:
+A window without decorations needs a way to be moved, resized and closed. [`window_frame`](./styling#window-frames) is a ready frame for it, and this section is for a header of your own. The functions in `smudge::commands` queue one command, which the window system applies against the press that is being handled. The module is the core's `window` module, also reachable as `smudge::core::window`, under a name that does not clash with `smudge::window`, the windowing layer:
 
 | Function | Effect |
 |---|---|
 | `start_move()` | Start an interactive move, as if the user grabbed the title bar. |
 | `start_resize(edge)` | Start an interactive resize from an edge or corner. |
 | `toggle_maximize()` | Maximize the window, or restore it. |
+| `minimize()` | Minimize the window. |
+| `show_menu()` | Show the window menu of the desktop at the pointer. |
 | `close()` | Close the window. Closing the first window ends the run, unless `run_until` says otherwise. |
 | `quit()` | Close every window and end the run. |
 | `set_title(text)` | Show `text` in the title bar, as an editor names the open file. |
 | `set_icon(image)` | Show an icon, an `Image`, or none with `None`. |
 
-`maximized()` reads whether the window is maximized, and a binding that reads it reruns when that changes, so a header can swap its maximize icon or hide its resize handles. On the web every command does nothing and `maximized()` stays `false`, as [the web guide](/guide/web) explains.
+`maximized()` reads whether the window is maximized, and a binding that reads it reruns when that changes, so a header can swap its maximize icon or hide its resize handles. `fullscreen()`, `resizable()`, `title()` and `tiled()` work the same way. `tiled()` names the edges that touch another window, and stays empty in the windows of this release, because Smudge does not hear of that yet. On the web every command does nothing and `maximized()` stays `false`, as [the web guide](/guide/web) explains.
 
-Call them from a pointer-down handler, because the window system honors a move or a resize only while the press that started it is being handled:
+Every desktop maximizes and minimizes windows, and the menu exists on Wayland and Windows. `commands::supports` tells with `Capability::Maximize`, `Capability::Minimize` and `Capability::WindowMenu`.
+
+Call `start_resize` and `show_menu` from the handler of the press, and `start_move` there or once the pointer moved, because the window system honors them only while the press that started it is being handled:
 
 ```rust
 use smudge::commands::start_move;

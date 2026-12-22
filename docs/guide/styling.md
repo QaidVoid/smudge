@@ -444,3 +444,120 @@ background still wins over the corresponding part value.
 The caret is a child element, not a painted part. It follows the text
 color of its input or text area by default. To give the caret its own
 color, set `background-color` on `text-caret`.
+
+## Window frames
+
+An app that draws its own title bar turns the window system's frame off
+and puts `window_frame` around its content. The frame has a title bar, a
+border, and edges and corners that resize the window:
+
+```rust
+use smudge::widgets::window_frame;
+
+let attributes = WindowAttributes::new()
+    .title("Notes")
+    .decorations(false);
+let notes = RwSignal::new(String::new());
+run(attributes, move || {
+    window_frame(text_area(notes.clone()).grow(1.0))
+})?;
+```
+
+The title bar shows the window's title, which `commands::set_title`
+changes. A drag moves the window, a double click maximizes or restores it,
+and a secondary press or a resting finger opens the window menu of the
+desktop. The frame follows the state of the window: a maximized one has no
+border and no edges to pull, a fullscreen one hides the bar, also one of your
+own, and a window that is not `resizable` has no maximize button. The buttons
+and the menu are there where `commands::supports` reports `Capability::Minimize`,
+`Capability::Maximize` and `Capability::WindowMenu`. The buttons are no Tab
+stops, and a press on the frame leaves the keyboard focus in the content.
+
+### A title bar of your own
+
+`title_bar` is the usual arrangement of two parts, and `window_frame` takes
+any other. `title_area` is an empty bar that moves the window, and
+`window_button` is a button with its name, its icon and what it does. Choose
+the order and the icons, leave a button out, or put widgets between them.
+This bar asks about unsaved changes, has its buttons on the left and a
+search button of the app:
+
+```rust
+use smudge::commands;
+use smudge::widgets::{
+    WindowButton, title_area, window_button, window_button_with_icon, window_frame,
+};
+
+let close = window_button(WindowButton::Close).on_press(move || {
+    if unsaved.get() {
+        asking.set(true);
+    } else {
+        commands::close();
+    }
+});
+let icon = label(|| String::from(if commands::maximized() { "-" } else { "+" }));
+let bar = title_area()
+    .child(close)
+    .child(window_button_with_icon(WindowButton::Maximize, icon))
+    .child(label(commands::title))
+    .child(button("Search").on_press(search));
+let framed = window_frame(content).title_bar(bar);
+```
+
+`on_press` replaces what a window button does.
+
+### The look of the frame
+
+A stylesheet changes the look. Set the border, the padding and the
+background through the custom properties of `window-frame`:
+
+```rust
+use smudge::core::stylesheet::Stylesheet;
+
+let sheet = Stylesheet::parse(
+    "frame.css",
+    "window-frame {
+         --frame-border-width: 2px;
+         --frame-border-color: var(--accent);
+         --frame-padding: 0;
+     }
+     title-bar { height: 24px; background: #102030; color: #ffffff; }",
+);
+```
+
+| Property | What it sets |
+|---|---|
+| `--frame-border-width` | The width of the border, 1 pixel by default. |
+| `--frame-border-color` | The color of the border. |
+| `--frame-padding` | The room between the border and what is inside, 4 pixels by default. |
+| `--frame-background` | The color behind the padding and the title bar. |
+
+One rule is enough for every state, because a maximized window and a tiled
+side drop the border whatever its width is. A `border` or a `padding` on
+`window-body` itself would stay in all of them. The edges that resize are as
+wide as the border and the padding together, and at least 5 pixels, so with
+a thin border they lie a little over the content.
+
+The title and the buttons fade while the window is not the active one, also
+with colors of your own. For more, the frame and the bar have classes for the
+state of the window, such as `.active`, `.maximized` and `.tiled-left`, which
+[Style names](/reference/style-names#window-frames) lists.
+
+### Limits of the frame
+
+- On Wayland a finger does not move or resize the window yet, nor open its
+  menu. The window library Smudge uses passes only presses of a mouse on
+  to the compositor.
+- A Wayland compositor can lack the window menu or a way to minimize or
+  maximize. Smudge does not hear of that yet, so the button is there and does
+  nothing.
+- The frame is a part of the window's content. The backdrop of a `modal`
+  covers it, and while a modal window of the app is open it hears no presses,
+  so the user cannot move or close the window behind.
+- It has no shadow and no round corners, because a window is opaque up to its
+  edges.
+- A window that a tiling desktop placed beside another one keeps its border,
+  because Smudge does not hear of that yet. A compositor that embeds Smudge
+  tells its title bars, as
+  [Title bars for other programs](./embedding#title-bars-for-other-programs)
+  shows.

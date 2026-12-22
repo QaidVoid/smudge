@@ -250,3 +250,59 @@ fn parts() {
         .placeholder("Filter by name");
     assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
 }
+
+fn window_frames() -> Result<(), smudge::window::PlatformError> {
+    use smudge::widgets::window_frame;
+
+    let attributes = WindowAttributes::new()
+        .title("Notes")
+        .decorations(false);
+    let notes = RwSignal::new(String::new());
+    run(attributes, move || {
+        window_frame(text_area(notes.clone()).grow(1.0))
+    })?;
+    Ok(())
+}
+
+fn arrange_a_title_bar(
+    unsaved: RwSignal<bool>,
+    asking: RwSignal<bool>,
+    search: impl Fn() + 'static,
+    content: AnyElement,
+) {
+    use smudge::commands;
+    use smudge::widgets::{
+        WindowButton, title_area, window_button, window_button_with_icon, window_frame,
+    };
+
+    let close = window_button(WindowButton::Close).on_press(move || {
+        if unsaved.get() {
+            asking.set(true);
+        } else {
+            commands::close();
+        }
+    });
+    let icon = label(|| String::from(if commands::maximized() { "-" } else { "+" }));
+    let bar = title_area()
+        .child(close)
+        .child(window_button_with_icon(WindowButton::Maximize, icon))
+        .child(label(commands::title))
+        .child(button("Search").on_press(search));
+    let framed = window_frame(content).title_bar(bar);
+}
+
+#[test]
+fn restyle_the_frame() {
+    use smudge::core::stylesheet::Stylesheet;
+
+    let sheet = Stylesheet::parse(
+        "frame.css",
+        "window-frame {
+             --frame-border-width: 2px;
+             --frame-border-color: var(--accent);
+             --frame-padding: 0;
+         }
+         title-bar { height: 24px; background: #102030; color: #ffffff; }",
+    );
+    assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+}

@@ -1,0 +1,106 @@
+window-frame { width: 100%; height: 100%; }
+window-body, window-content { flex-direction: column; }
+window-body {
+    flex-grow: 1;
+    flex-shrink: 1;
+    flex-basis: 0;
+    min-width: 0;
+    padding: var(--frame-padding, 4px);
+    border: var(--frame-border-width, 1px) solid var(--frame-border-color, var(--border));
+    background: var(--frame-background, var(--surface));
+}
+window-frame.active > window-body { background: var(--frame-background, var(--surface-hover)); }
+window-frame.fixed-size > window-body { padding: 0; }
+window-frame.maximized > window-body, window-frame.fullscreen > window-body {
+    padding: 0;
+    border-width: 0;
+}
+window-frame.tiled-top > window-body { padding-top: 0; border-top-width: 0; }
+window-frame.tiled-right > window-body { padding-right: 0; border-right-width: 0; }
+window-frame.tiled-bottom > window-body { padding-bottom: 0; border-bottom-width: 0; }
+window-frame.tiled-left > window-body { padding-left: 0; border-left-width: 0; }
+
+window-content {
+    flex-grow: 1;
+    flex-shrink: 1;
+    flex-basis: 0;
+    min-height: 0;
+    overflow: clip;
+    background: var(--window);
+}
+
+window-edge { position: absolute; }
+window-edge.top, window-edge.bottom {
+    left: 0;
+    right: 0;
+    padding-top: var(--frame-border-width, 1px);
+    padding-bottom: var(--frame-padding, 4px);
+    min-height: 5px;
+}
+window-edge.left, window-edge.right {
+    top: 0;
+    bottom: 0;
+    padding-left: var(--frame-border-width, 1px);
+    padding-right: var(--frame-padding, 4px);
+    min-width: 5px;
+}
+window-edge.top { top: 0; }
+window-edge.right { right: 0; }
+window-edge.bottom { bottom: 0; }
+window-edge.left { left: 0; }
+window-frame.fixed-size > window-edge {
+    --frame-padding: 0px;
+    min-width: 0;
+    min-height: 0;
+}
+window-corner { position: absolute; }
+window-edge.top > window-corner, window-edge.bottom > window-corner {
+    top: 0;
+    bottom: 0;
+    width: 16px;
+}
+window-edge.left > window-corner, window-edge.right > window-corner {
+    left: 0;
+    right: 0;
+    height: 16px;
+}
+window-corner.left { left: 0; }
+window-corner.right { right: 0; }
+window-corner.top { top: 0; }
+window-corner.bottom { bottom: 0; }
+
+title-bar {
+    height: 30px;
+    flex-shrink: 0;
+    align-items: center;
+    padding-left: var(--space-medium);
+    background: var(--frame-background, var(--surface));
+}
+title-bar.active { background: var(--frame-background, var(--surface-hover)); }
+title-bar > label {
+    flex-grow: 1;
+    flex-shrink: 1;
+    flex-basis: 0;
+    min-width: 0;
+}
+title-bar > label, title-bar > window-button { opacity: 0.65; }
+title-bar.active > label, title-bar.active > window-button { opacity: 1; }
+
+window-button {
+    width: 34px;
+    min-width: 0;
+    height: 100%;
+    align-items: center;
+    justify-content: center;
+    overflow: clip;
+}
+window-button.minimize { flex-shrink: 100; }
+window-button.maximize { flex-shrink: 1; }
+window-button.close { flex-shrink: 0; }
+window-button:hover { background: var(--surface-pressed); opacity: 1; }
+window-button:active { background: var(--border); }
+window-button.close:hover, window-button.close:active {
+    background: var(--error);
+    color: contrast-color(var(--error));
+}
+window-button.close:active { background: color-mix(in oklab, var(--error), var(--text) 20%); }

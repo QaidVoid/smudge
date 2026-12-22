@@ -70,6 +70,20 @@ as other sliders. Scope their rules under `color-popup`.
 | `menu-check-space`, `menu-shortcut`, `menu-arrow` | Reserved check space, shortcut and submenu arrow | A check uses `mark` |
 | `tabs`, `tab-list`, `tab`, `tab-panel` | Container, tab strip, choice and content | `:selected` on the chosen tab |
 
+## Window frames
+
+| Name | Role | Classes and conditions |
+| --- | --- | --- |
+| `window-frame` | The whole window | `.active` while the window has the focus, `.maximized`, `.fullscreen`, `.fixed-size` when it cannot be resized, and `.tiled-top`, `.tiled-right`, `.tiled-bottom` or `.tiled-left` |
+| `window-body`, `window-content` | The border with everything inside, and the area below the title bar | |
+| `title-bar` | Title bar, with a direct `label` for the title | `.active` and `.maximized` |
+| `window-button` | Button in the title bar, with a `mark` | `.minimize`, `.maximize` or `.close` |
+| `window-edge`, `window-corner` | Strips over the border that resize the window, and the ends of each | `.top`, `.right`, `.bottom` or `.left` |
+
+`--frame-border-width`, `--frame-border-color`, `--frame-padding` and
+`--frame-background` on `window-frame` set the look, as
+[Window frames](/guide/styling#the-look-of-the-frame) shows.
+
 ## Scrolling, data and docking
 
 | Name | Role | Classes and conditions |
