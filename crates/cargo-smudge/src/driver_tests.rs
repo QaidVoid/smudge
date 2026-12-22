@@ -706,6 +706,90 @@ fn sessions_that_share_a_build_directory_exclude_each_other() {
     std::fs::remove_dir_all(&base).unwrap();
 }
 
+/// Runs one wait on a thread of its own and answers how it ended, asking it
+/// to quit after `quit` when that is given. Panics when the wait goes on.
+fn bounded_wait(
+    root: &Path,
+    output: &Path,
+    before: BTreeMap<PathBuf, SystemTime>,
+    stamps: Vec<(PathBuf, u64)>,
+    quit: Option<Duration>,
+) -> Control {
+    let (root, output) = (root.to_path_buf(), output.to_path_buf());
+    let (sender, commands) = mpsc::channel();
+    let (done, ended) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(wait_for_edit(&root, &output, before, &stamps, &commands));
+    });
+    if let Some(after) = quit {
+        std::thread::sleep(after);
+        let _ = sender.send(String::from("quit"));
+    }
+    ended
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the wait went on")
+}
+
+#[test]
+fn waits_for_an_input_outside_the_workspace_and_not_for_the_output() {
+    let base = std::env::temp_dir().join("smudge-recovery-wait");
+    let _ = std::fs::remove_dir_all(&base);
+    let root = base.join("ws");
+    let output = root.join("out");
+    let config = base.join(".cargo");
+    std::fs::create_dir_all(&output).expect("the scratch could not be made");
+    std::fs::create_dir_all(&config).expect("the scratch could not be made");
+    std::fs::write(config.join("config.toml"), "[build\n").unwrap();
+    let inputs = recovery_inputs(&root, &root);
+
+    let changes: [&dyn Fn(); 4] = [
+        &|| std::fs::write(config.join("config.toml"), "[build]\n").unwrap(),
+        &|| std::fs::remove_file(config.join("config.toml")).unwrap(),
+        &|| std::fs::write(config.join("config"), "[build]\n").unwrap(),
+        &|| std::fs::write(base.join("Cargo.toml"), "[workspace]\n").unwrap(),
+    ];
+    for (at, change) in changes.iter().enumerate() {
+        let stamps = stamped(inputs.clone());
+        let before = edit_snapshot(&root, &output);
+        change();
+        assert_eq!(
+            bounded_wait(&root, &output, before, stamps, None),
+            Control::Restart,
+            "change {at} did not end the wait"
+        );
+    }
+
+    let stamps = stamped(inputs);
+    let before = edit_snapshot(&root, &output);
+    std::fs::write(output.join("artifact"), "built").unwrap();
+    assert_eq!(
+        bounded_wait(
+            &root,
+            &output,
+            before,
+            stamps,
+            Some(Duration::from_millis(1200))
+        ),
+        Control::Quit,
+        "unchanged inputs or the output ended the wait"
+    );
+    std::fs::remove_dir_all(&base).expect("the scratch could not go");
+}
+
+#[test]
+fn a_stamp_tells_missing_unreadable_and_empty_files_apart() {
+    let base = std::env::temp_dir().join("smudge-stamp-states");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("unreadable")).expect("the scratch could not be made");
+    std::fs::write(base.join("empty"), "").unwrap();
+    let stamps: std::collections::BTreeSet<u64> = ["missing", "unreadable", "empty"]
+        .iter()
+        .map(|name| file_stamp(&base.join(name)))
+        .collect();
+    assert_eq!(stamps.len(), 3, "two states share a stamp");
+    std::fs::remove_dir_all(&base).expect("the scratch could not go");
+}
+
 #[test]
 fn native_values_keep_distinct_request_texts() {
     use std::os::unix::ffi::OsStrExt;

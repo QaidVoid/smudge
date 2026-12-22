@@ -2960,6 +2960,90 @@ fn waits_once_when_the_target_dir_has_another_name() {
 }
 
 #[test]
+fn recovers_when_only_a_configuration_above_the_workspace_is_repaired() {
+    require_linker();
+    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let app = fixture("failed-rebuild-ancestor");
+    let cargo = app.with_file_name(".cargo");
+    let config = cargo.join("config.toml");
+    fs::create_dir_all(&cargo).expect("the cargo directory could not be made");
+    fs::write(&config, "[term]\nquiet = false\n").expect("the configuration could not be written");
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    fs::create_dir_all(&target).expect("the shared target could not be made");
+    let mut session = Session::start(&app, &target);
+    session.stdin = None;
+    session.wait("app running as pid", 1, FAT_TIMEOUT);
+    fs::write(&config, "[term\n").expect("the configuration could not be broken");
+    session.wait("waiting for an edit to build again", 1, FAT_TIMEOUT);
+    fs::write(&config, "[term]\nquiet = false\n").expect("the configuration could not be repaired");
+    session.wait("app running as pid", 2, FAT_TIMEOUT);
+    assert_eq!(
+        session.output().matches("waiting for an edit").count(),
+        1,
+        "the unchanged configuration was built more than once:\n{}",
+        session.output()
+    );
+}
+
+#[test]
+fn recovers_when_the_home_configuration_goes_during_the_failing_build() {
+    require_linker();
+    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let app = fixture("failed-rebuild-home");
+    let home = app.with_file_name("cargo-home");
+    fs::create_dir_all(&home).expect("the cargo home could not be made");
+    let real_home = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|dir| dir.join(".cargo")))
+        .expect("cargo's real home answers");
+    std::os::unix::fs::symlink(real_home.join("registry"), home.join("registry"))
+        .expect("the registry link could not be made");
+    let reached = home.join("reached");
+    let release = home.join("release");
+    let gate = home.join("gate");
+    fs::write(
+        &gate,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in -vV|*--print*) exec '{}' \"$@\";; esac\n: > '{}'\n\
+             while [ ! -e '{}' ]; do sleep 0.05; done\nexit 1\n",
+            real_rustc().display(),
+            reached.display(),
+            release.display()
+        ),
+    )
+    .expect("the gate could not be written");
+    let mut permissions = fs::metadata(&gate)
+        .expect("the gate could not be read")
+        .permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+    fs::set_permissions(&gate, permissions).expect("the gate could not be made runnable");
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    fs::create_dir_all(&target).expect("the shared target could not be made");
+    let env = [("CARGO_HOME", home.to_str())];
+    let mut session = Session::start_env(&app, Some(&target), &[], &env);
+    session.wait("app running as pid", 1, FAT_TIMEOUT);
+    let config = home.join("config");
+    let staged = home.join("staged");
+    fs::write(&staged, format!("[build]\nrustc = '{}'\n", gate.display()))
+        .expect("the configuration could not be written");
+    fs::rename(&staged, &config).expect("the configuration could not be moved in");
+    let started = Instant::now();
+    while !reached.exists() {
+        assert!(
+            started.elapsed() < STEP_TIMEOUT,
+            "the failing build never reached its compiler:\n{}",
+            session.output()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    fs::remove_file(&config).expect("the configuration could not be removed");
+    fs::write(&release, "").expect("the gate could not be released");
+    session.wait("waiting for an edit to build again", 1, FAT_TIMEOUT);
+    session.wait("app running as pid", 2, FAT_TIMEOUT);
+    session.quit();
+}
+
+#[test]
 fn restarts_on_a_manifest_change() {
     require_linker();
     let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());

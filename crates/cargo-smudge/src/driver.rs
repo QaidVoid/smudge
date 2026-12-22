@@ -303,6 +303,11 @@ struct Session {
 }
 
 /// Runs the `dev` session for the app in the current directory.
+///
+/// The stamps and the snapshot a failed rebuild waits on predate the build,
+/// so an edit that lands while it runs counts as one that follows it. They
+/// leave out the build's own output, whose directory a manifest edit can
+/// move, and the last one cargo named stands while it cannot name one.
 pub(crate) fn run(options: Options) -> ExitCode {
     let app = match std::env::current_dir()
         .map_err(|e| e.to_string())
@@ -322,17 +327,16 @@ pub(crate) fn run(options: Options) -> ExitCode {
     let mut started = false;
     let mut claims = Vec::new();
     let edit_root = workspace_root_of(&app).unwrap_or_else(|| app.clone());
+    let mut output = edit_root.join("target");
     loop {
-        // The build writes its output while it fails, which must not read
-        // as an edit, wherever the target directory sits and whatever its
-        // name. It is asked for again each time, since a manifest edit can
-        // move it.
-        let output = target_dir_of(&app)
-            .ok()
-            .map(|dir| dir.canonicalize().unwrap_or(dir))
-            .unwrap_or_else(|| edit_root.join("target"));
-        // An edit that lands while the build runs must count as one that
-        // follows it, so the snapshot predates the build.
+        let inputs = if started {
+            stamped(recovery_inputs(&app, &edit_root))
+        } else {
+            Vec::new()
+        };
+        if let Ok(dir) = target_dir_of(&app) {
+            output = dir.canonicalize().unwrap_or(dir);
+        }
         let before = edit_snapshot(&edit_root, &output);
         let control = match bootstrap(&app, &options, &before, &mut claims) {
             Ok(mut session) => {
@@ -347,7 +351,7 @@ pub(crate) fn run(options: Options) -> ExitCode {
                 // the session, which builds again after the next edit.
                 eprintln!("cargo smudge: {error}");
                 println!("waiting for an edit to build again");
-                wait_for_edit(&edit_root, &output, before, &commands)
+                wait_for_edit(&edit_root, &output, before, &inputs, &commands)
             }
         };
         match control {
@@ -359,12 +363,13 @@ pub(crate) fn run(options: Options) -> ExitCode {
 }
 
 /// Waits until a file under `root`, outside `output`, differs from
-/// `before`, or the user asks to restart, which both answer
-/// [`Control::Restart`], or to quit.
+/// `before`, a file of `inputs` leaves its stamp, or the user asks to
+/// restart, which all answer [`Control::Restart`], or to quit.
 fn wait_for_edit(
     root: &Path,
     output: &Path,
     before: BTreeMap<PathBuf, SystemTime>,
+    inputs: &[(PathBuf, u64)],
     commands: &mpsc::Receiver<String>,
 ) -> Control {
     loop {
@@ -374,7 +379,7 @@ fn wait_for_edit(
             Err(_) => {}
         }
         std::thread::sleep(Duration::from_millis(500));
-        if edit_snapshot(root, output) != before {
+        if !stamps_unchanged(inputs) || edit_snapshot(root, output) != before {
             return Control::Restart;
         }
     }
@@ -1063,17 +1068,8 @@ fn bootstrap(
         }
     }
     let manifests = manifest_states(app, &watch);
-    let config_stamps: Vec<(PathBuf, u64)> = config_inputs(app)
-        .into_iter()
-        .map(|path| {
-            let stamp = file_stamp(&path);
-            (path, stamp)
-        })
-        .collect();
-    if build_inputs
-        .iter()
-        .any(|(path, stamp)| file_stamp(path) != *stamp)
-    {
+    let config_stamps = stamped(config_inputs(app));
+    if !stamps_unchanged(&build_inputs) {
         println!("the build inputs changed; restarting the build");
         return Err(Interruption::Ended(Control::Restart));
     }
@@ -1527,16 +1523,19 @@ fn request_key(request: &str) -> String {
 }
 
 /// One stable stamp of a file's content, mixed the way the request key
-/// mixes its bytes. The file's presence joins the mix before its bytes,
-/// so a file that appears or vanishes moves the stamp even beside one
-/// that answers empty, and a file that cannot be read answers as if
-/// empty.
+/// mixes its bytes. Whether the file is missing, was read or could not be
+/// read joins the mix before its bytes, so neither of the other two passes
+/// for an empty file.
 fn file_stamp(path: &Path) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    let present = std::fs::metadata(path).is_ok();
-    hash ^= u64::from(present);
+    let (state, bytes) = match std::fs::read(path) {
+        Ok(bytes) => (1, bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (0, Vec::new()),
+        Err(_) => (2, Vec::new()),
+    };
+    hash ^= state;
     hash = hash.wrapping_mul(0x0100_0000_01b3);
-    for byte in std::fs::read(path).unwrap_or_default() {
+    for byte in bytes {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
@@ -1603,6 +1602,27 @@ fn config_inputs(app: &Path) -> Vec<PathBuf> {
         inputs.extend(config_inputs_of(&dir));
     }
     inputs.into_iter().collect()
+}
+
+/// The files cargo reads for `app` that an edit under the workspace `root`
+/// cannot stand for: every configuration file, and the manifests of the
+/// directories above `root`, which cargo reads in search of a workspace.
+/// None of them needs cargo's own answer, which a broken one withholds.
+fn recovery_inputs(app: &Path, root: &Path) -> Vec<PathBuf> {
+    let mut inputs = config_inputs(app);
+    inputs.extend(root.ancestors().skip(1).map(|dir| dir.join("Cargo.toml")));
+    inputs
+}
+
+/// Each of `paths` with the content stamp it carries now.
+fn stamped(paths: Vec<PathBuf>) -> Vec<(PathBuf, u64)> {
+    paths
+        .into_iter()
+        .map(|path| {
+            let stamp = file_stamp(&path);
+            (path, stamp)
+        })
+        .collect()
 }
 
 /// The compiler the cargo config files select, `build.rustc`, read from
@@ -4167,10 +4187,12 @@ fn manifests_unchanged(session: &Session) -> bool {
 /// session saw at its start: a file that appeared, vanished or changed
 /// under either of its spellings moves what the next build reads.
 fn configs_unchanged(session: &Session) -> bool {
-    session
-        .config_stamps
-        .iter()
-        .all(|(path, seen)| file_stamp(path) == *seen)
+    stamps_unchanged(&session.config_stamps)
+}
+
+/// Whether every file still carries the content stamp beside it.
+fn stamps_unchanged(stamps: &[(PathBuf, u64)]) -> bool {
+    stamps.iter().all(|(path, seen)| file_stamp(path) == *seen)
 }
 
 /// The build script path of every package of the app's workspace that does
