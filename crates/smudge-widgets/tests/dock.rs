@@ -5,6 +5,7 @@ use smudge_core::theme::ColorScheme;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::input::{Handled, InputEvent, Key, Modifiers};
@@ -2863,4 +2864,56 @@ fn the_preview_and_drop_follow_the_panel_edge_when_the_strip_grows_during_a_drag
         assert!(!harness.app().needs_frame());
         assert!(!harness.frame().layout_ran);
     }
+}
+
+#[test]
+fn a_floating_window_lets_go_of_a_finger_that_was_taken_away() {
+    let base = Rect::new(40.0, 50.0, 240.0, 170.0);
+    let model = RwSignal::new(floating_at("One", base));
+    let mut harness = window(model.clone(), Builds::default());
+    harness.touch_down(1, Point { x: 57.0, y: 72.0 });
+    harness.touch_cancel(1);
+    harness.move_to(Point { x: 60.0, y: 72.0 });
+    harness.move_to(Point { x: 80.0, y: 72.0 });
+    assert_eq!(floating_rect(&model, "One"), base);
+}
+
+#[test]
+fn a_held_tab_of_an_overflowing_strip_is_dragged_or_opens_its_menu() {
+    TextSystem::bundled_only().install();
+    let keys: Vec<String> = (0..8).map(|at| format!("Panel {at}")).collect();
+    let names: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let model = RwSignal::new(layout(&names, "Panel 0"));
+    let edits = model.clone();
+    let mut harness = Harness::new(300.0, 300.0, 1.0, move || {
+        panel().column().child(
+            dock(edits, |key| DockPanel::new(key, panel))
+                .width(pct(100.0))
+                .height(px(200.0))
+                .shrink(0.0),
+        )
+    });
+    harness.settle();
+    let tab = tab_edge(&mut harness, "Panel 1", true);
+
+    harness.touch_down(1, tab);
+    harness.advance(Duration::from_millis(500));
+    harness.settle();
+    assert!(!shows(&mut harness, Role::MenuItem, "Move left"));
+    harness.touch_up(1, tab);
+    harness.settle();
+    assert!(shows(&mut harness, Role::MenuItem, "Move left"));
+    harness.press_key(Key::Escape);
+    harness.settle();
+
+    let tab = tab_edge(&mut harness, "Panel 1", true);
+    let outside = Point { x: 150.0, y: 270.0 };
+    harness.touch_down(1, tab);
+    harness.advance(Duration::from_millis(500));
+    harness.touch_move(1, outside);
+    harness.frame();
+    harness.touch_up(1, outside);
+    harness.settle();
+    assert!(!shows(&mut harness, Role::MenuItem, "Move left"));
+    floating_rect(&model, "Panel 1");
 }

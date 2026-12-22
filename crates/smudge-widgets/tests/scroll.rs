@@ -8,8 +8,9 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
-use smudge_core::element::{Element, for_each};
+use smudge_core::element::{Element, IntoElement, for_each};
 use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::input::InputEvent;
 use smudge_core::reactive::{RwSignal, prelude::*};
@@ -18,7 +19,7 @@ use smudge_core::widget::{Panel, panel};
 use smudge_test::Harness;
 use smudge_text::{TextSystem, text_input};
 
-use smudge_widgets::{ScrollExt, button, column, scroll};
+use smudge_widgets::{ScrollAxis, ScrollExt, button, column, scroll};
 
 /// A content row with a distinct height and fill, so its rectangle can be
 /// told apart from its neighbors by height alone.
@@ -2083,4 +2084,257 @@ fn a_nested_scroll_range_is_independent_of_the_parent_translation() {
     view.settle();
     assert_eq!(outer.get(), 104.0);
     assert_eq!(offset.get(), 20.0);
+}
+
+/// Drags one finger up the view at `rate` reports a second for a tenth of a
+/// second at a thousand logical pixels a second, lifts it, and returns the
+/// offsets it scrolled to at each tenth of a second after that.
+fn flung_offsets(rate: u32, frames: u32) -> Vec<f32> {
+    let mut harness = long_view();
+    let at = |step: u32| Point {
+        x: 60.0,
+        y: 180.0 - 100.0 * step as f32 / (rate / 10) as f32,
+    };
+    harness.touch_down(1, at(0));
+    for step in 1..=rate / 10 {
+        harness.advance(Duration::from_secs(1) / rate);
+        harness.touch_move(1, at(step));
+    }
+    harness.touch_up(1, at(rate / 10));
+    let mut offsets = vec![scrolled(&mut harness)];
+    for _ in 0..10 {
+        for _ in 0..frames / 10 {
+            harness.advance(Duration::from_secs(1) / frames);
+        }
+        offsets.push(scrolled(&mut harness));
+    }
+    offsets
+}
+
+/// A view 200 logical pixels tall over one row of 5000.
+fn long_view() -> Harness {
+    let mut harness = Harness::new(120.0, 200.0, 1.0, || {
+        panel()
+            .column()
+            .child(scroll(column().child(row(5000.0, Color::BLACK))).height(px(200.0)))
+    });
+    harness.settle();
+    harness
+}
+
+/// How far the content of [`long_view`] is scrolled.
+fn scrolled(harness: &mut Harness) -> f32 {
+    harness.frame();
+    nodes(harness)
+        .iter()
+        .find(|node| node.rect.height() == 5000.0)
+        .map_or(0.0, |node| -node.rect.y0)
+}
+
+#[test]
+fn a_finger_drags_the_content_past_the_slop_and_flings_it() {
+    let offsets = flung_offsets(60, 60);
+    assert!((offsets[0] - 92.0).abs() < 0.1, "was {offsets:?}");
+    let first = offsets[1] - offsets[0];
+    assert!(first > 60.0, "the content keeps moving, by {first}");
+    assert!(
+        offsets.windows(2).all(|pair| pair[1] >= pair[0]),
+        "it never turns back: {offsets:?}"
+    );
+    let steps: Vec<f32> = offsets.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert!(
+        steps.windows(2).all(|pair| pair[1] <= pair[0] + 0.1),
+        "it slows down all the way: {steps:?}"
+    );
+    assert_eq!(offsets[9], offsets[10], "it comes to rest");
+}
+
+#[test]
+fn a_fling_takes_the_same_path_at_every_rate() {
+    let slow = flung_offsets(60, 60);
+    for (rate, frames) in [(120, 120), (120, 60), (60, 120), (240, 30)] {
+        let other = flung_offsets(rate, frames);
+        assert!(
+            slow.iter().zip(&other).all(|(a, b)| (a - b).abs() < 0.5),
+            "{rate} reports and {frames} frames a second went {other:?} instead of {slow:?}"
+        );
+    }
+}
+
+#[test]
+fn a_finger_that_stops_before_it_lifts_leaves_the_content_in_place() {
+    let mut harness = long_view();
+    harness.touch_down(1, Point { x: 60.0, y: 180.0 });
+    for step in 1..=5 {
+        harness.advance(Duration::from_millis(10));
+        harness.touch_move(
+            1,
+            Point {
+                x: 60.0,
+                y: 180.0 - 20.0 * step as f32,
+            },
+        );
+    }
+    harness.advance(Duration::from_millis(80));
+    harness.touch_up(1, Point { x: 60.0, y: 80.0 });
+    assert!(!harness.app().is_animating());
+    assert_eq!(scrolled(&mut harness), 92.0);
+}
+
+#[test]
+fn a_finger_that_lands_on_a_fling_stops_it_and_presses_nothing() {
+    let presses = Rc::new(Cell::new(0));
+    let count = Rc::clone(&presses);
+    let mut harness = Harness::new(120.0, 200.0, 1.0, move || {
+        panel().column().child(
+            scroll(
+                column()
+                    .child(row(5000.0, Color::BLACK).on_press(move || count.set(count.get() + 1))),
+            )
+            .height(px(200.0)),
+        )
+    });
+    harness.settle();
+    let at = |y| Point { x: 60.0, y };
+    harness.touch_down(1, at(180.0));
+    for step in 1..=5 {
+        harness.advance(Duration::from_millis(10));
+        harness.touch_move(1, at(180.0 - 20.0 * step as f32));
+    }
+    harness.touch_up(1, at(80.0));
+    harness.advance(Duration::from_millis(100));
+    assert!(harness.app().is_animating());
+
+    harness.touch_down(1, at(100.0));
+    let caught = scrolled(&mut harness);
+    assert!(!harness.app().is_animating());
+    harness.advance(Duration::from_millis(20));
+    harness.touch_up(1, at(100.0));
+    harness.advance(Duration::from_millis(200));
+    assert_eq!(scrolled(&mut harness), caught);
+    assert_eq!(presses.get(), 0);
+
+    harness.touch_down(1, at(100.0));
+    harness.touch_up(1, at(100.0));
+    assert_eq!(presses.get(), 1, "a tap on content at rest presses");
+}
+
+#[test]
+fn a_fling_halts_at_the_end_of_the_content() {
+    let mut harness = tall_view();
+    harness.touch_down(1, Point { x: 60.0, y: 90.0 });
+    for step in 1..=5 {
+        harness.advance(Duration::from_millis(5));
+        harness.touch_move(
+            1,
+            Point {
+                x: 60.0,
+                y: 90.0 - 10.0 * step as f32,
+            },
+        );
+    }
+    harness.touch_up(1, Point { x: 60.0, y: 40.0 });
+    for _ in 0..60 {
+        harness.advance(Duration::from_millis(16));
+    }
+    assert!(!harness.app().is_animating());
+    assert_eq!(content_rows(&mut harness)[0].y0, -83.0);
+}
+
+#[test]
+fn a_finger_scrolls_each_nested_view_along_its_own_axis() {
+    let mut harness = Harness::new(120.0, 200.0, 1.0, || {
+        panel().column().child(
+            scroll(
+                column().children([
+                    scroll(panel().width(px(500.0)).height(px(80.0)))
+                        .axis(ScrollAxis::Horizontal)
+                        .into_any(),
+                    row(900.0, Color::BLACK).into_any(),
+                ]),
+            )
+            .height(px(200.0)),
+        )
+    });
+    harness.settle();
+    let place = |harness: &mut Harness| {
+        harness.frame();
+        nodes(harness)
+            .iter()
+            .find(|node| node.rect.width() == 500.0)
+            .map(|node| (node.rect.x0, node.rect.y0))
+    };
+    harness.touch_down(1, Point { x: 100.0, y: 40.0 });
+    harness.touch_move(1, Point { x: 72.0, y: 38.0 });
+    harness.touch_move(1, Point { x: 70.0, y: 10.0 });
+    harness.touch_cancel(1);
+    assert_eq!(place(&mut harness), Some((-22.0, 0.0)));
+
+    harness.touch_down(1, Point { x: 100.0, y: 60.0 });
+    harness.touch_move(1, Point { x: 98.0, y: 32.0 });
+    harness.touch_cancel(1);
+    assert_eq!(place(&mut harness), Some((-22.0, -20.0)));
+}
+
+#[test]
+fn a_finger_drags_the_thumb_and_scrolls_beside_it() {
+    let (mut harness, offset) = view_over(183.0);
+    let start = thumb_middle(&mut harness);
+    harness.touch_down(1, start);
+    for down in [5.0, 9.0] {
+        harness.touch_move(
+            1,
+            Point {
+                y: start.y + down,
+                ..start
+            },
+        );
+        harness.frame();
+    }
+    let expected = 9.0 / 45.0 * 83.0;
+    assert!(
+        (offset.get() - expected).abs() < 0.01,
+        "the drag scrolled to {}, not {expected}",
+        offset.get()
+    );
+    harness.touch_up(
+        1,
+        Point {
+            y: start.y + 9.0,
+            ..start
+        },
+    );
+    harness.settle();
+    assert!(!harness.app().is_animating(), "a thumb is not thrown");
+
+    let before = offset.get();
+    harness.touch_down(1, Point { x: 50.0, y: 50.0 });
+    harness.touch_move(1, Point { x: 50.0, y: 32.0 });
+    assert_eq!(offset.get(), before + 10.0);
+}
+
+#[test]
+fn a_view_sent_to_its_top_during_a_fling_shows_it() {
+    let (mut harness, offset) = view_over(4000.0);
+    harness.touch_down(1, Point { x: 50.0, y: 95.0 });
+    for step in 1..=8_u8 {
+        harness.advance(Duration::from_millis(10));
+        harness.touch_move(
+            1,
+            Point {
+                x: 50.0,
+                y: 95.0 - f32::from(step) * 10.0,
+            },
+        );
+    }
+    harness.touch_up(1, Point { x: 50.0, y: 15.0 });
+    harness.advance(Duration::from_millis(16));
+    let flung = offset.get();
+    harness.advance(Duration::from_millis(16));
+    assert!(offset.get() > flung, "the view is in motion");
+    offset.set(0.0);
+    harness.advance(Duration::from_millis(16));
+    assert_eq!(offset.get(), 0.0);
+    harness.advance(Duration::from_millis(16));
+    assert_eq!(offset.get(), 0.0);
 }

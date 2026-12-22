@@ -5,6 +5,8 @@
 //! needs. The offset is the view's scroll offset, which the core applies after
 //! layout, so scrolling moves the content without a layout pass. The thumb
 //! moves the same way, through the scroll offset of a track it hangs from.
+//! A finger drags the content itself, and the content coasts on when a moving
+//! finger is lifted.
 //! Through [`ScrollExt::follow_end`] the view can also pin itself to the end
 //! of its content while a signal reads `true`, and release itself when a
 //! wheel step, a thumb drag or a page leaves the end. When the keyboard focus
@@ -532,6 +534,10 @@ fn clamp_offset(desired: f32, max: f32) -> f32 {
 /// along the dominant axis of a wheel event, the event passes to the views
 /// around it. This lets a page keep scrolling past an inner view that has
 /// reached its end or scrolls along a different axis.
+/// A finger scrolls the content by dragging it, along every axis the view
+/// scrolls. The content keeps moving when the finger is lifted in motion,
+/// slows to a stop and halts at the ends, and a finger that lands on it stops
+/// it without pressing anything.
 /// Dragging the thumb scrolls the view by the content's share of each pixel
 /// it moves, held to the content's ends, and a press on the track beside the
 /// thumb scrolls one page, the distance the view shows along that axis,
@@ -702,6 +708,7 @@ fn build_scroll(
     let track_chrome = Rc::clone(&chrome);
     let reveal_chrome = Rc::clone(&chrome);
     let drag_chrome = Rc::clone(&chrome);
+    let (room_chrome, pan_chrome) = (Rc::clone(&chrome), Rc::clone(&chrome));
     let sizing_chrome = Rc::clone(&chrome);
     let (direction_chrome, align_chrome) = (Rc::clone(&chrome), Rc::clone(&chrome));
     let auto = Rc::new(AutoScroll::default());
@@ -782,6 +789,29 @@ fn build_scroll(
         }
         Handled::Yes
     })
+    .on_pan(
+        move || {
+            let along = |along: Along| {
+                let max = max_offset_along(&room_chrome, along).unwrap_or_default();
+                let at = current_along(&room_chrome, along).unwrap_or_default();
+                if along.reversed(&room_chrome) {
+                    (at - max, at)
+                } else {
+                    (-at, max - at)
+                }
+            };
+            let ((left, right), (up, down)) = (along(Along::X), along(Along::Y));
+            Rect::new(left, up, right, down)
+        },
+        move |step| {
+            if step.y != 0.0 {
+                scroll_by(&pan_chrome, step.y, 0.0);
+            }
+            if step.x != 0.0 {
+                scroll_x_by(&pan_chrome, pan_chrome.horizontal_physical(step.x));
+            }
+        },
+    )
     .scroll_offset(move || {
         let following = offset_chrome.following().is_some_and(|signal| signal.get());
         let x = if offset_chrome.axis.get().horizontal() {
@@ -1496,6 +1526,7 @@ fn thumb(chrome: Rc<ScrollChrome>, along: Along) -> Element<Panel> {
         .grow(0.0)
         .shrink(0.0)
         .keeps_focus()
+        .keep_pointer_drag()
         .on_pointer_down(move |at| {
             if let Some(exact) = exact_top(&grab_chrome, along) {
                 let start = along.of(at) + exact.round();
