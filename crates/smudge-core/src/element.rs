@@ -5293,7 +5293,7 @@ fn mount_named(
         a11y_row_count,
         a11y_column_count,
         scroll_offset,
-        children,
+        mut children,
         #[cfg(feature = "devtools")]
         created_at,
     } = element;
@@ -5441,7 +5441,8 @@ fn mount_named(
     for binding in bindings {
         owner.with(|| (binding.install)(id, queue));
     }
-    for child in children {
+    children.reverse();
+    while let Some(child) = children.pop() {
         mount(child, tree, queue, Some(id));
     }
     id

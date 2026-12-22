@@ -617,23 +617,6 @@ fn bitmap(
             BitmapStrikes::with_format(font, BitmapFormat::Cbdt),
         ]
     };
-    let mut strikes: Vec<_> = available
-        .iter()
-        .flatten()
-        .filter_map(|table| table.format().map(|format| (table, format)))
-        .flat_map(|(table, format)| {
-            table
-                .iter()
-                .enumerate()
-                .filter_map(move |(i, strike)| strike.get(glyph).map(|bitmap| (format, i, bitmap)))
-        })
-        .filter(|(_, _, b)| {
-            b.ppem_y.is_finite()
-                && b.ppem_y > 0.0
-                && (!coverage || (b.ppem_x.is_finite() && b.ppem_x > 0.0))
-                && matches!(b.data, BitmapData::Mask(_)) == coverage
-        })
-        .collect();
     let target = if coverage {
         f32::from(placement.mask_cutoff)
     } else {
@@ -641,6 +624,38 @@ fn bitmap(
     };
     let native =
         |b: &BitmapGlyph<'_>| placement.native_ppem && b.ppem_x == target && b.ppem_y == target;
+    let priority = |format| u8::from(!coverage && format == BitmapFormat::Cbdt);
+    let mut strikes: Vec<(BitmapFormat, usize, BitmapGlyph<'_>)> = Vec::new();
+    for table in available.iter().flatten() {
+        let Some(format) = table.format() else {
+            continue;
+        };
+        for (i, strike) in table.iter().enumerate() {
+            let Some(b) = strike.get(glyph).filter(|b| {
+                b.ppem_y.is_finite()
+                    && b.ppem_y > 0.0
+                    && (!coverage || (b.ppem_x.is_finite() && b.ppem_x > 0.0))
+                    && matches!(b.data, BitmapData::Mask(_)) == coverage
+            }) else {
+                continue;
+            };
+            let at = strikes.partition_point(|(a_format, _, a)| {
+                priority(*a_format)
+                    .cmp(&priority(format))
+                    .then_with(|| (coverage && native(&b)).cmp(&(coverage && native(a))))
+                    .then_with(|| strike_order(target, a.ppem_y, b.ppem_y))
+                    .then_with(|| {
+                        if coverage {
+                            strike_order(target, a.ppem_x, b.ppem_x)
+                        } else {
+                            std::cmp::Ordering::Equal
+                        }
+                    })
+                    .is_le()
+            });
+            strikes.insert(at, (format, i, b));
+        }
+    }
     let only_native = coverage
         && strikes.iter().any(|(_, _, b)| !native(b))
         && font.outline_glyphs().get(glyph).is_some_and(|outline| {
@@ -653,20 +668,6 @@ fn bitmap(
                     .finish()
                     .is_some_and(|path| path.bounds().width() > 0.0 && path.bounds().height() > 0.0)
         });
-    let priority = |format| u8::from(!coverage && format == BitmapFormat::Cbdt);
-    strikes.sort_by(|(a_format, _, a), (b_format, _, b)| {
-        priority(*a_format)
-            .cmp(&priority(*b_format))
-            .then_with(|| (coverage && native(b)).cmp(&(coverage && native(a))))
-            .then_with(|| strike_order(target, a.ppem_y, b.ppem_y))
-            .then_with(|| {
-                if coverage {
-                    strike_order(target, a.ppem_x, b.ppem_x)
-                } else {
-                    std::cmp::Ordering::Equal
-                }
-            })
-    });
     let baseline_adjusted = strikes
         .iter()
         .any(|(format, _, _)| *format == BitmapFormat::Sbix)

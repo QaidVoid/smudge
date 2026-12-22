@@ -157,9 +157,9 @@ pub(crate) fn projected_text_runs<B: Brush>(
                 .characters
                 .first()
                 .map_or(stretch.start, |character| character.start);
-            stretches.push(stretch);
+            let at = stretches.partition_point(|other: &Stretch| other.start <= stretch.start);
+            stretches.insert(at, stretch);
         }
-        stretches.sort_unstable_by_key(|stretch| stretch.start);
         let top = origin.y + metrics.block_min_coord;
         let bottom = origin.y + metrics.block_max_coord;
         let mut before = None;
