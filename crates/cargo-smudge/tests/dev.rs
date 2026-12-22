@@ -8,10 +8,11 @@
 
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
+use std::fmt;
 use std::fs;
-use std::io::Write as _;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -24,6 +25,61 @@ const FAT_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// How long one patch step or one wait may take.
 const STEP_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// How long an ended session's last output may take to arrive.
+const OUTPUT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Why a session did not quit cleanly.
+#[derive(Debug)]
+enum QuitFailure {
+    /// The session had already ended before it was asked to quit.
+    Ended(ExitStatus),
+    /// The request could not be written or flushed.
+    Request(io::Error),
+    /// The session's state could not be read.
+    Poll(io::Error),
+    /// The session took the request and ended unsuccessfully.
+    Unsuccessful(ExitStatus),
+    /// The session was still running when the time was up.
+    TimedOut(Duration),
+}
+
+impl fmt::Display for QuitFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            QuitFailure::Ended(status) => {
+                write!(f, "the session ended before it was asked to quit: {status}")
+            }
+            QuitFailure::Request(error) => {
+                write!(f, "the request to quit could not be sent: {error}")
+            }
+            QuitFailure::Poll(error) => write!(f, "the session could not be polled: {error}"),
+            QuitFailure::Unsuccessful(status) => {
+                write!(f, "the session failed while quitting: {status}")
+            }
+            QuitFailure::TimedOut(timeout) => {
+                write!(f, "the session ignored the request to quit for {timeout:?}")
+            }
+        }
+    }
+}
+
+/// Waits until `poll` answers an exit status, for at most `timeout`.
+fn wait_for_exit(
+    mut poll: impl FnMut() -> io::Result<Option<ExitStatus>>,
+    timeout: Duration,
+) -> Result<ExitStatus, QuitFailure> {
+    let started = Instant::now();
+    loop {
+        if let Some(status) = poll().map_err(QuitFailure::Poll)? {
+            return Ok(status);
+        }
+        if started.elapsed() > timeout {
+            return Err(QuitFailure::TimedOut(timeout));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
 
 /// A running `dev` session with its output collected in the background.
 struct Session {
@@ -83,6 +139,11 @@ impl Session {
                 }
             }
         }
+        Session::spawn(command)
+    }
+
+    /// Runs `command` as the session's process, with its streams piped.
+    fn spawn(mut command: Command) -> Session {
         command.stdin(Stdio::piped());
         command.stdout(Stdio::piped());
         command.stderr(Stdio::piped());
@@ -134,33 +195,69 @@ impl Session {
         self.err.lock().expect("a lock").clone()
     }
 
-    /// Asks the session to quit and waits for it to end.
+    /// Asks the session to quit and waits for it to end. Panics with both
+    /// streams unless the session was still running, took the request and
+    /// ended successfully.
     fn quit(&mut self) {
-        if let Some(stdin) = self.stdin.as_mut() {
-            let _ = writeln!(stdin, "q");
-            let _ = stdin.flush();
+        if let Err(failure) = self.try_quit(STEP_TIMEOUT) {
+            self.fail_with(&failure.to_string());
         }
-        self.stdin = None;
-        let started = Instant::now();
-        while self.child.try_wait().ok().flatten().is_none() {
-            if started.elapsed() > STEP_TIMEOUT {
-                panic!("the session ignored the request to quit");
-            }
-            std::thread::sleep(Duration::from_millis(100));
+    }
+
+    /// Asks the session to quit and answers why it did not end cleanly
+    /// within `timeout`. The input stays open, so only the request can end
+    /// the session.
+    fn try_quit(&mut self, timeout: Duration) -> Result<(), QuitFailure> {
+        if let Some(status) = self.child.try_wait().map_err(QuitFailure::Poll)? {
+            return Err(QuitFailure::Ended(status));
+        }
+        self.request("q").map_err(QuitFailure::Request)?;
+        let status = wait_for_exit(|| self.child.try_wait(), timeout)?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(QuitFailure::Unsuccessful(status))
         }
     }
 
     /// Asks the session to rebuild the app and start it again.
     fn restart(&mut self) {
-        if let Some(stdin) = self.stdin.as_mut() {
-            let _ = writeln!(stdin, "r");
-            let _ = stdin.flush();
+        if let Err(error) = self.request("r") {
+            self.fail_with(&format!(
+                "the request to restart could not be sent: {error}"
+            ));
         }
+    }
+
+    /// Writes one command line to the session's standard input.
+    fn request(&mut self, command: &str) -> io::Result<()> {
+        let stdin = self.stdin.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
+        writeln!(stdin, "{command}")?;
+        stdin.flush()
+    }
+
+    /// Ends the session's process and panics with `reason` and everything
+    /// the process wrote.
+    fn fail_with(&mut self, reason: &str) -> ! {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let started = Instant::now();
+        while (Arc::strong_count(&self.out) > 1 || Arc::strong_count(&self.err) > 1)
+            && started.elapsed() < OUTPUT_TIMEOUT
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!(
+            "{reason}\n--- stdout ---\n{}\n--- stderr ---\n{}",
+            self.output(),
+            self.errors()
+        );
     }
 }
 
 /// Appends everything `stream` produces to one shared string, on a thread of
-/// its own, holding the lock only while a read chunk is pushed.
+/// its own, holding the lock only while a read chunk is pushed. The thread
+/// drops its share of the string once the stream ends.
 fn collect(stream: impl std::io::Read + Send + 'static) -> Arc<Mutex<String>> {
     let shared = Arc::new(Mutex::new(String::new()));
     let sink = Arc::clone(&shared);
@@ -362,6 +459,75 @@ fn line_of(output: &str, marker: &str) -> String {
         .find(|line| line.contains(marker))
         .expect("the line is there")
         .to_owned()
+}
+
+/// Runs `script` in place of a session and waits for its `ready` line.
+fn scripted(script: &str) -> Session {
+    let mut command = Command::new("sh");
+    command.arg("-c").arg(script);
+    let session = Session::spawn(command);
+    session.wait("ready", 1, STEP_TIMEOUT);
+    session
+}
+
+#[test]
+fn quit_accepts_a_session_that_ends_successfully() {
+    scripted("echo ready; read line; test \"$line\" = q").quit();
+}
+
+#[test]
+fn quit_reports_a_session_that_fails_after_its_expected_output() {
+    let mut session = scripted("echo ready; read line; echo last; echo broken >&2; exit 7");
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session.quit()))
+        .expect_err("a failed session must not quit cleanly");
+    let message = panic
+        .downcast_ref::<String>()
+        .expect("the failure carries a message");
+    for part in [
+        "failed while quitting: exit status: 7",
+        "ready\nlast\n",
+        "broken\n",
+    ] {
+        assert!(message.contains(part), "{part:?} is missing:\n{message}");
+    }
+}
+
+#[test]
+fn quit_tells_an_ended_session_from_a_failed_request() {
+    let mut ended = scripted("echo ready");
+    wait_for_exit(|| ended.child.try_wait(), STEP_TIMEOUT).expect("the script ends");
+    let failure = ended.try_quit(STEP_TIMEOUT);
+    assert!(matches!(failure, Err(QuitFailure::Ended(_))), "{failure:?}");
+
+    let mut deaf = scripted("exec 0<&-; echo ready; exec sleep 60");
+    let failure = deaf.try_quit(STEP_TIMEOUT);
+    assert!(
+        matches!(failure, Err(QuitFailure::Request(_))),
+        "{failure:?}"
+    );
+}
+
+#[test]
+fn quit_tells_a_polling_error_from_a_timeout() {
+    let failure = wait_for_exit(|| Err(io::Error::other("no such child")), STEP_TIMEOUT);
+    assert!(matches!(failure, Err(QuitFailure::Poll(_))), "{failure:?}");
+
+    let mut stuck = scripted("echo ready; exec sleep 60");
+    let failure = stuck.try_quit(Duration::from_millis(200));
+    assert!(
+        matches!(failure, Err(QuitFailure::TimedOut(_))),
+        "{failure:?}"
+    );
+}
+
+#[test]
+fn quit_rejects_a_session_that_only_ends_with_its_input() {
+    let mut session = scripted("echo ready; while read line; do :; done");
+    let failure = session.try_quit(Duration::from_millis(500));
+    assert!(
+        matches!(failure, Err(QuitFailure::TimedOut(_))),
+        "{failure:?}"
+    );
 }
 
 #[test]
