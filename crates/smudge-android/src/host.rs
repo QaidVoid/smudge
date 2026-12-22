@@ -9,7 +9,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use smudge_core::app::FrameOutput;
 use smudge_platform::PlatformError;
@@ -28,6 +28,8 @@ pub(crate) struct Host {
     /// The surface the app draws on: its size in physical pixels, and its
     /// scale.
     surface: Option<((u32, u32), f32)>,
+    /// Whether the app knows itself as paused.
+    paused: bool,
     /// When the app wants to turn again.
     until: Option<Instant>,
     /// Calls the app's `main`, which hands the app over.
@@ -35,6 +37,9 @@ pub(crate) struct Host {
     log: fn(&str),
     /// Whether the log has said that the app draws what this crate skips.
     told: bool,
+    /// The same moment on the clocks of Rust and of Java. Taking it once keeps
+    /// the steps between the refreshes exact.
+    clock: Option<(Instant, i64)>,
     /// Readable while the app has work that no call brings.
     woken: UnixStream,
 }
@@ -46,6 +51,8 @@ struct View {
     scale: f32,
     /// Whether its activity is on the screen.
     started: bool,
+    /// Whether something else has the person's attention.
+    paused: bool,
 }
 
 impl Host {
@@ -72,21 +79,25 @@ impl Host {
             app: None,
             view: None,
             surface: None,
+            paused: false,
             until: None,
             main: Box::new(main),
             log,
             told: false,
+            clock: None,
             woken,
         })
     }
 
     /// Returns a descriptor of its own that becomes readable when the app has
-    /// work that no call brings, mostly from another thread.
+    /// work that no call brings, mostly from another thread. The first call
+    /// also learns what `now` is on the clock of Java, in nanoseconds.
     ///
     /// # Errors
     ///
     /// Returns the error that kept the process from opening it.
-    pub(crate) fn wakes(&self) -> io::Result<OwnedFd> {
+    pub(crate) fn wakes(&mut self, now: i64) -> io::Result<OwnedFd> {
+        self.clock.get_or_insert_with(|| (Instant::now(), now));
         self.woken.try_clone().map(OwnedFd::from)
     }
 
@@ -94,15 +105,18 @@ impl Host {
         self.call(|host| {
             host.view = None;
             host.follow();
+            host.turn();
             host.view = Some(View {
                 number: view,
                 size: size(width, height),
                 scale: scale(density),
                 started: false,
+                paused: false,
             });
             if host.app.is_none() {
                 host.launch();
             }
+            host.follow();
             host.turn();
         })
     }
@@ -138,15 +152,20 @@ impl Host {
         })
     }
 
-    pub(crate) fn frame(&mut self, view: i32) -> i32 {
+    pub(crate) fn paused(&mut self, view: i32, paused: bool) -> i32 {
+        self.change(view, |view| view.paused = paused)
+    }
+
+    pub(crate) fn frame(&mut self, view: i32, time: i64) -> i32 {
         self.call(|host| {
             if !host.shows(view) {
                 return;
             }
+            let refreshed = host.moment(time);
             if host.canvas.redraw.take()
                 && let Some(app) = &mut host.app
             {
-                app.event(ExternalEvent::Redraw);
+                app.event(ExternalEvent::Redraw { refreshed });
             }
             host.turn();
         })
@@ -159,6 +178,14 @@ impl Host {
             let mut bytes = [0; 64];
             while matches!((&host.woken).read(&mut bytes), Ok(read) if read > 0) {}
             host.turn();
+        })
+    }
+
+    pub(crate) fn trim(&mut self) -> i32 {
+        self.call(|host| {
+            if host.surface.is_none() {
+                host.canvas.encoder.borrow_mut().trim();
+            }
         })
     }
 
@@ -184,6 +211,31 @@ impl Host {
         run(self);
         self.canvas.called.set(false);
         self.answer()
+    }
+
+    /// Returns the moment that Java's clock calls `time`, or this one when no
+    /// call told the clock.
+    ///
+    /// A time that seems to lie ahead shows that the thread was held up between
+    /// the two readings of the clocks, so Rust's was read too late by that much
+    /// at least.
+    fn moment(&mut self, time: i64) -> Instant {
+        let now = Instant::now();
+        let Some((anchor, zero)) = &mut self.clock else {
+            return now;
+        };
+        let apart = Duration::from_nanos(time.abs_diff(*zero));
+        let moment = if time < *zero {
+            anchor.checked_sub(apart)
+        } else {
+            anchor.checked_add(apart)
+        };
+        let Some(moment) = moment else {
+            return now;
+        };
+        let ahead = moment.saturating_duration_since(now);
+        *anchor = anchor.checked_sub(ahead).unwrap_or(*anchor);
+        moment.min(now)
     }
 
     /// Returns whether the app is shown by the view with this number.
@@ -219,8 +271,19 @@ impl Host {
         }
     }
 
-    /// Gives the app the surface that the view has now, or takes it away.
+    /// Gives the app the surface that the view has now, or takes it away, and
+    /// tells it whether it is paused. The surface comes first, so an app that
+    /// goes from a paused view to a new one never counts as active between.
     fn follow(&mut self) {
+        self.follow_surface();
+        let paused = self.view.as_ref().map_or(self.paused, |view| view.paused);
+        if let Some(app) = self.app.as_mut().filter(|_| paused != self.paused) {
+            self.paused = paused;
+            app.event(ExternalEvent::Paused(paused));
+        }
+    }
+
+    fn follow_surface(&mut self) {
         let surface = self
             .view
             .as_ref()
@@ -251,6 +314,7 @@ impl Host {
             self.canvas.open.set(false);
             self.canvas.redraw.set(false);
             self.surface = None;
+            self.paused = false;
             self.until = None;
         }
     }

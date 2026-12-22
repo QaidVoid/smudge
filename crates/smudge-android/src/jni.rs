@@ -84,10 +84,12 @@ pub unsafe fn load<E: Display>(
         create as *mut c_void,
         started as *mut c_void,
         resized as *mut c_void,
+        paused as *mut c_void,
         frame as *mut c_void,
         woke as *mut c_void,
         stopped as *mut c_void,
         destroyed as *mut c_void,
+        trim as *mut c_void,
         ints as *mut c_void,
         floats as *mut c_void,
     ];
@@ -147,8 +149,8 @@ fn with<R>(call: impl FnOnce(&mut Host) -> R) -> R {
     })
 }
 
-extern "system" fn wakes(_: *mut JNIEnv, _: jclass) -> jint {
-    match with(|host| host.wakes()) {
+extern "system" fn wakes(_: *mut JNIEnv, _: jclass, now: jlong) -> jint {
+    match with(|host| host.wakes(now)) {
         Ok(descriptor) => descriptor.into_raw_fd(),
         Err(error) => {
             log(&format!("no other thread can wake the app: {error}"));
@@ -183,8 +185,12 @@ extern "system" fn resized(
     with(|host| host.resized(view, width, height, density))
 }
 
-extern "system" fn frame(_: *mut JNIEnv, _: jclass, view: jint) -> jint {
-    with(|host| host.frame(view))
+extern "system" fn paused(_: *mut JNIEnv, _: jclass, view: jint, paused: jboolean) -> jint {
+    with(|host| host.paused(view, paused))
+}
+
+extern "system" fn frame(_: *mut JNIEnv, _: jclass, view: jint, time: jlong) -> jint {
+    with(|host| host.frame(view, time))
 }
 
 extern "system" fn woke(_: *mut JNIEnv, _: jclass) -> jint {
@@ -197,6 +203,10 @@ extern "system" fn stopped(_: *mut JNIEnv, _: jclass, view: jint) -> jint {
 
 extern "system" fn destroyed(_: *mut JNIEnv, _: jclass, view: jint, finishing: jboolean) -> jint {
     with(|host| host.destroyed(view, finishing))
+}
+
+extern "system" fn trim(_: *mut JNIEnv, _: jclass) -> jint {
+    with(Host::trim)
 }
 
 extern "system" fn ints(env: *mut JNIEnv, _: jclass) -> jobject {

@@ -31,6 +31,8 @@
 //! - The backend calls [`DriverHandle::turn`] after the events it handed over,
 //!   when the instant that call returned has come, and after every call of
 //!   the function that ends its sleep.
+//! - A window can stay visible while a dialog of the system has the person's
+//!   attention. [`ExternalEvent::Paused`] says so, and the surface stays.
 //! - Once [`DriverHandle::closing`] says so, the backend hands over nothing
 //!   more and ends the run with [`DriverHandle::finish`].
 
@@ -50,16 +52,6 @@ use smudge_core::window::Capability;
 #[cfg(not(target_os = "android"))]
 use smudge_core::window::SurfaceId;
 use smudge_core::window::{Cursor, WindowCommand, WindowState as Geometry};
-#[cfg(all(
-    unix,
-    not(any(
-        target_os = "redox",
-        target_family = "wasm",
-        target_os = "android",
-        target_os = "ios",
-        target_os = "macos"
-    ))
-))]
 use web_time::Instant;
 
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
@@ -290,8 +282,12 @@ pub(crate) enum BackendEvent {
     /// window system reports one.
     Moved(Option<Point>),
     /// The surface takes a frame now. The driver draws and presents it
-    /// before the call returns.
-    Redraw,
+    /// before the call returns. The frame counts as the one at this time, or
+    /// at the moment where the window system tells none.
+    Redraw(Option<Instant>),
+    /// Whether something else has the person's attention, while the surface
+    /// stays. It keeps its value until the next one, also without a surface.
+    Paused(bool),
     /// Whether other windows cover this one whole, so nothing it presents
     /// shows.
     #[cfg(feature = "gpu")]
@@ -465,10 +461,10 @@ impl Backend {
         }
     }
 
-    /// Returns whether the timers of the app wait while there is no surface.
-    /// A window from another crate can lose its surface because nobody looks
-    /// at the app, which then only hears from other threads.
-    pub(crate) fn timers_need_surface(&self) -> bool {
+    /// Returns whether the app stops while there is no surface. A window from
+    /// another crate can lose its surface because nobody looks at the app,
+    /// whose timers then wait while it hears from other threads.
+    pub(crate) fn stops_without_surface(&self) -> bool {
         match *self {
             #[cfg(not(target_os = "android"))]
             Backend::Winit(_) => false,
@@ -480,7 +476,7 @@ impl Backend {
             ))]
             Backend::Embedded(_) => false,
             #[cfg(all(test, not(target_arch = "wasm32")))]
-            Backend::Fake(_) => false,
+            Backend::Fake(ref window) => window.stops_without_surface(),
         }
     }
 

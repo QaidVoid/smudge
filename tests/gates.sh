@@ -60,6 +60,7 @@ full=true
 tests=()
 hot=true
 consumers=true
+window=false
 wasm=true
 android=true
 frame=true
@@ -98,6 +99,8 @@ if ! $full; then
     consumers=false
     if grep -qE '(^|/)Cargo\.(toml|lock)$|^tests/consumers/|^crates/smudge-text/src/(fonts|system|lib)\.rs|^crates/smudge-text/assets/|^crates/smudge-platform/src/embed' <<<"$files"; then
         consumers=true
+    elif grep -qx smudge-platform <<<"$crates"; then
+        window=true
     fi
     wasm=false
     for crate in "${wasm_crates[@]}" docs-check; do
@@ -206,6 +209,15 @@ check_android() {
         cargo check --target aarch64-linux-android --features smudge/devtools,smudge/image-jpeg,smudge/image-gif,smudge/image-svg,smudge/image-webp,smudge/image-ico "${args[@]}"
 }
 
+# The consumer that shows an app in a window of its own tests the contract
+# of smudge-platform for such windows from outside.
+check_window() {
+    local consumer=tests/consumers/platform-backend
+    cp Cargo.lock "$consumer/Cargo.lock" || return 1
+    CARGO_TARGET_DIR="$target/consumers" CARGO_BUILD_JOBS=4 \
+        cargo test --manifest-path "$consumer/Cargo.toml"
+}
+
 step tests run_tests &
 pids=($!)
 step lint lint &
@@ -222,6 +234,10 @@ if $consumers; then
     step consumers env CARGO_BUILD_JOBS=4 tests/consumers/check.sh &
     pids+=($!)
 fi
+if $window; then
+    step window check_window &
+    pids+=($!)
+fi
 for pid in "${pids[@]}"; do
     wait "$pid" || failed=1
 done
@@ -234,7 +250,7 @@ fi
 if $full; then
     echo "scope: every gate"
 else
-    echo "scope: tests of ${tests[*]:-nothing}; hot reload suite $hot; wasm $wasm; Android $android; consumers $consumers"
+    echo "scope: tests of ${tests[*]:-nothing}; hot reload suite $hot; wasm $wasm; Android $android; consumers $consumers; window consumer $window"
 fi
 if ((failed)); then
     exit 1

@@ -1,212 +1,29 @@
-//! An app on a window that this file provides through the public contract for
-//! other crates. No window opens.
-#![cfg(not(target_arch = "wasm32"))]
+//! An app on a window that this crate provides through the public contract.
+//! No window opens.
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::rc::Rc;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::channel;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use smudge_core::app::{App, FrameOutput};
-use smudge_core::element::IntoElement;
-use smudge_core::geometry::{Color, PixelRect, Size};
+use consumer_platform_backend::{BAR, Loop};
+use smudge_core::element::{Element, IntoElement};
+use smudge_core::geometry::{Color, Corners, PixelRect, Rect, Size};
 use smudge_core::input::InputEvent;
-use smudge_core::paint::{DisplayItem, PaintOp};
-use smudge_core::reactive::{Owner, RwSignal, prelude::*};
+use smudge_core::paint::PaintOp;
+use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
 use smudge_core::style::px;
-use smudge_core::widget::panel;
+use smudge_core::widget::{PaintCx, Widget, panel};
+use smudge_core::window::Activity::{Active, Paused, Stopped};
 use smudge_core::window::{self, WindowAttributes};
 use smudge_core::{channel as messages, timer};
-use smudge_platform::backend::{
-    DriverHandle, ExternalEvent, ExternalPresenter, ExternalWindow, Outcome, Setup, SurfaceRequest,
-};
+use smudge_platform::backend::{ExternalEvent, Outcome, Setup};
 use smudge_platform::{PlatformError, PresentStatsHandle, WindowOptions};
 
-const BAR: Color = Color::rgb(200, 30, 30);
-
-/// How long a test waits for another thread before it fails.
-const PATIENCE: Duration = Duration::from_secs(10);
-
-/// One frame the window showed.
-#[derive(Debug, PartialEq)]
-struct Shown {
-    size: (u32, u32),
-    scale: f32,
-    full: bool,
-    damage: Vec<PixelRect>,
-    /// The widths of the bars in the frame.
-    bars: Vec<f32>,
-}
-
-#[derive(Default)]
-struct Screen {
-    open: Cell<bool>,
-    redraw: Cell<bool>,
-    presenters: Cell<usize>,
-    /// The damage of every frame a presenter was given, shown or not.
-    offered: RefCell<Vec<Vec<PixelRect>>>,
-    shown: RefCell<Vec<Shown>>,
-    /// What the next presents answer instead of showing the frame.
-    answers: RefCell<VecDeque<Outcome>>,
-    /// Whether the next presenter cannot be created.
-    broken: Cell<bool>,
-    /// Runs once, inside the next present.
-    during: RefCell<Option<Box<dyn FnOnce()>>>,
-    requests: RefCell<Vec<String>>,
-}
-
-struct Window(Rc<Screen>);
-
-impl ExternalWindow for Window {
-    fn request(&self, request: SurfaceRequest<'_>) -> bool {
-        assert!(self.0.open.get(), "{request:?} needs a surface");
-        self.0.requests.borrow_mut().push(format!("{request:?}"));
-        true
-    }
-
-    fn request_redraw(&self) {
-        self.0.redraw.set(self.0.open.get());
-    }
-
-    fn presenter(&self, size: (u32, u32)) -> Result<Box<dyn ExternalPresenter>, PlatformError> {
-        if self.0.broken.get() {
-            return Err(PlatformError::Renderer(String::from("no canvas")));
-        }
-        self.0.presenters.set(self.0.presenters.get() + 1);
-        Ok(Box::new(Presenter {
-            size,
-            screen: Rc::clone(&self.0),
-        }))
-    }
-}
-
-struct Presenter {
-    size: (u32, u32),
-    screen: Rc<Screen>,
-}
-
-impl ExternalPresenter for Presenter {
-    fn present(&mut self, frame: &FrameOutput<'_>, _: Option<&FrameOutput<'_>>) -> Outcome {
-        self.screen.offered.borrow_mut().push(frame.damage.to_vec());
-        if let Some(during) = self.screen.during.take() {
-            during();
-        }
-        if let Some(answer) = self.screen.answers.borrow_mut().pop_front() {
-            return answer;
-        }
-        if frame.damage.is_empty() {
-            return Outcome::Unchanged;
-        }
-        let bars = frame.list.items().iter().filter_map(|item| match item {
-            DisplayItem::Op(PaintOp::FillRect { rect, color, .. }) if *color == BAR => {
-                Some(rect.width())
-            }
-            _ => None,
-        });
-        self.screen.shown.borrow_mut().push(Shown {
-            size: self.size,
-            scale: frame.scale,
-            full: frame.full,
-            damage: frame.damage.to_vec(),
-            bars: bars.collect(),
-        });
-        Outcome::Shown
-    }
-
-    fn resize(&mut self, size: (u32, u32)) {
-        self.size = size;
-    }
-}
-
-impl Drop for Presenter {
-    fn drop(&mut self) {
-        self.screen.presenters.set(self.screen.presenters.get() - 1);
-    }
-}
-
-/// The event loop of a [`Window`], which a test turns by hand.
-struct Loop {
-    screen: Rc<Screen>,
-    driver: DriverHandle,
-    woken: Receiver<()>,
-}
-
-impl Loop {
-    fn start<E: IntoElement + 'static>(
-        build: impl FnOnce() -> E + 'static,
-        configure: impl FnOnce(&mut App) + 'static,
-    ) -> Loop {
-        Loop::with(WindowOptions::default(), build, configure)
-    }
-
-    fn with<E: IntoElement + 'static>(
-        options: WindowOptions,
-        build: impl FnOnce() -> E + 'static,
-        configure: impl FnOnce(&mut App) + 'static,
-    ) -> Loop {
-        let setup = Setup::new(options, build, configure).expect("the options are sound");
-        let screen = Rc::new(Screen::default());
-        let (wake, woken) = channel();
-        let window = Rc::new(Window(Rc::clone(&screen)));
-        let driver = DriverHandle::open(setup, window, move || {
-            let _ = wake.send(());
-        })
-        .expect("an app without a surface has nothing to fail");
-        Loop {
-            screen,
-            driver,
-            woken,
-        }
-    }
-
-    fn open(&mut self, width: u32, height: u32, scale: f32) {
-        self.screen.open.set(true);
-        self.send(ExternalEvent::SurfaceCreated {
-            size: (width, height),
-            scale,
-        });
-    }
-
-    fn lose(&mut self) {
-        self.driver.event(ExternalEvent::SurfaceLost);
-        assert_eq!(
-            self.screen.presenters.get(),
-            0,
-            "the presenter goes before the surface does"
-        );
-        self.screen.open.set(false);
-        self.screen.redraw.set(false);
-        self.settle();
-    }
-
-    fn send(&mut self, event: ExternalEvent) {
-        self.driver.event(event);
-        self.settle();
-    }
-
-    /// Runs every frame that is asked for, and returns when to turn next.
-    fn settle(&mut self) -> Option<Instant> {
-        for _ in 0..32 {
-            let until = self.driver.turn();
-            if self.driver.closing() || !self.screen.redraw.take() {
-                return until;
-            }
-            self.driver.event(ExternalEvent::Redraw);
-        }
-        panic!("the loop never sleeps");
-    }
-
-    fn wait_for_wake(&mut self) {
-        self.woken
-            .recv_timeout(PATIENCE)
-            .expect("a message wakes the loop");
-        self.settle();
-    }
-
-    fn shown(&self) -> Vec<Shown> {
-        self.screen.shown.take()
+fn redraw() -> ExternalEvent {
+    ExternalEvent::Redraw {
+        refreshed: Instant::now(),
     }
 }
 
@@ -294,7 +111,7 @@ fn a_redraw_that_changes_nothing_is_offered_and_not_shown() {
     assert_eq!(stats.get().renderer, "external");
     assert_eq!(stats.raster_pixels(), None, "nobody counted them");
     run.screen.offered.take();
-    run.send(ExternalEvent::Redraw);
+    run.send(redraw());
     assert_eq!(run.screen.offered.take(), [[]], "one frame without damage");
     assert_eq!(run.shown(), []);
 }
@@ -315,7 +132,7 @@ fn a_frame_asked_for_during_a_frame_follows_it() {
     for width in [20.0, 30.0, 40.0] {
         run.driver.turn();
         assert!(run.screen.redraw.take(), "a tick keeps the frames coming");
-        run.driver.event(ExternalEvent::Redraw);
+        run.driver.event(redraw());
         let shown = run.shown();
         assert_eq!(shown.len(), 1, "one redraw is one frame");
         assert_eq!(shown[0].bars, [width]);
@@ -340,9 +157,9 @@ fn a_signal_written_during_a_present_brings_the_next_frame_by_itself() {
         .replace(Some(Box::new(move || write.set(3))));
     count.set(2);
     assert!(run.screen.redraw.take());
-    run.driver.event(ExternalEvent::Redraw);
+    run.driver.event(redraw());
     assert!(run.screen.redraw.take(), "the write asked for a frame");
-    run.driver.event(ExternalEvent::Redraw);
+    run.driver.event(redraw());
     let bars: Vec<_> = run.shown().into_iter().map(|frame| frame.bars).collect();
     assert_eq!(bars, [[20.0], [30.0]]);
 }
@@ -461,14 +278,16 @@ fn a_message_from_another_thread_wakes_the_loop_with_and_without_a_surface() {
     };
 
     let sent = send(2);
-    run.wait_for_wake();
+    run.sleep();
+    run.settle();
     assert!(sent.join().expect("the thread sends"));
     assert_eq!(count.get(), 2);
 
     run.open(100, 50, 1.0);
     run.shown();
     let sent = send(5);
-    run.wait_for_wake();
+    run.sleep();
+    run.settle();
     assert!(sent.join().expect("the thread sends"));
     assert_eq!(run.shown()[0].bars, [50.0]);
 }
@@ -520,7 +339,8 @@ fn timers_wait_for_the_surface_while_messages_and_a_close_do_not() {
 
     run.lose();
     let sent = thread::spawn(move || sender.send(()).is_ok());
-    run.wait_for_wake();
+    run.sleep();
+    run.settle();
     assert!(sent.join().expect("the thread sends"));
     assert!(run.driver.closing());
 }
@@ -551,7 +371,7 @@ fn a_size_the_app_cannot_use_shows_nothing_and_one_too_early_changes_nothing() {
         ((0, 50), 1.0),
     ] {
         run.send(configured(size, scale));
-        run.send(ExternalEvent::Redraw);
+        run.send(redraw());
         assert_eq!(run.shown(), [], "{size:?} at {scale}");
         run.send(configured((60, 40), 2.0));
         assert_eq!(run.shown()[0].size, (60, 40), "after {size:?} at {scale}");
@@ -624,4 +444,208 @@ fn a_translucent_clear_color_stops_the_app_before_it_starts() {
         .into();
     let refused = Setup::new(options, panel, |_| {});
     assert!(matches!(refused, Err(PlatformError::ClearColor)));
+}
+
+#[test]
+fn a_pause_keeps_the_surface_and_each_change_of_the_activity_arrives_once() {
+    let count = RwSignal::new(1);
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let (drawn, log) = (count.clone(), Rc::clone(&heard));
+    let mut run = Loop::start(
+        move || {
+            RenderEffect::new(move || log.borrow_mut().push(window::activity()));
+            bar(&drawn)
+        },
+        |_| {},
+    );
+    run.open(100, 50, 1.0);
+    assert_eq!(heard.take(), [Active]);
+    run.shown();
+
+    run.driver.event(ExternalEvent::Paused(true));
+    assert_eq!(heard.take(), [Paused], "before any frame");
+    assert_eq!(run.screen.presenters.get(), 1);
+    count.set(2);
+    run.settle();
+    assert_eq!(run.shown()[0].bars, [20.0], "a paused app draws a change");
+    run.send(ExternalEvent::Paused(false));
+    assert_eq!(heard.take(), [Active]);
+    assert_eq!(run.shown(), [], "the surface kept its picture");
+
+    run.driver.event(ExternalEvent::Paused(true));
+    run.driver.event(ExternalEvent::SurfaceLost);
+    assert_eq!(heard.take(), [Paused, Stopped], "without a turn");
+    run.lose();
+    run.open(100, 50, 1.0);
+    run.send(ExternalEvent::Paused(false));
+    assert_eq!(heard.take(), [Paused, Active]);
+}
+
+/// An app whose tick makes its bar ten pixels wider in each frame.
+fn ticks() -> Loop {
+    let count = RwSignal::new(1);
+    let ticking = count.clone();
+    Loop::start(
+        move || bar(&count),
+        move |app| app.set_tick(move |_| ticking.update(|count| *count += 1)),
+    )
+}
+
+/// An app whose bar animates and is as wide as the milliseconds it moved for.
+fn moves() -> Loop {
+    struct Moving;
+    impl Widget for Moving {
+        fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
+            let width = (cx.now * 1000.0) as f32 + 1.0;
+            out.push(PaintOp::FillRect {
+                rect: Rect::new(0.0, 0.0, width, 20.0),
+                radius: Corners::ZERO,
+                color: BAR,
+            });
+        }
+
+        fn animating(&self, _: &PaintCx<'_>) -> bool {
+            true
+        }
+    }
+    Loop::start(
+        || Element::new(Moving).width(px(100.0)).height(px(20.0)),
+        |_| {},
+    )
+}
+
+#[test]
+fn what_moves_on_its_own_asks_for_nothing_while_the_app_is_paused() {
+    for start in [ticks, moves] {
+        let mut run = start();
+        run.screen.open.set(true);
+        run.driver.event(ExternalEvent::SurfaceCreated {
+            size: (100, 50),
+            scale: 1.0,
+        });
+        let start = Instant::now();
+        let at = |frame| start + Duration::from_millis(16) * frame;
+        for frame in 0..3 {
+            assert!(run.refresh(at(frame)).0);
+        }
+        let before = run.shown().pop().expect("it moves").bars[0];
+
+        run.driver.event(ExternalEvent::Paused(true));
+        run.refresh(at(3));
+        let (wanted, until) = run.refresh(at(4));
+        assert_eq!((wanted, until), (false, None));
+        run.driver.event(ExternalEvent::SurfaceLost);
+        run.driver.event(ExternalEvent::SurfaceCreated {
+            size: (100, 50),
+            scale: 1.0,
+        });
+        run.refresh(Instant::now());
+        run.shown();
+        thread::sleep(Duration::from_millis(500));
+        run.driver.event(ExternalEvent::Paused(false));
+        assert!(run.refresh(Instant::now()).0, "the return asks for a frame");
+        let after = run.shown().pop().expect("it moves on").bars[0];
+        assert!(
+            (0.0..=30.0).contains(&(after - before)),
+            "from {before} to {after}"
+        );
+        assert!(run.refresh(Instant::now()).0);
+    }
+}
+
+#[test]
+fn values_faster_than_the_display_cost_one_frame_for_each_refresh() {
+    for rate in [60, 120] {
+        let count = RwSignal::new(0);
+        let received = Rc::new(RefCell::new(Vec::new()));
+        let (hand, senders) = channel();
+        let (written, log) = (count.clone(), Rc::clone(&received));
+        let mut run = Loop::start(
+            move || bar(&count),
+            move |_| {
+                let shown = messages::channel(move |value| {
+                    log.borrow_mut().push(value);
+                    written.set(value);
+                });
+                let _ = hand.send((shown, messages::channel(|_: u32| {})));
+            },
+        );
+        let (sender, unseen) = senders.recv().expect("the app was set up");
+        run.open(200_000, 50, 1.0);
+        let (begin, begun) = channel::<u32>();
+        let (end, ended) = channel();
+        let worker = thread::spawn(move || {
+            let mut next = 1;
+            for last in begun {
+                (next..=last).for_each(|value| sender.send(value).expect("the app runs"));
+                next = last + 1;
+                end.send(()).expect("the test runs");
+            }
+        });
+        run.shown();
+        let start = Instant::now();
+        for refresh in 1..=10 * rate {
+            let last = 1000 * refresh / rate;
+            begin.send(last).expect("the thread runs");
+            ended.recv().expect("the thread runs");
+            let woken = Instant::now();
+            let until = run.sleep().expect("the frame may never come");
+            assert!(until >= woken + Duration::from_millis(100));
+            assert_eq!(run.wakes(), 0, "one wake is enough for {last}");
+            let (wanted, until) = run.refresh(start + Duration::from_secs(1) * refresh / rate);
+            assert_eq!((wanted, until), (true, None));
+            let shown = run.shown();
+            assert_eq!(shown.len(), 1);
+            assert_eq!(shown[0].bars, [10.0 * last as f32]);
+            assert!(!run.refresh(Instant::now()).0, "nothing new came");
+        }
+        drop(begin);
+        worker.join().expect("every value was sent");
+        assert!(received.take().into_iter().eq(1..=10_000));
+
+        (0..1000).for_each(|value| unseen.send(value).expect("the app runs"));
+        run.sleep();
+        run.settle();
+        assert_eq!(run.shown(), [], "nothing changed on the screen");
+    }
+}
+
+#[test]
+fn a_stopped_app_hears_a_message_and_closes_without_a_deadline_or_a_frame() {
+    let state = RwSignal::new(0);
+    let (hand, sender) = channel();
+    let (written, read) = (state.clone(), state);
+    let mut run = Loop::start(
+        move || {
+            timer::every(Duration::from_millis(1), || {}).detach();
+            RenderEffect::new(move || {
+                if read.get() == 7 && window::activity() == Stopped {
+                    window::close();
+                }
+            });
+            panel()
+        },
+        move |app| {
+            app.set_tick(|_| {});
+            let _ = hand.send(messages::channel(move |value| written.set(value)));
+        },
+    );
+    let sender = sender.recv().expect("the app was set up");
+    run.screen.open.set(true);
+    run.driver.event(ExternalEvent::SurfaceCreated {
+        size: (100, 50),
+        scale: 1.0,
+    });
+    run.refresh(Instant::now());
+    run.lose();
+    run.screen.offered.take();
+    assert_eq!(run.driver.turn(), None, "no deadline wakes the process");
+    let task = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(20));
+        sender.send(7).is_ok()
+    });
+    assert_eq!(run.sleep(), None);
+    assert!(task.join().expect("the task ends"));
+    assert!(run.driver.closing(), "the effect closed the app");
+    assert_eq!(run.screen.offered.take(), [[]; 0]);
 }

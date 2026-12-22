@@ -4,6 +4,8 @@ use std::cell::RefCell;
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
+use web_time::Instant;
+
 use super::{App, AppConfig, FrameStats};
 use crate::damage::DamageAccumulator;
 use crate::element::{IntoElement, UpdateQueue, mount_app_root};
@@ -38,6 +40,9 @@ pub(super) struct Surface {
     pub(super) modifiers: Modifiers,
     /// The timings and counts of the last frame.
     pub(super) stats: FrameStats,
+    /// The time of the last frame, or of the app's last return, before which
+    /// no frame of the surface starts.
+    pub(super) last_frame: Instant,
     /// The state the window reports, shared with every owner of the tree.
     pub(super) window: Rc<RefCell<WindowBook>>,
     /// Whether the next frame repaints the whole surface.
@@ -84,6 +89,7 @@ impl Surface {
         owner: SurfaceOwner,
         mut tree: WidgetTree,
         config: AppConfig,
+        started: Instant,
         shared: &Rc<RefCell<SharedBook>>,
     ) -> Surface {
         tree.set_scale(config.scale);
@@ -106,6 +112,7 @@ impl Surface {
             config,
             modifiers: Modifiers::default(),
             stats: FrameStats::default(),
+            last_frame: started,
             window,
             force_full: true,
             #[cfg(not(target_arch = "wasm32"))]

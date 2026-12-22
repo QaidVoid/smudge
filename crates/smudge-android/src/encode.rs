@@ -25,6 +25,9 @@ pub(crate) struct Encoder {
     scale: f32,
     /// The sum of the open offsets, in logical pixels.
     offset: Point,
+    /// Where the layout of the list ends, in whole logical pixels, which is up
+    /// to half of one before or after the surface does.
+    end: Point,
     skipped: u32,
 }
 
@@ -102,8 +105,17 @@ impl Encoder {
             surface: PixelRect::default(),
             scale: 1.0,
             offset: Point::default(),
+            end: Point::default(),
             skipped: 0,
         }
+    }
+
+    /// Frees the memory of the last picture, which is gone then.
+    pub(crate) fn trim(&mut self) {
+        let mut small = Encoder::new();
+        small.ints.moves = self.ints.moves + 1;
+        small.floats.moves = self.floats.moves;
+        *self = small;
     }
 
     /// Replaces the picture with `frame` for a surface of `size` physical
@@ -164,6 +176,10 @@ impl Encoder {
     fn list(&mut self, frame: &FrameOutput<'_>) {
         self.scale = frame.scale;
         self.offset = Point::default();
+        self.end = Point {
+            x: (self.surface.width as f32 / self.scale).round(),
+            y: (self.surface.height as f32 / self.scale).round(),
+        };
         self.offsets.clear();
         self.scopes.clear();
         self.open(Some(self.surface), Kind::Plain);
@@ -241,16 +257,36 @@ impl Encoder {
 
     /// Returns the pixels that `rect` touches inside the innermost scope.
     fn touched(&self, rect: Rect) -> Option<PixelRect> {
-        let rect = rect.translated(self.offset);
+        if rect.is_empty() {
+            return None;
+        }
+        let mut rect = rect.translated(self.offset);
+        if rect.x1 == self.end.x {
+            rect.x1 = self.surface.width as f32 / self.scale;
+        }
+        if rect.y1 == self.end.y {
+            rect.y1 = self.surface.height as f32 / self.scale;
+        }
         PixelRect::from_logical(rect, self.scale, self.surface.width, self.surface.height)?
             .intersect(self.visible()?)
     }
 
     /// Returns the edges of `rect` in physical pixels, or `None` when it has
-    /// no area or an edge that is not finite.
+    /// no area or an edge that is not finite. What reaches the end of the
+    /// layout reaches the end of the surface.
     fn edges(&self, rect: Rect) -> Option<[f32; 4]> {
+        if rect.is_empty() {
+            return None;
+        }
         let rect = rect.translated(self.offset);
-        solid([rect.x0, rect.y0, rect.x1, rect.y1].map(|edge| edge * self.scale))
+        let mut edges = [rect.x0, rect.y0, rect.x1, rect.y1].map(|edge| edge * self.scale);
+        if rect.x1 == self.end.x {
+            edges[2] = self.surface.width as f32;
+        }
+        if rect.y1 == self.end.y {
+            edges[3] = self.surface.height as f32;
+        }
+        solid(edges)
     }
 
     /// Returns the radii in physical pixels, each at most half the shorter

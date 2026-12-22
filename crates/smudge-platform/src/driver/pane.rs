@@ -12,7 +12,7 @@ use smudge_core::app::{App, FrameOutput};
 use smudge_core::geometry::PixelRect;
 use smudge_core::geometry::Rect;
 use smudge_core::input::{ImePurpose, InputEvent, Pointer, PointerKind};
-use smudge_core::window::{Cursor, SurfaceId, WindowCommand, WindowState as Geometry};
+use smudge_core::window::{Activity, Cursor, SurfaceId, WindowCommand, WindowState as Geometry};
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 use smudge_core::window::{SurfaceRole, ToplevelKind};
 use web_time::Instant;
@@ -91,6 +91,10 @@ pub(crate) struct Pane {
     pub(super) first_frame_hold: Option<Instant>,
     /// When the window presents, and how many frames it has presented.
     pub(super) pacing: Pacing,
+    /// Whether something else than this window has the person's attention.
+    paused: bool,
+    /// Whether the app is not active, so what moves on its own stands still.
+    pub(super) still: bool,
     /// The number of physical pixels per logical pixel the app last used.
     pub(crate) scale: f32,
     /// The window's size in physical pixels when the app last used it.
@@ -272,6 +276,8 @@ impl Pane {
                 owed: false,
                 misses: 0,
             },
+            paused: false,
+            still: false,
             scale,
             physical,
             ime_area: None,
@@ -340,6 +346,7 @@ impl Pane {
                 self.geometry.position = position;
                 app.set_window_state(self.geometry);
             }
+            BackendEvent::Paused(paused) => self.paused = paused,
             #[cfg(feature = "gpu")]
             BackendEvent::Covered(covered) => {
                 if matches!(self.presenter, Some(Presenter::Gpu(_))) {
@@ -467,6 +474,23 @@ impl Pane {
         }
     }
 
+    /// Returns where the app stands as far as this window tells.
+    pub(super) fn activity(&self) -> Activity {
+        if self.is_stopped() {
+            Activity::Stopped
+        } else if self.paused {
+            Activity::Paused
+        } else {
+            Activity::Active
+        }
+    }
+
+    /// Returns whether nobody looks at the app through this window, which has
+    /// no surface.
+    pub(super) fn is_stopped(&self) -> bool {
+        !self.is_shown() && self.backend.stops_without_surface()
+    }
+
     /// Changes the size and the scale the app and the renderer work at.
     pub(super) fn resize(
         &mut self,
@@ -530,10 +554,14 @@ impl Pane {
     ///
     /// Without a surface nothing runs, and what changed waits for the next one.
     ///
-    /// Returns the frame when it was presented or attempted, which
-    /// [`Pane::schedule`] takes.
-    pub(super) fn redraw(&mut self, app: &mut App) -> Result<Option<Drawn>, PlatformError> {
-        self.redraw_with(app, |presenter, frame, over, driven| {
+    /// The frame counts as the one at `refreshed`, or at the moment. Returns it
+    /// when it was presented or attempted, which [`Pane::schedule`] takes.
+    pub(super) fn redraw(
+        &mut self,
+        app: &mut App,
+        refreshed: Option<Instant>,
+    ) -> Result<Option<Drawn>, PlatformError> {
+        self.redraw_with(app, refreshed, |presenter, frame, over, driven| {
             presenter.render_and_present(frame, over, driven)
         })
     }
@@ -543,6 +571,7 @@ impl Pane {
     pub(super) fn redraw_with(
         &mut self,
         app: &mut App,
+        refreshed: Option<Instant>,
         present: impl FnOnce(
             &mut Presenter,
             &FrameOutput<'_>,
@@ -559,7 +588,7 @@ impl Pane {
             .script
             .as_mut()
             .and_then(|script| script.begin(self.rendered, app));
-        let paced = self.ticks(app) || self.on_event.is_some() || self.script.is_some();
+        let paced = self.is_paced(app);
         let driven = paced || self.is_animating(app);
         // A frame the overlay alone asked for records nothing, or recording
         // a frame, which wakes the overlay, would ask for the next.
@@ -576,7 +605,10 @@ impl Pane {
         self.devtools.apply_switches(app);
         let started = app.now();
         self.pacing.next_frame = None;
-        let output = app.frame();
+        let output = match refreshed {
+            Some(refreshed) => app.frame_at(refreshed),
+            None => app.frame(),
+        };
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         let woke_during_frame = self.app_woke.get();
         self.rendered = true;
@@ -872,17 +904,24 @@ impl Pane {
 
     /// Returns whether the window draws frame after frame: for a tick, a
     /// measurement hook, a script or something that moves.
-    fn driven(&self, app: &App) -> bool {
-        self.ticks(app)
-            || self.on_event.is_some()
-            || self.script.is_some()
-            || self.is_animating(app)
+    pub(super) fn driven(&self, app: &App) -> bool {
+        self.is_paced(app) || self.is_animating(app)
+    }
+
+    /// Returns whether the window draws frame after frame although nothing in
+    /// it moves, which it does not while the app stands still.
+    fn is_paced(&self, app: &App) -> bool {
+        !self.still && (self.ticks(app) || self.on_event.is_some() || self.script.is_some())
     }
 
     /// Returns whether a spring of the app, or of the devtools overlay
     /// while it shows, is moving, or the devtools' paint flashes are still
-    /// fading, so the window keeps drawing frames.
+    /// fading, so the window keeps drawing frames. While the app is not active,
+    /// they stand still.
     pub(super) fn is_animating(&self, app: &App) -> bool {
+        if self.still {
+            return false;
+        }
         #[cfg(feature = "_devtools")]
         if self.devtools.is_fading() || self.devtools.is_open() && self.devtools.app.is_animating()
         {

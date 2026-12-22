@@ -31,7 +31,8 @@ pub enum ExternalEvent {
         scale: f32,
     },
     /// The surface is about to go away. The driver has let go of it when the
-    /// call returns, and keeps the app. It changes nothing without a surface.
+    /// call returns, and keeps the app, which counts as stopped until the next
+    /// surface. It changes nothing without a surface.
     SurfaceLost,
     /// The surface has a new extent or scale. It changes nothing without a
     /// surface, whose creation tells both.
@@ -43,7 +44,19 @@ pub enum ExternalEvent {
     },
     /// The surface takes a frame now. The driver draws and presents it
     /// before the call returns.
-    Redraw,
+    Redraw {
+        /// When the display refreshed. Animations move by this time, so they
+        /// are even although the call comes a little later each time. A
+        /// backend that is not told passes the current time.
+        refreshed: Instant,
+    },
+    /// Whether the app is paused, because something else has the person's
+    /// attention while the surface stays. It can come without a surface too,
+    /// and holds until the next one.
+    ///
+    /// A paused app draws what changes. Its tick and its animations stand
+    /// still and ask for no frame.
+    Paused(bool),
     /// The input of one event of the window system, in order. It can be
     /// empty, for an event that concerns input but carries none.
     Input(Vec<InputEvent>),
@@ -93,6 +106,11 @@ pub trait ExternalWindow {
     /// the redraw that is running does not answer a wish that arrives during
     /// it. Several wishes before the redraw ask for one, and a window without
     /// a surface ignores them.
+    ///
+    /// A display can only call back in time for the next refresh when it is
+    /// asked early. A backend whose last frames each asked for another does
+    /// best to ask before it hands over the redraw, and to take that back when
+    /// this was not called.
     fn request_redraw(&self);
 
     /// Creates what presents frames to the surface the backend just
@@ -189,7 +207,8 @@ impl DriverHandle {
                 }
             }
             ExternalEvent::SurfaceLost | ExternalEvent::Configured { .. } => return,
-            ExternalEvent::Redraw => BackendEvent::Redraw,
+            ExternalEvent::Redraw { refreshed } => BackendEvent::Redraw(Some(refreshed)),
+            ExternalEvent::Paused(paused) => BackendEvent::Paused(paused),
             ExternalEvent::Input(inputs) => BackendEvent::Input(inputs),
             ExternalEvent::Closed => BackendEvent::Closed,
         };
@@ -200,10 +219,10 @@ impl DriverHandle {
     /// Runs what is due between two frames, and returns when to turn again
     /// if nothing happens before, or `None` to wait for the next event.
     ///
-    /// Without a surface this delivers the messages of other threads and
-    /// closes an app that asks for it, while the app's timers wait. Those
-    /// that came due run once there is a surface again, before its first
-    /// frame.
+    /// Without a surface this delivers the messages of other threads, runs the
+    /// effects that react to them and closes an app that asks for it, while
+    /// the app's timers wait. Those that came due run once there is a surface
+    /// again, before its first frame.
     ///
     /// The instant can lie in the past. The next turn is due at once then,
     /// unless the window owes a [`ExternalEvent::Redraw`], which brings it.

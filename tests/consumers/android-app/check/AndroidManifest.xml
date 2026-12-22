@@ -10,4 +10,7 @@
     <instrumentation
         android:name="dev.smudge.consumer.check.Check"
         android:targetPackage="dev.smudge.consumer" />
+    <instrumentation
+        android:name="dev.smudge.consumer.check.Pace"
+        android:targetPackage="dev.smudge.consumer" />
 </manifest>

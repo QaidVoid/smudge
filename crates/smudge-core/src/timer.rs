@@ -271,7 +271,9 @@ fn register(
 /// Retirement releases callbacks held only by the book in registration
 /// order, outside the book borrow. One compaction then removes dead
 /// entries, including earlier timers invalidated by those releases.
-pub(crate) fn fire_due(book: &RefCell<TimerBook>) {
+///
+/// Returns whether any timer was due.
+pub(crate) fn fire_due(book: &RefCell<TimerBook>) -> bool {
     let mut round: Vec<_> = book.borrow().timers.clone();
     let mut fired = Vec::new();
     while fired.len() < round.len() {
@@ -289,12 +291,13 @@ pub(crate) fn fire_due(book: &RefCell<TimerBook>) {
             }
         }
     }
+    let ran = !fired.is_empty();
     drop(fired);
     round.clear();
     let range = {
         let book = book.borrow();
         let Some(first) = book.timers.iter().position(|entry| !entry.is_live()) else {
-            return;
+            return ran;
         };
         first..book.timers.len()
     };
@@ -321,6 +324,7 @@ pub(crate) fn fire_due(book: &RefCell<TimerBook>) {
             .timers
             .extract_if(.., |entry| !entry.is_live()),
     );
+    ran
 }
 
 /// Returns the timer of `timers` that fires at or before `now`, is active and

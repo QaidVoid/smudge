@@ -73,11 +73,11 @@ Some window systems take the surface away while the app goes on, for example whe
 
 While there is no surface:
 
-- No frame runs, so nothing is laid out, painted or presented. A tick callback does not run. Springs draw nothing but follow the clock, so a transition that ran out meanwhile shows its end in the first frame back.
-- Timers and deadlines run, and what they write is kept. On a [window from another crate](#a-window-from-another-crate) the app's timers wait instead, and those that came due run before the first frame back.
+- No frame runs, so nothing is laid out, painted or presented. A tick callback does not run. Springs draw nothing but follow the clock, so a transition that ran out meanwhile shows its end in the first frame back. On a [window from another crate](#a-window-from-another-crate) they stand still instead and go on in that frame.
+- Timers and deadlines run, and what they write is kept. On a window from another crate the app's timers wait instead, and those that came due run before the first frame back.
 - Input that still arrives reaches the app. The input focus, a press, a composition, a hover and a file drag end with the surface, because the events that would end them may never come.
-- Messages from other threads are delivered as they arrive, so work that ends in the background can close the app. What a handler writes shows in the first frame back.
-- Effects run between two turns, so one that opens a window or sets the color scheme does its work.
+- Messages from other threads are delivered as they arrive, and the effects that react to them run, so work that ends in the background can close the app. What a handler writes shows in the first frame back.
+- An effect that opens a window or sets the color scheme does its work too.
 - A command that closes the window or quits is carried out. Any other window command is dropped.
 
 When a surface arrives, the driver takes its size and scale, creates a new presenter and asks for a frame, which repaints everything. The window system also learns the latest title and icon, the cursor and the input method state again.
@@ -100,6 +100,8 @@ A window that nothing can present to counts as refused. A later window whose res
 
 The timers, the messages and the deadlines belong to the app, so one `turn` runs them once for all windows. It returns the earliest instant any window or timer needs. The tick callback runs with the frames of the first window only, so the other windows of an app that has one still sleep.
 
+Animations of all windows share one time, which stands still while the app is not active. The driver puts together what its panes say. The app is active while one of its windows is, and it is stopped once all of them are. Each window moves its flings and animations by the times of its own frames.
+
 Effects and messages normally run in a frame. A covered window may draw none, so what has waited a tenth of a second for a frame runs without one. It runs at once when the first window is not shown, because that is the window its redraws are for. A window that draws no frames does not collect updates either. The frames of the others apply them to its tree now and then, without layout or paint.
 
 When a window closes, its pane goes first, with the presenter, and then the surface with everything its code owned. The first surface is the exception. It lives as long as the app, so where the run goes on without its window it only loses the presenter. `RunUntil` decides whether the run goes on.
@@ -121,6 +123,10 @@ The driver calls the window only while the backend is inside a method of the han
 
 A surface can go away because nobody looks at the app. The app's timers wait until the next one, so an app in the background does nothing on its own. It still hears from its other threads, and a message can close it.
 
+**The paused state.** A window can also stay visible while something else has the person's attention. The backend says so with `ExternalEvent::Paused`, which keeps the surface and its presenter. A paused app draws what changes. Its tick, its springs and its animated widgets ask for no frame, and the end of the pause needs no new surface. `window::activity()` tells the app all of this: `Stopped` without a surface, else `Paused` or `Active`. The app hears a change inside the call that brings it, because a stopped app may never run again. The time that animations move by stands still unless the app is active, so they go on without a jump.
+
+**The time of a frame.** `ExternalEvent::Redraw` carries the time at which the display refreshed. The tick and the animations of that frame use it instead of the time at which the call came, which is a little later by a different amount in each frame. The tick gets no time before the last input, message or timer that the app handled, or before the end of the last frame's updates, because it would see their work with an earlier time than they did. Animations keep the even steps. Timers follow the clock. The windowing library tells no such time, so there a frame counts as the moment at which its messages and timers are done.
+
 An event about the surface that comes while there is none changes nothing. A size or a scale that the app cannot lay out for, such as a scale of zero, counts as an empty surface, on which nothing shows until a usable size arrives.
 
 ## A surface inside a host
@@ -135,7 +141,7 @@ Each pane keeps the damage of its last three shown frames. A buffer of the age N
 
 **One thread runs the app.** The app, the driver and the encoder run on Android's UI thread, and Smudge starts no other. Android's render thread turns the recorded canvas into pixels.
 
-**Only Java calls Rust.** A native method does its work, writes what the app wants from Android into a header, and returns. Java then reads the header and carries it out. It asks the choreographer for a frame, sets one delayed message for the next deadline, or finishes the activity. No native method ever calls Java, so no call can find the driver busy with another one.
+**Only Java calls Rust.** A native method does its work, writes what the app wants from Android into a header, and returns. Java then reads the header and carries it out. It asks the choreographer for a frame or takes that back, sets one delayed message for the next deadline, or finishes the activity. No native method ever calls Java, so no call can find the driver busy with another one.
 
 ```text
  Android               SmudgeView                 Rust                   app
@@ -144,7 +150,7 @@ Each pane keeps the damage of its last three shown frames. A buffer of the age N
       │                   │◄── returns "a frame" ────│                     │
       │◄─ frame callback ─│                          │                     │
       │── doFrame ───────►│                          │                     │
-      │                   │── frame(view) ──────────►│── frame() ─────────►│
+      │                   │── frame(view, time) ────►│── frame() ─────────►│
       │                   │                          │◄── list and damage ─│
       │                   │                          │ encodes two streams │
       │                   │◄── returns "a picture" ──│                     │
@@ -155,6 +161,12 @@ Each pane keeps the damage of its last three shown frames. A buffer of the age N
 ```
 
 The two streams hold integers and floats in memory that Rust owns, reuses and lets grow. They are cells that Rust only writes through shared references, because Java keeps a pointer to them between two calls. Java copies the picture, so it can draw the same one again whenever Android asks. A frame without damage copies nothing and draws nothing. When the view got a new size or density, or shows for the first time, `onDraw` runs a frame first, so a rotation never shows the picture of the old size.
+
+**Pacing.** The choreographer calls a view back at the next refresh only when it is asked in time. A frame that asked at its end would lose a refresh whenever it takes long. When the last frame asked for another one, `doFrame` therefore asks before it calls Rust, and takes that back when Rust's answer does not ask. The first of such frames also asks for the display's fastest mode at this resolution, and a message two seconds after the last one gives the choice back to Android. Values from another thread can bring a frame at every refresh although none of them asks for the next, so ten frames in a row ask for that mode as well. The view names a mode only when Android lists its rate as one that the display changes to without a flicker. Java's clock and Rust's are compared once, when the library is loaded, so the steps between the frames are exactly those between the refreshes. A refresh that seems to lie ahead shows that the thread was held up during that comparison, and corrects it. An idle view has no callback and no message.
+
+**The last pixels.** The layout ends at a whole logical pixel, which can be up to half of one before the edge of the surface. At a density of 2.625 that leaves a strip of one physical pixel on many phones. The encoder moves every edge that lies at the end of the layout to the end of the surface, so a background covers the strip.
+
+**Memory.** When Android asks a hidden app to free memory, both sides drop the picture and the memory of the streams, and the first frame back makes them anew.
 
 **Another thread** wakes the app through a pair of sockets, whose one end the UI thread's message queue watches. A signal that other native code writes between two calls takes the same way.
 

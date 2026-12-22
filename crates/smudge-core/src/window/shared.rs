@@ -18,7 +18,7 @@ use super::*;
 /// handler has returned, and [`WindowHandle::state`] tells when the window is
 /// there. With no live application above the running code nothing opens and
 /// the state is [`SurfaceState::Closed`]. Where the window system shows only
-/// one window, as on the web, `build` never runs and the state is
+/// one window, as the web and Android do, `build` never runs and the state is
 /// [`SurfaceState::Failed`].
 ///
 /// # Examples
@@ -196,6 +196,8 @@ pub(crate) struct SharedBook {
     /// What the window system can do.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) capabilities: Option<RwSignal<Vec<Capability>>>,
+    /// Where the windowing layer last said the app stands.
+    pub(crate) activity: Option<RwSignal<Activity>>,
     /// The commands queued since the windowing layer last took them.
     pub(crate) commands: Vec<(SurfaceId, WindowCommand)>,
     /// The surfaces that wait to be built.
@@ -220,10 +222,10 @@ pub(crate) struct SharedBook {
 impl SharedBook {
     /// Creates the book of an app with the owner `root`.
     pub(crate) fn new(root: &Owner) -> SharedBook {
-        let _ = root;
         SharedBook {
             #[cfg(not(target_arch = "wasm32"))]
             capabilities: Some(root.with(|| RwSignal::new(vec![Capability::SeveralWindows]))),
+            activity: Some(root.with(|| RwSignal::new(Activity::Active))),
             ..SharedBook::default()
         }
     }

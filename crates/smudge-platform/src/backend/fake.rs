@@ -36,7 +36,7 @@ const PATIENCE: Duration = Duration::from_secs(10);
 #[derive(Default)]
 pub(crate) struct Screen {
     /// Whether the window has a surface.
-    open: Cell<bool>,
+    pub(crate) open: Cell<bool>,
     /// Whether the window has the input focus.
     pub(crate) focused: Cell<bool>,
     /// Whether creating a presenter fails.
@@ -45,6 +45,8 @@ pub(crate) struct Screen {
     pub(crate) covered: Cell<bool>,
     /// Whether the presenter fails to take a new size.
     pub(crate) breaks: Cell<bool>,
+    /// Whether the app stops while the window has no surface.
+    pub(crate) stops: Cell<bool>,
     /// Whether a redraw was asked for and has not run yet.
     redraw: Cell<bool>,
     /// How many redraws ran, whether or not they presented a frame.
@@ -94,6 +96,11 @@ impl FakeWindow {
     /// Returns what the window system says it can do.
     pub(super) fn capabilities(&self) -> &[Capability] {
         self.screen.capabilities
+    }
+
+    /// Returns whether the app stops while the window has no surface.
+    pub(super) fn stops_without_surface(&self) -> bool {
+        self.screen.stops.get()
     }
 
     /// Records `request`, which a window without a surface refuses.
@@ -475,7 +482,7 @@ impl FakeLoop {
             for (surface, screen) in self.windows(driver) {
                 if !driver.closing() && screen.may_redraw() && screen.redraw.take() {
                     screen.redraws.set(screen.redraws.get() + 1);
-                    driver.event(surface, BackendEvent::Redraw);
+                    driver.event(surface, BackendEvent::Redraw(None));
                 }
             }
             self.open_windows(driver);

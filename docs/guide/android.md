@@ -50,7 +50,7 @@ pub fn main() -> Result<(), PlatformError> {
 
 `android_main!` lets Android find that function, and does nothing on other systems. The function takes no arguments and returns a `Result`. On Android, `run_view` and the other `run` functions hand the app over to the activity and return at once, so what follows them in `main` runs before the first frame.
 
-The options for the window's size, position and decorations have no effect on Android, where the app fills the screen. When the app closes its window, the activity finishes.
+The options for the window's size, position and decorations have no effect on Android, where the app fills the screen. The app has [one window](/guide/rendering#opening-more-windows). When the app closes its window, the activity finishes.
 
 The binary in `src/main.rs` only calls it, by the name of the package with underscores:
 
@@ -94,6 +94,40 @@ The APK runs on Android 10 and later. The library in it carries no symbols. The 
 The APK holds only the app's own library. When that needs another one that Android does not have, the build stops and names it. The usual one is `libc++_shared.so`, which C++ code brings in. Link it into the app instead. Set `CXXSTDLIB=c++_static` for the build, which crates that use `cc` follow, and link its second part from the app's build script with `println!("cargo:rustc-link-lib=c++abi");`.
 
 A small release build wants link-time optimization, which the app's `Cargo.toml` turns on as [Shipping a small binary](/guide/small-binary) describes.
+
+## The life of an app
+
+Android decides when an app is seen. `window::activity()` returns where it stands, and a binding or an effect that reads it follows every change:
+
+| Value | When | What still runs |
+|---|---|---|
+| `Active` | The app is in front. | Everything. |
+| `Paused` | Something else has the person's attention, such as a dialog of the system. The app can still be visible. | A change of the app's state is drawn, and timers run. Animations and the tick stand still. |
+| `Stopped` | Another app or the lock screen covers the app. | Values from other threads arrive through `smudge::core::channel`, effects run, and the app can close itself. Nothing is drawn, and timers wait for the return. |
+
+An effect hears a change at once, before Android goes on. The step to `Stopped` can be the last one, because Android may end the process of a stopped app at any time without another word. Save there what the person would miss:
+
+```rust
+use smudge::core::reactive::RenderEffect;
+use smudge::core::window::{self, Activity};
+use smudge::prelude::*;
+
+fn save_when_hidden(draft: RwSignal<String>, save: impl Fn(&str) + 'static) {
+    RenderEffect::new(move || {
+        if window::activity() == Activity::Stopped {
+            draft.with(|draft| save(draft));
+        }
+    });
+}
+```
+
+Create the effect inside the app's view or its setup, which keep it alive. It reads the draft only while the app is stopped, so typing does not run it.
+
+An app that comes back goes on where it was. Its state is the same, its animations continue without a jump, and timers that came due meanwhile run before the first frame. This also holds when the phone turns, when the person opens the app from the launcher again, and when Android replaces the activity. The app ends when its activity finishes, which the back gesture does on some versions of Android. The next start runs `main` again.
+
+An app that was opened twice, in two windows of the recent apps, is still one app. It shows in the window that was opened last or returned to last.
+
+**Smooth motion.** While frames follow each other, whether an animation, a timer or another thread brings them, Smudge asks Android for the fastest mode of the display at its resolution, and gives that back about two seconds after the last one. It does so only on Android 12 and later and only for a mode that the display can change to without a flicker, because older versions do not tell which ones those are. Otherwise Android chooses the rate. Animations move by the time of the display's refresh. A thread that sends values faster than the display refreshes costs one frame for each refresh, and a value that changes nothing on the screen draws nothing. An app that shows a still picture does not wake up at all.
 
 ## The debug key
 

@@ -110,7 +110,7 @@ fn an_app_keeps_its_state_from_one_surface_to_the_next() {
 
     system.lose(&mut driver);
     let presents = screen.presents.borrow().len();
-    system.send(&mut driver, BackendEvent::Redraw);
+    system.send(&mut driver, BackendEvent::Redraw(None));
     system.send(&mut driver, click());
     assert_eq!(count.get(), 2, "the app still takes input");
     assert_eq!(system.settle(&mut driver), None, "the loop is idle");
@@ -173,7 +173,7 @@ fn an_animated_app_stands_still_without_a_surface_but_its_timers_run() {
         },
         move |app| app.set_tick(move |_| ticked.set(ticked.get() + 1)),
     );
-    system.send(&mut driver, BackendEvent::Redraw);
+    system.send(&mut driver, BackendEvent::Redraw(None));
     system.pass(&mut driver, 50 * MS);
     assert_eq!((ticks.get(), runs.get()), (0, 1));
 }
@@ -490,7 +490,7 @@ proptest! {
                     system.lose(&mut driver);
                     open = false;
                 }
-                Step::Redraw => system.send(&mut driver, BackendEvent::Redraw),
+                Step::Redraw => system.send(&mut driver, BackendEvent::Redraw(None)),
                 Step::Create(..) | Step::Resize(..) | Step::Lose => {}
             }
             if !open {

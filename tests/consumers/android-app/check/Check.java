@@ -250,6 +250,9 @@ public final class Check extends Instrumentation {
         color(step, shown, right - inside, inside, GREEN);
         color(step, shown, right - inside, bottom - inside, BLUE);
         color(step, shown, inside, bottom - inside, YELLOW);
+        color(step, shown, right, inside, GREEN);
+        color(step, shown, right, bottom, BLUE);
+        color(step, shown, inside, bottom, YELLOW);
         expect(wrong == 0, step + ": " + wrong + " points have the wrong color");
         wrong = 0;
     }

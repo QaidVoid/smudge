@@ -27,9 +27,11 @@ use smudge_core::timer::Clock;
     not(any(target_arch = "wasm32", target_os = "android"))
 ))]
 use smudge_core::widget::panel;
+use smudge_core::window::{
+    Activity, SurfaceId, WindowAttributes, WindowCommand, WindowState as Geometry,
+};
 #[cfg(not(target_arch = "wasm32"))]
 use smudge_core::window::{SurfaceError, SurfaceState, WindowChange};
-use smudge_core::window::{SurfaceId, WindowAttributes, WindowCommand, WindowState as Geometry};
 use web_time::Instant;
 
 #[cfg(all(
@@ -727,7 +729,7 @@ impl Driver {
     /// [settles](Driver::settle).
     pub(crate) fn event(&mut self, surface: SurfaceId, event: BackendEvent) {
         let result = match event {
-            BackendEvent::Redraw => self.redraw(surface),
+            BackendEvent::Redraw(refreshed) => self.redraw(surface, refreshed),
             #[cfg(any(target_os = "macos", target_os = "windows", target_arch = "wasm32"))]
             BackendEvent::ColorScheme(scheme) => {
                 self.app.set_system_color_scheme(Some(scheme));
@@ -763,9 +765,19 @@ impl Driver {
                     .end_surfaces(SurfaceState::Failed(SurfaceError::Disconnected));
                 return;
             }
-            event => self
-                .on(surface, |pane, app| pane.surface_event(app, event))
-                .unwrap_or(Ok(())),
+            event => {
+                let moves = matches!(
+                    event,
+                    BackendEvent::SurfaceCreated(_)
+                        | BackendEvent::SurfaceLost
+                        | BackendEvent::Paused(_)
+                );
+                let result = self.on(surface, |pane, app| pane.surface_event(app, event));
+                if moves {
+                    self.update_activity();
+                }
+                result.unwrap_or(Ok(()))
+            }
         };
         if let Err(error) = result {
             self.broke(surface, error);
@@ -789,9 +801,14 @@ impl Driver {
     }
 
     /// Runs one frame of `surface`, and ends the run after the last one it
-    /// may present.
-    fn redraw(&mut self, surface: SurfaceId) -> Result<(), PlatformError> {
-        self.redraw_with(surface, Pane::redraw)
+    /// may present. The frame counts as the one at `refreshed`, or at the
+    /// moment.
+    fn redraw(
+        &mut self,
+        surface: SurfaceId,
+        refreshed: Option<Instant>,
+    ) -> Result<(), PlatformError> {
+        self.redraw_with(surface, |pane, app| pane.redraw(app, refreshed))
     }
 
     /// Runs one frame of `surface` with `draw`, as [`Driver::redraw`] does.
@@ -811,6 +828,8 @@ impl Driver {
             if let Some(drawn) = drawn.flatten() {
                 self.watch_motion();
                 self.on(surface, |pane, app| pane.schedule(app, &drawn));
+            } else {
+                self.update_activity();
             }
         }
         self.closing |= self.pane(surface).is_some_and(|pane| pane.finished());
@@ -829,7 +848,9 @@ impl Driver {
         present: impl FnOnce(&mut Presenter, &FrameOutput<'_>) -> Attempt<(PresentedFrame, Duration)>,
     ) {
         let drawn = self.redraw_with(surface, |pane, app| {
-            pane.redraw_with(app, |presenter, frame, _, _| Ok(present(presenter, frame)))
+            pane.redraw_with(app, None, |presenter, frame, _, _| {
+                Ok(present(presenter, frame))
+            })
         });
         if let Err(error) = drawn {
             self.broke(surface, error);
@@ -900,6 +921,37 @@ impl Driver {
             pane.handle_a11y_event(app, 0, ReaderEvent::ActionRequested(request));
         });
         self.settle(surface);
+    }
+
+    /// Tells the app where it stands, which its effects hear at once. It is
+    /// active as long as one of its windows is, and stopped once all of them
+    /// are.
+    ///
+    /// What moves in a window stands still with the app and not with the
+    /// window, because all animations share one time.
+    fn update_activity(&mut self) {
+        let any = |activity| self.panes.iter().any(|pane| pane.activity() == activity);
+        let activity = if any(Activity::Active) {
+            Activity::Active
+        } else if any(Activity::Paused) {
+            Activity::Paused
+        } else if any(Activity::Stopped) {
+            Activity::Stopped
+        } else {
+            return;
+        };
+        self.app.set_activity(activity);
+        let still = activity != Activity::Active;
+        self.each(|pane, app| {
+            if std::mem::replace(&mut pane.still, still) != still && pane.driven(app) {
+                pane.request_redraw();
+            }
+        });
+    }
+
+    /// Returns whether no window shows the app and the app stops for that.
+    fn is_stopped(&self) -> bool {
+        !self.panes.is_empty() && self.panes.iter().all(Pane::is_stopped)
     }
 
     /// Starts following the system's reduced-motion setting once the app has
@@ -1032,6 +1084,7 @@ impl Driver {
         }
         self.app.set_surface_state(surface, state);
         self.wanted.retain(|wanted| wanted.surface != surface);
+        let open = self.panes.len();
         self.panes.retain(|pane| pane.id != surface);
         #[cfg(all(
             feature = "embed",
@@ -1039,6 +1092,9 @@ impl Driver {
         ))]
         if self.host.is_some() && surface == self.root() {
             self.app.remount(panel);
+        }
+        if self.panes.len() < open {
+            self.update_activity();
         }
     }
 
@@ -1170,6 +1226,7 @@ impl Driver {
         match shown {
             Some(Ok(pane)) => {
                 self.panes.push(pane);
+                self.update_activity();
                 self.app.set_surface_state(surface, SurfaceState::Open);
             }
             Some(Err(error)) => self.refuse(surface, SurfaceError::Refused, &error),
@@ -1319,7 +1376,7 @@ impl Driver {
     fn go_round(&mut self, runs_timers: bool) -> Option<Instant> {
         self.run_due_deadlines();
         if !self.panes.iter().any(Pane::is_shown) {
-            self.app.deliver_messages();
+            self.app.run_waiting_work();
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.run_late_work();
@@ -1378,9 +1435,7 @@ impl Driver {
     /// another crate, and nothing of it runs meanwhile.
     #[cfg(not(target_arch = "wasm32"))]
     fn stands_still(&self) -> bool {
-        self.panes.iter().any(Pane::is_held)
-            || matches!(&self.panes[..], [pane]
-                if !pane.is_shown() && pane.backend.timers_need_surface())
+        self.panes.iter().any(Pane::is_held) || self.is_stopped()
     }
 
     /// Runs the timers that are due, if `runs_timers`, and returns when the next
@@ -1416,8 +1471,7 @@ impl Driver {
             soonest = earliest(soonest, at);
         });
         let alone = self.panes.len() == 1;
-        let stands_still = |pane: &Pane| !pane.is_shown() && pane.backend.timers_need_surface();
-        if held || driven && alone || alone && self.panes.iter().all(stands_still) {
+        if held || driven && alone || self.is_stopped() {
             return soonest;
         }
         if !runs_timers {

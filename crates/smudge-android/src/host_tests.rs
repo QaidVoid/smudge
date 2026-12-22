@@ -3,15 +3,19 @@ use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::rc::Rc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use smudge_core::channel::{UiSender, channel};
-use smudge_core::element::IntoElement;
+use smudge_core::element::{Element, IntoElement};
 use smudge_core::geometry::{Color, Point};
-use smudge_core::reactive::{Owner, RwSignal, prelude::*};
+use smudge_core::paint::PaintOp;
+use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
 use smudge_core::style::{Shadow, px};
-use smudge_core::widget::panel;
-use smudge_core::{timer, window};
+use smudge_core::timer;
+use smudge_core::widget::{PaintCx, Widget, panel};
+use smudge_core::window::{
+    self, Activity, Capability, SurfaceError, SurfaceState, WindowAttributes,
+};
 use smudge_platform::{PlatformError, WindowOptions};
 
 use super::{Host, ring};
@@ -80,7 +84,7 @@ impl Phone {
 
     /// Runs a refresh of the display, and returns whether it asked to draw.
     fn refresh(&mut self, view: i32) -> bool {
-        self.host.frame(view);
+        self.host.frame(view, 0);
         self.asks(wire::PICTURE)
     }
 
@@ -217,13 +221,37 @@ fn java_reads_the_whole_picture_and_learns_when_its_memory_moved() {
     let mut host = Host::new(crowd, log).expect("a pair of sockets");
     host.create(1, 200, 100, 2.0);
     let before = (host.started(1), host.ints(), host.floats());
-    let after = (host.frame(1), host.ints(), host.floats());
+    let after = (host.frame(1, 0), host.ints(), host.floats());
     assert_ne!(after.0, before.0);
     assert!(header(&host, wire::INTS) > before.1.1 as i32);
     assert!(after.1.1 as i32 >= header(&host, wire::INTS));
     assert!(after.2.1 as i32 >= header(&host, wire::FLOATS));
-    let again = (host.frame(1), host.ints(), host.floats());
+    let again = (host.frame(1, 0), host.ints(), host.floats());
     assert_eq!(again, after);
+}
+
+#[test]
+fn a_further_window_fails_with_the_reason() {
+    let opened = Rc::new(RefCell::new(None));
+    let kept = Rc::clone(&opened);
+    let main = move || {
+        let kept = Rc::clone(&kept);
+        run::run_with(WindowOptions::default(), panel, move |_| {
+            let further = window::open(WindowAttributes::new(), panel);
+            kept.replace(Some((
+                further,
+                window::supports(Capability::SeveralWindows),
+            )));
+        })
+        .expect("the options are sound");
+    };
+    let mut host = Host::new(main, log).expect("a pair of sockets");
+    host.create(1, 200, 100, 2.0);
+    host.started(1);
+    let (further, supported) = opened.take().expect("the setup ran");
+    let missing = SurfaceError::Unsupported(Capability::SeveralWindows);
+    assert_eq!(further.state(), SurfaceState::Failed(missing));
+    assert!(!supported);
 }
 
 #[test]
@@ -246,6 +274,170 @@ fn a_frame_that_changes_the_app_asks_for_the_next_one() {
         assert!(phone.refresh(1));
         assert_eq!(phone.bar(), 20.0 * count as f32, "one refresh is one frame");
     }
+}
+
+/// A box that animates for ever and notes the time of each paint.
+struct Stopwatch(Rc<RefCell<Vec<Duration>>>);
+
+impl Widget for Stopwatch {
+    fn paint(&self, cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {
+        self.0.borrow_mut().push(Duration::from_secs_f64(cx.now));
+    }
+
+    fn animating(&self, _cx: &PaintCx<'_>) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_frame_counts_as_the_one_at_the_refresh_that_brought_it() {
+    let (ticks, paints) = (Rc::default(), Rc::default());
+    let (ticked, painted) = (Rc::clone(&ticks), Rc::clone(&paints));
+    let main = move || {
+        let (ticked, painted): (Rc<RefCell<Vec<Instant>>>, _) =
+            (Rc::clone(&ticked), Rc::clone(&painted));
+        run::run_with(
+            WindowOptions::default(),
+            move || {
+                Element::new(Stopwatch(painted))
+                    .width(px(50.0))
+                    .height(px(20.0))
+            },
+            move |app| app.set_tick(move |now| ticked.borrow_mut().push(now)),
+        )
+        .expect("the options are sound");
+    };
+    let mut host = Host::new(main, log).expect("a pair of sockets");
+    let (before, zero) = (Instant::now(), -7_000_000_000);
+    host.wakes(zero).expect("a descriptor");
+    let after = Instant::now();
+    host.create(1, 200, 100, 2.0);
+    host.started(1);
+    let step = Duration::from_millis(8);
+    let first = after.elapsed() + step;
+    for refresh in 0..3 {
+        let time = first + refresh * step;
+        thread::sleep(2 * step);
+        host.frame(1, zero + time.as_nanos() as i64);
+    }
+    host.frame(1, i64::MAX);
+    let (ticks, paints) = (ticks.borrow(), paints.borrow());
+    assert!(before + first <= ticks[0] && ticks[0] <= after + first);
+    let steps = [paints[1] - paints[0], paints[2] - paints[1]];
+    assert!(
+        steps.iter().all(|even| even.abs_diff(step).as_micros() < 1),
+        "{steps:?}"
+    );
+    assert!(ticks[3] <= Instant::now(), "no frame is ahead of the clock");
+}
+
+#[test]
+fn a_clock_that_was_read_too_late_is_set_right_by_the_first_refresh() {
+    let times = Rc::new(RefCell::new(Vec::new()));
+    let noted = Rc::clone(&times);
+    let main = move || {
+        let noted = Rc::clone(&noted);
+        run::run_with(WindowOptions::default(), panel, move |app| {
+            app.set_tick(move |now| noted.borrow_mut().push(now));
+        })
+        .expect("the options are sound");
+    };
+    let mut host = Host::new(main, log).expect("a pair of sockets");
+    let zero = Instant::now();
+    let nanoseconds = |moment: Instant| (moment - zero).as_nanos() as i64;
+    let held = Duration::from_millis(50);
+    thread::sleep(held);
+    host.wakes(0).expect("a descriptor");
+    host.create(1, 200, 100, 2.0);
+    host.started(1);
+    let first = Instant::now();
+    host.frame(1, nanoseconds(first));
+    let second = first + Duration::from_millis(8);
+    thread::sleep(2 * held);
+    host.frame(1, nanoseconds(second));
+    let late = times.borrow()[1] - second;
+    assert!(late < held / 2, "the second frame counts {late:?} too late");
+}
+
+#[test]
+fn an_app_that_is_paused_draws_a_change_and_asks_for_no_other_frame() {
+    let mut phone = Phone::new(Acts::EachFrame);
+    phone.show(1, (400, 100));
+    phone.refresh(1);
+    phone.host.paused(1, true);
+    phone.refresh(1);
+    assert!(!phone.asks(wire::FRAME));
+    phone.count(1);
+    phone.host.woke();
+    assert!(phone.refresh(1));
+    assert!(!phone.asks(wire::FRAME));
+    phone.host.paused(1, false);
+    assert!(phone.asks(wire::FRAME));
+}
+
+#[test]
+fn a_new_view_is_not_paused_when_the_old_one_was() {
+    let mut phone = Phone::new(Acts::EachFrame);
+    phone.show(1, (400, 100));
+    phone.host.paused(1, true);
+    phone.host.stopped(1);
+    phone.show(2, (400, 100));
+    phone.refresh(2);
+    assert!(phone.asks(wire::FRAME));
+}
+
+#[test]
+fn an_app_that_moves_to_another_view_is_stopped_between_and_not_active() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let noted = Rc::clone(&seen);
+    let main = move || {
+        let noted = Rc::clone(&noted);
+        run::run_with(WindowOptions::default(), panel, move |_| {
+            RenderEffect::new(move || noted.borrow_mut().push(window::activity()));
+        })
+        .expect("the options are sound");
+    };
+    let mut host = Host::new(main, log).expect("a pair of sockets");
+    host.create(1, 200, 100, 2.0);
+    host.started(1);
+    host.paused(1, true);
+    host.create(2, 200, 100, 2.0);
+    host.started(2);
+    let expected = [
+        Activity::Active,
+        Activity::Paused,
+        Activity::Stopped,
+        Activity::Active,
+    ];
+    assert_eq!(*seen.borrow(), expected);
+}
+
+#[test]
+fn a_new_density_and_its_new_size_cost_one_frame() {
+    let mut phone = Phone::new(Acts::Never);
+    phone.show(1, (200, 100));
+    phone.refresh(1);
+    phone.host.resized(1, 200, 100, 3.0);
+    phone.host.resized(1, 300, 150, 3.0);
+    assert!(phone.refresh(1));
+    assert_eq!(phone.bar(), 30.0);
+    assert!(!phone.asks(wire::FRAME));
+}
+
+#[test]
+fn a_hidden_app_gives_its_memory_back_and_draws_again_at_the_return() {
+    let mut phone = Phone::new(Acts::Never);
+    phone.show(1, (200, 100));
+    phone.refresh(1);
+    let picture = phone.streams();
+    let shown = phone.host.trim();
+    assert_eq!(phone.streams(), picture, "the view still shows it");
+    phone.host.stopped(1);
+    assert_ne!(phone.host.trim(), shown, "Java has to drop its pointers");
+    assert_eq!(phone.header(wire::INTS), wire::HEADER as i32);
+    phone.host.started(1);
+    assert!(phone.refresh(1));
+    assert_eq!(phone.bar(), 20.0);
 }
 
 #[test]
@@ -413,7 +605,7 @@ fn another_thread_makes_the_descriptor_readable_until_the_app_was_called() {
     let mut phone = Phone::new(Acts::Never);
     phone.show(1, (200, 100));
     phone.refresh(1);
-    let descriptor = phone.host.wakes().expect("a descriptor");
+    let descriptor = phone.host.wakes(0).expect("a descriptor");
     let mut watched = UnixStream::from(descriptor);
     let sender = phone.life.sender.borrow().clone().expect("a sender");
     let sent = thread::spawn(move || (2..5).all(|count| sender.send(count).is_ok()));
@@ -436,7 +628,7 @@ fn a_signal_written_between_two_calls_makes_the_descriptor_readable() {
     let mut phone = Phone::new(Acts::Never);
     phone.show(1, (200, 100));
     phone.refresh(1);
-    let descriptor = phone.host.wakes().expect("a descriptor");
+    let descriptor = phone.host.wakes(0).expect("a descriptor");
     let mut watched = UnixStream::from(descriptor);
     assert!(watched.read(&mut [0]).is_err(), "the app is idle");
     phone.count(3);
@@ -464,6 +656,30 @@ fn an_app_that_closes_itself_finishes_its_activity() {
     phone.host.destroyed(1, true);
     assert!(!phone.asks(wire::FINISH));
     assert_eq!((phone.life.started.get(), phone.life.ended.get()), (1, 1));
+}
+
+#[test]
+fn an_app_that_closes_when_its_view_goes_starts_anew_in_the_next_one() {
+    let started = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&started);
+    let main = move || {
+        counted.set(counted.get() + 1);
+        run::run_with(WindowOptions::default(), panel, |_| {
+            RenderEffect::new(|| {
+                if window::activity() == Activity::Stopped {
+                    window::close();
+                }
+            });
+        })
+        .expect("the options are sound");
+    };
+    let mut host = Host::new(main, log).expect("a pair of sockets");
+    host.create(1, 200, 100, 2.0);
+    host.started(1);
+    host.paused(1, true);
+    host.create(2, 200, 100, 2.0);
+    assert_eq!(header(&host, wire::REQUESTS) & wire::FINISH, 0);
+    assert_eq!(started.get(), 2);
 }
 
 #[test]
@@ -502,8 +718,8 @@ fn the_log_names_missing_drawing_once() {
     let mut host = Host::new(shadowed, log).expect("a pair of sockets");
     host.create(1, 200, 100, 2.0);
     host.started(1);
-    host.frame(1);
+    host.frame(1, 0);
     host.resized(1, 100, 200, 2.0);
-    host.frame(1);
+    host.frame(1, 0);
     assert_eq!(LOG.take().len(), 1);
 }

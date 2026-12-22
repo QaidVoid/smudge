@@ -1,11 +1,24 @@
 #!/bin/sh
-# Builds the app and Check.java, installs both on one device and prints what
-# the check found. Usage: run.sh SERIAL [--release]. The tools come from
-# ANDROID_HOME and JAVA_HOME, as for `cargo smudge android build`. It turns
-# the screen, so it is meant for an emulator.
+# Builds the app and its checks, installs both on one device and prints what
+# they found.
+# Usage: run.sh SERIAL [--idle SECONDS | --motion SECONDS] [--release].
+# The tools come from ANDROID_HOME and JAVA_HOME, as for
+# `cargo smudge android build`. With --idle it counts what wakes an app that
+# has nothing to do, and with --motion the refreshes that a moving list
+# misses. Otherwise it checks the life of the app and turns the screen, which
+# is meant for an emulator.
 set -eu
 serial="$1"
 shift
+check=.Check
+extras=
+case "${1:-}" in
+    --idle | --motion)
+        check=.Pace
+        extras="-e scene ${1#--} -e seconds $2"
+        shift 2
+        ;;
+esac
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../../../.." && pwd)"
 target="${CARGO_TARGET_DIR:-$root/target}/consumers"
@@ -28,7 +41,7 @@ work="$target/android-check"
 rm -rf "$work"
 mkdir -p "$work/classes"
 "$tools/aapt2" link -o "$work/raw.apk" -I "$platform" --manifest "$here/AndroidManifest.xml"
-"$JAVA_HOME/bin/javac" --release 17 -Xlint:all -Werror -cp "$platform" -d "$work/classes" "$here/Check.java"
+"$JAVA_HOME/bin/javac" --release 17 -Xlint:all -Werror -cp "$platform" -d "$work/classes" "$here"/*.java
 find "$work/classes" -name '*.class' -exec "$JAVA_HOME/bin/java" -cp "$tools/lib/d8.jar" com.android.tools.r8.D8 --min-api 29 --lib "$platform" --output "$work" {} +
 "$JAVA_HOME/bin/jar" --update --no-manifest --file "$work/raw.apk" -C "$work" classes.dex
 "$tools/zipalign" -f 4 "$work/raw.apk" "$work/aligned.apk"
@@ -36,7 +49,7 @@ find "$work/classes" -name '*.class' -exec "$JAVA_HOME/bin/java" -cp "$tools/lib
 
 "$adb" -s "$serial" install -r "$target/android/$profile/consumer-android-app.apk" >/dev/null
 "$adb" -s "$serial" install -r "$work/check.apk" >/dev/null
-"$adb" -s "$serial" logcat -c
-"$adb" -s "$serial" shell am instrument -w dev.smudge.consumer.check/.Check | tee "$work/result"
-"$adb" -s "$serial" logcat -d -s smudge-check:V smudge:V AndroidRuntime:E
+since="$("$adb" -s "$serial" shell "date +'%m-%d %H:%M:%S.000'" | tr -d '\r')"
+"$adb" -s "$serial" shell am instrument -w $extras "dev.smudge.consumer.check/$check" | tee "$work/result"
+"$adb" -s "$serial" logcat -d -T "$since" -s smudge-check:V smudge:V
 grep -q 'result=PASSED' "$work/result"

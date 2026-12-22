@@ -11,7 +11,7 @@
 
 ## 1. Messages, timers and the tick
 
-The frame first delivers the values other threads sent through the app's channels. Each channel's handler runs inside the owner that created the channel, and delivers at most what the queue held when the frame reached it. The timers that are due on the app's clock fire next. Last, if the app installed a tick with `App::set_tick`, it runs with the frame's time. Animations write signals here, and so can the handlers and timers before it.
+The frame first delivers the values other threads sent through the app's channels. Each channel's handler runs inside the owner that created the channel, and delivers at most what the queue held when the frame reached it. The timers that are due on the app's clock fire next. Last, if the app installed a tick with `App::set_tick` and is active, it runs with the frame's time. Animations write signals here, and so can the handlers and timers before it.
 
 ## 2. Flush and apply
 

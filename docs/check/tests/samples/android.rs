@@ -23,6 +23,20 @@ mod my_app {
     }
 }
 
+mod life {
+    use smudge::core::reactive::RenderEffect;
+    use smudge::core::window::{self, Activity};
+    use smudge::prelude::*;
+
+    fn save_when_hidden(draft: RwSignal<String>, save: impl Fn(&str) + 'static) {
+        RenderEffect::new(move || {
+            if window::activity() == Activity::Stopped {
+                draft.with(|draft| save(draft));
+            }
+        });
+    }
+}
+
 mod binary {
     use super::my_app;
 

@@ -205,6 +205,8 @@ pub struct App {
     tick: Option<Box<dyn FnMut(Instant)>>,
     /// The timers of the app and the clock they read.
     timers: Rc<RefCell<TimerBook>>,
+    /// What animations take for the time.
+    motion: MotionTime,
     /// The channels other threads send values through, and the book the
     /// frame drains them from.
     channels: Rc<RefCell<crate::channel::ChannelBook>>,
@@ -240,6 +242,29 @@ pub struct App {
 /// tree takes them.
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_BACKLOG: usize = 32;
+
+/// The time that the animations of every surface move by. It stands still
+/// while the app is not active, so they go on where they were.
+struct MotionTime {
+    /// How long it stood still before.
+    lost: Duration,
+    /// Since when it stands still, or `None` while it runs.
+    still: Option<Instant>,
+    /// When code of the app last ran for an input, a message, a timer or a frame.
+    /// The tick gets no time before it, while animations keep the even steps
+    /// of the frames.
+    handled: Instant,
+}
+
+impl MotionTime {
+    /// Returns the times that a frame at `time` counts as, for the app, for
+    /// the flings and for the animations of its surface.
+    fn of_frame(&self, time: Instant) -> [Instant; 3] {
+        let moving = self.still.unwrap_or(time).min(time);
+        let motion = moving.checked_sub(self.lost).unwrap_or(moving);
+        [time.max(self.handled), moving, motion]
+    }
+}
 
 impl App {
     /// Creates an app and mounts the element that `build` returns.
@@ -299,6 +324,7 @@ impl App {
             config.scale = 1.0;
         }
         reactive::init();
+        let started = clock.now();
         let lifetime = SurfaceOwner(Owner::root());
         let root = &lifetime.0;
         let timers = Rc::new(RefCell::new(TimerBook::new(clock)));
@@ -314,10 +340,10 @@ impl App {
             .hot_patch_book
             .replace(Some(Rc::downgrade(&hooks)));
         let mut tree = WidgetTree::new();
-        tree.set_epoch(timers.borrow().clock.now());
+        tree.set_epoch(started);
         let shared = Rc::new(RefCell::new(crate::window::SharedBook::new(root)));
         let root = root.clone();
-        let surface = Surface::new(SurfaceId::next(), lifetime, tree, config, &shared);
+        let surface = Surface::new(SurfaceId::next(), lifetime, tree, config, started, &shared);
         let mut app = App {
             others: Others::default(),
             root,
@@ -330,6 +356,11 @@ impl App {
             desktop_load_revision: 0,
             tick: None,
             timers,
+            motion: MotionTime {
+                lost: Duration::ZERO,
+                still: None,
+                handled: started,
+            },
             channels,
             #[cfg(all(feature = "hot-reload", target_os = "linux"))]
             hooks,
@@ -1118,6 +1149,37 @@ impl App {
         crate::window::set_state(&self.surface.window, state);
     }
 
+    /// Reports where the app stands in front of the person, which
+    /// [`window::activity`](crate::window::activity) returns on every surface.
+    ///
+    /// The effects that are due run before this returns, because an app that
+    /// leaves the screen may draw no further frame. Animations stand still
+    /// until the app is [`Active`](crate::window::Activity::Active) again and
+    /// then go on where they were. The windowing layer calls this, and a test
+    /// can take its place.
+    ///
+    /// # Panics
+    ///
+    /// See [panics during setting changes](crate::widget::Widget#panics-during-setting-changes).
+    pub fn set_activity(&mut self, activity: crate::window::Activity) {
+        if !crate::window::set_activity(&self.shared, activity) {
+            return;
+        }
+        let now = self.now();
+        if activity != crate::window::Activity::Active {
+            let mut latest = now;
+            self.each_surface(|surface| latest = latest.max(surface.last_frame));
+            self.motion.still.get_or_insert(latest);
+        } else if let Some(still) = self.motion.still.take() {
+            self.motion.lost += now.saturating_duration_since(still);
+            self.each_surface(|surface| {
+                surface.last_frame = surface.last_frame.max(now);
+                surface.tree.resume_flings(still, now);
+            });
+        }
+        self.flush_effects();
+    }
+
     /// Returns the cursor the pointer should show.
     ///
     /// This is the cursor of the deepest enabled node under the pointer that
@@ -1132,7 +1194,8 @@ impl App {
     }
 
     /// Sets a callback that runs once at the start of every frame of the
-    /// root surface with the current time.
+    /// root surface with the time of the frame, except while the app is not
+    /// [`Active`](crate::window::Activity::Active).
     ///
     /// The time comes from the app's [`Clock`], the same one its timers
     /// read, so a test that runs the app on a virtual clock drives both.
@@ -1188,7 +1251,9 @@ impl App {
     /// when it has something to show. [`App::frame`] runs due timers itself
     /// as well, so a caller that draws every frame needs no call.
     pub fn run_due_timers(&mut self) {
-        timer::fire_due(&self.timers);
+        if timer::fire_due(&self.timers) {
+            self.note_handled();
+        }
         let now = self.now();
         self.each_surface(|surface| {
             if !surface.is_over() {
@@ -1197,16 +1262,22 @@ impl App {
         });
     }
 
+    fn note_handled(&mut self) {
+        self.motion.handled = self.motion.handled.max(self.now());
+    }
+
     /// Delivers the values other threads sent through the app's channels,
     /// outside a frame.
     ///
     /// The handlers run as they do at the start of [`App::frame`], but nothing
     /// is laid out or painted, and a signal a handler writes reaches the tree
-    /// in the next frame. A platform calls this while the app has nothing to
-    /// draw on, so a background app still hears its workers. A platform that
-    /// draws frames needs no call.
+    /// in the next frame. A platform with several windows calls this, so that
+    /// only the windows the messages change draw. While no window draws,
+    /// [`App::run_waiting_work`] runs the effects as well.
     pub fn deliver_messages(&mut self) {
-        crate::channel::drain_all(&self.channels);
+        if crate::channel::drain_all(&self.channels) {
+            self.note_handled();
+        }
     }
 
     /// Returns whether a message of another thread or a reactive effect waits
@@ -1236,7 +1307,7 @@ impl App {
     /// Panics in debug builds when one effect keeps waking itself, as
     /// [`App::frame`] does.
     pub fn run_waiting_work(&mut self) {
-        crate::channel::drain_all(&self.channels);
+        self.deliver_messages();
         let flushed = self.flush_effects();
         #[cfg(not(target_arch = "wasm32"))]
         self.apply_backlog(flushed, false);
@@ -1481,6 +1552,7 @@ impl App {
                 });
             }
         }
+        self.note_handled();
     }
 
     /// Ends the input focus of every other surface, since the window system
@@ -1683,19 +1755,46 @@ impl App {
     /// again. Each round's flush starts new counts. Neither limit stops a body
     /// that never returns or effects that keep creating new ones.
     pub fn frame(&mut self) -> FrameOutput<'_> {
-        let quiet = QuietWakes::enter(&self.surface.owner.0);
-        crate::channel::drain_all(&self.channels);
-        timer::fire_due(&self.timers);
+        self.run_frame(None)
+    }
 
-        let now = self.now();
-        self.surface.tree.set_now(now);
-        if self.surface.id == self.root_id
+    /// Runs one frame like [`App::frame`] that counts as the one at `time`.
+    ///
+    /// A windowing layer that is told when the display refreshed passes that
+    /// time, so animations and the tick callback move by even steps although
+    /// the frame starts a little later each time. A time before the last frame
+    /// of the surface counts as the time of that frame. Timers read the app's
+    /// clock as always, and the tick gets no time before the last input,
+    /// message or timer that the app handled.
+    ///
+    /// # Panics
+    ///
+    /// Panics like [`App::frame`].
+    pub fn frame_at(&mut self, time: Instant) -> FrameOutput<'_> {
+        self.run_frame(Some(time))
+    }
+
+    /// Runs one frame at `time`, or at the moment its messages and timers are
+    /// done.
+    fn run_frame(&mut self, time: Option<Instant>) -> FrameOutput<'_> {
+        let quiet = QuietWakes::enter(&self.surface.owner.0);
+        let delivered = crate::channel::drain_all(&self.channels);
+        if timer::fire_due(&self.timers) || delivered {
+            self.note_handled();
+        }
+
+        let time = time.unwrap_or_else(|| self.now());
+        self.surface.last_frame = self.surface.last_frame.max(time);
+        let [now, moving, motion] = self.motion.of_frame(self.surface.last_frame);
+        self.surface.tree.set_now(motion);
+        if self.motion.still.is_none()
+            && self.surface.id == self.root_id
             && let Some(tick) = &mut self.tick
         {
             tick(now);
         }
         self.surface.tree.run_touch_deadlines(now);
-        self.surface.tree.step_flings(now);
+        self.surface.tree.step_flings(moving);
 
         let mut rounds = 0u32;
         let mut rounds_left = MAX_FLUSH_ROUNDS;
@@ -1778,6 +1877,7 @@ impl App {
         self.surface.stats.measure_queries = self.surface.tree.take_measure_queries();
         let retry_reveal = self.surface.tree.finish_frame_layout(settled);
         drop(quiet);
+        self.note_handled();
         if !settled || retry_reveal {
             self.surface.owner.0.wake();
         }

@@ -10,14 +10,16 @@
 //!
 //! | Method | Takes | Does |
 //! | --- | --- | --- |
-//! | `wakes` | nothing | Returns a file descriptor that Java then owns. It becomes readable when the app has work that no other call brings, mostly from another thread |
+//! | `wakes` | now | Takes the present value of `System.nanoTime`, which later times count from. Returns a file descriptor that Java then owns. It becomes readable when the app has work that no other call brings, mostly from another thread |
 //! | `create` | view, width, height, density | The app shows in this view from now on. The first one starts the app |
 //! | `started` | view | The activity of the view is on the screen |
 //! | `resized` | view, width, height, density | The view has this size in pixels, and this number of pixels per logical pixel |
-//! | `frame` | view | The display refreshes. Draws a frame if the app asked for one |
+//! | `paused` | view, paused | Whether something else has the person's attention while the view may still show |
+//! | `frame` | view, time | The display refreshed at this value of `System.nanoTime`. Draws a frame if the app asked for one |
 //! | `woke` | nothing | The descriptor became readable, or [`WAIT`] has passed |
 //! | `stopped` | view | The activity left the screen |
 //! | `destroyed` | view, finishing | The activity of the view ended. The app ends too when it finished, unless another view shows the app |
+//! | `trim` | nothing | Frees what the next frame can make anew, unless the app is on the screen |
 //! | `ints`, `floats` | nothing | Return the memory of a stream as a direct buffer |
 //!
 //! The view that shows the app has the highest number. A call with any other
@@ -25,10 +27,10 @@
 //! created the next one. An older view that shows again comes with a new
 //! number through `create`. A size is zero until the view has one.
 //!
-//! `create`, `started`, `resized`, `frame`, `woke`, `stopped` and `destroyed`
-//! return the number of the streams' memory, which starts at one and changes
-//! when a stream outgrew its memory. The buffers Java got before then point
-//! to freed memory, so it calls `ints` and `floats` again before it reads.
+//! Every method but `wakes`, `ints` and `floats` returns the number of the
+//! streams' memory, which starts at one and changes when a stream outgrew its
+//! memory or gave it back. The buffers Java got before then point to freed
+//! memory, so it calls `ints` and `floats` again before it reads.
 //!
 //! # The streams
 //!
@@ -49,15 +51,17 @@
 use std::ffi::CStr;
 
 /// The native methods, by name and signature.
-pub(crate) const METHODS: [(&CStr, &CStr); 10] = [
-    (c"wakes", c"()I"),
+pub(crate) const METHODS: [(&CStr, &CStr); 12] = [
+    (c"wakes", c"(J)I"),
     (c"create", c"(IIIF)I"),
     (c"started", c"(I)I"),
     (c"resized", c"(IIIF)I"),
-    (c"frame", c"(I)I"),
+    (c"paused", c"(IZ)I"),
+    (c"frame", c"(IJ)I"),
     (c"woke", c"()I"),
     (c"stopped", c"(I)I"),
     (c"destroyed", c"(IZ)I"),
+    (c"trim", c"()I"),
     (c"ints", c"()Ljava/nio/ByteBuffer;"),
     (c"floats", c"()Ljava/nio/ByteBuffer;"),
 ];

@@ -986,7 +986,7 @@ impl ApplicationHandler<PlatformEvent> for Platform {
                     position: window_position(window, scale),
                 }
             }
-            WindowEvent::RedrawRequested => BackendEvent::Redraw,
+            WindowEvent::RedrawRequested => BackendEvent::Redraw(None),
             #[cfg(feature = "gpu")]
             WindowEvent::Occluded(covered) => BackendEvent::Covered(covered),
             // The window system reports a theme change on the platforms whose

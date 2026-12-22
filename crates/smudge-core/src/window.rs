@@ -28,7 +28,8 @@
 //! reports whether the window holds the operating system's input focus, and
 //! reruns its readers when the windowing layer reports a
 //! [`WindowFocus`](crate::input::InputEvent::WindowFocus) event. [`scale`] is
-//! a reactive read of the physical pixels per logical pixel.
+//! a reactive read of the physical pixels per logical pixel. [`activity`]
+//! tells whether the app is in front, paused or off the screen.
 //!
 //! [`Cursor`] chooses the pointer's look over a node, set with the
 //! [`cursor`](crate::element::Element::cursor) builder. The cursor shows
@@ -38,7 +39,8 @@
 //! Code that runs with no live application above it, such as an owner whose
 //! application was dropped, queues nothing: the commands do nothing there,
 //! [`size`] reads as zero, [`position`] reads `None`, [`maximized`] reads
-//! `false`, [`focused`] reads `true` and [`scale`] reads `1.0`.
+//! `false`, [`focused`] reads `true`, [`activity`] reads `Active` and
+//! [`scale`] reads `1.0`.
 //!
 //! On the web the windowing layer reports the canvas size with no desktop
 //! position. The canvas cannot be maximized, and the window commands have
@@ -253,6 +255,23 @@ impl WindowState {
         self.resizable = resizable;
         self
     }
+}
+
+/// Where an app stands in front of the person, as [`activity`] returns it.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Activity {
+    /// The app is on the screen and in use.
+    #[default]
+    Active,
+    /// Something else has the person's attention, for example a dialog of the
+    /// system. The app can still be visible, so what changes is drawn, while
+    /// its animations and its tick stand still.
+    Paused,
+    /// The app is off the screen and draws nothing. Messages from other
+    /// threads arrive and effects run, while its timers wait for the return.
+    /// The system can end the process at any time.
+    Stopped,
 }
 
 /// The look of the pointer over a node.
@@ -546,6 +565,35 @@ pub fn focused() -> bool {
     book.borrow().focused.get()
 }
 
+/// Returns where the app stands in front of the person.
+///
+/// Reading this inside a reactive closure tracks it. An effect that reads it
+/// runs before the system goes on, so an app that is about to stop can still
+/// save what it has.
+///
+/// A desktop window is always [`Activity::Active`], and so is an app until its
+/// windowing layer reports something else. With no live application, or during
+/// final application cleanup, this returns [`Activity::Active`].
+///
+/// # Examples
+///
+/// ```
+/// use smudge_core::reactive::RenderEffect;
+/// use smudge_core::window::{self, Activity};
+///
+/// # fn save() {}
+/// let _effect = RenderEffect::new(|| {
+///     if window::activity() == Activity::Stopped {
+///         save();
+///     }
+/// });
+/// ```
+pub fn activity() -> Activity {
+    running_book()
+        .and_then(|book| book.borrow().shared.borrow().activity.clone())
+        .map_or(Activity::Active, |activity| activity.get())
+}
+
 /// Returns the current application's physical pixels per logical pixel.
 ///
 /// A binding that reads this runs again when the scale changes through
@@ -666,6 +714,18 @@ pub fn current() -> Option<SurfaceId> {
 /// Returns the window book selected by the shared app lookup.
 fn running_book() -> Option<Rc<RefCell<WindowBook>>> {
     runtime::app_service(|root| &root.window_book).map(|(_, book)| book)
+}
+
+/// Wakes the bindings that read the activity, and returns whether it changed.
+pub(crate) fn set_activity(book: &RefCell<SharedBook>, activity: Activity) -> bool {
+    let signal = book.borrow().activity.clone();
+    signal.is_some_and(|signal| {
+        let changed = signal.read(|known| *known != activity);
+        if changed {
+            signal.set(activity);
+        }
+        changed
+    })
 }
 
 /// Wakes only bindings whose window geometry values changed.

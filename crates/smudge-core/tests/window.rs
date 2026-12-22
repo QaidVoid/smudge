@@ -4,10 +4,11 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use smudge_core::app::{App, AppConfig, RepaintMode};
+use smudge_core::channel::channel;
 use smudge_core::geometry::{Color, Point, Size};
 use smudge_core::input::{InputEvent, PointerButton};
 use smudge_core::reactive::prelude::*;
-use smudge_core::reactive::{Memo, Owner, RwSignal};
+use smudge_core::reactive::{Memo, Owner, RenderEffect, RwSignal};
 use smudge_core::semantics::Role;
 use smudge_core::style::{Edges, Length, WritingDirection, px};
 use smudge_core::widget::panel;
@@ -1165,4 +1166,58 @@ fn a_window_system_without_minimizing_and_menus_is_not_asked_for_them() {
             WindowCommand::ToggleMaximize,
         ]
     );
+}
+
+#[test]
+fn an_effect_hears_each_change_of_the_activity_once_and_without_a_frame() {
+    use window::Activity::{Active, Paused, Stopped};
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&heard);
+    let mut app = App::new(config(), move || {
+        RenderEffect::new(move || log.borrow_mut().push(window::activity()));
+        panel()
+    });
+    app.frame();
+    for activity in [Active, Paused, Paused, Stopped, Paused, Active] {
+        app.set_activity(activity);
+    }
+    assert_eq!(
+        heard.take(),
+        [Active, Paused, Stopped, Paused, Active],
+        "an app starts in front"
+    );
+    app.frame();
+    assert_eq!(heard.take(), []);
+
+    app.set_activity(Paused);
+    let log = Rc::clone(&heard);
+    let other = app.open_surface(WindowAttributes::new(), move || {
+        RenderEffect::new(move || log.borrow_mut().push(window::activity()));
+        panel()
+    });
+    assert_eq!(heard.take(), [Paused, Paused], "a new surface knows it");
+    app.surface_mut(other.id())
+        .expect("it is open")
+        .set_activity(Stopped);
+    assert_eq!(heard.take(), [Stopped, Stopped], "all surfaces hear it");
+    assert_eq!(window::activity(), Active, "nothing stopped without an app");
+}
+
+#[test]
+fn an_effect_reacts_to_a_message_without_a_frame() {
+    let seen = Rc::new(Cell::new(0));
+    let (log, count) = (Rc::clone(&seen), RwSignal::new(0));
+    let written = count.clone();
+    let mut app = App::new(config(), move || {
+        RenderEffect::new(move || log.set(count.get()));
+        panel()
+    });
+    app.frame();
+    let mut sender = None;
+    app.configure(|_| sender = Some(channel(move |value| written.set(value))));
+    let sent = sender.expect("the setup ran").send(7);
+    assert!(sent.is_ok());
+    assert!(app.has_waiting_work());
+    app.run_waiting_work();
+    assert_eq!(seen.get(), 7);
 }

@@ -220,6 +220,51 @@ fn an_operation_that_shows_nothing_writes_nothing() {
 }
 
 #[test]
+fn what_reaches_the_end_of_the_layout_reaches_the_last_pixel() {
+    let (ints, floats) = drawn(2.625, |list| {
+        list.push_group(0.5);
+        list.push_offset(Point { x: 1.0, y: 0.0 });
+        list.push_clip(Rect::new(-1.0, 0.0, 37.0, 30.0));
+        list.push_op(fill(-1.0, 0.0, 36.0, 30.0));
+        list.push_op(fill(36.0, 29.0, 37.0, 30.0));
+        list.pop_clip();
+        list.pop_offset();
+        list.pop_group();
+        list.push_op(fill(0.0, 0.0, 39.0, 31.0));
+    });
+    assert_eq!(ints[2], wire::CLIP, "the edges are whole pixels");
+    let surface = [0.0, 0.0, 100.0, 80.0];
+    assert_eq!(floats[..4], surface, "the group");
+    assert_eq!(floats[4..8], surface, "the clip");
+    assert_eq!(floats[8..12], [0.0, 0.0, 97.125, 80.0]);
+    assert_eq!(floats[12..16], [97.125, 76.125, 100.0, 80.0]);
+    assert_eq!(floats[16..], [0.0, 0.0, 102.375, 81.375]);
+    let (_, shorter) = drawn(2.75, |list| list.push_op(fill(0.0, 0.0, 36.0, 29.0)));
+    assert_eq!(shorter, surface, "at another density");
+}
+
+#[test]
+fn what_is_empty_at_the_end_of_the_layout_stays_empty() {
+    for (x, y) in [(33.0, 0.0), (0.0, 26.0)] {
+        let empty = Rect::new(x, y, 33.0, 26.0);
+        assert_eq!(
+            drawn(3.0, |list| list.push_op(rounded(empty, Corners::ZERO))),
+            nothing(),
+            "a fill at {x}, {y}"
+        );
+        assert_eq!(
+            drawn(3.0, |list| {
+                list.push_clip(empty);
+                list.push_op(fill(0.0, 0.0, 33.0, 26.0));
+                list.pop_clip();
+            }),
+            nothing(),
+            "a clip at {x}, {y}"
+        );
+    }
+}
+
+#[test]
 fn offsets_add_up_and_end() {
     let (_, floats) = drawn(2.0, |list| {
         list.push_offset(Point { x: 1.0, y: 2.0 });

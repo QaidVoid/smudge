@@ -445,7 +445,10 @@ pub(crate) struct ChannelBook {
 /// A handler may create or end channels while the drain runs, so the drain
 /// walks the book by receiver id rather than by position, and allocates
 /// nothing.
-pub(crate) fn drain_all(book: &Rc<RefCell<ChannelBook>>) {
+///
+/// Returns whether any value was delivered.
+pub(crate) fn drain_all(book: &Rc<RefCell<ChannelBook>>) -> bool {
+    let mut delivered = false;
     let mut reached: Option<u64> = None;
     loop {
         let receiver = {
@@ -471,6 +474,7 @@ pub(crate) fn drain_all(book: &Rc<RefCell<ChannelBook>>) {
         ChannelOwner::with_batch(&receiver.owner, &mut |owner| run(bound, owner));
         std::mem::forget(closes_on_unwind);
         receiver.run.replace(Some(run));
+        delivered = true;
         if receiver.channel.pending() > 0
             && receiver
                 .owner
@@ -501,6 +505,7 @@ pub(crate) fn drain_all(book: &Rc<RefCell<ChannelBook>>) {
         }
         drop(finished);
     }
+    delivered
 }
 
 /// Closes a channel when its handler unwinds out of a drain.

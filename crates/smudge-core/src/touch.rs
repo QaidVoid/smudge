@@ -1075,6 +1075,14 @@ impl WidgetTree {
         }
     }
 
+    /// Lets every fling go on at `now` from where it was at `still`.
+    pub(crate) fn resume_flings(&mut self, still: Instant, now: Instant) {
+        for fling in &mut self.touch.flings {
+            let run = still.saturating_duration_since(fling.start);
+            fling.start = now.checked_sub(run).unwrap_or(now);
+        }
+    }
+
     /// Moves every fling to where it is at `now`, and ends those that ran out
     /// of speed or room and those whose content the app scrolled elsewhere.
     pub(crate) fn step_flings(&mut self, now: Instant) {

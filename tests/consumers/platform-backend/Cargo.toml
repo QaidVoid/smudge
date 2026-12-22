@@ -1,0 +1,14 @@
+[package]
+name = "consumer-platform-backend"
+description = "Shows an app in a window in memory through the platform crate's contract for other crates"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+smudge-core = { path = "../../../crates/smudge-core" }
+smudge-platform = { path = "../../../crates/smudge-platform", default-features = false }
+
+# Standalone, so it reaches the public items only and its feature unification
+# is the one an ordinary consumer sees.
+[workspace]

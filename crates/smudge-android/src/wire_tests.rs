@@ -32,6 +32,7 @@ fn java_and_rust_agree_on_every_number() {
 fn java_declares_every_method_with_its_signature() {
     let code = |name: &str| match name {
         "int" => "I",
+        "long" => "J",
         "float" => "F",
         "boolean" => "Z",
         "ByteBuffer" => "Ljava/nio/ByteBuffer;",

@@ -16,7 +16,7 @@ use smudge_core::theme::{ColorScheme, ColorToken};
 use smudge_core::timer;
 use smudge_core::widget::{Panel, panel};
 use smudge_core::window::{
-    self, Capability, SurfaceError, SurfaceId, SurfaceRole, SurfaceState, ToplevelKind,
+    self, Activity, Capability, SurfaceError, SurfaceId, SurfaceRole, SurfaceState, ToplevelKind,
     WindowAttributes, WindowHandle,
 };
 
@@ -203,6 +203,57 @@ fn a_tick_draws_only_the_window_that_runs_it() {
     system.pass(&mut driver, 200 * MS);
     assert!(ticks.get() > 5);
     assert_eq!(screen.redraws.get(), before);
+}
+
+#[test]
+fn the_app_is_active_while_one_of_its_windows_is() {
+    use Activity::{Active, Paused, Stopped};
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&heard);
+    let (mut system, mut driver) = start(RunUntil::LastWindowCloses, move || {
+        RenderEffect::new(move || log.borrow_mut().push(window::activity()));
+        pad()
+    });
+    let other = open(&mut system, &mut driver, small("Other"), pad).id();
+    let (root, screen) = (driver.root(), system.screen_of(other));
+    system.screen.stops.set(true);
+    screen.stops.set(true);
+    let (ticks, rings) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let (ticked, rang) = (Rc::clone(&ticks), Rc::clone(&rings));
+    driver.app.set_tick(move |_| ticked.set(ticked.get() + 1));
+    driver
+        .app
+        .configure(|_| timer::every(10 * MS, move || rang.set(rang.get() + 1)).detach());
+    let run = |system: &mut FakeLoop, driver: &mut Driver| {
+        system.settle(driver);
+        ticks.set(0);
+        rings.set(0);
+        system.pass(driver, 200 * MS);
+        (heard.take(), ticks.get() > 5, rings.get() > 5)
+    };
+    driver.request_redraws();
+    assert_eq!(run(&mut system, &mut driver), (vec![Active], true, true));
+
+    system.send(&mut driver, BackendEvent::Paused(true));
+    assert_eq!(run(&mut system, &mut driver), (vec![], true, true));
+    system.send_to(&mut driver, other, BackendEvent::Paused(true));
+    assert_eq!(run(&mut system, &mut driver), (vec![Paused], false, true));
+
+    screen.open.set(false);
+    system.send_to(&mut driver, other, BackendEvent::SurfaceLost);
+    assert_eq!(run(&mut system, &mut driver), (vec![], false, true));
+    system.lose(&mut driver);
+    assert_eq!(run(&mut system, &mut driver), (vec![Stopped], false, false));
+
+    system.create(&mut driver, 120, 80, 1.0);
+    system.send_to(&mut driver, other, BackendEvent::Paused(false));
+    assert_eq!(run(&mut system, &mut driver), (vec![Paused], false, true));
+    system.send_to(&mut driver, root, BackendEvent::Paused(false));
+    assert_eq!(run(&mut system, &mut driver), (vec![Active], true, true));
+
+    system.send_to(&mut driver, root, BackendEvent::Closed);
+    assert_eq!(run(&mut system, &mut driver), (vec![Stopped], false, false));
+    assert!(!driver.closing(), "a window is left");
 }
 
 #[test]

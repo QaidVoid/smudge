@@ -37,8 +37,23 @@ public final class SmudgeActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        view.paused(false);
+    }
+
+    /** Two windows can be on the screen at once, and the app follows the person to the other one. */
+    @Override
+    public void onTopResumedActivityChanged(boolean top) {
+        if (top) {
+            view.chosen();
+        }
+    }
+
+    @Override
     protected void onPause() {
         endIfFinishing();
+        view.paused(true);
         super.onPause();
     }
 
@@ -53,6 +68,14 @@ public final class SmudgeActivity extends Activity {
     protected void onDestroy() {
         view.end(isFinishing());
         super.onDestroy();
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+            view.trim();
+        }
     }
 
     /** Ends the app before the next activity can open, which can be before {@link #onDestroy}. */
@@ -75,7 +98,7 @@ public final class SmudgeActivity extends Activity {
         } catch (PackageManager.NameNotFoundException error) {
             throw new IllegalStateException(error);
         }
-        int descriptor = Native.wakes();
+        int descriptor = Native.wakes(System.nanoTime());
         if (descriptor < 0) {
             throw new IllegalStateException("no other thread could wake the app");
         }

@@ -68,7 +68,8 @@ impl App {
             ..self.surface.config
         };
         let tree = self.surface.tree.beside();
-        let mut surface = Surface::new(id, SurfaceOwner(owner), tree, config, &self.shared);
+        let owner = SurfaceOwner(owner);
+        let mut surface = Surface::new(id, owner, tree, config, self.now(), &self.shared);
         self.shared.borrow().catch_up(
             &mut surface.tree,
             &self.surface.window.borrow(),

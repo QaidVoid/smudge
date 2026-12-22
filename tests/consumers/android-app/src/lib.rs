@@ -1,9 +1,17 @@
 //! Shapes at fixed places, a marker in each corner, and a bar that grows each
 //! second. `check/Check.java` knows the same places and colors, and compares
 //! them with what an Android device shows.
+//!
+//! `check/Pace.java` sets the variable `SMUDGE_SCENE` before the app starts.
+//! With `idle` the bar does not grow, with `motion` rows of shapes move, and
+//! with `rests` they move for five seconds and rest for five in turn. The
+//! variable names the scene for a person too, who opens the app from the
+//! launcher, when it is set while the app is built.
 #![forbid(unsafe_code)]
 
 use std::time::Duration;
+
+mod motion;
 
 use smudge::core::style::{Edges, Length};
 use smudge::core::timer;
@@ -22,7 +30,13 @@ pub fn main() -> Result<(), PlatformError> {
         .size(Size::new(320.0, 320.0))
         .clear_color(Color::rgb(24, 28, 36));
     let options = WindowOptions::from(window);
-    run(options, shapes)
+    let scene = std::env::var("SMUDGE_SCENE").ok();
+    match scene.as_deref().or(option_env!("SMUDGE_SCENE")) {
+        Some("motion") => motion::run(options),
+        Some("rests") => motion::run_and_rest(options),
+        Some("idle") => run(options, || shapes(false)),
+        _ => run(options, || shapes(true)),
+    }
 }
 
 /// A rectangle of one color.
@@ -56,13 +70,15 @@ fn marker(edges: [Length; 4], color: Color) -> impl IntoElement + 'static {
         .background(color)
 }
 
-fn shapes() -> impl IntoElement + 'static {
+fn shapes(counts: bool) -> impl IntoElement + 'static {
     let count = RwSignal::new(1);
     let ticks = count.clone();
-    timer::every(Duration::from_secs(1), move || {
-        ticks.update(|count| *count += 1);
-    })
-    .detach();
+    if counts {
+        timer::every(Duration::from_secs(1), move || {
+            ticks.update(|count| *count += 1);
+        })
+        .detach();
+    }
     let red = Color::rgb(220, 50, 40);
     let blue = Color::rgb(40, 90, 220);
     let yellow = Color::rgb(240, 200, 40);

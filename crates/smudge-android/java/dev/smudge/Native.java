@@ -6,7 +6,7 @@ import java.nio.ByteBuffer;
 final class Native {
     private Native() {}
 
-    static native int wakes();
+    static native int wakes(long now);
 
     static native int create(int view, int width, int height, float density);
 
@@ -14,13 +14,17 @@ final class Native {
 
     static native int resized(int view, int width, int height, float density);
 
-    static native int frame(int view);
+    static native int paused(int view, boolean paused);
+
+    static native int frame(int view, long time);
 
     static native int woke();
 
     static native int stopped(int view);
 
     static native int destroyed(int view, boolean finishing);
+
+    static native int trim();
 
     static native ByteBuffer ints();
 

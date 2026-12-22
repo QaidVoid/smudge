@@ -116,7 +116,7 @@ Every window belongs to the same app, on the same thread. Signals, timers, style
 
 A window belongs to the code that opened it. It closes when the owner of that code is cleaned up, for example because the widget whose handler opened it went away, and a window that itself opened others closes them with it. Dropping the handle closes nothing.
 
-A window system with one window fails the request, with `SurfaceError::Unsupported`, and the build closure never runs. The web is one. `commands::supports(Capability::SeveralWindows)` tells beforehand, so an app can show the same content in a [`modal`](/guide/widgets) there.
+A window system with one window fails the request, with `SurfaceError::Unsupported`, and the build closure never runs. The web and [Android](/guide/android) are two such systems. `commands::supports(Capability::SeveralWindows)` tells beforehand, so an app can show the same content in a [`modal`](/guide/widgets) there.
 
 A window can also fail with `SurfaceError::Refused`, when the window system does not give it or its `clear_color` is a translucent literal, and with `SurfaceError::Lost`, when an open window can no longer be drawn to. Stderr says why, and the rest of the app goes on. Only an error of the first window ends the run. When the run ends, every handle reads `Closed`, or `Failed` with `SurfaceError::Disconnected` when the window system went away.
 
