@@ -81,10 +81,10 @@ fn palette(scheme: ColorScheme, accent: Option<Color>, more_contrast: bool) -> T
         }));
         apply(
             &blank,
-            |_| (Color::BLACK, WidgetId::default(), &blank),
+            &|_| (Color::BLACK, WidgetId::default(), &blank),
             &mut winners.rows,
             None,
-            |decl, reason| {
+            &mut |decl, reason| {
                 crate::diagnostics::warn(&format!(
                     "{}:{}:{}: {reason}",
                     decl.source, decl.line, decl.column
@@ -123,10 +123,10 @@ impl<'a> Winners<'a> {
     ) -> impl Iterator<Item = &'a str> + '_ {
         apply(
             inherited,
-            |_| (color, id, here),
+            &|_| (color, id, here),
             &mut self.rows,
             None,
-            |_, _| {},
+            &mut |_, _| {},
         );
         self.rows
             .iter()
@@ -215,10 +215,10 @@ impl<'a> Winners<'a> {
         }
         let (theme, _) = apply(
             parent.as_ref().unwrap_or(inherited),
-            |_| sample,
+            &|_| sample,
             &mut app.rows,
             None,
-            |_, _| {},
+            &mut |_, _| {},
         );
         Some(theme.into_scope())
     }
@@ -313,10 +313,10 @@ pub(super) fn token_ink(theme: &Theme, token: ColorToken, owner: WidgetId) -> In
 
 pub(super) fn apply<'a>(
     inherited: &Theme,
-    sample: impl Fn(usize) -> (Color, WidgetId, &'a Theme),
+    sample: &dyn Fn(usize) -> (Color, WidgetId, &'a Theme),
     winners: &mut [Winner<'_>],
     app: Option<&Rc<Scope>>,
-    mut invalid: impl FnMut(&Declaration, &'static str),
+    invalid: &mut dyn FnMut(&Declaration, &'static str),
 ) -> (Theme, bool) {
     if winners.is_empty() {
         return (inherited.clone(), false);

@@ -749,10 +749,10 @@ impl Cascade {
             };
             tokens::apply(
                 inherited,
-                sample,
+                &sample,
                 rows,
                 fallback.as_ref(),
-                |decl, reason| {
+                &mut |decl, reason| {
                     if diagnostics {
                         self.warn_once(decl, reason);
                     }
