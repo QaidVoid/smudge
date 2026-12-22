@@ -106,6 +106,8 @@ A save replays the compile of the crates it touched, links the new code into a l
 
 The crates of your workspace are patched, the app crate and its library crates alike, apart from the library crates the limits below name. Closures the interface stores, such as handlers, bindings and the builders of lists, run the patched code too, and so do the timers and hooks they register.
 
+A file the code pulls in with `include_str!` or `include_bytes!` counts as a source. When a save adds such an include, one patch brings in both, and the file is watched from then on: a later save of the file alone patches the app again.
+
 ## What keeps its state
 
 - **The state you passed to `run_view`.** It is built once by `main`, and every remount hands it to the patched view again.

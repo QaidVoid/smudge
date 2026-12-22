@@ -3633,6 +3633,79 @@ fn patches_an_included_source() {
 }
 
 #[test]
+fn patches_a_learned_include_once_and_again_only_when_it_changes() {
+    require_linker();
+    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let app = fixture("learned-include");
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    fs::create_dir_all(&target).expect("the shared target could not be made");
+    let gate = app.with_file_name("gate");
+    fs::create_dir_all(&gate).expect("the gate could not be made");
+    let rustc = gate.join("rustc");
+    fs::write(
+        &rustc,
+        format!(
+            "#!/bin/sh\n'{}' \"$@\"\nstatus=$?\ncd '{}'\necho run >> runs\n\
+             if [ -e hold ]; then\n    : > held\n    \
+             while [ -e hold ]; do sleep 0.05; done\nfi\nexit $status\n",
+            real_rustc().display(),
+            gate.display()
+        ),
+    )
+    .expect("the compiler wrapper could not be written");
+    let permissions = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(&rustc, permissions).expect("the wrapper could not be made runnable");
+    let runs = || {
+        fs::read_to_string(gate.join("runs"))
+            .expect("the compiler ran")
+            .lines()
+            .count()
+    };
+    let first = app.join("first.txt");
+    let second = app.join("second.txt");
+    fs::write(&first, "first-1").expect("the include could not be written");
+    fs::write(&second, "second-1").expect("the include could not be written");
+    let mut session = Session::start_env(&app, Some(&target), &[], &[("RUSTC", rustc.to_str())]);
+    session.wait("app running as pid", 1, FAT_TIMEOUT);
+    edit(&app, &[("\"alpha-1\"", "include_str!(\"../first.txt\")")]);
+    session.wait("fixture alpha=first-1", 1, STEP_TIMEOUT);
+    let compiled = runs();
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(
+        (session.output().matches("fixture alpha=").count(), runs()),
+        (1, compiled),
+        "the unchanged include was patched again:\n{}",
+        session.output()
+    );
+    fs::write(&first, "first-2").expect("the include could not be edited");
+    session.wait("fixture alpha=first-2", 1, STEP_TIMEOUT);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(session.output().matches("fixture alpha=").count(), 2);
+
+    fs::write(gate.join("hold"), "").expect("the gate could not be closed");
+    edit(&app, &[("\"beta-1\"", "include_str!(\"../second.txt\")")]);
+    let started = Instant::now();
+    while !gate.join("held").exists() {
+        assert!(
+            started.elapsed() < STEP_TIMEOUT,
+            "the replay never compiled:\n{}",
+            session.output()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    fs::write(&second, "second-2").expect("the include could not be edited");
+    fs::remove_file(gate.join("hold")).expect("the gate could not be opened");
+    session.wait("fixture beta=second-1", 1, STEP_TIMEOUT);
+    session.wait("fixture beta=second-2", 1, STEP_TIMEOUT);
+
+    fs::remove_file(&second).expect("the include could not be removed");
+    session.wait("compile failed", 1, STEP_TIMEOUT);
+    fs::write(&second, "second-3").expect("the include could not be made again");
+    session.wait("fixture beta=second-3", 1, STEP_TIMEOUT);
+    session.quit();
+}
+
+#[test]
 fn patches_a_module_behind_a_symlink() {
     require_linker();
     let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());

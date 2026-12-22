@@ -34,6 +34,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// waits half of on average before its patch starts.
 const POLL: Duration = Duration::from_millis(25);
 
+/// How far the time a file system stamps a change with can lag behind the
+/// clock, which it reads once per timer tick.
+const STAMP_LAG: Duration = Duration::from_millis(20);
+
 /// The shape of the symbol cache, bumped when what it stores changes.
 const CACHE_SHAPE: u32 = 4;
 
@@ -2887,6 +2891,7 @@ fn apply_patch(session: &mut Session, changed: &[String], saved: &[(SystemTime, 
     // An app that does not know the kind skips the frame, as the format
     // requires, so a failed write only means the app has gone.
     let _ = wire::write_frame(plan.stream, wire::BUILDING, &[]);
+    let started = SystemTime::now() - STAMP_LAG;
     let outcome = patch::run(&mut plan, generation);
     match outcome {
         Outcome::Applied {
@@ -2961,7 +2966,7 @@ fn apply_patch(session: &mut Session, changed: &[String], saved: &[(SystemTime, 
             // rest of the session, an app restart included: the app
             // crate's own sources answer for it, every library's for its
             // crate.
-            learn(session, tip_name, discovered, true);
+            learn(session, tip_name, discovered, true, started);
             // Everything the patch carried is installed now.
             session.pending.clear();
         }
@@ -2972,7 +2977,7 @@ fn apply_patch(session: &mut Session, changed: &[String], saved: &[(SystemTime, 
             // A compile that failed may have listed less than a full
             // dep-info, so its discoveries only ever join the membership,
             // never replace it.
-            learn(session, tip_name, discovered, false);
+            learn(session, tip_name, discovered, false, started);
         }
         Outcome::BuildFailed { reason, discovered } => {
             println!("patch {generation}: not built; the app keeps running");
@@ -2980,7 +2985,7 @@ fn apply_patch(session: &mut Session, changed: &[String], saved: &[(SystemTime, 
             tell_build_failed(session, &reason);
             // A build that failed may have learned from only part of the
             // chain, so its discoveries only ever join the membership.
-            learn(session, tip_name, discovered, false);
+            learn(session, tip_name, discovered, false, started);
         }
         Outcome::RestartNeeded {
             reason,
@@ -3022,7 +3027,7 @@ fn apply_patch(session: &mut Session, changed: &[String], saved: &[(SystemTime, 
                 }
             }
             println!("patch {generation}: not sent; {reason}");
-            learn(session, tip_name, discovered, true);
+            learn(session, tip_name, discovered, true, started);
         }
         Outcome::AppRefused { reason, discovered } => {
             // The app keeps running: with the table it had when the
@@ -3033,7 +3038,7 @@ fn apply_patch(session: &mut Session, changed: &[String], saved: &[(SystemTime, 
                 "patch {generation}: the app refused the patch: {reason}; the app \
                  keeps running, and `r` rebuilds and restarts it"
             );
-            learn(session, tip_name, discovered, true);
+            learn(session, tip_name, discovered, true, started);
         }
         Outcome::Warmed => {}
         Outcome::ConnectionLost { reason, discovered } => {
@@ -3042,7 +3047,33 @@ fn apply_patch(session: &mut Session, changed: &[String], saved: &[(SystemTime, 
             // The framing of a connection that timed out or broke cannot
             // be trusted, so a late answer never reaches a later patch.
             session.stream = None;
-            learn(session, tip_name, discovered, true);
+            learn(session, tip_name, discovered, true, started);
+        }
+    }
+}
+
+/// Records the state of every file of `watch_files` that `known`, sorted as
+/// they are, lacks, when nothing changed the file since the replay that
+/// taught it `started`: the replay then compiled what the file still holds.
+/// The next scan reports any other learned file, and a patch carries the
+/// edit the replay may have missed. A change time of whole seconds proves
+/// nothing, since the file system may have rounded it down.
+fn observe_learned(
+    watch_files: &[PathBuf],
+    known: &[PathBuf],
+    started: SystemTime,
+    source_times: &mut HashMap<PathBuf, SystemTime>,
+) {
+    let Ok(started) = started.duration_since(SystemTime::UNIX_EPOCH) else {
+        return;
+    };
+    for path in watch_files {
+        if known.binary_search(path).is_err()
+            && let Some((state, changed)) = resolved_state(path)
+            && changed < started.as_nanos() as i128
+            && changed % 1_000_000_000 != 0
+        {
+            source_times.insert(path.clone(), time_of(state));
         }
     }
 }
@@ -3052,12 +3083,14 @@ fn apply_patch(session: &mut Session, changed: &[String], saved: &[(SystemTime, 
 /// source the replay discovered reaches the next patch even when the
 /// patch itself never installed. With `replace` the sources answer for
 /// the crate whole, which a finished compile may; without it they only
-/// join, which a failed compile's partial dep-info needs.
+/// join, which a failed compile's partial dep-info needs. The replay began
+/// after `started`.
 fn learn(
     session: &mut Session,
     tip_name: String,
     discovered: Vec<(String, Vec<PathBuf>)>,
     replace: bool,
+    started: SystemTime,
 ) {
     if discovered.is_empty() {
         return;
@@ -3094,7 +3127,16 @@ fn learn(
             .iter()
             .flat_map(|script| script.inputs.iter().cloned()),
     );
-    session.watch_files = watch_files_of(&session.watch, &sources);
+    let known = std::mem::replace(
+        &mut session.watch_files,
+        watch_files_of(&session.watch, &sources),
+    );
+    observe_learned(
+        &session.watch_files,
+        &known,
+        started,
+        &mut session.source_times,
+    );
     // The membership the sources name now is the one whose presence the
     // watcher answers for, so a source a patch retired, say an include
     // a library stopped reading, leaves the set: its later deletion
@@ -4065,14 +4107,24 @@ fn tail(log: &str, lines: usize) -> String {
 /// not answer for, and one file's states fold once, whatever number
 /// of spellings the walk repeats it under.
 fn changed_nanos(path: &Path) -> Option<u128> {
+    resolved_state(path).map(|(fold, _)| fold)
+}
+
+/// The fold [`changed_nanos`] answers, with the last time anything that
+/// decides what `path` holds changed: the file, a link on the way to it, or
+/// a directory on the way that was itself moved into place, which moves the
+/// directory's change time and not its modification time.
+fn resolved_state(path: &Path) -> Option<(u128, i128)> {
+    let mut latest = i128::MIN;
     let mut fold = 0u128;
-    visit_states(path, |modified, changed| {
-        fold ^= state_fold(modified, changed)
+    let moved = visit_states(path, |modified, changed| {
+        fold ^= state_fold(modified, changed);
+        latest = latest.max(changed);
     })?;
     // The fold names a state, not a time: collapsed to sixty-four
     // bits so the states the session remembers keep comparing as
     // times do, since the fold itself spans more than any clock.
-    Some(u128::from(fold as u64))
+    Some((u128::from(fold as u64), latest.max(moved)))
 }
 
 /// The newest change time among the states [`changed_nanos`] folds, in
@@ -4093,9 +4145,11 @@ fn changed_after(path: &Path, moment: u128) -> bool {
 }
 
 /// Calls `visit` with the modification and change times of every state the
-/// resolution of `path` stands on, each file's once, or answers `None` when
-/// `path` names nothing.
-fn visit_states(path: &Path, mut visit: impl FnMut(i128, i128)) -> Option<()> {
+/// resolution of `path` stands on, each file's once. Answers when a directory
+/// on the way was last moved into place, or [`i128::MIN`] when none was, and
+/// `None` when `path` names nothing.
+fn visit_states(path: &Path, mut visit: impl FnMut(i128, i128)) -> Option<i128> {
+    let mut moved = i128::MIN;
     let mut seen: Vec<(u64, u64)> = Vec::new();
     if let Some((modified, changed)) = times_of_path(path, false)
         && let Some(id) = identity_of(path)
@@ -4136,6 +4190,9 @@ fn visit_states(path: &Path, mut visit: impl FnMut(i128, i128)) -> Option<()> {
             break;
         };
         if !std::fs::symlink_metadata(&current).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            if modified != changed {
+                moved = moved.max(changed);
+            }
             continue;
         }
         if let Some(id) = identity_of(&current)
@@ -4179,7 +4236,7 @@ fn visit_states(path: &Path, mut visit: impl FnMut(i128, i128)) -> Option<()> {
     {
         visit(modified, changed);
     }
-    Some(())
+    Some(moved)
 }
 
 /// One resolved state's fold entry: its modification and change times

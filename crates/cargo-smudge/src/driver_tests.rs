@@ -609,6 +609,42 @@ fn sees_an_edit_after_a_state_fold_grew_past_the_clock() {
 }
 
 #[test]
+fn a_learned_file_counts_as_compiled_only_when_nothing_changed_it_since() {
+    let base = std::env::temp_dir().join("smudge-learned-files");
+    let _ = std::fs::remove_dir_all(&base);
+    for dir in ["steady", "staged"] {
+        std::fs::create_dir_all(base.join(dir)).expect("the scratch could not be made");
+        std::fs::write(base.join(dir).join("label.txt"), "one").unwrap();
+    }
+    std::fs::write(base.join("edited.txt"), "one").unwrap();
+    std::fs::write(base.join("known.txt"), "one").unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let started = SystemTime::now() - STAMP_LAG;
+    std::fs::write(base.join("edited.txt"), "two").unwrap();
+    std::fs::rename(base.join("staged"), base.join("moved")).unwrap();
+    std::fs::write(base.join("steady").join("beside.txt"), "").unwrap();
+    let watch_files: Vec<PathBuf> = [
+        "edited.txt",
+        "known.txt",
+        "missing.txt",
+        "moved/label.txt",
+        "steady/label.txt",
+    ]
+    .iter()
+    .map(|file| base.join(file))
+    .collect();
+    let mut times = HashMap::new();
+    observe_learned(&watch_files, &[base.join("known.txt")], started, &mut times);
+    assert_eq!(
+        times.keys().collect::<Vec<_>>(),
+        [&base.join("steady/label.txt")]
+    );
+    let (fresh, _) = scan_files(&[base.join("steady/label.txt")], &times);
+    assert!(fresh.is_empty(), "a steady file read as changed: {fresh:?}");
+    std::fs::remove_dir_all(&base).expect("the scratch could not go");
+}
+
+#[test]
 fn reads_the_manifest_script_keys_whatever_form_they_take() {
     let base = std::env::temp_dir().join("smudge-script-keys");
     let _ = std::fs::remove_dir_all(&base);
