@@ -955,6 +955,17 @@ impl App {
         self.refresh_reduced_motion();
     }
 
+    /// Sets how long a finger rests before it is a long press, which is half a
+    /// second otherwise. It holds for every surface, also for one that opens
+    /// later.
+    ///
+    /// The windowing layer calls it at start and whenever the setting
+    /// changes, on a system that lets people choose the time because they
+    /// need longer. A finger that is down already takes the new time too.
+    pub fn set_long_press_time(&mut self, time: Duration) {
+        self.each_surface(|surface| surface.tree.set_long_press_time(time));
+    }
+
     /// Reports whether the system asks for reduced motion.
     ///
     /// The windowing layer calls it at start and whenever the setting

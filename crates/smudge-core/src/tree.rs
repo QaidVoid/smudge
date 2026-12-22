@@ -1213,9 +1213,9 @@ impl WidgetTree {
     }
 
     /// Creates an empty tree that looks like this one: the stylesheets, the
-    /// color scheme, the system's colors, the writing direction and the
-    /// motion setting. The two share the rules the stylesheets were indexed
-    /// to.
+    /// color scheme, the system's colors, the writing direction, the motion
+    /// setting and the time of a long press. The two share the rules the
+    /// stylesheets were indexed to.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn beside(&self) -> WidgetTree {
         WidgetTree {
@@ -1231,6 +1231,7 @@ impl WidgetTree {
             now: self.now,
             started: self.started,
             reduced_motion: self.reduced_motion,
+            touch: self.touch.beside(),
             ..WidgetTree::new()
         }
     }

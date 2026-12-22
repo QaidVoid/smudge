@@ -3432,8 +3432,10 @@ impl<W: Widget> Element<W> {
     }
 
     /// Runs `handler` when a finger rests on the node or a descendant for
-    /// half a second, with its position relative to the top left of the
-    /// node's rectangle.
+    /// half a second, or for the time that
+    /// [`App::set_long_press_time`](crate::app::App::set_long_press_time)
+    /// sets, with its position relative to the top left of the node's
+    /// rectangle.
     ///
     /// The nearest node with this handler or
     /// [`on_context_menu`](Self::on_context_menu) hears it. The press under

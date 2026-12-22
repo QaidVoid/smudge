@@ -24,7 +24,8 @@ pub(super) const SLOP: f32 = 8.0;
 /// How long a waiting press rests before the node under it looks pressed.
 const SHOW_AFTER: Duration = Duration::from_millis(100);
 
-/// How long a finger rests before it is a long press.
+/// How long a finger rests before it is a long press, unless the app was told
+/// another time.
 const LONG_PRESS: Duration = Duration::from_millis(500);
 
 /// How long a node looks pressed after a tap too short to show it.
@@ -186,13 +187,13 @@ impl Contact {
     }
 
     /// Returns when the finger, if it keeps resting, is due for a change.
-    fn deadline(&self) -> Option<Instant> {
+    fn deadline(&self, long_press: Duration) -> Option<Instant> {
         let after = if self.hold == Hold::Waiting && self.shown.is_none() {
-            SHOW_AFTER
+            SHOW_AFTER.min(long_press)
         } else {
-            LONG_PRESS
+            long_press
         };
-        self.rests.then(|| self.began + after)
+        self.began.checked_add(after).filter(|_| self.rests)
     }
 }
 
@@ -267,9 +268,25 @@ pub(crate) struct Touch {
     before: Point,
     /// The node that looks pressed after a short tap, and until when.
     flash: Option<(WidgetId, Instant)>,
+    /// How long a long press takes, or none for [`LONG_PRESS`].
+    long_press: Option<Duration>,
 }
 
 impl Touch {
+    /// Creates the state of a tree without fingers, whose long press takes as
+    /// long as here.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn beside(&self) -> Touch {
+        Touch {
+            long_press: self.long_press,
+            ..Touch::default()
+        }
+    }
+
+    fn long_press(&self) -> Duration {
+        self.long_press.unwrap_or(LONG_PRESS)
+    }
+
     pub(super) fn pressing(&self) -> bool {
         self.pressing
     }
@@ -737,12 +754,17 @@ impl WidgetTree {
         }
     }
 
+    pub(crate) fn set_long_press_time(&mut self, time: Duration) {
+        self.touch.long_press = Some(time);
+    }
+
     /// Returns when a resting finger or a flash is due.
     pub(crate) fn touch_deadline(&self) -> Option<Instant> {
+        let long_press = self.touch.long_press();
         self.touch
             .contacts
             .iter()
-            .filter_map(Contact::deadline)
+            .filter_map(|contact| contact.deadline(long_press))
             .chain(self.touch.flash.map(|(_, until)| until))
             .min()
     }
@@ -772,7 +794,8 @@ impl WidgetTree {
                     self.set_bit(id, Interaction::PRESSED, true);
                 }
             }
-            if now >= self.touch.contacts[at].began + LONG_PRESS {
+            let began = self.touch.contacts[at].began;
+            if now.saturating_duration_since(began) >= self.touch.long_press() {
                 self.touch.contacts[at].rests = false;
                 self.long_press(at);
             }

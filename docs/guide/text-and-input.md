@@ -559,7 +559,7 @@ Any element can handle input:
 | `on_button_down(f)` | A `ButtonEvent` for any button: which button, the position relative to the node and the modifiers held. Return `Handled::Yes` to take the press, `Handled::No` to let it bubble. |
 | `on_button_move(f)`, `on_button_up(f)` | A `ButtonEvent` for each move and for the release of a press the node took, wherever the pointer goes. |
 | `on_context_menu(f)` | The point to open a context menu at, relative to the node: from a right press, or from the context menu key or Shift+F10 while the node or a descendant has the focus. |
-| `on_long_press(f)` | The position relative to the node, once a finger rested there for half a second. |
+| `on_long_press(f)` | The position relative to the node, once a finger rested there for half a second, or as long as `app.set_long_press_time` says. |
 | `on_gesture(f)` | A `GestureEvent` for each step of a pinch or pan of two fingers. |
 | `on_press_outside(f)` | A press anywhere outside the node, for closing popovers. |
 | `on_wheel(f)` | The scroll delta. Return `Handled::Yes` to take it, `Handled::No` to let it bubble to an outer handler. |

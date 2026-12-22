@@ -5,14 +5,16 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
+use smudge_core::app::App;
 use smudge_core::element::{Element, IntoElement, for_each};
-use smudge_core::geometry::{Point, Rect};
+use smudge_core::geometry::{Point, Rect, Size};
 use smudge_core::input::{
     GestureEvent, GesturePhase, Handled, InputEvent, Pointer, PointerButton, PointerId, PointerKind,
 };
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::px;
 use smudge_core::widget::{Panel, panel};
+use smudge_core::window::WindowAttributes;
 use smudge_test::Harness;
 
 type Log = Rc<RefCell<Vec<String>>>;
@@ -395,6 +397,64 @@ fn a_long_press_keeps_the_drag_and_runs_no_press() {
     up(&mut harness, finger(1), at(50.0, 80.0));
     assert_eq!(lines(&log), ["down", "long 50 50", "move 50 80", "up"]);
     assert_eq!(offset.get(), 0.0);
+}
+
+#[test]
+fn a_long_press_takes_the_time_the_app_was_told() {
+    let log = Log::default();
+    let held = Rc::clone(&log);
+    let content = target(&log).on_long_press(move |_| say(&held, "long"));
+    let mut harness = harness(scroller(&RwSignal::new(0.0), content));
+    let mut rest = |told: Duration, early: Duration, then: Duration| {
+        harness.app().set_long_press_time(told);
+        down(&mut harness, finger(1), at(50.0, 50.0));
+        let app = harness.app();
+        let due = app.next_deadline().map(|due| due - app.now());
+        assert_eq!(due, Some(told.min(Duration::from_millis(100))));
+        harness.advance(early);
+        assert!(lines(&log).is_empty(), "{told:?}");
+        let waits = harness.app().next_deadline().is_some();
+        assert_eq!(waits, told < Duration::MAX);
+        harness.advance(then);
+        let heard = lines(&log);
+        cancel(&mut harness, finger(1));
+        lines(&log);
+        heard
+    };
+    let step = Duration::from_millis(1);
+    for told in [1500, 50] {
+        let told = Duration::from_millis(told);
+        assert_eq!(rest(told, told - step, step), ["down", "long"]);
+    }
+    let hour = Duration::from_secs(3600);
+    assert!(rest(Duration::MAX, hour, step).is_empty());
+}
+
+#[test]
+fn the_time_of_a_long_press_holds_for_every_surface() {
+    let mut harness = harness(panel());
+    let app = harness.app();
+    let open = |app: &mut App| {
+        let attributes = WindowAttributes::new().size(Size::new(200.0, 200.0));
+        let content = || panel().width(px(100.0)).height(px(100.0));
+        app.open_surface(attributes, move || content().on_long_press(|_| {}))
+            .id()
+    };
+    let before = open(app);
+    app.set_long_press_time(Duration::from_millis(40));
+    let after = open(app);
+    for surface in [before, after] {
+        let mut surface = app.surface_mut(surface).expect("it is open");
+        surface.frame();
+        surface.handle_event(InputEvent::PointerDown {
+            position: at(50.0, 50.0),
+            button: PointerButton::Primary,
+            pointer: finger(1),
+        });
+        let due = surface.next_deadline().map(|due| due - surface.now());
+        assert_eq!(due, Some(Duration::from_millis(40)));
+        surface.handle_event(InputEvent::PointerCancelled { pointer: finger(1) });
+    }
 }
 
 #[test]
