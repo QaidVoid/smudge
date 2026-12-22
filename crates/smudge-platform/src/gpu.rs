@@ -5,18 +5,24 @@
 //! and an adapter that is not a software rasterizer can present to it. The
 //! frames are full redraws; the CPU path stays in charge of damage.
 
+#[cfg(not(target_os = "android"))]
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(not(target_os = "android"))]
 use futures_executor::block_on;
 use smudge_core::app::FrameOutput;
 use smudge_gpu::AdapterSummary;
+use smudge_gpu::GpuSurface;
+#[cfg(not(target_os = "android"))]
+use smudge_gpu::wgpu;
 use smudge_gpu::wgpu::{AdapterInfo, DeviceType};
-use smudge_gpu::{GpuSurface, wgpu};
 use web_time::Instant;
+#[cfg(not(target_os = "android"))]
 use winit::window::Window;
 
 use super::present::{Attempt, PresentStats, present_skipped};
+#[cfg(not(target_os = "android"))]
 use crate::backend::winit::SharedWindow;
 use crate::error::PlatformError;
 
@@ -53,6 +59,7 @@ pub(crate) fn adapter_is_software(info: &AdapterInfo) -> bool {
 
 /// Creates a surface for `window` on `instance` and requests an adapter that
 /// can present to it, or says why there is none.
+#[cfg(not(target_os = "android"))]
 fn connect(
     instance: &wgpu::Instance,
     window: &Arc<Window>,
@@ -75,6 +82,7 @@ pub(crate) struct GpuPath {
     /// The presenter that draws the frames onto the surface.
     surface: GpuSurface,
     /// The window whose frames are presented, notified before every present.
+    #[cfg(not(target_os = "android"))]
     window: Arc<Window>,
     /// The adapter the surface presents through, read once at creation.
     summary: AdapterSummary,
@@ -95,6 +103,7 @@ impl GpuPath {
     ///
     /// Returns [`PlatformError::Renderer`] when `explicit` is set and the
     /// setup fails.
+    #[cfg(not(target_os = "android"))]
     pub(crate) fn new(
         window: &Arc<Window>,
         width: u32,
@@ -198,6 +207,7 @@ impl GpuPath {
             }
         };
         let acquire = acquire_start.elapsed();
+        #[cfg(not(target_os = "android"))]
         self.window.pre_present_notify();
         let start = Instant::now();
         let drawn = match over {

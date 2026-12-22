@@ -1,19 +1,25 @@
 //! The window, its run loop and the frames it presents.
 
+#[cfg(not(target_os = "android"))]
 use std::ops::ControlFlow as ScriptFlow;
 use std::rc::Rc;
 
 use smudge_core::app::{App, FrameStats, RepaintMode};
-use smudge_core::element::{AnyElement, IntoElement};
+#[cfg(not(target_os = "android"))]
+use smudge_core::element::AnyElement;
+use smudge_core::element::IntoElement;
 use smudge_core::geometry::{Point, Size};
 use smudge_core::theme::{ColorToken, ColorValue};
 
 #[cfg(all(feature = "hot-reload", target_os = "linux"))]
 use crate::backend::PlatformEvent;
+#[cfg(not(target_os = "android"))]
 use crate::backend::winit::prepare;
 #[cfg(not(target_family = "wasm"))]
 use crate::desktop_theme::Locations;
-use crate::driver::{FrameScript, Setup};
+#[cfg(not(target_os = "android"))]
+use crate::driver::FrameScript;
+use crate::driver::Setup;
 use crate::error::PlatformError;
 use crate::present::{PresentStats, PresentStatsHandle};
 use crate::renderer::RendererChoice;
@@ -288,6 +294,7 @@ impl std::fmt::Debug for WindowOptions {
 /// )?;
 /// # Ok::<(), smudge_platform::PlatformError>(())
 /// ```
+#[cfg(not(target_os = "android"))]
 pub fn run<E: IntoElement + 'static>(
     options: WindowOptions,
     build: impl FnOnce() -> E + 'static,
@@ -358,6 +365,7 @@ pub fn run<E: IntoElement + 'static>(
 /// )?;
 /// # Ok::<(), smudge_platform::PlatformError>(())
 /// ```
+#[cfg(not(target_os = "android"))]
 pub fn run_with<E: IntoElement + 'static>(
     options: WindowOptions,
     build: impl FnOnce() -> E + 'static,
@@ -394,6 +402,7 @@ pub fn run_with<E: IntoElement + 'static>(
 /// )?;
 /// # Ok::<(), smudge_platform::PlatformError>(())
 /// ```
+#[cfg(not(target_os = "android"))]
 pub fn run_with_frame_script<E: IntoElement + 'static>(
     options: WindowOptions,
     build: impl FnOnce() -> E + 'static,
@@ -512,6 +521,7 @@ pub fn run_with_frame_script<E: IntoElement + 'static>(
 /// )?;
 /// # Ok::<(), smudge_platform::PlatformError>(())
 /// ```
+#[cfg(not(target_os = "android"))]
 pub fn run_view<S: 'static>(
     options: WindowOptions,
     state: S,
@@ -592,6 +602,7 @@ pub fn run_view<S: 'static>(
 /// )?;
 /// # Ok::<(), smudge_platform::PlatformError>(())
 /// ```
+#[cfg(not(target_os = "android"))]
 pub fn run_view_with<S: 'static>(
     options: WindowOptions,
     state: S,

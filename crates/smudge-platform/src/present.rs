@@ -13,6 +13,7 @@ use smudge_cpu::{CpuRenderer, XrgbRenderer};
 use smudge_gpu::AdapterSummary;
 use web_time::Instant;
 
+#[cfg(not(target_os = "android"))]
 use crate::backend::winit::CpuPresenter;
 use crate::cover::Cover;
 use crate::error::PlatformError;
@@ -878,6 +879,7 @@ impl PresentedFrame {
 /// state of the CPU path dwarf a boxed pointer, and the enum only dispatches.
 pub(crate) enum Presenter {
     /// The CPU renderer, presenting through the software surface.
+    #[cfg(not(target_os = "android"))]
     Cpu(Box<CpuPresenter>),
     /// The GPU renderer, presenting through a wgpu surface.
     #[cfg(feature = "gpu")]
@@ -907,35 +909,39 @@ impl Presenter {
         over: Option<&FrameOutput<'_>>,
         driven: bool,
     ) -> Result<Attempt<(PresentedFrame, Duration)>, PlatformError> {
-        match self {
-            Presenter::Cpu(cpu) => Ok(cpu
+        match *self {
+            #[cfg(not(target_os = "android"))]
+            Presenter::Cpu(ref mut cpu) => Ok(cpu
                 .render_and_present(frame, over, driven)?
                 .map_or(Attempt::Skipped, Attempt::Presented)),
             #[cfg(all(test, not(target_arch = "wasm32")))]
-            Presenter::Fake(fake) => Ok(fake.render_and_present(frame, over, driven)),
+            Presenter::Fake(ref mut fake) => Ok(fake.render_and_present(frame, over, driven)),
             #[cfg(feature = "gpu")]
-            Presenter::Gpu(gpu) => Ok(match gpu.render_and_present(frame, over, driven)? {
-                Attempt::Presented((stats, overlay)) => Attempt::Presented((
-                    PresentedFrame {
-                        stats,
-                        coverage: RasterDraw::Full,
-                    },
-                    overlay,
-                )),
-                Attempt::Skipped => Attempt::Skipped,
-                Attempt::Missed => Attempt::Missed,
-                Attempt::Covered => Attempt::Covered,
-            }),
+            Presenter::Gpu(ref mut gpu) => {
+                Ok(match gpu.render_and_present(frame, over, driven)? {
+                    Attempt::Presented((stats, overlay)) => Attempt::Presented((
+                        PresentedFrame {
+                            stats,
+                            coverage: RasterDraw::Full,
+                        },
+                        overlay,
+                    )),
+                    Attempt::Skipped => Attempt::Skipped,
+                    Attempt::Missed => Attempt::Missed,
+                    Attempt::Covered => Attempt::Covered,
+                })
+            }
         }
     }
 
     /// Returns how many pixels the renderer drew for `presented`, the last
     /// frame, or `None` when that is unknown.
     pub(crate) fn raster_pixels(&mut self, presented: PresentedFrame) -> Option<u64> {
-        match self {
-            Presenter::Cpu(cpu) => cpu.frames.raster_pixels(presented.coverage),
+        match *self {
+            #[cfg(not(target_os = "android"))]
+            Presenter::Cpu(ref mut cpu) => cpu.frames.raster_pixels(presented.coverage),
             #[cfg(all(test, not(target_arch = "wasm32")))]
-            Presenter::Fake(fake) => fake.frames.raster_pixels(presented.coverage),
+            Presenter::Fake(ref mut fake) => fake.frames.raster_pixels(presented.coverage),
             #[cfg(feature = "gpu")]
             Presenter::Gpu(_) => Some(presented.full_surface_pixels()),
         }
@@ -944,10 +950,11 @@ impl Presenter {
     /// Prepares for a frame drawn over every frame from now on, or for none.
     #[cfg(feature = "_devtools")]
     pub(crate) fn set_overlay(&mut self, shown: bool) {
-        match self {
-            Presenter::Cpu(cpu) => cpu.frames.set_overlay(shown),
+        match *self {
+            #[cfg(not(target_os = "android"))]
+            Presenter::Cpu(ref mut cpu) => cpu.frames.set_overlay(shown),
             #[cfg(all(test, not(target_arch = "wasm32")))]
-            Presenter::Fake(fake) => fake.frames.set_overlay(shown),
+            Presenter::Fake(ref mut fake) => fake.frames.set_overlay(shown),
             #[cfg(feature = "gpu")]
             Presenter::Gpu(_) => {}
         }
@@ -959,26 +966,28 @@ impl Presenter {
         width: NonZeroU32,
         height: NonZeroU32,
     ) -> Result<(), PlatformError> {
-        match self {
-            Presenter::Cpu(cpu) => cpu.resize(width, height),
+        match *self {
+            #[cfg(not(target_os = "android"))]
+            Presenter::Cpu(ref mut cpu) => cpu.resize(width, height),
             #[cfg(all(test, not(target_arch = "wasm32")))]
-            Presenter::Fake(fake) => {
+            Presenter::Fake(ref mut fake) => {
                 fake.resize(width.get(), height.get());
                 Ok(())
             }
             #[cfg(feature = "gpu")]
-            Presenter::Gpu(gpu) => gpu.resize(width.get(), height.get()),
+            Presenter::Gpu(ref mut gpu) => gpu.resize(width.get(), height.get()),
         }
     }
 
     /// Returns the GPU adapter this presenter draws on, when it has one.
     #[cfg(feature = "gpu")]
     pub(crate) fn adapter_summary(&self) -> Option<AdapterSummary> {
-        match self {
+        match *self {
+            #[cfg(not(target_os = "android"))]
             Presenter::Cpu(_) => None,
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Presenter::Fake(_) => None,
-            Presenter::Gpu(gpu) => Some(gpu.adapter_summary()),
+            Presenter::Gpu(ref gpu) => Some(gpu.adapter_summary()),
         }
     }
 }

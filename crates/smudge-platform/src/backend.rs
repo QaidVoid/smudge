@@ -43,6 +43,7 @@ use crate::renderer::RendererChoice;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) mod fake;
+#[cfg(not(target_os = "android"))]
 pub(crate) mod winit;
 
 /// What the services of this crate post to the run loop through a [`Waker`].
@@ -277,9 +278,11 @@ pub(crate) enum SurfaceRequest<'a> {
 /// The window system an app runs on.
 ///
 /// Every backend a build compiles is a variant, so the driver calls it
-/// without a trait object.
+/// without a trait object. An Android build compiles none yet, so there is no
+/// value of this type and no run there.
 pub(crate) enum Backend {
     /// A window of the windowing library, on desktop and web targets.
+    #[cfg(not(target_os = "android"))]
     Winit(winit::WinitWindow),
     /// A window in memory.
     #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -289,17 +292,19 @@ pub(crate) enum Backend {
 impl Backend {
     /// Carries out `request`, and returns whether the window system took it.
     pub(crate) fn request(&mut self, request: SurfaceRequest<'_>) -> bool {
-        match self {
-            Backend::Winit(window) => window.request(request),
+        match *self {
+            #[cfg(not(target_os = "android"))]
+            Backend::Winit(ref mut window) => window.request(request),
             #[cfg(all(test, not(target_arch = "wasm32")))]
-            Backend::Fake(window) => window.request(&request),
+            Backend::Fake(ref mut window) => window.request(&request),
         }
     }
 
     /// Returns whether the window is maximized.
     pub(crate) fn maximized(&self) -> bool {
-        match self {
-            Backend::Winit(window) => window.window.is_maximized(),
+        match *self {
+            #[cfg(not(target_os = "android"))]
+            Backend::Winit(ref window) => window.window.is_maximized(),
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Backend::Fake(_) => false,
         }
@@ -307,18 +312,20 @@ impl Backend {
 
     /// Returns whether the window has the input focus now.
     pub(crate) fn focused(&self) -> bool {
-        match self {
-            Backend::Winit(window) => window.window.has_focus(),
+        match *self {
+            #[cfg(not(target_os = "android"))]
+            Backend::Winit(ref window) => window.window.has_focus(),
             #[cfg(all(test, not(target_arch = "wasm32")))]
-            Backend::Fake(window) => window.focused(),
+            Backend::Fake(ref window) => window.focused(),
         }
     }
 
     /// Returns how far apart to start the frames of an app that keeps itself
     /// awake, or `None` when the window system paces redraws itself.
     pub(crate) fn frame_period(&self) -> Option<Duration> {
-        match self {
-            Backend::Winit(window) => winit::frame_period(&window.window),
+        match *self {
+            #[cfg(not(target_os = "android"))]
+            Backend::Winit(ref window) => winit::frame_period(&window.window),
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Backend::Fake(_) => Some(crate::driver::DEFAULT_PERIOD),
         }
@@ -327,20 +334,22 @@ impl Backend {
     /// Asks for a [`BackendEvent::Redraw`]. Calls before it arrives ask for
     /// one only, and calls while there is no surface do nothing.
     pub(crate) fn request_redraw(&self) {
-        match self {
-            Backend::Winit(window) => window.window.request_redraw(),
+        match *self {
+            #[cfg(not(target_os = "android"))]
+            Backend::Winit(ref window) => window.window.request_redraw(),
             #[cfg(all(test, not(target_arch = "wasm32")))]
-            Backend::Fake(window) => window.request_redraw(),
+            Backend::Fake(ref window) => window.request_redraw(),
         }
     }
 
     /// Returns what does the same as [`Backend::request_redraw`] for the
     /// callbacks of the app, which can outlive the window.
     pub(crate) fn redraw_handle(&self) -> Rc<dyn Fn()> {
-        match self {
-            Backend::Winit(window) => window.redraw_handle(),
+        match *self {
+            #[cfg(not(target_os = "android"))]
+            Backend::Winit(ref window) => window.redraw_handle(),
             #[cfg(all(test, not(target_arch = "wasm32")))]
-            Backend::Fake(window) => window.redraw_handle(),
+            Backend::Fake(ref window) => window.redraw_handle(),
         }
     }
 
@@ -351,20 +360,22 @@ impl Backend {
         size: (u32, u32),
         show_damage: bool,
     ) -> Result<Presenter, PlatformError> {
-        match self {
-            Backend::Winit(window) => {
+        match *self {
+            #[cfg(not(target_os = "android"))]
+            Backend::Winit(ref window) => {
                 winit::create_presenter(&window.window, choice, size.0, size.1, show_damage)
             }
             #[cfg(all(test, not(target_arch = "wasm32")))]
-            Backend::Fake(window) => window.presenter(size, show_damage),
+            Backend::Fake(ref window) => window.presenter(size, show_damage),
         }
     }
 
     /// Opens the clipboard the app uses. A clipboard that needs the event
     /// loop wakes it through `waker`.
     pub(crate) fn clipboard(&mut self, waker: &Waker) -> Box<dyn Clipboard> {
-        match self {
-            Backend::Winit(window) => window.clipboard(waker),
+        match *self {
+            #[cfg(not(target_os = "android"))]
+            Backend::Winit(ref mut window) => window.clipboard(waker),
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Backend::Fake(_) => Box::new(smudge_core::clipboard::MemoryClipboard::default()),
         }
@@ -373,8 +384,9 @@ impl Backend {
     /// Hands the system's colors and contrast to `app`, and starts posting
     /// their changes through `waker`.
     pub(crate) fn watch_appearance(&mut self, app: &mut App, waker: &Waker) {
-        match self {
-            Backend::Winit(window) => window.watch_appearance(app, waker),
+        match *self {
+            #[cfg(not(target_os = "android"))]
+            Backend::Winit(ref mut window) => window.watch_appearance(app, waker),
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Backend::Fake(_) => {}
         }
@@ -383,7 +395,8 @@ impl Backend {
     /// Hands the system's reduced-motion setting to `app`, and starts
     /// posting its changes through `waker`.
     pub(crate) fn watch_reduced_motion(&mut self, app: &mut App, waker: &Waker) {
-        match self {
+        match *self {
+            #[cfg(not(target_os = "android"))]
             Backend::Winit(_) => winit::watch_reduced_motion(app, waker),
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Backend::Fake(_) => {}
@@ -394,8 +407,9 @@ impl Backend {
     /// which advances as each one asks for its first tree.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
     pub(crate) fn reader_generation(&self) -> Arc<AtomicUsize> {
-        match self {
-            Backend::Winit(window) => Arc::clone(&window.reader_generation),
+        match *self {
+            #[cfg(not(target_os = "android"))]
+            Backend::Winit(ref window) => Arc::clone(&window.reader_generation),
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Backend::Fake(_) => Arc::default(),
         }
@@ -404,17 +418,19 @@ impl Backend {
     /// Hands `update` to the accessibility reader, if there is one.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
     pub(crate) fn update_a11y(&mut self, update: impl FnOnce() -> accesskit::TreeUpdate) {
-        match self {
-            Backend::Winit(window) => window.adapter.update_if_active(update),
+        match *self {
+            #[cfg(not(target_os = "android"))]
+            Backend::Winit(ref mut window) => window.adapter.update_if_active(update),
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Backend::Fake(_) => drop(update),
         }
     }
 
     /// Returns the window of the windowing library, for its event handler.
+    #[cfg(not(target_os = "android"))]
     pub(crate) fn winit(&mut self) -> &mut winit::WinitWindow {
-        match self {
-            Backend::Winit(window) => window,
+        match *self {
+            Backend::Winit(ref mut window) => window,
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Backend::Fake(_) => unreachable!("only the winit event handler asks for its window"),
         }

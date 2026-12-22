@@ -8,6 +8,10 @@
 //! the theme files. Other desktop systems check for changes on focus.
 //! Web apps have no desktop origin and style themselves with app sheets.
 //!
+//! On Android the crate builds without a windowing library, a clipboard or an
+//! accessibility adapter. It has no backend there yet, so the functions that
+//! open a window and the `handle` module do not exist.
+//!
 //! Its only unsafe code is the hot reload receiver, compiled with the
 //! `hot-reload` feature on Linux, which loads the patch libraries a patch
 //! builder sends, the one system call that reads the reduced-motion
@@ -50,9 +54,17 @@
     ),
     deny(unsafe_code)
 )]
+#![cfg_attr(
+    target_os = "android",
+    expect(
+        dead_code,
+        unused_variables,
+        reason = "no backend drives the run loop on Android yet"
+    )
+)]
 
 mod backend;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 mod clipboard;
 #[cfg(all(
     unix,
@@ -72,9 +84,11 @@ mod desktop_theme;
 mod devtools;
 mod driver;
 mod error;
+#[cfg(not(target_os = "android"))]
 mod events;
 #[cfg(feature = "gpu")]
 mod gpu;
+#[cfg(not(target_os = "android"))]
 pub mod handle;
 #[cfg(all(
     unix,
@@ -117,10 +131,9 @@ mod window;
 pub use error::PlatformError;
 pub use present::{PresentStats, PresentStatsHandle, RasterCoverage};
 pub use renderer::{RENDERER_ENVIRONMENT, RendererChoice};
-pub use window::{
-    EventHook, FrameHook, WindowOptions, run, run_view, run_view_with, run_with,
-    run_with_frame_script,
-};
+pub use window::{EventHook, FrameHook, WindowOptions};
+#[cfg(not(target_os = "android"))]
+pub use window::{run, run_view, run_view_with, run_with, run_with_frame_script};
 
 #[cfg(all(feature = "hot-reload", target_os = "linux"))]
 pub use hot::{HOT_BUILD_ENVIRONMENT, HOT_SOCKET_ENVIRONMENT};

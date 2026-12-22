@@ -3,7 +3,9 @@
 use std::error::Error;
 use std::fmt;
 
+#[cfg(not(target_os = "android"))]
 use softbuffer::SoftBufferError;
+#[cfg(not(target_os = "android"))]
 use winit::error::{EventLoopError, OsError};
 
 /// Something that stopped a window from opening, running or presenting a
@@ -11,11 +13,14 @@ use winit::error::{EventLoopError, OsError};
 #[derive(Debug)]
 pub enum PlatformError {
     /// The event loop could not be created or run to completion.
+    #[cfg(not(target_os = "android"))]
     EventLoop(EventLoopError),
     /// The operating system refused to create the window.
+    #[cfg(not(target_os = "android"))]
     Window(OsError),
     /// The software presentation surface could not be created, resized or
     /// presented.
+    #[cfg(not(target_os = "android"))]
     Surface(SoftBufferError),
     /// The renderer could not be set up for the window.
     ///
@@ -42,10 +47,13 @@ pub enum PlatformError {
 impl fmt::Display for PlatformError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            #[cfg(not(target_os = "android"))]
             PlatformError::EventLoop(error) => write!(formatter, "the event loop failed: {error}"),
+            #[cfg(not(target_os = "android"))]
             PlatformError::Window(error) => {
                 write!(formatter, "the window could not be created: {error}")
             }
+            #[cfg(not(target_os = "android"))]
             PlatformError::Surface(error) => {
                 write!(formatter, "the presentation surface failed: {error}")
             }
@@ -70,8 +78,11 @@ impl fmt::Display for PlatformError {
 impl Error for PlatformError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
+            #[cfg(not(target_os = "android"))]
             PlatformError::EventLoop(error) => Some(error),
+            #[cfg(not(target_os = "android"))]
             PlatformError::Window(error) => Some(error),
+            #[cfg(not(target_os = "android"))]
             PlatformError::Surface(error) => Some(error),
             PlatformError::Renderer(_) => None,
             PlatformError::ClearColor | PlatformError::WebCanvas(_) => None,
