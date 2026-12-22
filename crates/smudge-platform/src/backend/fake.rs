@@ -18,7 +18,7 @@ use smudge_core::app::{App, FrameOutput, RepaintMode};
 use smudge_core::element::IntoElement;
 use smudge_core::geometry::{Color, PixelRect, Size};
 use smudge_core::timer::VirtualClock;
-use smudge_core::window::{SurfaceId, WindowState as Geometry};
+use smudge_core::window::{Capability, SurfaceError, SurfaceId, WindowState as Geometry};
 use web_time::Instant;
 
 use super::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, SurfaceRequest, Waker};
@@ -41,8 +41,14 @@ pub(crate) struct Screen {
     pub(crate) focused: Cell<bool>,
     /// Whether creating a presenter fails.
     pub(crate) refuses: Cell<bool>,
+    /// Whether the window is covered, so a redraw waits until it is not.
+    pub(crate) covered: Cell<bool>,
+    /// Whether the presenter fails to take a new size.
+    pub(crate) breaks: Cell<bool>,
     /// Whether a redraw was asked for and has not run yet.
     redraw: Cell<bool>,
+    /// How many redraws ran, whether or not they presented a frame.
+    pub(crate) redraws: Cell<usize>,
     /// The pixels of the last present.
     pub(crate) pixels: RefCell<Vec<u32>>,
     /// The damage of every presented frame.
@@ -51,6 +57,15 @@ pub(crate) struct Screen {
     pub(crate) requests: RefCell<Vec<String>>,
     /// How many presenters exist.
     pub(crate) presenters: Cell<usize>,
+    /// What the window system says it can do.
+    pub(crate) capabilities: &'static [Capability],
+}
+
+impl Screen {
+    /// Returns whether the window system answers a redraw request now.
+    fn may_redraw(&self) -> bool {
+        !self.covered.get()
+    }
 }
 
 /// The native handles of a [`FakeWindow`], which has none to lend.
@@ -76,6 +91,11 @@ pub(crate) struct FakeWindow {
 }
 
 impl FakeWindow {
+    /// Returns what the window system says it can do.
+    pub(super) fn capabilities(&self) -> &[Capability] {
+        self.screen.capabilities
+    }
+
     /// Records `request`, which a window without a surface refuses.
     pub(super) fn request(&mut self, request: &SurfaceRequest<'_>) -> bool {
         assert!(
@@ -153,10 +173,14 @@ impl FakePresenter {
     }
 
     /// Takes the surface's new size, whose buffer holds no frame yet.
-    pub(crate) fn resize(&mut self, width: u32, height: u32) {
+    pub(crate) fn resize(&mut self, width: u32, height: u32) -> Result<(), PlatformError> {
+        if self.screen.breaks.get() {
+            return Err(BackendError::new("the surface could not be resized", "broken").into());
+        }
         self.size = (width, height);
         self.frames.resize(width, height);
         self.clear();
+        Ok(())
     }
 
     /// Draws `frame` as a window does and records what it showed.
@@ -201,6 +225,14 @@ impl Drop for FakePresenter {
 /// The event loop of a [`FakeWindow`].
 pub(crate) struct FakeLoop {
     pub(crate) screen: Rc<Screen>,
+    /// The windows opened after the first one.
+    pub(crate) others: Vec<(SurfaceId, Rc<Screen>)>,
+    /// The windows asked for that the window system refused.
+    pub(crate) refused: Vec<SurfaceId>,
+    /// Whether the window system refuses further windows.
+    pub(crate) refuses_windows: bool,
+    /// Whether creating a presenter for a further window fails.
+    pub(crate) refuses_presenters: bool,
     pub(crate) clock: VirtualClock,
     pub(crate) waker: Waker,
     posted: Receiver<PlatformEvent>,
@@ -217,11 +249,24 @@ impl FakeLoop {
     /// Creates a loop whose window has no surface yet and gets the input focus
     /// with one.
     pub(crate) fn new() -> FakeLoop {
+        FakeLoop::with_capabilities(&[Capability::SeveralWindows])
+    }
+
+    /// Creates a loop as [`FakeLoop::new`] does, of a window system that can
+    /// do what `capabilities` name.
+    pub(crate) fn with_capabilities(capabilities: &'static [Capability]) -> FakeLoop {
         let (post, posted) = channel();
-        let screen = Screen::default();
+        let screen = Screen {
+            capabilities,
+            ..Screen::default()
+        };
         screen.focused.set(true);
         FakeLoop {
             screen: Rc::new(screen),
+            others: Vec::new(),
+            refused: Vec::new(),
+            refuses_windows: false,
+            refuses_presenters: false,
             clock: VirtualClock::new(Instant::now()),
             waker: Waker::new(move |event| {
                 let _ = post.send(event);
@@ -336,7 +381,7 @@ impl FakeLoop {
     ///
     /// Panics when the driver still holds a presenter afterwards.
     pub(crate) fn lose(&mut self, driver: &mut Driver) {
-        driver.event(BackendEvent::SurfaceLost);
+        driver.event(driver.root(), BackendEvent::SurfaceLost);
         assert_eq!(
             self.screen.presenters.get(),
             0,
@@ -353,6 +398,58 @@ impl FakeLoop {
         self.settle(driver);
     }
 
+    /// Hands `event` of the window that shows `surface` to `driver`, and runs
+    /// the frames it leads to.
+    pub(crate) fn send_to(&mut self, driver: &mut Driver, surface: SurfaceId, event: BackendEvent) {
+        driver.event(surface, event);
+        self.settle(driver);
+    }
+
+    /// Returns the screen of the window that shows `surface`, one opened after
+    /// the first.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no such window opened.
+    pub(crate) fn screen_of(&self, surface: SurfaceId) -> Rc<Screen> {
+        let mut others = self.others.iter();
+        let found = others.find(|(other, _)| *other == surface);
+        Rc::clone(&found.expect("the window opened").1)
+    }
+
+    /// Returns every window with the surface it shows.
+    fn windows(&self, driver: &Driver) -> Vec<(SurfaceId, Rc<Screen>)> {
+        let first = (driver.root(), Rc::clone(&self.screen));
+        std::iter::once(first).chain(self.others.clone()).collect()
+    }
+
+    /// Opens or refuses the windows the app asked for, at the size it asked
+    /// for.
+    fn open_windows(&mut self, driver: &mut Driver) {
+        while let Some(wanted) = driver.take_wanted() {
+            if self.refuses_windows {
+                self.refused.push(wanted.surface);
+                driver.refused(
+                    wanted.surface,
+                    SurfaceError::Refused,
+                    &"the test refuses it",
+                );
+                continue;
+            }
+            let screen = Rc::new(Screen::default());
+            screen.open.set(true);
+            screen.refuses.set(self.refuses_presenters);
+            self.others.push((wanted.surface, Rc::clone(&screen)));
+            let Size { width, height } = wanted.attributes.size;
+            let info = self.surface((width as u32, height as u32), 1.0);
+            let window = FakeWindow {
+                screen,
+                handles: Arc::default(),
+            };
+            driver.opened(wanted, Backend::Fake(window), info);
+        }
+    }
+
     /// Runs the loop until it would sleep, and returns until when. A run that
     /// is over gets no further event.
     ///
@@ -364,7 +461,7 @@ impl FakeLoop {
             while !driver.closing()
                 && let Some(event) = self.events.pop_front()
             {
-                driver.event(event);
+                driver.event(driver.root(), event);
             }
             while !driver.closing()
                 && let Ok(event) = self.posted.try_recv()
@@ -372,14 +469,23 @@ impl FakeLoop {
                 self.wakes += 1;
                 driver.service(event);
             }
-            if !driver.closing() && self.screen.redraw.take() {
-                driver.event(BackendEvent::Redraw);
+            self.open_windows(driver);
+            for (surface, screen) in self.windows(driver) {
+                if !driver.closing() && screen.may_redraw() && screen.redraw.take() {
+                    screen.redraws.set(screen.redraws.get() + 1);
+                    driver.event(surface, BackendEvent::Redraw);
+                }
             }
+            self.open_windows(driver);
             if driver.closing() {
                 return None;
             }
             let until = driver.turn();
-            if driver.closing() || !self.screen.redraw.get() {
+            self.open_windows(driver);
+            let mut windows = self.windows(driver).into_iter();
+            if driver.closing()
+                || !windows.any(|(_, screen)| screen.may_redraw() && screen.redraw.get())
+            {
                 return until;
             }
         }

@@ -15,6 +15,7 @@ use smudge_core::geometry::Point;
 use smudge_core::input::InputEvent;
 use smudge_core::style::px;
 use smudge_core::widget::panel;
+use smudge_core::window::SurfaceId;
 use smudge_test::Harness;
 use wayland_client::protocol::{
     wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source, wl_keyboard, wl_pointer,
@@ -59,9 +60,20 @@ fn simulate_drag(files: bool) -> Option<impl FnMut(wl_data_device::Event) -> Vec
     state.seats.insert(7, seat);
     Some(move |event| {
         State::event(&mut state, &device, event, &7, &conn, &queue.handle());
-        state.dispatch_drags(|| false);
-        std::mem::take(&mut state.events)
+        state.dispatch_drags(|_| (None, false));
+        let events = heard(&state);
+        state.events.clear();
+        events
     })
+}
+
+/// Returns the events the surfaces are about to hear, whichever is to.
+fn heard(state: &State) -> Vec<InputEvent> {
+    state
+        .events
+        .iter()
+        .map(|(_, event)| event.clone())
+        .collect()
 }
 
 #[test]
@@ -754,14 +766,14 @@ fn leaving_a_second_seat_restores_the_first_stationary_hover() {
             },
         ));
     }
-    state.dispatch_drags(|| false);
+    state.dispatch_drags(|_| (None, false));
     assert_eq!(state.hover_seat, Some(8));
     state.events.clear();
     state.drags.push((8, wl_data_device::Event::Leave));
-    state.dispatch_drags(|| false);
+    state.dispatch_drags(|_| (None, false));
     assert_eq!(state.hover_seat, Some(7));
     assert!(matches!(
-        state.events.as_slice(),
+        heard(&state).as_slice(),
         [InputEvent::FileHoverCancelled, InputEvent::FileHovered { position, .. }]
             if *position == Point { x: 7.0, y: 1.0 }
     ));
@@ -784,6 +796,7 @@ fn a_drop_on_an_inactive_seat_republishes_the_current_hover() {
     state.hover_order = vec![7, 8];
     state.publish_drag_events(
         7,
+        None,
         vec![InputEvent::FileDropped {
             files: vec![DroppedFile::from_path("/file")],
             position: Point::default(),
@@ -791,7 +804,7 @@ fn a_drop_on_an_inactive_seat_republishes_the_current_hover() {
     );
     assert_eq!(state.hover_seat, Some(8));
     assert!(matches!(
-        state.events.as_slice(),
+        heard(&state).as_slice(),
         [InputEvent::FileDropped { .. }, InputEvent::FileHovered { position, .. }]
             if *position == Point { x: 30.0, y: 20.0 }
     ));
@@ -873,7 +886,7 @@ fn start_hover(
             files: true,
             paths: super::DragPaths::Unknown,
         },
-        || wants_paths,
+        wants_paths,
         state.transfers.as_mut(),
         &mut |link, _, deadline| {
             assert!(writer.is_none(), "the hover may start only once");
@@ -883,7 +896,7 @@ fn start_hover(
         },
         &mut events,
     );
-    state.publish_drag_events(7, events);
+    state.publish_drag_events(7, None, events);
 }
 
 fn pump_drag_result(reader: &mut super::Reader) {
@@ -915,7 +928,7 @@ fn completed_prefetch_reaches_the_hover_and_is_reused_at_drop() {
     let mut writer = None;
     start_hover(&mut state, &conn, true, &mut writer);
     assert!(
-        matches!(state.events.as_slice(), [InputEvent::FileHovered { files: paths, .. }] if paths.is_empty())
+        matches!(heard(&state).as_slice(), [InputEvent::FileHovered { files: paths, .. }] if paths.is_empty())
     );
     state.events.clear();
     state.drags.push((
@@ -926,20 +939,23 @@ fn completed_prefetch_reaches_the_hover_and_is_reused_at_drop() {
             y: 5.0,
         },
     ));
-    state.dispatch_drags(|| true);
+    state.dispatch_drags(|_| (None, true));
     state.events.clear();
     write_short_uri(writer.take().expect("prefetch started"));
     pump_drag_result(&mut reader);
     state.finish_transfers();
     assert!(
-        matches!(state.events.as_slice(), [InputEvent::FileHovered { files: paths, position }]
+        matches!(heard(&state).as_slice(), [InputEvent::FileHovered { files: paths, position }]
         if native_file_paths(paths) == [PathBuf::from("/example.txt")] && *position == Point { x: 25.0, y: 5.0 })
     );
     state.events.clear();
     state.drags.push((7, wl_data_device::Event::Drop));
-    state.dispatch_drag_events(|| true, |_, _, _| panic!("already read during hover"));
+    state.dispatch_drag_events(
+        |_| (None, true),
+        |_, _, _| panic!("already read during hover"),
+    );
     assert!(
-        matches!(state.events.as_slice(), [InputEvent::FileDropped { files: paths, position }]
+        matches!(heard(&state).as_slice(), [InputEvent::FileDropped { files: paths, position }]
         if native_file_paths(paths) == [PathBuf::from("/example.txt")] && *position == Point { x: 25.0, y: 5.0 })
     );
 }
@@ -957,7 +973,7 @@ fn without_a_listener_the_first_receive_is_deferred_to_drop() {
     state.events.clear();
     state.drags.push((7, wl_data_device::Event::Drop));
     state.dispatch_drag_events(
-        || false,
+        |_| (None, false),
         |link, _, deadline| {
             let (pipe, send) = std::io::pipe().expect("synthetic URI pipe");
             writer = Some(send);
@@ -972,7 +988,7 @@ fn without_a_listener_the_first_receive_is_deferred_to_drop() {
     pump_drag_result(&mut reader);
     state.finish_transfers();
     assert!(
-        matches!(state.events.as_slice(), [InputEvent::FileDropped { files: paths, .. }]
+        matches!(heard(&state).as_slice(), [InputEvent::FileDropped { files: paths, .. }]
         if native_file_paths(paths) == [PathBuf::from("/example.txt")])
     );
 }
@@ -989,7 +1005,7 @@ fn drop_waits_off_thread_for_the_same_incomplete_hover_receive() {
     state.events.clear();
     state.drags.push((7, wl_data_device::Event::Drop));
     state.dispatch_drag_events(
-        || true,
+        |_| (None, true),
         |_, _, _| panic!("drop must not reissue an in-flight read"),
     );
     assert_eq!(state.drops.len(), 1);
@@ -998,7 +1014,7 @@ fn drop_waits_off_thread_for_the_same_incomplete_hover_receive() {
     pump_drag_result(&mut reader);
     state.finish_transfers();
     assert!(
-        matches!(state.events.as_slice(), [InputEvent::FileDropped { files: paths, .. }]
+        matches!(heard(&state).as_slice(), [InputEvent::FileDropped { files: paths, .. }]
         if native_file_paths(paths) == [PathBuf::from("/example.txt")])
     );
     assert!(state.drops.is_empty());
@@ -1017,10 +1033,10 @@ fn late_completed_hover_does_not_resume_after_leave() {
     write_short_uri(writer.expect("prefetch writer"));
     pump_drag_result(&mut reader);
     state.drags.push((7, wl_data_device::Event::Leave));
-    state.dispatch_drags(|| true);
+    state.dispatch_drags(|_| (None, true));
     state.finish_transfers();
     assert!(matches!(
-        state.events.as_slice(),
+        heard(&state).as_slice(),
         [InputEvent::FileHoverCancelled]
     ));
 }
@@ -1037,14 +1053,14 @@ fn a_stalled_source_times_out_and_cancels_the_pending_drop() {
     state.events.clear();
     state.drags.push((7, wl_data_device::Event::Drop));
     state.dispatch_drag_events(
-        || true,
+        |_| (None, true),
         |_, _, _| panic!("do not restart the existing read"),
     );
     let _stalled = writer.expect("keep writer open without writing");
     pump_drag_result(&mut reader);
     state.finish_transfers();
     assert!(matches!(
-        state.events.as_slice(),
+        heard(&state).as_slice(),
         [InputEvent::FileHoverCancelled]
     ));
     assert!(state.drops.is_empty());
@@ -1062,14 +1078,14 @@ fn a_closed_reader_does_not_leave_a_drop_pending() {
     state.events.clear();
     state.drags.push((7, wl_data_device::Event::Drop));
     state.dispatch_drag_events(
-        || true,
+        |_| (None, true),
         |_, _, _| panic!("drop must reuse the pending read"),
     );
     assert_eq!(state.drops.len(), 1);
     drop(reader);
     state.finish_transfers();
     assert!(matches!(
-        state.events.as_slice(),
+        heard(&state).as_slice(),
         [InputEvent::FileHoverCancelled]
     ));
     assert!(state.drops.is_empty());
@@ -1121,7 +1137,7 @@ fn hovering_past_the_drop_budget_does_not_expire_the_single_receive() {
     }
     state.drags.push((7, wl_data_device::Event::Drop));
     state.dispatch_drag_events(
-        || true,
+        |_| (None, true),
         |_, _, _| panic!("the live hover read must remain the sole receive"),
     );
     assert!(state.events.is_empty());
@@ -1129,7 +1145,7 @@ fn hovering_past_the_drop_budget_does_not_expire_the_single_receive() {
     pump_drag_result(&mut reader);
     state.finish_transfers();
     assert!(
-        matches!(state.events.as_slice(), [InputEvent::FileDropped { files: paths, .. }]
+        matches!(heard(&state).as_slice(), [InputEvent::FileDropped { files: paths, .. }]
         if native_file_paths(paths) == [PathBuf::from("/example.txt")])
     );
 }
@@ -1139,4 +1155,76 @@ fn native_file_paths(files: &[DroppedFile]) -> Vec<PathBuf> {
         .iter()
         .map(|file| file.path().expect("desktop path").to_owned())
         .collect()
+}
+
+#[test]
+fn a_drag_that_enters_another_window_ends_the_hover_in_the_first() {
+    let [left, right] = [surface(), surface()].map(Some);
+    let Some((conn, mut state)) = inert_seats() else {
+        return;
+    };
+    let hover = |state: &mut State, surface| {
+        let drag = &mut state.seats.get_mut(&7).expect("seat").drag;
+        drag.surface = surface;
+        drag.offer.get_or_insert_with(|| DragOffer {
+            offer: wl_data_offer::WlDataOffer::inert(conn.backend().downgrade()),
+            serial: 1,
+            files: true,
+            paths: super::DragPaths::Ready(vec![DroppedFile::from_path("/file")]),
+        });
+        let motion = wl_data_device::Event::Motion {
+            time: 0,
+            x: 1.0,
+            y: 1.0,
+        };
+        state.drags.push((7, motion));
+        state.dispatch_drags(|_| (None, true));
+        std::mem::take(&mut state.events)
+    };
+    assert!(matches!(
+        hover(&mut state, left).as_slice(),
+        [(over, InputEvent::FileHovered { .. })] if *over == left
+    ));
+    assert!(matches!(
+        hover(&mut state, right).as_slice(),
+        [
+            (from, InputEvent::FileHoverCancelled),
+            (over, InputEvent::FileHovered { .. })
+        ] if *from == left && *over == right
+    ));
+    state.drags.push((7, wl_data_device::Event::Drop));
+    state.dispatch_drags(|_| (None, true));
+    assert!(matches!(
+        state.events.as_slice(),
+        [(over, InputEvent::FileDropped { .. }), ..] if *over == right
+    ));
+}
+
+/// Returns the name of a new surface.
+fn surface() -> SurfaceId {
+    let mut harness = Harness::new(10.0, 10.0, 1.0, panel);
+    harness.app().root_surface()
+}
+
+#[test]
+fn files_that_arrive_late_stay_with_the_window_they_were_dropped_on() {
+    let Some((conn, mut state)) = inert_seats() else {
+        return;
+    };
+    let (transfers, mut reader) = super::Transfers::pair().expect("transfer link");
+    state.transfers = Some(transfers);
+    let [dropped_on, later] = [surface(), surface()].map(Some);
+    let mut writer = None;
+    start_hover(&mut state, &conn, true, &mut writer);
+    state.seats.get_mut(&7).expect("seat").drag.surface = dropped_on;
+    state.events.clear();
+    state.drags.push((7, wl_data_device::Event::Drop));
+    state.dispatch_drags(|_| (later, true));
+    write_short_uri(writer.expect("prefetch writer"));
+    pump_drag_result(&mut reader);
+    state.finish_transfers();
+    assert!(matches!(
+        state.events.as_slice(),
+        [(over, InputEvent::FileDropped { .. })] if *over == dropped_on
+    ));
 }

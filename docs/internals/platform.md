@@ -18,6 +18,8 @@ Apps see only `run` and its options. The parts that [another crate's window](#a-
 
 `Backend` is an enum with one variant for each backend in the build. Desktop and web windows share the winit backend. One variant holds a window that another crate provides. Test builds add a window system in memory, which runs on a virtual clock.
 
+Everything in the left column that belongs to one window lives in a `Pane`, in `driver/pane.rs`: the presenter, the pacing, the accessibility tree and the devtools overlay. The driver keeps the panes of the open windows in a list, and [several windows](#several-windows) says how it runs them.
+
 ## What crosses the seam
 
 - **`BackendEvent`** goes from the backend to the driver. The surface was created, changed its size or scale, or went away. The window system wants a frame. Input arrived. The user closed the window, or the connection to the window system broke.
@@ -63,7 +65,7 @@ The presenter takes the whole frame, which is the display list and its damage, s
 
 The backend calls `turn` after each batch of events, right before it sleeps. `turn` runs the deadlines and timers that are due and returns the earliest instant something else is due, or nothing when only an event can bring more work. An idle app therefore sleeps without a timeout. A wake sent while the loop is awake makes its next sleep end at once.
 
-A deadline is a callback that a service of the crate leaves with the driver through `add_deadline`. It runs once, between two frames, and never before its instant. It runs under the app's root owner, so it can use everything the app's own setup can, such as closing the window. Deadlines that are due together run in the order of their instants, and `cancel_deadline` takes one back.
+A deadline is a callback that a service of the crate leaves with the driver through `add_deadline`. It runs once, between two frames, and never before its instant. It gets the app but runs outside every surface, so it owns nothing and belongs to no window. Code that needs a window, such as a command, runs inside `App::configure`. Deadlines that are due together run in the order of their instants, and `cancel_deadline` takes one back.
 
 ## A surface that comes and goes
 
@@ -75,11 +77,34 @@ While there is no surface:
 - Timers and deadlines run, and what they write is kept. On a [window from another crate](#a-window-from-another-crate) the app's timers wait instead, and those that came due run before the first frame back.
 - Input that still arrives reaches the app. The input focus, a press, a composition, a hover and a file drag end with the surface, because the events that would end them may never come.
 - Messages from other threads are delivered as they arrive, so work that ends in the background can close the app. What a handler writes shows in the first frame back.
-- A command that closes the window ends the run. Any other window command is dropped.
+- Effects run between two turns, so one that opens a window or sets the color scheme does its work.
+- A command that closes the window or quits is carried out. Any other window command is dropped.
 
 When a surface arrives, the driver takes its size and scale, creates a new presenter and asks for a frame, which repaints everything. The window system also learns the latest title and icon, the cursor and the input method state again.
 
 An app may start without a surface. It is laid out at the size its options ask for until the first one arrives.
+
+## Several windows
+
+Every window shows one surface of the app, and a `SurfaceId` names both. The backend hands each `BackendEvent` over together with that name. The driver borrows the surface from the app while the pane of the window handles the event, so a handler reads and commands its own window.
+
+A window opens in three steps:
+
+1. `window::open` creates the surface in the core and notes the wish. When the handler has returned, the driver collects it and queues a `Wanted`.
+2. The backend takes it with `take_wanted` and creates the window.
+3. It answers with `opened`, and the surface is laid out and drawn, or with `refused`, and the surface is cleaned up with the state `Failed`.
+
+After every event the driver takes the wishes and the commands of the app in turn until both queues are empty. Only then does it decide whether the run ends for want of a window, so the order in which a handler opens and closes makes no difference.
+
+A window that nothing can present to counts as refused. A later window whose resize or present fails ends as `Failed`, and the run goes on. The same error in the first window ends the run. A backend with one window leaves `SeveralWindows` out of its capabilities, so the wish fails in the core and never reaches it.
+
+The timers, the messages and the deadlines belong to the app, so one `turn` runs them once for all windows. It returns the earliest instant any window or timer needs. The tick callback runs with the frames of the first window only, so the other windows of an app that has one still sleep.
+
+Effects and messages normally run in a frame. A covered window may draw none, so what has waited a tenth of a second for a frame runs without one. It runs at once when the first window is not shown, because that is the window its redraws are for. A window that draws no frames does not collect updates either. The frames of the others apply them to its tree now and then, without layout or paint.
+
+When a window closes, its pane goes first, with the presenter, and then the surface with everything its code owned. The first surface is the exception. It lives as long as the app, so where the run goes on without its window it only loses the presenter. `RunUntil` decides whether the run goes on.
+
+The windows that draw on the GPU share one device and one renderer, which hold the compiled pipelines. The last of these windows drops them. A window that this device cannot present to draws on the CPU, or fails when the options ask for the GPU, so a run never has two devices. On Wayland one data device serves all windows, and a file drag goes to the window whose surface it entered. Files that arrive after that window closed go nowhere.
 
 ## A window from another crate
 
@@ -100,7 +125,7 @@ An event about the surface that comes while there is none changes nothing. A siz
 
 ## The end of a run
 
-A run ends when the window closes, when the app closes it, or when an error stops it. A broken connection to the window system is such an error. The driver then sends no more requests. It drops the app, whose cleanup runs once, and only then returns the error from `run`.
+A run ends when the first window closes, unless `RunUntil` says otherwise, when the app calls `window::quit`, or when an error stops it. A broken connection to the window system is such an error. The driver then sends no more requests. It drops the app, whose cleanup runs once, and only then returns the error from `run`.
 
 ## Testing with a real window system
 

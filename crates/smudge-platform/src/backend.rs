@@ -45,6 +45,8 @@ use smudge_core::clipboard::Clipboard;
 use smudge_core::geometry::{Point, Rect};
 use smudge_core::image::Image;
 use smudge_core::input::{ImePurpose, InputEvent};
+#[cfg(not(target_arch = "wasm32"))]
+use smudge_core::window::Capability;
 #[cfg(not(target_os = "android"))]
 use smudge_core::window::SurfaceId;
 use smudge_core::window::{Cursor, WindowCommand, WindowState as Geometry};
@@ -124,7 +126,10 @@ pub(crate) enum PlatformEvent {
         target_os = "android",
         expect(dead_code, reason = "no adapter runs there yet")
     )]
-    A11y(usize, ReaderEvent),
+    ///
+    /// The count of arrived readers tells the window, and the number is the
+    /// reader's place in it.
+    A11y(Arc<AtomicUsize>, usize, ReaderEvent),
     /// The portal reported its initial appearance or a later change.
     #[cfg(all(
         unix,
@@ -383,6 +388,18 @@ impl Backend {
         }
     }
 
+    /// Returns what the window system can do.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn capabilities(&self) -> &[Capability] {
+        match *self {
+            #[cfg(not(target_os = "android"))]
+            Backend::Winit(_) => winit::CAPABILITIES,
+            Backend::External(_) => &[],
+            #[cfg(test)]
+            Backend::Fake(ref window) => window.capabilities(),
+        }
+    }
+
     /// Returns whether the window is maximized.
     pub(crate) fn maximized(&self) -> bool {
         match *self {
@@ -486,12 +503,11 @@ impl Backend {
         }
     }
 
-    /// Opens the clipboard the app uses. A clipboard that needs the event
-    /// loop wakes it through `waker`.
-    pub(crate) fn clipboard(&mut self, waker: &Waker) -> Box<dyn Clipboard> {
+    /// Opens the clipboard the app uses.
+    pub(crate) fn clipboard(&self) -> Box<dyn Clipboard> {
         match *self {
             #[cfg(not(target_os = "android"))]
-            Backend::Winit(ref mut window) => window.clipboard(waker),
+            Backend::Winit(ref window) => window.clipboard(),
             #[cfg(not(target_arch = "wasm32"))]
             Backend::External(_) => Box::new(smudge_core::clipboard::MemoryClipboard::default()),
             #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -549,6 +565,34 @@ impl Backend {
             Backend::External(_) => drop(update),
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Backend::Fake(_) => drop(update),
+        }
+    }
+
+    /// Returns whether this is the window the windowing library names `id`.
+    #[cfg(not(target_os = "android"))]
+    pub(crate) fn is_winit(&self, id: ::winit::window::WindowId) -> bool {
+        match *self {
+            Backend::Winit(ref window) => window.window.id() == id,
+            #[cfg(not(target_arch = "wasm32"))]
+            _ => false,
+        }
+    }
+
+    /// Returns what names the window's surface on the Wayland connection.
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "redox",
+            target_family = "wasm",
+            target_os = "android",
+            target_os = "ios",
+            target_os = "macos"
+        ))
+    ))]
+    pub(crate) fn wayland_surface(&self) -> Option<crate::wayland_data_device::SurfaceAddress> {
+        match *self {
+            Backend::Winit(ref window) => window.wayland_surface(),
+            _ => None,
         }
     }
 

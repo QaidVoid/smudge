@@ -1001,10 +1001,7 @@ impl Presenter {
                 Ok(())
             }
             #[cfg(all(test, not(target_arch = "wasm32")))]
-            Presenter::Fake(ref mut fake) => {
-                fake.resize(width.get(), height.get());
-                Ok(())
-            }
+            Presenter::Fake(ref mut fake) => fake.resize(width.get(), height.get()),
             #[cfg(feature = "gpu")]
             Presenter::Gpu(ref mut gpu) => gpu.resize(width.get(), height.get()),
         }

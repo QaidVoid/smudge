@@ -38,9 +38,10 @@ mod linux {
     use smudge_core::input::Handled;
     use smudge_core::reactive::{RwSignal, prelude::*};
     use smudge_core::style::{Align, px};
+    use smudge_core::timer;
     use smudge_core::widget::panel;
     use smudge_core::window::{self, WindowAttributes};
-    use smudge_platform::{WindowOptions, run_with};
+    use smudge_platform::{RunUntil, WindowOptions, run_with};
     use smudge_text::label;
     use smudge_widgets::{button, column};
 
@@ -51,6 +52,9 @@ mod linux {
 
     /// The title of the client's window.
     const TITLE: &str = "A window to look for";
+
+    /// The title of the second window of a client that has two.
+    const SECOND: &str = "A second window";
 
     /// What the later window system tests need of the compositor, all of it
     /// in one, so one version is pinned for all.
@@ -81,6 +85,10 @@ mod linux {
         (
             "a_wayland_window_opens_presents_and_closes",
             a_wayland_window_opens_presents_and_closes,
+        ),
+        (
+            "a_second_wayland_window_outlives_the_first",
+            a_second_wayland_window_outlives_the_first,
         ),
         (
             "an_idle_wayland_window_sleeps",
@@ -165,6 +173,9 @@ mod linux {
             on_frame: Some(std::rc::Rc::new(|_, _| println!("presented"))),
             ..WindowOptions::default()
         };
+        if name == "windows" {
+            return two_windows(options);
+        }
         let keys = name == "keys";
         let build = move || match keys {
             true => key_log().into_any(),
@@ -172,6 +183,29 @@ mod linux {
         };
         let ended = run_with(options, build, |_| {
             let close = channel(|()| window::close());
+            thread::spawn(move || {
+                let _ = std::io::stdin().read(&mut [0]);
+                let _ = close.send(());
+            });
+        });
+        println!("{ended:?}");
+        ExitCode::from(u8::from(ended.is_err()))
+    }
+
+    /// Opens a second window and closes the first one after a second, then
+    /// runs until the test closes the input.
+    fn two_windows(options: WindowOptions) -> ExitCode {
+        let options = WindowOptions {
+            run_until: RunUntil::LastWindowCloses,
+            ..options
+        };
+        let ended = run_with(options, counter, |_| {
+            let attributes = WindowAttributes::new()
+                .title(SECOND)
+                .size(Size::new(200.0, 100.0));
+            let second = window::open(attributes, counter);
+            timer::after(Duration::from_secs(1), window::close);
+            let close = channel(move |()| second.close());
             thread::spawn(move || {
                 let _ = std::io::stdin().read(&mut [0]);
                 let _ = close.send(());
@@ -208,6 +242,25 @@ mod linux {
         assert!(client.finish(), "the client ended with an error");
         let gone = wait_for(|| session.titles().is_empty().then_some(()));
         assert!(gone.is_some(), "the window is still there");
+        Ok(())
+    }
+
+    fn a_second_wayland_window_outlives_the_first() -> Result<(), String> {
+        let session = Wayland::start("windows", UNION)?;
+        let client = Client::start(session.client(&this("windows")));
+        let shows = |expected: &[&str]| {
+            let mut last = Vec::new();
+            let shown = wait_for(|| {
+                last = session.titles();
+                last.sort();
+                (last == expected).then_some(())
+            });
+            assert!(shown.is_some(), "{last:?} instead of {expected:?}");
+        };
+        shows(&[SECOND, TITLE]);
+        shows(&[SECOND]);
+        assert!(client.finish(), "the client ended with an error");
+        shows(&[]);
         Ok(())
     }
 

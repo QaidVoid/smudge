@@ -44,6 +44,54 @@ fn both_kinds_of_settings() {
     };
 }
 
+fn open_a_tool_window() {
+    use smudge::commands;
+
+    let note = RwSignal::new("Buy milk".to_owned());
+    let shown = note.clone();
+
+    let tools = button("Tools").on_press(move || {
+        let note = note.clone();
+        let attributes = WindowAttributes::new()
+            .title("Tools")
+            .size(Size::new(240.0, 120.0));
+        commands::open(attributes, move || {
+            button("Clear the note").on_press(move || note.set(String::new()))
+        });
+    });
+    let page = column().child(label(move || shown.get())).child(tools);
+}
+
+fn open_a_modal_dialog() {
+    use smudge::commands;
+    use smudge::core::window::{SurfaceRole, ToplevelKind};
+
+    let sure = RwSignal::new(false);
+    let ask = button("Delete").on_press(move || {
+        let sure = sure.clone();
+        let attributes = WindowAttributes::new()
+            .title("Delete the note?")
+            .size(Size::new(280.0, 120.0))
+            .role(SurfaceRole::Toplevel(ToplevelKind::Dialog { modal: true }));
+        commands::open(attributes, move || {
+            row()
+                .child(button("Delete").on_press(move || {
+                    sure.set(true);
+                    commands::close();
+                }))
+                .child(button("Keep it").on_press(commands::close))
+        });
+    });
+}
+
+fn run_until_the_last_window_closes() {
+    let options = WindowOptions {
+        window: WindowAttributes::new().title("Notes"),
+        run_until: RunUntil::LastWindowCloses,
+        ..WindowOptions::default()
+    };
+}
+
 fn start_move() {
     use smudge::commands::start_move;
     

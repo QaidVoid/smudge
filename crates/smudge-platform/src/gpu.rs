@@ -6,6 +6,10 @@
 //! frames are full redraws; the CPU path stays in charge of damage.
 
 #[cfg(not(target_os = "android"))]
+use std::cell::RefCell;
+#[cfg(not(target_os = "android"))]
+use std::rc::{Rc, Weak};
+#[cfg(not(target_os = "android"))]
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,6 +17,8 @@ use std::time::Duration;
 use futures_executor::block_on;
 use smudge_core::app::FrameOutput;
 use smudge_gpu::AdapterSummary;
+#[cfg(not(target_os = "android"))]
+use smudge_gpu::GpuDevice;
 use smudge_gpu::GpuSurface;
 #[cfg(not(target_os = "android"))]
 use smudge_gpu::wgpu;
@@ -57,6 +63,31 @@ pub(crate) fn adapter_is_software(info: &AdapterInfo) -> bool {
         .any(|marker| name.contains(marker) || driver.contains(marker))
 }
 
+/// The device that the windows of a run share, and the instance their
+/// surfaces come from. It lives as long as a window draws with it.
+#[cfg(not(target_os = "android"))]
+struct Shared {
+    instance: wgpu::Instance,
+    device: GpuDevice,
+}
+
+#[cfg(not(target_os = "android"))]
+thread_local! {
+    /// The device of the windows open on this thread.
+    static SHARED: RefCell<Weak<Shared>> = const { RefCell::new(Weak::new()) };
+}
+
+/// Creates a surface for `window` on `instance`, or says why there is none.
+#[cfg(not(target_os = "android"))]
+fn create_surface(
+    instance: &wgpu::Instance,
+    window: &Arc<Window>,
+) -> Result<wgpu::Surface<'static>, String> {
+    instance
+        .create_surface(Box::new(SharedWindow(Arc::clone(window))))
+        .map_err(|error| format!("the window surface could not be created: {error}"))
+}
+
 /// Creates a surface for `window` on `instance` and requests an adapter that
 /// can present to it, or says why there is none.
 #[cfg(not(target_os = "android"))]
@@ -64,9 +95,7 @@ fn connect(
     instance: &wgpu::Instance,
     window: &Arc<Window>,
 ) -> Result<(wgpu::Surface<'static>, wgpu::Adapter), String> {
-    let surface = instance
-        .create_surface(Box::new(SharedWindow(Arc::clone(window))))
-        .map_err(|error| format!("the window surface could not be created: {error}"))?;
+    let surface = create_surface(instance, window)?;
     let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         compatible_surface: Some(&surface),
         ..Default::default()
@@ -86,12 +115,18 @@ pub(crate) struct GpuPath {
     window: Arc<Window>,
     /// The adapter the surface presents through, read once at creation.
     summary: AdapterSummary,
+    /// Keeps the device for the windows that open next.
+    #[cfg(not(target_os = "android"))]
+    _shared: Rc<Shared>,
 }
 
 impl GpuPath {
     /// Sets the GPU path up for `window`.
     ///
-    /// The adapter comes from [`smudge_gpu::instance`], which has the
+    /// A window that opens while another draws on the GPU shares its device
+    /// and renderer, and has no GPU path when that device cannot present to
+    /// it, because a run never holds two devices. Otherwise the adapter
+    /// comes from [`smudge_gpu::instance`], which has the
     /// Vulkan, Metal and DX12 backends only. With `explicit` set, this is the
     /// caller's chosen renderer, and any failure fails the run. Otherwise the
     /// choice is automatic, and every failure of this function returns `None`
@@ -122,7 +157,24 @@ impl GpuPath {
                 "a window without pixels cannot present GPU frames",
             ));
         }
-        let (surface, adapter) = match connect(&smudge_gpu::instance(), window) {
+        let shared = SHARED.with_borrow(Weak::upgrade);
+        if let Some(shared) = shared {
+            let surface = match create_surface(&shared.instance, window) {
+                Ok(surface) => surface,
+                Err(error) => return fail(error),
+            };
+            if !shared.device.supports(&surface) {
+                return fail(String::from(
+                    "the GPU device of the other windows cannot present to the window",
+                ));
+            }
+            return match GpuPath::on(shared, surface, window, width, height) {
+                Ok(path) => Ok(Some(path)),
+                Err(error) => fail(error),
+            };
+        }
+        let instance = smudge_gpu::instance();
+        let (surface, adapter) = match connect(&instance, window) {
             Ok(connected) => connected,
             Err(error) => return fail(error),
         };
@@ -141,15 +193,38 @@ impl GpuPath {
                 return fail(format!("the adapter could not provide a device: {error}"));
             }
         };
-        let surface = match GpuSurface::new(surface, &adapter, device, queue, width, height) {
-            Ok(surface) => surface,
+        let device = match GpuDevice::new(&adapter, device, queue) {
+            Ok(device) => device,
             Err(error) => return fail(format!("the window cannot present GPU frames: {error}")),
         };
-        Ok(Some(GpuPath {
+        let shared = Rc::new(Shared { instance, device });
+        SHARED.set(Rc::downgrade(&shared));
+        match GpuPath::on(shared, surface, window, width, height) {
+            Ok(path) => Ok(Some(path)),
+            Err(error) => fail(error),
+        }
+    }
+
+    /// Sets the path up for `window` on a device that exists, or says why the
+    /// window cannot present with it.
+    #[cfg(not(target_os = "android"))]
+    fn on(
+        shared: Rc<Shared>,
+        surface: wgpu::Surface<'static>,
+        window: &Arc<Window>,
+        width: u32,
+        height: u32,
+    ) -> Result<GpuPath, String> {
+        let surface = shared
+            .device
+            .surface(surface, width, height)
+            .map_err(|error| format!("the window cannot present GPU frames: {error}"))?;
+        Ok(GpuPath {
             surface,
             window: Arc::clone(window),
-            summary: AdapterSummary::of(&adapter.get_info()),
-        }))
+            summary: shared.device.summary(),
+            _shared: shared,
+        })
     }
 
     /// Returns the adapter the path presents through, read once at creation.

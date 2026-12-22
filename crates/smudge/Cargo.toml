@@ -149,5 +149,9 @@ test = true
 name = "window_state"
 required-features = ["window"]
 
+[[example]]
+name = "windows"
+required-features = ["window"]
+
 [target.wasm32-unknown-unknown.dev-dependencies]
 wasm-bindgen = "0.2.129"

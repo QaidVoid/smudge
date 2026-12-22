@@ -19,7 +19,7 @@ fn main() -> Result<(), PlatformError> {
 }
 ```
 
-`run` takes over the calling thread until the window closes, so call it from `main`. The build closure runs once, when the window first appears.
+`run` takes over the calling thread until the run ends, which it does when the window closes, so call it from `main`. The build closure runs once, when the window first appears.
 
 A frame runs after a signal write, a resize, a scale change or input that changed something. When nothing changes, the window sleeps until the next event or timer.
 
@@ -62,11 +62,12 @@ run_with(options, build, |app| {
 | `stats` | A `PresentStatsHandle` to read what the latest present did. |
 | `on_frame` | A hook called after every presented frame with its statistics. |
 | `on_event` | A hook that can inject input before every frame but the first. |
-| `frame_limit` | Closes the window after this many presented frames. |
+| `frame_limit` | Ends the run after the first window presented this many frames. |
+| `run_until` | When closing a window ends the run. See [below](#when-the-run-ends). |
 | `web_canvas` | The id of the `<canvas>` to draw into on the web. See [the web guide](/guide/web). |
 | `client_frame` | A frame for windows whose decorations a backend has to draw itself. The backends here need none, so it has no effect. |
 
-`on_frame`, `on_event` and `frame_limit` exist for measurement and automated runs. An application leaves them at `None`. To save and restore geometry, see [Remembering state between runs](#remembering-state-between-runs).
+`on_frame`, `on_event` and `frame_limit` exist for measurement and automated runs. An application leaves them at `None`. `stats` and `on_frame` cover the windows opened later too, `on_event` and `frame_limit` only the first one. To save and restore geometry, see [Remembering state between runs](#remembering-state-between-runs).
 
 The functions that open a window take either type, so a run that changes no other setting passes the attributes alone. A run that does sets both:
 
@@ -78,7 +79,96 @@ let options = WindowOptions {
 };
 ```
 
-In Smudge 0.6 every setting was a field of `WindowOptions`. To move to the checkout, put `title`, `size`, `min_size`, `position`, `maximized`, `decorations`, `app_id`, `icon` and `clear_color` into the attributes. `WindowOptions::new(title, size)` still sets the two. An app that matches on `PlatformError` handles `Backend` where it handled `EventLoop`, `Window` and `Surface`, and `Disconnected` when the connection to the window system breaks. It also needs a wildcard arm.
+In Smudge 0.6 every setting was a field of `WindowOptions`. To move to the checkout, put `title`, `size`, `min_size`, `position`, `maximized`, `decorations`, `app_id`, `icon` and `clear_color` into the attributes. `WindowOptions::new(title, size)` still sets the two. A literal that names every field of the options also needs `run_until`, whose default is `RunUntil::FirstWindowCloses`. An app that matches on `PlatformError` handles `Backend` where it handled `EventLoop`, `Window` and `Surface`, and `Disconnected` when the connection to the window system breaks. It also needs a wildcard arm.
+
+## Opening more windows
+
+`commands::open` opens another window from a handler, an effect or a timer. It takes the window's attributes and a build closure, as `run` does:
+
+```rust
+use smudge::commands;
+
+let note = RwSignal::new("Buy milk".to_owned());
+let shown = note.clone();
+
+let tools = button("Tools").on_press(move || {
+    let note = note.clone();
+    let attributes = WindowAttributes::new()
+        .title("Tools")
+        .size(Size::new(240.0, 120.0));
+    commands::open(attributes, move || {
+        button("Clear the note").on_press(move || note.set(String::new()))
+    });
+});
+let page = column().child(label(move || shown.get())).child(tools);
+```
+
+Every window belongs to the same app, on the same thread. Signals, timers, stylesheets, fonts and the clipboard are shared, so a write in one window draws every window that shows the signal, and no window that does not. Each window has a widget tree, a focus, a size and a scale of its own. The functions of `smudge::commands` act on the window whose code calls them, and so does `with_window_handles`.
+
+`open` returns at once. The build closure runs after the handler has returned, and the window appears when the window system has made it. The `WindowHandle` that `open` returns tells how that went:
+
+| Method | Effect |
+|---|---|
+| `id()` | The `SurfaceId` that names the window. |
+| `state()` | `Opening`, `Open`, `Closed`, or `Failed` with the reason. A binding or an effect that reads it reruns when it changes. |
+| `close()` | Closes the window. |
+| `focus()` | Asks the window system to bring the window to the front. It can decline, and on Wayland nothing happens. |
+
+A window belongs to the code that opened it. It closes when the owner of that code is cleaned up, for example because the widget whose handler opened it went away, and a window that itself opened others closes them with it. Dropping the handle closes nothing.
+
+A window system with one window fails the request, with `SurfaceError::Unsupported`, and the build closure never runs. The web is one. `commands::supports(Capability::SeveralWindows)` tells beforehand, so an app can show the same content in a [`modal`](/guide/widgets) there.
+
+A window can also fail with `SurfaceError::Refused`, when the window system does not give it or its `clear_color` is a translucent literal, and with `SurfaceError::Lost`, when an open window can no longer be drawn to. Stderr says why, and the rest of the app goes on. Only an error of the first window ends the run. When the run ends, every handle reads `Closed`, or `Failed` with `SurfaceError::Disconnected` when the window system went away.
+
+A handler may open a window and close another one, or the same one, in any order. A splash screen can open the main window and close itself. A window closed by the handler that opened it is never built.
+
+### Dialogs
+
+The role `Dialog` marks a window as one that belongs to the window that opened it. A modal dialog also keeps pointer, keyboard, file and screen reader input from that window until it closes:
+
+```rust
+use smudge::commands;
+use smudge::core::window::{SurfaceRole, ToplevelKind};
+
+let sure = RwSignal::new(false);
+let ask = button("Delete").on_press(move || {
+    let sure = sure.clone();
+    let attributes = WindowAttributes::new()
+        .title("Delete the note?")
+        .size(Size::new(280.0, 120.0))
+        .role(SurfaceRole::Toplevel(ToplevelKind::Dialog { modal: true }));
+    commands::open(attributes, move || {
+        row()
+            .child(button("Delete").on_press(move || {
+                sure.set(true);
+                commands::close();
+            }))
+            .child(button("Keep it").on_press(commands::close))
+    });
+});
+```
+
+The other windows of the app keep their input. Screen readers hear the window as a dialog. Windows keeps a dialog above the window that opened it, and `supports(Capability::DialogParent)` is true there. X11 is told that the window is a dialog, and Wayland and macOS are told nothing. See [Limits](/reference/limits).
+
+### When the run ends
+
+`WindowOptions::run_until` says when closing a window ends the run:
+
+| Value | The run ends |
+|---|---|
+| `RunUntil::FirstWindowCloses` | With the window it started with, and every other window closes with it. The default. |
+| `RunUntil::LastWindowCloses` | When no window is left. |
+| `RunUntil::Quit` | Only when the app calls `commands::quit()`. |
+
+```rust
+let options = WindowOptions {
+    window: WindowAttributes::new().title("Notes"),
+    run_until: RunUntil::LastWindowCloses,
+    ..WindowOptions::default()
+};
+```
+
+`commands::quit()` ends the run with any of them. What the first build closure created lives until the run ends, also after its window closed. Its timers, effects and channels go on without a window, so with `RunUntil::Quit` an app can stay in the background and open a window when it has something to show. The example `windows` opens a tool window and a modal dialog.
 
 ## Window commands and cursors
 
@@ -89,7 +179,8 @@ A window without decorations needs a way to be moved, resized and closed. The fu
 | `start_move()` | Start an interactive move, as if the user grabbed the title bar. |
 | `start_resize(edge)` | Start an interactive resize from an edge or corner. |
 | `toggle_maximize()` | Maximize the window, or restore it. |
-| `close()` | Close the window and end the run. |
+| `close()` | Close the window. Closing the first window ends the run, unless `run_until` says otherwise. |
+| `quit()` | Close every window and end the run. |
 | `set_title(text)` | Show `text` in the title bar, as an editor names the open file. |
 | `set_icon(image)` | Show an icon, an `Image`, or none with `None`. |
 
@@ -180,7 +271,7 @@ let options = WindowOptions {
 };
 ```
 
-A GPU surface can run out of textures for a moment, for example while the compositor holds them or right after a resize. The window then keeps the frame it owes and tries again on its own, first after a sixtieth of a second and then less often, up to about once a second, so a still window needs no input to show its latest content. While the window is covered or has no pixels, your app keeps running, but the window stops trying. It shows the latest content in full once it is visible again, gains the focus or is resized. A frame counts toward `frame_limit` and reaches `on_frame` only once it is presented. A lost surface or device ends the run with an error.
+A GPU surface can run out of textures for a moment, for example while the compositor holds them or right after a resize. The window then keeps the frame it owes and tries again on its own, first after a sixtieth of a second and then less often, up to about once a second, so a still window needs no input to show its latest content. While the window is covered or has no pixels, your app keeps running, but the window stops trying. It shows the latest content in full once it is visible again, gains the focus or is resized. A frame counts toward `frame_limit` and reaches `on_frame` only once it is presented. A lost surface or device ends the run with an error when it is that of the first window, and closes any other window as failed.
 
 The GPU costs startup time and memory. On a desktop with a GTX 1060, a log viewer reached its first frame after 10 to 20 ms of CPU and peaked at 28 MB on the CPU renderer. On the GPU renderer it took 720 to 1,010 ms and 192 to 195 MB. Most of that memory is the graphics driver, which loads as soon as a device exists.
 

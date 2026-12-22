@@ -7,6 +7,7 @@ use std::time::Instant;
 use smudge_core::app::FrameOutput;
 
 use smudge_core::input::InputEvent;
+use smudge_core::window::{Capability, SurfaceError};
 
 use super::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, SurfaceRequest, Waker};
 use crate::driver::{Driver, Setup, logical_size};
@@ -171,8 +172,9 @@ impl DriverHandle {
 
     /// Handles one event of the window system.
     pub fn event(&mut self, event: ExternalEvent) {
-        let shown = self.driver.has_surface();
-        self.driver.event(match event {
+        let root = self.driver.root();
+        let shown = self.driver.pane(root).is_some_and(|pane| pane.is_shown());
+        let event = match event {
             ExternalEvent::SurfaceCreated { size, scale } => {
                 let (size, scale) = usable(size, scale);
                 BackendEvent::SurfaceCreated(SurfaceInfo::new(size, scale))
@@ -190,7 +192,9 @@ impl DriverHandle {
             ExternalEvent::Redraw => BackendEvent::Redraw,
             ExternalEvent::Input(inputs) => BackendEvent::Input(inputs),
             ExternalEvent::Closed => BackendEvent::Closed,
-        });
+        };
+        self.driver.event(root, event);
+        self.refuse_windows();
     }
 
     /// Runs what is due between two frames, and returns when to turn again
@@ -212,7 +216,17 @@ impl DriverHandle {
         if self.driver.closing() {
             return None;
         }
-        self.driver.turn()
+        let until = self.driver.turn();
+        self.refuse_windows();
+        until
+    }
+
+    /// Fails the windows the app asked for, since the backend has only one.
+    fn refuse_windows(&mut self) {
+        let missing = SurfaceError::Unsupported(Capability::SeveralWindows);
+        while let Some(wanted) = self.driver.take_wanted() {
+            self.driver.refused(wanted.surface, missing, &missing);
+        }
     }
 
     /// Returns whether the run is over, because the window or the app closed

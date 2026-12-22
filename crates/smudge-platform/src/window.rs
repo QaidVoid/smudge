@@ -50,6 +50,25 @@ pub type EventHook = Rc<dyn Fn(&mut App)>;
 /// and borders around it.
 pub type ClientFrame = Rc<dyn Fn(AnyElement) -> AnyElement>;
 
+/// When a run ends because windows close.
+///
+/// Whichever it is, [`window::quit`](smudge_core::window::quit) ends the run at
+/// once. On the web the page owns the one canvas, so nothing the app does ends
+/// the run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RunUntil {
+    /// The run ends with the window it started with, and every other window
+    /// closes with it.
+    #[default]
+    FirstWindowCloses,
+    /// The run ends when no window is left. The first window can close before
+    /// the others, and what its root holds lives on until the run ends.
+    LastWindowCloses,
+    /// The run goes on without a window, and only the app ends it.
+    Quit,
+}
+
 /// The settings an app runs with, and the attributes of its first window.
 ///
 /// [`WindowAttributes`] convert into the options of a run that sets nothing
@@ -146,6 +165,8 @@ pub struct WindowOptions {
     /// spinning. A frame the GPU renderer's surface had no texture for is
     /// attempted again after a short wait, and counts once it is presented.
     pub frame_limit: Option<u64>,
+    /// When closing a window ends the run.
+    pub run_until: RunUntil,
     /// The frame around the root of a window whose decorations the window
     /// system leaves to the app.
     ///
@@ -204,6 +225,7 @@ impl Default for WindowOptions {
             on_frame: None,
             on_event: None,
             frame_limit: None,
+            run_until: RunUntil::default(),
             client_frame: None,
             web_canvas: None,
         }
@@ -221,6 +243,7 @@ impl std::fmt::Debug for WindowOptions {
             .field("on_frame", &self.on_frame.is_some())
             .field("on_event", &self.on_event.is_some())
             .field("frame_limit", &self.frame_limit)
+            .field("run_until", &self.run_until)
             .field("client_frame", &self.client_frame.is_some())
             .field("web_canvas", &self.web_canvas)
             .finish()

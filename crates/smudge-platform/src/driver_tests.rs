@@ -61,8 +61,8 @@ fn click() -> BackendEvent {
 fn repainted(driver: &Driver, count: u32) -> Vec<u32> {
     let (width, height) = driver.app.surface_size();
     let config = AppConfig {
-        viewport: super::logical_size((width, height), driver.scale()),
-        scale: driver.scale(),
+        viewport: super::logical_size((width, height), driver.panes[0].scale),
+        scale: driver.panes[0].scale,
         clear_color: Color::WHITE.into(),
         repaint: RepaintMode::Damage,
     };
@@ -303,7 +303,7 @@ fn a_lost_connection_ends_the_run_with_an_error_after_one_cleanup() {
         system.screen.requests.take();
         let presents = system.screen.presents.borrow().len();
         driver.app.configure(|_| window::set_title("Pending"));
-        driver.request_redraw();
+        driver.request_redraws();
         let lost = BackendEvent::ConnectionLost(PlatformError::Disconnected);
         system.send(&mut driver, lost);
         assert!(driver.closing());
@@ -566,10 +566,10 @@ fn a_new_scale_reaches_the_app_as_one_change_before_its_commands() {
         ["Command(ToggleMaximize)"]
     );
     assert!(
-        !driver.pane.geometry.maximized,
+        !driver.panes[0].geometry.maximized,
         "the command came after the change"
     );
-    assert_eq!(driver.pane.geometry.position, position);
+    assert_eq!(driver.panes[0].geometry.position, position);
     assert_eq!(states.borrow().len(), 1, "{:?}", states.borrow());
 }
 
@@ -578,7 +578,7 @@ fn an_event_the_driver_never_sees_still_runs_the_commands_before_it() {
     let (mut system, mut driver) = started(panel);
     system.create(&mut driver, 120, 80, 1.0);
     driver.app.configure(|_| window::close());
-    driver.settle();
+    driver.settle(driver.root());
     assert!(driver.closing());
 }
 
@@ -659,7 +659,7 @@ fn a_message_from_another_thread_shows_in_a_frame() {
 fn a_deadline_can_close_the_app() {
     let (mut system, mut driver) = started(panel);
     let at = system.clock.now() + 5 * MS;
-    driver.add_deadline(at, Box::new(|_| window::close()));
+    driver.add_deadline(at, Box::new(|app| app.configure(|_| window::close())));
     system.pass(&mut driver, 10 * MS);
     assert!(driver.closing());
 }
@@ -782,10 +782,13 @@ fn the_next_surface_learns_the_input_method_state_again() {
     for part in ["ImePurpose(Password)", "ImeAllowed(true)", "ImeArea("] {
         assert!(first.iter().any(|text| text.starts_with(part)), "{first:?}");
     }
-    assert!(!driver.drops_composition());
+    assert!(!driver.panes[0].drops_composition());
 
     system.lose(&mut driver);
-    assert!(driver.drops_composition(), "no input method is attached");
+    assert!(
+        driver.panes[0].drops_composition(),
+        "no input method is attached"
+    );
     system.send(&mut driver, click());
     assert!(asked().is_empty());
     system.create(&mut driver, 120, 80, 1.0);

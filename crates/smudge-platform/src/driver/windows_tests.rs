@@ -1,0 +1,919 @@
+//! Tests for several windows in one run, on a window system in memory.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
+
+use smudge_core::channel::channel;
+use smudge_core::element::Element;
+use smudge_core::geometry::{Color, Point, Size};
+use smudge_core::input::{
+    Handled, InputEvent, Key, KeyEvent, Modifiers, Pointer, PointerButton, PointerId,
+};
+use smudge_core::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
+use smudge_core::style::{pct, px};
+use smudge_core::theme::{ColorScheme, ColorToken};
+use smudge_core::timer;
+use smudge_core::widget::{Panel, panel};
+use smudge_core::window::{
+    self, Capability, SurfaceError, SurfaceId, SurfaceRole, SurfaceState, ToplevelKind,
+    WindowAttributes, WindowHandle,
+};
+
+use crate::backend::BackendEvent;
+use crate::backend::fake::{FakeLoop, Screen};
+use crate::driver::Driver;
+use crate::error::BackendError;
+use crate::handle::raw_window_handle::HandleError;
+use crate::handle::with_window_handles;
+use crate::{RunUntil, WindowOptions};
+
+const MS: Duration = Duration::from_millis(1);
+const AT: Point = Point { x: 5.0, y: 5.0 };
+
+/// The attributes of a window of 80 by 60 pixels.
+fn small(title: &str) -> WindowAttributes {
+    WindowAttributes::new()
+        .title(title)
+        .size(Size::new(80.0, 60.0))
+        .clear_color(Color::WHITE)
+}
+
+/// A bar as wide as `width` says.
+fn bar(width: &RwSignal<f32>) -> Element<Panel> {
+    let width = width.clone();
+    panel()
+        .width(move || px(width.get()))
+        .height(px(10.0))
+        .background(Color::BLACK)
+}
+
+/// Everything a handler covers.
+fn pad() -> Element<Panel> {
+    panel().width(pct(100.0)).height(pct(100.0))
+}
+
+fn click() -> BackendEvent {
+    let button = PointerButton::Primary;
+    BackendEvent::Input(vec![
+        InputEvent::pointer_moved(AT),
+        InputEvent::pointer_down(AT, button),
+        InputEvent::pointer_up(AT, button),
+    ])
+}
+
+fn key() -> BackendEvent {
+    BackendEvent::Input(vec![InputEvent::Key(KeyEvent {
+        key: Key::Enter,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::default(),
+        text: None,
+    })])
+}
+
+/// The shortcut that shows and hides the devtools.
+#[cfg(feature = "_devtools")]
+fn devtools_key() -> BackendEvent {
+    BackendEvent::Input(vec![InputEvent::Key(KeyEvent {
+        key: Key::Character("d".into()),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers {
+            shift: true,
+            control: !cfg!(target_os = "macos"),
+            meta: cfg!(target_os = "macos"),
+            alt: false,
+        },
+        text: None,
+    })])
+}
+
+/// Starts an app with a window of 120 by 80 pixels.
+fn start(
+    run_until: RunUntil,
+    build: impl FnOnce() -> Element<Panel> + 'static,
+) -> (FakeLoop, Driver) {
+    let mut system = FakeLoop::new();
+    let options = WindowOptions {
+        run_until,
+        ..WindowOptions::default()
+    };
+    let mut driver = system.start_with(options, build, |_| {});
+    system.create(&mut driver, 120, 80, 1.0);
+    (system, driver)
+}
+
+/// Opens a window from code of the app and lets the loop settle.
+fn open(
+    system: &mut FakeLoop,
+    driver: &mut Driver,
+    attributes: WindowAttributes,
+    build: impl FnOnce() -> Element<Panel> + 'static,
+) -> WindowHandle {
+    let mut handle = None;
+    driver
+        .app
+        .configure(|_| handle = Some(window::open(attributes, build)));
+    system.settle(driver);
+    handle.expect("the configure step ran")
+}
+
+fn presents(screen: &Screen) -> usize {
+    screen.presents.borrow().len()
+}
+
+/// Returns the address of the handles the calling code borrows.
+fn borrowed() -> Result<*const (), HandleError> {
+    with_window_handles(|handles| std::sync::Arc::as_ptr(&handles.window).cast())
+}
+
+#[test]
+fn a_closed_window_cleans_up_once_and_the_others_keep_drawing() {
+    let width = RwSignal::new(10.0);
+    let first = width.clone();
+    let (mut system, mut driver) = start(RunUntil::default(), move || bar(&first));
+    let cleanups = Rc::new(Cell::new(0));
+    let mut handles = Vec::new();
+    for title in ["Left", "Middle", "Right"] {
+        let (width, cleaned) = (width.clone(), Rc::clone(&cleanups));
+        let handle = open(&mut system, &mut driver, small(title), move || {
+            Owner::on_cleanup(move || cleaned.set(cleaned.get() + 1));
+            bar(&width)
+        });
+        assert_eq!(handle.state(), SurfaceState::Open);
+        handles.push(handle);
+    }
+    let screens: Vec<_> = handles
+        .iter()
+        .map(|handle| system.screen_of(handle.id()))
+        .collect();
+    assert!(screens.iter().all(|screen| presents(screen) == 1));
+
+    system.send_to(&mut driver, handles[1].id(), BackendEvent::Closed);
+    assert_eq!(handles[1].state(), SurfaceState::Closed);
+    assert_eq!(cleanups.get(), 1);
+    assert_eq!(screens[1].presenters.get(), 0);
+    assert!(!driver.closing());
+
+    let before = presents(&system.screen);
+    width.set(20.0);
+    system.settle(&mut driver);
+    assert_eq!(presents(&system.screen), before + 1);
+    assert_eq!(presents(&screens[0]), 2);
+    assert_eq!(presents(&screens[1]), 1, "nothing draws a closed window");
+    assert_eq!(presents(&screens[2]), 2);
+    assert_eq!(cleanups.get(), 1);
+}
+
+#[test]
+fn an_idle_app_with_three_windows_sleeps_without_an_end() {
+    let (mut system, mut driver) = start(RunUntil::default(), pad);
+    for title in ["Left", "Right"] {
+        open(&mut system, &mut driver, small(title), pad);
+    }
+    assert_eq!(system.settle(&mut driver), None);
+    let screens = system.others.clone();
+    assert!(screens.iter().all(|(_, screen)| presents(screen) == 1));
+    let redraws: Vec<_> = screens
+        .iter()
+        .map(|(_, screen)| screen.redraws.get())
+        .collect();
+    system.clock.advance(10_000 * MS);
+    assert_eq!(system.settle(&mut driver), None);
+    assert!(
+        screens
+            .iter()
+            .map(|(_, screen)| screen.redraws.get())
+            .eq(redraws)
+    );
+}
+
+#[test]
+fn a_tick_draws_only_the_window_that_runs_it() {
+    let (mut system, mut driver) = start(RunUntil::default(), pad);
+    let other = open(&mut system, &mut driver, small("Other"), pad);
+    let screen = system.screen_of(other.id());
+    let ticks = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&ticks);
+    driver.app.set_tick(move |_| counted.set(counted.get() + 1));
+    driver.request_redraws();
+    system.settle(&mut driver);
+    let before = screen.redraws.get();
+    system.pass(&mut driver, 200 * MS);
+    assert!(ticks.get() > 5);
+    assert_eq!(screen.redraws.get(), before);
+}
+
+#[test]
+fn code_borrows_the_handles_of_its_own_window() {
+    let borrows = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&borrows);
+    let (mut system, mut driver) = start(RunUntil::default(), move || {
+        pad().on_press(move || log.borrow_mut().push(borrowed()))
+    });
+    let fired = Rc::new(Cell::new(0));
+    let (log, counted) = (Rc::clone(&borrows), Rc::clone(&fired));
+    let other = open(&mut system, &mut driver, small("Other"), move || {
+        timer::every(10 * MS, move || counted.set(counted.get() + 1)).detach();
+        pad().on_press(move || log.borrow_mut().push(borrowed()))
+    });
+    let root = driver.root();
+    system.send_to(&mut driver, other.id(), click());
+    system.send_to(&mut driver, root, click());
+    let lent: Vec<_> = borrows.take().into_iter().flatten().collect();
+    assert_eq!(lent.len(), 2);
+    assert_ne!(lent[0], lent[1], "each window has handles of its own");
+    driver.app.configure(|_| {
+        assert_eq!(borrowed().ok(), Some(lent[1]));
+    });
+
+    system.pass(&mut driver, 25 * MS);
+    assert_eq!(fired.get(), 2);
+    let outside = Rc::clone(&borrows);
+    let now = system.clock.now();
+    driver.add_deadline(
+        now,
+        Box::new(move |_| outside.borrow_mut().push(borrowed())),
+    );
+    system.settle(&mut driver);
+    assert!(matches!(
+        borrows.take().as_slice(),
+        [Err(HandleError::Unavailable)]
+    ));
+
+    system.send_to(&mut driver, other.id(), BackendEvent::Closed);
+    system.pass(&mut driver, 100 * MS);
+    assert_eq!(fired.get(), 2, "the timers of a closed window stop");
+    assert!(driver.app.surface_mut(other.id()).is_none());
+    drop(driver);
+    assert!(matches!(borrowed(), Err(HandleError::Unavailable)));
+}
+
+#[test]
+fn windows_without_the_focus_keep_their_focused_nodes() {
+    let (mut system, mut driver) = start(RunUntil::default(), || pad().focusable());
+    let other = open(&mut system, &mut driver, small("Other"), || {
+        pad().focusable()
+    });
+    let surfaces = [driver.root(), other.id()];
+    for surface in surfaces {
+        system.send_to(&mut driver, surface, click());
+        let left = BackendEvent::Input(vec![InputEvent::WindowFocus(false)]);
+        system.send_to(&mut driver, surface, left);
+    }
+    for surface in surfaces {
+        let mut app = driver.app.surface_mut(surface).expect("it is open");
+        assert!(app.focused().is_some());
+        app.frame();
+    }
+    let focused = Rc::new(Cell::new(true));
+    let read = Rc::clone(&focused);
+    driver.app.configure(|_| read.set(window::focused()));
+    assert!(!focused.get());
+}
+
+#[test]
+fn a_modal_dialog_blocks_the_window_that_opened_it() {
+    let heard = Rc::new(Cell::new(0));
+    let (pressed, typed) = (Rc::clone(&heard), Rc::clone(&heard));
+    let (mut system, mut driver) = start(RunUntil::default(), move || {
+        pad()
+            .on_press(move || pressed.set(pressed.get() + 1))
+            .on_key(move |_| {
+                typed.set(typed.get() + 1);
+                Handled::Yes
+            })
+    });
+    let dialog = SurfaceRole::Toplevel(ToplevelKind::Dialog { modal: true });
+    let ask = open(&mut system, &mut driver, small("Ask").role(dialog), || {
+        pad().on_press(window::close)
+    });
+    let root = driver.root();
+    system.send_to(&mut driver, root, click());
+    system.send_to(&mut driver, root, key());
+    assert_eq!(heard.get(), 0);
+    #[cfg(feature = "a11y")]
+    {
+        let update = driver.on(ask.id(), |pane, app| {
+            pane.a11y.update(app, 80.0, 60.0, 1.0, true)
+        });
+        let update = update.expect("the dialog is open");
+        let window = &update.nodes[0].1;
+        assert_eq!(window.role(), accesskit::Role::Dialog);
+        assert!(window.is_modal());
+    }
+
+    system.send_to(&mut driver, ask.id(), click());
+    assert_eq!(ask.state(), SurfaceState::Closed, "the dialog takes input");
+    system.send_to(&mut driver, root, click());
+    system.send_to(&mut driver, root, key());
+    assert!(heard.get() >= 2, "the parent takes input again");
+}
+
+/// A window and what became of it.
+struct Watched {
+    handle: WindowHandle,
+    /// Every state the window had while something watched it.
+    states: Rc<RefCell<Vec<SurfaceState>>>,
+    /// How often what it built was cleaned up.
+    cleanups: Rc<Cell<u32>>,
+}
+
+/// Opens a window and logs what becomes of it.
+fn watched(system: &mut FakeLoop, driver: &mut Driver) -> Watched {
+    let states = Rc::new(RefCell::new(Vec::new()));
+    let cleanups = Rc::new(Cell::new(0));
+    let cleaned = Rc::clone(&cleanups);
+    let mut opened = None;
+    driver.app.configure(|_| {
+        let handle = window::open(small("Watched"), move || {
+            Owner::on_cleanup(move || cleaned.set(cleaned.get() + 1));
+            pad()
+        });
+        let (read, log) = (handle.clone(), Rc::clone(&states));
+        let effect = RenderEffect::new(move || log.borrow_mut().push(read.state()));
+        opened = Some((handle, effect));
+    });
+    system.settle(driver);
+    driver.request_redraws();
+    system.settle(driver);
+    let (handle, effect) = opened.expect("the configure step ran");
+    driver
+        .app
+        .configure(|_| Owner::on_cleanup(move || drop(effect)));
+    Watched {
+        handle,
+        states,
+        cleanups,
+    }
+}
+
+#[test]
+fn a_refused_window_fails_once_and_cleans_up_once() {
+    let width = RwSignal::new(10.0);
+    let first = width.clone();
+    let (mut system, mut driver) = start(RunUntil::default(), move || bar(&first));
+    system.refuses_windows = true;
+    let Watched {
+        handle,
+        states,
+        cleanups,
+    } = watched(&mut system, &mut driver);
+    let failed = SurfaceState::Failed(SurfaceError::Refused);
+    assert_eq!(*states.borrow(), [SurfaceState::Opening, failed]);
+    assert_eq!(system.refused, [handle.id()]);
+    assert_eq!(cleanups.get(), 1);
+
+    let before = presents(&system.screen);
+    width.set(30.0);
+    system.settle(&mut driver);
+    assert_eq!(presents(&system.screen), before + 1);
+    assert_eq!(cleanups.get(), 1);
+}
+
+#[test]
+fn a_window_nothing_can_present_to_fails() {
+    let (mut system, mut driver) = start(RunUntil::default(), pad);
+    system.refuses_presenters = true;
+    let Watched {
+        handle,
+        states,
+        cleanups,
+    } = watched(&mut system, &mut driver);
+    let failed = SurfaceState::Failed(SurfaceError::Refused);
+    assert_eq!(*states.borrow(), [SurfaceState::Opening, failed]);
+    assert_eq!(cleanups.get(), 1);
+    assert_eq!(system.screen_of(handle.id()).presenters.get(), 0);
+    assert!(!driver.closing(), "the run goes on");
+}
+
+#[test]
+fn a_window_system_with_one_window_is_asked_for_no_other() {
+    let mut system = FakeLoop::with_capabilities(&[]);
+    let mut driver = system.start(pad, |_| {});
+    system.create(&mut driver, 120, 80, 1.0);
+    let Watched {
+        states, cleanups, ..
+    } = watched(&mut system, &mut driver);
+    let missing = SurfaceError::Unsupported(Capability::SeveralWindows);
+    assert_eq!(*states.borrow(), [SurfaceState::Failed(missing)]);
+    assert!(system.others.is_empty() && system.refused.is_empty());
+    assert_eq!(cleanups.get(), 0, "it was never built");
+}
+
+#[test]
+fn closing_windows_ends_the_run_as_the_options_say() {
+    for (run_until, first_ends, last_ends) in [
+        (RunUntil::FirstWindowCloses, true, true),
+        (RunUntil::LastWindowCloses, false, true),
+        (RunUntil::Quit, false, false),
+    ] {
+        let cleanups = Rc::new(Cell::new(0));
+        let cleaned = Rc::clone(&cleanups);
+        let (mut system, mut driver) = start(run_until, move || {
+            Owner::on_cleanup(move || cleaned.set(cleaned.get() + 1));
+            pad()
+        });
+        let other = open(&mut system, &mut driver, small("Other"), pad);
+        let root = driver.root();
+        driver.app.configure(|_| window::close());
+        system.settle(&mut driver);
+        assert_eq!(driver.closing(), first_ends, "{run_until:?}");
+        assert_eq!(cleanups.get(), 0, "the first root lives as long as the app");
+        if first_ends {
+            continue;
+        }
+        assert_eq!(system.screen.presenters.get(), 0);
+        system.send_to(&mut driver, root, click());
+        let screen = system.screen_of(other.id());
+        let before = presents(&screen);
+        system.send_to(
+            &mut driver,
+            other.id(),
+            BackendEvent::Configured {
+                size: (90, 60),
+                scale: 1.0,
+                maximized: false,
+            },
+        );
+        assert_eq!(presents(&screen), before + 1);
+
+        other.close();
+        system.settle(&mut driver);
+        assert_eq!(driver.closing(), last_ends, "{run_until:?}");
+        if !last_ends {
+            driver.app.configure(|_| {
+                window::open(small("Again"), pad);
+            });
+            system.settle(&mut driver);
+            assert_eq!(system.others.len(), 2, "an app without a window opens one");
+            driver.app.configure(|_| window::quit());
+            system.settle(&mut driver);
+            assert!(driver.closing());
+        }
+        assert!(driver.finish().is_ok());
+        assert_eq!(cleanups.get(), 1);
+    }
+}
+
+#[test]
+fn commands_and_titles_reach_the_window_they_are_for() {
+    let (mut system, mut driver) = start(RunUntil::default(), pad);
+    let title = RwSignal::new("One");
+    let shown = title.clone();
+    let other = open(&mut system, &mut driver, small("Other"), move || {
+        let effect = RenderEffect::new(move || window::set_title(shown.get()));
+        Owner::on_cleanup(move || drop(effect));
+        pad().on_press(window::toggle_maximize)
+    });
+    let screen = system.screen_of(other.id());
+    let root = driver.root();
+    system.screen.requests.take();
+    screen.requests.take();
+    system.send_to(&mut driver, other.id(), click());
+    title.set("Two");
+    system.send_to(&mut driver, root, click());
+    other.focus();
+    system.settle(&mut driver);
+    let asked = screen.requests.take();
+    for request in [
+        "Command(ToggleMaximize)",
+        "Title(\"Two\")",
+        "Command(Focus)",
+    ] {
+        assert!(asked.iter().any(|asked| asked == request), "{asked:?}");
+    }
+    assert!(system.screen.requests.borrow().is_empty());
+}
+
+#[test]
+fn a_message_draws_only_the_window_that_shows_it() {
+    let (mut system, mut driver) = start(RunUntil::default(), pad);
+    let width = RwSignal::new(10.0);
+    let shown = width.clone();
+    let other = open(&mut system, &mut driver, small("Other"), move || {
+        bar(&shown)
+    });
+    let mut sender = None;
+    driver.app.configure(|_| {
+        sender = Some(channel(move |wide| width.set(wide)));
+    });
+    let sender = sender.expect("the configure step ran");
+    let screen = system.screen_of(other.id());
+    let before = (presents(&system.screen), presents(&screen));
+    let sent = std::thread::spawn(move || sender.send(40.0).is_ok());
+    assert_eq!(system.sleep(&mut driver, None), None);
+    assert!(sent.join().expect("the thread only sends"));
+    let after = (presents(&system.screen), presents(&screen));
+    assert_eq!(after, (before.0, before.1 + 1));
+}
+
+#[test]
+fn a_window_goes_with_the_code_that_opened_it() {
+    let (mut system, mut driver) = start(RunUntil::default(), pad);
+    let opener = Owner::root();
+    let mut handle = None;
+    driver.app.configure(|_| {
+        let below = Owner::current().map(|owner| owner.child());
+        let below = below.unwrap_or(opener);
+        handle = Some((below.with(|| window::open(small("Tool"), pad)), below));
+    });
+    system.settle(&mut driver);
+    let (handle, below) = handle.expect("the configure step ran");
+    let surface: SurfaceId = handle.id();
+    assert_eq!(system.screen_of(surface).presenters.get(), 1);
+    below.cleanup();
+    system.settle(&mut driver);
+    assert_eq!(handle.state(), SurfaceState::Closed);
+    assert_eq!(system.screen_of(surface).presenters.get(), 0);
+    assert_eq!(driver.panes.len(), 1);
+}
+
+#[cfg(feature = "_devtools")]
+#[test]
+fn the_devtools_open_in_the_window_that_gets_their_key() {
+    let (mut system, mut driver) = start(RunUntil::default(), pad);
+    let other = open(&mut system, &mut driver, small("Other"), pad);
+    let root = driver.root();
+    let inspected = |driver: &Driver| -> Vec<bool> {
+        let panes = driver.panes.iter();
+        panes.map(|pane| pane.devtools.is_open()).collect()
+    };
+    system.send_to(&mut driver, other.id(), devtools_key());
+    assert_eq!(inspected(&driver), [false, true]);
+    system.send_to(&mut driver, other.id(), devtools_key());
+    system.send_to(&mut driver, root, devtools_key());
+    assert_eq!(inspected(&driver), [true, false]);
+    system.send_to(&mut driver, other.id(), BackendEvent::Closed);
+    assert_eq!(inspected(&driver), [true]);
+}
+
+#[test]
+fn a_finger_is_held_and_let_go_in_its_own_window() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let touched = |name: &'static str| {
+        let [long, up, cancelled] = [(); 3].map(|()| Rc::clone(&log));
+        move || {
+            pad()
+                .on_long_press(move |_| long.borrow_mut().push(name))
+                .on_pointer_up(move |_| up.borrow_mut().push("up"))
+                .on_pointer_cancel(move || cancelled.borrow_mut().push("cancel"))
+        }
+    };
+    let (mut system, mut driver) = start(RunUntil::default(), touched("first"));
+    let other = open(&mut system, &mut driver, small("Other"), touched("other"));
+    let down = || {
+        BackendEvent::Input(vec![InputEvent::PointerDown {
+            position: AT,
+            button: PointerButton::Primary,
+            pointer: Pointer::touch(PointerId(1)),
+        }])
+    };
+    let root = driver.root();
+    system.send_to(&mut driver, other.id(), down());
+    assert!(
+        system.settle(&mut driver).is_some(),
+        "the loop wakes for the long press"
+    );
+    system.pass(&mut driver, 600 * MS);
+    assert_eq!(log.take(), ["other"]);
+
+    system.send_to(&mut driver, root, down());
+    system.send_to(&mut driver, other.id(), BackendEvent::Closed);
+    system.pass(&mut driver, 600 * MS);
+    assert_eq!(log.take(), ["cancel", "first"]);
+}
+
+/// The attributes of a modal dialog.
+fn modal() -> WindowAttributes {
+    small("Ask").role(SurfaceRole::Toplevel(ToplevelKind::Dialog { modal: true }))
+}
+
+#[test]
+fn a_window_closed_by_the_handler_that_opened_it_never_shows() {
+    let heard = Rc::new(Cell::new(0));
+    let handles = Rc::new(RefCell::new(Vec::new()));
+    let (pressed, keep) = (Rc::clone(&heard), Rc::clone(&handles));
+    let (mut system, mut driver) = start(RunUntil::default(), move || {
+        pad().on_press(move || {
+            pressed.set(pressed.get() + 1);
+            if keep.borrow().is_empty() {
+                let dialog = window::open(modal(), pad);
+                dialog.close();
+                keep.borrow_mut().push(dialog);
+            }
+        })
+    });
+    let root = driver.root();
+    system.send_to(&mut driver, root, click());
+    assert_eq!(handles.borrow()[0].state(), SurfaceState::Closed);
+    assert!(system.others.is_empty(), "no window opened");
+    system.send_to(&mut driver, root, click());
+    assert_eq!(heard.get(), 2, "nothing blocks the first window");
+}
+
+#[test]
+fn a_splash_that_opens_the_main_window_can_close_itself() {
+    for close_first in [true, false] {
+        let (mut system, mut driver) = start(RunUntil::LastWindowCloses, move || {
+            pad().on_press(move || {
+                if close_first {
+                    window::close();
+                }
+                window::open(small("Main"), pad);
+                if !close_first {
+                    window::close();
+                }
+            })
+        });
+        let root = driver.root();
+        system.send_to(&mut driver, root, click());
+        assert!(!driver.closing(), "the main window is there");
+        assert_eq!(system.others.len(), 1);
+        let main = system.others[0].0;
+        assert_eq!(driver.panes.len(), 1);
+        system.send_to(&mut driver, main, BackendEvent::Closed);
+        assert!(driver.closing());
+    }
+}
+
+#[test]
+fn a_window_that_an_effect_opens_for_a_closed_one_keeps_the_run() {
+    let (mut system, mut driver) = start(RunUntil::LastWindowCloses, pad);
+    let first = open(&mut system, &mut driver, small("First"), pad);
+    let watched = first.clone();
+    driver.app.configure(|_| {
+        RenderEffect::new(move || {
+            if watched.state() == SurfaceState::Closed {
+                window::open(small("Next"), pad);
+            }
+        });
+    });
+    system.settle(&mut driver);
+    let root = driver.root();
+    system.send_to(&mut driver, root, BackendEvent::Closed);
+    system.send_to(&mut driver, first.id(), BackendEvent::Closed);
+    assert!(!driver.closing());
+    assert_eq!(system.others.len(), 2);
+}
+
+#[test]
+fn a_close_that_a_cleanup_asks_for_happens_at_once() {
+    let (mut system, mut driver) = start(RunUntil::default(), pad);
+    let below = open(&mut system, &mut driver, small("Below"), pad);
+    let closes = below.clone();
+    let above = open(&mut system, &mut driver, small("Above"), move || {
+        Owner::on_cleanup(move || closes.close());
+        pad().on_press(window::close)
+    });
+    driver.event(above.id(), click());
+    assert_eq!(above.state(), SurfaceState::Closed);
+    assert_eq!(below.state(), SurfaceState::Closed);
+    assert_eq!(driver.panes.len(), 1);
+}
+
+#[test]
+fn every_handle_ends_with_the_run() {
+    for lost in [false, true] {
+        let (mut system, mut driver) = start(RunUntil::default(), pad);
+        let other = open(&mut system, &mut driver, small("Other"), pad);
+        let end = if lost {
+            BackendEvent::ConnectionLost(BackendError::new("the display is gone", "lost").into())
+        } else {
+            BackendEvent::Closed
+        };
+        let root = driver.root();
+        system.send_to(&mut driver, root, end);
+        assert!(driver.closing());
+        assert_eq!(driver.finish().is_err(), lost);
+        let state = if lost {
+            SurfaceState::Failed(SurfaceError::Disconnected)
+        } else {
+            SurfaceState::Closed
+        };
+        assert_eq!(other.state(), state);
+    }
+}
+
+#[test]
+fn a_window_that_breaks_fails_alone() {
+    let (mut system, mut driver) = start(RunUntil::default(), pad);
+    let cleaned = Rc::new(Cell::new(0));
+    let count = Rc::clone(&cleaned);
+    let other = open(&mut system, &mut driver, small("Other"), move || {
+        Owner::on_cleanup(move || count.set(count.get() + 1));
+        pad()
+    });
+    let resized = || BackendEvent::Configured {
+        size: (90, 60),
+        scale: 1.0,
+        maximized: false,
+    };
+    system.screen_of(other.id()).breaks.set(true);
+    system.send_to(&mut driver, other.id(), resized());
+    assert_eq!(other.state(), SurfaceState::Failed(SurfaceError::Lost));
+    assert_eq!((cleaned.get(), driver.panes.len()), (1, 1));
+    assert!(!driver.closing(), "the first window goes on");
+
+    system.screen.breaks.set(true);
+    let root = driver.root();
+    system.send_to(&mut driver, root, resized());
+    assert!(driver.closing());
+    assert!(driver.finish().is_err());
+}
+
+#[test]
+fn a_translucent_window_is_refused_before_the_system_hears_of_it() {
+    let (mut system, mut driver) = start(RunUntil::default(), pad);
+    let glass = small("Glass").clear_color(Color::rgba(0, 0, 0, 100));
+    let handle = open(&mut system, &mut driver, glass, pad);
+    let failed = SurfaceState::Failed(SurfaceError::Refused);
+    assert_eq!(handle.state(), failed);
+    assert!(system.others.is_empty() && !driver.closing());
+}
+
+/// The background a window of a dark app starts from.
+fn is_dark(screen: &Screen) -> bool {
+    let pixels = screen.pixels.borrow();
+    pixels.last().is_some_and(|pixel| pixel & 0xff < 0x80)
+}
+
+#[test]
+fn the_color_scheme_follows_a_timer_after_the_first_window_closed() {
+    let dark = RwSignal::new(false);
+    let (mut system, mut driver) = start(RunUntil::LastWindowCloses, pad);
+    let themed = small("Other").clear_color(ColorToken::WINDOW);
+    let other = open(&mut system, &mut driver, themed, pad);
+    let bound = dark.clone();
+    driver
+        .app
+        .bind_color_scheme(move || bound.get().then_some(ColorScheme::Dark));
+    driver.app.configure(|_| {
+        timer::every(1000 * MS, move || dark.update(|dark| *dark = !*dark)).detach();
+    });
+    system.settle(&mut driver);
+    let root = driver.root();
+    system.send_to(&mut driver, root, BackendEvent::Closed);
+    let screen = system.screen_of(other.id());
+    let before = presents(&screen);
+    assert!(!is_dark(&screen));
+    system.pass(&mut driver, 1500 * MS);
+    assert!(is_dark(&screen));
+    assert_eq!(presents(&screen), before + 1);
+    system.pass(&mut driver, 1000 * MS);
+    assert!(!is_dark(&screen));
+}
+
+#[test]
+fn an_app_without_a_window_still_runs_its_effects() {
+    let asked = RwSignal::new(false);
+    let (mut system, mut driver) = start(RunUntil::Quit, pad);
+    let mut sender = None;
+    driver.app.configure(|_| {
+        let write = asked.clone();
+        sender = Some(channel(move |on: bool| {
+            if on {
+                write.set(true);
+            } else {
+                window::quit();
+            }
+        }));
+        RenderEffect::new(move || {
+            if asked.get() {
+                window::open(small("Launcher"), pad);
+            }
+        });
+    });
+    system.settle(&mut driver);
+    let root = driver.root();
+    system.send_to(&mut driver, root, BackendEvent::Closed);
+    assert_eq!(driver.panes.len(), 0);
+    let sender = sender.expect("the configure step ran");
+    assert!(sender.send(true).is_ok());
+    system.settle(&mut driver);
+    assert_eq!(system.others.len(), 1);
+    assert!(sender.send(false).is_ok());
+    system.settle(&mut driver);
+    assert!(driver.closing());
+}
+
+#[test]
+fn a_covered_window_does_not_stop_what_the_app_does() {
+    let asked = RwSignal::new(false);
+    let (mut system, mut driver) = start(RunUntil::default(), pad);
+    let mut sender = None;
+    driver.app.configure(|_| {
+        let write = asked.clone();
+        sender = Some(channel(move |on: bool| {
+            if on {
+                write.set(true);
+            } else {
+                window::quit();
+            }
+        }));
+        RenderEffect::new(move || {
+            if asked.get() {
+                window::open(small("Alert"), pad);
+            }
+        });
+    });
+    system.settle(&mut driver);
+    system.screen.covered.set(true);
+    let sender = sender.expect("the configure step ran");
+    assert!(sender.send(true).is_ok());
+    system.pass(&mut driver, 1000 * MS);
+    assert_eq!(system.others.len(), 1, "an effect opened a window");
+    system.others[0].1.covered.set(true);
+    assert_eq!(system.settle(&mut driver), None, "it sleeps again");
+    assert!(sender.send(false).is_ok());
+    system.settle(&mut driver);
+    assert!(driver.closing(), "a worker ended the run");
+}
+
+#[test]
+fn what_a_timer_writes_reaches_its_effects_behind_a_covered_window() {
+    let ticks = RwSignal::new(0);
+    let seen = Rc::new(Cell::new(0));
+    let (mut system, mut driver) = start(RunUntil::default(), pad);
+    open(&mut system, &mut driver, small("Other"), pad);
+    driver.app.configure(|_| {
+        let (read, seen) = (ticks.clone(), Rc::clone(&seen));
+        RenderEffect::new(move || seen.set(read.get()));
+        timer::every(1000 * MS, move || ticks.update(|ticks| *ticks += 1)).detach();
+    });
+    system.settle(&mut driver);
+    system.screen.covered.set(true);
+    for tick in 1..=4 {
+        let within = if tick == 1 { 1500 * MS } else { 1000 * MS };
+        system.pass(&mut driver, within);
+        assert_eq!(seen.get(), tick);
+    }
+}
+
+#[test]
+fn a_run_without_windows_whose_effect_opens_none_can_still_be_ended() {
+    let tries = Rc::new(Cell::new(0));
+    let count = Rc::clone(&tries);
+    let (mut system, mut driver) = start(RunUntil::LastWindowCloses, pad);
+    let mut sender = None;
+    driver.app.configure(|_| {
+        sender = Some(channel(|()| window::quit()));
+        let handle = RefCell::new(None);
+        RenderEffect::new(move || {
+            count.set(count.get() + 1);
+            let refused = small("Next").clear_color(Color::TRANSPARENT);
+            let next = window::open(refused, pad);
+            next.state();
+            handle.replace(Some(next));
+        });
+    });
+    let root = driver.root();
+    driver.event(root, BackendEvent::Closed);
+    assert!(!driver.closing());
+    let before = tries.get();
+    let next = driver.turn().expect("it tries again");
+    assert!(next > driver.app.now(), "it sleeps in between");
+    assert!(tries.get() - before < 100);
+    let sender = sender.expect("the configure step ran");
+    assert!(sender.send(()).is_ok());
+    driver.turn();
+    assert!(driver.closing());
+    system.settle(&mut driver);
+}
+
+#[test]
+fn the_measurements_cover_every_window() {
+    let frames = Rc::new(Cell::new(0));
+    let count = Rc::clone(&frames);
+    let mut system = FakeLoop::new();
+    let options = WindowOptions {
+        on_frame: Some(Rc::new(move |_, _| count.set(count.get() + 1))),
+        ..WindowOptions::default()
+    };
+    let mut driver = system.start_with(options, pad, |_| {});
+    system.create(&mut driver, 120, 80, 1.0);
+    let before = frames.get();
+    let width = RwSignal::new(10.0);
+    let shown = width.clone();
+    open(&mut system, &mut driver, small("Other"), move || {
+        bar(&shown)
+    });
+    assert_eq!(frames.get(), before + 1);
+    width.set(20.0);
+    system.settle(&mut driver);
+    assert_eq!(frames.get(), before + 2);
+}
+
+#[cfg(feature = "_devtools")]
+#[test]
+fn the_devtools_of_a_blocked_window_take_no_input() {
+    let (mut system, mut driver) = start(RunUntil::default(), pad);
+    let ask = open(&mut system, &mut driver, modal(), pad);
+    let root = driver.root();
+    system.send_to(&mut driver, root, devtools_key());
+    assert!(!driver.panes[0].devtools.is_open());
+    system.send_to(&mut driver, ask.id(), BackendEvent::Closed);
+    system.send_to(&mut driver, root, devtools_key());
+    assert!(driver.panes[0].devtools.is_open());
+}

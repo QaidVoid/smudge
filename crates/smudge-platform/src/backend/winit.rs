@@ -13,7 +13,20 @@ use smudge_core::clipboard::Clipboard;
 use smudge_core::clipboard::MemoryClipboard;
 use smudge_core::geometry::Point;
 use smudge_core::input::{ImePurpose, InputEvent};
-use smudge_core::window::{Cursor, WindowCommand, WindowState as Geometry};
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "redox",
+        target_family = "wasm",
+        target_os = "android",
+        target_os = "ios",
+        target_os = "macos"
+    ))
+))]
+use smudge_core::window::SurfaceId;
+#[cfg(not(target_arch = "wasm32"))]
+use smudge_core::window::{Capability, SurfaceError};
+use smudge_core::window::{Cursor, WindowAttributes, WindowCommand, WindowState as Geometry};
 use softbuffer::{Context, SoftBufferError, Surface};
 use web_time::Instant;
 use winit::application::ApplicationHandler;
@@ -32,7 +45,7 @@ use winit::raw_window_handle::{
     target_os = "netbsd",
     target_os = "openbsd"
 ))]
-use winit::window::WindowAttributes;
+use winit::window::WindowAttributes as WinitAttributes;
 use winit::window::{CursorGrabMode, CursorIcon, Fullscreen, ResizeDirection, Window, WindowId};
 
 use super::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, SurfaceRequest, Waker};
@@ -64,7 +77,7 @@ use crate::renderer::RendererChoice;
         target_os = "macos"
     ))
 ))]
-use crate::wayland_data_device::WaylandDataDevice;
+use crate::wayland_data_device::{SurfaceAddress, WaylandDataDevice};
 
 #[cfg(target_arch = "wasm32")]
 mod web;
@@ -79,7 +92,9 @@ struct A11yHandler {
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 impl A11yHandler {
     fn send(&self, generation: usize, event: ReaderEvent) {
-        self.waker.post(PlatformEvent::A11y(generation, event));
+        let readers = Arc::clone(&self.generation);
+        self.waker
+            .post(PlatformEvent::A11y(readers, generation, event));
     }
 }
 
@@ -114,6 +129,14 @@ impl accesskit::DeactivationHandler for A11yHandler {
         );
     }
 }
+
+/// What the windowing library can do.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const CAPABILITIES: &[Capability] = if cfg!(target_os = "windows") {
+    &[Capability::SeveralWindows, Capability::DialogParent]
+} else {
+    &[Capability::SeveralWindows]
+};
 
 /// An app and the event loop it is about to run on.
 pub(crate) struct Prepared {
@@ -171,6 +194,17 @@ impl Prepared {
             driver: None,
             error: None,
             waker: self.waker,
+            #[cfg(all(
+                unix,
+                not(any(
+                    target_os = "redox",
+                    target_family = "wasm",
+                    target_os = "android",
+                    target_os = "ios",
+                    target_os = "macos"
+                ))
+            ))]
+            data_device: None,
             #[cfg(target_arch = "wasm32")]
             canvas: self.canvas,
         };
@@ -190,7 +224,8 @@ impl Prepared {
             match platform.driver {
                 Some(mut driver) => {
                     if let Some(error) = lost {
-                        driver.event(BackendEvent::ConnectionLost(error));
+                        let root = driver.root();
+                        driver.event(root, BackendEvent::ConnectionLost(error));
                     }
                     driver.finish()
                 }
@@ -232,114 +267,30 @@ struct Platform {
     error: Option<PlatformError>,
     /// Posts to the event loop.
     waker: Waker,
+    /// The Wayland data device, for the drags over every window.
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "redox",
+            target_family = "wasm",
+            target_os = "android",
+            target_os = "ios",
+            target_os = "macos"
+        ))
+    ))]
+    data_device: Option<WaylandDataDevice>,
     /// The page's canvas the window draws into, until it opens.
     #[cfg(target_arch = "wasm32")]
     canvas: Option<web_sys::HtmlCanvasElement>,
 }
 
 impl Platform {
-    /// Opens the window, and creates its app and its presentation path.
+    /// Opens the first window, and creates the app and its presentation path.
     fn open(
         &mut self,
         event_loop: &ActiveEventLoop,
         setup: Setup,
     ) -> Result<Driver, PlatformError> {
-        let options = &setup.options.window;
-        let display = event_loop
-            .display_handle()
-            .ok()
-            .map(|handle| handle.as_raw());
-        let wayland = matches!(display, Some(RawDisplayHandle::Wayland(_)));
-        let x11 = matches!(
-            display,
-            Some(RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_))
-        );
-        let position = if wayland || cfg!(target_arch = "wasm32") {
-            None
-        } else {
-            options.position.and_then(|position| {
-                restore_position(
-                    position,
-                    event_loop.available_monitors().map(|monitor| {
-                        (monitor.position(), monitor.size(), monitor.scale_factor())
-                    }),
-                )
-            })
-        };
-        let attributes = Window::default_attributes().with_title(options.title.clone());
-        #[cfg(target_arch = "wasm32")]
-        let page_canvas = self.canvas.take();
-        #[cfg(target_arch = "wasm32")]
-        let sized_by_page = page_canvas.is_some();
-        #[cfg(not(target_arch = "wasm32"))]
-        let sized_by_page = false;
-        let attributes = if sized_by_page {
-            attributes
-        } else {
-            attributes.with_inner_size(LogicalSize::new(
-                f64::from(options.size.width),
-                f64::from(options.size.height),
-            ))
-        };
-        let attributes = attributes
-            .with_decorations(options.decorations)
-            .with_resizable(options.resizable)
-            .with_fullscreen(
-                (options.fullscreen && !cfg!(target_arch = "wasm32"))
-                    .then_some(Fullscreen::Borderless(None)),
-            )
-            .with_maximized(wayland && options.maximized)
-            .with_window_icon(options.icon.as_ref().and_then(window_icon))
-            // The accessibility adapter must be attached before the window is
-            // shown, so the window starts hidden and is shown once the
-            // adapter is attached, or on X11 once the hold on its first
-            // frame ends.
-            .with_visible(false);
-        #[cfg(not(target_os = "macos"))]
-        let attributes = match position {
-            Some(position) => attributes.with_position(position),
-            None => attributes,
-        };
-        let attributes = match options.min_size {
-            Some(size) => attributes.with_min_inner_size(LogicalSize::new(
-                f64::from(size.width),
-                f64::from(size.height),
-            )),
-            None => attributes,
-        };
-        let attributes = match options.max_size {
-            Some(size) => attributes.with_max_inner_size(LogicalSize::new(
-                f64::from(size.width),
-                f64::from(size.height),
-            )),
-            None => attributes,
-        };
-        #[cfg(any(
-            target_os = "linux",
-            target_os = "dragonfly",
-            target_os = "freebsd",
-            target_os = "netbsd",
-            target_os = "openbsd"
-        ))]
-        let attributes = match options.app_id.clone() {
-            Some(app_id) => with_app_name(attributes, app_id),
-            None => attributes,
-        };
-        // A web window draws into a canvas, which the page shows only once it
-        // is part of the document.
-        #[cfg(target_arch = "wasm32")]
-        let attributes = {
-            use winit::platform::web::WindowAttributesExtWebSys;
-            match page_canvas {
-                Some(canvas) => attributes.with_canvas(Some(canvas)),
-                None => attributes.with_append(true),
-            }
-        };
-        let window = Arc::new(
-            event_loop
-                .create_window(attributes)
-                .map_err(|error| BackendError::new("the window could not be created", error))?,
-        );
         #[cfg(all(
             unix,
             not(any(
@@ -350,63 +301,9 @@ impl Platform {
                 target_os = "macos"
             ))
         ))]
-        let first_frame_hold = Some(Instant::now() + FIRST_FRAME_HOLD);
-        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-        let (adapter, reader_generation) = {
-            let generation = Arc::new(AtomicUsize::new(0));
-            let handler = A11yHandler {
-                generation: Arc::clone(&generation),
-                waker: self.waker.clone(),
-            };
-            let adapter = accesskit_winit::Adapter::with_direct_handlers(
-                event_loop,
-                &window,
-                handler.clone(),
-                handler.clone(),
-                handler,
-            );
-            (adapter, generation)
-        };
-        // On macOS the creation attribute positions the content, not the frame.
-        #[cfg(target_os = "macos")]
-        if let Some(point) = options.position.filter(|_| position.is_some()) {
-            window.set_outer_position(winit::dpi::LogicalPosition::new(
-                f64::from(point.x),
-                f64::from(point.y),
-            ));
-        }
-        let mut restore_size = options.size;
-        if let Some(min) = options.min_size {
-            restore_size.width = restore_size.width.max(min.width);
-            restore_size.height = restore_size.height.max(min.height);
-        }
-        if let Some(max) = options.max_size {
-            restore_size.width = restore_size.width.min(max.width);
-            restore_size.height = restore_size.height.min(max.height);
-        }
-        let mut geometry = observe_size(
-            Geometry::default().with_size(restore_size),
-            window.inner_size().into(),
-            window.scale_factor() as f32,
-            window.is_maximized(),
-        );
-        let maximize = options.maximized && !wayland && !cfg!(target_arch = "wasm32");
-        // Attach accessibility before maximizing on Windows, where the
-        // maximize call can itself show the window. X11 maximizes only a
-        // mapped window, and shows the window once it is known whether its
-        // first frame is held.
-        if maximize && !x11 {
-            window.set_maximized(true);
-        }
-        if !x11 {
-            window.set_visible(true);
-        }
-        geometry.maximized = window.is_maximized();
-        let scale = window.scale_factor() as f32;
-        let physical = window.inner_size();
-        geometry.position = window_position(&window, scale);
-        let window = WinitWindow {
-            #[cfg(all(
+        let hold = Some(Instant::now() + FIRST_FRAME_HOLD);
+        #[cfg_attr(
+            not(all(
                 unix,
                 not(any(
                     target_os = "redox",
@@ -415,35 +312,14 @@ impl Platform {
                     target_os = "ios",
                     target_os = "macos"
                 ))
-            ))]
-            data_device: None,
-            #[cfg(target_arch = "wasm32")]
-            browser_clipboard: crate::web_clipboard::BrowserClipboard::default(),
-            #[cfg(target_arch = "wasm32")]
-            _appearance_listeners: Vec::new(),
-            #[cfg(all(
-                unix,
-                not(any(
-                    target_os = "redox",
-                    target_family = "wasm",
-                    target_os = "android",
-                    target_os = "ios",
-                    target_os = "macos"
-                ))
-            ))]
-            show_after_hold: x11.then_some(maximize),
-            translator: EventTranslator::new().with_touch_echo(x11),
+            )),
+            expect(unused_mut, reason = "only a Wayland window has a data device")
+        )]
+        let (mut window, surface) = open_window(
+            event_loop,
+            &setup.options.window,
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-            adapter,
-            #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-            reader_generation,
-            window,
-        };
-        let surface = SurfaceInfo {
-            size: physical.into(),
-            scale,
-            geometry,
-            ime_off_for_passwords: ime_off_for_passwords(event_loop),
+            &self.waker,
             #[cfg(all(
                 unix,
                 not(any(
@@ -454,8 +330,30 @@ impl Platform {
                     target_os = "macos"
                 ))
             ))]
-            first_frame_hold,
-        };
+            hold,
+            #[cfg(target_os = "windows")]
+            None,
+            #[cfg(target_arch = "wasm32")]
+            self.canvas.take(),
+        )?;
+        #[cfg(all(
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        ))]
+        {
+            let waker = self.waker.clone();
+            let display = event_loop.owned_display_handle();
+            self.data_device = WaylandDataDevice::open(display, move || {
+                waker.post(PlatformEvent::WaylandDataDevice);
+            });
+            window.data_device = self.data_device.clone();
+        }
         Driver::open(
             setup,
             Backend::Winit(window),
@@ -463,11 +361,332 @@ impl Platform {
             Some(surface),
         )
     }
+
+    /// Opens the windows the app asked for, and ends the event loop once the
+    /// run is over.
+    fn follow(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(driver) = self.driver.as_mut() else {
+            return;
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        while let Some(wanted) = driver.take_wanted() {
+            let opened = open_window(
+                event_loop,
+                &wanted.attributes,
+                #[cfg(feature = "a11y")]
+                &self.waker,
+                #[cfg(all(
+                    unix,
+                    not(any(
+                        target_os = "redox",
+                        target_family = "wasm",
+                        target_os = "android",
+                        target_os = "ios",
+                        target_os = "macos"
+                    ))
+                ))]
+                driver.hold(),
+                #[cfg(target_os = "windows")]
+                driver
+                    .pane(wanted.parent)
+                    .and_then(|pane| owner_window(&pane.backend.winit().window)),
+            );
+            match opened {
+                Ok((window, surface)) => {
+                    driver.opened(wanted, Backend::Winit(window), surface);
+                }
+                Err(error) => driver.refused(wanted.surface, SurfaceError::Refused, &error),
+            }
+        }
+        if driver.closing() {
+            event_loop.exit();
+        }
+    }
+}
+
+/// Opens a window with the attributes `options`.
+///
+/// Its first frame waits until `hold` for the desktop's first appearance
+/// report. On Windows a dialog stays above its `owner`, and on the web the
+/// window draws into the page's `page_canvas` when there is one.
+fn open_window(
+    event_loop: &ActiveEventLoop,
+    options: &WindowAttributes,
+    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))] waker: &Waker,
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "redox",
+            target_family = "wasm",
+            target_os = "android",
+            target_os = "ios",
+            target_os = "macos"
+        ))
+    ))]
+    hold: Option<Instant>,
+    #[cfg(target_os = "windows")] owner: Option<isize>,
+    #[cfg(target_arch = "wasm32")] page_canvas: Option<web_sys::HtmlCanvasElement>,
+) -> Result<(WinitWindow, SurfaceInfo), PlatformError> {
+    let display = event_loop
+        .display_handle()
+        .ok()
+        .map(|handle| handle.as_raw());
+    let wayland = matches!(display, Some(RawDisplayHandle::Wayland(_)));
+    let x11 = matches!(
+        display,
+        Some(RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_))
+    );
+    let position = if wayland || cfg!(target_arch = "wasm32") {
+        None
+    } else {
+        options.position.and_then(|position| {
+            restore_position(
+                position,
+                event_loop
+                    .available_monitors()
+                    .map(|monitor| (monitor.position(), monitor.size(), monitor.scale_factor())),
+            )
+        })
+    };
+    let attributes = Window::default_attributes().with_title(options.title.clone());
+    #[cfg(target_arch = "wasm32")]
+    let sized_by_page = page_canvas.is_some();
+    #[cfg(not(target_arch = "wasm32"))]
+    let sized_by_page = false;
+    let attributes = if sized_by_page {
+        attributes
+    } else {
+        attributes.with_inner_size(LogicalSize::new(
+            f64::from(options.size.width),
+            f64::from(options.size.height),
+        ))
+    };
+    let attributes = attributes
+        .with_decorations(options.decorations)
+        .with_resizable(options.resizable)
+        .with_fullscreen(
+            (options.fullscreen && !cfg!(target_arch = "wasm32"))
+                .then_some(Fullscreen::Borderless(None)),
+        )
+        .with_maximized(wayland && options.maximized)
+        .with_window_icon(options.icon.as_ref().and_then(window_icon))
+        // The accessibility adapter must be attached before the window is
+        // shown, so the window starts hidden and is shown once the
+        // adapter is attached, or on X11 once the hold on its first
+        // frame ends.
+        .with_visible(false);
+    #[cfg(not(target_os = "macos"))]
+    let attributes = match position {
+        Some(position) => attributes.with_position(position),
+        None => attributes,
+    };
+    let attributes = match options.min_size {
+        Some(size) => attributes.with_min_inner_size(LogicalSize::new(
+            f64::from(size.width),
+            f64::from(size.height),
+        )),
+        None => attributes,
+    };
+    let attributes = match options.max_size {
+        Some(size) => attributes.with_max_inner_size(LogicalSize::new(
+            f64::from(size.width),
+            f64::from(size.height),
+        )),
+        None => attributes,
+    };
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd"
+    ))]
+    let attributes = {
+        use smudge_core::window::{SurfaceRole, ToplevelKind};
+        use winit::platform::x11::{WindowAttributesExtX11 as _, WindowType};
+        match options.role {
+            SurfaceRole::Toplevel(ToplevelKind::Dialog { .. }) => {
+                attributes.with_x11_window_type(vec![WindowType::Dialog])
+            }
+            SurfaceRole::Toplevel(ToplevelKind::Utility) => {
+                attributes.with_x11_window_type(vec![WindowType::Utility])
+            }
+            _ => attributes,
+        }
+    };
+    #[cfg(target_os = "windows")]
+    let attributes = {
+        use smudge_core::window::{SurfaceRole, ToplevelKind};
+        use winit::platform::windows::WindowAttributesExtWindows as _;
+        match (options.role, owner) {
+            (SurfaceRole::Toplevel(ToplevelKind::Dialog { .. }), Some(owner)) => {
+                attributes.with_owner_window(owner)
+            }
+            _ => attributes,
+        }
+    };
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd"
+    ))]
+    let attributes = match options.app_id.clone() {
+        Some(app_id) => with_app_name(attributes, app_id),
+        None => attributes,
+    };
+    // A web window draws into a canvas, which the page shows only once it
+    // is part of the document.
+    #[cfg(target_arch = "wasm32")]
+    let attributes = {
+        use winit::platform::web::WindowAttributesExtWebSys;
+        match page_canvas {
+            Some(canvas) => attributes.with_canvas(Some(canvas)),
+            None => attributes.with_append(true),
+        }
+    };
+    let window = Arc::new(
+        event_loop
+            .create_window(attributes)
+            .map_err(|error| BackendError::new("the window could not be created", error))?,
+    );
+    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+    let (adapter, reader_generation) = {
+        let generation = Arc::new(AtomicUsize::new(0));
+        let handler = A11yHandler {
+            generation: Arc::clone(&generation),
+            waker: waker.clone(),
+        };
+        let adapter = accesskit_winit::Adapter::with_direct_handlers(
+            event_loop,
+            &window,
+            handler.clone(),
+            handler.clone(),
+            handler,
+        );
+        (adapter, generation)
+    };
+    // On macOS the creation attribute positions the content, not the frame.
+    #[cfg(target_os = "macos")]
+    if let Some(point) = options.position.filter(|_| position.is_some()) {
+        window.set_outer_position(winit::dpi::LogicalPosition::new(
+            f64::from(point.x),
+            f64::from(point.y),
+        ));
+    }
+    let mut restore_size = options.size;
+    if let Some(min) = options.min_size {
+        restore_size.width = restore_size.width.max(min.width);
+        restore_size.height = restore_size.height.max(min.height);
+    }
+    if let Some(max) = options.max_size {
+        restore_size.width = restore_size.width.min(max.width);
+        restore_size.height = restore_size.height.min(max.height);
+    }
+    let mut geometry = observe_size(
+        Geometry::default().with_size(restore_size),
+        window.inner_size().into(),
+        window.scale_factor() as f32,
+        window.is_maximized(),
+    );
+    let maximize = options.maximized && !wayland && !cfg!(target_arch = "wasm32");
+    // Attach accessibility before maximizing on Windows, where the
+    // maximize call can itself show the window. X11 maximizes only a
+    // mapped window, and shows the window once it is known whether its
+    // first frame is held.
+    if maximize && !x11 {
+        window.set_maximized(true);
+    }
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "redox",
+            target_family = "wasm",
+            target_os = "android",
+            target_os = "ios",
+            target_os = "macos"
+        ))
+    ))]
+    let held = hold.is_some();
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "redox",
+            target_family = "wasm",
+            target_os = "android",
+            target_os = "ios",
+            target_os = "macos"
+        ))
+    ))]
+    if x11 && !held {
+        show_x11(&window, maximize);
+    }
+    if !x11 {
+        window.set_visible(true);
+    }
+    geometry.maximized = window.is_maximized();
+    let scale = window.scale_factor() as f32;
+    let physical = window.inner_size();
+    geometry.position = window_position(&window, scale);
+    let window = WinitWindow {
+        #[cfg(all(
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        ))]
+        data_device: None,
+        #[cfg(target_arch = "wasm32")]
+        browser_clipboard: crate::web_clipboard::BrowserClipboard::default(),
+        #[cfg(target_arch = "wasm32")]
+        _appearance_listeners: Vec::new(),
+        #[cfg(all(
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        ))]
+        show_after_hold: (x11 && held).then_some(maximize),
+        translator: EventTranslator::new().with_touch_echo(x11),
+        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+        adapter,
+        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+        reader_generation,
+        window,
+    };
+    let surface = SurfaceInfo {
+        size: physical.into(),
+        scale,
+        geometry,
+        ime_off_for_passwords: ime_off_for_passwords(event_loop),
+        #[cfg(all(
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        ))]
+        first_frame_hold: hold,
+    };
+    Ok((window, surface))
 }
 
 /// A window of the windowing library and what belongs to it alone.
 pub(crate) struct WinitWindow {
-    /// The window's core Wayland data device for drags and selection.
+    /// The core Wayland data device the app's clipboard uses, which the first
+    /// window hands over.
     #[cfg(all(
         unix,
         not(any(
@@ -544,6 +763,7 @@ impl WinitWindow {
             SurfaceRequest::Command(WindowCommand::ToggleMaximize) => {
                 window.set_maximized(!window.is_maximized());
             }
+            SurfaceRequest::Command(WindowCommand::Focus) => window.focus_window(),
             SurfaceRequest::Command(_) => return false,
             SurfaceRequest::Cursor(cursor) => window.set_cursor(cursor_icon(cursor)),
             SurfaceRequest::CursorVisible(visible) => window.set_cursor_visible(visible),
@@ -584,27 +804,30 @@ impl WinitWindow {
         })
     }
 
+    /// Returns the address of the window's Wayland surface, if it has one.
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "redox",
+            target_family = "wasm",
+            target_os = "android",
+            target_os = "ios",
+            target_os = "macos"
+        ))
+    ))]
+    pub(super) fn wayland_surface(&self) -> Option<SurfaceAddress> {
+        match self.window.window_handle().ok()?.as_raw() {
+            winit::raw_window_handle::RawWindowHandle::Wayland(handle) => {
+                Some(handle.surface.as_ptr() as SurfaceAddress)
+            }
+            _ => None,
+        }
+    }
+
     /// Opens the system's clipboard, or one in memory when there is none.
-    pub(super) fn clipboard(&mut self, waker: &Waker) -> Box<dyn Clipboard> {
-        let _ = waker;
+    pub(super) fn clipboard(&self) -> Box<dyn Clipboard> {
         #[cfg(target_arch = "wasm32")]
         return Box::new(self.browser_clipboard.clone());
-        #[cfg(all(
-            unix,
-            not(any(
-                target_os = "redox",
-                target_family = "wasm",
-                target_os = "android",
-                target_os = "ios",
-                target_os = "macos"
-            ))
-        ))]
-        {
-            let waker = waker.clone();
-            self.data_device = WaylandDataDevice::open(&self.window, move || {
-                waker.post(PlatformEvent::WaylandDataDevice);
-            });
-        }
         #[cfg(not(target_arch = "wasm32"))]
         crate::clipboard::open(|| {
             #[cfg(all(
@@ -668,7 +891,10 @@ impl ApplicationHandler<PlatformEvent> for Platform {
             return;
         };
         match self.open(event_loop, setup) {
-            Ok(driver) => self.driver = Some(driver),
+            Ok(driver) => {
+                self.driver = Some(driver);
+                self.follow(event_loop);
+            }
             Err(error) => {
                 self.error = Some(error);
                 event_loop.exit();
@@ -685,17 +911,25 @@ impl ApplicationHandler<PlatformEvent> for Platform {
             return;
         };
         driver.service(event);
-        exit_when_closing(event_loop, driver);
+        self.follow(event_loop);
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let Some(driver) = self.driver.as_mut() else {
             return;
         };
-        let scale = driver.scale();
-        let drops_composition = driver.drops_composition();
-        let spare = std::mem::take(&mut driver.pane.spare_inputs);
-        let backend = driver.pane.backend.winit();
+        let Some(pane) = driver
+            .panes
+            .iter_mut()
+            .find(|pane| pane.backend.is_winit(id))
+        else {
+            return;
+        };
+        let surface = pane.id;
+        let scale = pane.scale;
+        let drops_composition = pane.drops_composition();
+        let spare = std::mem::take(&mut pane.spare_inputs);
+        let backend = pane.backend.winit();
         backend.translator.recycle(spare);
         // The accessibility adapter sees every event before the app does,
         // because it reacts to moves, resizes and focus changes itself.
@@ -703,7 +937,7 @@ impl ApplicationHandler<PlatformEvent> for Platform {
         backend.adapter.process_event(&backend.window, &event);
         let window = &backend.window;
         let event = match event {
-            WindowEvent::CloseRequested => BackendEvent::Closed,
+            WindowEvent::CloseRequested | WindowEvent::Destroyed => BackendEvent::Closed,
             WindowEvent::Resized(physical) => BackendEvent::Configured {
                 size: physical.into(),
                 scale: window.scale_factor() as f32,
@@ -730,14 +964,14 @@ impl ApplicationHandler<PlatformEvent> for Platform {
             #[cfg(any(target_os = "macos", target_os = "windows", target_arch = "wasm32"))]
             WindowEvent::ThemeChanged(theme) => BackendEvent::ColorScheme(color_scheme(theme)),
             WindowEvent::Ime(Ime::Preedit(..) | Ime::Commit(_)) if drops_composition => {
-                driver.settle();
-                exit_when_closing(event_loop, driver);
+                driver.settle(surface);
+                self.follow(event_loop);
                 return;
             }
             other => BackendEvent::Input(backend.translator.window_event(&other, scale)),
         };
-        driver.event(event);
-        exit_when_closing(event_loop, driver);
+        driver.event(surface, event);
+        self.follow(event_loop);
     }
 
     /// Hands the pointer's raw motion to the app while a node of it holds
@@ -751,15 +985,16 @@ impl ApplicationHandler<PlatformEvent> for Platform {
     ) {
         if let Some(driver) = self.driver.as_mut()
             && let DeviceEvent::MouseMotion { delta: (x, y) } = event
-            && driver.pointer_locked()
+            && let Some(surface) = driver.pointer_lock()
         {
-            driver.input(InputEvent::PointerMotion {
-                delta: Point {
+            driver.on(surface, |pane, app| {
+                let delta = Point {
                     x: x as f32,
                     y: y as f32,
-                },
+                };
+                pane.input(app, InputEvent::PointerMotion { delta });
+                pane.update_cursor(app);
             });
-            driver.update_cursor();
         }
     }
 
@@ -770,9 +1005,11 @@ impl ApplicationHandler<PlatformEvent> for Platform {
         // The end of an event batch is when a run of per-file events with
         // nothing between them is complete and reports, and when no finger
         // follows a cursor move any more.
-        if let Some(input) = driver.pane.backend.winit().translator.flush() {
-            driver.input(input);
-        }
+        driver.each(|pane, app| {
+            if let Some(input) = pane.backend.winit().translator.flush() {
+                pane.input(app, input);
+            }
+        });
         #[cfg(all(
             unix,
             not(any(
@@ -783,23 +1020,50 @@ impl ApplicationHandler<PlatformEvent> for Platform {
                 target_os = "macos"
             ))
         ))]
-        if let Some(device) = driver.pane.backend.winit().data_device.as_ref() {
-            for input in device.poll(|| driver.app.wants_file_hover()) {
-                driver.input(input);
+        if let Some(device) = &self.data_device {
+            let inputs = device.poll(|address| {
+                let surface = window_at(driver, address);
+                let wants =
+                    surface.and_then(|surface| driver.on(surface, |_, app| app.wants_file_hover()));
+                (surface, wants == Some(true))
+            });
+            for (surface, input) in inputs {
+                driver.on(surface, |pane, app| pane.input(app, input));
             }
         }
         event_loop.set_control_flow(match driver.turn() {
             Some(at) => ControlFlow::WaitUntil(at),
             None => ControlFlow::Wait,
         });
-        exit_when_closing(event_loop, driver);
+        self.follow(event_loop);
     }
 }
 
-/// Ends the event loop once the run is over.
-fn exit_when_closing(event_loop: &ActiveEventLoop, driver: &Driver) {
-    if driver.closing() {
-        event_loop.exit();
+/// Returns the surface whose window is at `address` on the Wayland
+/// connection.
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "redox",
+        target_family = "wasm",
+        target_os = "android",
+        target_os = "ios",
+        target_os = "macos"
+    ))
+))]
+fn window_at(driver: &Driver, address: SurfaceAddress) -> Option<SurfaceId> {
+    let mut panes = driver.panes.iter();
+    panes
+        .find(|pane| pane.backend.wayland_surface() == Some(address))
+        .map(|pane| pane.id)
+}
+
+/// Returns the native handle of `window`, for the dialogs it owns.
+#[cfg(target_os = "windows")]
+fn owner_window(window: &Window) -> Option<isize> {
+    match window.window_handle().ok()?.as_raw() {
+        winit::raw_window_handle::RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+        _ => None,
     }
 }
 
@@ -1210,7 +1474,7 @@ fn resize_direction(edge: smudge_core::window::ResizeEdge) -> ResizeDirection {
     target_os = "netbsd",
     target_os = "openbsd"
 ))]
-fn with_app_name(attributes: WindowAttributes, app_id: String) -> WindowAttributes {
+fn with_app_name(attributes: WinitAttributes, app_id: String) -> WinitAttributes {
     let attributes = {
         use winit::platform::wayland::WindowAttributesExtWayland as _;
         attributes.with_name(app_id.clone(), app_id.clone())

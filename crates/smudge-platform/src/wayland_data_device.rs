@@ -20,10 +20,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use smudge_core::clipboard::Clipboard;
 use smudge_core::dropped_file::DroppedFile;
 use smudge_core::geometry::Point;
 use smudge_core::input::InputEvent;
+use smudge_core::window::SurfaceId;
 use wayland_client::backend::{Backend, WaylandError};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{
@@ -33,8 +35,7 @@ use wayland_client::protocol::{
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, event_created_child,
 };
-use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
-use winit::window::Window;
+use winit::event_loop::OwnedDisplayHandle;
 
 use crate::clipboard::{
     BestMime, READ_LIMIT as TEXT_LIMIT, READ_TIMEOUT as TEXT_TIMEOUT, TEXT_MIMES, decode,
@@ -68,22 +69,27 @@ const MANAGER_VERSION: u32 = 3;
 /// The latest seat version we need, with release for the seat and its inputs.
 const SEAT_VERSION: u32 = 5;
 
-/// A Wayland window's data-device client. Nothing is bound on other displays.
+/// Names a surface of this client as its native window handle does, by the
+/// address of its protocol object. Zero names none.
+pub(crate) type SurfaceAddress = usize;
+
+/// The app's data-device client. Nothing is bound on other displays.
+#[derive(Clone)]
 pub(crate) struct WaylandDataDevice(Rc<RefCell<Client>>);
 
 impl WaylandDataDevice {
-    /// Opens the window's device client when the display offers a manager.
+    /// Opens the device client when the display offers a manager.
     pub(crate) fn open(
-        window: &Arc<Window>,
+        display: OwnedDisplayHandle,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Option<Self> {
-        let RawDisplayHandle::Wayland(handle) = window.display_handle().ok()?.as_raw() else {
+        let RawDisplayHandle::Wayland(handle) = display.display_handle().ok()?.as_raw() else {
             return None;
         };
-        let display = handle.display.as_ptr();
-        // SAFETY: Client holds the window until after the reader and all protocol
+        let foreign = handle.display.as_ptr();
+        // SAFETY: Client holds the display until after the reader and all protocol
         // objects are dropped. The foreign backend does not close winit's display.
-        let backend = unsafe { Backend::from_foreign_display(display.cast()) };
+        let backend = unsafe { Backend::from_foreign_display(foreign.cast()) };
         let connection = Connection::from_backend(backend);
         let (globals, queue) = registry_queue_init::<State>(&connection).ok()?;
         let handle = queue.handle();
@@ -119,31 +125,43 @@ impl WaylandDataDevice {
             state,
             stop,
             reader: Some(reader),
-            _window: Arc::clone(window),
+            _display: display,
         }))))
     }
 
-    /// The optional core clipboard route; the window continues to own the client.
+    /// The optional core clipboard route; the event loop continues to own the
+    /// client.
     pub(crate) fn clipboard(&self) -> Box<dyn Clipboard> {
         Box::new(CoreClipboard(Rc::downgrade(&self.0)))
     }
 
-    /// Dispatches pending protocol events and consumes the window's drag events.
-    pub(crate) fn poll(&self, wants_hover: impl FnMut() -> bool) -> Vec<InputEvent> {
+    /// Dispatches pending protocol events and consumes the drag events, each
+    /// with the surface it is for.
+    ///
+    /// `target` names the surface at an address a drag enters and tells
+    /// whether it wants the files before the drop. The answer holds for the
+    /// whole drag, because a later window can get the address of a closed one.
+    pub(crate) fn poll(
+        &self,
+        target: impl FnMut(SurfaceAddress) -> (Option<SurfaceId>, bool),
+    ) -> Vec<(SurfaceId, InputEvent)> {
         let mut client = self.0.borrow_mut();
         client.dispatch();
         let Client {
             state, connection, ..
         } = &mut *client;
         state.settle_copies();
-        state.dispatch_drags(wants_hover);
+        state.dispatch_drags(target);
         state.finish_transfers();
         let _ = connection.flush();
-        std::mem::take(&mut state.events)
+        let events = state.events.drain(..);
+        events
+            .filter_map(|(surface, event)| Some((surface?, event)))
+            .collect()
     }
 }
 
-/// Owns the queue and its reader while the window lives.
+/// Owns the queue and its reader while the event loop lives.
 struct Client {
     /// Shares the connection the windowing library owns.
     connection: Connection,
@@ -156,7 +174,7 @@ struct Client {
     /// Joined before releasing the protocol objects or the display.
     reader: Option<JoinHandle<()>>,
     /// Last field: owns the foreign display until the other fields are dropped.
-    _window: Arc<Window>,
+    _display: OwnedDisplayHandle,
 }
 
 impl Client {
@@ -344,8 +362,11 @@ struct State {
     hover_seat: Option<u32>,
     /// Seats that still have a file drag, least recent pointer activity first.
     hover_order: Vec<u32>,
-    /// Drag input for the window to dispatch outside the queue borrow.
-    events: Vec<InputEvent>,
+    /// The surface that shows the hover.
+    hover_surface: Option<SurfaceId>,
+    /// Drag input for the windows to dispatch outside the queue borrow. What
+    /// names no surface was over none of the app's windows.
+    events: Vec<(Option<SurfaceId>, InputEvent)>,
 }
 
 impl State {
@@ -502,15 +523,15 @@ impl State {
     }
 
     /// Handles queued drags. Starting a receive just hands off a pipe.
-    fn dispatch_drags(&mut self, wants_hover: impl FnMut() -> bool) {
-        self.dispatch_drag_events(wants_hover, request_files);
+    fn dispatch_drags(&mut self, target: impl FnMut(SurfaceAddress) -> (Option<SurfaceId>, bool)) {
+        self.dispatch_drag_events(target, request_files);
     }
 
     /// Keeps protocol receive separate from state so headless fixtures can
     /// supply private pipes without a compositor.
     fn dispatch_drag_events(
         &mut self,
-        mut wants_hover: impl FnMut() -> bool,
+        mut target: impl FnMut(SurfaceAddress) -> (Option<SurfaceId>, bool),
         mut request: impl FnMut(
             &mut Transfers,
             &wl_data_offer::WlDataOffer,
@@ -530,7 +551,7 @@ impl State {
             let mut events = Vec::new();
             let dropping = seat.drag.event(
                 event,
-                &mut wants_hover,
+                &mut target,
                 self.transfers.as_mut(),
                 &mut request,
                 &mut events,
@@ -541,11 +562,13 @@ impl State {
                     Dropping {
                         seat: name,
                         offer,
+                        surface: seat.drag.surface,
                         position: seat.drag.position,
                     },
                 );
             }
-            self.publish_drag_events(name, events);
+            let surface = seat.drag.surface;
+            self.publish_drag_events(name, surface, events);
         }
     }
 
@@ -593,7 +616,7 @@ impl State {
                     .and_then(|seat| seat.drag.hover())
                     .is_none()
             {
-                self.publish_drag_events(drop.seat, vec![event]);
+                self.publish_drag_events(drop.seat, drop.surface, vec![event]);
             }
             return;
         }
@@ -609,7 +632,8 @@ impl State {
                     && self.hover_seat == Some(name)
                     && let Some(hover) = seat.drag.hover()
                 {
-                    self.events.push(hover);
+                    let surface = seat.drag.surface;
+                    self.publish(surface, hover);
                 }
                 return;
             }
@@ -617,7 +641,12 @@ impl State {
     }
 
     /// Reconciles the app's one hover with per-seat drag termination.
-    fn publish_drag_events(&mut self, name: u32, events: Vec<InputEvent>) {
+    fn publish_drag_events(
+        &mut self,
+        name: u32,
+        surface: Option<SurfaceId>,
+        events: Vec<InputEvent>,
+    ) {
         for event in events {
             match event {
                 InputEvent::FileHovered { .. } => {
@@ -642,7 +671,7 @@ impl State {
                 }
                 _ => {}
             }
-            self.events.push(event);
+            self.publish(surface, event);
         }
         self.restore_hover();
     }
@@ -652,8 +681,24 @@ impl State {
         self.hover_order.retain(|&seat| seat != name);
         if self.hover_seat == Some(name) {
             self.hover_seat = None;
-            self.events.push(InputEvent::FileHoverCancelled);
+            self.cancel_hover();
         }
+    }
+
+    /// Hands a hover or a drop to `surface`, and ends the hover another one
+    /// shows.
+    fn publish(&mut self, surface: Option<SurfaceId>, event: InputEvent) {
+        if self.hover_surface.is_some() && self.hover_surface != surface {
+            self.cancel_hover();
+        }
+        self.hover_surface = surface.filter(|_| matches!(event, InputEvent::FileHovered { .. }));
+        self.events.push((surface, event));
+    }
+
+    /// Ends the hover on the surface that shows it.
+    fn cancel_hover(&mut self) {
+        let surface = self.hover_surface.take();
+        self.events.push((surface, InputEvent::FileHoverCancelled));
     }
 
     /// Republishes a surviving drag when the app's one hover was cleared.
@@ -662,9 +707,13 @@ impl State {
             return;
         }
         while let Some(&name) = self.hover_order.last() {
-            if let Some(hover) = self.seats.get(&name).and_then(|seat| seat.drag.hover()) {
+            let hover = self
+                .seats
+                .get(&name)
+                .and_then(|seat| Some((seat.drag.surface, seat.drag.hover()?)));
+            if let Some((surface, hover)) = hover {
                 self.hover_seat = Some(name);
-                self.events.push(hover);
+                self.publish(surface, hover);
                 return;
             }
             self.hover_order.pop();
@@ -1190,6 +1239,8 @@ impl DragOffer {
 
 /// A drop awaiting its file list after its seat's live drag was detached.
 struct Dropping {
+    /// The surface the drop is for, which may have closed since.
+    surface: Option<SurfaceId>,
     /// The seat the drop came from.
     seat: u32,
     /// The offer is held through the final receive and finish request.
@@ -1201,6 +1252,8 @@ struct Dropping {
 /// The drag and pointer position on one seat.
 #[derive(Default)]
 struct DragState {
+    /// The surface the drag last entered.
+    surface: Option<SurfaceId>,
     /// The drag offer over the window, if any.
     offer: Option<DragOffer>,
     /// The pointer position in the window.
@@ -1225,7 +1278,7 @@ impl DragState {
     fn enter(
         &mut self,
         mut drag: DragOffer,
-        wants_hover: impl FnOnce() -> bool,
+        wants_hover: bool,
         mut transfers: Option<&mut Transfers>,
         request: &mut impl FnMut(
             &mut Transfers,
@@ -1243,7 +1296,7 @@ impl DragState {
                     wl_data_device_manager::DndAction::Copy,
                 );
             }
-            if wants_hover()
+            if wants_hover
                 && let Some(id) = transfers
                     .as_mut()
                     .and_then(|link| request(link, &drag.offer, None))
@@ -1270,7 +1323,7 @@ impl DragState {
     fn event(
         &mut self,
         event: wl_data_device::Event,
-        wants_hover: &mut impl FnMut() -> bool,
+        target: &mut impl FnMut(SurfaceAddress) -> (Option<SurfaceId>, bool),
         transfers: Option<&mut Transfers>,
         request: &mut impl FnMut(
             &mut Transfers,
@@ -1281,8 +1334,14 @@ impl DragState {
     ) -> Option<(ReadId, wl_data_offer::WlDataOffer)> {
         match event {
             wl_data_device::Event::Enter {
-                serial, x, y, id, ..
+                serial,
+                surface,
+                x,
+                y,
+                id,
             } => {
+                let (surface, wants_hover) = target(surface.id().as_ptr() as SurfaceAddress);
+                self.surface = surface;
                 self.position = Point {
                     x: x as f32,
                     y: y as f32,

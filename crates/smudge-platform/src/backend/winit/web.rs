@@ -34,16 +34,19 @@ fn finish_dispatch(driver: &mut Driver, nested: &Nested, waker: &Waker, mut upda
             break;
         };
         update_ime |= matches!(event, WindowEvent::Focused(_));
-        let scale = driver.scale();
-        let translator = &mut driver.pane.backend.winit().translator;
-        for input in translator.window_event(&event, scale) {
-            driver.dispatch(input);
+        driver.on(driver.root(), |pane, app| {
+            let translator = &mut pane.backend.winit().translator;
+            for input in translator.window_event(&event, pane.scale) {
+                pane.dispatch(app, input);
+            }
+        });
+    }
+    driver.on(driver.root(), |pane, app| {
+        pane.redraw_if_needed(app);
+        if update_ime {
+            pane.update_ime(app, false);
         }
-    }
-    driver.redraw_if_needed();
-    if update_ime {
-        driver.update_ime(false);
-    }
+    });
     waker.wake();
 }
 
@@ -70,7 +73,10 @@ impl ApplicationHandler<PlatformEvent> for WebPlatform {
         let Some(driver) = platform.driver.as_mut() else {
             return;
         };
-        let backend = driver.pane.backend.winit();
+        let Some(pane) = driver.pane(driver.root()) else {
+            return;
+        };
+        let backend = pane.backend.winit();
         let Some(canvas) = backend.window.canvas() else {
             return;
         };
@@ -87,12 +93,14 @@ impl ApplicationHandler<PlatformEvent> for WebPlatform {
                     return;
                 };
                 if let Some(driver) = platform.driver.as_mut() {
-                    driver.dispatch(InputEvent::Clipboard(action));
+                    driver.on(driver.root(), |pane, app| {
+                        pane.dispatch(app, InputEvent::Clipboard(action));
+                    });
                     finish_dispatch(driver, &nested, &waker, true);
                 }
             }) {
                 #[cfg(feature = "_devtools")]
-                driver.set_devtools_clipboard(Box::new(clipboard.clone()));
+                pane.devtools.app.set_clipboard(Box::new(clipboard.clone()));
                 self.clipboard_listeners = listeners;
             }
         }
@@ -118,7 +126,7 @@ impl ApplicationHandler<PlatformEvent> for WebPlatform {
                         },
                         FileDrag::Leave => InputEvent::FileHoverCancelled,
                     };
-                    driver.dispatch(input);
+                    driver.on(driver.root(), |pane, app| pane.dispatch(app, input));
                     finish_dispatch(driver, &nested, &waker, false);
                 }
             }) {

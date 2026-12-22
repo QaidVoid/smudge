@@ -142,7 +142,7 @@ mod window;
 pub use error::{BackendError, PlatformError};
 pub use present::{PresentStats, PresentStatsHandle, RasterCoverage};
 pub use renderer::{RENDERER_ENVIRONMENT, RendererChoice};
-pub use window::{ClientFrame, EventHook, FrameHook, WindowOptions};
+pub use window::{ClientFrame, EventHook, FrameHook, RunUntil, WindowOptions};
 #[cfg(not(target_os = "android"))]
 pub use window::{run, run_view, run_view_with, run_with, run_with_frame_script};
 

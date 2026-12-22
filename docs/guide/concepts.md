@@ -11,7 +11,7 @@
 | Calls for a repaint after each change | Writes a signal. The frame follows on its own and repaints only what the write reached. |
 | Receives a painter on every container, every frame | Offers the `canvas` element for a drawing that reruns on a change, and the `Widget` trait for a new kind of widget. |
 | Takes an id per widget so its memory survives the frame | Needs none. A mounted widget keeps its own state, and list rows are keyed by their item. |
-| Reaches for a scroll area, a grid, a popup or a second window | Provides each as an element of the same tree: `scroll`, `grid`, `overlay` and `modal`, inside one window per application. |
+| Reaches for a scroll area, a grid, a popup or a second window | Provides `scroll`, `grid`, `overlay` and `modal` as elements of the same tree, and `commands::open` for a window of its own that shares the app's signals. |
 
 The sections after the table take each row in turn.
 
@@ -276,7 +276,7 @@ let delete = column()
     }));
 ```
 
-The application opens one window, and everything above lives inside it. `run_with` takes window options, a build closure and an app configuration closure. It runs the interface in that window until it closes. There is no second surface to create and no per-window loop to feed, and a floating panel of the kind a second window used to hold docks into the window instead, as [Docking](/guide/docking) shows:
+The application starts with one window, and everything above lives inside it. `run_with` takes window options, a build closure and an app configuration closure. It runs the interface in that window until it closes. There is no per-window loop to feed. A floating panel can dock into the window, as [Docking](/guide/docking) shows, and a handler can [open more windows](/guide/rendering#opening-more-windows):
 
 ```rust
 fn main() -> Result<(), PlatformError> {

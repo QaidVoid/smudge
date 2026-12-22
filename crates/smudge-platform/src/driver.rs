@@ -3,14 +3,22 @@
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
 use std::ops::ControlFlow as ScriptFlow;
+#[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+use smudge_core::app::RepaintMode;
 use smudge_core::app::{App, AppConfig, FrameStats};
+#[cfg(not(target_arch = "wasm32"))]
+use smudge_core::diagnostics::warn;
 use smudge_core::element::IntoElement;
 use smudge_core::geometry::Size;
 use smudge_core::input::InputEvent;
 use smudge_core::theme::ColorValue;
-use smudge_core::window::WindowState as Geometry;
+#[cfg(not(target_arch = "wasm32"))]
+use smudge_core::window::{SurfaceError, SurfaceState, WindowChange};
+use smudge_core::window::{SurfaceId, WindowAttributes, WindowCommand, WindowState as Geometry};
 use web_time::Instant;
 
 use crate::backend::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, Waker};
@@ -21,10 +29,13 @@ use crate::present::{Attempt, PresentStats, PresentedFrame};
 use crate::renderer::RendererChoice;
 #[cfg(target_arch = "wasm32")]
 use crate::web_appearance;
-use crate::window::WindowOptions;
+use crate::window::{RunUntil, WindowOptions};
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+use crate::{present::PresentStatsHandle, window::FrameHook};
 
 mod pane;
 
+use pane::Pace;
 pub(crate) use pane::Pane;
 
 /// What an app runs with, before it has a surface.
@@ -74,7 +85,7 @@ impl Setup {
         build: impl FnOnce() -> E + 'static,
         configure: impl FnOnce(&mut App) + 'static,
     ) -> Result<Setup, PlatformError> {
-        if matches!(options.window.clear_color, ColorValue::Literal(color) if !color.is_opaque()) {
+        if is_translucent(&options.window) {
             return Err(PlatformError::ClearColor);
         }
         Ok(Setup {
@@ -357,6 +368,16 @@ pub(crate) fn script_redraw_allowed(script: Option<&FrameScript>, loop_exiting: 
     script.is_none_or(|script| !loop_exiting && !script.finished)
 }
 
+/// Returns whether a window with `attributes` lets what is behind it through.
+fn is_translucent(attributes: &WindowAttributes) -> bool {
+    matches!(attributes.clear_color, ColorValue::Literal(color) if !color.is_opaque())
+}
+
+/// Returns the earlier of two instants, if there is one.
+fn earliest(one: Option<Instant>, other: Option<Instant>) -> Option<Instant> {
+    one.into_iter().chain(other).min()
+}
+
 /// What rebuilds an app's root after a hot patch, or says why the patched
 /// view must not run.
 #[cfg(all(feature = "hot-reload", target_os = "linux"))]
@@ -392,10 +413,19 @@ pub(crate) const FIRST_FRAME_HOLD: Duration = Duration::from_secs(1);
 /// and every [`PlatformEvent`] to [`Driver::service`], calls
 /// [`Driver::turn`] before it sleeps, and stops once [`Driver::closing`].
 pub(crate) struct Driver {
-    /// The app whose frames the window runs.
+    /// The app whose frames the windows run.
     pub(crate) app: App,
-    /// The app's window, which is dropped after the app.
-    pub(crate) pane: Pane,
+    /// The windows that are open, in the order they opened, which are dropped
+    /// after the app.
+    pub(crate) panes: Vec<Pane>,
+    /// The windows the app asked for that the backend has not opened yet.
+    #[cfg(not(target_arch = "wasm32"))]
+    wanted: VecDeque<Wanted>,
+    /// What every window takes over from the options of the run.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    shared: Shared,
+    /// When closing a window ends the run.
+    run_until: RunUntil,
     /// Follows desktop sheets for the user's app, never for the devtools panel.
     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
     desktop_theme: Option<DesktopTheme>,
@@ -408,12 +438,67 @@ pub(crate) struct Driver {
     deadlines: VecDeque<Deadline>,
     /// How many deadlines were added, which names the next one.
     deadlines_added: u64,
+    /// When what waits for a frame runs without one.
+    #[cfg(not(target_arch = "wasm32"))]
+    late: Option<Instant>,
+    /// How the last look at the app's windows went.
+    #[cfg(not(target_arch = "wasm32"))]
+    requests: Requests,
     /// Whether the run is over.
     closing: bool,
     /// The first error that stopped the run.
     error: Option<PlatformError>,
     /// Posts to the event loop from any thread.
     waker: Waker,
+}
+
+/// A window the app asked for.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct Wanted {
+    /// The surface it shows.
+    pub(crate) surface: SurfaceId,
+    /// The surface whose code asked.
+    #[cfg_attr(
+        not(target_os = "windows"),
+        expect(dead_code, reason = "elsewhere a window cannot be told its parent")
+    )]
+    pub(crate) parent: SurfaceId,
+    /// What it opens with.
+    #[cfg_attr(
+        target_os = "android",
+        expect(dead_code, reason = "no backend there opens a second window")
+    )]
+    pub(crate) attributes: Box<WindowAttributes>,
+}
+
+/// The options of the run that hold for every window.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+struct Shared {
+    repaint: RepaintMode,
+    show_damage: bool,
+    renderer: RendererChoice,
+    stats: Option<PresentStatsHandle>,
+    on_frame: Option<FrameHook>,
+}
+
+/// How long messages and effects wait for a frame before they run without
+/// one, because a covered window may not draw for as long as it is covered.
+#[cfg(not(target_arch = "wasm32"))]
+const FRAME_PATIENCE: Duration = Duration::from_millis(100);
+
+/// How many times in a row the driver takes the windows and commands of the app
+/// before it lets the event loop go on. An effect that answers each refused
+/// window with another one never runs out of them.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_REQUEST_ROUNDS: u32 = 32;
+
+/// Whether the app went on asking for windows for as long as the driver
+/// listened.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct Requests {
+    unfinished: bool,
+    warned: bool,
 }
 
 /// Something a service of this crate runs at a later time.
@@ -439,9 +524,10 @@ impl Driver {
         waker: Waker,
         surface: Option<SurfaceInfo>,
     ) -> Result<Driver, PlatformError> {
-        let Setup {
-            options, renderer, ..
-        } = setup;
+        let options = WindowOptions {
+            renderer: setup.renderer,
+            ..setup.options
+        };
         let (physical, scale, geometry) = match &surface {
             Some(surface) => (surface.size, surface.scale, surface.geometry),
             None => (
@@ -474,8 +560,10 @@ impl Driver {
         });
         #[cfg(not(target_os = "android"))]
         backend.lend_handles(app.root_surface());
+        #[cfg(not(target_arch = "wasm32"))]
+        app.set_capabilities(backend.capabilities().iter().copied());
         app.set_window_state(geometry);
-        app.set_clipboard(backend.clipboard(&waker));
+        app.set_clipboard(backend.clipboard());
         app.configure(setup.configure);
 
         backend.watch_appearance(&mut app, &waker);
@@ -489,11 +577,20 @@ impl Driver {
         let remote = waker.clone();
         app.set_remote_waker(move || remote.wake());
 
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        let shared = Shared {
+            repaint: options.repaint,
+            show_damage: options.show_damage,
+            renderer: options.renderer,
+            stats: options.stats.clone(),
+            on_frame: options.on_frame.clone(),
+        };
+        let run_until = options.run_until;
         let pane = Pane::new(
+            app.root_surface(),
             &mut app,
             backend,
             options,
-            renderer,
             setup.script,
             (physical, scale, geometry),
             #[cfg(feature = "_devtools")]
@@ -501,7 +598,12 @@ impl Driver {
         );
         let mut driver = Driver {
             app,
-            pane,
+            panes: vec![pane],
+            #[cfg(not(target_arch = "wasm32"))]
+            wanted: VecDeque::new(),
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            shared,
+            run_until,
             #[cfg(not(any(target_family = "wasm", target_os = "android")))]
             desktop_theme,
             motion_watcher_started,
@@ -509,29 +611,65 @@ impl Driver {
             remount: setup.remount,
             deadlines: VecDeque::new(),
             deadlines_added: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            late: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            requests: Requests::default(),
             closing: false,
             error: None,
             waker,
         };
         if let Some(surface) = surface {
-            let Driver { app, pane, .. } = &mut driver;
-            let presenter = pane.presenter(app.surface_size())?;
-            pane.attach(app, surface, presenter);
+            let Driver { app, panes, .. } = &mut driver;
+            let presenter = panes[0].presenter(app.surface_size())?;
+            panes[0].attach(app, surface, presenter);
         }
+        driver.run_requests();
         Ok(driver)
     }
 
-    /// Handles one event of the window system, and [settles](Driver::settle).
-    pub(crate) fn event(&mut self, event: BackendEvent) {
-        let Driver { app, pane, .. } = self;
+    /// Returns the name of the first window's surface.
+    pub(crate) fn root(&self) -> SurfaceId {
+        self.app.root_surface()
+    }
+
+    /// Returns the window that shows `surface`, while it is open.
+    pub(crate) fn pane(&mut self, surface: SurfaceId) -> Option<&mut Pane> {
+        self.panes.iter_mut().find(|pane| pane.id == surface)
+    }
+
+    /// Runs `act` with the window that shows `surface` and with the app,
+    /// which acts on that surface meanwhile. Does nothing once it closed.
+    pub(crate) fn on<R>(
+        &mut self,
+        surface: SurfaceId,
+        act: impl FnOnce(&mut Pane, &mut App) -> R,
+    ) -> Option<R> {
+        let pane = self.panes.iter_mut().find(|pane| pane.id == surface)?;
+        let mut app = self.app.surface_mut(surface)?;
+        Some(act(pane, &mut app))
+    }
+
+    /// Runs `act` with every open window, as [`Driver::on`] does.
+    pub(crate) fn each(&mut self, mut act: impl FnMut(&mut Pane, &mut App)) {
+        for pane in &mut self.panes {
+            if let Some(mut app) = self.app.surface_mut(pane.id) {
+                act(pane, &mut app);
+            }
+        }
+    }
+
+    /// Handles one event of the window that shows `surface`, and
+    /// [settles](Driver::settle).
+    pub(crate) fn event(&mut self, surface: SurfaceId, event: BackendEvent) {
         let result = match event {
-            BackendEvent::Redraw => self.redraw(),
+            BackendEvent::Redraw => self.redraw(surface),
             #[cfg(any(target_os = "macos", target_os = "windows", target_arch = "wasm32"))]
             BackendEvent::ColorScheme(scheme) => {
-                app.set_system_color_scheme(Some(scheme));
+                self.app.set_system_color_scheme(Some(scheme));
                 #[cfg(target_arch = "wasm32")]
-                app.set_system_accent(web_appearance::accent());
-                pane.redraw_if_needed(app);
+                self.app.set_system_accent(web_appearance::accent());
+                self.redraw_if_needed();
                 Ok(())
             }
             BackendEvent::Input(mut inputs) => {
@@ -539,42 +677,70 @@ impl Driver {
                     .iter()
                     .any(|input| matches!(input, InputEvent::WindowFocus(true)))
                 {
-                    self.returned_to();
+                    self.returned_to(surface);
                 }
-                for input in inputs.drain(..) {
-                    self.input(input);
-                }
-                self.pane.spare_inputs = inputs;
-                self.update_ime(false);
+                self.on(surface, |pane, app| {
+                    for input in inputs.drain(..) {
+                        pane.input(app, input);
+                    }
+                    pane.spare_inputs = inputs;
+                    pane.update_ime(app, false);
+                });
                 Ok(())
             }
             BackendEvent::Closed => {
-                self.closing = true;
+                self.close(surface);
                 Ok(())
             }
             BackendEvent::ConnectionLost(error) => {
-                self.error = Some(error);
-                self.closing = true;
+                self.fail(error);
+                #[cfg(not(target_arch = "wasm32"))]
+                self.app
+                    .end_surfaces(SurfaceState::Failed(SurfaceError::Disconnected));
                 return;
             }
-            surface => pane.surface_event(app, surface),
+            event => self
+                .on(surface, |pane, app| pane.surface_event(app, event))
+                .unwrap_or(Ok(())),
         };
-        self.settle();
         if let Err(error) = result {
-            self.fail(error);
+            self.broke(surface, error);
         }
+        self.settle(surface);
     }
 
-    /// Runs one frame, and ends the run after the last one it may present.
-    fn redraw(&mut self) -> Result<(), PlatformError> {
-        if self.pane.draws(self.closing) {
+    /// Takes `error`, after which `surface` cannot be drawn anymore. The run
+    /// ends when it is the first window, and goes on without any other.
+    fn broke(&mut self, surface: SurfaceId, error: PlatformError) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if surface != self.root() {
+            warn(&format!("a window closed because it broke: {error}"));
+            self.on(surface, |pane, app| pane.detach(app));
+            self.end(surface, SurfaceState::Failed(SurfaceError::Lost));
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = surface;
+        self.fail(error);
+    }
+
+    /// Runs one frame of `surface`, and ends the run after the last one it
+    /// may present.
+    fn redraw(&mut self, surface: SurfaceId) -> Result<(), PlatformError> {
+        let closing = self.closing;
+        if self.pane(surface).is_some_and(|pane| pane.draws(closing)) {
             self.watch_motion();
-            if let Some(drawn) = self.pane.redraw(&mut self.app)? {
+            let drawn = self.on(surface, |pane, app| pane.redraw(app)).transpose()?;
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.late = None;
+            }
+            if let Some(drawn) = drawn.flatten() {
                 self.watch_motion();
-                self.pane.schedule(&self.app, &drawn);
+                self.on(surface, |pane, app| pane.schedule(app, &drawn));
             }
         }
-        self.closing |= self.pane.finished();
+        self.closing |= self.pane(surface).is_some_and(|pane| pane.finished());
         Ok(())
     }
 
@@ -582,27 +748,217 @@ impl Driver {
     /// a use for it, which is before the first motion of a transition that
     /// the last frame mounted.
     fn watch_motion(&mut self) {
-        if !self.motion_watcher_started && self.app.wants_system_reduced_motion() {
+        if !self.motion_watcher_started
+            && self.app.wants_system_reduced_motion()
+            && let Some(pane) = self.panes.first_mut()
+        {
             self.motion_watcher_started = true;
-            self.pane
-                .backend
+            pane.backend
                 .watch_reduced_motion(&mut self.app, &self.waker);
         }
     }
 
-    /// Runs the window commands the app queued and shows the cursor it asks
+    /// Carries out what the app asked for and shows the cursor `surface` asks
     /// for, which follows every event of the window system, one that never
     /// reached the driver included.
     ///
     /// The window system honors an interactive move or resize only during
     /// the press that started it, and a close must end the loop before the
     /// next event reaches the app.
-    pub(crate) fn settle(&mut self) {
-        self.closing |= self.pane.apply_window_commands(&mut self.app);
-        self.update_cursor();
+    pub(crate) fn settle(&mut self, surface: SurfaceId) {
+        self.run_requests();
+        self.on(surface, Pane::apply_look);
+    }
+
+    /// Takes the windows the app asked for and runs the commands it queued,
+    /// until neither is left. Only then does the run end for want of a window,
+    /// once the effects that may still ask for one have run.
+    ///
+    /// What is left after [`MAX_REQUEST_ROUNDS`] waits for the next turn.
+    fn run_requests(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        self.obey();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.requests.unfinished = false;
+            for _ in 0..MAX_REQUEST_ROUNDS {
+                if self.closing {
+                    return;
+                }
+                let followed = self.follow_windows();
+                if self.obey() || followed {
+                    continue;
+                }
+                let ends = self.run_until == RunUntil::LastWindowCloses
+                    && self.panes.is_empty()
+                    && self.wanted.is_empty();
+                if !ends {
+                    return;
+                }
+                let last = !self.app.has_waiting_work();
+                self.app.run_waiting_work();
+                self.closing = last;
+            }
+            self.requests.unfinished = !self.closing;
+            if !self.closing && !std::mem::replace(&mut self.requests.warned, true) {
+                warn("the app keeps asking for windows in answer to what became of the last");
+            }
+        }
+    }
+
+    /// Runs the window commands the app queued, and returns whether there
+    /// were any.
+    fn obey(&mut self) -> bool {
+        let commands = self.app.take_window_commands();
+        let any = !commands.is_empty();
+        for (surface, command) in commands {
+            match command {
+                // Ending the loop on the web would tear down the page's input
+                // handling, and a page cannot close itself.
+                WindowCommand::Close | WindowCommand::Quit if cfg!(target_arch = "wasm32") => {}
+                WindowCommand::Close => self.close(surface),
+                WindowCommand::Quit => self.closing = true,
+                command => {
+                    self.on(surface, |pane, app| pane.apply_command(app, command));
+                }
+            }
+        }
+        any
+    }
+
+    /// Closes the window that shows `surface`, and ends the run when that is
+    /// the first one and the run lasts as long. One that is gone already stays
+    /// as it is.
+    fn close(&mut self, surface: SurfaceId) {
+        if surface == self.root() && self.run_until == RunUntil::FirstWindowCloses {
+            self.closing = true;
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.on(surface, |pane, app| pane.detach(app));
+            self.end(surface, SurfaceState::Closed);
+        }
+    }
+
+    /// Ends the life of `surface` in `state`: its cleanup runs, and then its
+    /// window goes.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn end(&mut self, surface: SurfaceId, state: SurfaceState) {
+        self.app.set_surface_state(surface, state);
+        self.wanted.retain(|wanted| wanted.surface != surface);
+        self.panes.retain(|pane| pane.id != surface);
+    }
+
+    /// Notes the windows the app asked for, and closes those whose surface
+    /// is gone. Returns whether there were any.
+    ///
+    /// No backend shows a translucent window, so one is refused before the
+    /// window system hears of it, as the first window is.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn follow_windows(&mut self) -> bool {
+        let changes = self.app.take_window_changes();
+        let any = !changes.is_empty();
+        for change in changes {
+            match change {
+                WindowChange::Open {
+                    surface,
+                    attributes,
+                    ..
+                } if is_translucent(&attributes) => {
+                    self.refuse(surface, SurfaceError::Refused, &PlatformError::ClearColor);
+                }
+                WindowChange::Open {
+                    surface,
+                    parent,
+                    attributes,
+                } => self.wanted.push_back(Wanted {
+                    surface,
+                    parent,
+                    attributes,
+                }),
+                WindowChange::Closed(surface) => self.end(surface, SurfaceState::Closed),
+                _ => {}
+            }
+        }
+        any
+    }
+
+    /// Takes the next window the app asked for. The backend opens it and
+    /// answers with [`Driver::opened`] or [`Driver::refused`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn take_wanted(&mut self) -> Option<Wanted> {
+        if self.closing {
+            return None;
+        }
+        self.wanted.pop_front()
+    }
+
+    /// Takes the window the backend opened for `wanted`, and shows its
+    /// surface in it.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    pub(crate) fn opened(&mut self, wanted: Wanted, backend: Backend, info: SurfaceInfo) {
+        let surface = wanted.surface;
+        let options = WindowOptions {
+            window: *wanted.attributes,
+            repaint: self.shared.repaint,
+            show_damage: self.shared.show_damage,
+            renderer: self.shared.renderer,
+            stats: self.shared.stats.clone(),
+            on_frame: self.shared.on_frame.clone(),
+            ..WindowOptions::default()
+        };
+        let shown = self.app.surface_mut(surface).map(|mut app| {
+            backend.lend_handles(surface);
+            app.set_window_state(info.geometry);
+            let mut pane = Pane::new(
+                surface,
+                &mut app,
+                backend,
+                options,
+                None,
+                (info.size, info.scale, info.geometry),
+                #[cfg(feature = "_devtools")]
+                true,
+            );
+            pane.surface_event(&mut app, BackendEvent::SurfaceCreated(info))?;
+            Ok::<Pane, PlatformError>(pane)
+        });
+        match shown {
+            Some(Ok(pane)) => {
+                self.panes.push(pane);
+                self.app.set_surface_state(surface, SurfaceState::Open);
+            }
+            Some(Err(error)) => self.refuse(surface, SurfaceError::Refused, &error),
+            None => {}
+        }
+        self.settle(surface);
+    }
+
+    /// Takes the window system's refusal to show `surface`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn refused(
+        &mut self,
+        surface: SurfaceId,
+        why: SurfaceError,
+        reason: &dyn std::fmt::Display,
+    ) {
+        self.refuse(surface, why, reason);
+        self.run_requests();
+    }
+
+    /// Fails `surface`, whose window cannot open, and logs the `reason`.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn refuse(&mut self, surface: SurfaceId, why: SurfaceError, reason: &dyn std::fmt::Display) {
+        warn(&format!("a window did not open: {reason}"));
+        self.end(surface, SurfaceState::Failed(why));
     }
 
     /// Handles what a service of this crate posted through the [`Waker`].
+    ///
+    /// With one window its next frame delivers the messages of other threads.
+    /// With several they are delivered here, so that only the windows they
+    /// change draw.
     pub(crate) fn service(&mut self, event: PlatformEvent) {
         match event {
             #[cfg(target_os = "linux")]
@@ -610,13 +966,18 @@ impl Driver {
                 if let Some(theme) = &mut self.desktop_theme
                     && theme.reload(&mut self.app)
                 {
-                    self.request_redraw();
+                    self.request_redraws();
                 }
             }
             PlatformEvent::Wake => {
-                if self.app.needs_frame() {
-                    self.request_redraw();
+                if self.panes.len() != 1 {
+                    self.app.deliver_messages();
                 }
+                self.each(|pane, app| {
+                    if app.needs_frame() {
+                        pane.request_redraw();
+                    }
+                });
             }
             #[cfg(all(
                 unix,
@@ -630,9 +991,14 @@ impl Driver {
             ))]
             PlatformEvent::WaylandDataDevice => {}
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-            PlatformEvent::A11y(generation, event) => {
-                self.pane
-                    .handle_a11y_event(&mut self.app, generation, event);
+            PlatformEvent::A11y(readers, generation, event) => {
+                let mut panes = self.panes.iter();
+                let read = panes.find(|pane| Arc::ptr_eq(&pane.reader_generation, &readers));
+                if let Some(surface) = read.map(|pane| pane.id) {
+                    self.on(surface, |pane, app| {
+                        pane.handle_a11y_event(app, generation, event);
+                    });
+                }
             }
             #[cfg(all(feature = "hot-reload", target_os = "linux"))]
             PlatformEvent::HotPatch(patch) => self.hot_patch(patch),
@@ -650,11 +1016,13 @@ impl Driver {
             ))]
             PlatformEvent::AppearanceChanged(report) => {
                 apply_appearance(&mut self.app, report);
-                if self.pane.first_frame_hold.is_some() {
-                    self.pane.end_first_frame_hold();
-                } else {
-                    self.redraw_if_needed();
-                }
+                self.each(|pane, app| {
+                    if pane.first_frame_hold.is_some() {
+                        pane.end_first_frame_hold();
+                    } else {
+                        pane.redraw_if_needed(app);
+                    }
+                });
             }
             #[cfg(target_arch = "wasm32")]
             PlatformEvent::RefreshAccent => {
@@ -693,23 +1061,138 @@ impl Driver {
     /// before it sleeps.
     pub(crate) fn turn(&mut self) -> Option<Instant> {
         self.run_due_deadlines();
-        let Driver { app, pane, .. } = self;
-        if pane.presenter.is_none() {
-            app.deliver_messages();
+        if !self.panes.iter().any(Pane::is_shown) {
+            self.app.deliver_messages();
         }
-        let wait = pane.wait_for_timers(app);
-        self.settle();
-        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-        {
-            let app_woke = self.pane.app_woke.get();
-            self.pane.update_a11y(&mut self.app, app_woke, true);
-        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.run_late_work();
+        let wait = self.wait();
+        self.run_requests();
+        self.each(|pane, app| {
+            pane.apply_look(app);
+            #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+            pane.update_a11y(app, pane.app_woke.get(), true);
+        });
         let deadline = self.deadlines.front().map(|deadline| deadline.at);
-        wait.into_iter().chain(deadline).min()
+        #[cfg(not(target_arch = "wasm32"))]
+        let deadline = earliest(deadline, self.await_late_work());
+        earliest(wait, deadline)
     }
 
-    /// Runs `on_due` with the app, under its root owner, once `at` has
-    /// passed, between two frames and whether or not the window has a surface.
+    /// Runs the messages and effects that waited too long for a frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn run_late_work(&mut self) {
+        let now = self.app.now();
+        if self.await_late_work().is_some_and(|at| at <= now) {
+            self.app.run_waiting_work();
+            self.redraw_if_needed();
+            self.late = self.app.has_waiting_work().then_some(now + DEFAULT_PERIOD);
+        }
+    }
+
+    /// Returns when the messages and effects that wait for a frame run without
+    /// one, or when to look at the app's windows again if they were too many.
+    ///
+    /// While the first window, whose redraws they ask for, is not shown, that
+    /// is at once. While a first frame is held nothing of the app runs.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn await_late_work(&mut self) -> Option<Instant> {
+        if self.requests.unfinished {
+            self.late = Some(self.app.now() + DEFAULT_PERIOD);
+            return self.late;
+        }
+        if !self.app.has_waiting_work() || self.stands_still() {
+            self.late = None;
+            return None;
+        }
+        let now = self.app.now();
+        let root = self.root();
+        let mut panes = self.panes.iter();
+        let at = if panes.any(|pane| pane.id == root && pane.is_shown()) {
+            self.late.unwrap_or(now + FRAME_PATIENCE)
+        } else {
+            self.late.unwrap_or(now)
+        };
+        self.late = Some(at);
+        self.late
+    }
+
+    /// Returns whether the app waits for its first frame or for a window of
+    /// another crate, and nothing of it runs meanwhile.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn stands_still(&self) -> bool {
+        self.panes.iter().any(Pane::is_held)
+            || matches!(&self.panes[..], [pane]
+                if !pane.is_shown() && pane.backend.timers_need_surface())
+    }
+
+    /// Runs the timers that are due and returns when the next one is, or when
+    /// a window starts its next frame, whichever comes first.
+    ///
+    /// While the first frame is held for the desktop's color scheme, nothing
+    /// of the app runs: a paced app would sleep past the end of the hold, and
+    /// a timer due at once would ask for a redraw the hold answers with
+    /// nothing.
+    ///
+    /// A window that draws frame after frame runs the timers in its frames.
+    /// With several windows they run here as well, because the one that draws
+    /// may be covered, and then its frames can stand still.
+    ///
+    /// An app with nothing that draws runs its due timers between frames: one
+    /// that writes a signal wakes a window through the app's wake callback,
+    /// and one that changes nothing draws no frame, so it never costs a
+    /// present. A timer that is due again at once, such as one a callback just
+    /// scheduled with no delay, asks for a frame, which runs it.
+    ///
+    /// Without a surface there are no frames, so a tick, an event hook and a
+    /// spring stand still. The timers go on, and one that is due again at
+    /// once waits for the time a frame would take. On a window from another
+    /// crate they wait for the next surface, and what came due by then runs
+    /// before its first frame.
+    fn wait(&mut self) -> Option<Instant> {
+        let (mut held, mut driven) = (false, false);
+        let mut soonest = None;
+        self.each(|pane, app| {
+            let (pace, at) = pane.pace(app);
+            held |= pace == Pace::Held;
+            driven |= pace == Pace::Driven;
+            soonest = earliest(soonest, at);
+        });
+        let alone = self.panes.len() == 1;
+        let stands_still = |pane: &Pane| !pane.is_shown() && pane.backend.timers_need_surface();
+        if held || driven && alone || alone && self.panes.iter().all(stands_still) {
+            return soonest;
+        }
+        if wait_decision(self.next_deadline(), self.app.now()) == WaitDecision::Now {
+            self.app.run_due_timers();
+            self.each(|pane, app| {
+                pane.run_overlay_timers();
+                pane.redraw_if_needed(app);
+            });
+        }
+        let now = self.app.now();
+        let next = match wait_decision(self.next_deadline(), now) {
+            WaitDecision::Now if alone && self.panes.iter().all(Pane::is_shown) => {
+                self.request_redraws();
+                return None;
+            }
+            WaitDecision::Now => Some(now + DEFAULT_PERIOD),
+            WaitDecision::Until(deadline) => Some(deadline),
+            WaitDecision::Wait => None,
+        };
+        earliest(soonest, next)
+    }
+
+    /// Returns the soonest deadline of the app's timers, or of a devtools
+    /// overlay's while it shows.
+    fn next_deadline(&self) -> Option<Instant> {
+        let overlays = self.panes.iter().filter_map(Pane::overlay_deadline).min();
+        earliest(self.app.next_deadline(), overlays)
+    }
+
+    /// Runs `on_due` with the app once `at` has passed, between two frames and
+    /// whether or not a window has a surface. It runs outside every surface,
+    /// so it owns nothing and belongs to no window.
     ///
     /// Deadlines that are due together run in the order of their instants.
     #[cfg_attr(
@@ -751,7 +1234,7 @@ impl Driver {
             .is_some_and(|deadline| deadline.at <= now)
             && let Some(deadline) = self.deadlines.pop_front()
         {
-            self.app.configure(deadline.on_due);
+            (deadline.on_due)(&mut self.app);
             ran = true;
         }
         if ran {
@@ -759,47 +1242,42 @@ impl Driver {
         }
     }
 
-    /// Hands `input` to the app and asks for the frame it needs.
-    pub(crate) fn input(&mut self, input: InputEvent) {
-        self.pane.input(&mut self.app, input);
-    }
-
-    /// Hands `input` to the app, or to the devtools overlay.
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn dispatch(&mut self, input: InputEvent) {
-        self.pane.dispatch(&mut self.app, input);
-    }
-
-    /// Asks the window system for a frame.
-    pub(crate) fn request_redraw(&self) {
-        self.pane.request_redraw();
-    }
-
-    /// Asks for a frame when the app or the devtools have work for one.
-    pub(crate) fn redraw_if_needed(&self) {
-        self.pane.redraw_if_needed(&self.app);
-    }
-
-    /// Shows the cursor the app asks for, and locks or frees the pointer.
-    pub(crate) fn update_cursor(&mut self) {
-        self.pane.update_cursor(&mut self.app);
-    }
-
-    /// Reports the focused text to the input method.
-    pub(crate) fn update_ime(&mut self, after_frame: bool) {
-        self.pane.update_ime(&mut self.app, after_frame);
-    }
-
-    /// Returns whether a composition event has to reach no editor.
+    /// Returns the surface with a widget that holds the pointer lock and wants
+    /// raw motion.
     #[cfg(not(target_os = "android"))]
-    pub(crate) fn drops_composition(&self) -> bool {
-        self.pane.drops_composition()
+    pub(crate) fn pointer_lock(&self) -> Option<SurfaceId> {
+        let mut panes = self.panes.iter();
+        panes.find(|pane| pane.pointer_locked).map(|pane| pane.id)
     }
 
-    /// Returns whether the window has a surface.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn has_surface(&self) -> bool {
-        self.pane.presenter.is_some()
+    /// Returns until when the first frames wait for the desktop's first
+    /// appearance report, which a window that opens meanwhile waits for too.
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "redox",
+            target_family = "wasm",
+            target_os = "android",
+            target_os = "ios",
+            target_os = "macos"
+        ))
+    ))]
+    #[cfg(not(target_os = "android"))]
+    pub(crate) fn hold(&self) -> Option<Instant> {
+        self.panes.iter().find_map(|pane| pane.first_frame_hold)
+    }
+
+    /// Asks for a frame of every window.
+    pub(crate) fn request_redraws(&self) {
+        for pane in &self.panes {
+            pane.request_redraw();
+        }
+    }
+
+    /// Asks for a frame of each window whose surface or devtools have work
+    /// for one.
+    pub(crate) fn redraw_if_needed(&mut self) {
+        self.each(|pane, app| pane.redraw_if_needed(app));
     }
 
     /// Returns whether the run is over, so no event has to arrive anymore.
@@ -816,46 +1294,31 @@ impl Driver {
         self.error.take().map_or(Ok(()), Err)
     }
 
-    /// Returns whether a widget holds the pointer lock and wants raw motion.
-    #[cfg(not(target_os = "android"))]
-    pub(crate) fn pointer_locked(&self) -> bool {
-        self.pane.pointer_locked
-    }
-
-    /// Lends the devtools the clipboard the app uses.
-    #[cfg(all(feature = "_devtools", target_arch = "wasm32"))]
-    pub(crate) fn set_devtools_clipboard(
-        &mut self,
-        clipboard: Box<dyn smudge_core::clipboard::Clipboard>,
-    ) {
-        self.pane.devtools.app.set_clipboard(clipboard);
-    }
-
-    /// Returns the number of physical pixels per logical pixel.
-    #[cfg(not(target_os = "android"))]
-    pub(crate) fn scale(&self) -> f32 {
-        self.pane.scale
-    }
-
-    /// Catches up on what changed while another window had the focus.
-    fn returned_to(&mut self) {
+    /// Catches up on what changed while something else had the focus that
+    /// `surface` has now.
+    fn returned_to(&mut self, surface: SurfaceId) {
         #[cfg(not(any(target_family = "wasm", target_os = "android")))]
         if let Some(theme) = &mut self.desktop_theme
             && theme.focused(&mut self.app)
         {
-            self.request_redraw();
+            self.request_redraws();
         }
         #[cfg(feature = "gpu")]
-        if self.pane.pacing.uncovered() {
-            self.request_redraw();
+        if let Some(pane) = self.pane(surface)
+            && pane.pacing.uncovered()
+        {
+            pane.request_redraw();
         }
+        #[cfg(not(feature = "gpu"))]
+        let _ = surface;
         // Windows and macOS announce no change of the reduced-motion setting
         // to the window, so a window that comes back to the front reads it
         // again, which is when a user who changed it returns.
         #[cfg(any(target_os = "windows", target_os = "macos"))]
-        if self.motion_watcher_started {
-            self.pane
-                .backend
+        if self.motion_watcher_started
+            && let Some(pane) = self.panes.first_mut()
+        {
+            pane.backend
                 .watch_reduced_motion(&mut self.app, &self.waker);
         }
     }
@@ -886,7 +1349,9 @@ impl Driver {
             return;
         };
         #[cfg(feature = "_devtools")]
-        let keep = self.pane.devtools.keeps_tree();
+        let keep = self
+            .pane(self.root())
+            .is_some_and(|pane| pane.devtools.keeps_tree());
         #[cfg(not(feature = "_devtools"))]
         let keep = false;
         let started = Instant::now();
@@ -896,13 +1361,15 @@ impl Driver {
                 remounted = Some(remount(&mut self.app)?);
             }
             self.app.run_hot_patch_hooks();
-            self.update_ime(false);
-            self.request_redraw();
+            self.each(|pane, app| {
+                pane.update_ime(app, false);
+                pane.request_redraw();
+            });
             Ok(())
         });
         self.remount = Some(remount);
         #[cfg(feature = "_devtools")]
-        self.pane.devtools.record_hot(match outcome {
+        self.record_hot(match outcome {
             Ok(()) => smudge_devtools::HotEvent::Applied {
                 took: started.elapsed(),
                 remounted,
@@ -913,12 +1380,21 @@ impl Driver {
         let _ = (outcome, started, remounted);
     }
 
+    /// Shows `event` in the devtools of the first window, whose root a patch
+    /// builds again.
+    #[cfg(all(feature = "_devtools", feature = "hot-reload", target_os = "linux"))]
+    fn record_hot(&mut self, event: smudge_devtools::HotEvent) {
+        if let Some(pane) = self.pane(self.root()) {
+            pane.devtools.record_hot(event);
+        }
+    }
+
     /// Shows in the devtools that the patch builder started a patch or
     /// could not build one.
     #[cfg(all(feature = "hot-reload", target_os = "linux"))]
     fn hot_build(&mut self, build: crate::hot::Build) {
         #[cfg(feature = "_devtools")]
-        self.pane.devtools.record_hot(match build {
+        self.record_hot(match build {
             crate::hot::Build::Started => smudge_devtools::HotEvent::Building,
             crate::hot::Build::Failed(reason) => smudge_devtools::HotEvent::BuildFailed(reason),
         });
@@ -1102,3 +1578,7 @@ pub(crate) fn frame_record(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "driver_tests.rs"]
 mod tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "driver/windows_tests.rs"]
+mod windows_tests;

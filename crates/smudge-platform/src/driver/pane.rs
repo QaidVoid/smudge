@@ -13,14 +13,16 @@ use smudge_core::app::FrameOutput;
 use smudge_core::geometry::PixelRect;
 use smudge_core::geometry::Rect;
 use smudge_core::input::{ImePurpose, InputEvent, Pointer, PointerKind};
-use smudge_core::window::{Cursor, WindowCommand, WindowState as Geometry};
+use smudge_core::window::{Cursor, SurfaceId, WindowCommand, WindowState as Geometry};
+#[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+use smudge_core::window::{SurfaceRole, ToplevelKind};
 use web_time::Instant;
 
 #[cfg(feature = "_devtools")]
 use super::frame_record;
 use super::{
-    DEFAULT_PERIOD, FrameScript, Pacing, WaitDecision, frame_flow, logical_size,
-    observe_frame_attempt, observe_size, script_redraw_allowed, wait_decision,
+    FrameScript, Pacing, WaitDecision, frame_flow, logical_size, observe_frame_attempt,
+    observe_size, script_redraw_allowed, wait_decision,
 };
 #[cfg(all(
     unix,
@@ -46,6 +48,10 @@ use crate::window::{EventHook, FrameHook, WindowOptions};
 ///
 /// Every method that needs the app gets it from the driver.
 pub(crate) struct Pane {
+    /// The surface the window shows.
+    pub(crate) id: SurfaceId,
+    /// Whether this is the first window, whose frames run the app's tick.
+    first: bool,
     /// The last reported geometry, including the size before maximization.
     pub(super) geometry: Geometry,
     /// The renderer and presentation path the frames go through, while the
@@ -87,7 +93,7 @@ pub(crate) struct Pane {
     /// When the window presents, and how many frames it has presented.
     pub(super) pacing: Pacing,
     /// The number of physical pixels per logical pixel the app last used.
-    pub(super) scale: f32,
+    pub(crate) scale: f32,
     /// The window's size in physical pixels when the app last used it.
     pub(super) physical: (u32, u32),
     /// The IME area the window last reported, in logical pixels, or `None`
@@ -122,7 +128,7 @@ pub(crate) struct Pane {
     pub(crate) spare_inputs: Vec<InputEvent>,
     /// The devtools overlay, its app, and where input goes.
     #[cfg(feature = "_devtools")]
-    pub(super) devtools: crate::devtools::Devtools,
+    pub(crate) devtools: crate::devtools::Devtools,
     /// Whether the overlay was shown or hidden since the last frame, which
     /// the next frame presents even when nothing in it changed.
     #[cfg(feature = "_devtools")]
@@ -152,6 +158,17 @@ pub(crate) struct Pane {
     pub(crate) backend: Backend,
 }
 
+/// How a window goes on until the next event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Pace {
+    /// It holds its first frame.
+    Held,
+    /// It draws frame after frame.
+    Driven,
+    /// It draws when it is asked to.
+    Idle,
+}
+
 /// What the pacing of the next frame needs to know about a frame.
 pub(super) struct Drawn {
     /// Whether the window system took the frame.
@@ -163,15 +180,15 @@ pub(super) struct Drawn {
 }
 
 impl Pane {
-    /// Creates a window without a presenter for `app`, which is laid out for
-    /// `placed`: the extent in physical pixels, the scale and the geometry.
+    /// Creates a window without a presenter for the surface `id`, which `app`
+    /// acts on and which is laid out for `placed`: the extent in physical pixels, the scale and the geometry.
     /// With `opened` the window has a surface already, whose focus the app
     /// learns here.
     pub(super) fn new(
+        id: SurfaceId,
         app: &mut App,
         backend: Backend,
         options: WindowOptions,
-        renderer: RendererChoice,
         script: Option<FrameScript>,
         (physical, scale, geometry): ((u32, u32), f32, Geometry),
         #[cfg(feature = "_devtools")] opened: bool,
@@ -210,10 +227,20 @@ impl Pane {
             devtools.set_wake(move || redraw());
             devtools
         };
+        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+        let a11y = {
+            let mut projection = smudge_a11y::Projection::new(options.window.title.clone());
+            if let SurfaceRole::Toplevel(ToplevelKind::Dialog { modal }) = options.window.role {
+                projection.set_dialog(modal);
+            }
+            projection
+        };
         Pane {
+            id,
+            first: id == app.root_surface(),
             geometry,
             presenter: None,
-            renderer,
+            renderer: options.renderer,
             show_damage: options.show_damage,
             stats: PresentStats::default(),
             stats_handle: options.stats,
@@ -267,7 +294,7 @@ impl Pane {
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
             reader_generation: backend.reader_generation(),
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-            a11y: smudge_a11y::Projection::new(options.window.title.clone()),
+            a11y,
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
             delivery: A11yDelivery::default(),
             title: options.window.title,
@@ -507,7 +534,7 @@ impl Pane {
             .script
             .as_mut()
             .and_then(|script| script.begin(self.rendered, app));
-        let paced = app.has_tick() || self.on_event.is_some() || self.script.is_some();
+        let paced = self.ticks(app) || self.on_event.is_some() || self.script.is_some();
         let driven = paced || self.is_animating(app);
         // A frame the overlay alone asked for records nothing, or recording
         // a frame, which wakes the overlay, would ask for the next.
@@ -647,29 +674,11 @@ impl Pane {
         }
     }
 
-    /// Runs the timers that are due and puts the event loop to sleep until
-    /// the next one.
+    /// Asks for the frame that is due, and returns how the window goes on and
+    /// when it starts its next frame by itself, if it does.
     ///
-    /// While the first frame is held for the desktop's color scheme, nothing
-    /// of that runs: the window sleeps until the hold ends, at its deadline
-    /// or at the report that ends it first, and paints nothing meanwhile.
-    ///
-    /// An app with a tick, an event hook or a moving spring keeps itself
-    /// awake and needs nothing here. Any other app runs its due timers
-    /// between frames: one that writes a signal wakes the window through the
-    /// app's wake callback, and one that changes nothing draws no frame, so
-    /// it never costs a present. A present the surface missed is attempted
-    /// again when that is due. The loop then waits until the soonest of
-    /// these, or for events when none is left.
-    /// A timer that is due again at once, such as one a callback just
-    /// scheduled with no delay, asks for a frame, which runs it.
-    ///
-    /// Without a surface there are no frames, so a tick, an event hook and a
-    /// spring stand still. The timers go on, and one that is due again at
-    /// once waits for the time a frame would take. On a window from another
-    /// crate they wait for the next surface, and what came due by then runs
-    /// before its first frame.
-    pub(super) fn wait_for_timers(&mut self, app: &mut App) -> Option<Instant> {
+    /// A present the surface missed is attempted again when that is due.
+    pub(super) fn pace(&mut self, app: &App) -> (Pace, Option<Instant>) {
         #[cfg(all(
             unix,
             not(any(
@@ -682,51 +691,56 @@ impl Pane {
         ))]
         match hold_decision(self.first_frame_hold, app.now()) {
             HoldDecision::Free => {}
-            HoldDecision::Until(deadline) => {
-                // Nothing of the app runs during the hold: a paced app would
-                // sleep past the deadline, and a timer due at once would ask
-                // for a redraw the hold answers with nothing.
-                return Some(deadline);
-            }
+            HoldDecision::Until(deadline) => return (Pace::Held, Some(deadline)),
             HoldDecision::Over => {
                 self.end_first_frame_hold();
-                return None;
+                return (Pace::Held, None);
             }
         }
-        let shown = self.presenter.is_some();
-        if !shown && self.backend.timers_need_surface() {
-            return None;
-        }
-        if shown && self.driven(app) {
+        if self.is_shown() && self.driven(app) {
             let decision = wait_decision(self.pacing.next_frame, app.now());
             if decision == WaitDecision::Now {
                 self.pacing.next_frame = None;
                 self.request_redraw();
             }
-            return frame_flow(decision);
+            return (Pace::Driven, frame_flow(decision));
         }
         if self.pacing.retry_due(app.now()) {
             self.request_redraw();
         }
-        if wait_decision(self.next_deadline(app), app.now()) == WaitDecision::Now {
-            self.run_due_timers(app);
-            if self.needs_frame(app) {
-                self.request_redraw();
-            }
-        }
-        let deadline = [self.next_deadline(app), self.pacing.retry()]
-            .into_iter()
-            .flatten()
-            .min();
-        match wait_decision(deadline, app.now()) {
-            WaitDecision::Now if shown => {
-                self.request_redraw();
-                None
-            }
-            WaitDecision::Now => Some(app.now() + DEFAULT_PERIOD),
-            WaitDecision::Until(deadline) => Some(deadline),
-            WaitDecision::Wait => None,
-        }
+        (Pace::Idle, self.pacing.retry())
+    }
+
+    /// Returns whether the window holds its first frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn is_held(&self) -> bool {
+        #[cfg(all(
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        ))]
+        return self.first_frame_hold.is_some();
+        #[cfg(not(all(
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        )))]
+        false
+    }
+
+    /// Returns whether the window has a surface.
+    pub(crate) fn is_shown(&self) -> bool {
+        self.presenter.is_some()
     }
 
     /// Ends the hold on the first frame, shows the window on X11 when it
@@ -749,8 +763,12 @@ impl Pane {
 
     /// Hands `input` to the app, or to the devtools overlay when the
     /// devtools route it there, and shows or hides the overlay when the
-    /// input was its key.
-    pub(super) fn dispatch(&mut self, app: &mut App, input: InputEvent) {
+    /// input was its key. While a modal dialog blocks the window, neither
+    /// hears of it.
+    pub(crate) fn dispatch(&mut self, app: &mut App, input: InputEvent) {
+        if !app.takes(&input) {
+            return;
+        }
         if let InputEvent::PointerMoved { pointer, .. } = &input
             && pointer.kind != PointerKind::Touch
         {
@@ -778,33 +796,36 @@ impl Pane {
         app.needs_frame()
     }
 
-    /// Returns the soonest deadline of the app's timers, or of the devtools
-    /// overlay's while it shows.
-    pub(super) fn next_deadline(&self, app: &App) -> Option<Instant> {
+    /// Returns the soonest deadline of the devtools overlay's timers while it
+    /// shows.
+    pub(super) fn overlay_deadline(&self) -> Option<Instant> {
         #[cfg(feature = "_devtools")]
         if self.devtools.is_open() {
-            return match (app.next_deadline(), self.devtools.app.next_deadline()) {
-                (Some(app), Some(overlay)) => Some(app.min(overlay)),
-                (app, overlay) => app.or(overlay),
-            };
+            return self.devtools.app.next_deadline();
         }
-        app.next_deadline()
+        None
     }
 
-    /// Runs the timers of the app, and of the devtools overlay while it
-    /// shows, that are due.
-    pub(super) fn run_due_timers(&mut self, app: &mut App) {
-        app.run_due_timers();
+    /// Runs the timers of the devtools overlay that are due while it shows.
+    pub(super) fn run_overlay_timers(&mut self) {
         #[cfg(feature = "_devtools")]
         if self.devtools.is_open() {
             self.devtools.app.run_due_timers();
         }
     }
 
+    /// Returns whether the window's frames run a tick of the app.
+    fn ticks(&self, app: &App) -> bool {
+        self.first && app.has_tick()
+    }
+
     /// Returns whether the window draws frame after frame: for a tick, a
     /// measurement hook, a script or something that moves.
     fn driven(&self, app: &App) -> bool {
-        app.has_tick() || self.on_event.is_some() || self.script.is_some() || self.is_animating(app)
+        self.ticks(app)
+            || self.on_event.is_some()
+            || self.script.is_some()
+            || self.is_animating(app)
     }
 
     /// Returns whether a spring of the app, or of the devtools overlay
@@ -843,10 +864,10 @@ impl Pane {
         app.release_press();
     }
 
-    /// Applies the window commands the app queued since the last event.
+    /// Carries out a window command of the app.
     ///
     /// The caller runs this during the event whose handler queued the
-    /// commands, because the window system honors an interactive move or
+    /// command, because the window system honors an interactive move or
     /// resize only while the press that started it is being reported. A
     /// refused move or resize leaves the window where it is, which is the
     /// behavior of a compositor that offers no interactive move, so the
@@ -855,43 +876,43 @@ impl Pane {
     /// app, so the app's press ends here. Some window systems report success
     /// and refuse the gesture later; the release that then arrives reaches
     /// no handler, because the app ignores the release of a press it ended.
-    /// On the web a close does nothing, like the other commands there.
     ///
-    /// Without a surface a title and an icon wait for the next one, and of
-    /// the commands only a close is carried out.
-    pub(super) fn apply_window_commands(&mut self, app: &mut App) -> bool {
-        let mut closing = false;
-        let shown = self.presenter.is_some();
+    /// Without a surface no command is carried out.
+    pub(super) fn apply_command(&mut self, app: &mut App, command: WindowCommand) {
+        if !self.is_shown() {
+            return;
+        }
+        match command {
+            WindowCommand::Move | WindowCommand::Resize(_) => {
+                if self.backend.request(SurfaceRequest::Command(command)) {
+                    self.release_press(app);
+                }
+            }
+            WindowCommand::ToggleMaximize => {
+                self.backend.request(SurfaceRequest::Command(command));
+                self.geometry.maximized = self.backend.maximized();
+                app.set_window_state(self.geometry);
+            }
+            WindowCommand::Focus => {
+                self.backend.request(SurfaceRequest::Command(command));
+            }
+            // A command added after this layer is not applied.
+            _ => {}
+        }
+    }
+
+    /// Shows the title, the icon and the cursor the app asks for. Without a
+    /// surface a title and an icon wait for the next one.
+    pub(super) fn apply_look(&mut self, app: &mut App) {
         if let Some(icon) = app.take_window_icon() {
             self.icon = icon;
-            if shown {
+            if self.is_shown() {
                 self.backend
                     .request(SurfaceRequest::Icon(self.icon.as_ref()));
             }
         }
-        for (_, command) in app.take_window_commands() {
-            match command {
-                WindowCommand::Move | WindowCommand::Resize(_) if shown => {
-                    if self.backend.request(SurfaceRequest::Command(command)) {
-                        self.release_press(app);
-                    }
-                }
-                WindowCommand::ToggleMaximize if shown => {
-                    self.backend.request(SurfaceRequest::Command(command));
-                    self.geometry.maximized = self.backend.maximized();
-                    app.set_window_state(self.geometry);
-                }
-                WindowCommand::Close => {
-                    // Ending the loop on the web would tear down the page's
-                    // input handling, and a page cannot close itself.
-                    closing = cfg!(not(target_arch = "wasm32"));
-                }
-                // A command added after this layer is not applied.
-                _ => {}
-            }
-        }
         self.apply_window_title(app);
-        closing
+        self.update_cursor(app);
     }
 
     /// Shows the cursor the app asks for, and locks or frees the pointer as
@@ -901,7 +922,7 @@ impl Pane {
     /// can move the hover, change a bound cursor or end a lock without a
     /// pixel changing. A locked pointer stays where it was, or inside the
     /// window where the window system cannot hold it still, and hides.
-    pub(super) fn update_cursor(&mut self, app: &mut App) {
+    pub(crate) fn update_cursor(&mut self, app: &mut App) {
         if self.presenter.is_none() {
             return;
         }
@@ -952,7 +973,7 @@ impl Pane {
     /// with the next event from the X server, which can come after that
     /// redraw, so a late composition event can still reach it. macOS keeps
     /// the composition, so there a following keystroke can bring it back.
-    pub(super) fn update_ime(&mut self, app: &mut App, after_frame: bool) {
+    pub(crate) fn update_ime(&mut self, app: &mut App, after_frame: bool) {
         if self.presenter.is_none() {
             return;
         }
@@ -1054,17 +1075,17 @@ impl Pane {
     /// the translator either, which would later report the composition's end
     /// to the widget that is composing by then.
     #[cfg(not(target_os = "android"))]
-    pub(super) fn drops_composition(&self) -> bool {
+    pub(crate) fn drops_composition(&self) -> bool {
         self.ime_held || !self.ime_allowed
     }
 
     /// Asks the window system for a frame.
-    pub(super) fn request_redraw(&self) {
+    pub(crate) fn request_redraw(&self) {
         self.backend.request_redraw();
     }
 
     /// Asks for a frame when the app or the devtools have work for one.
-    pub(super) fn redraw_if_needed(&self, app: &App) {
+    pub(crate) fn redraw_if_needed(&self, app: &App) {
         if self.needs_frame(app) {
             self.request_redraw();
         }
@@ -1094,7 +1115,7 @@ impl Pane {
     }
 
     /// Hands `input` to the app and asks for the frame it needs.
-    pub(super) fn input(&mut self, app: &mut App, input: InputEvent) {
+    pub(crate) fn input(&mut self, app: &mut App, input: InputEvent) {
         self.dispatch(app, input);
         self.redraw_if_needed(app);
     }
