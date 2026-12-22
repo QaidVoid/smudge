@@ -53,6 +53,10 @@ done
 exec "$@"
 "#;
 
+/// Runs the program in the arguments until the input ends, then kills it.
+const GUARDED: &str =
+    r#"trap '' HUP INT TERM; "$0" "$@" </dev/null & read -r _; kill -KILL $!; wait"#;
+
 /// The configuration of a bus that everyone in the test may use and that
 /// knows no service it could start.
 const BUS: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
@@ -93,11 +97,66 @@ impl Drop for Process {
     }
 }
 
+/// A server that ends with the test.
+///
+/// It runs below a shell that waits for the end of its input and then kills
+/// it. The system closes that input however the test ends, so a test that is
+/// killed leaves no server behind either.
+struct Server(Child);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        let _ = self.0.wait();
+    }
+}
+
+impl Server {
+    /// Starts `program` with `variables` in the session of `dir`, where its
+    /// errors go to the file `errors`.
+    fn start(
+        program: &Command,
+        variables: &[(&str, &str)],
+        dir: &Path,
+        errors: &str,
+    ) -> Result<Server, String> {
+        let mut shell = Command::new("/bin/sh");
+        shell
+            .args(["-c", GUARDED])
+            .arg(program.get_program())
+            .args(program.get_args());
+        private(&shell, dir)
+            .envs(variables.iter().copied())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(log(dir, errors)?)
+            .spawn()
+            .map(Server)
+            .map_err(|error| format!("no shell starts: {error}"))
+    }
+}
+
+/// Returns what `program` says about its version.
+///
+/// # Errors
+///
+/// Returns that the program does not start.
+fn version(program: &str, dir: &Path) -> Result<String, String> {
+    let mut command = Command::new(program);
+    command.arg("--version");
+    private(&command, dir)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .ok_or_else(|| format!("{program} does not start"))
+}
+
 /// A headless Wayland session: a compositor with two outputs, a seat with a
 /// pointer and a keyboard, and a bus.
 pub(crate) struct Wayland {
-    _compositor: Process,
-    _bus: Process,
+    _compositor: Server,
+    _bus: Server,
     connection: Connection,
     globals: GlobalList,
     keyboard: ZwpVirtualKeyboardV1,
@@ -117,14 +176,7 @@ impl Wayland {
     pub(crate) fn start(name: &str, needs: &[(&str, u32)]) -> Result<Wayland, String> {
         let program = std::env::var("SMUDGE_LABWC").unwrap_or_else(|_| String::from("labwc"));
         let dir = private_dir(name);
-        let mut version = Command::new(&program);
-        version.arg("--version");
-        let version = private(&version, &dir)
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .ok_or_else(|| format!("{program} does not start"))?;
-        let version = String::from_utf8_lossy(&version.stdout).into_owned();
+        let version = version(&program, &dir)?;
         if required() && !version.starts_with(COMPOSITOR) {
             return Err(format!("{COMPOSITOR}is needed, not {version}"));
         }
@@ -133,15 +185,12 @@ impl Wayland {
         fs::create_dir_all(&config).map_err(|error| error.to_string())?;
         let mut compositor = Command::new(&program);
         compositor.arg("-C").arg(&config);
-        let compositor = private(&compositor, &dir)
-            .env("WLR_BACKENDS", "headless")
-            .env("WLR_RENDERER", "pixman")
-            .env("WLR_HEADLESS_OUTPUTS", "2")
-            .stdout(Stdio::null())
-            .stderr(log(&dir, "compositor.log")?)
-            .spawn()
-            .map(Process)
-            .map_err(|error| format!("{program} does not start: {error}"))?;
+        let headless = [
+            ("WLR_BACKENDS", "headless"),
+            ("WLR_RENDERER", "pixman"),
+            ("WLR_HEADLESS_OUTPUTS", "2"),
+        ];
+        let compositor = Server::start(&compositor, &headless, &dir, "compositor.log")?;
         let socket = wait_for(|| {
             let names = fs::read_dir(&dir).ok()?;
             names
@@ -351,26 +400,18 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Watcher {
 }
 
 /// Starts a bus in `dir` that has no service to start.
-fn start_bus(dir: &Path) -> Result<Process, String> {
+fn start_bus(dir: &Path) -> Result<Server, String> {
+    version("dbus-daemon", dir)?;
     let socket = dir.join("bus");
     let config = dir.join("bus.conf");
     let text = BUS.replace("@SOCKET@", &socket.to_string_lossy());
     fs::write(&config, text).map_err(|error| error.to_string())?;
     let mut bus = Command::new("dbus-daemon");
     bus.arg("--nofork").arg("--config-file").arg(&config);
-    let mut bus = private(&bus, dir)
-        .stdout(Stdio::null())
-        .stderr(log(dir, "bus.log")?)
-        .spawn()
-        .map(Process)
-        .map_err(|error| format!("dbus-daemon does not start: {error}"))?;
-    let opened = wait_for(|| {
-        let ended = bus.0.try_wait().is_ok_and(|status| status.is_some());
-        (ended || socket.exists()).then(|| socket.exists())
-    });
-    match opened {
-        Some(true) => Ok(bus),
-        _ => Err(format!("the bus opened no socket, see {}", dir.display())),
+    let bus = Server::start(&bus, &[], dir, "bus.log")?;
+    match wait_for(|| socket.exists().then_some(())) {
+        Some(()) => Ok(bus),
+        None => Err(format!("the bus opened no socket, see {}", dir.display())),
     }
 }
 
