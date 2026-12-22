@@ -575,6 +575,165 @@ fn start_ending(name: &str, place: &str, step: &str) -> Session {
     Session::start(&app, &target)
 }
 
+/// A linker a test can hold at the start of every link. It runs `cc`, or
+/// `clang` when the machine's configuration names a linker program by its
+/// path, which only `clang` takes.
+struct HeldLinker {
+    /// The file whose presence holds the links.
+    hold: PathBuf,
+    /// The file a held link leaves.
+    held: PathBuf,
+}
+
+impl HeldLinker {
+    /// Configures the package or workspace in `root` to link through it.
+    fn install(root: &Path) -> HeldLinker {
+        let config = root.join(".cargo");
+        fs::create_dir_all(&config).expect("the configuration directory could not be made");
+        let linker = HeldLinker {
+            hold: config.join("hold"),
+            held: config.join("held"),
+        };
+        let script = config.join("linker");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\ntries=0\nwhile [ -e '{hold}' ] && [ $tries -lt 6000 ]; do\n    \
+                 : > '{held}'\n    tries=$((tries + 1))\n    sleep 0.05\ndone\n\
+                 case \"$*\" in\n    *-fuse-ld=/*) exec clang \"$@\" ;;\nesac\n\
+                 exec cc \"$@\"\n",
+                hold = linker.hold.display(),
+                held = linker.held.display(),
+            ),
+        )
+        .expect("the linker could not be written");
+        let permissions = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        fs::set_permissions(&script, permissions).expect("the linker could not be made runnable");
+        fs::write(
+            config.join("config.toml"),
+            format!(
+                "[target.x86_64-unknown-linux-gnu]\nlinker = '{}'\n",
+                script.display()
+            ),
+        )
+        .expect("the configuration could not be written");
+        linker
+    }
+
+    /// Makes the next link wait.
+    fn hold(&self) {
+        let _ = fs::remove_file(&self.held);
+        fs::write(&self.hold, "").expect("the link could not be held");
+    }
+
+    /// Waits until a link is held.
+    fn wait(&self, session: &mut Session) {
+        let started = Instant::now();
+        while !self.held.exists() {
+            if started.elapsed() > FAT_TIMEOUT {
+                session.fail_with("no link was held");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Lets the held link go on, and every later one.
+    fn release(&self) {
+        fs::remove_file(&self.hold).expect("the link could not be released");
+    }
+}
+
+/// Every file under `dir` with its modification time.
+fn files_of(dir: &Path) -> std::collections::BTreeMap<PathBuf, SystemTime> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).expect("the directory could not be read") {
+            let entry = entry.expect("the directory could not be read");
+            let meta = entry.metadata().expect("the entry could not be read");
+            if meta.is_dir() {
+                dirs.push(entry.path());
+            } else {
+                found.insert(entry.path(), meta.modified().expect("a modification time"));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn refuses_a_second_session_on_one_target() {
+    require_linker();
+    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let app = fixture("one-owner");
+    let linker = HeldLinker::install(&app);
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("one-owner-target");
+    let alias = app.with_file_name("alias");
+    fs::create_dir_all(&target).expect("the target could not be made");
+    let target = target.canonicalize().expect("the target resolves");
+    std::os::unix::fs::symlink(&target, &alias).expect("the alias could not be made");
+    let mut session = Session::start(&app, &target);
+    session.wait("app running as pid", 1, FAT_TIMEOUT);
+    edit(&app, &[("\"alpha-1\"", "\"alpha-2\"")]);
+    session.wait("fixture alpha=alpha-2", 1, STEP_TIMEOUT);
+
+    linker.hold();
+    edit(&app, &[("\"alpha-2\"", "\"alpha-3\"")]);
+    linker.wait(&mut session);
+    let before = files_of(&target);
+    let other = fixture("other-owner");
+    for (app, output) in [(&app, &target), (&app, &alias), (&other, &target)] {
+        let mut second = Session::start(app, output);
+        let status = second.wait_to_end(STEP_TIMEOUT);
+        let errors = second.errors();
+        assert_eq!(status.code(), Some(1), "{errors}");
+        assert!(
+            errors.contains(&format!("already uses {}", target.display()))
+                && errors.contains("CARGO_TARGET_DIR"),
+            "the refusal names no way out:\n{errors}"
+        );
+    }
+    assert_eq!(files_of(&target), before, "a refused session wrote");
+    let mut independent = Session::start(&other, &other.join("target"));
+    independent.wait("app running as pid", 1, FAT_TIMEOUT);
+    independent.quit();
+    linker.release();
+    session.wait("fixture alpha=alpha-3", 1, STEP_TIMEOUT);
+
+    session.restart();
+    session.wait("app running as pid", 2, FAT_TIMEOUT);
+    let mut second = Session::start(&app, &target);
+    assert_eq!(second.wait_to_end(STEP_TIMEOUT).code(), Some(1));
+    session.quit();
+}
+
+#[test]
+fn an_ended_session_leaves_its_target_free() {
+    require_linker();
+    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let app = fixture("freed-owner");
+    let linker = HeldLinker::install(&app);
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("one-owner-target");
+    fs::create_dir_all(&target).expect("the target could not be made");
+    edit(&app, &[("\"alpha-1\"", "\"alpha-1\" +")]);
+    let mut failed = Session::start(&app, &target);
+    assert_eq!(failed.wait_to_end(FAT_TIMEOUT).code(), Some(1));
+    assert!(failed.errors().contains("the fat build failed"));
+    edit(&app, &[("\"alpha-1\" +", "\"alpha-1\"")]);
+
+    linker.hold();
+    let mut cancelled = Session::start(&app, &target);
+    linker.wait(&mut cancelled);
+    drop(cancelled);
+    linker.release();
+
+    for _ in 0..2 {
+        let mut session = Session::start(&app, &target);
+        session.wait("app running as pid", 1, FAT_TIMEOUT);
+        session.quit();
+    }
+}
+
 #[test]
 fn fails_when_the_app_fails() {
     require_linker();

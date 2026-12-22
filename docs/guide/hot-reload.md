@@ -90,6 +90,8 @@ A package that declares a `hot-reload` feature gets it on. A package whose featu
 
 The command ends when the app does. It succeeds when you quit or the app exits successfully. When the app exits with an error or a signal ends it, the command prints the exit status and fails, so a task runner sees the failure. An app that already fails before it connects is reported the same way. A restart whose build fails keeps the command running, and it builds again after your next edit.
 
+One session at a time uses a target directory. A second `cargo smudge dev` that would build into the directory of a running one stops before it changes anything there, names the directory and fails. To run two sessions side by side, give the second a target directory of its own with `CARGO_TARGET_DIR`. A separate build directory that cargo is configured to use counts the same way. The directory is free again as soon as its session ends, however it ends.
+
 Each patch compiles with the environment the build saw, byte for byte, so a variable whose value is not Unicode reaches the compiler unchanged. A variable that changes the build, such as `RUSTFLAGS`, makes the next `cargo smudge dev` rebuild the workspace's own crates from clean when its value differs.
 
 Without the feature, `run_view` and `run_view_with` are plain runs, and nothing of hot reload is compiled in. With the feature on but outside `cargo smudge dev`, the app runs as usual and never looks for a builder.

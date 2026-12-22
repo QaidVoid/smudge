@@ -643,6 +643,69 @@ fn a_polling_error_fails_the_session_and_names_itself() {
     );
 }
 
+/// Claims a directory its last owner has left. A process another test is
+/// starting at that moment holds a copy of the owner's lock until it runs
+/// its program, so the claim gets a while to succeed.
+fn claim_freed(output: &Path, claims: &mut Vec<File>) {
+    let started = std::time::Instant::now();
+    while let Err(error) = claim_target(output, claims) {
+        assert!(started.elapsed() < Duration::from_secs(10), "{error}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Claims `output` as a target directory.
+fn claim_target(output: &Path, claims: &mut Vec<File>) -> Result<(), String> {
+    claim_outputs(&[(output.to_path_buf(), "CARGO_TARGET_DIR")], claims)
+}
+
+#[test]
+fn an_output_directory_has_one_claim_at_a_time() {
+    let base = std::env::temp_dir().join(format!("smudge-claims-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (first, second, alias) = (base.join("a"), base.join("b"), base.join("alias"));
+    std::fs::create_dir_all(&first).unwrap();
+    std::os::unix::fs::symlink(&first, &alias).unwrap();
+    let named = first.canonicalize().unwrap().display().to_string();
+    let (mut held, mut other) = (Vec::new(), Vec::new());
+    claim_target(&first, &mut held).unwrap();
+    claim_target(&first, &mut held).expect("a restart keeps its own directory");
+    for output in [&first, &alias] {
+        let refusal = claim_target(output, &mut other).expect_err("the directory is held");
+        assert!(refusal.contains(&named), "{refusal}");
+    }
+
+    claim_target(&second, &mut held).expect("a restart moves to a free directory");
+    claim_freed(&first, &mut other);
+    claim_target(&first, &mut held).expect_err("the directory is taken");
+    let mut third = Vec::new();
+    claim_target(&second, &mut third).expect_err("a failed move keeps the old claim");
+
+    drop(held);
+    claim_freed(&second, &mut third);
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn sessions_that_share_a_build_directory_exclude_each_other() {
+    let base = std::env::temp_dir().join(format!("smudge-build-claims-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let build = (base.join("build"), "CARGO_BUILD_BUILD_DIR");
+    let target = |name: &str| (base.join(name), "CARGO_TARGET_DIR");
+    let (mut held, mut other) = (Vec::new(), Vec::new());
+    claim_outputs(&[target("a"), build.clone()], &mut held).unwrap();
+    let refusal =
+        claim_outputs(&[target("b"), build], &mut other).expect_err("the build directory is held");
+    let named = base.join("build").canonicalize().unwrap();
+    assert!(
+        refusal.contains(&named.display().to_string()) && refusal.contains("CARGO_BUILD_BUILD_DIR"),
+        "{refusal}"
+    );
+    let same = [target("c"), (base.join("c"), "CARGO_BUILD_BUILD_DIR")];
+    claim_outputs(&same, &mut other).expect("one directory can serve as both");
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
 #[test]
 fn native_values_keep_distinct_request_texts() {
     use std::os::unix::ffi::OsStrExt;

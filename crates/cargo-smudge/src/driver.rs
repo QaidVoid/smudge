@@ -3,7 +3,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
+use std::fs::{File, TryLockError};
 use std::io;
+use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, ExitStatus};
@@ -310,6 +312,7 @@ pub(crate) fn run(options: Options) -> ExitCode {
         return fail("the session could not start its reader for the standard input");
     }
     let mut started = false;
+    let mut claims = Vec::new();
     let edit_root = workspace_root_of(&app).unwrap_or_else(|| app.clone());
     loop {
         // The build writes its output while it fails, which must not read
@@ -323,7 +326,7 @@ pub(crate) fn run(options: Options) -> ExitCode {
         // An edit that lands while the build runs must count as one that
         // follows it, so the snapshot predates the build.
         let edited = started.then(|| edit_snapshot(&edit_root, &output));
-        let control = match bootstrap(&app, &options) {
+        let control = match bootstrap(&app, &options, &mut claims) {
             Ok(mut session) => {
                 started = true;
                 warm_up(&mut session);
@@ -431,15 +434,69 @@ fn commands_thread(sender: mpsc::Sender<String>) {
     let _ = sender.send(String::from("quit"));
 }
 
+/// Makes this process the only session that builds into the directories
+/// `outputs`, each with the variable that chooses another one, until
+/// `claims` is dropped or the process ends. A claim that already holds one
+/// of them stands, and the others are given up once every directory is held.
+///
+/// # Errors
+///
+/// Returns that another session holds a directory, or why one could not be
+/// claimed, and leaves `claims` as it was.
+fn claim_outputs(outputs: &[(PathBuf, &str)], claims: &mut Vec<File>) -> Result<(), String> {
+    let identity = |file: &File| file.metadata().map(|meta| (meta.dev(), meta.ino())).ok();
+    let mut held: Vec<File> = Vec::new();
+    let mut used = Vec::new();
+    for (output, variable) in outputs {
+        let path = output.join("smudge-hot").join("session.lock");
+        let named = |error: io::Error| format!("{}: {error}", path.display());
+        std::fs::create_dir_all(output.join("smudge-hot")).map_err(named)?;
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(named)?;
+        let id = identity(&file);
+        used.push(id);
+        if claims.iter().chain(&held).any(|file| identity(file) == id) {
+            continue;
+        }
+        match file.try_lock() {
+            Ok(()) => held.push(file),
+            Err(TryLockError::WouldBlock) => {
+                let output = output.canonicalize().unwrap_or_else(|_| output.clone());
+                return Err(format!(
+                    "another `cargo smudge dev` session already uses {}; quit it, or set \
+                     {variable} to give this session a directory of its own",
+                    output.display()
+                ));
+            }
+            Err(TryLockError::Error(error)) => return Err(named(error)),
+        }
+    }
+    claims.retain(|file| used.contains(&identity(file)));
+    claims.append(&mut held);
+    Ok(())
+}
+
 /// Fat-builds the app, reads what the build recorded, starts the app and
-/// performs the handshake.
+/// performs the handshake. `claims` holds the directories the build writes
+/// into, for as long as the caller keeps it.
 ///
 /// # Errors
 ///
 /// Returns why the app could not be built or connected, or how it ended
 /// before its connection stood.
-fn bootstrap(app: &Path, options: &Options) -> Result<Session, Interruption> {
+fn bootstrap(
+    app: &Path,
+    options: &Options,
+    claims: &mut Vec<File>,
+) -> Result<Session, Interruption> {
     let target = target_dir_of(app)?;
+    let mut outputs = vec![(target.clone(), "CARGO_TARGET_DIR")];
+    outputs.extend(build_dir_of(app).map(|build| (build, "CARGO_BUILD_BUILD_DIR")));
+    claim_outputs(&outputs, claims)?;
     let dir = target.join("smudge-hot");
     let patches = dir.join("patches");
     std::fs::create_dir_all(&patches).map_err(|e| format!("{}: {e}", patches.display()))?;
@@ -1282,6 +1339,16 @@ fn target_dir_of(app: &Path) -> Result<PathBuf, String> {
         .and_then(|value| value.as_str())
         .map(PathBuf::from)
         .ok_or_else(|| String::from("cargo metadata named no target directory"))
+}
+
+/// The directory cargo keeps the intermediate artifacts of the workspace
+/// `app` belongs to in, which is the target directory unless the
+/// configuration separates them, or none when cargo does not name it.
+fn build_dir_of(app: &Path) -> Option<PathBuf> {
+    workspace_metadata(app)?
+        .get("build_directory")?
+        .as_str()
+        .map(PathBuf::from)
 }
 
 /// The workspace the app belongs to, whose directory cargo runs its
