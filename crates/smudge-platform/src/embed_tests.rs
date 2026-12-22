@@ -18,8 +18,8 @@ use smudge_core::stylesheet::Stylesheet;
 use smudge_core::timer;
 use smudge_core::widget::{Panel, panel};
 use smudge_core::window::{
-    self, Capability, Cursor, ResizeEdge, SurfaceError, SurfaceId, SurfaceState, WindowAttributes,
-    WindowCommand, WindowHandle,
+    self, Capability, Cursor, ResizeEdge, SurfaceError, SurfaceId, SurfaceState, TiledEdges,
+    WindowAttributes, WindowCommand, WindowHandle, WindowState,
 };
 
 use super::{
@@ -957,6 +957,40 @@ fn a_timer_of_a_surface_the_host_opens_after_a_long_sleep_counts_from_then() {
 }
 
 #[test]
+fn a_timer_that_a_new_state_or_title_starts_counts_from_the_report() {
+    let (mut app, time) = clocked(panel);
+    let (bar, _effect) = app
+        .open_surface(attributes(), || {
+            let effect = RenderEffect::new(|| {
+                let titled = !window::title().is_empty();
+                if window::maximized() || titled {
+                    timer::after(Duration::from_secs(5), || {});
+                }
+            });
+            (effect, panel())
+        })
+        .expect("the app shows several surfaces");
+    app.advance();
+    let state = WindowState::default().with_maximized(true);
+    let reports: [&dyn Fn(&mut Embedded); 2] =
+        [&|app| app.set_window_state(bar.id(), state), &|app| {
+            app.set_title(bar.id(), "Editor")
+        }];
+    app.take_requests();
+    for report in reports {
+        time.set(time.get() + Duration::from_secs(10));
+        app.advance();
+        time.set(time.get() + Duration::from_secs(10));
+        report(&mut app);
+        app.advance();
+        assert_eq!(
+            app.wants_advance(),
+            Some(time.get() + Duration::from_secs(5))
+        );
+    }
+}
+
+#[test]
 fn what_the_host_does_itself_wants_its_next_turn() {
     let color = RwSignal::new("#ff0000");
     let bound = color.clone();
@@ -1281,4 +1315,195 @@ fn a_timer_that_came_due_waits_for_the_host_to_advance() {
     assert_eq!((fired.get(), app.wants_advance()), (0, Some(due)));
     app.advance();
     assert_eq!((fired.get(), app.wants_advance()), (1, None));
+}
+
+#[test]
+fn the_state_the_host_reports_outlives_a_resize_and_a_request_to_change_it() {
+    let mut app = embed(panel);
+    let (bar, state) = app
+        .open_surface(attributes().resizable(false), || {
+            let state = Rc::new(RefCell::new(None));
+            let seen = Rc::clone(&state);
+            RenderEffect::new(move || {
+                let now = (window::maximized(), window::tiled(), window::resizable());
+                *seen.borrow_mut() = Some(now);
+            });
+            (state, panel().on_press(window::toggle_maximize))
+        })
+        .expect("the app shows several surfaces");
+    let floating = TiledEdges::default();
+    assert_eq!(*state.borrow(), Some((false, floating, true)));
+    app.configure(bar.id(), SIZE, 1.0);
+    assert_eq!(
+        *state.borrow(),
+        Some((false, floating, false)),
+        "a surface that asked not to be resized starts that way"
+    );
+
+    let left = TiledEdges {
+        left: true,
+        ..floating
+    };
+    let reported = WindowState::default().with_maximized(true).with_tiled(left);
+    app.set_window_state(bar.id(), reported);
+    assert_eq!(*state.borrow(), Some((true, left, true)));
+
+    app.configure(bar.id(), Size::new(60.0, 20.0), 2.0);
+    show(&mut app, bar.id());
+    app.take_requests();
+    for event in [
+        InputEvent::pointer_down(Point { x: 5.0, y: 5.0 }, PointerButton::Primary),
+        InputEvent::pointer_up(Point { x: 5.0, y: 5.0 }, PointerButton::Primary),
+    ] {
+        app.handle_event(bar.id(), event);
+    }
+    assert!(matches!(
+        app.take_requests()[..],
+        [HostRequest::Window(_, WindowCommand::ToggleMaximize)]
+    ));
+    assert_eq!(
+        *state.borrow(),
+        Some((true, left, true)),
+        "only the host knows whether the window changed"
+    );
+}
+
+#[test]
+fn a_state_reported_before_the_first_size_holds_with_it() {
+    let mut app = embed(panel);
+    let (bar, maximized) = app
+        .open_surface(attributes(), || {
+            let maximized = Rc::new(Cell::new(false));
+            let seen = Rc::clone(&maximized);
+            RenderEffect::new(move || seen.set(window::maximized()));
+            (maximized, panel())
+        })
+        .expect("the app shows several surfaces");
+    app.set_window_state(bar.id(), WindowState::default().with_maximized(true));
+    assert!(maximized.get());
+    app.configure(bar.id(), SIZE, 1.0);
+    assert!(maximized.get());
+    app.close_surface(bar.id());
+    app.set_window_state(bar.id(), WindowState::default());
+}
+
+#[test]
+fn a_title_from_the_host_does_not_come_back_to_it() {
+    let mut app = embed(panel);
+    let (bar, title) = app
+        .open_surface(attributes().title("Opened"), || {
+            let title = Rc::new(RefCell::new(String::new()));
+            let seen = Rc::clone(&title);
+            RenderEffect::new(move || *seen.borrow_mut() = window::title());
+            (title, panel().on_press(|| window::set_title("Opened")))
+        })
+        .expect("the app shows several surfaces");
+    app.configure(bar.id(), SIZE, 1.0);
+    assert_eq!(*title.borrow(), "Opened");
+    app.take_requests();
+
+    app.set_title(bar.id(), "A client's document");
+    show(&mut app, bar.id());
+    assert_eq!(*title.borrow(), "A client's document");
+    assert!(app.take_requests().is_empty());
+
+    for event in [
+        InputEvent::pointer_down(Point { x: 5.0, y: 5.0 }, PointerButton::Primary),
+        InputEvent::pointer_up(Point { x: 5.0, y: 5.0 }, PointerButton::Primary),
+    ] {
+        app.handle_event(bar.id(), event);
+    }
+    assert!(matches!(
+        &app.take_requests()[..],
+        [HostRequest::Title(surface, title)] if *surface == bar.id() && title == "Opened"
+    ));
+}
+
+#[test]
+fn a_surface_of_the_host_closes_only_when_the_host_says_so() {
+    let mut app = embed(panel);
+    shown(&mut app, 1.0);
+    let (bar, ()) = app
+        .open_surface(attributes(), || {
+            ((), panel().grow(1.0).on_press(window::close))
+        })
+        .expect("the app shows several surfaces");
+    app.configure(bar.id(), SIZE, 1.0);
+    show(&mut app, bar.id());
+    app.take_requests();
+    click(&mut app, bar.id(), Point { x: 5.0, y: 5.0 });
+    assert!(matches!(
+        app.take_requests()[..],
+        [HostRequest::Window(surface, WindowCommand::Close)] if surface == bar.id()
+    ));
+    assert!(app.surfaces().any(|open| open == bar.id()));
+    app.close_surface(bar.id());
+    assert_eq!(bar.state(), SurfaceState::Closed);
+    assert!(app.take_requests().is_empty());
+
+    let own = open(&mut app, || panel().grow(1.0).on_press(window::close));
+    app.configure(own.id(), SIZE, 1.0);
+    show(&mut app, own.id());
+    app.take_requests();
+    click(&mut app, own.id(), Point { x: 5.0, y: 5.0 });
+    assert!(matches!(
+        app.take_requests()[..],
+        [HostRequest::CloseSurface(surface)] if surface == own.id()
+    ));
+}
+
+#[test]
+fn a_surface_of_the_host_that_closes_in_its_build_only_asks() {
+    let mut app = embed(panel);
+    shown(&mut app, 1.0);
+    let (bar, ()) = app
+        .open_surface(attributes(), || {
+            window::close();
+            ((), panel())
+        })
+        .expect("the app shows several surfaces");
+    assert_eq!(bar.state(), SurfaceState::Opening);
+    assert!(matches!(
+        app.take_requests()[..],
+        [HostRequest::Window(surface, WindowCommand::Close)] if surface == bar.id()
+    ));
+}
+
+#[test]
+fn what_the_host_tells_before_the_first_size_holds_after_it() {
+    let mut app = embed(panel);
+    shown(&mut app, 1.0);
+    let (bar, size) = app
+        .open_surface(attributes().title("Notes"), || {
+            let size = RwSignal::new(Size::default());
+            let seen = size.clone();
+            RenderEffect::new(move || seen.set(window::size()));
+            (
+                size,
+                panel().grow(1.0).on_press(|| window::set_title("Notes")),
+            )
+        })
+        .expect("the app shows several surfaces");
+    let state = WindowState::default().with_maximized(true);
+    app.set_window_state(bar.id(), state.with_size(Size::new(900.0, 700.0)));
+    app.set_title(bar.id(), "Draft");
+    app.advance();
+    assert_eq!(size.get(), Size::default(), "the host gave no size");
+
+    app.configure(bar.id(), SIZE, 1.0);
+    show(&mut app, bar.id());
+    #[cfg(feature = "a11y")]
+    {
+        let tree = app.accessibility(bar.id()).expect("the whole tree");
+        let names = |(_, node): &(_, accesskit::Node)| node.label() == Some("Draft");
+        assert!(tree.nodes.iter().any(names), "the root has the title");
+    }
+    app.take_requests();
+    click(&mut app, bar.id(), Point { x: 5.0, y: 5.0 });
+    let requests = app.take_requests();
+    assert!(
+        requests
+            .iter()
+            .any(|request| matches!(request, HostRequest::Title(_, title) if title == "Notes"))
+    );
 }

@@ -63,7 +63,7 @@
 //!     .child(panel().height(px(8.0)).hidden(|| window::maximized()));
 //! ```
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -145,6 +145,11 @@ pub enum WindowCommand {
     Resize(ResizeEdge),
     /// Restore the window if it is maximized, or maximize it if it is not.
     ToggleMaximize,
+    /// Take the window off the screen until the user brings it back.
+    Minimize,
+    /// Show the menu of the window system for the window, with its top left
+    /// at this point in the window's logical pixels.
+    ShowMenu(Point),
     /// Close the window, as a close button does. Closing the first window
     /// ends the run unless the run is set up to go on.
     Close,
@@ -165,7 +170,7 @@ pub enum WindowCommand {
 /// let state = WindowState::default().with_maximized(true);
 /// assert!(state.maximized);
 /// ```
-#[derive(Copy, Clone, Debug, Default, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct WindowState {
     /// The unmaximized content size in logical pixels.
@@ -174,6 +179,42 @@ pub struct WindowState {
     pub position: Option<Point>,
     /// Whether the window is maximized.
     pub maximized: bool,
+    /// Whether the window covers a whole screen.
+    pub fullscreen: bool,
+    /// The edges that touch another window or the edge of the screen.
+    pub tiled: TiledEdges,
+    /// Whether the user can resize the window, which is the default.
+    pub resizable: bool,
+}
+
+impl Default for WindowState {
+    fn default() -> WindowState {
+        WindowState {
+            size: Size::default(),
+            position: None,
+            maximized: false,
+            fullscreen: false,
+            tiled: TiledEdges::default(),
+            resizable: true,
+        }
+    }
+}
+
+/// The edges of a window that a tiling window system has placed against
+/// another window or against the edge of the screen.
+///
+/// Such an edge has nothing beside it to cast a shadow on, and dragging it
+/// would not resize the window alone.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct TiledEdges {
+    /// The top edge.
+    pub top: bool,
+    /// The right edge.
+    pub right: bool,
+    /// The bottom edge.
+    pub bottom: bool,
+    /// The left edge.
+    pub left: bool,
 }
 
 impl WindowState {
@@ -192,6 +233,24 @@ impl WindowState {
     /// Returns this state with its maximized flag set to `maximized`.
     pub fn with_maximized(mut self, maximized: bool) -> WindowState {
         self.maximized = maximized;
+        self
+    }
+
+    /// Returns this state with its fullscreen flag set to `fullscreen`.
+    pub fn with_fullscreen(mut self, fullscreen: bool) -> WindowState {
+        self.fullscreen = fullscreen;
+        self
+    }
+
+    /// Returns this state with its tiled edges set to `tiled`.
+    pub fn with_tiled(mut self, tiled: TiledEdges) -> WindowState {
+        self.tiled = tiled;
+        self
+    }
+
+    /// Returns this state with resizing by the user allowed or not.
+    pub fn with_resizable(mut self, resizable: bool) -> WindowState {
+        self.resizable = resizable;
         self
     }
 }
@@ -225,10 +284,10 @@ pub enum Cursor {
 
 /// Queues a command to start an interactive move of the window.
 ///
-/// Call it from the pointer-down handler of the area that starts the move,
-/// because the window system honors the request only while the press that
-/// started it is being handled. With no application above the running code
-/// the call does nothing.
+/// Call it while the press that moves the window is held, from its
+/// pointer-down handler or once the pointer moved, because the window system
+/// takes that press over. With no application above the running code the call
+/// does nothing.
 pub fn start_move() {
     queue(WindowCommand::Move);
 }
@@ -247,9 +306,34 @@ pub fn start_resize(edge: ResizeEdge) {
 /// Queues a command to maximize the window, or to restore it when it is
 /// already maximized.
 ///
-/// With no application above the running code the call does nothing.
+/// A window system without [`Capability::Maximize`] ignores it. With no
+/// application above the running code the call does nothing.
 pub fn toggle_maximize() {
     queue(WindowCommand::ToggleMaximize);
+}
+
+/// Queues a command to minimize the window.
+///
+/// The window system may ignore it, and no window system tells an app whether
+/// its window is minimized. Where [`supports`] denies
+/// [`Capability::Minimize`], nothing happens. With no application above the
+/// running code the call does nothing.
+pub fn minimize() {
+    queue_supported(Capability::Minimize, WindowCommand::Minimize);
+}
+
+/// Queues a command to show the menu that the window system has for the
+/// window, at the place of the pointer.
+///
+/// Call it from the handler of the press that asks for the menu, because the
+/// window system honors the request only while that press is being handled.
+/// Where [`supports`] denies [`Capability::WindowMenu`], nothing happens. With
+/// no application above the running code the call does nothing.
+pub fn show_menu() {
+    if let Some(book) = running_book() {
+        let at = book.borrow().pointer.get();
+        queue_supported(Capability::WindowMenu, WindowCommand::ShowMenu(at));
+    }
 }
 
 /// Sets the text of the window's title bar, as an editor names the open
@@ -272,8 +356,22 @@ pub fn toggle_maximize() {
 /// ```
 pub fn set_title(title: impl Into<String>) {
     if let Some(book) = running_book() {
-        book.borrow_mut().title = Some(title.into());
+        let title = title.into();
+        book.borrow_mut().title = Some(title.clone());
+        show_title(&book, title);
     }
+}
+
+/// Reads the window's title, which is what [`set_title`] set last or else the
+/// title the window opened with.
+///
+/// A binding that reads this reruns when the title changes. It is empty
+/// outside a live application.
+pub fn title() -> String {
+    running_book().map_or_else(String::new, |book| {
+        let book = book.borrow();
+        book.shown_title.read(&book.root).clone()
+    })
 }
 
 /// Sets the window's icon, or takes it away with `None`.
@@ -307,6 +405,10 @@ pub fn quit() {
 }
 
 /// Returns whether the window system can do what `capability` names.
+///
+/// A capability it has may still be denied by the desktop. A Wayland compositor
+/// can lack a window menu or a way to minimize, and then the call does
+/// nothing, because the app is not told.
 ///
 /// It is known while the first window is built already. An app in a headless
 /// test supports [`Capability::SeveralWindows`] alone, and code with no live
@@ -373,6 +475,43 @@ pub fn maximized() -> bool {
         return false;
     };
     book.borrow().maximized.get()
+}
+
+/// Returns whether the window covers a whole screen, as the windowing layer
+/// last reported it.
+///
+/// This is a reactive read, like [`maximized`], and reads `false` where
+/// nothing was reported.
+pub fn fullscreen() -> bool {
+    running_book().is_some_and(|book| {
+        let book = book.borrow();
+        *book.fullscreen.read(&book.root)
+    })
+}
+
+/// Returns the edges of the window that touch another window or the edge of
+/// the screen, as the windowing layer last reported them.
+///
+/// A window that draws its own frame drops the border on these edges. This is
+/// a reactive read, like [`maximized`], and no edge is tiled where nothing was
+/// reported. Many window systems do not tell.
+pub fn tiled() -> TiledEdges {
+    running_book().map_or_else(TiledEdges::default, |book| {
+        let book = book.borrow();
+        *book.tiled.read(&book.root)
+    })
+}
+
+/// Returns whether the user can resize the window, as the windowing layer
+/// last reported it.
+///
+/// This is a reactive read, like [`maximized`], and reads `true` where nothing
+/// was reported.
+pub fn resizable() -> bool {
+    running_book().is_none_or(|book| {
+        let book = book.borrow();
+        *book.resizable.read(&book.root)
+    })
 }
 
 /// Returns whether the window holds the operating system's input focus, as
@@ -501,6 +640,23 @@ fn queue(command: WindowCommand) {
     }
 }
 
+/// Queues `command` where the window system has the `capability` for it.
+fn queue_supported(capability: Capability, command: WindowCommand) {
+    #[cfg(target_arch = "wasm32")]
+    let _ = (capability, command);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let known = running_book().and_then(|book| {
+            let book = book.borrow();
+            let shared = book.shared.borrow();
+            shared.capabilities.clone()
+        });
+        if known.is_some_and(|known| known.read(|known| known.contains(&capability))) {
+            queue(command);
+        }
+    }
+}
+
 /// Returns the name of the surface the running code belongs to, or `None`
 /// with no live application above it.
 pub fn current() -> Option<SurfaceId> {
@@ -514,12 +670,32 @@ fn running_book() -> Option<Rc<RefCell<WindowBook>>> {
 
 /// Wakes only bindings whose window geometry values changed.
 pub(crate) fn set_state(book: &RefCell<WindowBook>, state: WindowState) {
+    let mut held = book.borrow_mut();
+    let turned = [
+        held.fullscreen.replace(state.fullscreen),
+        held.tiled.replace(state.tiled),
+        held.resizable.replace(state.resizable),
+    ];
+    drop(held);
     crate::reactive::DeferredWakes::run(|writes| {
         let book = book.borrow();
         writes.set(&book.size, state.size);
         writes.set(&book.position, state.position);
         writes.set(&book.maximized, state.maximized);
+        for turned in turned.iter().flatten() {
+            writes.set(turned, turned.read(|turned| !*turned));
+        }
     });
+}
+
+/// Wakes the readers of the title when `title` is another one.
+pub(crate) fn show_title(book: &RefCell<WindowBook>, title: String) {
+    let turned = book.borrow_mut().shown_title.replace(title);
+    if let Some(turned) = turned {
+        crate::reactive::DeferredWakes::run(|writes| {
+            writes.set(&turned, turned.read(|turned| !*turned));
+        });
+    }
 }
 
 /// Takes the title set since the windowing layer last looked, if any.
@@ -551,34 +727,66 @@ pub(crate) fn new_book(
     scale: f32,
     shared: &Rc<RefCell<SharedBook>>,
 ) -> Rc<RefCell<WindowBook>> {
-    let (size, position, maximized, focused, reduced_motion, color_scheme, scale, direction) = root
-        .with(|| {
-            (
-                RwSignal::new(Size::default()),
-                RwSignal::new(None),
-                RwSignal::new(false),
-                RwSignal::new(true),
-                RwSignal::new(false),
-                RwSignal::new(ColorScheme::Light),
-                RwSignal::new(scale),
-                RwSignal::new(WritingDirection::default()),
-            )
-        });
-    Rc::new(RefCell::new(WindowBook {
-        id,
-        shared: Rc::clone(shared),
-        title: None,
-        icon: None,
-        size,
-        position,
-        maximized,
-        focused,
-        reduced_motion,
-        color_scheme,
-        read_reduced_motion: Cell::new(false),
-        scale,
-        direction,
-    }))
+    root.with(|| {
+        Rc::new(RefCell::new(WindowBook {
+            id,
+            shared: Rc::clone(shared),
+            title: None,
+            icon: None,
+            root: root.clone(),
+            pointer: Cell::default(),
+            shown_title: Shown::new(String::new()),
+            size: RwSignal::new(Size::default()),
+            position: RwSignal::new(None),
+            maximized: RwSignal::new(false),
+            fullscreen: Shown::new(false),
+            tiled: Shown::new(TiledEdges::default()),
+            resizable: Shown::new(true),
+            focused: RwSignal::new(true),
+            reduced_motion: RwSignal::new(false),
+            color_scheme: RwSignal::new(ColorScheme::Light),
+            read_reduced_motion: Cell::new(false),
+            scale: RwSignal::new(scale),
+            direction: RwSignal::new(WritingDirection::default()),
+        }))
+    })
+}
+
+/// A value that few apps read, which costs a signal only from its first read
+/// on.
+struct Shown<T> {
+    value: T,
+    /// Flips with every new value, to wake the readers.
+    turned: OnceCell<RwSignal<bool>>,
+}
+
+impl<T: PartialEq> Shown<T> {
+    fn new(value: T) -> Shown<T> {
+        Shown {
+            value,
+            turned: OnceCell::new(),
+        }
+    }
+
+    /// Returns the value and lets the running binding follow it. Its signal
+    /// lives under `root`.
+    fn read(&self, root: &Owner) -> &T {
+        let turned = self
+            .turned
+            .get_or_init(|| root.with(|| RwSignal::new(false)));
+        turned.get();
+        &self.value
+    }
+
+    /// Takes a new value, and returns the signal to flip for it if there is
+    /// one.
+    fn replace(&mut self, value: T) -> Option<RwSignal<bool>> {
+        if self.value == value {
+            return None;
+        }
+        self.value = value;
+        self.turned.get().cloned()
+    }
 }
 
 /// The window state of one surface.
@@ -595,12 +803,24 @@ pub(crate) struct WindowBook {
     /// The icon set since the windowing layer last took it, `Some(None)`
     /// when it was taken away.
     icon: Option<Option<Image>>,
+    /// The owner of the surface.
+    root: Owner,
+    /// Where the pointer was last, in the window's logical pixels.
+    pub(crate) pointer: Cell<Point>,
+    /// The title the window shows.
+    shown_title: Shown<String>,
     /// The unmaximized content size the windowing layer last reported.
     size: RwSignal<Size>,
     /// The desktop position the windowing layer last reported.
     position: RwSignal<Option<Point>>,
     /// The maximized state the windowing layer last reported.
     maximized: RwSignal<bool>,
+    /// The fullscreen state the windowing layer last reported.
+    fullscreen: Shown<bool>,
+    /// The tiled edges the windowing layer last reported.
+    tiled: Shown<TiledEdges>,
+    /// Whether the user can resize the window, as last reported.
+    resizable: Shown<bool>,
     /// Whether the window held the input focus when the windowing layer
     /// last reported it.
     pub(crate) focused: RwSignal<bool>,

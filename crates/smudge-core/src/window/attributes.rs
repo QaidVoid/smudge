@@ -240,6 +240,12 @@ pub enum Capability {
     SeveralWindows,
     /// Keeping a dialog above the window whose code opened it.
     DialogParent,
+    /// Maximizing a window from code.
+    Maximize,
+    /// Minimizing a window from code.
+    Minimize,
+    /// Showing the window system's own menu for a window.
+    WindowMenu,
 }
 
 impl std::fmt::Display for Capability {
@@ -247,6 +253,9 @@ impl std::fmt::Display for Capability {
         f.write_str(match self {
             Capability::SeveralWindows => "showing more than one window",
             Capability::DialogParent => "keeping a dialog above its parent",
+            Capability::Maximize => "maximizing a window",
+            Capability::Minimize => "minimizing a window",
+            Capability::WindowMenu => "showing the menu of a window",
         })
     }
 }

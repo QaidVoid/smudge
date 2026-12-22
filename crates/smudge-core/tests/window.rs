@@ -11,7 +11,9 @@ use smudge_core::reactive::{Memo, Owner, RwSignal};
 use smudge_core::semantics::Role;
 use smudge_core::style::{Edges, Length, WritingDirection, px};
 use smudge_core::widget::panel;
-use smudge_core::window::{self, Cursor, ResizeEdge, WindowState};
+use smudge_core::window::{
+    self, Capability, Cursor, ResizeEdge, TiledEdges, WindowAttributes, WindowCommand, WindowState,
+};
 use smudge_test::Harness;
 
 /// The config of a headless app that changes nothing on its own.
@@ -1000,4 +1002,167 @@ fn a_panicking_direction_handler_leaves_descendant_layout_and_wakes_current() {
         .find(|node| node.role == Role::Label)
         .unwrap();
     assert_eq!(leaf.bounds.x0, 170.);
+}
+
+#[test]
+fn minimizing_and_the_window_menu_reach_the_windowing_layer() {
+    let mut app = App::new(config(), || {
+        panel()
+            .width(px(40.0))
+            .height(px(20.0))
+            .on_press(window::minimize)
+            .on_context_menu(|_| window::show_menu())
+    });
+    app.set_capabilities([Capability::Minimize, Capability::WindowMenu]);
+    app.frame();
+
+    let at = Point { x: 10.0, y: 5.0 };
+    app.handle_event(InputEvent::pointer_moved(at));
+    app.handle_event(InputEvent::pointer_down(at, PointerButton::Primary));
+    app.handle_event(InputEvent::pointer_up(at, PointerButton::Primary));
+    app.handle_event(InputEvent::pointer_down(at, PointerButton::Secondary));
+
+    assert_eq!(
+        commands(&mut app),
+        vec![
+            window::WindowCommand::Minimize,
+            window::WindowCommand::ShowMenu(at),
+        ]
+    );
+}
+
+#[test]
+fn a_window_state_reruns_only_the_readers_of_what_changed() {
+    let runs = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&runs);
+    let mut app = App::new(config(), move || {
+        let (fullscreen, tiled, resizable) = (Rc::clone(&seen), Rc::clone(&seen), seen);
+        panel()
+            .child(panel().hidden(move || {
+                fullscreen
+                    .borrow_mut()
+                    .push(format!("fullscreen {}", window::fullscreen()));
+                false
+            }))
+            .child(panel().hidden(move || {
+                let edges = window::tiled();
+                tiled
+                    .borrow_mut()
+                    .push(format!("tiled {} {}", edges.top, edges.left));
+                false
+            }))
+            .child(panel().hidden(move || {
+                resizable
+                    .borrow_mut()
+                    .push(format!("resizable {}", window::resizable()));
+                false
+            }))
+    });
+    app.frame();
+    assert_eq!(
+        *runs.borrow(),
+        ["fullscreen false", "tiled false false", "resizable true"],
+        "a window that reports nothing floats and can be resized"
+    );
+
+    let tiled = TiledEdges {
+        left: true,
+        ..TiledEdges::default()
+    };
+    let steps = [
+        (WindowState::default().with_tiled(tiled), "tiled false true"),
+        (
+            WindowState::default()
+                .with_tiled(tiled)
+                .with_fullscreen(true),
+            "fullscreen true",
+        ),
+        (
+            WindowState::default()
+                .with_tiled(tiled)
+                .with_fullscreen(true)
+                .with_resizable(false),
+            "resizable false",
+        ),
+    ];
+    for (state, expected) in steps {
+        runs.borrow_mut().clear();
+        app.set_window_state(state);
+        app.frame();
+        assert_eq!(*runs.borrow(), [expected]);
+    }
+}
+
+#[test]
+fn the_title_reads_as_it_opened_and_as_code_or_the_window_system_change_it() {
+    let shown = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&shown);
+    let mut app = App::new(config(), move || {
+        panel()
+            .width(px(40.0))
+            .height(px(20.0))
+            .on_press(|| window::set_title("From code"))
+            .child(panel().hidden(move || {
+                seen.borrow_mut().push(window::title());
+                false
+            }))
+    });
+    app.set_window_title("Opened");
+    app.frame();
+    assert_eq!(
+        app.take_window_title(),
+        None,
+        "a title the windowing layer reports does not go back to it"
+    );
+
+    let at = Point { x: 10.0, y: 5.0 };
+    app.handle_event(InputEvent::pointer_down(at, PointerButton::Primary));
+    app.handle_event(InputEvent::pointer_up(at, PointerButton::Primary));
+    app.frame();
+    assert_eq!(app.take_window_title().as_deref(), Some("From code"));
+
+    app.set_window_title("From code");
+    app.frame();
+    assert_eq!(*shown.borrow(), ["", "Opened", "From code"]);
+}
+
+#[test]
+fn a_window_opened_by_code_reads_the_title_it_opened_with() {
+    let shown = Rc::new(RefCell::new(String::new()));
+    let seen = Rc::clone(&shown);
+    let mut app = App::new(config(), panel);
+    app.open_surface(WindowAttributes::new().title("Second"), move || {
+        *seen.borrow_mut() = window::title();
+        panel()
+    });
+    app.frame();
+    assert_eq!(*shown.borrow(), "Second");
+}
+
+#[test]
+fn a_window_system_without_minimizing_and_menus_is_not_asked_for_them() {
+    let mut app = App::new(config(), || {
+        panel().width(px(60.0)).height(px(60.0)).on_press(|| {
+            window::minimize();
+            window::show_menu();
+            window::toggle_maximize();
+        })
+    });
+    app.frame();
+    let click = |app: &mut App| {
+        let at = Point { x: 10.0, y: 10.0 };
+        app.handle_event(InputEvent::pointer_down(at, PointerButton::Primary));
+        app.handle_event(InputEvent::pointer_up(at, PointerButton::Primary));
+        commands(app)
+    };
+    assert_eq!(click(&mut app), [WindowCommand::ToggleMaximize]);
+    app.set_capabilities([Capability::Minimize, Capability::WindowMenu]);
+    assert_eq!(
+        click(&mut app),
+        [
+            WindowCommand::Minimize,
+            WindowCommand::ShowMenu(Point { x: 10.0, y: 10.0 }),
+            WindowCommand::ToggleMaximize,
+        ]
+    );
 }

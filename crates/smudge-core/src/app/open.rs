@@ -74,6 +74,7 @@ impl App {
             &self.surface.window.borrow(),
             &surface.window,
         );
+        crate::window::show_title(&surface.window, attributes.title.clone());
         surface.mount(build);
         if attributes.role == SurfaceRole::Toplevel(ToplevelKind::Dialog { modal: true })
             && let Some(mut parent) = self.surface_mut(parent)

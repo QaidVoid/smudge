@@ -476,6 +476,7 @@ impl Pane {
         maximized: bool,
     ) -> Result<(), PlatformError> {
         self.geometry = observe_size(self.geometry, physical, scale, maximized);
+        self.geometry.fullscreen = self.backend.fullscreen();
         app.set_window_state(self.geometry);
         if !scale.is_finite() || scale <= 0.0 {
             return Ok(());
@@ -894,16 +895,32 @@ impl Pane {
     /// window without a surface gets it with the next one.
     fn apply_window_title(&mut self, app: &mut App) {
         if let Some(title) = app.take_window_title() {
-            self.title = title;
+            self.set_title(title);
             if self.presenter.is_some() {
                 self.backend.request(SurfaceRequest::Title(&self.title));
             }
-            #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-            {
-                self.a11y.set_title(self.title.clone());
-                self.delivery.full = true;
-            }
         }
+    }
+
+    /// Names the window `title` in its accessibility tree and for the next
+    /// surface.
+    pub(crate) fn set_title(&mut self, title: String) {
+        self.title = title;
+        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+        {
+            self.a11y.set_title(self.title.clone());
+            self.delivery.full = true;
+        }
+    }
+
+    /// Takes the state the host reports for the window, whose size stays.
+    #[cfg(all(
+        feature = "embed",
+        not(any(target_arch = "wasm32", target_os = "android"))
+    ))]
+    pub(crate) fn set_window_state(&mut self, app: &mut App, state: Geometry) {
+        self.geometry = state.with_size(self.geometry.size);
+        app.set_window_state(self.geometry);
     }
 
     /// Ends the press the window system took over from the app.
@@ -943,7 +960,7 @@ impl Pane {
                 self.geometry.maximized = self.backend.maximized();
                 app.set_window_state(self.geometry);
             }
-            WindowCommand::Focus => {
+            WindowCommand::Focus | WindowCommand::Minimize | WindowCommand::ShowMenu(_) => {
                 self.backend.request(SurfaceRequest::Command(command));
             }
             // A command added after this layer is not applied.

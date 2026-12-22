@@ -69,11 +69,12 @@ use smudge_core::input::InputEvent;
 use smudge_core::timer::VirtualClock;
 use smudge_core::window::{
     Capability, Cursor, SurfaceError, SurfaceId, WindowAttributes, WindowCommand, WindowHandle,
+    WindowState,
 };
 use smudge_cpu::PixelRenderer;
 
 use crate::backend::embedded::{EmbeddedWindow, Host};
-use crate::backend::{Backend, BackendEvent, SurfaceInfo, Waker};
+use crate::backend::{Backend, BackendEvent, Waker};
 use crate::driver::{Driver, Setup, earliest, usable};
 use crate::present::{Attempt, PresentStats, PresentedFrame, Presenter, RasterDraw};
 use crate::renderer::RendererChoice;
@@ -105,9 +106,15 @@ pub enum HostRequest {
     },
     /// A surface is gone, and the host forgets it.
     CloseSurface(SurfaceId),
-    /// A command of the app for the window of a surface. Closing is not among
-    /// them, because it reaches the host as [`HostRequest::CloseSurface`].
-    /// After [`WindowCommand::Quit`] the app goes on until the host drops it.
+    /// A command of the app for the window of a surface.
+    ///
+    /// [`WindowCommand::Close`] comes only for a surface that the host opened
+    /// with [`Embedded::open_surface`]. That surface stays until the host
+    /// calls [`Embedded::close_surface`], so a title bar can stand for the
+    /// window of another program that refuses to close. A surface that the
+    /// app opened closes at once, and the host gets
+    /// [`HostRequest::CloseSurface`]. After [`WindowCommand::Quit`] the app
+    /// goes on until the host drops it.
     Window(SurfaceId, WindowCommand),
     /// A surface has a new title.
     Title(SurfaceId, String),
@@ -296,7 +303,8 @@ impl Embedded {
     /// goes when the surface closes, while a signal that the host creates
     /// outside of the app stays until the thread ends. The host sizes the
     /// surface with [`configure`](Self::configure) and gets no
-    /// [`HostRequest::OpenSurface`] for it:
+    /// [`HostRequest::OpenSurface`] for it. It also closes the surface, with
+    /// [`close_surface`](Self::close_surface). The app can only ask for that.
     ///
     /// ```
     /// # use std::time::Instant;
@@ -332,17 +340,23 @@ impl Embedded {
     ) -> Result<(WindowHandle, S), SurfaceError> {
         let kept = Rc::new(Cell::new(None));
         let keep = Rc::clone(&kept);
+        let host = Rc::clone(&self.host);
         let window = self.with_app(|app| {
-            app.open_surface(attributes, move || {
+            let window = app.open_surface(attributes, move || {
                 let (state, view) = build();
                 keep.set(Some(state));
                 view
-            })
+            });
+            host.own.borrow_mut().insert(window.id());
+            window
         });
         self.host.answered(window.id());
         match kept.take() {
             Some(state) => Ok((window, state)),
-            None => Err(SurfaceError::Unsupported(Capability::SeveralWindows)),
+            None => {
+                self.host.own.borrow_mut().remove(&window.id());
+                Err(SurfaceError::Unsupported(Capability::SeveralWindows))
+            }
         }
     }
 
@@ -381,22 +395,72 @@ impl Embedded {
             let host = Rc::clone(&self.host);
             let mut window = EmbeddedWindow::new(host, Some(surface), &wanted.attributes);
             window.is_empty = is_empty;
-            let info = SurfaceInfo::new(size, scale);
+            self.host.asked(surface, &wanted.attributes);
+            let info = self.host.info(surface, size, scale);
             self.driver.opened(wanted, Backend::Embedded(window), info);
         } else if let Some(pane) = self.driver.pane(surface) {
             let event = if pane.is_shown() {
                 BackendEvent::Configured {
                     size,
                     scale,
-                    maximized: false,
+                    maximized: self.host.state(surface).maximized,
                 }
             } else {
-                BackendEvent::SurfaceCreated(SurfaceInfo::new(size, scale))
+                BackendEvent::SurfaceCreated(self.host.info(surface, size, scale))
             };
             self.driver.event(surface, event);
         }
         if !had_pixels && self.host.focused.get() == Some(surface) {
             self.input(surface, InputEvent::WindowFocus(true));
+        }
+        self.catch_up();
+    }
+
+    /// Tells a surface the state of the window it stands for, such as that of
+    /// the window whose title bar it is. The app reads it with
+    /// [`window::maximized`](smudge_core::window::maximized) and the functions
+    /// beside it.
+    ///
+    /// [`WindowState::size`] is ignored, because
+    /// [`configure`](Self::configure) reports the size. A command such as
+    /// [`WindowCommand::ToggleMaximize`] changes nothing until the host
+    /// carried it out and reports the new state. Which window is the active
+    /// one is told with [`set_focus`](Self::set_focus).
+    pub fn set_window_state(&mut self, surface: SurfaceId, state: WindowState) {
+        self.tell_time();
+        if !self.surfaces().any(|open| open == surface) {
+            return;
+        }
+        self.host.states.borrow_mut().insert(surface, state);
+        let reported = self
+            .driver
+            .on(surface, |pane, app| pane.set_window_state(app, state));
+        if reported.is_none()
+            && let Some(mut app) = self.driver.app.surface_mut(surface)
+        {
+            app.set_window_state(state.with_size(Size::default()));
+        }
+        self.catch_up();
+    }
+
+    /// Tells a surface the title of the window it stands for, which the app
+    /// reads with [`window::title`](smudge_core::window::title).
+    ///
+    /// It does not come back as a [`HostRequest::Title`].
+    pub fn set_title(&mut self, surface: SurfaceId, title: impl Into<String>) {
+        self.tell_time();
+        let title = title.into();
+        if let Some(mut app) = self.driver.app.surface_mut(surface) {
+            app.set_window_title(title.clone());
+        }
+        if let Some(window) = self.driver.embedded(surface) {
+            window.title.clone_from(&title);
+        }
+        if let Some(wanted) = self.driver.wanted(surface) {
+            wanted.attributes.title.clone_from(&title);
+        }
+        if let Some(pane) = self.driver.pane(surface) {
+            pane.set_title(title);
         }
         self.catch_up();
     }

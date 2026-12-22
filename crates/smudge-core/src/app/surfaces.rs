@@ -7,7 +7,7 @@ use std::rc::Rc;
 use super::{App, AppConfig, FrameStats};
 use crate::damage::DamageAccumulator;
 use crate::element::{IntoElement, UpdateQueue, mount_app_root};
-use crate::geometry::{Color, Point};
+use crate::geometry::Color;
 use crate::input::{InputEvent, Modifiers};
 use crate::paint::DisplayList;
 #[cfg(feature = "devtools")]
@@ -34,9 +34,6 @@ pub(super) struct Surface {
     pub(super) remounted_externals: Option<ExternalTable>,
     /// The settings the frame uses.
     pub(super) config: AppConfig,
-    /// The pointer position the last pointer event reported, in logical
-    /// pixels.
-    pub(super) pointer: Point,
     /// The keyboard modifiers the last key event reported.
     pub(super) modifiers: Modifiers,
     /// The timings and counts of the last frame.
@@ -107,7 +104,6 @@ impl Surface {
             #[cfg(feature = "devtools")]
             remounted_externals: None,
             config,
-            pointer: Point::default(),
             modifiers: Modifiers::default(),
             stats: FrameStats::default(),
             window,

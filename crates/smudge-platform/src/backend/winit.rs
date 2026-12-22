@@ -130,14 +130,6 @@ impl accesskit::DeactivationHandler for A11yHandler {
     }
 }
 
-/// What the windowing library can do.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) const CAPABILITIES: &[Capability] = if cfg!(target_os = "windows") {
-    &[Capability::SeveralWindows, Capability::DialogParent]
-} else {
-    &[Capability::SeveralWindows]
-};
-
 /// An app and the event loop it is about to run on.
 pub(crate) struct Prepared {
     /// What the app runs with.
@@ -626,6 +618,8 @@ fn open_window(
         window.set_visible(true);
     }
     geometry.maximized = window.is_maximized();
+    geometry.fullscreen = window.fullscreen().is_some();
+    geometry.resizable = options.resizable;
     let scale = window.scale_factor() as f32;
     let physical = window.inner_size();
     geometry.position = window_position(&window, scale);
@@ -735,6 +729,39 @@ pub(crate) struct WinitWindow {
 }
 
 impl WinitWindow {
+    /// Returns what is not known to be missing on this window system.
+    ///
+    /// A Wayland compositor announces which window actions it lacks, but the
+    /// windowing library does not pass that on.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn capabilities(&self) -> &'static [Capability] {
+        use winit::raw_window_handle::RawWindowHandle;
+
+        let handle = self.window.window_handle().map(|handle| handle.as_raw());
+        if cfg!(target_os = "windows") {
+            &[
+                Capability::SeveralWindows,
+                Capability::DialogParent,
+                Capability::Maximize,
+                Capability::Minimize,
+                Capability::WindowMenu,
+            ]
+        } else if matches!(handle, Ok(RawWindowHandle::Wayland(_))) {
+            &[
+                Capability::SeveralWindows,
+                Capability::Maximize,
+                Capability::Minimize,
+                Capability::WindowMenu,
+            ]
+        } else {
+            &[
+                Capability::SeveralWindows,
+                Capability::Maximize,
+                Capability::Minimize,
+            ]
+        }
+    }
+
     /// Carries out `request`, and returns whether the window system took it.
     pub(super) fn request(&mut self, request: SurfaceRequest<'_>) -> bool {
         let window = &self.window;
@@ -764,6 +791,10 @@ impl WinitWindow {
                 window.set_maximized(!window.is_maximized());
             }
             SurfaceRequest::Command(WindowCommand::Focus) => window.focus_window(),
+            SurfaceRequest::Command(WindowCommand::Minimize) => window.set_minimized(true),
+            SurfaceRequest::Command(WindowCommand::ShowMenu(at)) => {
+                window.show_window_menu(winit::dpi::LogicalPosition::new(at.x, at.y));
+            }
             SurfaceRequest::Command(_) => return false,
             SurfaceRequest::Cursor(cursor) => window.set_cursor(cursor_icon(cursor)),
             SurfaceRequest::CursorVisible(visible) => window.set_cursor_visible(visible),

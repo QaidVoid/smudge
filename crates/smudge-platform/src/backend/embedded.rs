@@ -1,12 +1,15 @@
 //! The window of a surface that a host program draws.
 
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use smudge_core::image::Image;
-use smudge_core::window::{Capability, Cursor, SurfaceId, WindowAttributes, WindowCommand};
+use smudge_core::window::{
+    Capability, Cursor, SurfaceId, WindowAttributes, WindowCommand, WindowState,
+};
 
-use super::SurfaceRequest;
+use super::{SurfaceInfo, SurfaceRequest};
 use crate::embed::HostRequest;
 
 /// What the surfaces of an embedded app tell their host.
@@ -19,6 +22,10 @@ pub(crate) struct Host {
     pub(crate) focused: Cell<Option<SurfaceId>>,
     /// The surface the host itself ends now, which it need not be told.
     pub(crate) ending: Cell<Option<SurfaceId>>,
+    /// The state of every open window, as the host said last.
+    pub(crate) states: RefCell<HashMap<SurfaceId, WindowState>>,
+    /// The open surfaces that the host opened, which only it closes.
+    pub(crate) own: RefCell<HashSet<SurfaceId>>,
 }
 
 impl Host {
@@ -29,12 +36,34 @@ impl Host {
             requests: RefCell::default(),
             focused: Cell::default(),
             ending: Cell::default(),
+            states: RefCell::default(),
+            own: RefCell::default(),
         }
     }
 
     /// Leaves `request` for the host.
     pub(crate) fn push(&self, request: HostRequest) {
         self.requests.borrow_mut().push(request);
+    }
+
+    /// Lets the window of `surface` start as its `attributes` ask, unless the
+    /// host reported a state already.
+    pub(crate) fn asked(&self, surface: SurfaceId, attributes: &WindowAttributes) {
+        let state = WindowState::default().with_resizable(attributes.resizable);
+        self.states.borrow_mut().entry(surface).or_insert(state);
+    }
+
+    /// Returns the state of the window of `surface`.
+    pub(crate) fn state(&self, surface: SurfaceId) -> WindowState {
+        let states = self.states.borrow();
+        states.get(&surface).copied().unwrap_or_default()
+    }
+
+    /// Describes `surface` at `size` physical pixels and `scale`.
+    pub(crate) fn info(&self, surface: SurfaceId, size: (u32, u32), scale: f32) -> SurfaceInfo {
+        let mut info = SurfaceInfo::new(size, scale);
+        info.geometry = self.state(surface).with_size(info.geometry.size);
+        info
     }
 
     /// Withdraws the request to open `surface`, and returns whether the host
@@ -52,6 +81,8 @@ impl Host {
     /// ended it.
     pub(crate) fn end(&self, surface: SurfaceId) {
         let unheard = self.answered(surface);
+        self.states.borrow_mut().remove(&surface);
+        self.own.borrow_mut().remove(&surface);
         self.requests.borrow_mut().retain(|request| match *request {
             HostRequest::Window(of, ref command) => {
                 of != surface || *command == WindowCommand::Quit
@@ -82,7 +113,7 @@ pub(crate) struct EmbeddedWindow {
     /// Whether the surface has a size without pixels, so it cannot have the
     /// focus.
     pub(crate) is_empty: bool,
-    title: String,
+    pub(crate) title: String,
     icon: Option<Image>,
     /// The shape of the cursor while it shows.
     cursor: Cursor,
@@ -113,6 +144,7 @@ impl EmbeddedWindow {
     /// anything else that the app asks for.
     pub(crate) fn open_first(&mut self, surface: SurfaceId, attributes: &WindowAttributes) {
         self.surface = Some(surface);
+        self.host.asked(surface, attributes);
         self.host.push(HostRequest::OpenSurface {
             surface,
             parent: None,
@@ -161,6 +193,12 @@ impl EmbeddedWindow {
             _ => return false,
         }
         true
+    }
+
+    /// Returns the state the host reported last.
+    pub(super) fn state(&self) -> WindowState {
+        self.surface
+            .map_or_else(WindowState::default, |surface| self.host.state(surface))
     }
 
     pub(super) fn focused(&self) -> bool {

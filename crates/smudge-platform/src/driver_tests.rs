@@ -19,7 +19,7 @@ use smudge_core::style::{pct, px};
 use smudge_core::theme::ColorValue;
 use smudge_core::timer;
 use smudge_core::widget::panel;
-use smudge_core::window::{self, Cursor};
+use smudge_core::window::{self, Cursor, WindowAttributes};
 use smudge_text::{TextInputExt, TextSystem, text_input};
 
 use super::{DEFAULT_PERIOD, Driver};
@@ -571,6 +571,65 @@ fn a_new_scale_reaches_the_app_as_one_change_before_its_commands() {
     );
     assert_eq!(driver.panes[0].geometry.position, position);
     assert_eq!(states.borrow().len(), 1, "{:?}", states.borrow());
+}
+
+#[test]
+fn a_window_can_be_minimized_and_asked_for_its_menu() {
+    let (mut system, mut driver) = started(panel);
+    system.create(&mut driver, 120, 80, 1.0);
+    system.screen.requests.take();
+    driver.app.configure(|app| {
+        app.set_capabilities([window::Capability::Minimize, window::Capability::WindowMenu]);
+        window::minimize();
+        window::show_menu();
+    });
+    driver.settle(driver.root());
+    assert_eq!(
+        *system.screen.requests.borrow(),
+        [
+            "Command(Minimize)",
+            "Command(ShowMenu(Point { x: 0.0, y: 0.0 }))",
+        ]
+    );
+}
+
+#[test]
+fn a_window_reads_the_title_it_opens_with() {
+    let mut system = FakeLoop::new();
+    let title = Rc::new(RefCell::new(String::new()));
+    let seen = Rc::clone(&title);
+    let options = WindowOptions::from(WindowAttributes::new().title("Colors"));
+    let mut driver = system.start_with(
+        options,
+        move || {
+            RenderEffect::new(move || *seen.borrow_mut() = window::title());
+            panel()
+        },
+        |_| {},
+    );
+    system.create(&mut driver, 120, 80, 1.0);
+    assert_eq!(*title.borrow(), "Colors");
+}
+
+#[test]
+fn a_title_the_build_sets_replaces_the_one_the_window_opens_with() {
+    let mut system = FakeLoop::new();
+    let options = WindowOptions::from(WindowAttributes::new().title("Notes"));
+    let opened = Rc::new(RefCell::new(String::new()));
+    let seen = Rc::clone(&opened);
+    let build = move || {
+        *seen.borrow_mut() = window::title();
+        window::set_title("Draft");
+        panel()
+    };
+    let mut driver = system.start_with(options, build, |_| {});
+    system.create(&mut driver, 120, 80, 1.0);
+    driver
+        .app
+        .configure(|_| assert_eq!(window::title(), "Draft"));
+    assert_eq!(*opened.borrow(), "Notes");
+    let requests = system.screen.requests.take();
+    assert!(requests.contains(&String::from("Title(\"Draft\")")));
 }
 
 #[test]

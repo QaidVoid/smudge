@@ -1082,6 +1082,16 @@ impl App {
         std::mem::take(&mut self.shared.borrow_mut().commands)
     }
 
+    /// Tells the app the title its window has, which
+    /// [`window::title`](crate::window::title) reads.
+    ///
+    /// The windowing layer calls this when the window opens, and when somebody
+    /// other than the app changes the title. It is not a title the app set, so
+    /// [`take_window_title`](Self::take_window_title) does not return it.
+    pub fn set_window_title(&mut self, title: impl Into<String>) {
+        crate::window::show_title(&self.surface.window, title.into());
+    }
+
     /// Takes the title that [`window::set_title`](crate::window::set_title)
     /// set since the last call, if any, which the windowing layer shows.
     pub fn take_window_title(&mut self) -> Option<String> {
@@ -1392,7 +1402,7 @@ impl App {
         }
         match event {
             InputEvent::PointerMoved { position, pointer } => {
-                self.surface.pointer = position;
+                self.surface.window.borrow().pointer.set(position);
                 let now = self.touched_at(pointer);
                 self.surface.tree.input_moved(pointer, position, now);
             }
@@ -1401,7 +1411,7 @@ impl App {
                 button,
                 pointer,
             } => {
-                self.surface.pointer = position;
+                self.surface.window.borrow().pointer.set(position);
                 let now = self.touched_at(pointer);
                 self.surface.tree.input_down(pointer, position, button, now);
             }
@@ -1410,7 +1420,7 @@ impl App {
                 button,
                 pointer,
             } => {
-                self.surface.pointer = position;
+                self.surface.window.borrow().pointer.set(position);
                 let now = self.touched_at(pointer);
                 self.surface.tree.input_up(pointer, position, button, now);
             }
@@ -1446,11 +1456,11 @@ impl App {
             InputEvent::ImePreedit { text, cursor } => self.surface.tree.ime_preedit(&text, cursor),
             InputEvent::PointerMotion { delta } => self.surface.tree.pointer_motion(delta),
             InputEvent::FileHovered { files, position } => {
-                self.surface.pointer = position;
+                self.surface.window.borrow().pointer.set(position);
                 self.surface.tree.file_hover(&files, position);
             }
             InputEvent::FileDropped { files, position } => {
-                self.surface.pointer = position;
+                self.surface.window.borrow().pointer.set(position);
                 self.surface.tree.file_drop(&files, position);
             }
             InputEvent::FileHoverCancelled => self.surface.tree.file_hover_cancel(),
@@ -1496,7 +1506,7 @@ impl App {
     /// carries a position, so it lags the real pointer until the first event
     /// arrives.
     pub fn pointer_position(&self) -> Point {
-        self.surface.pointer
+        self.surface.window.borrow().pointer.get()
     }
 
     /// Returns whether a node holds the pointer lock, so the windowing layer

@@ -419,7 +419,7 @@ impl Backend {
     pub(crate) fn capabilities(&self) -> &[Capability] {
         match *self {
             #[cfg(not(target_os = "android"))]
-            Backend::Winit(_) => winit::CAPABILITIES,
+            Backend::Winit(ref window) => window.capabilities(),
             Backend::External(_) => &[],
             #[cfg(all(
                 feature = "embed",
@@ -442,7 +442,24 @@ impl Backend {
                 feature = "embed",
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
-            Backend::Embedded(_) => false,
+            Backend::Embedded(ref window) => window.state().maximized,
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            Backend::Fake(_) => false,
+        }
+    }
+
+    /// Returns whether the window covers a whole screen.
+    pub(crate) fn fullscreen(&self) -> bool {
+        match *self {
+            #[cfg(not(target_os = "android"))]
+            Backend::Winit(ref window) => window.window.fullscreen().is_some(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Backend::External(_) => false,
+            #[cfg(all(
+                feature = "embed",
+                not(any(target_arch = "wasm32", target_os = "android"))
+            ))]
+            Backend::Embedded(ref window) => window.state().fullscreen,
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Backend::Fake(_) => false,
         }

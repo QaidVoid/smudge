@@ -595,12 +595,11 @@ impl Driver {
             clear_color: options.window.clear_color,
             repaint: options.repaint,
         };
-        #[cfg(not(target_arch = "wasm32"))]
         let mut app = (setup.build)(config, &|app| {
+            #[cfg(not(target_arch = "wasm32"))]
             app.set_capabilities(backend.capabilities().iter().copied());
+            app.set_window_title(options.window.title.clone());
         });
-        #[cfg(target_arch = "wasm32")]
-        let mut app = (setup.build)(config, &|_| {});
         #[cfg(all(
             feature = "embed",
             not(any(target_arch = "wasm32", target_os = "android"))
@@ -975,6 +974,16 @@ impl Driver {
                 // Ending the loop on the web would tear down the page's input
                 // handling, and a page cannot close itself.
                 WindowCommand::Close | WindowCommand::Quit if cfg!(target_arch = "wasm32") => {}
+                #[cfg(all(
+                    feature = "embed",
+                    not(any(target_arch = "wasm32", target_os = "android"))
+                ))]
+                WindowCommand::Close
+                    if let Some(host) = &self.host
+                        && host.own.borrow().contains(&surface) =>
+                {
+                    host.push(HostRequest::Window(surface, command));
+                }
                 WindowCommand::Close => self.close(surface),
                 #[cfg(all(
                     feature = "embed",
@@ -1100,6 +1109,17 @@ impl Driver {
         let mut wanted = self.wanted.iter();
         let at = wanted.position(|wanted| wanted.surface == surface)?;
         self.wanted.remove(at)
+    }
+
+    /// Returns `surface` while it waits for the host to show it.
+    #[cfg(all(
+        feature = "embed",
+        not(any(target_arch = "wasm32", target_os = "android"))
+    ))]
+    pub(crate) fn wanted(&mut self, surface: SurfaceId) -> Option<&mut Wanted> {
+        self.wanted
+            .iter_mut()
+            .find(|wanted| wanted.surface == surface)
     }
 
     /// Returns whether a host program draws the surfaces.
