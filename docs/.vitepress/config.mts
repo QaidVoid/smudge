@@ -102,6 +102,7 @@ export default defineConfig({
           text: 'Internals',
           items: [
             { text: 'Anatomy of a frame', link: '/internals/frame' },
+            { text: 'The run loop and the window system', link: '/internals/platform' },
             { text: 'Performance', link: '/internals/performance' },
           ],
         },

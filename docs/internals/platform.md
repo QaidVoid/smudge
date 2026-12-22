@@ -1,0 +1,86 @@
+# The run loop and the window system
+
+<p class="lead">A window runs on two halves. The driver decides when the app's frames run and what they present. The backend knows one window system. They talk through plain events and requests, so the same run loop works on any window system, and an app keeps its state while it has no surface to draw on.</p>
+
+Everything on this page is private to `smudge-platform`. Apps see only `run` and its options.
+
+## Who owns what
+
+| The driver, `driver.rs` | The backend, `backend.rs` and `backend/` |
+| --- | --- |
+| The `App` with its tree and signals | The event loop and the thread it runs on |
+| When a frame runs, and how frames are paced | The window and its surface |
+| The presenter, while there is a surface | Creating a presenter for its surface |
+| Timers and deadlines | Sleeping until an event, a wake or the instant the driver named |
+| The accessibility tree and what changed in it | The adapter that hands the tree to a screen reader |
+| The queue of window commands | Carrying out commands, cursors and input method requests |
+| The devtools overlay | Input translation, the clipboard and drag and drop |
+
+`Backend` is an enum with one variant for each backend in the build. Desktop and web windows share the winit backend. Test builds add a window system in memory, which runs on a virtual clock.
+
+## What crosses the seam
+
+- **`BackendEvent`** goes from the backend to the driver. The surface was created, changed its size or scale, or went away. The window system wants a frame. Input arrived. The user closed the window, or the connection to the window system broke.
+- **`SurfaceRequest`** goes from the driver to the backend. It sets the title, the icon, the cursor, the pointer lock or the input method area, or carries out a window command. The driver sends one only while there is a surface. What the driver has to know at a given moment, such as whether the window has the input focus, it asks the backend directly.
+- **`PlatformEvent`** goes from a service to the driver, through a `Waker` that any thread may hold. The service can be the color scheme watcher, a channel of the app or a screen reader. The backend's loop wakes up and passes the event on.
+
+The driver never blocks and starts no loop of its own. Whichever thread runs the window system's event loop calls into it, and that thread is the app's UI thread.
+
+## One frame
+
+```text
+ window system         backend                    driver                  app
+      │                   │                          │                     │
+      │                   │◄──── ask for a redraw ───│◄── a signal write ──│
+      │◄─ request redraw ─│                          │                     │
+      │── redraw now ────►│                          │                     │
+      │                   │── event(Redraw) ────────►│                     │
+      │                   │                          │── frame() ─────────►│
+      │                   │                          │◄── list and damage ─│
+      │◄─────────────────────── the presenter draws and presents           │
+      │                   │◄── input method area ────│                     │
+      │                   │◄── cursor ───────────────│                     │
+      │                   │◄── returns ──────────────│                     │
+```
+
+The presenter takes the whole frame, which is the display list and its damage, so a backend is free to present through a CPU buffer, a GPU surface or a drawing API of the system. [Anatomy of a frame](/internals/frame) describes what happens inside `frame()` and the presenter.
+
+## An idle wait
+
+```text
+ window system         backend                    driver              other thread
+      │                   │                          │                     │
+      │                   │── turn() ───────────────►│                     │
+      │                   │◄── sleep until 12:00:05 ─│                     │
+      │                   ┆ sleeps                   │                     │
+      │                   │◄───────────────────────────────── wake ────────│
+      │                   │── service(Wake) ────────►│                     │
+      │                   │◄── ask for a redraw ─────│                     │
+      │◄─ request redraw ─│                          │                     │
+      │                   │── turn() ───────────────►│                     │
+      │                   │◄── sleep until 12:00:05 ─│                     │
+```
+
+The backend calls `turn` after each batch of events, right before it sleeps. `turn` runs the deadlines and timers that are due and returns the earliest instant something else is due, or nothing when only an event can bring more work. An idle app therefore sleeps without a timeout. A wake sent while the loop is awake makes its next sleep end at once.
+
+A deadline is a callback that a service of the crate leaves with the driver through `add_deadline`. It runs once, between two frames, and never before its instant. It runs under the app's root owner, so it can use everything the app's own setup can, such as closing the window. Deadlines that are due together run in the order of their instants, and `cancel_deadline` takes one back.
+
+## A surface that comes and goes
+
+Some window systems take the surface away while the app goes on, for example when a phone shows another app. The driver then drops the presenter before the event returns, so nothing holds the surface anymore, and keeps the app.
+
+While there is no surface:
+
+- No frame runs, so nothing is laid out, painted or presented. A tick callback does not run. Springs draw nothing but follow the clock, so a transition that ran out meanwhile shows its end in the first frame back.
+- Timers and deadlines run, and what they write is kept.
+- Input that still arrives reaches the app. The input focus, a press, a composition, a hover and a file drag end with the surface, because the events that would end them may never come.
+- Messages from other threads are delivered as they arrive, so work that ends in the background can close the app. What a handler writes shows in the first frame back.
+- A command that closes the window ends the run. Any other window command is dropped.
+
+When a surface arrives, the driver takes its size and scale, creates a new presenter and asks for a frame, which repaints everything. The window system also learns the latest title and icon, the cursor and the input method state again.
+
+An app may start without a surface. It is laid out at the size its options ask for until the first one arrives.
+
+## The end of a run
+
+A run ends when the window closes, when the app closes it, or when an error stops it. A broken connection to the window system is such an error. The driver then sends no more requests. It drops the app, whose cleanup runs once, and only then returns the error from `run`.
