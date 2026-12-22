@@ -1183,6 +1183,18 @@ impl App {
         timer::fire_due(&self.timers);
     }
 
+    /// Delivers the values other threads sent through the app's channels,
+    /// outside a frame.
+    ///
+    /// The handlers run as they do at the start of [`App::frame`], but nothing
+    /// is laid out or painted, and a signal a handler writes reaches the tree
+    /// in the next frame. A platform calls this while the app has nothing to
+    /// draw on, so a background app still hears its workers. A platform that
+    /// draws frames needs no call.
+    pub fn deliver_messages(&mut self) {
+        crate::channel::drain_all(&self.channels);
+    }
+
     /// Returns whether a frame tick callback is set.
     pub fn has_tick(&self) -> bool {
         self.tick.is_some()

@@ -774,3 +774,40 @@ fn a_panicking_handler_that_owns_its_owner_discards_messages_without_a_current_o
     assert!(matches!(sender.send(None), Err(Closed { value: None })));
     assert!(!app.needs_frame());
 }
+
+#[test]
+fn a_message_delivered_outside_a_frame_draws_in_the_next_one() {
+    let (width, set_width) = signal_local(10.0);
+    let slot: Slot<f32> = Rc::default();
+    let store = Rc::clone(&slot);
+    let mut app = App::new(config(), move || {
+        *store.borrow_mut() = Some(channel::channel(move |value| {
+            set_width.set(value);
+            smudge_core::window::close();
+        }));
+        panel().child(
+            panel()
+                .width(move || px(width.get()))
+                .height(px(10.0))
+                .background(Color::BLACK),
+        )
+    });
+    let bar = |width| {
+        let rect = Rect::new(0.0, 0.0, width, 10.0);
+        DisplayItem::Op(fill(rect, Color::BLACK))
+    };
+    assert!(items(&mut app).contains(&bar(10.0)));
+
+    let woke = Rc::new(Cell::new(false));
+    let wake = Rc::clone(&woke);
+    app.set_wake_callback(move || wake.set(true));
+
+    let sender = slot.take().expect("the build stored its sender");
+    sender.send(30.0).expect("the app is alive");
+    assert!(app.take_window_commands().is_empty());
+    app.deliver_messages();
+    let commands = app.take_window_commands();
+    assert_eq!(commands, [smudge_core::window::WindowCommand::Close]);
+    assert!(woke.get(), "the write asks for a frame");
+    assert!(items(&mut app).contains(&bar(30.0)));
+}
