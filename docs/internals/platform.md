@@ -101,3 +101,38 @@ An event about the surface that comes while there is none changes nothing. A siz
 ## The end of a run
 
 A run ends when the window closes, when the app closes it, or when an error stops it. A broken connection to the window system is such an error. The driver then sends no more requests. It drops the app, whose cleanup runs once, and only then returns the error from `run`.
+
+## Testing with a real window system
+
+Most tests run on the window system in memory. The checks in `crates/smudge-platform/tests/servers.rs` open windows on a real compositor, which draws to two outputs that exist in memory only. The compositor, a message bus and each app under test start with an empty environment, with no open descriptor but the standard three and with a private directory for their sockets, so they reach nothing of the session they run in, and nothing shows on the screen. The checks give the compositor a virtual keyboard and pointer, because it has neither without a screen.
+
+The compositor is labwc 0.20.3, whose files a script unpacks from a pinned container image with docker or podman:
+
+```sh
+export SMUDGE_LABWC=$(crates/smudge-platform/tests/support/labwc.sh target/labwc)
+SMUDGE_REQUIRE_SERVERS=1 cargo test -p smudge-platform --all-features --test servers
+```
+
+One compositor has to offer everything the checks name. The two that were compared, each with two outputs in memory, advertise:
+
+| Global | Needed | labwc 0.20.3 | Sway 1.12 |
+| --- | --- | --- | --- |
+| `xdg_wm_base` | 6 | 6 | **5** |
+| `wp_presentation` | 1 | 2 | 2 |
+| `wp_fractional_scale_manager_v1` | 1 | 1 | 1 |
+| `zxdg_decoration_manager_v1` | 1 | 1 | 1 |
+| `zwp_text_input_manager_v3` | 1 | 1 | 1 |
+| `xdg_activation_v1` | 1 | 1 | 1 |
+| `zxdg_exporter_v2` | 1 | 1 | 1 |
+| `wp_cursor_shape_manager_v1` | 1 | 1 | 2 |
+| `zwp_virtual_keyboard_manager_v1` | 1 | 1 | 1 |
+| `zwlr_virtual_pointer_manager_v1` | 1 | 2 | 2 |
+| `zwlr_layer_shell_v1` | 4 | 4 | 5 |
+| `ext_session_lock_manager_v1` | 1 | 1 | 1 |
+| `zwlr_foreign_toplevel_manager_v1` | 1 | 3 | 3 |
+| `wl_output` | two | two, 4 | two, 4 |
+| `wl_seat` | a pointer and a keyboard | 9 | 9 |
+
+labwc is the one, because Sway stops at version 5 of `xdg_wm_base`.
+
+Without `SMUDGE_LABWC` the checks look for `labwc` on the `PATH`. A check whose compositor is missing, or offers too little, is skipped with the reason. With `SMUDGE_REQUIRE_SERVERS` set to `1`, as in CI, it fails instead, and so does another version of the compositor.

@@ -1,0 +1,264 @@
+//! Windows on real, headless window systems.
+//!
+//! This is a test program without the standard test runner, because the
+//! event loop of a window needs the main thread: the program starts itself
+//! again as the client it watches. A check whose server is not installed is
+//! skipped with the reason, and fails when `SMUDGE_REQUIRE_SERVERS` is `1`.
+//! `tests/support/labwc.sh` unpacks the compositor, whose path goes into
+//! `SMUDGE_LABWC`.
+
+#![allow(clippy::print_stdout, reason = "the results are the output")]
+
+#[cfg(target_os = "linux")]
+#[path = "support/server.rs"]
+mod server;
+
+#[cfg(target_os = "linux")]
+fn main() -> std::process::ExitCode {
+    linux::main()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    println!("skipped: these window systems run on Linux only");
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::fs;
+    use std::io::Read;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::process::{Command, ExitCode};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use smudge_core::channel::channel;
+    use smudge_core::element::IntoElement;
+    use smudge_core::geometry::Size;
+    use smudge_core::input::Handled;
+    use smudge_core::reactive::{RwSignal, prelude::*};
+    use smudge_core::style::{Align, px};
+    use smudge_core::widget::panel;
+    use smudge_core::window;
+    use smudge_platform::{WindowOptions, run_with};
+    use smudge_text::label;
+    use smudge_widgets::{button, column};
+
+    use crate::server::{Client, Wayland, private, private_dir, required, wait_for};
+
+    /// The argument that makes this program a client.
+    const CLIENT: &str = "--client";
+
+    /// The title of the client's window.
+    const TITLE: &str = "A window to look for";
+
+    /// What the later window system tests need of the compositor, all of it
+    /// in one, so one version is pinned for all.
+    const UNION: &[(&str, u32)] = &[
+        ("xdg_wm_base", 6),
+        ("wp_presentation", 1),
+        ("wp_fractional_scale_manager_v1", 1),
+        ("zxdg_decoration_manager_v1", 1),
+        ("zwp_text_input_manager_v3", 1),
+        ("xdg_activation_v1", 1),
+        ("zxdg_exporter_v2", 1),
+        ("wp_cursor_shape_manager_v1", 1),
+        ("zwp_virtual_keyboard_manager_v1", 1),
+        ("zwlr_virtual_pointer_manager_v1", 1),
+        ("zwlr_layer_shell_v1", 4),
+        ("ext_session_lock_manager_v1", 1),
+        ("zwlr_foreign_toplevel_manager_v1", 1),
+    ];
+
+    /// A check, which returns why it could not run.
+    type Check = fn() -> Result<(), String>;
+
+    const CHECKS: &[(&str, Check)] = &[
+        (
+            "a_child_gets_no_descriptor_but_the_standard_ones",
+            a_child_gets_no_descriptor_but_the_standard_ones,
+        ),
+        (
+            "a_wayland_window_opens_presents_and_closes",
+            a_wayland_window_opens_presents_and_closes,
+        ),
+        (
+            "an_idle_wayland_window_sleeps",
+            an_idle_wayland_window_sleeps,
+        ),
+        (
+            "a_held_key_repeats_in_an_idle_wayland_window",
+            a_held_key_repeats_in_an_idle_wayland_window,
+        ),
+    ];
+
+    /// Runs every check, one after the other, and fails when one of them does.
+    /// With [`CLIENT`] and a name as the arguments, the program is that client
+    /// instead, which fails when its run does.
+    pub(super) fn main() -> ExitCode {
+        let mut arguments = std::env::args().skip(1);
+        if arguments.next().is_some_and(|first| first == CLIENT) {
+            return client(&arguments.next().unwrap_or_default());
+        }
+        let mut failed = 0;
+        for (name, check) in CHECKS {
+            let result = catch_unwind(AssertUnwindSafe(check));
+            match result {
+                Ok(Ok(())) => println!("test {name} ... ok"),
+                Ok(Err(reason)) if !required() => println!("test {name} ... skipped: {reason}"),
+                Ok(Err(reason)) => {
+                    failed += 1;
+                    println!("test {name} ... FAILED: {reason}");
+                }
+                Err(_) => {
+                    failed += 1;
+                    println!("test {name} ... FAILED");
+                }
+            }
+        }
+        println!("{} checks, {failed} failed", CHECKS.len());
+        ExitCode::from(u8::from(failed > 0))
+    }
+
+    /// Returns this program as the client `name`.
+    fn this(name: &str) -> Command {
+        let mut command = Command::new(std::env::current_exe().expect("the program has a path"));
+        command.args([CLIENT, name]);
+        command
+    }
+
+    /// A button that counts its presses, and the count.
+    fn counter() -> impl IntoElement {
+        let count = RwSignal::new(0_u32);
+        let shown = count.clone();
+        column()
+            .padding(px(24.0))
+            .gap(Size::new(0.0, 12.0))
+            .align_items(Align::Center)
+            .child(button("Count up").on_press(move || count.update(|count| *count += 1)))
+            .child(label(move || format!("Clicked {} times", shown.get())))
+    }
+
+    /// Prints what each key does, and shows no change for it.
+    fn key_log() -> impl IntoElement {
+        panel()
+            .width(px(100.0))
+            .height(px(50.0))
+            .on_key(|event| {
+                println!("pressed {}, repeat {}", event.pressed, event.repeat);
+                Handled::Yes
+            })
+            .autofocus()
+    }
+
+    /// Runs as a client until the test closes the input.
+    fn client(name: &str) -> ExitCode {
+        if name == "wait" {
+            println!("ready");
+            let _ = std::io::stdin().read(&mut [0]);
+            return ExitCode::SUCCESS;
+        }
+        let options = WindowOptions {
+            title: String::from(TITLE),
+            size: Size {
+                width: 200.0,
+                height: 100.0,
+            },
+            on_frame: Some(std::rc::Rc::new(|_, _| println!("presented"))),
+            ..WindowOptions::default()
+        };
+        let keys = name == "keys";
+        let build = move || match keys {
+            true => key_log().into_any(),
+            false => counter().into_any(),
+        };
+        let ended = run_with(options, build, |_| {
+            let close = channel(|()| window::close());
+            thread::spawn(move || {
+                let _ = std::io::stdin().read(&mut [0]);
+                let _ = close.send(());
+            });
+        });
+        println!("{ended:?}");
+        ExitCode::from(u8::from(ended.is_err()))
+    }
+
+    fn a_child_gets_no_descriptor_but_the_standard_ones() -> Result<(), String> {
+        let dir = private_dir("descriptors");
+        let left_open = fs::File::open("/dev/null").expect("the system has it");
+        rustix::io::fcntl_setfd(&left_open, rustix::io::FdFlags::empty())
+            .expect("the descriptor is open");
+        let child = Client::start(private(&this("wait"), &dir));
+        assert_eq!(child.line().as_deref(), Some("ready"));
+        let open = fs::read_dir(format!("/proc/{}/fd", child.id())).expect("the child runs");
+        let mut open: Vec<_> = open
+            .map(|entry| entry.expect("the child runs").file_name())
+            .collect();
+        open.sort();
+        assert_eq!(open, ["0", "1", "2"]);
+        assert!(child.finish());
+        Ok(())
+    }
+
+    fn a_wayland_window_opens_presents_and_closes() -> Result<(), String> {
+        let session = Wayland::start("window", UNION)?;
+        assert_eq!(session.titles(), Vec::<String>::new());
+        let client = Client::start(session.client(&this("window")));
+        assert_eq!(client.line().as_deref(), Some("presented"));
+        let shown = wait_for(|| Some(session.titles()).filter(|titles| !titles.is_empty()));
+        assert_eq!(shown, Some(vec![String::from(TITLE)]));
+        assert!(client.finish(), "the client ended with an error");
+        let gone = wait_for(|| session.titles().is_empty().then_some(()));
+        assert!(gone.is_some(), "the window is still there");
+        Ok(())
+    }
+
+    fn an_idle_wayland_window_sleeps() -> Result<(), String> {
+        let session = Wayland::start("idle", UNION)?;
+        let client = Client::start(session.client(&this("window")));
+        assert_eq!(client.line().as_deref(), Some("presented"));
+        thread::sleep(Duration::from_secs(1));
+        let process = format!("/proc/{}", client.id());
+        let (before, started) = (busy_ticks(&process), Instant::now());
+        thread::sleep(Duration::from_secs(10));
+        let ticks = busy_ticks(&process) - before;
+        let share = ticks as f64 / started.elapsed().as_secs_f64();
+        println!("idle for ten seconds: {ticks} ticks, {share:.2} percent of a processor");
+        assert!(share < 1.0);
+        assert!(client.finish(), "the client ended with an error");
+        Ok(())
+    }
+
+    fn a_held_key_repeats_in_an_idle_wayland_window() -> Result<(), String> {
+        const A: u32 = 30;
+        let session = Wayland::start("keys", UNION)?;
+        let client = Client::start(session.client(&this("keys")));
+        let mut lines = std::iter::from_fn(|| client.line()).filter(|line| line != "presented");
+        let shown = wait_for(|| session.titles().first().cloned());
+        assert_eq!(shown.as_deref(), Some(TITLE));
+        session.key(A, true);
+        assert_eq!(lines.next().as_deref(), Some("pressed true, repeat false"));
+        for _ in 0..5 {
+            assert_eq!(lines.next().as_deref(), Some("pressed true, repeat true"));
+        }
+        session.key(A, false);
+        let released = lines.find(|line| !line.ends_with("repeat true"));
+        assert_eq!(released.as_deref(), Some("pressed false, repeat false"));
+        drop(lines);
+        assert!(client.finish(), "the client ended with an error");
+        Ok(())
+    }
+
+    /// Returns the processor time of `process` in ticks, of which Linux
+    /// counts a hundred in a second.
+    fn busy_ticks(process: &str) -> u64 {
+        let stat = fs::read_to_string(format!("{process}/stat")).expect("the client runs");
+        let (_, fields) = stat.rsplit_once(')').expect("the name is in brackets");
+        fields
+            .split_whitespace()
+            .skip(11)
+            .take(2)
+            .map(|ticks| ticks.parse::<u64>().expect("the times are numbers"))
+            .sum()
+    }
+}

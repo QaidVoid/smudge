@@ -68,6 +68,28 @@ jobs:
       - name: Test
         run: cargo test --locked --no-fail-fast -p cargo-smudge --all-features --test dev
 
+  wayland:
+    name: Windows on Wayland
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SMUDGE_REQUIRE_SERVERS: '1'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Install the message bus and the client libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dbus-daemon libwayland-client0 libxkbcommon0
+      # The compositor is labwc 0.20.3 from the Alpine image the script pins.
+      # It offers every global the checks name, which Sway 1.12 does not.
+      - name: Unpack the compositor
+        run: echo "SMUDGE_LABWC=$(crates/smudge-platform/tests/support/labwc.sh "$RUNNER_TEMP/labwc")" >> "$GITHUB_ENV"
+      - name: Test
+        run: cargo test --locked -p smudge-platform --all-features --test servers
+
   static-cargo-smudge:
     name: Static cargo-smudge
     runs-on: ubuntu-latest
