@@ -216,6 +216,30 @@ impl FakeLoop {
         build: impl FnOnce() -> E + 'static,
         configure: impl FnOnce(&mut App) + 'static,
     ) -> Driver {
+        self.open(options, None, build, configure)
+            .expect("an app without a surface has nothing to fail")
+    }
+
+    /// Starts an app whose window has a surface of `size` physical pixels
+    /// already.
+    pub(crate) fn start_open<E: IntoElement + 'static>(
+        &self,
+        options: WindowOptions,
+        size: (u32, u32),
+        build: impl FnOnce() -> E + 'static,
+        configure: impl FnOnce(&mut App) + 'static,
+    ) -> Result<Driver, PlatformError> {
+        self.screen.open.set(true);
+        self.open(options, Some(self.surface(size, 1.0)), build, configure)
+    }
+
+    fn open<E: IntoElement + 'static>(
+        &self,
+        options: WindowOptions,
+        surface: Option<SurfaceInfo>,
+        build: impl FnOnce() -> E + 'static,
+        configure: impl FnOnce(&mut App) + 'static,
+    ) -> Result<Driver, PlatformError> {
         let clock = self.clock.clone();
         let setup = Setup {
             options: WindowOptions {
@@ -236,35 +260,37 @@ impl FakeLoop {
             setup,
             Backend::Fake(FakeWindow(Rc::clone(&self.screen))),
             self.waker.clone(),
-            None,
+            surface,
         )
-        .expect("an app without a surface has nothing to fail")
+    }
+
+    /// Describes a new surface of `size` physical pixels at `scale`.
+    fn surface(&self, size: (u32, u32), scale: f32) -> SurfaceInfo {
+        SurfaceInfo {
+            size,
+            scale,
+            geometry: Geometry::default()
+                .with_size(Size::new(size.0 as f32 / scale, size.1 as f32 / scale)),
+            ime_off_for_passwords: false,
+            #[cfg(all(
+                unix,
+                not(any(
+                    target_os = "redox",
+                    target_family = "wasm",
+                    target_os = "android",
+                    target_os = "ios",
+                    target_os = "macos"
+                ))
+            ))]
+            first_frame_hold: self.hold.map(|hold| self.clock.now() + hold),
+        }
     }
 
     /// Opens a surface of `width` by `height` physical pixels at `scale`.
     pub(crate) fn create(&mut self, driver: &mut Driver, width: u32, height: u32, scale: f32) {
         self.screen.open.set(true);
-        self.send(
-            driver,
-            BackendEvent::SurfaceCreated(SurfaceInfo {
-                size: (width, height),
-                scale,
-                geometry: Geometry::default()
-                    .with_size(Size::new(width as f32 / scale, height as f32 / scale)),
-                ime_off_for_passwords: false,
-                #[cfg(all(
-                    unix,
-                    not(any(
-                        target_os = "redox",
-                        target_family = "wasm",
-                        target_os = "android",
-                        target_os = "ios",
-                        target_os = "macos"
-                    ))
-                ))]
-                first_frame_hold: self.hold.map(|hold| self.clock.now() + hold),
-            }),
-        );
+        let surface = self.surface((width, height), scale);
+        self.send(driver, BackendEvent::SurfaceCreated(surface));
     }
 
     /// Takes the surface away.

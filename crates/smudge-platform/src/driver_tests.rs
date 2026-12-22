@@ -23,12 +23,12 @@ use smudge_core::window::{self, Cursor};
 use smudge_text::{TextInputExt, TextSystem, text_input};
 
 use super::{DEFAULT_PERIOD, Driver};
-use crate::PlatformError;
 use crate::backend::fake::FakeLoop;
 use crate::backend::{BackendEvent, PlatformEvent};
 use crate::present::CpuFrames;
 #[cfg(feature = "gpu")]
 use crate::present::PresentStatsHandle;
+use crate::{PlatformError, WindowOptions};
 
 const MS: Duration = Duration::from_millis(1);
 
@@ -560,10 +560,10 @@ fn a_new_scale_reaches_the_app_as_one_change_before_its_commands() {
         ["Command(ToggleMaximize)"]
     );
     assert!(
-        !driver.geometry.maximized,
+        !driver.pane.geometry.maximized,
         "the command came after the change"
     );
-    assert_eq!(driver.geometry.position, position);
+    assert_eq!(driver.pane.geometry.position, position);
     assert_eq!(states.borrow().len(), 1, "{:?}", states.borrow());
 }
 
@@ -893,4 +893,50 @@ fn a_held_first_frame_waits_for_the_report_or_the_end_of_the_hold() {
         system.pass(&mut driver, 200 * MS);
         assert_eq!((shows(), screen.presents.borrow().len()), (1, 1));
     }
+}
+
+#[test]
+#[cfg(feature = "_devtools")]
+fn the_first_focus_wakes_the_window_and_not_the_app() {
+    let system = FakeLoop::new();
+    system.screen.focused.set(false);
+    let woken = Rc::new(Cell::new(0));
+    let wakes = Rc::clone(&woken);
+    let build = || panel().width(move || px(if window::focused() { 20.0 } else { 10.0 }));
+    let driver = system.start_open(WindowOptions::default(), (120, 80), build, move |app| {
+        app.set_wake_callback(move || wakes.set(wakes.get() + 1));
+    });
+    assert!(driver.is_ok());
+    assert_eq!(woken.get(), 0);
+}
+
+/// Appends its name to a log when it is dropped.
+struct Logged(&'static str, Rc<RefCell<Vec<&'static str>>>);
+
+impl Drop for Logged {
+    fn drop(&mut self) {
+        self.1.borrow_mut().push(self.0);
+    }
+}
+
+#[test]
+fn a_window_that_cannot_present_goes_after_the_app() {
+    let system = FakeLoop::new();
+    system.screen.refuses.set(true);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let hook = Logged("hook", Rc::clone(&log));
+    let options = WindowOptions {
+        on_frame: Some(Rc::new(move |_, _| {
+            let _ = &hook;
+        })),
+        ..WindowOptions::default()
+    };
+    let state = Logged("app", Rc::clone(&log));
+    let build = move || {
+        Owner::on_cleanup(move || drop(state));
+        panel()
+    };
+    let result = system.start_open(options, (120, 80), build, |_| {});
+    assert!(result.is_err());
+    assert_eq!(*log.borrow(), ["app", "hook"]);
 }

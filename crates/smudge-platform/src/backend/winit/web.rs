@@ -35,7 +35,7 @@ fn finish_dispatch(driver: &mut Driver, nested: &Nested, waker: &Waker, mut upda
         };
         update_ime |= matches!(event, WindowEvent::Focused(_));
         let scale = driver.scale();
-        let translator = &mut driver.backend.winit().translator;
+        let translator = &mut driver.pane.backend.winit().translator;
         for input in translator.window_event(&event, scale) {
             driver.dispatch(input);
         }
@@ -70,7 +70,7 @@ impl ApplicationHandler<PlatformEvent> for WebPlatform {
         let Some(driver) = platform.driver.as_mut() else {
             return;
         };
-        let backend = driver.backend.winit();
+        let backend = driver.pane.backend.winit();
         let Some(canvas) = backend.window.canvas() else {
             return;
         };

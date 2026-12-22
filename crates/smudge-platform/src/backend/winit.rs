@@ -667,7 +667,7 @@ impl ApplicationHandler<PlatformEvent> for Platform {
         };
         let scale = driver.scale();
         let drops_composition = driver.drops_composition();
-        let backend = driver.backend.winit();
+        let backend = driver.pane.backend.winit();
         // The accessibility adapter sees every event before the app does,
         // because it reacts to moves, resizes and focus changes itself.
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
@@ -740,7 +740,7 @@ impl ApplicationHandler<PlatformEvent> for Platform {
         };
         // The end of an event batch is when a run of per-file events with
         // nothing between them is complete and reports.
-        if let Some(input) = driver.backend.winit().translator.flush_files() {
+        if let Some(input) = driver.pane.backend.winit().translator.flush_files() {
             driver.input(input);
         }
         #[cfg(all(
@@ -753,7 +753,7 @@ impl ApplicationHandler<PlatformEvent> for Platform {
                 target_os = "macos"
             ))
         ))]
-        if let Some(device) = driver.backend.winit().data_device.as_ref() {
+        if let Some(device) = driver.pane.backend.winit().data_device.as_ref() {
             for input in device.poll(|| driver.app.wants_file_hover()) {
                 driver.input(input);
             }
