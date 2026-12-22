@@ -527,6 +527,12 @@ fn the_web_guide_matches_the_browser_tests_and_the_size_budget() {
     assert!(ci.contains("budget=2400000\n"));
     assert!(ci.contains("if (( bytes > budget )); then"));
     assert!(page.contains("larger than 2,400,000 bytes"));
+
+    let flags = "--all-features -Oz --reorder-functions-by-name";
+    let command = format!("wasm-opt {flags}`");
+    assert!(ci.contains(&format!("wasm-opt\" {flags} ")));
+    assert!(page.contains(&command));
+    assert!(include_str!("../../../../tests/web/README.md").contains(&command));
 }
 
 #[test]

@@ -36,6 +36,24 @@ strip = true
 
 On the `lists` example (see [Measured sizes](#measured-sizes)), these settings took the stripped binary from 15,072,160 to 8,699,072 bytes.
 
+### WebAssembly
+
+On the web, use the same profile with `strip = "debuginfo"` in place of `strip = true`, then run `wasm-opt` on the module that `wasm-bindgen` generates:
+
+```sh
+wasm-opt -Oz --reorder-functions-by-name my-app_bg.wasm -o my-app_bg.wasm
+```
+
+The last flag sorts the functions by name, which puts similar ones next to each other, so the module compresses better. `strip = true` removes those names, and also the list of WebAssembly features the module uses, without which `wasm-opt` refuses it. `wasm-opt` leaves the names out of the module it writes, so keeping them for the build adds nothing to the download.
+
+These are the sizes of the repository's `web_boxes` example with the size profile, measured on 2026-12-23 with Rust 1.100.1, `wasm-bindgen` 0.2.129, Binaryen 123, `gzip -n -9` and `brotli -q 11 -w 24`:
+
+| `strip` | `wasm-opt` | Bytes | Gzip bytes | Brotli bytes |
+|---|---|---:|---:|---:|
+| `true` | not run | 3,716,024 | 1,921,521 | 1,668,087 |
+| `"debuginfo"` | not run | 4,883,505 | 2,095,207 | 1,764,139 |
+| `"debuginfo"` | `-Oz --reorder-functions-by-name` | 3,526,797 | 1,885,485 | 1,665,889 |
+
 ## The opt-out features
 
 Besides `window`, two features are on by default, and both exist mostly so an application can leave them out. They first ship in Smudge 0.3. The feature set lives in the application's dependency on `smudge`, because a command line flag can turn a dependency's features on but cannot turn its default features off. The four configurations are:
@@ -170,7 +188,7 @@ cargo build --release --target wasm32-unknown-unknown \
   --features bundled-fonts,image
 ```
 
-The second build changed only the feature list to `bundled-fonts,image,image-svg`. Each Cargo artifact was copied before the next build. The Web columns measure only the resulting wasm module after `wasm-bindgen 0.2.129 --target web`, not its generated JavaScript or TypeScript files. All gzip columns use `gzip 1.15 -n -9`, which omits the original filename and timestamp. No `wasm-opt` pass was applied because that tool was unavailable. The SVG dependency graph used resvg and usvg 0.50.0 without their text, system-font, or raster-image features.
+The second build changed only the feature list to `bundled-fonts,image,image-svg`. Each Cargo artifact was copied before the next build. The Web columns measure only the resulting wasm module after `wasm-bindgen 0.2.129 --target web`, not its generated JavaScript or TypeScript files. All gzip columns use `gzip 1.15 -n -9`, which omits the original filename and timestamp. No `wasm-opt` pass was applied. The SVG dependency graph used resvg and usvg 0.50.0 without their text, system-font, or raster-image features.
 
 These are retained-code measurements of a minimal loader, not a prediction of a complete application's download size. The panel did not draw text, so enabling `bundled-fonts` did not force all font and text code to survive linking. Existing rendering code, fonts, assets, and the application's reachable SVG operations can change both absolute sizes and the incremental cost. The probe was compiled and processed, not run.
 

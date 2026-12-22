@@ -201,7 +201,7 @@ jobs:
           tar -xzf "$out/$archive" -C "$out"
           cargo build --release --locked -p smudge-platform --example web_boxes --target wasm32-unknown-unknown
           wasm-bindgen --target web --out-dir "$out" target/wasm32-unknown-unknown/release/examples/web_boxes.wasm
-          "$out/$dist/bin/wasm-opt" --all-features -Oz "$out/web_boxes_bg.wasm" -o "$out/web_boxes.opt.wasm"
+          "$out/$dist/bin/wasm-opt" --all-features -Oz --reorder-functions-by-name "$out/web_boxes_bg.wasm" -o "$out/web_boxes.opt.wasm"
           bytes=$(gzip -n -9 -c "$out/web_boxes.opt.wasm" | wc -c)
           budget=2400000
           echo "web_boxes: $bytes gzip bytes (budget: $budget)"

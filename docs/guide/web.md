@@ -35,6 +35,14 @@ wasm-bindgen --target web --out-dir web/pkg \
     target/wasm32-unknown-unknown/release/my-app.wasm
 ```
 
+For a release, make the module smaller with `wasm-opt` from [Binaryen](https://github.com/WebAssembly/binaryen), version 115 or later:
+
+```sh
+wasm-opt -Oz --reorder-functions-by-name web/pkg/my-app_bg.wasm -o web/pkg/my-app_bg.wasm
+```
+
+`--reorder-functions-by-name` puts similar functions next to each other, which compresses better and changes nothing else. It reads the names from the module, so build without `strip = true`, as [Shipping a small binary](./small-binary#webassembly) describes. `wasm-opt` leaves the names out of the module it writes.
+
 ## The page
 
 `web/index.html` loads the generated module, which runs your `main`. This one sizes the canvas to the whole viewport:
@@ -129,6 +137,6 @@ The tests do not use the system clipboard. To check that by hand, copy between t
 
 ## Size
 
-The `complex-scripts` feature adds about 2.2 MB gzipped, so leave it off for the web unless the application shows Thai, Lao, Khmer or Burmese.
+The `complex-scripts` feature adds about 2.4 MB gzipped, measured on the optimized `web_boxes` example, so leave it off for the web unless the application shows Thai, Lao, Khmer or Burmese.
 
-The Chromium CI job also builds the release `web_boxes` example, generates its bindings, optimizes `web_boxes_bg.wasm` with `wasm-opt -Oz`, and measures that Wasm file with `gzip -n -9`. CI fails when the result is larger than 2,400,000 bytes, and a file of exactly that size passes. The [workflow](https://github.com/QaidVoid/smudge/blob/main/.github/workflows/ci.yml) holds the commands and the limit. This budget is for the optimized Wasm alone, not the JavaScript or other page assets.
+The Chromium CI job also builds the release `web_boxes` example, generates its bindings, optimizes `web_boxes_bg.wasm` with `wasm-opt --all-features -Oz --reorder-functions-by-name`, and measures that Wasm file with `gzip -n -9`. CI fails when the result is larger than 2,400,000 bytes, and a file of exactly that size passes. The [workflow](https://github.com/QaidVoid/smudge/blob/main/.github/workflows/ci.yml) holds the commands and the limit. This budget is for the optimized Wasm alone, not the JavaScript or other page assets.
