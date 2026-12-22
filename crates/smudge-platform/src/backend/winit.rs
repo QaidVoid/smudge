@@ -183,12 +183,16 @@ impl Prepared {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.event_loop
-                .run_app(&mut platform)
-                .map_err(PlatformError::EventLoop)?;
-            match platform.error.take() {
-                Some(error) => Err(error),
-                None => platform.driver.map_or(Ok(()), Driver::finish),
+            let ended = self.event_loop.run_app(&mut platform);
+            let lost = ended.err().map(PlatformError::EventLoop);
+            match platform.driver {
+                Some(mut driver) => {
+                    if let Some(error) = lost {
+                        driver.event(BackendEvent::ConnectionLost(error));
+                    }
+                    driver.finish()
+                }
+                None => lost.or(platform.error).map_or(Ok(()), Err),
             }
         }
     }
@@ -425,7 +429,12 @@ impl Platform {
             ))]
             first_frame_hold,
         };
-        Driver::open(setup, Backend::Winit(window), self.waker.clone(), surface)
+        Driver::open(
+            setup,
+            Backend::Winit(window),
+            self.waker.clone(),
+            Some(surface),
+        )
     }
 }
 

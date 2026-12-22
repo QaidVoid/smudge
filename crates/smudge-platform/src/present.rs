@@ -544,8 +544,8 @@ impl PresentStatsHandle {
     /// Returns the GPU adapter the window presents through, when it knows
     /// one.
     ///
-    /// The platform reports the adapter once, when it sets the GPU
-    /// presentation path up, and only when the window was opened with a
+    /// The platform reports the adapter each time it sets a presentation path
+    /// up for the window, and only when the window was opened with a
     /// handle in its options. A window on the CPU renderer reports `None`,
     /// which is how a reader tells a GPU window from a CPU one.
     #[cfg(feature = "gpu")]
@@ -553,10 +553,11 @@ impl PresentStatsHandle {
         self.adapter.borrow().clone()
     }
 
-    /// Reports the adapter of the GPU presentation path.
+    /// Reports the adapter of the presentation path in use, or `None` for the
+    /// CPU renderer.
     #[cfg(feature = "gpu")]
-    pub(crate) fn set_adapter(&self, adapter: crate::AdapterSummary) {
-        *self.adapter.borrow_mut() = Some(adapter);
+    pub(crate) fn set_adapter(&self, adapter: Option<crate::AdapterSummary>) {
+        *self.adapter.borrow_mut() = adapter;
     }
 }
 
@@ -881,6 +882,9 @@ pub(crate) enum Presenter {
     /// The GPU renderer, presenting through a wgpu surface.
     #[cfg(feature = "gpu")]
     Gpu(Box<crate::gpu::GpuPath>),
+    /// The CPU renderer, presenting to a surface in memory.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    Fake(Box<crate::backend::fake::FakePresenter>),
 }
 
 impl Presenter {
@@ -907,6 +911,8 @@ impl Presenter {
             Presenter::Cpu(cpu) => Ok(cpu
                 .render_and_present(frame, over, driven)?
                 .map_or(Attempt::Skipped, Attempt::Presented)),
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            Presenter::Fake(fake) => Ok(fake.render_and_present(frame, over, driven)),
             #[cfg(feature = "gpu")]
             Presenter::Gpu(gpu) => Ok(match gpu.render_and_present(frame, over, driven)? {
                 Attempt::Presented((stats, overlay)) => Attempt::Presented((
@@ -928,6 +934,8 @@ impl Presenter {
     pub(crate) fn raster_pixels(&mut self, presented: PresentedFrame) -> Option<u64> {
         match self {
             Presenter::Cpu(cpu) => cpu.frames.raster_pixels(presented.coverage),
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            Presenter::Fake(fake) => fake.frames.raster_pixels(presented.coverage),
             #[cfg(feature = "gpu")]
             Presenter::Gpu(_) => Some(presented.full_surface_pixels()),
         }
@@ -938,6 +946,8 @@ impl Presenter {
     pub(crate) fn set_overlay(&mut self, shown: bool) {
         match self {
             Presenter::Cpu(cpu) => cpu.frames.set_overlay(shown),
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            Presenter::Fake(fake) => fake.frames.set_overlay(shown),
             #[cfg(feature = "gpu")]
             Presenter::Gpu(_) => {}
         }
@@ -951,6 +961,11 @@ impl Presenter {
     ) -> Result<(), PlatformError> {
         match self {
             Presenter::Cpu(cpu) => cpu.resize(width, height),
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            Presenter::Fake(fake) => {
+                fake.resize(width.get(), height.get());
+                Ok(())
+            }
             #[cfg(feature = "gpu")]
             Presenter::Gpu(gpu) => gpu.resize(width.get(), height.get()),
         }
@@ -961,6 +976,8 @@ impl Presenter {
     pub(crate) fn adapter_summary(&self) -> Option<AdapterSummary> {
         match self {
             Presenter::Cpu(_) => None,
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            Presenter::Fake(_) => None,
             Presenter::Gpu(gpu) => Some(gpu.adapter_summary()),
         }
     }

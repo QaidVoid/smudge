@@ -41,6 +41,8 @@ use crate::error::PlatformError;
 use crate::present::Presenter;
 use crate::renderer::RendererChoice;
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) mod fake;
 pub(crate) mod winit;
 
 /// What the services of this crate post to the run loop through a [`Waker`].
@@ -172,6 +174,23 @@ pub(crate) struct SurfaceInfo {
 
 /// What a backend tells the driver.
 pub(crate) enum BackendEvent {
+    /// The window system opened a surface, the first one or the one after a
+    /// [`BackendEvent::SurfaceLost`].
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "winit opens one window, with the driver")
+    )]
+    SurfaceCreated(SurfaceInfo),
+    /// The surface is about to go away. The driver has let go of it when the
+    /// call returns, and keeps the app.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "a winit window keeps its surface while it is open"
+        )
+    )]
+    SurfaceLost,
     /// The window has a new extent or scale.
     Configured {
         /// The extent in physical pixels, which can be empty.
@@ -211,9 +230,17 @@ pub(crate) enum BackendEvent {
     ColorScheme(smudge_core::theme::ColorScheme),
     /// The user or the window system closed the window.
     Closed,
+    /// The connection to the window system broke, so the run ends with this
+    /// error and nothing is asked of the window anymore.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "a page has no connection")
+    )]
+    ConnectionLost(PlatformError),
 }
 
 /// What the driver asks of a window.
+#[derive(Debug)]
 pub(crate) enum SurfaceRequest<'a> {
     /// Show the window, if it waited for its first frame.
     #[cfg(all(
@@ -254,6 +281,9 @@ pub(crate) enum SurfaceRequest<'a> {
 pub(crate) enum Backend {
     /// A window of the windowing library, on desktop and web targets.
     Winit(winit::WinitWindow),
+    /// A window in memory.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    Fake(fake::FakeWindow),
 }
 
 impl Backend {
@@ -261,6 +291,8 @@ impl Backend {
     pub(crate) fn request(&mut self, request: SurfaceRequest<'_>) -> bool {
         match self {
             Backend::Winit(window) => window.request(request),
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            Backend::Fake(window) => window.request(&request),
         }
     }
 
@@ -268,6 +300,8 @@ impl Backend {
     pub(crate) fn maximized(&self) -> bool {
         match self {
             Backend::Winit(window) => window.window.is_maximized(),
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            Backend::Fake(_) => false,
         }
     }
 
@@ -275,6 +309,8 @@ impl Backend {
     pub(crate) fn focused(&self) -> bool {
         match self {
             Backend::Winit(window) => window.window.has_focus(),
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            Backend::Fake(window) => window.focused(),
         }
     }
 
@@ -283,14 +319,18 @@ impl Backend {
     pub(crate) fn frame_period(&self) -> Option<Duration> {
         match self {
             Backend::Winit(window) => winit::frame_period(&window.window),
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            Backend::Fake(_) => Some(crate::driver::DEFAULT_PERIOD),
         }
     }
 
     /// Asks for a [`BackendEvent::Redraw`]. Calls before it arrives ask for
-    /// one only.
+    /// one only, and calls while there is no surface do nothing.
     pub(crate) fn request_redraw(&self) {
         match self {
             Backend::Winit(window) => window.window.request_redraw(),
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            Backend::Fake(window) => window.request_redraw(),
         }
     }
 
@@ -299,6 +339,8 @@ impl Backend {
     pub(crate) fn redraw_handle(&self) -> Rc<dyn Fn()> {
         match self {
             Backend::Winit(window) => window.redraw_handle(),
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            Backend::Fake(window) => window.redraw_handle(),
         }
     }
 
@@ -313,6 +355,8 @@ impl Backend {
             Backend::Winit(window) => {
                 winit::create_presenter(&window.window, choice, size.0, size.1, show_damage)
             }
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            Backend::Fake(window) => window.presenter(size, show_damage),
         }
     }
 
@@ -321,6 +365,8 @@ impl Backend {
     pub(crate) fn clipboard(&mut self, waker: &Waker) -> Box<dyn Clipboard> {
         match self {
             Backend::Winit(window) => window.clipboard(waker),
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            Backend::Fake(_) => Box::new(smudge_core::clipboard::MemoryClipboard::default()),
         }
     }
 
@@ -329,6 +375,8 @@ impl Backend {
     pub(crate) fn watch_appearance(&mut self, app: &mut App, waker: &Waker) {
         match self {
             Backend::Winit(window) => window.watch_appearance(app, waker),
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            Backend::Fake(_) => {}
         }
     }
 
@@ -337,6 +385,8 @@ impl Backend {
     pub(crate) fn watch_reduced_motion(&mut self, app: &mut App, waker: &Waker) {
         match self {
             Backend::Winit(_) => winit::watch_reduced_motion(app, waker),
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            Backend::Fake(_) => {}
         }
     }
 
@@ -346,6 +396,8 @@ impl Backend {
     pub(crate) fn reader_generation(&self) -> Arc<AtomicUsize> {
         match self {
             Backend::Winit(window) => Arc::clone(&window.reader_generation),
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            Backend::Fake(_) => Arc::default(),
         }
     }
 
@@ -354,6 +406,8 @@ impl Backend {
     pub(crate) fn update_a11y(&mut self, update: impl FnOnce() -> accesskit::TreeUpdate) {
         match self {
             Backend::Winit(window) => window.adapter.update_if_active(update),
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            Backend::Fake(_) => drop(update),
         }
     }
 
@@ -361,6 +415,8 @@ impl Backend {
     pub(crate) fn winit(&mut self) -> &mut winit::WinitWindow {
         match self {
             Backend::Winit(window) => window,
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            Backend::Fake(_) => unreachable!("only the winit event handler asks for its window"),
         }
     }
 }

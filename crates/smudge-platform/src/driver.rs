@@ -1,5 +1,6 @@
 //! The run loop: when frames run, and what each one does.
 
+use std::collections::VecDeque;
 use std::num::NonZeroU32;
 use std::ops::ControlFlow as ScriptFlow;
 use std::rc::Rc;
@@ -289,6 +290,13 @@ impl Pacing {
         self.owed
     }
 
+    /// Takes the surface going away, and with it every frame it waited for.
+    fn lose_surface(&mut self) {
+        self.next_frame = None;
+        self.covered = false;
+        self.misses = 0;
+    }
+
     /// Returns whether the window presented as many frames as it may.
     pub(crate) fn reached_limit(&self) -> bool {
         self.frame_limit
@@ -342,8 +350,13 @@ pub(crate) struct Driver {
     desktop_theme: Option<DesktopTheme>,
     /// The last reported geometry, including the size before maximization.
     geometry: Geometry,
-    /// The renderer and presentation path the frames go through.
-    presenter: Presenter,
+    /// The renderer and presentation path the frames go through, while the
+    /// window has a surface.
+    presenter: Option<Presenter>,
+    /// The renderer the next presenter uses.
+    renderer: RendererChoice,
+    /// Whether the next presenter tints what each frame repainted.
+    show_damage: bool,
     /// What the last present did.
     stats: PresentStats,
     /// Where to publish the statistics, when the caller asked for them.
@@ -435,6 +448,14 @@ pub(crate) struct Driver {
     /// When the event loop has to turn again without an event, or `None`
     /// to wait for one.
     wait: Option<Instant>,
+    /// What the services of this crate run later, soonest first.
+    deadlines: VecDeque<Deadline>,
+    /// The window's title, which every new surface shows again.
+    title: String,
+    /// The window's icon, which every new surface shows again.
+    icon: Option<smudge_core::image::Image>,
+    /// How many deadlines were added, which names the next one.
+    deadlines_added: u64,
     /// Whether the run is over.
     closing: bool,
     /// The first error that stopped the run.
@@ -446,23 +467,44 @@ pub(crate) struct Driver {
     pub(crate) backend: Backend,
 }
 
+/// Something a service of this crate runs at a later time.
+struct Deadline {
+    at: Instant,
+    id: DeadlineId,
+    on_due: Box<dyn FnOnce(&mut App)>,
+}
+
+/// Names a deadline, so it can be cancelled.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DeadlineId(u64);
+
 impl Driver {
-    /// Creates the app for the surface `backend` opened, and its
+    /// Creates the app and, when `backend` has a surface already, its
     /// presentation path.
+    ///
+    /// An app that starts without one is laid out at the size its options
+    /// ask for until [`BackendEvent::SurfaceCreated`] tells the real one.
     pub(crate) fn open(
         setup: Setup,
         mut backend: Backend,
         waker: Waker,
-        surface: SurfaceInfo,
+        surface: Option<SurfaceInfo>,
     ) -> Result<Driver, PlatformError> {
         let Setup {
             mut options,
             renderer,
             ..
         } = setup;
-        let (physical, scale) = (surface.size, surface.scale);
+        let (physical, scale, geometry) = match &surface {
+            Some(surface) => (surface.size, surface.scale, surface.geometry),
+            None => ((0, 0), 1.0, Geometry::default().with_size(options.size)),
+        };
+        let viewport = match &surface {
+            Some(_) => logical_size(physical, scale),
+            None => options.size,
+        };
         let mut app = (setup.build)(AppConfig {
-            viewport: logical_size(physical, scale),
+            viewport,
             scale,
             clear_color: options.clear_color,
             repaint: options.repaint,
@@ -479,7 +521,7 @@ impl Driver {
                 },
             )
         });
-        app.set_window_state(surface.geometry);
+        app.set_window_state(geometry);
         app.set_clipboard(backend.clipboard(&waker));
         app.configure(setup.configure);
 
@@ -493,13 +535,6 @@ impl Driver {
         // sending thread never polls and the window never does either.
         let remote = waker.clone();
         app.set_remote_waker(move || remote.wake());
-
-        let presenter = backend.presenter(renderer, app.surface_size(), options.show_damage)?;
-        #[cfg(feature = "gpu")]
-        if let (Some(handle), Some(summary)) = (options.stats.as_ref(), presenter.adapter_summary())
-        {
-            handle.set_adapter(summary);
-        }
 
         let redraw = backend.redraw_handle();
         #[cfg(any(
@@ -523,57 +558,26 @@ impl Driver {
                 redraw();
             }
         });
-        #[cfg(all(
-            unix,
-            not(any(
-                target_os = "redox",
-                target_family = "wasm",
-                target_os = "android",
-                target_os = "ios",
-                target_os = "macos"
-            ))
-        ))]
-        if surface.first_frame_hold.is_none() {
-            redraw();
-        }
-        #[cfg(not(all(
-            unix,
-            not(any(
-                target_os = "redox",
-                target_family = "wasm",
-                target_os = "android",
-                target_os = "ios",
-                target_os = "macos"
-            ))
-        )))]
-        redraw();
-
-        // Some backends send no focus event for a window that starts without
-        // the input focus, so the state is seeded before the first frame.
-        app.handle_event(InputEvent::WindowFocus(backend.focused()));
-
-        #[cfg(feature = "_devtools")]
-        let mut presenter = presenter;
         #[cfg(feature = "_devtools")]
         let devtools = {
-            let mut devtools =
-                crate::devtools::Devtools::new(&mut app, logical_size(physical, scale), scale);
+            if surface.is_some() {
+                app.handle_event(InputEvent::WindowFocus(backend.focused()));
+            }
+            let mut devtools = crate::devtools::Devtools::new(&mut app, viewport, scale);
             devtools.start_repaint(options.repaint);
             let redraw = Rc::clone(&redraw);
             devtools.set_wake(move || redraw());
-            presenter.set_overlay(devtools.is_open());
-            // The devtools learn the window's focus as the app did above,
-            // so a window that opens unfocused stays so on both sides.
-            devtools.dispatch(&mut app, InputEvent::WindowFocus(backend.focused()));
             devtools
         };
 
-        Ok(Driver {
+        let mut driver = Driver {
             app,
             #[cfg(not(target_family = "wasm"))]
             desktop_theme,
-            geometry: surface.geometry,
-            presenter,
+            geometry,
+            presenter: None,
+            renderer,
+            show_damage: options.show_damage,
             stats: PresentStats::default(),
             stats_handle: options.stats.take(),
             on_frame: options.on_frame.take(),
@@ -590,13 +594,13 @@ impl Driver {
                     target_os = "macos"
                 ))
             ))]
-            first_frame_hold: surface.first_frame_hold,
+            first_frame_hold: None,
             motion_watcher_started,
             pacing: Pacing {
-                drawable: physical.0 > 0 && physical.1 > 0,
+                drawable: false,
                 frame_limit: options.frame_limit,
                 frames_presented: 0,
-                frame_period: backend.frame_period(),
+                frame_period: None,
                 next_frame: None,
                 covered: false,
                 owed: false,
@@ -607,7 +611,7 @@ impl Driver {
             ime_area: None,
             ime_scale: scale,
             ime_purpose: smudge_core::input::ImePurpose::Normal,
-            ime_off_for_passwords: surface.ime_off_for_passwords,
+            ime_off_for_passwords: false,
             ime_allowed: false,
             ime_held: false,
             cursor: Cursor::Default,
@@ -625,22 +629,132 @@ impl Driver {
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
             reader_generation: backend.reader_generation(),
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-            a11y: smudge_a11y::Projection::new(options.title),
+            a11y: smudge_a11y::Projection::new(options.title.clone()),
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
             delivery: A11yDelivery::default(),
             #[cfg(all(feature = "hot-reload", target_os = "linux"))]
             remount: setup.remount,
             wait: None,
+            deadlines: VecDeque::new(),
+            title: options.title,
+            icon: options.icon,
+            deadlines_added: 0,
             closing: false,
             error: None,
             waker,
             backend,
-        })
+        };
+        if let Some(surface) = surface {
+            driver.attach(surface)?;
+        }
+        Ok(driver)
+    }
+
+    /// Starts presenting to a surface the window system opened. The app is
+    /// laid out for its size already.
+    fn attach(&mut self, surface: SurfaceInfo) -> Result<(), PlatformError> {
+        self.geometry = surface.geometry;
+        self.app.set_window_state(self.geometry);
+        let presenter =
+            self.backend
+                .presenter(self.renderer, self.app.surface_size(), self.show_damage)?;
+        #[cfg(feature = "_devtools")]
+        let presenter = {
+            let mut presenter = presenter;
+            presenter.set_overlay(self.devtools.is_open());
+            presenter
+        };
+        #[cfg(feature = "gpu")]
+        if let Some(handle) = &self.stats_handle {
+            handle.set_adapter(presenter.adapter_summary());
+        }
+        self.presenter = Some(presenter);
+        self.pacing.drawable = surface.size.0 > 0 && surface.size.1 > 0;
+        self.pacing.frame_period = self.backend.frame_period();
+        self.ime_off_for_passwords = surface.ime_off_for_passwords;
+        #[cfg(all(
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        ))]
+        {
+            self.first_frame_hold = surface.first_frame_hold;
+            if self.first_frame_hold.is_none() {
+                self.request_redraw();
+            }
+        }
+        #[cfg(not(all(
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        )))]
+        self.request_redraw();
+        self.dispatch(InputEvent::WindowFocus(self.backend.focused()));
+        Ok(())
+    }
+
+    /// Lets go of the surface and of everything the window showed, and keeps
+    /// the app.
+    ///
+    /// The input focus and the pointer go with the surface. A held press, a
+    /// composition, a hover and a file drag end here, because the events that
+    /// would end them may never arrive.
+    fn detach(&mut self) {
+        for left in [
+            InputEvent::WindowFocus(false),
+            InputEvent::PointerLeft,
+            InputEvent::FileHoverCancelled,
+        ] {
+            self.dispatch(left);
+        }
+        self.presenter = None;
+        self.pacing.lose_surface();
+        #[cfg(all(
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        ))]
+        {
+            self.first_frame_hold = None;
+        }
+        self.ime_area = None;
+        self.ime_purpose = smudge_core::input::ImePurpose::Normal;
+        self.ime_allowed = false;
+        self.cursor = Cursor::Default;
+        self.cursor_visible = true;
+        self.pointer_locked = false;
     }
 
     /// Handles one event of the window system, and [settles](Driver::settle).
     pub(crate) fn event(&mut self, event: BackendEvent) {
         let result = match event {
+            BackendEvent::SurfaceCreated(surface) => {
+                self.set_viewport(surface.size, surface.scale);
+                self.attach(surface).map(|()| {
+                    self.backend.request(SurfaceRequest::Title(&self.title));
+                    self.backend
+                        .request(SurfaceRequest::Icon(self.icon.as_ref()));
+                })
+            }
+            BackendEvent::SurfaceLost => {
+                self.detach();
+                Ok(())
+            }
             BackendEvent::Configured {
                 size,
                 scale,
@@ -669,7 +783,7 @@ impl Driver {
             }
             #[cfg(feature = "gpu")]
             BackendEvent::Covered(covered) => {
-                if matches!(self.presenter, Presenter::Gpu(_)) {
+                if matches!(self.presenter, Some(Presenter::Gpu(_))) {
                     if covered {
                         self.pacing.cover();
                     } else if self.pacing.uncovered() {
@@ -699,6 +813,11 @@ impl Driver {
             BackendEvent::Closed => {
                 self.closing = true;
                 Ok(())
+            }
+            BackendEvent::ConnectionLost(error) => {
+                self.error = Some(error);
+                self.closing = true;
+                return;
             }
         };
         self.settle();
@@ -806,12 +925,68 @@ impl Driver {
     /// The window system calls this after every batch of events, right
     /// before it sleeps.
     pub(crate) fn turn(&mut self) -> Option<Instant> {
+        self.run_due_deadlines();
+        if self.presenter.is_none() {
+            self.app.deliver_messages();
+        }
         self.wait_for_timers();
         self.apply_window_commands();
         self.update_cursor();
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         self.update_a11y(self.app_woke.get(), true);
-        self.wait
+        let deadline = self.deadlines.front().map(|deadline| deadline.at);
+        self.wait.into_iter().chain(deadline).min()
+    }
+
+    /// Runs `on_due` with the app, under its root owner, once `at` has
+    /// passed, between two frames and whether or not the window has a surface.
+    ///
+    /// Deadlines that are due together run in the order of their instants.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the services still sleep on threads of their own")
+    )]
+    pub(crate) fn add_deadline(
+        &mut self,
+        at: Instant,
+        on_due: Box<dyn FnOnce(&mut App)>,
+    ) -> DeadlineId {
+        self.deadlines_added += 1;
+        let id = DeadlineId(self.deadlines_added);
+        let place = self.deadlines.partition_point(|other| other.at <= at);
+        self.deadlines.insert(place, Deadline { at, id, on_due });
+        id
+    }
+
+    /// Takes back a deadline, which then never runs. One that ran already is
+    /// gone, so this does nothing.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the services still sleep on threads of their own")
+    )]
+    pub(crate) fn cancel_deadline(&mut self, id: DeadlineId) {
+        self.deadlines.retain(|deadline| deadline.id != id);
+    }
+
+    /// Runs the deadlines that are due and asks for the frame they need.
+    fn run_due_deadlines(&mut self) {
+        if self.deadlines.is_empty() {
+            return;
+        }
+        let now = self.app.now();
+        let mut ran = false;
+        while self
+            .deadlines
+            .front()
+            .is_some_and(|deadline| deadline.at <= now)
+            && let Some(deadline) = self.deadlines.pop_front()
+        {
+            self.app.configure(deadline.on_due);
+            ran = true;
+        }
+        if ran {
+            self.redraw_if_needed();
+        }
     }
 
     /// Hands `input` to the app and asks for the frame it needs.
@@ -914,29 +1089,37 @@ impl Driver {
         // new size, so a failed resize leaves the presenter and the app
         // consistent at the old size instead of an app whose next frame
         // reaches past the surface it renders onto.
-        let presenter = &mut self.presenter;
+        let Some(presenter) = &mut self.presenter else {
+            return Ok(());
+        };
         if !self.pacing.resize(physical, changed, |width, height| {
             presenter.resize(width, height)
         })? {
             return Ok(());
         }
-        self.app.set_viewport(logical_size(physical, scale), scale);
-        #[cfg(feature = "_devtools")]
-        self.devtools
-            .set_viewport(logical_size(physical, scale), scale);
-        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-        if self.scale != scale {
-            self.delivery.full = true;
-        }
+        self.set_viewport(physical, scale);
         debug_assert_eq!(
             self.app.surface_size(),
             physical,
             "the app's surface size must match the resized surface and renderer"
         );
-        self.scale = scale;
-        self.physical = physical;
         self.request_redraw();
         Ok(())
+    }
+
+    /// Lays the app and the devtools out for a surface of `physical` pixels,
+    /// all of which their next frame repaints.
+    fn set_viewport(&mut self, physical: (u32, u32), scale: f32) {
+        let viewport = logical_size(physical, scale);
+        self.app.set_viewport(viewport, scale);
+        #[cfg(feature = "_devtools")]
+        self.devtools.set_viewport(viewport, scale);
+        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+        if self.scale != scale {
+            self.delivery.full = true;
+        }
+        self.scale = scale;
+        self.physical = physical;
     }
 
     /// Runs one frame and presents it.
@@ -946,8 +1129,10 @@ impl Driver {
     /// like a run whose app has a tick. The first frame gets no injection:
     /// nothing real arrives before the app has drawn once, and a hit test
     /// before the first layout has no rectangles to hit.
+    ///
+    /// Without a surface nothing runs, and what changed waits for the next one.
     fn redraw(&mut self) -> Result<(), PlatformError> {
-        if !script_redraw_allowed(self.script.as_ref(), self.closing) {
+        if self.presenter.is_none() || !script_redraw_allowed(self.script.as_ref(), self.closing) {
             return Ok(());
         }
         // A held first frame paints nothing. The hold ends at the watcher's
@@ -995,7 +1180,7 @@ impl Driver {
         let driven = driven && !std::mem::take(&mut self.toggled);
         #[cfg(feature = "_devtools")]
         self.devtools.apply_switches(&mut self.app);
-        let started = Instant::now();
+        let started = self.app.now();
         self.pacing.next_frame = None;
         let output = self.app.frame();
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
@@ -1018,13 +1203,14 @@ impl Driver {
         let overlay_frame = overlay_start.elapsed();
         #[cfg(not(feature = "_devtools"))]
         let over: Option<smudge_core::app::FrameOutput<'_>> = None;
-        let presenter = &mut self.presenter;
+        let Some(presenter) = &mut self.presenter else {
+            return Ok(());
+        };
         let presented = self.pacing.attempt(driven, |driven| {
             presenter.render_and_present(&output, over.as_ref(), driven)
         })?;
         let script = script_step.zip(self.script.as_mut());
         let handle = self.stats_handle.as_ref();
-        let presenter = &mut self.presenter;
         observe_frame_attempt(
             script,
             self.app.stats(),
@@ -1088,7 +1274,7 @@ impl Driver {
             driven,
             self.script.as_ref(),
             started,
-            Instant::now(),
+            self.app.now(),
         ) {
             self.request_redraw();
         }
@@ -1111,6 +1297,10 @@ impl Driver {
     /// these, or for events when none is left.
     /// A timer that is due again at once, such as one a callback just
     /// scheduled with no delay, asks for a frame, which runs it.
+    ///
+    /// Without a surface there are no frames, so a tick, an event hook and a
+    /// spring stand still. The timers go on, and one that is due again at
+    /// once waits for the time a frame would take.
     fn wait_for_timers(&mut self) {
         #[cfg(all(
             unix,
@@ -1122,7 +1312,7 @@ impl Driver {
                 target_os = "macos"
             ))
         ))]
-        match hold_decision(self.first_frame_hold, Instant::now()) {
+        match hold_decision(self.first_frame_hold, self.app.now()) {
             HoldDecision::Free => {}
             HoldDecision::Until(deadline) => {
                 // Nothing of the app runs during the hold: a paced app would
@@ -1136,8 +1326,9 @@ impl Driver {
                 return;
             }
         }
-        if self.driven() {
-            let decision = wait_decision(self.pacing.next_frame, Instant::now());
+        let shown = self.presenter.is_some();
+        if shown && self.driven() {
+            let decision = wait_decision(self.pacing.next_frame, self.app.now());
             if decision == WaitDecision::Now {
                 self.pacing.next_frame = None;
                 self.request_redraw();
@@ -1145,10 +1336,10 @@ impl Driver {
             self.wait = frame_flow(decision);
             return;
         }
-        if self.pacing.retry_due(Instant::now()) {
+        if self.pacing.retry_due(self.app.now()) {
             self.request_redraw();
         }
-        if wait_decision(self.next_deadline(), Instant::now()) == WaitDecision::Now {
+        if wait_decision(self.next_deadline(), self.app.now()) == WaitDecision::Now {
             self.run_due_timers();
             if self.needs_frame() {
                 self.request_redraw();
@@ -1158,8 +1349,9 @@ impl Driver {
             .into_iter()
             .flatten()
             .min();
-        match wait_decision(deadline, Instant::now()) {
-            WaitDecision::Now => self.request_redraw(),
+        match wait_decision(deadline, self.app.now()) {
+            WaitDecision::Now if shown => self.request_redraw(),
+            WaitDecision::Now => self.wait = Some(self.app.now() + DEFAULT_PERIOD),
             WaitDecision::Until(deadline) => {
                 self.wait = Some(deadline);
             }
@@ -1270,7 +1462,9 @@ impl Driver {
     pub(crate) fn dispatch(&mut self, input: InputEvent) {
         #[cfg(feature = "_devtools")]
         if self.devtools.dispatch(&mut self.app, input) {
-            self.presenter.set_overlay(self.devtools.is_open());
+            if let Some(presenter) = &mut self.presenter {
+                presenter.set_overlay(self.devtools.is_open());
+            }
             self.toggled = true;
             self.request_redraw();
         }
@@ -1332,10 +1526,13 @@ impl Driver {
 
     fn apply_window_title(&mut self) {
         if let Some(title) = self.app.take_window_title() {
-            self.backend.request(SurfaceRequest::Title(&title));
+            self.title = title;
+            if self.presenter.is_some() {
+                self.backend.request(SurfaceRequest::Title(&self.title));
+            }
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
             {
-                self.a11y.set_title(title);
+                self.a11y.set_title(self.title.clone());
                 self.delivery.full = true;
             }
         }
@@ -1362,18 +1559,26 @@ impl Driver {
     /// and refuse the gesture later; the release that then arrives reaches
     /// no handler, because the app ignores the release of a press it ended.
     /// On the web a close does nothing, like the other commands there.
+    ///
+    /// Without a surface a title and an icon wait for the next one, and of
+    /// the commands only a close is carried out.
     fn apply_window_commands(&mut self) {
+        let shown = self.presenter.is_some();
         if let Some(icon) = self.app.take_window_icon() {
-            self.backend.request(SurfaceRequest::Icon(icon.as_ref()));
+            self.icon = icon;
+            if shown {
+                self.backend
+                    .request(SurfaceRequest::Icon(self.icon.as_ref()));
+            }
         }
         for command in self.app.take_window_commands() {
             match command {
-                WindowCommand::Move | WindowCommand::Resize(_) => {
+                WindowCommand::Move | WindowCommand::Resize(_) if shown => {
                     if self.backend.request(SurfaceRequest::Command(command)) {
                         self.release_press();
                     }
                 }
-                WindowCommand::ToggleMaximize => {
+                WindowCommand::ToggleMaximize if shown => {
                     self.backend.request(SurfaceRequest::Command(command));
                     self.geometry.maximized = self.backend.maximized();
                     self.app.set_window_state(self.geometry);
@@ -1400,6 +1605,9 @@ impl Driver {
     /// pixel changing. A locked pointer stays where it was, or inside the
     /// window where the window system cannot hold it still, and hides.
     pub(crate) fn update_cursor(&mut self) {
+        if self.presenter.is_none() {
+            return;
+        }
         #[cfg(feature = "_devtools")]
         let cursor = self.devtools.cursor(&self.app);
         #[cfg(not(feature = "_devtools"))]
@@ -1448,6 +1656,9 @@ impl Driver {
     /// redraw, so a late composition event can still reach it. macOS keeps
     /// the composition, so there a following keystroke can bring it back.
     pub(crate) fn update_ime(&mut self, after_frame: bool) {
+        if self.presenter.is_none() {
+            return;
+        }
         if self.app.take_ime_reset() {
             if self.ime_allowed {
                 self.ime_allowed = false;
@@ -1501,6 +1712,9 @@ impl Driver {
     /// incremental update sends the whole tree.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
     fn update_a11y(&mut self, app_woke: bool, before_wait: bool) {
+        if self.presenter.is_none() {
+            return;
+        }
         match self.delivery.work(
             &self.app,
             app_woke,
@@ -1713,3 +1927,7 @@ pub(crate) fn frame_record(
         layout_ran: frame.layout_ran,
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "driver_tests.rs"]
+mod tests;

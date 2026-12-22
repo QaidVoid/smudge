@@ -1,0 +1,372 @@
+//! A window system in memory, which a test drives by hand.
+//!
+//! [`FakeLoop`] stands in for the event loop. It runs on a virtual clock:
+//! sleeping until an instant moves the clock there, and sleeping without one
+//! blocks the test's thread until another thread wakes the loop.
+
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
+
+use smudge_core::app::{App, FrameOutput, RepaintMode};
+use smudge_core::element::IntoElement;
+use smudge_core::geometry::{Color, PixelRect, Size};
+use smudge_core::timer::VirtualClock;
+use smudge_core::window::WindowState as Geometry;
+use web_time::Instant;
+use winit::error::EventLoopError;
+
+use super::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, SurfaceRequest, Waker};
+use crate::driver::{Driver, Setup};
+use crate::error::PlatformError;
+use crate::present::{Attempt, CpuFrames, PresentStats, PresentedFrame, Presenter};
+use crate::renderer::RendererChoice;
+use crate::window::WindowOptions;
+
+/// How long a test waits for another thread before it fails.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// What the window shows and what was asked of it.
+#[derive(Default)]
+pub(crate) struct Screen {
+    /// Whether the window has a surface.
+    open: Cell<bool>,
+    /// Whether the window has the input focus.
+    pub(crate) focused: Cell<bool>,
+    /// Whether creating a presenter fails.
+    pub(crate) refuses: Cell<bool>,
+    /// Whether a redraw was asked for and has not run yet.
+    redraw: Cell<bool>,
+    /// The pixels of the last present.
+    pub(crate) pixels: RefCell<Vec<u32>>,
+    /// The damage of every presented frame.
+    pub(crate) presents: RefCell<Vec<Vec<PixelRect>>>,
+    /// Every request that reached the window, as text.
+    pub(crate) requests: RefCell<Vec<String>>,
+    /// How many presenters exist.
+    pub(crate) presenters: Cell<usize>,
+}
+
+/// The backend's side of the window.
+pub(crate) struct FakeWindow(Rc<Screen>);
+
+impl FakeWindow {
+    /// Records `request`, which a window without a surface refuses.
+    pub(super) fn request(&mut self, request: &SurfaceRequest<'_>) -> bool {
+        assert!(
+            self.0.open.get(),
+            "a window without a surface was asked for {request:?}"
+        );
+        self.0.requests.borrow_mut().push(format!("{request:?}"));
+        true
+    }
+
+    pub(super) fn focused(&self) -> bool {
+        self.0.focused.get()
+    }
+
+    /// Asks for a redraw while the window has a surface.
+    pub(super) fn request_redraw(&self) {
+        self.0.redraw.set(self.0.open.get());
+    }
+
+    /// Returns what does the same as [`FakeWindow::request_redraw`].
+    pub(super) fn redraw_handle(&self) -> Rc<dyn Fn()> {
+        let window = FakeWindow(Rc::clone(&self.0));
+        Rc::new(move || window.request_redraw())
+    }
+
+    /// Creates a presenter for a surface of `width` by `height` physical
+    /// pixels, or fails while the window refuses.
+    pub(super) fn presenter(
+        &self,
+        (width, height): (u32, u32),
+        show_damage: bool,
+    ) -> Result<Presenter, PlatformError> {
+        if self.0.refuses.get() {
+            return Err(PlatformError::EventLoop(EventLoopError::ExitFailure(2)));
+        }
+        self.0.presenters.set(self.0.presenters.get() + 1);
+        let mut presenter = FakePresenter {
+            frames: CpuFrames::new(width, height, show_damage),
+            size: (width, height),
+            buffer: Vec::new(),
+            age: 0,
+            screen: Rc::clone(&self.0),
+        };
+        presenter.clear();
+        Ok(Presenter::Fake(Box::new(presenter)))
+    }
+}
+
+/// Presents frames to a [`Screen`] through one buffer that keeps its pixels.
+pub(crate) struct FakePresenter {
+    pub(crate) frames: CpuFrames,
+    size: (u32, u32),
+    buffer: Vec<u32>,
+    /// How many presents ago the buffer was drawn, or zero for a new one.
+    age: u8,
+    screen: Rc<Screen>,
+}
+
+impl FakePresenter {
+    /// Fills a new buffer with a color no frame shows.
+    fn clear(&mut self) {
+        self.buffer = vec![0x00ab_cdef; self.size.0 as usize * self.size.1 as usize];
+        self.age = 0;
+    }
+
+    /// Takes the surface's new size, whose buffer holds no frame yet.
+    pub(crate) fn resize(&mut self, width: u32, height: u32) {
+        self.size = (width, height);
+        self.frames.resize(width, height);
+        self.clear();
+    }
+
+    /// Draws `frame` as a window does and records what it showed.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the window has no surface.
+    pub(crate) fn render_and_present(
+        &mut self,
+        frame: &FrameOutput<'_>,
+        over: Option<&FrameOutput<'_>>,
+        driven: bool,
+    ) -> Attempt<(PresentedFrame, Duration)> {
+        assert!(self.screen.open.get(), "a frame needs a surface");
+        if self.frames.skips(frame, over, driven) {
+            return Attempt::Skipped;
+        }
+        let drawn = self.frames.draw(frame, over, self.age, &mut self.buffer);
+        self.frames.presented(frame);
+        self.age = 1;
+        self.screen.pixels.borrow_mut().clone_from(&self.buffer);
+        self.screen
+            .presents
+            .borrow_mut()
+            .push(frame.damage.to_vec());
+        Attempt::Presented((
+            PresentedFrame {
+                stats: PresentStats::default(),
+                coverage: drawn.coverage,
+            },
+            drawn.overlay,
+        ))
+    }
+}
+
+impl Drop for FakePresenter {
+    fn drop(&mut self) {
+        self.screen.presenters.set(self.screen.presenters.get() - 1);
+    }
+}
+
+/// The event loop of a [`FakeWindow`].
+pub(crate) struct FakeLoop {
+    pub(crate) screen: Rc<Screen>,
+    pub(crate) clock: VirtualClock,
+    pub(crate) waker: Waker,
+    posted: Receiver<PlatformEvent>,
+    events: VecDeque<BackendEvent>,
+    /// How long the next surface holds its first frame.
+    pub(crate) hold: Option<Duration>,
+    /// Hears that the loop is about to sleep without an end.
+    pub(crate) asleep: Option<Sender<()>>,
+    /// How many posted events the loop has handed over.
+    pub(crate) wakes: usize,
+}
+
+impl FakeLoop {
+    /// Creates a loop whose window has no surface yet and gets the input focus
+    /// with one.
+    pub(crate) fn new() -> FakeLoop {
+        let (post, posted) = channel();
+        let screen = Screen::default();
+        screen.focused.set(true);
+        FakeLoop {
+            screen: Rc::new(screen),
+            clock: VirtualClock::new(Instant::now()),
+            waker: Waker::new(move |event| {
+                let _ = post.send(event);
+            }),
+            posted,
+            events: VecDeque::new(),
+            hold: None,
+            asleep: None,
+            wakes: 0,
+        }
+    }
+
+    /// Starts an app that has no surface yet.
+    pub(crate) fn start<E: IntoElement + 'static>(
+        &self,
+        build: impl FnOnce() -> E + 'static,
+        configure: impl FnOnce(&mut App) + 'static,
+    ) -> Driver {
+        self.start_with(WindowOptions::default(), build, configure)
+    }
+
+    /// Starts an app with `options` that has no surface yet.
+    pub(crate) fn start_with<E: IntoElement + 'static>(
+        &self,
+        options: WindowOptions,
+        build: impl FnOnce() -> E + 'static,
+        configure: impl FnOnce(&mut App) + 'static,
+    ) -> Driver {
+        let clock = self.clock.clone();
+        let setup = Setup {
+            options: WindowOptions {
+                clear_color: Color::WHITE.into(),
+                repaint: RepaintMode::Damage,
+                ..options
+            },
+            renderer: RendererChoice::Cpu,
+            #[cfg(not(target_family = "wasm"))]
+            desktop_theme: None,
+            build: Box::new(move |config| App::with_clock(config, clock.into(), build)),
+            configure: Box::new(configure),
+            script: None,
+            #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+            remount: None,
+        };
+        Driver::open(
+            setup,
+            Backend::Fake(FakeWindow(Rc::clone(&self.screen))),
+            self.waker.clone(),
+            None,
+        )
+        .expect("an app without a surface has nothing to fail")
+    }
+
+    /// Opens a surface of `width` by `height` physical pixels at `scale`.
+    pub(crate) fn create(&mut self, driver: &mut Driver, width: u32, height: u32, scale: f32) {
+        self.screen.open.set(true);
+        self.send(
+            driver,
+            BackendEvent::SurfaceCreated(SurfaceInfo {
+                size: (width, height),
+                scale,
+                geometry: Geometry::default()
+                    .with_size(Size::new(width as f32 / scale, height as f32 / scale)),
+                ime_off_for_passwords: false,
+                #[cfg(all(
+                    unix,
+                    not(any(
+                        target_os = "redox",
+                        target_family = "wasm",
+                        target_os = "android",
+                        target_os = "ios",
+                        target_os = "macos"
+                    ))
+                ))]
+                first_frame_hold: self.hold.map(|hold| self.clock.now() + hold),
+            }),
+        );
+    }
+
+    /// Takes the surface away.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the driver still holds a presenter afterwards.
+    pub(crate) fn lose(&mut self, driver: &mut Driver) {
+        driver.event(BackendEvent::SurfaceLost);
+        assert_eq!(
+            self.screen.presenters.get(),
+            0,
+            "the presenter goes before the surface does"
+        );
+        self.screen.open.set(false);
+        self.screen.redraw.set(false);
+        self.settle(driver);
+    }
+
+    /// Hands `event` to `driver` and runs the frames it leads to.
+    pub(crate) fn send(&mut self, driver: &mut Driver, event: BackendEvent) {
+        self.events.push_back(event);
+        self.settle(driver);
+    }
+
+    /// Runs the loop until it would sleep, and returns until when. A run that
+    /// is over gets no further event.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the loop never sleeps.
+    pub(crate) fn settle(&mut self, driver: &mut Driver) -> Option<Instant> {
+        for _ in 0..32 {
+            while !driver.closing()
+                && let Some(event) = self.events.pop_front()
+            {
+                driver.event(event);
+            }
+            while !driver.closing()
+                && let Ok(event) = self.posted.try_recv()
+            {
+                self.wakes += 1;
+                driver.service(event);
+            }
+            if !driver.closing() && self.screen.redraw.take() {
+                driver.event(BackendEvent::Redraw);
+            }
+            if driver.closing() {
+                return None;
+            }
+            let until = driver.turn();
+            if driver.closing() || !self.screen.redraw.get() {
+                return until;
+            }
+        }
+        panic!("the loop never sleeps");
+    }
+
+    /// Sleeps until `until` or a wake, whichever comes first, and runs what
+    /// it woke for. Returns until when the loop sleeps next.
+    ///
+    /// # Panics
+    ///
+    /// Panics when nothing wakes a sleep without an end.
+    pub(crate) fn sleep(&mut self, driver: &mut Driver, until: Option<Instant>) -> Option<Instant> {
+        let event = match until {
+            Some(at) => self.posted.try_recv().ok().or_else(|| {
+                self.clock
+                    .advance(at.saturating_duration_since(self.clock.now()));
+                None
+            }),
+            None => {
+                if let Some(asleep) = self.asleep.take() {
+                    let _ = asleep.send(());
+                }
+                let event = self.posted.recv_timeout(PATIENCE);
+                Some(event.expect("a sleep without an end needs a wake"))
+            }
+        };
+        if let Some(event) = event {
+            self.wakes += 1;
+            driver.service(event);
+        }
+        self.settle(driver)
+    }
+
+    /// Lets `span` pass, waking whenever the driver asks to.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the driver keeps the loop awake without end.
+    pub(crate) fn pass(&mut self, driver: &mut Driver, span: Duration) {
+        let end = self.clock.now() + span;
+        let mut until = self.settle(driver);
+        let mut wakes = 0;
+        while let Some(at) = until.filter(|at| *at <= end) {
+            until = self.sleep(driver, Some(at));
+            wakes += 1;
+            assert!(wakes < 10_000, "the loop never sleeps");
+        }
+        self.clock
+            .advance(end.saturating_duration_since(self.clock.now()));
+        self.settle(driver);
+    }
+}
