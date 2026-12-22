@@ -177,6 +177,13 @@ struct ScriptGuard {
     /// The directories the run declared, whose whole content a stale
     /// replay would leave unrerun with them.
     dirs: Vec<PathBuf>,
+    /// When the last run that declared them ended, in nanoseconds since the
+    /// epoch, or zero when no run is known.
+    ran: u128,
+    /// The files the script, its build dependencies and its run read, each
+    /// group with when its reading began, until the session's baseline
+    /// takes them.
+    read_from: Vec<(u128, Vec<PathBuf>)>,
     /// The build request the recording names, which tells the scripts
     /// one request's build ran from the ones other requests' feature
     /// selections left behind.
@@ -238,7 +245,8 @@ struct Session {
     watch_files: Vec<PathBuf>,
     /// The directories the build scripts declared, each with the newest
     /// time their content answered at bootstrap, whose movement a patch
-    /// cannot regenerate.
+    /// cannot regenerate. One that moved after the script ran holds none,
+    /// which no content matches.
     script_dirs: Vec<(PathBuf, Option<BTreeMap<PathBuf, u128>>)>,
     /// The script-declared inputs that existed at bootstrap, whose
     /// disappearance the watcher's scans cannot report.
@@ -325,8 +333,8 @@ pub(crate) fn run(options: Options) -> ExitCode {
             .unwrap_or_else(|| edit_root.join("target"));
         // An edit that lands while the build runs must count as one that
         // follows it, so the snapshot predates the build.
-        let edited = started.then(|| edit_snapshot(&edit_root, &output));
-        let control = match bootstrap(&app, &options, &mut claims) {
+        let before = edit_snapshot(&edit_root, &output);
+        let control = match bootstrap(&app, &options, &before, &mut claims) {
             Ok(mut session) => {
                 started = true;
                 warm_up(&mut session);
@@ -339,7 +347,7 @@ pub(crate) fn run(options: Options) -> ExitCode {
                 // the session, which builds again after the next edit.
                 eprintln!("cargo smudge: {error}");
                 println!("waiting for an edit to build again");
-                wait_for_edit(&edit_root, &output, edited.unwrap_or_default(), &commands)
+                wait_for_edit(&edit_root, &output, before, &commands)
             }
         };
         match control {
@@ -405,6 +413,15 @@ fn edit_snapshot(dir: &Path, output: &Path) -> BTreeMap<PathBuf, SystemTime> {
         }
     }
     times
+}
+
+/// Whether the snapshot `before` holds `path`, or a file under it.
+fn stood(before: &BTreeMap<PathBuf, SystemTime>, path: &Path) -> bool {
+    let path = record::normalize(path);
+    before
+        .range(path.clone()..)
+        .next()
+        .is_some_and(|(found, _)| found.starts_with(&path))
 }
 
 /// Reads the standard input for commands until it closes.
@@ -482,7 +499,8 @@ fn claim_outputs(outputs: &[(PathBuf, &str)], claims: &mut Vec<File>) -> Result<
 
 /// Fat-builds the app, reads what the build recorded, starts the app and
 /// performs the handshake. `claims` holds the directories the build writes
-/// into, for as long as the caller keeps it.
+/// into, for as long as the caller keeps it, and `before` names the files of
+/// the workspace that stood before the build.
 ///
 /// # Errors
 ///
@@ -491,8 +509,13 @@ fn claim_outputs(outputs: &[(PathBuf, &str)], claims: &mut Vec<File>) -> Result<
 fn bootstrap(
     app: &Path,
     options: &Options,
+    before: &BTreeMap<PathBuf, SystemTime>,
     claims: &mut Vec<File>,
 ) -> Result<Session, Interruption> {
+    let build_started = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
     let target = target_dir_of(app)?;
     let mut outputs = vec![(target.clone(), "CARGO_TARGET_DIR")];
     outputs.extend(build_dir_of(app).map(|build| (build, "CARGO_BUILD_BUILD_DIR")));
@@ -531,10 +554,19 @@ fn bootstrap(
     // gained or dropped, a compiler moved between entries. Their
     // content joins the request, so a change renews it and the cached
     // units of the old selection rebuild from clean.
-    for path in request_inputs(app) {
+    settle_lock(app);
+    let build_inputs: Vec<(PathBuf, u64)> = request_inputs(app)
+        .into_iter()
+        .map(|path| {
+            let stamp = file_stamp(&path);
+            (path, stamp)
+        })
+        .collect();
+    for (path, stamp) in &build_inputs {
         let named = request_text(path.as_os_str());
-        request_args.push(format!("{named}={:016x}", file_stamp(&path)));
+        request_args.push(format!("{named}={stamp:016x}"));
     }
+    let scripts_present = script_presence(app);
     let request = serde_json::to_string(&request_args).map_err(|e| e.to_string())?;
     let known = std::fs::read_to_string(dir.join("build-request.json")).ok();
     if known.as_deref() != Some(request.as_str()) {
@@ -744,6 +776,7 @@ fn bootstrap(
             // this script does not read, and its edges would refuse
             // patches this session could rightly send.
             let mut inputs = unit_sources(&script.record, &script.stem);
+            let mut read_from = vec![(script.recorded.unwrap_or_default(), inputs.clone())];
             let mut reads: std::collections::BTreeSet<String> = Default::default();
             let mut visited: std::collections::BTreeSet<String> = Default::default();
             let mut build_only: Vec<String> = script
@@ -757,7 +790,9 @@ fn bootstrap(
                     continue;
                 }
                 for unit in units.iter().filter(|unit| unit.stem == stem) {
-                    inputs.extend(unit_sources(&unit.record, &unit.stem));
+                    let sources = unit_sources(&unit.record, &unit.stem);
+                    read_from.push((unit.recorded.unwrap_or_default(), sources.clone()));
+                    inputs.extend(sources);
                     reads.insert(unit.name.clone());
                     build_only.extend(
                         unit.record
@@ -783,12 +818,16 @@ fn bootstrap(
                     script_declared_inputs(&script.record, &package, None, active_build.as_deref())
                 }
             };
+            let ran = declared.2.unwrap_or_default();
+            read_from.push((ran, declared.0.clone()));
             inputs.extend(declared.0);
             Some(ScriptGuard {
                 package,
                 reads: reads.into_iter().collect(),
                 inputs,
                 dirs: declared.1,
+                ran,
+                read_from,
                 request: script.record.request.clone(),
                 fresh,
             })
@@ -809,6 +848,7 @@ fn bootstrap(
         by_name.entry(unit.name.clone()).or_default().push(unit);
     }
     let mut crates: Vec<CrateRecord> = Vec::new();
+    let mut read_from: Vec<(u128, Vec<PathBuf>)> = Vec::new();
     for (name, mut group) in by_name {
         group.sort_by(|a, b| a.stem.cmp(&b.stem));
         let mut edges = std::collections::BTreeSet::new();
@@ -816,7 +856,9 @@ fn bootstrap(
         for unit in &group {
             if referenced.contains(&unit.stem) {
                 edges.extend(unit.record.extern_crates());
-                sources.extend(unit_sources(&unit.record, &unit.stem));
+                let read = unit_sources(&unit.record, &unit.stem);
+                read_from.push((unit.recorded.unwrap_or_default(), read.clone()));
+                sources.extend(read);
             }
         }
         let at = group
@@ -901,6 +943,8 @@ fn bootstrap(
         .ok_or_else(|| String::from("the crate root has no directory"))?;
     let mut watch = vec![tip_watch];
     let tip_sources = unit_sources(&rustc, &rustc.artifact_stem().unwrap_or_default());
+    let tip_recorded = modified_nanos(&dir.join("rustc.json")).unwrap_or_default();
+    read_from.push((tip_recorded, tip_sources.clone()));
     for crate_record in &crates {
         let Some(dir) = crate_record.root.parent() else {
             return Err(format!("the crate root of {} has no directory", crate_record.name).into());
@@ -933,7 +977,7 @@ fn bootstrap(
     // bootstrap remembers which watched paths existed.
     let watched_present = sources
         .iter()
-        .filter(|path| std::fs::metadata(path).is_ok())
+        .filter(|path| std::fs::metadata(path).is_ok() || stood(before, path))
         .cloned()
         .collect();
     // Only the build scripts of packages this build compiled can describe
@@ -980,22 +1024,29 @@ fn bootstrap(
                 || (script.request.is_none() && script.fresh)
                 || (!matched.contains(&script.package) && packages.contains(&script.package)))
     });
+    for script in &mut build_scripts {
+        read_from.append(&mut script.read_from);
+    }
     // The script guards' baselines stand before the app starts, beside
     // the other watermarks: an edit a script's declared directory or
     // input takes during the connection would otherwise fold into the
     // baseline and stay unseen forever.
     let script_dirs = build_scripts
         .iter()
-        .flat_map(|script| script.dirs.iter().cloned())
-        .map(|dir| {
-            let contents = dir_snapshot(&dir);
+        .flat_map(|script| script.dirs.iter().map(|dir| (dir.clone(), script.ran)))
+        .map(|(dir, ran)| {
+            let contents = dir_snapshot(&dir).filter(|contents| {
+                !contents
+                    .keys()
+                    .any(|path| changed_after(path, ran.max(build_started)))
+            });
             (dir, contents)
         })
         .collect();
     let script_inputs_present = build_scripts
         .iter()
         .flat_map(|script| script.inputs.iter().chain(script.dirs.iter()).cloned())
-        .filter(|input| std::fs::metadata(input).is_ok())
+        .filter(|input| std::fs::metadata(input).is_ok() || stood(before, input))
         .collect();
     // The watermarks of every watched path, the manifests and the
     // configuration files stand before the app starts: an edit the
@@ -1003,9 +1054,15 @@ fn bootstrap(
     // captured beside the handshake would swallow an edit that landed
     // while the app connected, whose time the watermark would carry as
     // already seen.
-    let source_times = observe(&watch, &watch_files);
+    let mut source_times = observe(&watch, &watch_files);
+    for (read, sources) in &read_from {
+        for path in sources {
+            if changed_after(path, build_started.max(*read)) {
+                source_times.remove(path);
+            }
+        }
+    }
     let manifests = manifest_states(app, &watch);
-    let scripts_present = script_presence(app);
     let config_stamps: Vec<(PathBuf, u64)> = config_inputs(app)
         .into_iter()
         .map(|path| {
@@ -1013,6 +1070,13 @@ fn bootstrap(
             (path, stamp)
         })
         .collect();
+    if build_inputs
+        .iter()
+        .any(|(path, stamp)| file_stamp(path) != *stamp)
+    {
+        println!("the build inputs changed; restarting the build");
+        return Err(Interruption::Ended(Control::Restart));
+    }
     let fat = record::RecordedLink::load(&dir.join("link-fat.json"))?;
     let exe = output_of(&fat)?;
     let linker = crate::roles::real_linker(&dir);
@@ -1339,6 +1403,31 @@ fn target_dir_of(app: &Path) -> Result<PathBuf, String> {
         .and_then(|value| value.as_str())
         .map(PathBuf::from)
         .ok_or_else(|| String::from("cargo metadata named no target directory"))
+}
+
+/// Has cargo write the lockfile the build of `app` would write, so a later
+/// change to it is an edit. A complete lockfile needs no network, and is
+/// only written again when cargo would format it otherwise. A missing or
+/// outdated one resolves as the build itself would. What fails here is left
+/// for the build to report, since cargo writes the lockfile before it looks
+/// for packages the build may never need.
+fn settle_lock(app: &Path) {
+    let complete = Command::new("cargo")
+        .current_dir(app)
+        .args(["update", "--workspace", "--offline", "--locked"])
+        .output()
+        .is_ok_and(|output| output.status.success());
+    let mut resolve = Command::new("cargo");
+    resolve
+        .current_dir(app)
+        .args(["metadata", "--format-version", "1"])
+        .args(["--filter-platform", "x86_64-unknown-linux-gnu"]);
+    if complete {
+        resolve.arg("--offline");
+    } else {
+        println!("resolving the dependencies");
+    }
+    let _ = resolve.output();
 }
 
 /// The directory cargo keeps the intermediate artifacts of the workspace
@@ -3291,7 +3380,9 @@ fn script_input_saved(scripts: &[ScriptGuard], saved: &[(SystemTime, PathBuf)]) 
 /// moves, and the expansion it baked from them is compile-time content
 /// a patch cannot regenerate. Answers two lists, the files and the
 /// directories, since a directory's content a single watched path
-/// cannot follow.
+/// cannot follow, with the end of the last run they come from, which
+/// cargo leaves as the change time of its output. What the runs wrote into
+/// their own inputs is older than that.
 fn script_declared_inputs(
     record: &Recorded,
     package: &Path,
@@ -3305,7 +3396,7 @@ fn script_declared_inputs(
     // so every output in the window joins the guard, and the newest one
     // alone answers when the window catches nothing.
     let Some(runs) = runs_of(record) else {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), None);
     };
     let mut trees = vec![runs.build.clone()];
     if let Some(active) = active_build
@@ -3336,6 +3427,7 @@ fn script_declared_inputs(
     };
     let mut files = std::collections::BTreeSet::new();
     let mut dirs = std::collections::BTreeSet::new();
+    let ran = outputs.iter().filter_map(|output| changed_at(output)).max();
     for output in outputs {
         let Ok(bytes) = std::fs::read(&output) else {
             continue;
@@ -3348,7 +3440,7 @@ fn script_declared_inputs(
         files.extend(output_files);
         dirs.extend(output_dirs);
     }
-    (files.into_iter().collect(), dirs.into_iter().collect())
+    (files.into_iter().collect(), dirs.into_iter().collect(), ran)
 }
 
 /// The inputs one run's output declares: every `rerun-if-changed`
@@ -3385,8 +3477,9 @@ fn declared_inputs_of(text: &str, package: &Path) -> (Vec<PathBuf>, Vec<PathBuf>
     (files, dirs)
 }
 
-/// The files and the directories a script's runs declared.
-type Declared = (Vec<PathBuf>, Vec<PathBuf>);
+/// The files and the directories a script's runs declared, and when the
+/// last of those runs ended, in nanoseconds since the epoch.
+type Declared = (Vec<PathBuf>, Vec<PathBuf>, Option<u128>);
 
 /// Where the runs of one package's script keep their outputs.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -3683,11 +3776,41 @@ fn tail(log: &str, lines: usize) -> String {
 /// of spellings the walk repeats it under.
 fn changed_nanos(path: &Path) -> Option<u128> {
     let mut fold = 0u128;
+    visit_states(path, |modified, changed| {
+        fold ^= state_fold(modified, changed)
+    })?;
+    // The fold names a state, not a time: collapsed to sixty-four
+    // bits so the states the session remembers keep comparing as
+    // times do, since the fold itself spans more than any clock.
+    Some(u128::from(fold as u64))
+}
+
+/// The newest change time among the states [`changed_nanos`] folds, in
+/// nanoseconds since the epoch, which no writer can set, so a file stamped
+/// ahead still tells when it was saved.
+fn changed_at(path: &Path) -> Option<u128> {
+    let mut newest = 0;
+    visit_states(path, |_, changed| newest = newest.max(changed))?;
+    u128::try_from(newest).ok()
+}
+
+/// Whether `path` changed after `moment`, in nanoseconds since the epoch.
+/// File times advance in steps, and a step `moment` shares with a change
+/// holds what the build wrote just before it, never a save made after the
+/// compiler that started then has read the file.
+fn changed_after(path: &Path, moment: u128) -> bool {
+    changed_at(path).is_some_and(|changed| changed > moment)
+}
+
+/// Calls `visit` with the modification and change times of every state the
+/// resolution of `path` stands on, each file's once, or answers `None` when
+/// `path` names nothing.
+fn visit_states(path: &Path, mut visit: impl FnMut(i128, i128)) -> Option<()> {
     let mut seen: Vec<(u64, u64)> = Vec::new();
     if let Some((modified, changed)) = times_of_path(path, false)
         && let Some(id) = identity_of(path)
     {
-        fold ^= state_fold(modified, changed);
+        visit(modified, changed);
         seen.push(id);
     } else {
         return None;
@@ -3728,7 +3851,7 @@ fn changed_nanos(path: &Path) -> Option<u128> {
         if let Some(id) = identity_of(&current)
             && !seen.contains(&id)
         {
-            fold ^= state_fold(modified, changed);
+            visit(modified, changed);
             seen.push(id);
         }
         links += 1;
@@ -3764,12 +3887,9 @@ fn changed_nanos(path: &Path) -> Option<u128> {
         && let Some(id) = identity_of(&current)
         && !seen.contains(&id)
     {
-        fold ^= state_fold(modified, changed);
+        visit(modified, changed);
     }
-    // The fold names a state, not a time: collapsed to sixty-four
-    // bits so the states the session remembers keep comparing as
-    // times do, since the fold itself spans more than any clock.
-    Some(u128::from(fold as u64))
+    Some(())
 }
 
 /// One resolved state's fold entry: its modification and change times

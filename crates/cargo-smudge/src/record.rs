@@ -578,7 +578,7 @@ fn reading(segments: &[&str], joins: impl Fn(usize) -> bool) -> Vec<String> {
 /// Resolves `.` and `..` components lexically, which dep-info entries
 /// carry when a `#[path]` attribute climbs out of a directory, so a
 /// path compares equal to the one the watcher finds.
-fn normalize(path: &Path) -> PathBuf {
+pub(crate) fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {

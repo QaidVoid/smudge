@@ -575,11 +575,12 @@ fn start_ending(name: &str, place: &str, step: &str) -> Session {
     Session::start(&app, &target)
 }
 
-/// A linker a test can hold at the start of every link. It runs `cc`, or
-/// `clang` when the machine's configuration names a linker program by its
-/// path, which only `clang` takes.
+/// A linker a test can hold at the start of every link that names one
+/// artifact, while the others link as usual. It runs `cc`, or `clang` when the
+/// machine's configuration names a linker program by its path, which only
+/// `clang` takes.
 struct HeldLinker {
-    /// The file whose presence holds the links.
+    /// The file whose presence holds the links of the artifact it names.
     hold: PathBuf,
     /// The file a held link leaves.
     held: PathBuf,
@@ -598,7 +599,9 @@ impl HeldLinker {
         fs::write(
             &script,
             format!(
-                "#!/bin/sh\ntries=0\nwhile [ -e '{hold}' ] && [ $tries -lt 6000 ]; do\n    \
+                "#!/bin/sh\ntries=0\n\
+                 while [ -e '{hold}' ] && [ $tries -lt 6000 ]; do\n    \
+                 case \"$*\" in *\"$(cat '{hold}')\"*) ;; *) break ;; esac\n    \
                  : > '{held}'\n    tries=$((tries + 1))\n    sleep 0.05\ndone\n\
                  case \"$*\" in\n    *-fuse-ld=/*) exec clang \"$@\" ;;\nesac\n\
                  exec cc \"$@\"\n",
@@ -620,10 +623,15 @@ impl HeldLinker {
         linker
     }
 
-    /// Makes the next link wait.
+    /// Makes the next link of the app wait.
     fn hold(&self) {
+        self.hold_links_of("smudge_hotapp");
+    }
+
+    /// Makes the next link whose command names `artifact` wait.
+    fn hold_links_of(&self, artifact: &str) {
         let _ = fs::remove_file(&self.held);
-        fs::write(&self.hold, "").expect("the link could not be held");
+        fs::write(&self.hold, artifact).expect("the link could not be held");
     }
 
     /// Waits until a link is held.
@@ -6802,6 +6810,336 @@ fn guards_the_inputs_of_a_scripts_build_dependencies() {
         out.contains("inputs that moved"),
         "the stale script did not stay stale:\n{out}"
     );
+    session.quit();
+}
+
+/// Copies the fixture workspace with a held linker, and answers it with the
+/// target directory the tests of saves during a build share.
+fn held_workspace(name: &str) -> (PathBuf, HeldLinker, PathBuf) {
+    let ws = fixture_workspace(name);
+    let linker = HeldLinker::install(&ws);
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("late-save-target");
+    fs::create_dir_all(&target).expect("the target could not be made");
+    (ws, linker, target)
+}
+
+/// Lets the held link go on once a file saved now carries a later time than
+/// everything the compiles before it read.
+fn release_after(linker: &HeldLinker, save: impl FnOnce()) {
+    std::thread::sleep(Duration::from_millis(50));
+    save();
+    linker.release();
+}
+
+#[test]
+fn patches_saves_made_while_the_app_links() {
+    require_linker();
+    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let (ws, linker, target) = held_workspace("ws-late-save");
+    let app = ws.join("app");
+    linker.hold();
+    let mut session = Session::start(&app, &target);
+    linker.wait(&mut session);
+    release_after(&linker, || {
+        edit_in(&ws, "ui/src/lib.rs", &[("\"ui-1\"", "\"ui-2\"")]);
+        edit_in(&ws, "ui/src/lib.rs", &[("\"ui-2\"", "\"ui-3\"")]);
+        edit_in(&ws, "app/src/main.rs", &[("\"view-1\"", "\"view-2\"")]);
+    });
+    session.wait("fixture ui=ui-3 ui_hot=true", 1, FAT_TIMEOUT);
+    session.wait("fixture view=view-2 view_hot=true", 1, STEP_TIMEOUT);
+    session.quit();
+
+    edit_in(&ws, "app/src/main.rs", &[("\"view-2\"", "\"view-3\"")]);
+    let mut session = Session::start(&app, &target);
+    session.wait("app running as pid", 1, FAT_TIMEOUT);
+    edit_in(&ws, "app/src/main.rs", &[("\"view-3\"", "\"view-4\"")]);
+    let out = session.wait("fixture view=view-4", 1, STEP_TIMEOUT);
+    assert!(
+        !out.contains("replayed"),
+        "a settled library replayed:\n{out}"
+    );
+
+    linker.hold();
+    session.restart();
+    linker.wait(&mut session);
+    release_after(&linker, || {
+        edit_in(&ws, "ui/src/lib.rs", &[("\"ui-3\"", "\"ui-4\"")]);
+    });
+    session.wait("fixture ui=ui-4 ui_hot=true", 1, FAT_TIMEOUT);
+    session.quit();
+
+    edit_in(&ws, "app/src/main.rs", &[("\"view-4\"", "\"view-5\"")]);
+    linker.hold();
+    let mut session = Session::start(&app, &target);
+    linker.wait(&mut session);
+    release_after(&linker, || {
+        edit_in(&ws, "app/src/main.rs", &[("\"view-5\"", "\"view-6\"")]);
+    });
+    let out = session.wait("fixture view=view-6", 1, FAT_TIMEOUT);
+    assert!(!out.contains("replayed"), "a library replayed:\n{out}");
+    session.quit();
+}
+
+#[test]
+fn rebuilds_for_a_lockfile_saved_before_the_first_workspace_compile() {
+    require_linker();
+    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let (ws, linker, _) = held_workspace("ws-late-lock");
+    for leaf in ["core2", "helper", "tls"] {
+        let path = ws.join(leaf).join("Cargo.toml");
+        let manifest = fs::read_to_string(&path).expect("the manifest could not be read");
+        fs::write(
+            &path,
+            format!("{manifest}\n[dependencies]\nsubsecond.workspace = true\n"),
+        )
+        .expect("the manifest could not be written");
+    }
+    let target = ws.join("target");
+    linker.hold_links_of("build_script");
+    let mut session = Session::start(&ws.join("app"), &target);
+    linker.wait(&mut session);
+    assert!(
+        fs::read_dir(target.join("smudge-hot"))
+            .expect("the records could not be read")
+            .flatten()
+            .all(|entry| !entry.file_name().to_string_lossy().starts_with("rustc")),
+        "a workspace crate compiled before the lockfile was saved"
+    );
+    let lock = ws.join("Cargo.lock");
+    let saved = fs::read_to_string(&lock).expect("the lockfile could not be read");
+    fs::write(&lock, format!("{saved}\n# a test touched this\n"))
+        .expect("the lockfile could not be written");
+    linker.release();
+    let out = session.wait("app running as pid", 1, FAT_TIMEOUT);
+    assert_eq!(out.matches("the build inputs changed").count(), 1, "{out}");
+    session.quit();
+}
+
+#[test]
+fn reports_inputs_deleted_while_the_app_links() {
+    require_linker();
+    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let (ws, linker, target) = held_workspace("ws-late-loss");
+    let app = ws.join("app");
+    let note = ws.join("ui/src/note.txt");
+    fs::write(&note, "note-1").expect("the note could not be written");
+    edit_in(
+        &ws,
+        "ui/src/lib.rs",
+        &[("    \"ui-1\"\n", "    include_str!(\"note.txt\")\n")],
+    );
+    linker.hold();
+    let mut session = Session::start(&app, &target);
+    linker.wait(&mut session);
+    release_after(&linker, || {
+        fs::remove_file(&note).expect("the note could not be removed");
+    });
+    session.wait("patch 1: compile failed", 1, FAT_TIMEOUT);
+    session.quit();
+
+    fs::write(&note, "note-2").expect("the note could not be written");
+    let number = ws.join("ui/number.txt");
+    fs::write(&number, "1\n").expect("the number could not be written");
+    fs::write(
+        ws.join("ui/build.rs"),
+        "fn main() {\n    println!(\"cargo:rerun-if-changed=../ui/number.txt\");\n}\n",
+    )
+    .expect("the build script could not be written");
+    linker.hold();
+    let mut session = Session::start(&app, &target);
+    linker.wait(&mut session);
+    release_after(&linker, || {
+        fs::remove_file(&number).expect("the number could not be removed");
+    });
+    session.wait("app running as pid", 1, FAT_TIMEOUT);
+    edit_in(&ws, "app/src/main.rs", &[("\"view-1\"", "\"view-2\"")]);
+    let out = session.wait("which a patch cannot rerun", 1, STEP_TIMEOUT);
+    assert!(!out.contains(": applied"), "the loss was swallowed:\n{out}");
+    session.quit();
+}
+
+#[test]
+fn rebuilds_for_build_inputs_saved_while_the_app_links() {
+    require_linker();
+    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let (ws, linker, target) = held_workspace("ws-late-input");
+    let app = ws.join("app");
+    edit_in(
+        &ws,
+        "app/src/main.rs",
+        &[(
+            "    \"view-1\"\n",
+            "    option_env!(\"SMUDGE_LATE\").unwrap_or(env!(\"CARGO_PKG_VERSION\"))\n",
+        )],
+    );
+    let config = ws.join(".cargo/config.toml");
+    let configured = fs::read_to_string(&config).expect("the configuration could not be read");
+    let manifest = app.join("Cargo.toml");
+    let declared = fs::read_to_string(&manifest).expect("the manifest could not be read");
+    for (input, saved, view) in [
+        (
+            manifest,
+            declared.replace("\"0.1.0\"", "\"0.1.1\""),
+            "0.1.1",
+        ),
+        (
+            config,
+            format!("{configured}\n[env]\nSMUDGE_LATE = \"late\"\n"),
+            "late",
+        ),
+    ] {
+        linker.hold();
+        let mut session = Session::start(&app, &target);
+        linker.wait(&mut session);
+        release_after(&linker, || {
+            fs::write(&input, &saved).expect("the input could not be written");
+        });
+        let out = session.wait("app running as pid", 1, FAT_TIMEOUT);
+        assert_eq!(out.matches("the build inputs changed").count(), 1, "{out}");
+        assert_eq!(out.matches("\nstarting ").count(), 1, "{out}");
+        edit_in(
+            &ws,
+            "ui/src/lib.rs",
+            &[("pub fn label()", "pub  fn label()")],
+        );
+        session.wait(&format!("fixture view={view}"), 1, STEP_TIMEOUT);
+        session.quit();
+        edit_in(
+            &ws,
+            "ui/src/lib.rs",
+            &[("pub  fn label()", "pub fn label()")],
+        );
+    }
+}
+
+#[test]
+fn refuses_patches_after_a_script_input_saved_while_the_app_links() {
+    require_linker();
+    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let (ws, linker, target) = held_workspace("ws-late-script");
+    let assets = ws.join("ui/assets");
+    fs::create_dir_all(&assets).expect("the assets could not be made");
+    fs::write(assets.join("label.txt"), "script-1\n").expect("the label could not be written");
+    fs::write(ws.join("ui/number.txt"), "1\n").expect("the number could not be written");
+    fs::write(
+        ws.join("ui/build.rs"),
+        "fn main() {\n    println!(\"cargo:rerun-if-changed=assets\");\n    \
+         println!(\"cargo:rerun-if-changed=number.txt\");\n}\n",
+    )
+    .expect("the build script could not be written");
+    for (file, from, to, view) in [
+        ("ui/assets/label.txt", "script-1", "script-2", 1),
+        ("ui/number.txt", "1", "2", 3),
+        ("ui/build.rs", "fn main() {", "fn main() {\n", 5),
+    ] {
+        linker.hold();
+        let mut session = Session::start(&ws.join("app"), &target);
+        linker.wait(&mut session);
+        release_after(&linker, || edit_in(&ws, file, &[(from, to)]));
+        session.wait("app running as pid", 1, FAT_TIMEOUT);
+        edit_in(
+            &ws,
+            "app/src/main.rs",
+            &[(
+                &format!("\"view-{view}\""),
+                &format!("\"view-{}\"", view + 1),
+            )],
+        );
+        let out = session.wait("which a patch cannot rerun", 1, STEP_TIMEOUT);
+        assert!(!out.contains(": applied"), "{file} was swallowed:\n{out}");
+        session.quit();
+        edit_in(
+            &ws,
+            "app/src/main.rs",
+            &[(
+                &format!("\"view-{}\"", view + 1),
+                &format!("\"view-{}\"", view + 2),
+            )],
+        );
+    }
+}
+
+#[test]
+fn a_build_that_writes_its_own_inputs_sends_no_patch() {
+    require_linker();
+    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let (ws, _linker, target) = held_workspace("ws-quiet-start");
+    let app = ws.join("app");
+    fs::create_dir_all(ws.join("ui/generated")).expect("the directory could not be made");
+    fs::write(
+        ws.join("ui/build.rs"),
+        "fn main() {\n    println!(\"cargo:rerun-if-changed=generated\");\n    \
+         println!(\"cargo:rerun-if-changed=generated/label.rs\");\n    \
+         println!(\"cargo:rerun-if-changed=absent.txt\");\n    \
+         std::fs::write(\"generated/label.rs\", \"\\\"generated\\\"\").unwrap();\n    \
+         let out = std::env::var(\"OUT_DIR\").unwrap();\n    \
+         std::fs::write(format!(\"{out}/label.rs\"), \"\\\"built\\\"\").unwrap();\n}\n",
+    )
+    .expect("the build script could not be written");
+    edit_in(
+        &ws,
+        "ui/src/lib.rs",
+        &[(
+            "    \"ui-1\"\n",
+            "    concat!(\n        include!(\"../generated/label.rs\"),\n        \
+             include!(concat!(env!(\"OUT_DIR\"), \"/label.rs\"))\n    )\n",
+        )],
+    );
+    edit_in(&ws, "app/Cargo.toml", &[("\"0.1.0\"", "\"0.1.1\"")]);
+    let lock = fs::read(ws.join("Cargo.lock")).expect("the lock could not be read");
+    let mut session = Session::start(&app, &target);
+    session.wait("app running as pid", 1, FAT_TIMEOUT);
+    assert_ne!(
+        fs::read(ws.join("Cargo.lock")).expect("the lock could not be read"),
+        lock,
+        "the build left the lock alone"
+    );
+    fs::write(target.join("written.rs"), "").expect("the target could not be written");
+    std::thread::sleep(Duration::from_secs(3));
+    let out = session.output();
+    assert!(!out.contains("patch 1"), "a quiet start patched:\n{out}");
+    assert!(
+        !out.contains("inputs changed"),
+        "a quiet start restarted:\n{out}"
+    );
+    edit_in(&ws, "app/src/main.rs", &[("\"view-1\"", "\"view-2\"")]);
+    session.wait("fixture view=view-2", 1, STEP_TIMEOUT);
+    session.quit();
+}
+
+#[test]
+fn an_edit_the_build_compiled_leaves_patches_open_after_another_profile() {
+    require_linker();
+    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let (ws, linker, _) = held_workspace("ws-compiled-edit");
+    let app = ws.join("app");
+    let target = ws.join("target");
+    for (file, added) in [
+        (
+            "Cargo.toml",
+            "\n[profile.late]\ninherits = \"dev\"\n\n[profile.late.build-override]\nopt-level = 1\n",
+        ),
+        ("ui/Cargo.toml", "\n[build-dependencies]\nlibc = \"0.2\"\n"),
+    ] {
+        let path = ws.join(file);
+        let manifest = fs::read_to_string(&path).expect("the manifest could not be read");
+        fs::write(&path, manifest + added).expect("the manifest could not be written");
+    }
+    fs::write(ws.join("ui/build.rs"), "fn main() {}\n")
+        .expect("the build script could not be written");
+    let mut session = Session::start_with(&app, &target, &["--profile", "late"]);
+    session.wait("app running as pid", 1, FAT_TIMEOUT);
+    session.quit();
+
+    linker.hold_links_of("build_script");
+    let mut session = Session::start(&app, &target);
+    linker.wait(&mut session);
+    edit_in(&ws, "ui/build.rs", &[("fn main() {}", "fn main() { }")]);
+    linker.release();
+    session.wait("app running as pid", 1, FAT_TIMEOUT);
+    edit_in(&ws, "app/src/main.rs", &[("\"view-1\"", "\"view-2\"")]);
+    let out = session.wait("patch 1: ", 1, STEP_TIMEOUT);
+    assert!(out.contains("patch 1: applied"), "{out}");
     session.quit();
 }
 
