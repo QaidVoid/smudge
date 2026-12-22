@@ -137,6 +137,18 @@ fn an_app_keeps_its_state_from_one_surface_to_the_next() {
 }
 
 #[test]
+fn a_surface_keeps_its_name_when_its_window_is_created_again() {
+    let mut system = FakeLoop::new();
+    let mut driver = system.start(panel, |_| {});
+    let name = driver.app.root_surface();
+    system.create(&mut driver, 120, 80, 1.0);
+    system.lose(&mut driver);
+    system.create(&mut driver, 160, 90, 2.0);
+    assert_eq!(driver.app.root_surface(), name);
+    assert_ne!(system.start(panel, |_| {}).app.root_surface(), name);
+}
+
+#[test]
 fn an_unchanged_app_paints_all_of_its_next_surface() {
     let mut system = FakeLoop::new();
     let mut driver = system.start(|| counter(RwSignal::new(3)), |_| {});

@@ -184,6 +184,8 @@ pub struct App {
     tree: WidgetTree,
     /// The updates that reactive effects have queued.
     queue: UpdateQueue,
+    /// The name of the app's surface.
+    surface: crate::window::SurfaceId,
     /// The damage collected for the frame that is running.
     damage: DamageAccumulator,
     /// The display list of the last frame that built one.
@@ -344,6 +346,7 @@ impl App {
         let mut app = App {
             tree,
             queue,
+            surface: crate::window::SurfaceId::next(),
             damage: DamageAccumulator::new(),
             list: DisplayList::new(),
             #[cfg(feature = "devtools")]
@@ -401,6 +404,12 @@ impl App {
     pub fn configure(&mut self, setup: impl FnOnce(&mut App)) {
         let root = self.root.owner.clone();
         root.with(|| setup(self));
+    }
+
+    /// Returns the name of the surface the app was created with. It stays the
+    /// same for as long as the app lives.
+    pub fn root_surface(&self) -> crate::window::SurfaceId {
+        self.surface
     }
 
     /// Throws the whole tree away and mounts the element that `build` returns

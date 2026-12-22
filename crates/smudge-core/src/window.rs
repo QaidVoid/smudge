@@ -60,11 +60,32 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::geometry::{Point, Size};
 use crate::reactive::{Owner, RwSignal, prelude::*, runtime};
 use crate::style::WritingDirection;
 use crate::theme::ColorScheme;
+
+/// Names a surface: one tree of an app, with what it is drawn on.
+///
+/// The name stays the same for the life of the surface, also while the window
+/// system has taken its window away. No other surface has the same name, in
+/// this app or another. Only an app hands names out:
+///
+/// ```compile_fail
+/// let made_up = smudge_core::window::SurfaceId(1);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SurfaceId(u64);
+
+impl SurfaceId {
+    /// Returns a name nothing has yet.
+    pub(crate) fn next() -> SurfaceId {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        SurfaceId(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
 
 /// The edge or corner of a window that an interactive resize pulls.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
