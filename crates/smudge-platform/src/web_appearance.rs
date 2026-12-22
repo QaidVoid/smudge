@@ -1,11 +1,9 @@
 //! Browser accent and contrast reports for the app's window.
 
 use smudge_core::geometry::Color;
-#[cfg(target_arch = "wasm32")]
-use winit::event_loop::EventLoopProxy;
 
 #[cfg(target_arch = "wasm32")]
-use crate::backend::PlatformEvent;
+use crate::backend::{PlatformEvent, Waker};
 #[cfg(target_arch = "wasm32")]
 use crate::web_clipboard::Listener;
 #[cfg(target_arch = "wasm32")]
@@ -14,7 +12,7 @@ use smudge_core::app::App;
 /// Sets both preferences before the first frame. Each listener stands on
 /// its own so a missing media query never prevents an accent refresh.
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn watch(app: &mut App, proxy: &EventLoopProxy<PlatformEvent>) -> Vec<Listener> {
+pub(crate) fn watch(app: &mut App, waker: &Waker) -> Vec<Listener> {
     let Some(window) = web_sys::window() else {
         return Vec::new();
     };
@@ -22,27 +20,27 @@ pub(crate) fn watch(app: &mut App, proxy: &EventLoopProxy<PlatformEvent>) -> Vec
     let mut listeners = Vec::with_capacity(3);
     if let Ok(Some(query)) = window.match_media("(prefers-contrast: more)") {
         app.set_system_contrast(query.matches());
-        let report = proxy.clone();
+        let report = waker.clone();
         let current = query.clone();
         if let Ok(listener) = Listener::new(query.as_ref(), "change", false, move |_| {
-            let _ = report.send_event(PlatformEvent::ContrastChanged(current.matches()));
+            report.post(PlatformEvent::ContrastChanged(current.matches()));
         }) {
             listeners.push(listener);
         }
     }
-    let focus = proxy.clone();
+    let focus = waker.clone();
     if let Ok(listener) = Listener::new(window.as_ref(), "focus", false, move |_| {
-        let _ = focus.send_event(PlatformEvent::RefreshAccent);
+        focus.post(PlatformEvent::RefreshAccent);
     }) {
         listeners.push(listener);
     }
     if let Some(document) = window.document() {
-        let visibility = proxy.clone();
+        let visibility = waker.clone();
         let page = document.clone();
         if let Ok(listener) =
             Listener::new(document.as_ref(), "visibilitychange", false, move |_| {
                 if !page.hidden() {
-                    let _ = visibility.send_event(PlatformEvent::RefreshAccent);
+                    visibility.post(PlatformEvent::RefreshAccent);
                 }
             })
         {

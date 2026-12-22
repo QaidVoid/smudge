@@ -2,54 +2,58 @@
 
 use std::num::NonZeroU32;
 use std::ops::ControlFlow as ScriptFlow;
+use std::rc::Rc;
+#[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 use std::sync::Arc;
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
-use smudge_core::app::{App, FrameStats};
-use smudge_core::element::IntoElement;
+use smudge_core::app::{App, AppConfig, FrameStats};
 use smudge_core::geometry::{Rect, Size};
 use smudge_core::input::InputEvent;
 use smudge_core::window::{Cursor, WindowCommand, WindowState as Geometry};
 use web_time::Instant;
-use winit::dpi::{LogicalPosition, LogicalSize, PhysicalSize};
-use winit::event_loop::{ActiveEventLoop, ControlFlow};
-use winit::window::{CursorGrabMode, CursorIcon, Window};
 
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-use crate::a11y_delivery::{A11yDelivery, A11yWork};
-#[cfg(all(
-    unix,
-    not(any(
-        target_os = "redox",
-        target_family = "wasm",
-        target_os = "android",
-        target_os = "ios",
-        target_os = "macos"
-    ))
-))]
-use crate::backend::winit::show_x11;
-use crate::backend::winit::{
-    Platform, cursor_icon, resize_direction, watch_reduced_motion, window_icon,
-};
+use crate::a11y_delivery::{A11yDelivery, A11yWork, ReaderEvent};
+use crate::backend::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, SurfaceRequest, Waker};
 #[cfg(not(target_family = "wasm"))]
-use crate::desktop_theme::watch::DesktopTheme;
+use crate::desktop_theme::{Locations, watch::DesktopTheme};
 use crate::error::PlatformError;
-use crate::events::EventTranslator;
 use crate::present::{Attempt, PresentStats, PresentStatsHandle, PresentedFrame, Presenter};
-#[cfg(all(
-    unix,
-    not(any(
-        target_os = "redox",
-        target_family = "wasm",
-        target_os = "android",
-        target_os = "ios",
-        target_os = "macos"
-    ))
-))]
-use crate::wayland_data_device::WaylandDataDevice;
-use crate::window::{EventHook, FrameHook};
+use crate::renderer::RendererChoice;
+#[cfg(target_arch = "wasm32")]
+use crate::web_appearance;
+use crate::window::{EventHook, FrameHook, WindowOptions};
+
+/// What an app runs with, before it has a surface.
+pub(crate) struct Setup {
+    /// The settings the window opens with.
+    pub(crate) options: WindowOptions,
+    /// The renderer that presents, after the environment override.
+    pub(crate) renderer: RendererChoice,
+    /// Theme locations resolved before the app can change its working
+    /// directory, when the app follows the desktop's theme.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) desktop_theme: Option<Locations>,
+    /// Creates the app and mounts its root.
+    pub(crate) build: Build,
+    /// The caller's setup, run once the app exists.
+    pub(crate) configure: Configure,
+    /// A frame script waiting for the window to open.
+    pub(crate) script: Option<FrameScript>,
+    /// What rebuilds the root after a hot patch, when the app was started
+    /// from a view.
+    #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+    pub(crate) remount: Option<Remount>,
+}
+
+/// What creates an app, boxed so the run loop is not generic over its root.
+pub(crate) type Build = Box<dyn FnOnce(AppConfig) -> App>;
+
+/// The setup a caller runs on the new app.
+pub(crate) type Configure = Box<dyn FnOnce(&mut App)>;
 
 /// Runs before each scripted frame attempt, with the number of its step.
 pub(crate) type BeforeFrame = dyn FnMut(u64, &mut App);
@@ -164,14 +168,13 @@ impl Pacing {
     /// `apply` resizes the presenter.
     pub(crate) fn resize(
         &mut self,
-        physical: PhysicalSize<u32>,
+        physical: (u32, u32),
         changed: bool,
         apply: impl FnOnce(NonZeroU32, NonZeroU32) -> Result<(), PlatformError>,
     ) -> Result<bool, PlatformError> {
-        let (Some(width), Some(height)) = (
-            NonZeroU32::new(physical.width),
-            NonZeroU32::new(physical.height),
-        ) else {
+        let (Some(width), Some(height)) =
+            (NonZeroU32::new(physical.0), NonZeroU32::new(physical.1))
+        else {
             self.drawable = false;
             self.misses = 0;
             return Ok(false);
@@ -325,56 +328,36 @@ pub(crate) type Remount = Box<dyn FnMut(&mut App) -> Result<smudge_core::app::Re
 ))]
 pub(crate) const FIRST_FRAME_HOLD: Duration = Duration::from_secs(1);
 
-/// One live window and everything it presents.
-pub(crate) struct WindowState {
-    /// The browser clipboard shared with the canvas listeners.
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) browser_clipboard: crate::web_clipboard::BrowserClipboard,
-    /// The page and media query callbacks live only as long as this window.
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) _appearance_listeners: Vec<crate::web_clipboard::Listener>,
-    /// The window the surface presents to.
-    ///
-    /// The shared handle is an `Arc` because the wgpu surface target must be
-    /// sendable; everything else in the window stays on the main thread.
-    pub(crate) window: Arc<Window>,
+/// The run loop of one app: when its frames run and what they present.
+///
+/// It never blocks and starts nothing on its own. The window system's event
+/// loop owns the thread, hands every [`BackendEvent`] to [`Driver::event`]
+/// and every [`PlatformEvent`] to [`Driver::service`], calls
+/// [`Driver::turn`] before it sleeps, and stops once [`Driver::closing`].
+pub(crate) struct Driver {
     /// The app whose frames the window runs.
     pub(crate) app: App,
     /// Follows desktop sheets for the user's app, never for the devtools panel.
     #[cfg(not(target_family = "wasm"))]
-    pub(crate) desktop_theme: DesktopTheme,
+    desktop_theme: Option<DesktopTheme>,
     /// The last reported geometry, including the size before maximization.
-    pub(crate) geometry: Geometry,
-    /// The translator that turns window events into input events.
-    pub(crate) translator: EventTranslator,
-    /// The window's core Wayland data device for drags and selection.
-    #[cfg(all(
-        unix,
-        not(any(
-            target_os = "redox",
-            target_family = "wasm",
-            target_os = "android",
-            target_os = "ios",
-            target_os = "macos"
-        ))
-    ))]
-    pub(crate) data_device: Option<WaylandDataDevice>,
+    geometry: Geometry,
     /// The renderer and presentation path the frames go through.
-    pub(crate) presenter: Presenter,
+    presenter: Presenter,
     /// What the last present did.
-    pub(crate) stats: PresentStats,
+    stats: PresentStats,
     /// Where to publish the statistics, when the caller asked for them.
-    pub(crate) stats_handle: Option<PresentStatsHandle>,
+    stats_handle: Option<PresentStatsHandle>,
     /// The measurement hook to call after every presented frame.
-    pub(crate) on_frame: Option<FrameHook>,
+    on_frame: Option<FrameHook>,
     /// The measurement hook to call before every frame.
-    pub(crate) on_event: Option<EventHook>,
+    on_event: Option<EventHook>,
     /// Pairs scripted input with the resulting frame attempt.
-    pub(crate) script: Option<FrameScript>,
+    script: Option<FrameScript>,
     /// Whether the app has run a frame. The event hook waits for that, since
     /// a real event cannot arrive before the app has drawn once, and a hit
     /// test before the first layout has no rectangles to hit.
-    pub(crate) rendered: bool,
+    rendered: bool,
     /// When the hold on the first frame ends, while the window waits for the
     /// desktop's first appearance report, or `None` when nothing is
     /// held. A follower holds its first frame so that a dark desktop sees
@@ -389,132 +372,570 @@ pub(crate) struct WindowState {
             target_os = "macos"
         ))
     ))]
-    pub(crate) first_frame_hold: Option<Instant>,
-    /// Whether the window still waits on X11 to be shown until the hold on
-    /// its first frame ends, and whether to maximize it right after. A
-    /// mapped X11 window with no frame sits on screen unpainted.
-    #[cfg(all(
-        unix,
-        not(any(
-            target_os = "redox",
-            target_family = "wasm",
-            target_os = "android",
-            target_os = "ios",
-            target_os = "macos"
-        ))
-    ))]
-    pub(crate) show_after_hold: Option<bool>,
+    first_frame_hold: Option<Instant>,
     /// Whether the watcher of the system's reduced-motion setting runs.
-    pub(crate) motion_watcher_started: bool,
+    motion_watcher_started: bool,
     /// When the window presents, and how many frames it has presented.
-    pub(crate) pacing: Pacing,
+    pacing: Pacing,
     /// The number of physical pixels per logical pixel the app last used.
-    pub(crate) scale: f32,
+    scale: f32,
     /// The window's size in physical pixels when the app last used it.
-    pub(crate) physical: (u32, u32),
+    physical: (u32, u32),
     /// The IME area the window last reported, in logical pixels, or `None`
     /// while no widget reports one.
-    pub(crate) ime_area: Option<Rect>,
+    ime_area: Option<Rect>,
     /// The scale the IME area was last reported under. The window system
     /// turns the area into physical pixels with the scale of the moment, so
     /// an unchanged logical area is reported again after a scale change.
-    pub(crate) ime_scale: f32,
+    ime_scale: f32,
     /// What the text the window last reported to the input method was for.
-    pub(crate) ime_purpose: smudge_core::input::ImePurpose,
+    ime_purpose: smudge_core::input::ImePurpose,
     /// Whether the window system ignores the purpose of the text, so a
     /// password field keeps the input method off instead.
-    pub(crate) ime_off_for_passwords: bool,
+    ime_off_for_passwords: bool,
     /// Whether the window currently accepts input method input.
-    pub(crate) ime_allowed: bool,
+    ime_allowed: bool,
     /// Whether the input method stays off until the next frame, after a
     /// remount replaced the text field a composition belonged to.
-    pub(crate) ime_held: bool,
-    /// The cursor icon the window last showed. The window asks for the icon
-    /// only when it changes, so a hover that crosses nodes which show the
-    /// same look costs no call into the window system.
-    pub(crate) cursor: CursorIcon,
+    ime_held: bool,
+    /// The cursor the window last showed. The window asks for one only when
+    /// it changes, so a hover that crosses nodes which show the same look
+    /// costs no call into the window system.
+    cursor: Cursor,
     /// Whether the window last showed the cursor.
-    pub(crate) cursor_visible: bool,
+    cursor_visible: bool,
     /// Whether the window last locked the pointer for the app.
-    pub(crate) pointer_locked: bool,
+    pointer_locked: bool,
     /// The devtools overlay, its app, and where input goes.
     #[cfg(feature = "_devtools")]
-    pub(crate) devtools: crate::devtools::Devtools,
+    devtools: crate::devtools::Devtools,
     /// Whether the overlay was shown or hidden since the last frame, which
     /// the next frame presents even when nothing in it changed.
     #[cfg(feature = "_devtools")]
-    pub(crate) toggled: bool,
+    toggled: bool,
     /// A signal write can wake a binding before the tree sees its work.
     /// Accessibility waits for that frame and the devtools record it.
     #[cfg(any(
         feature = "_devtools",
         all(feature = "a11y", not(target_arch = "wasm32"))
     ))]
-    pub(crate) app_woke: std::rc::Rc<std::cell::Cell<bool>>,
-    /// The bridge that maps the app's accessibility projection onto the
-    /// platform's, when the platform builds with accessibility.
-    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-    pub(crate) adapter: accesskit_winit::Adapter,
+    app_woke: std::rc::Rc<std::cell::Cell<bool>>,
     /// Advances synchronously when a reader requests its initial tree.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-    pub(crate) reader_generation: Arc<AtomicUsize>,
+    reader_generation: Arc<AtomicUsize>,
     /// The projection that builds the updates the adapter sends.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-    pub(crate) a11y: smudge_a11y::Projection,
+    a11y: smudge_a11y::Projection,
     /// Pending accessibility delivery for the current reader.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-    pub(crate) delivery: A11yDelivery,
+    delivery: A11yDelivery,
+    /// What rebuilds the root after a hot patch.
+    #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+    remount: Option<Remount>,
+    /// When the event loop has to turn again without an event, or `None`
+    /// to wait for one.
+    wait: Option<Instant>,
+    /// Whether the run is over.
+    closing: bool,
+    /// The first error that stopped the run.
+    error: Option<PlatformError>,
+    /// Posts to the event loop from any thread.
+    waker: Waker,
+    /// The window system. It is dropped last, after everything that draws
+    /// to its window.
+    pub(crate) backend: Backend,
 }
 
-impl<E, B> Platform<E, B>
-where
-    E: IntoElement + 'static,
-    B: FnOnce() -> E + 'static,
-{
-    /// Changes the size and the scale the app and the renderer work at.
-    pub(crate) fn resize(
-        &mut self,
-        physical: PhysicalSize<u32>,
-        scale: f64,
-    ) -> Result<(), PlatformError> {
-        let Some(state) = self.state.as_mut() else {
-            return Ok(());
+impl Driver {
+    /// Creates the app for the surface `backend` opened, and its
+    /// presentation path.
+    pub(crate) fn open(
+        setup: Setup,
+        mut backend: Backend,
+        waker: Waker,
+        surface: SurfaceInfo,
+    ) -> Result<Driver, PlatformError> {
+        let Setup {
+            mut options,
+            renderer,
+            ..
+        } = setup;
+        let (physical, scale) = (surface.size, surface.scale);
+        let mut app = (setup.build)(AppConfig {
+            viewport: logical_size(physical, scale),
+            scale,
+            clear_color: options.clear_color,
+            repaint: options.repaint,
+        });
+        #[cfg(not(target_family = "wasm"))]
+        let desktop_theme = setup.desktop_theme.map(|locations| {
+            DesktopTheme::start(
+                locations,
+                &mut app,
+                #[cfg(target_os = "linux")]
+                {
+                    let waker = waker.clone();
+                    move || waker.post(PlatformEvent::DesktopThemeChanged)
+                },
+            )
+        });
+        app.set_window_state(surface.geometry);
+        app.set_clipboard(backend.clipboard(&waker));
+        app.configure(setup.configure);
+
+        backend.watch_appearance(&mut app, &waker);
+        let motion_watcher_started = app.wants_system_reduced_motion();
+        if motion_watcher_started {
+            backend.watch_reduced_motion(&mut app, &waker);
+        }
+
+        // A message from another thread posts a wake to the event loop, so a
+        // sending thread never polls and the window never does either.
+        let remote = waker.clone();
+        app.set_remote_waker(move || remote.wake());
+
+        let presenter = backend.presenter(renderer, app.surface_size(), options.show_damage)?;
+        #[cfg(feature = "gpu")]
+        if let (Some(handle), Some(summary)) = (options.stats.as_ref(), presenter.adapter_summary())
+        {
+            handle.set_adapter(summary);
+        }
+
+        let redraw = backend.redraw_handle();
+        #[cfg(any(
+            feature = "_devtools",
+            all(feature = "a11y", not(target_arch = "wasm32"))
+        ))]
+        let app_woke = Rc::new(std::cell::Cell::new(false));
+        app.set_wake_callback({
+            #[cfg(any(
+                feature = "_devtools",
+                all(feature = "a11y", not(target_arch = "wasm32"))
+            ))]
+            let woke = Rc::clone(&app_woke);
+            let redraw = Rc::clone(&redraw);
+            move || {
+                #[cfg(any(
+                    feature = "_devtools",
+                    all(feature = "a11y", not(target_arch = "wasm32"))
+                ))]
+                woke.set(true);
+                redraw();
+            }
+        });
+        #[cfg(all(
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        ))]
+        if surface.first_frame_hold.is_none() {
+            redraw();
+        }
+        #[cfg(not(all(
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        )))]
+        redraw();
+
+        // Some backends send no focus event for a window that starts without
+        // the input focus, so the state is seeded before the first frame.
+        app.handle_event(InputEvent::WindowFocus(backend.focused()));
+
+        #[cfg(feature = "_devtools")]
+        let mut presenter = presenter;
+        #[cfg(feature = "_devtools")]
+        let devtools = {
+            let mut devtools =
+                crate::devtools::Devtools::new(&mut app, logical_size(physical, scale), scale);
+            devtools.start_repaint(options.repaint);
+            let redraw = Rc::clone(&redraw);
+            devtools.set_wake(move || redraw());
+            presenter.set_overlay(devtools.is_open());
+            // The devtools learn the window's focus as the app did above,
+            // so a window that opens unfocused stays so on both sides.
+            devtools.dispatch(&mut app, InputEvent::WindowFocus(backend.focused()));
+            devtools
         };
-        let scale = scale as f32;
-        state.geometry = observe_size(state.geometry, physical, scale, state.window.is_maximized());
-        state.app.set_window_state(state.geometry);
+
+        Ok(Driver {
+            app,
+            #[cfg(not(target_family = "wasm"))]
+            desktop_theme,
+            geometry: surface.geometry,
+            presenter,
+            stats: PresentStats::default(),
+            stats_handle: options.stats.take(),
+            on_frame: options.on_frame.take(),
+            on_event: options.on_event.take(),
+            script: setup.script,
+            rendered: false,
+            #[cfg(all(
+                unix,
+                not(any(
+                    target_os = "redox",
+                    target_family = "wasm",
+                    target_os = "android",
+                    target_os = "ios",
+                    target_os = "macos"
+                ))
+            ))]
+            first_frame_hold: surface.first_frame_hold,
+            motion_watcher_started,
+            pacing: Pacing {
+                drawable: physical.0 > 0 && physical.1 > 0,
+                frame_limit: options.frame_limit,
+                frames_presented: 0,
+                frame_period: backend.frame_period(),
+                next_frame: None,
+                covered: false,
+                owed: false,
+                misses: 0,
+            },
+            scale,
+            physical,
+            ime_area: None,
+            ime_scale: scale,
+            ime_purpose: smudge_core::input::ImePurpose::Normal,
+            ime_off_for_passwords: surface.ime_off_for_passwords,
+            ime_allowed: false,
+            ime_held: false,
+            cursor: Cursor::Default,
+            cursor_visible: true,
+            pointer_locked: false,
+            #[cfg(feature = "_devtools")]
+            devtools,
+            #[cfg(feature = "_devtools")]
+            toggled: false,
+            #[cfg(any(
+                feature = "_devtools",
+                all(feature = "a11y", not(target_arch = "wasm32"))
+            ))]
+            app_woke,
+            #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+            reader_generation: backend.reader_generation(),
+            #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+            a11y: smudge_a11y::Projection::new(options.title),
+            #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+            delivery: A11yDelivery::default(),
+            #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+            remount: setup.remount,
+            wait: None,
+            closing: false,
+            error: None,
+            waker,
+            backend,
+        })
+    }
+
+    /// Handles one event of the window system, and [settles](Driver::settle).
+    pub(crate) fn event(&mut self, event: BackendEvent) {
+        let result = match event {
+            BackendEvent::Configured {
+                size,
+                scale,
+                maximized,
+            } => self.resize(size, scale, maximized),
+            BackendEvent::Rescaled {
+                size,
+                scale,
+                maximized,
+                position,
+            } => {
+                self.geometry.position = position;
+                self.resize(size, scale, maximized)
+            }
+            BackendEvent::Moved(position) => {
+                self.geometry.position = position;
+                self.app.set_window_state(self.geometry);
+                Ok(())
+            }
+            BackendEvent::Redraw => {
+                let result = self.redraw();
+                if result.is_ok() && self.finished() {
+                    self.closing = true;
+                }
+                result
+            }
+            #[cfg(feature = "gpu")]
+            BackendEvent::Covered(covered) => {
+                if matches!(self.presenter, Presenter::Gpu(_)) {
+                    if covered {
+                        self.pacing.cover();
+                    } else if self.pacing.uncovered() {
+                        self.request_redraw();
+                    }
+                }
+                Ok(())
+            }
+            #[cfg(any(target_os = "macos", target_os = "windows", target_arch = "wasm32"))]
+            BackendEvent::ColorScheme(scheme) => {
+                self.app.set_system_color_scheme(Some(scheme));
+                #[cfg(target_arch = "wasm32")]
+                self.app.set_system_accent(web_appearance::accent());
+                self.redraw_if_needed();
+                Ok(())
+            }
+            BackendEvent::Input(inputs) => {
+                if inputs.contains(&InputEvent::WindowFocus(true)) {
+                    self.returned_to();
+                }
+                for input in inputs {
+                    self.input(input);
+                }
+                self.update_ime(false);
+                Ok(())
+            }
+            BackendEvent::Closed => {
+                self.closing = true;
+                Ok(())
+            }
+        };
+        self.settle();
+        if let Err(error) = result {
+            self.fail(error);
+        }
+    }
+
+    /// Runs the window commands the app queued and shows the cursor it asks
+    /// for, which follows every event of the window system, one that never
+    /// reached the driver included.
+    ///
+    /// The window system honors an interactive move or resize only during
+    /// the press that started it, and a close must end the loop before the
+    /// next event reaches the app.
+    pub(crate) fn settle(&mut self) {
+        self.apply_window_commands();
+        self.update_cursor();
+    }
+
+    /// Handles what a service of this crate posted through the [`Waker`].
+    pub(crate) fn service(&mut self, event: PlatformEvent) {
+        match event {
+            #[cfg(target_os = "linux")]
+            PlatformEvent::DesktopThemeChanged => {
+                if let Some(theme) = &mut self.desktop_theme
+                    && theme.reload(&mut self.app)
+                {
+                    self.request_redraw();
+                }
+            }
+            PlatformEvent::Wake => {
+                if self.app.needs_frame() {
+                    self.request_redraw();
+                }
+            }
+            #[cfg(all(
+                unix,
+                not(any(
+                    target_os = "redox",
+                    target_family = "wasm",
+                    target_os = "android",
+                    target_os = "ios",
+                    target_os = "macos"
+                ))
+            ))]
+            PlatformEvent::WaylandDataDevice => {}
+            #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+            PlatformEvent::A11y(generation, event) => self.handle_a11y_event(generation, event),
+            #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+            PlatformEvent::HotPatch(patch) => self.hot_patch(patch),
+            #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+            PlatformEvent::HotBuild(build) => self.hot_build(build),
+            #[cfg(all(
+                unix,
+                not(any(
+                    target_os = "redox",
+                    target_family = "wasm",
+                    target_os = "android",
+                    target_os = "ios",
+                    target_os = "macos"
+                ))
+            ))]
+            PlatformEvent::AppearanceChanged(report) => {
+                apply_appearance(&mut self.app, report);
+                if self.first_frame_hold.is_some() {
+                    self.end_first_frame_hold();
+                } else {
+                    self.redraw_if_needed();
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            PlatformEvent::RefreshAccent => {
+                self.app.set_system_accent(web_appearance::accent());
+                self.redraw_if_needed();
+            }
+            #[cfg(target_arch = "wasm32")]
+            PlatformEvent::ContrastChanged(more) => {
+                self.app.set_system_contrast(more);
+                self.redraw_if_needed();
+            }
+            #[cfg(any(
+                target_arch = "wasm32",
+                all(
+                    unix,
+                    not(any(
+                        target_os = "redox",
+                        target_family = "wasm",
+                        target_os = "android",
+                        target_os = "ios",
+                        target_os = "macos"
+                    ))
+                )
+            ))]
+            PlatformEvent::ReducedMotionChanged(reduced) => {
+                self.app.set_system_reduced_motion(reduced);
+                self.redraw_if_needed();
+            }
+        }
+    }
+
+    /// Runs what is due between two frames, and returns when to turn again
+    /// if no event arrives before, or `None` to wait for one.
+    ///
+    /// The window system calls this after every batch of events, right
+    /// before it sleeps.
+    pub(crate) fn turn(&mut self) -> Option<Instant> {
+        self.wait_for_timers();
+        self.apply_window_commands();
+        self.update_cursor();
+        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+        self.update_a11y(self.app_woke.get(), true);
+        self.wait
+    }
+
+    /// Hands `input` to the app and asks for the frame it needs.
+    pub(crate) fn input(&mut self, input: InputEvent) {
+        self.dispatch(input);
+        self.redraw_if_needed();
+    }
+
+    /// Returns whether the run is over, so no event has to arrive anymore.
+    pub(crate) fn closing(&self) -> bool {
+        self.closing
+    }
+
+    /// Ends the run and returns the error that stopped it, if one did.
+    ///
+    /// The app is dropped before this returns, so its cleanup has run by the
+    /// time the caller reads the error.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn finish(mut self) -> Result<(), PlatformError> {
+        self.error.take().map_or(Ok(()), Err)
+    }
+
+    /// Returns whether a composition event belongs to a composition that was
+    /// dropped, for example one in a text field a remount replaced, because
+    /// the input method is off. Such an event must reach no editor, and not
+    /// the translator either, which would later report the composition's end
+    /// to the widget that is composing by then.
+    pub(crate) fn drops_composition(&self) -> bool {
+        self.ime_held || !self.ime_allowed
+    }
+
+    /// Returns whether a widget holds the pointer lock and wants raw motion.
+    pub(crate) fn pointer_locked(&self) -> bool {
+        self.pointer_locked
+    }
+
+    /// Lends the devtools the clipboard the app uses.
+    #[cfg(all(feature = "_devtools", target_arch = "wasm32"))]
+    pub(crate) fn set_devtools_clipboard(
+        &mut self,
+        clipboard: Box<dyn smudge_core::clipboard::Clipboard>,
+    ) {
+        self.devtools.app.set_clipboard(clipboard);
+    }
+
+    /// Returns the number of physical pixels per logical pixel.
+    pub(crate) fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// Asks the window system for a frame.
+    pub(crate) fn request_redraw(&self) {
+        self.backend.request_redraw();
+    }
+
+    /// Asks for a frame when the app or the devtools have work for one.
+    pub(crate) fn redraw_if_needed(&self) {
+        if self.needs_frame() {
+            self.request_redraw();
+        }
+    }
+
+    /// Catches up on what changed while another window had the focus.
+    fn returned_to(&mut self) {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(theme) = &mut self.desktop_theme
+            && theme.focused(&mut self.app)
+        {
+            self.request_redraw();
+        }
+        #[cfg(feature = "gpu")]
+        if self.pacing.uncovered() {
+            self.request_redraw();
+        }
+        // Windows and macOS announce no change of the reduced-motion setting
+        // to the window, so a window that comes back to the front reads it
+        // again, which is when a user who changed it returns.
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        if self.motion_watcher_started {
+            self.backend
+                .watch_reduced_motion(&mut self.app, &self.waker);
+        }
+    }
+
+    /// Changes the size and the scale the app and the renderer work at.
+    fn resize(
+        &mut self,
+        physical: (u32, u32),
+        scale: f32,
+        maximized: bool,
+    ) -> Result<(), PlatformError> {
+        self.geometry = observe_size(self.geometry, physical, scale, maximized);
+        self.app.set_window_state(self.geometry);
         if !scale.is_finite() || scale <= 0.0 {
             return Ok(());
         }
-        let changed = state.scale != scale || state.physical != (physical.width, physical.height);
+        let changed = self.scale != scale || self.physical != physical;
 
         // The app learns the new viewport only after the presenter took the
         // new size, so a failed resize leaves the presenter and the app
         // consistent at the old size instead of an app whose next frame
         // reaches past the surface it renders onto.
-        let presenter = &mut state.presenter;
-        if !state.pacing.resize(physical, changed, |width, height| {
+        let presenter = &mut self.presenter;
+        if !self.pacing.resize(physical, changed, |width, height| {
             presenter.resize(width, height)
         })? {
             return Ok(());
         }
-        state.app.set_viewport(logical_size(physical, scale), scale);
+        self.app.set_viewport(logical_size(physical, scale), scale);
         #[cfg(feature = "_devtools")]
-        state
-            .devtools
+        self.devtools
             .set_viewport(logical_size(physical, scale), scale);
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-        if state.scale != scale {
-            state.delivery.full = true;
+        if self.scale != scale {
+            self.delivery.full = true;
         }
         debug_assert_eq!(
-            state.app.surface_size(),
-            (physical.width, physical.height),
+            self.app.surface_size(),
+            physical,
             "the app's surface size must match the resized surface and renderer"
         );
-        state.scale = scale;
-        state.physical = (physical.width, physical.height);
-        state.window.request_redraw();
+        self.scale = scale;
+        self.physical = physical;
+        self.request_redraw();
         Ok(())
     }
 
@@ -525,11 +946,8 @@ where
     /// like a run whose app has a tick. The first frame gets no injection:
     /// nothing real arrives before the app has drawn once, and a hit test
     /// before the first layout has no rectangles to hit.
-    pub(crate) fn redraw(&mut self, loop_exiting: bool) -> Result<(), PlatformError> {
-        let Some(state) = self.state.as_mut() else {
-            return Ok(());
-        };
-        if !script_redraw_allowed(state.script.as_ref(), loop_exiting) {
+    fn redraw(&mut self) -> Result<(), PlatformError> {
+        if !script_redraw_allowed(self.script.as_ref(), self.closing) {
             return Ok(());
         }
         // A held first frame paints nothing. The hold ends at the watcher's
@@ -544,71 +962,72 @@ where
                 target_os = "macos"
             ))
         ))]
-        if state.first_frame_hold.is_some() {
+        if self.first_frame_hold.is_some() {
             return Ok(());
         }
-        if !state.motion_watcher_started && state.app.wants_system_reduced_motion() {
-            state.motion_watcher_started = true;
-            watch_reduced_motion(&mut state.app, &self.proxy);
+        if !self.motion_watcher_started && self.app.wants_system_reduced_motion() {
+            self.motion_watcher_started = true;
+            self.backend
+                .watch_reduced_motion(&mut self.app, &self.waker);
         }
-        if state.rendered
-            && let Some(on_event) = &state.on_event
+        if self.rendered
+            && let Some(on_event) = &self.on_event
         {
-            (on_event)(&mut state.app);
+            (on_event)(&mut self.app);
         }
-        let script_step = state
+        let script_step = self
             .script
             .as_mut()
-            .and_then(|script| script.begin(state.rendered, &mut state.app));
-        let paced = state.app.has_tick() || state.on_event.is_some() || state.script.is_some();
-        let driven = paced || state.is_animating();
+            .and_then(|script| script.begin(self.rendered, &mut self.app));
+        let paced = self.app.has_tick() || self.on_event.is_some() || self.script.is_some();
+        let driven = paced || self.is_animating();
         // A frame the overlay alone asked for records nothing, or recording
         // a frame, which wakes the overlay, would ask for the next.
         #[cfg(feature = "_devtools")]
         let app_wanted =
-            state.app_woke.get() || state.app.needs_frame() || paced || state.app.is_animating();
+            self.app_woke.get() || self.app.needs_frame() || paced || self.app.is_animating();
         #[cfg(any(
             feature = "_devtools",
             all(feature = "a11y", not(target_arch = "wasm32"))
         ))]
-        state.app_woke.set(false);
+        self.app_woke.set(false);
         #[cfg(feature = "_devtools")]
-        let driven = driven && !std::mem::take(&mut state.toggled);
+        let driven = driven && !std::mem::take(&mut self.toggled);
         #[cfg(feature = "_devtools")]
-        state.devtools.apply_switches(&mut state.app);
+        self.devtools.apply_switches(&mut self.app);
         let started = Instant::now();
-        state.pacing.next_frame = None;
-        let output = state.app.frame();
+        self.pacing.next_frame = None;
+        let output = self.app.frame();
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-        let woke_during_frame = state.app_woke.get();
-        state.rendered = true;
+        let woke_during_frame = self.app_woke.get();
+        self.rendered = true;
         #[cfg(feature = "_devtools")]
-        if state.devtools.is_open() {
+        if self.devtools.is_open() {
             let now = Instant::now();
             if app_wanted {
-                state.devtools.show_damage(output.damage, now);
+                self.devtools.show_damage(output.damage, now);
             }
-            state.devtools.fade(now);
+            self.devtools.fade(now);
         }
         // Timed apart, so the app's statistics never count the overlay.
         #[cfg(feature = "_devtools")]
         let overlay_start = Instant::now();
         #[cfg(feature = "_devtools")]
-        let over = state.devtools.is_open().then(|| state.devtools.app.frame());
+        let over = self.devtools.is_open().then(|| self.devtools.app.frame());
         #[cfg(feature = "_devtools")]
         let overlay_frame = overlay_start.elapsed();
         #[cfg(not(feature = "_devtools"))]
         let over: Option<smudge_core::app::FrameOutput<'_>> = None;
-        let presenter = &mut state.presenter;
-        let presented = state.pacing.attempt(driven, |driven| {
+        let presenter = &mut self.presenter;
+        let presented = self.pacing.attempt(driven, |driven| {
             presenter.render_and_present(&output, over.as_ref(), driven)
         })?;
-        let script = script_step.zip(state.script.as_mut());
-        let handle = state.stats_handle.as_ref();
-        let presenter = &mut state.presenter;
+        let script = script_step.zip(self.script.as_mut());
+        let handle = self.stats_handle.as_ref();
+        let presenter = &mut self.presenter;
         observe_frame_attempt(
             script,
-            state.app.stats(),
+            self.app.stats(),
             presented.map(|(frame, _)| frame),
             |frame| {
                 if let Some(handle) = handle {
@@ -618,59 +1037,60 @@ where
         );
         #[cfg(feature = "_devtools")]
         if let Some((_, overlay_draw)) = presented {
-            state.devtools.timing = crate::devtools::OverlayTiming {
+            self.devtools.timing = crate::devtools::OverlayTiming {
                 frame: overlay_frame,
                 draw: overlay_draw,
             };
         }
         #[cfg(feature = "_devtools")]
-        if state.devtools.is_open() {
-            state.devtools.capture_app_theme(&state.app);
-            let paced = paced || state.is_animating();
+        if self.devtools.is_open() {
+            self.devtools.capture_app_theme(&self.app);
+            let paced = paced || self.is_animating();
             if app_wanted {
-                state.devtools.record(
-                    frame_record(state.app.stats(), presented.map(|(frame, _)| frame.stats)),
+                self.devtools.record(
+                    frame_record(self.app.stats(), presented.map(|(frame, _)| frame.stats)),
                     paced,
                 );
             }
-            state.devtools.show_bounds(&state.app, paced);
-            let refresh = state.devtools.refresh_needed(app_wanted);
-            state.devtools.inspect(&state.app, paced, refresh);
-            state.devtools.observe(&state.app, paced, refresh);
-            state.devtools.trace(&state.app, Instant::now(), paced);
+            self.devtools.show_bounds(&self.app, paced);
+            let refresh = self.devtools.refresh_needed(app_wanted);
+            self.devtools.inspect(&self.app, paced, refresh);
+            self.devtools.observe(&self.app, paced, refresh);
+            self.devtools.trace(&self.app, Instant::now(), paced);
         }
         let presented = presented.map(|(frame, _)| frame.stats);
         if let Some(stats) = presented {
-            state.stats = stats;
-            if let Some(on_frame) = &state.on_frame {
-                on_frame(state.app.stats().clone(), stats);
+            self.stats = stats;
+            if let Some(on_frame) = &self.on_frame {
+                on_frame(self.app.stats().clone(), stats);
             }
         }
-        state.update_ime(true);
+        self.update_ime(true);
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         {
-            state.apply_window_title();
-            state.update_a11y(woke_during_frame, false);
+            self.apply_window_title();
+            self.update_a11y(woke_during_frame, false);
         }
         // A spring the frame set moving keeps the frames coming, and one
         // that arrived in it lets the window go idle. A transition the frame
         // mounted starts the watcher now, before its first motion.
-        let driven = paced || state.is_animating();
-        if !state.motion_watcher_started && state.app.wants_system_reduced_motion() {
-            state.motion_watcher_started = true;
-            watch_reduced_motion(&mut state.app, &self.proxy);
+        let driven = paced || self.is_animating();
+        if !self.motion_watcher_started && self.app.wants_system_reduced_motion() {
+            self.motion_watcher_started = true;
+            self.backend
+                .watch_reduced_motion(&mut self.app, &self.waker);
         }
-        if state.script.is_some() && state.finished() {
+        if self.script.is_some() && self.finished() {
             return Ok(());
         }
-        if state.pacing.schedule(
+        if self.pacing.schedule(
             presented.is_some(),
             driven,
-            state.script.as_ref(),
+            self.script.as_ref(),
             started,
             Instant::now(),
         ) {
-            state.window.request_redraw();
+            self.request_redraw();
         }
         Ok(())
     }
@@ -691,10 +1111,7 @@ where
     /// these, or for events when none is left.
     /// A timer that is due again at once, such as one a callback just
     /// scheduled with no delay, asks for a frame, which runs it.
-    pub(crate) fn wait_for_timers(&mut self, event_loop: &ActiveEventLoop) {
-        let Some(state) = self.state.as_mut() else {
-            return;
-        };
+    fn wait_for_timers(&mut self) {
         #[cfg(all(
             unix,
             not(any(
@@ -705,57 +1122,57 @@ where
                 target_os = "macos"
             ))
         ))]
-        match hold_decision(state.first_frame_hold, Instant::now()) {
+        match hold_decision(self.first_frame_hold, Instant::now()) {
             HoldDecision::Free => {}
             HoldDecision::Until(deadline) => {
                 // Nothing of the app runs during the hold: a paced app would
                 // sleep past the deadline, and a timer due at once would ask
                 // for a redraw the hold answers with nothing.
-                event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+                self.wait = Some(deadline);
                 return;
             }
             HoldDecision::Over => {
-                state.end_first_frame_hold();
+                self.end_first_frame_hold();
                 return;
             }
         }
-        if state.driven() {
-            let decision = wait_decision(state.pacing.next_frame, Instant::now());
+        if self.driven() {
+            let decision = wait_decision(self.pacing.next_frame, Instant::now());
             if decision == WaitDecision::Now {
-                state.pacing.next_frame = None;
-                state.window.request_redraw();
+                self.pacing.next_frame = None;
+                self.request_redraw();
             }
-            event_loop.set_control_flow(frame_flow(decision));
+            self.wait = frame_flow(decision);
             return;
         }
-        if state.pacing.retry_due(Instant::now()) {
-            state.window.request_redraw();
+        if self.pacing.retry_due(Instant::now()) {
+            self.request_redraw();
         }
-        if wait_decision(state.next_deadline(), Instant::now()) == WaitDecision::Now {
-            state.run_due_timers();
-            if state.needs_frame() {
-                state.window.request_redraw();
+        if wait_decision(self.next_deadline(), Instant::now()) == WaitDecision::Now {
+            self.run_due_timers();
+            if self.needs_frame() {
+                self.request_redraw();
             }
         }
-        let deadline = [state.next_deadline(), state.pacing.retry()]
+        let deadline = [self.next_deadline(), self.pacing.retry()]
             .into_iter()
             .flatten()
             .min();
         match wait_decision(deadline, Instant::now()) {
-            WaitDecision::Now => state.window.request_redraw(),
+            WaitDecision::Now => self.request_redraw(),
             WaitDecision::Until(deadline) => {
-                event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+                self.wait = Some(deadline);
             }
-            WaitDecision::Wait => event_loop.set_control_flow(ControlFlow::Wait),
+            WaitDecision::Wait => self.wait = None,
         }
     }
 
     /// Records `error` and stops the event loop.
-    pub(crate) fn fail(&mut self, event_loop: &ActiveEventLoop, error: PlatformError) {
+    fn fail(&mut self, error: PlatformError) {
         if self.error.is_none() {
             self.error = Some(error);
         }
-        event_loop.exit();
+        self.closing = true;
     }
 
     /// Applies a hot patch, remounts the root through the patched view and
@@ -763,37 +1180,36 @@ where
     /// With the devtools' "keep the tree" switch on, it applies the patch
     /// without remounting.
     ///
-    /// A patch that arrives before the window opens is refused, so the first
-    /// build always runs the view as the binary was built. A patch that
-    /// arrives once the loop is exiting is refused too, because a close
-    /// request or a close command queued before it has ended the app.
+    /// A patch that arrives once the run is closing is refused, because a
+    /// close request or a close command queued before it has ended the app.
     #[cfg(all(feature = "hot-reload", target_os = "linux"))]
-    pub(crate) fn hot_patch(&mut self, event_loop: &ActiveEventLoop, patch: crate::hot::Patch) {
-        let (Some(state), Some(remount)) = (self.state.as_mut(), self.remount.as_mut()) else {
-            patch.refuse("the window is not open yet");
-            return;
-        };
-        if event_loop.exiting() {
+    fn hot_patch(&mut self, patch: crate::hot::Patch) {
+        if self.closing {
             patch.refuse("the app is closing");
             return;
         }
+        let Some(mut remount) = self.remount.take() else {
+            patch.refuse("the app was not started from a view");
+            return;
+        };
         #[cfg(feature = "_devtools")]
-        let keep = state.devtools.keeps_tree();
+        let keep = self.devtools.keeps_tree();
         #[cfg(not(feature = "_devtools"))]
         let keep = false;
         let started = Instant::now();
         let mut remounted = None;
         let outcome = patch.apply(|| {
             if !keep {
-                remounted = Some(remount(&mut state.app)?);
+                remounted = Some(remount(&mut self.app)?);
             }
-            state.app.run_hot_patch_hooks();
-            state.update_ime(false);
-            state.window.request_redraw();
+            self.app.run_hot_patch_hooks();
+            self.update_ime(false);
+            self.request_redraw();
             Ok(())
         });
+        self.remount = Some(remount);
         #[cfg(feature = "_devtools")]
-        state.devtools.record_hot(match outcome {
+        self.devtools.record_hot(match outcome {
             Ok(()) => smudge_devtools::HotEvent::Applied {
                 took: started.elapsed(),
                 remounted,
@@ -807,37 +1223,29 @@ where
     /// Shows in the devtools that the patch builder started a patch or
     /// could not build one.
     #[cfg(all(feature = "hot-reload", target_os = "linux"))]
-    pub(crate) fn hot_build(&mut self, build: crate::hot::Build) {
+    fn hot_build(&mut self, build: crate::hot::Build) {
         #[cfg(feature = "_devtools")]
-        if let Some(state) = self.state.as_mut() {
-            state.devtools.record_hot(match build {
-                crate::hot::Build::Started => smudge_devtools::HotEvent::Building,
-                crate::hot::Build::Failed(reason) => smudge_devtools::HotEvent::BuildFailed(reason),
-            });
-        }
+        self.devtools.record_hot(match build {
+            crate::hot::Build::Started => smudge_devtools::HotEvent::Building,
+            crate::hot::Build::Failed(reason) => smudge_devtools::HotEvent::BuildFailed(reason),
+        });
         #[cfg(not(feature = "_devtools"))]
         let _ = build;
     }
 
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-    pub(crate) fn handle_a11y_event(&mut self, generation: usize, event: accesskit_winit::Event) {
-        if let Some(state) = self.state.as_mut()
-            && event.window_id == state.window.id()
-            && state.delivery.event(
-                &mut state.app,
-                &state.a11y,
-                &state.reader_generation,
-                generation,
-                event.window_event,
-            )
-            && state.needs_frame()
-        {
-            state.window.request_redraw();
+    fn handle_a11y_event(&mut self, generation: usize, event: ReaderEvent) {
+        if self.delivery.event(
+            &mut self.app,
+            &self.a11y,
+            &self.reader_generation,
+            generation,
+            event,
+        ) {
+            self.redraw_if_needed();
         }
     }
-}
 
-impl WindowState {
     /// Ends the hold on the first frame, shows the window on X11 when it
     /// waited for that, and asks for the first frame.
     #[cfg(all(
@@ -850,12 +1258,10 @@ impl WindowState {
             target_os = "macos"
         ))
     ))]
-    pub(crate) fn end_first_frame_hold(&mut self) {
+    fn end_first_frame_hold(&mut self) {
         self.first_frame_hold = None;
-        if let Some(maximize) = self.show_after_hold.take() {
-            show_x11(&self.window, maximize);
-        }
-        self.window.request_redraw();
+        self.backend.request(SurfaceRequest::Show);
+        self.request_redraw();
     }
 
     /// Hands `input` to the app, or to the devtools overlay when the
@@ -866,7 +1272,7 @@ impl WindowState {
         if self.devtools.dispatch(&mut self.app, input) {
             self.presenter.set_overlay(self.devtools.is_open());
             self.toggled = true;
-            self.window.request_redraw();
+            self.request_redraw();
         }
         #[cfg(not(feature = "_devtools"))]
         self.app.handle_event(input);
@@ -874,7 +1280,7 @@ impl WindowState {
 
     /// Returns whether the app, or the devtools overlay while it shows,
     /// has work that needs a frame.
-    pub(crate) fn needs_frame(&self) -> bool {
+    fn needs_frame(&self) -> bool {
         #[cfg(feature = "_devtools")]
         if self.devtools.needs_frame(&self.app) {
             return true;
@@ -884,7 +1290,7 @@ impl WindowState {
 
     /// Returns the soonest deadline of the app's timers, or of the devtools
     /// overlay's while it shows.
-    pub(crate) fn next_deadline(&self) -> Option<Instant> {
+    fn next_deadline(&self) -> Option<Instant> {
         #[cfg(feature = "_devtools")]
         if self.devtools.is_open() {
             return match (self.app.next_deadline(), self.devtools.app.next_deadline()) {
@@ -897,7 +1303,7 @@ impl WindowState {
 
     /// Runs the timers of the app, and of the devtools overlay while it
     /// shows, that are due.
-    pub(crate) fn run_due_timers(&mut self) {
+    fn run_due_timers(&mut self) {
         self.app.run_due_timers();
         #[cfg(feature = "_devtools")]
         if self.devtools.is_open() {
@@ -905,7 +1311,7 @@ impl WindowState {
         }
     }
 
-    pub(crate) fn driven(&self) -> bool {
+    fn driven(&self) -> bool {
         self.app.has_tick()
             || self.on_event.is_some()
             || self.script.is_some()
@@ -915,7 +1321,7 @@ impl WindowState {
     /// Returns whether a spring of the app, or of the devtools overlay
     /// while it shows, is moving, or the devtools' paint flashes are still
     /// fading, so the window keeps drawing frames.
-    pub(crate) fn is_animating(&self) -> bool {
+    fn is_animating(&self) -> bool {
         #[cfg(feature = "_devtools")]
         if self.devtools.is_fading() || self.devtools.is_open() && self.devtools.app.is_animating()
         {
@@ -924,9 +1330,9 @@ impl WindowState {
         self.app.is_animating()
     }
 
-    pub(crate) fn apply_window_title(&mut self) {
+    fn apply_window_title(&mut self) {
         if let Some(title) = self.app.take_window_title() {
-            self.window.set_title(&title);
+            self.backend.request(SurfaceRequest::Title(&title));
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
             {
                 self.a11y.set_title(title);
@@ -936,7 +1342,7 @@ impl WindowState {
     }
 
     /// Ends the press the window system took over from the app.
-    pub(crate) fn release_press(&mut self) {
+    fn release_press(&mut self) {
         #[cfg(feature = "_devtools")]
         self.devtools.release_app_press(&mut self.app);
         #[cfg(not(feature = "_devtools"))]
@@ -956,38 +1362,27 @@ impl WindowState {
     /// and refuse the gesture later; the release that then arrives reaches
     /// no handler, because the app ignores the release of a press it ended.
     /// On the web a close does nothing, like the other commands there.
-    pub(crate) fn apply_window_commands(&mut self, event_loop: &ActiveEventLoop) {
+    fn apply_window_commands(&mut self) {
         if let Some(icon) = self.app.take_window_icon() {
-            self.window
-                .set_window_icon(icon.as_ref().and_then(window_icon));
+            self.backend.request(SurfaceRequest::Icon(icon.as_ref()));
         }
         for command in self.app.take_window_commands() {
             match command {
-                WindowCommand::Move => {
-                    if self.window.drag_window().is_ok() {
-                        self.release_press();
-                    }
-                }
-                WindowCommand::Resize(edge) => {
-                    if self
-                        .window
-                        .drag_resize_window(resize_direction(edge))
-                        .is_ok()
-                    {
+                WindowCommand::Move | WindowCommand::Resize(_) => {
+                    if self.backend.request(SurfaceRequest::Command(command)) {
                         self.release_press();
                     }
                 }
                 WindowCommand::ToggleMaximize => {
-                    let maximized = !self.window.is_maximized();
-                    self.window.set_maximized(maximized);
-                    self.geometry.maximized = self.window.is_maximized();
+                    self.backend.request(SurfaceRequest::Command(command));
+                    self.geometry.maximized = self.backend.maximized();
                     self.app.set_window_state(self.geometry);
                 }
                 WindowCommand::Close => {
                     // Ending the loop on the web would tear down the page's
                     // input handling, and a page cannot close itself.
                     if cfg!(not(target_arch = "wasm32")) {
-                        event_loop.exit();
+                        self.closing = true;
                     }
                 }
                 // A command added after this layer is not applied.
@@ -1010,27 +1405,23 @@ impl WindowState {
         #[cfg(not(feature = "_devtools"))]
         let cursor = self.app.cursor();
         let requested = self.app.pointer_locked();
-        if requested != self.pointer_locked {
-            let result = if requested {
-                self.window
-                    .set_cursor_grab(CursorGrabMode::Locked)
-                    .or_else(|_| self.window.set_cursor_grab(CursorGrabMode::Confined))
-            } else {
-                self.window.set_cursor_grab(CursorGrabMode::None)
-            };
-            if result.is_ok() {
-                self.pointer_locked = requested;
-            }
+        if requested != self.pointer_locked
+            && self.backend.request(SurfaceRequest::PointerLock(requested))
+        {
+            self.pointer_locked = requested;
         }
         let visible = !self.pointer_locked && cursor != Cursor::Hidden;
         if visible != self.cursor_visible {
             self.cursor_visible = visible;
-            self.window.set_cursor_visible(visible);
+            self.backend.request(SurfaceRequest::CursorVisible(visible));
         }
-        let icon = cursor_icon(cursor);
-        if icon != self.cursor {
-            self.cursor = icon;
-            self.window.set_cursor(icon);
+        let shape = match cursor {
+            Cursor::Hidden => Cursor::Default,
+            shape => shape,
+        };
+        if shape != self.cursor {
+            self.cursor = shape;
+            self.backend.request(SurfaceRequest::Cursor(shape));
         }
     }
 
@@ -1060,12 +1451,11 @@ impl WindowState {
         if self.app.take_ime_reset() {
             if self.ime_allowed {
                 self.ime_allowed = false;
-                self.translator.forget_composition();
-                self.window.set_ime_allowed(false);
+                self.backend.request(SurfaceRequest::ImeAllowed(false));
             }
             self.ime_area = None;
             self.ime_held = true;
-            self.window.request_redraw();
+            self.request_redraw();
             return;
         }
         if self.ime_held {
@@ -1080,10 +1470,7 @@ impl WindowState {
         let (area, purpose) = (self.app.ime_area(), self.app.ime_purpose());
         if purpose != self.ime_purpose {
             self.ime_purpose = purpose;
-            self.window.set_ime_purpose(match purpose {
-                smudge_core::input::ImePurpose::Password => winit::window::ImePurpose::Password,
-                _ => winit::window::ImePurpose::Normal,
-            });
+            self.backend.request(SurfaceRequest::ImePurpose(purpose));
         }
         // Where the input method cannot be told the text is a password, a
         // password field takes plain keys, as native password fields do,
@@ -1096,24 +1483,13 @@ impl WindowState {
         }
         self.ime_area = area;
         self.ime_scale = self.scale;
-        match area {
-            Some(area) => {
-                if !self.ime_allowed {
-                    self.ime_allowed = true;
-                    self.window.set_ime_allowed(true);
-                }
-                self.window.set_ime_cursor_area(
-                    LogicalPosition::new(f64::from(area.x0), f64::from(area.y0)),
-                    LogicalSize::new(f64::from(area.width()), f64::from(area.height())),
-                );
-            }
-            None => {
-                if self.ime_allowed {
-                    self.ime_allowed = false;
-                    self.translator.forget_composition();
-                    self.window.set_ime_allowed(false);
-                }
-            }
+        if area.is_some() != self.ime_allowed {
+            self.ime_allowed = area.is_some();
+            self.backend
+                .request(SurfaceRequest::ImeAllowed(self.ime_allowed));
+        }
+        if let Some(area) = area {
+            self.backend.request(SurfaceRequest::ImeArea(area));
         }
     }
 
@@ -1124,7 +1500,7 @@ impl WindowState {
     /// for the tree, a new title, a scale change or too many changes for an
     /// incremental update sends the whole tree.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-    pub(crate) fn update_a11y(&mut self, app_woke: bool, before_wait: bool) {
+    fn update_a11y(&mut self, app_woke: bool, before_wait: bool) {
         match self.delivery.work(
             &self.app,
             app_woke,
@@ -1134,7 +1510,7 @@ impl WindowState {
             A11yWork::Idle => {}
             A11yWork::Redraw => {
                 if self.rendered && !self.driven() {
-                    self.window.request_redraw();
+                    self.request_redraw();
                 }
             }
             A11yWork::Publish => {
@@ -1145,7 +1521,7 @@ impl WindowState {
                     self.scale,
                     app_woke,
                 ) {
-                    self.adapter.update_if_active(|| {
+                    self.backend.update_a11y(|| {
                         self.delivery.accept(
                             &self.reader_generation,
                             update,
@@ -1161,7 +1537,7 @@ impl WindowState {
     }
 
     /// Returns whether the script or the window's present limit is complete.
-    pub(crate) fn finished(&self) -> bool {
+    fn finished(&self) -> bool {
         self.script.as_ref().is_some_and(|script| script.finished) || self.pacing.reached_limit()
     }
 }
@@ -1202,22 +1578,22 @@ pub(crate) fn apply_appearance(app: &mut App, report: crate::color_scheme::Appea
 /// Keeps the last usable restore size through maximization and minimization.
 pub(crate) fn observe_size(
     mut geometry: Geometry,
-    physical: PhysicalSize<u32>,
+    physical: (u32, u32),
     scale: f32,
     maximized: bool,
 ) -> Geometry {
     geometry.maximized = maximized;
-    if !maximized && scale.is_finite() && scale > 0.0 && physical.width > 0 && physical.height > 0 {
+    if !maximized && scale.is_finite() && scale > 0.0 && physical.0 > 0 && physical.1 > 0 {
         geometry.size = logical_size(physical, scale);
     }
     geometry
 }
 
 /// Converts a physical size to logical pixels for `scale`.
-pub(crate) fn logical_size(physical: PhysicalSize<u32>, scale: f32) -> Size {
+pub(crate) fn logical_size(physical: (u32, u32), scale: f32) -> Size {
     Size {
-        width: physical.width as f32 / scale,
-        height: physical.height as f32 / scale,
+        width: physical.0 as f32 / scale,
+        height: physical.1 as f32 / scale,
     }
 }
 
@@ -1295,17 +1671,17 @@ pub(crate) fn wait_decision(deadline: Option<Instant>, now: Instant) -> WaitDeci
     }
 }
 
-/// The control flow a window that draws its own frames sleeps in until the
-/// next one, given when that frame is due.
+/// Returns when a window that draws its own frames has to wake for the next
+/// one, given when that frame is due, or `None` to wait for events.
 ///
 /// A frame that is due, or none at all, waits for events: the redraw the
 /// window asked for wakes the loop when the display takes the frame. A
 /// deadline left over from an earlier frame would already have passed, and
 /// the loop would wake at once again and again until then.
-pub(crate) fn frame_flow(decision: WaitDecision) -> ControlFlow {
+pub(crate) fn frame_flow(decision: WaitDecision) -> Option<Instant> {
     match decision {
-        WaitDecision::Until(at) => ControlFlow::WaitUntil(at),
-        WaitDecision::Now | WaitDecision::Wait => ControlFlow::Wait,
+        WaitDecision::Until(at) => Some(at),
+        WaitDecision::Now | WaitDecision::Wait => None,
     }
 }
 

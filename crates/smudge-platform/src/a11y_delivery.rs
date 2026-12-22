@@ -16,6 +16,16 @@ pub(crate) enum A11yWork {
     Redraw,
 }
 
+/// What the reader's side of the accessibility bridge asks of the window.
+pub(crate) enum ReaderEvent {
+    /// A reader arrived and needs the whole tree.
+    InitialTreeRequested,
+    /// The user ran an action in an assistive tool.
+    ActionRequested(accesskit::ActionRequest),
+    /// The last reader left.
+    AccessibilityDeactivated,
+}
+
 /// The reader being served and what it still has to hear.
 #[derive(Default)]
 pub(crate) struct A11yDelivery {
@@ -65,22 +75,21 @@ impl A11yDelivery {
         projection: &smudge_a11y::Projection,
         current: &AtomicUsize,
         generation: usize,
-        event: accesskit_winit::WindowEvent,
+        event: ReaderEvent,
     ) -> bool {
-        use accesskit_winit::WindowEvent;
         if generation != current.load(Ordering::Acquire) {
             return false;
         }
         match event {
-            WindowEvent::InitialTreeRequested => self.start(app, generation),
-            WindowEvent::ActionRequested(request) => {
+            ReaderEvent::InitialTreeRequested => self.start(app, generation),
+            ReaderEvent::ActionRequested(request) => {
                 if !self.active || generation != self.generation {
                     return false;
                 }
                 crate::a11y_actions::dispatch(app, projection, request);
                 true
             }
-            WindowEvent::AccessibilityDeactivated => {
+            ReaderEvent::AccessibilityDeactivated => {
                 *self = Self::default();
                 false
             }

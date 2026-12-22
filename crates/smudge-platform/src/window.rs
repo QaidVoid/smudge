@@ -10,8 +10,10 @@ use smudge_core::theme::{ColorToken, ColorValue};
 
 #[cfg(all(feature = "hot-reload", target_os = "linux"))]
 use crate::backend::PlatformEvent;
-use crate::backend::winit::{launch, prepare};
-use crate::driver::FrameScript;
+use crate::backend::winit::prepare;
+#[cfg(not(target_family = "wasm"))]
+use crate::desktop_theme::Locations;
+use crate::driver::{FrameScript, Setup};
 use crate::error::PlatformError;
 use crate::present::{PresentStats, PresentStatsHandle};
 use crate::renderer::RendererChoice;
@@ -361,8 +363,7 @@ pub fn run_with<E: IntoElement + 'static>(
     build: impl FnOnce() -> E + 'static,
     configure: impl FnOnce(&mut App) + 'static,
 ) -> Result<(), PlatformError> {
-    let (event_loop, platform) = prepare(options, build, Box::new(configure))?;
-    launch(event_loop, platform)
+    prepare(setup(options, build, configure)?)?.run()
 }
 
 /// Opens a window that drives a script once per frame attempt after its initial
@@ -400,14 +401,14 @@ pub fn run_with_frame_script<E: IntoElement + 'static>(
     before: impl FnMut(u64, &mut App) + 'static,
     after: impl FnMut(u64, &FrameStats, Option<PresentStats>) -> ScriptFlow<()> + 'static,
 ) -> Result<(), PlatformError> {
-    let (event_loop, mut platform) = prepare(options, build, Box::new(configure))?;
-    platform.script = Some(FrameScript {
+    let mut setup = setup(options, build, configure)?;
+    setup.script = Some(FrameScript {
         before: Box::new(before),
         after: Box::new(after),
         next: 0,
         finished: false,
     });
-    launch(event_loop, platform)
+    prepare(setup)?.run()
 }
 
 /// Opens a window whose root `view` builds from `state`, and runs frames
@@ -607,29 +608,51 @@ pub fn run_view_with<S: 'static>(
         let first = Rc::clone(&state);
         // Patches are applied only once the window is open, so the first
         // build runs the view as the binary was built.
-        let (event_loop, mut platform) =
-            prepare(options, move || view(&first), Box::new(configure))?;
-        platform.remount = Some(Box::new(move |app| {
+        let mut setup = setup(options, move || view(&first), configure)?;
+        setup.remount = Some(Box::new(move |app| {
             let view = crate::hot::current(view)?;
             Ok(app.remount(|| view(&state)))
         }));
-        let proxy = platform.proxy.clone();
+        let prepared = prepare(setup)?;
+        let waker = prepared.waker();
         // The receiver's thread is left to run until the process ends, since
         // it waits on the builder's socket. A patch the closed loop does not
         // take is dropped, which answers it as failed.
-        let reporter = proxy.clone();
+        let reporter = waker.clone();
         let _receiver = crate::hot::start(
             move |patch| {
-                let _ = proxy.send_event(PlatformEvent::HotPatch(patch));
+                waker.post(PlatformEvent::HotPatch(patch));
             },
             move |build| {
-                let _ = reporter.send_event(PlatformEvent::HotBuild(build));
+                reporter.post(PlatformEvent::HotBuild(build));
             },
             view as usize,
             crate::hot::state_probe::<S>(),
         );
-        launch(event_loop, platform)
+        prepared.run()
     }
+}
+
+/// Checks the options and gathers what the app runs with.
+fn setup<E: IntoElement + 'static>(
+    options: WindowOptions,
+    build: impl FnOnce() -> E + 'static,
+    configure: impl FnOnce(&mut App) + 'static,
+) -> Result<Setup, PlatformError> {
+    if matches!(options.clear_color, ColorValue::Literal(color) if !color.is_opaque()) {
+        return Err(PlatformError::ClearColor);
+    }
+    Ok(Setup {
+        renderer: options.renderer.with_env_override()?,
+        #[cfg(not(target_family = "wasm"))]
+        desktop_theme: Some(Locations::from_env(|key| std::env::var_os(key))),
+        options,
+        build: Box::new(|config| App::new(config, build)),
+        configure: Box::new(configure),
+        script: None,
+        #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+        remount: None,
+    })
 }
 
 #[cfg(test)]

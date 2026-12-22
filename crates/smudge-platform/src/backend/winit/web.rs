@@ -4,19 +4,18 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use winit::event_loop::EventLoopProxy;
 use winit::platform::web::WindowExtWebSys;
 
 use super::{
-    ActiveEventLoop, ApplicationHandler, DeviceEvent, DeviceId, InputEvent, IntoElement, Platform,
-    UserEvent, WindowEvent, WindowId, WindowState,
+    ActiveEventLoop, ApplicationHandler, DeviceEvent, DeviceId, Driver, InputEvent, Platform,
+    PlatformEvent, Waker, WindowEvent, WindowId,
 };
 use crate::web_clipboard::Listener;
 use crate::web_drop::{FileDrag, listen_for_files};
 
 /// Keeps the application reachable during synchronous DOM canvas events.
-pub(super) struct WebPlatform<E: IntoElement, B: FnOnce() -> E> {
-    platform: Rc<RefCell<Platform<E, B>>>,
+pub(super) struct WebPlatform {
+    platform: Rc<RefCell<Platform>>,
     clipboard_listeners: Vec<Listener>,
     file_listeners: Vec<Listener>,
     /// Focus changes an app handler caused while a DOM listener dispatched to
@@ -29,33 +28,28 @@ type Nested = Rc<RefCell<VecDeque<WindowEvent>>>;
 /// Delivers the focus changes the dispatched input caused, in order, along
 /// with any that delivering them causes, then schedules the resulting work.
 /// The input method is updated when `update_ime` is set or the focus changed.
-fn finish_dispatch(
-    state: &mut WindowState,
-    nested: &Nested,
-    proxy: &EventLoopProxy<UserEvent>,
-    mut update_ime: bool,
-) {
+fn finish_dispatch(driver: &mut Driver, nested: &Nested, waker: &Waker, mut update_ime: bool) {
     loop {
         let Some(event) = nested.borrow_mut().pop_front() else {
             break;
         };
         update_ime |= matches!(event, WindowEvent::Focused(_));
-        for input in state.translator.window_event(&event, state.scale) {
-            state.dispatch(input);
+        let scale = driver.scale();
+        let translator = &mut driver.backend.winit().translator;
+        for input in translator.window_event(&event, scale) {
+            driver.dispatch(input);
         }
     }
-    if state.needs_frame() {
-        state.window.request_redraw();
-    }
+    driver.redraw_if_needed();
     if update_ime {
-        state.update_ime(false);
+        driver.update_ime(false);
     }
-    let _ = proxy.send_event(UserEvent::Wake);
+    waker.wake();
 }
 
-impl<E: IntoElement, B: FnOnce() -> E> WebPlatform<E, B> {
+impl WebPlatform {
     /// Shares ownership with the browser event loop.
-    pub(super) fn new(platform: Platform<E, B>) -> Self {
+    pub(super) fn new(platform: Platform) -> Self {
         Self {
             platform: Rc::new(RefCell::new(platform)),
             clipboard_listeners: Vec::new(),
@@ -65,28 +59,25 @@ impl<E: IntoElement, B: FnOnce() -> E> WebPlatform<E, B> {
     }
 }
 
-impl<E, B> ApplicationHandler<UserEvent> for WebPlatform<E, B>
-where
-    E: IntoElement + 'static,
-    B: FnOnce() -> E + 'static,
-{
+impl ApplicationHandler<PlatformEvent> for WebPlatform {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         let mut platform = self.platform.borrow_mut();
         platform.resumed(event_loop);
         if !self.clipboard_listeners.is_empty() && !self.file_listeners.is_empty() {
             return;
         }
-        let proxy = platform.proxy.clone();
-        let Some(state) = platform.state.as_mut() else {
+        let waker = platform.waker.clone();
+        let Some(driver) = platform.driver.as_mut() else {
             return;
         };
-        let Some(canvas) = state.window.canvas() else {
+        let backend = driver.backend.winit();
+        let Some(canvas) = backend.window.canvas() else {
             return;
         };
         if self.clipboard_listeners.is_empty() {
             let weak = Rc::downgrade(&self.platform);
-            let clipboard = state.browser_clipboard.clone();
-            let proxy = proxy.clone();
+            let clipboard = backend.browser_clipboard.clone();
+            let waker = waker.clone();
             let nested = self.nested.clone();
             if let Ok(listeners) = clipboard.listen(&canvas, move |action| {
                 let Some(platform) = weak.upgrade() else {
@@ -95,16 +86,13 @@ where
                 let Ok(mut platform) = platform.try_borrow_mut() else {
                     return;
                 };
-                if let Some(state) = platform.state.as_mut() {
-                    state.dispatch(InputEvent::Clipboard(action));
-                    finish_dispatch(state, &nested, &proxy, true);
+                if let Some(driver) = platform.driver.as_mut() {
+                    driver.dispatch(InputEvent::Clipboard(action));
+                    finish_dispatch(driver, &nested, &waker, true);
                 }
             }) {
                 #[cfg(feature = "_devtools")]
-                state
-                    .devtools
-                    .app
-                    .set_clipboard(Box::new(clipboard.clone()));
+                driver.set_devtools_clipboard(Box::new(clipboard.clone()));
                 self.clipboard_listeners = listeners;
             }
         }
@@ -118,7 +106,7 @@ where
                 let Ok(mut platform) = platform.try_borrow_mut() else {
                     return;
                 };
-                if let Some(state) = platform.state.as_mut() {
+                if let Some(driver) = platform.driver.as_mut() {
                     let input = match drag {
                         FileDrag::Hover { at } => InputEvent::FileHovered {
                             files: Vec::new(),
@@ -130,8 +118,8 @@ where
                         },
                         FileDrag::Leave => InputEvent::FileHoverCancelled,
                     };
-                    state.dispatch(input);
-                    finish_dispatch(state, &nested, &proxy, false);
+                    driver.dispatch(input);
+                    finish_dispatch(driver, &nested, &waker, false);
                 }
             }) {
                 self.file_listeners = listeners;
@@ -139,7 +127,7 @@ where
         }
     }
 
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: PlatformEvent) {
         if let Ok(mut platform) = self.platform.try_borrow_mut() {
             platform.user_event(event_loop, event);
         }

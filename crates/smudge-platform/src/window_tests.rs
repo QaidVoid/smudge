@@ -138,16 +138,13 @@ fn an_animating_window_waiting_on_its_redraw_sleeps_until_woken() {
     let next = now + Duration::from_millis(7);
     assert_eq!(
         frame_flow(wait_decision(Some(now), now)),
-        winit::event_loop::ControlFlow::Wait,
+        None,
         "a due frame waits for the redraw it asked for, not a passed deadline"
     );
-    assert_eq!(
-        frame_flow(wait_decision(None, now)),
-        winit::event_loop::ControlFlow::Wait
-    );
+    assert_eq!(frame_flow(wait_decision(None, now)), None);
     assert_eq!(
         frame_flow(wait_decision(Some(next), now)),
-        winit::event_loop::ControlFlow::WaitUntil(next),
+        Some(next),
         "a paced frame sleeps until it is due"
     );
 }
@@ -279,7 +276,7 @@ fn maximizing_keeps_the_unmaximized_logical_content_size() {
     let maximized = PhysicalSize::new(1920, 1080);
     let geometry = observe_size(
         Geometry::default().with_size(requested),
-        maximized,
+        maximized.into(),
         1.5,
         true,
     );
@@ -287,7 +284,7 @@ fn maximizing_keeps_the_unmaximized_logical_content_size() {
     assert!(geometry.maximized);
 
     let pixels = PhysicalSize::new(900, 480);
-    let geometry = observe_size(geometry, pixels, 1.5, false);
+    let geometry = observe_size(geometry, pixels.into(), 1.5, false);
     let resized = Size {
         width: 600.0,
         height: 320.0,
@@ -295,9 +292,9 @@ fn maximizing_keeps_the_unmaximized_logical_content_size() {
     assert_eq!(geometry.size, resized);
     assert!(!geometry.maximized);
 
-    let geometry = observe_size(geometry, maximized, 1.5, true);
+    let geometry = observe_size(geometry, maximized.into(), 1.5, true);
     assert_eq!(geometry.size, resized, "maximized after a resize");
-    let geometry = observe_size(geometry, PhysicalSize::new(0, 0), 1.5, false);
+    let geometry = observe_size(geometry, (0, 0), 1.5, false);
     assert_eq!(geometry.size, resized, "minimized after a resize");
 }
 
@@ -678,7 +675,7 @@ impl Paced {
         Paced {
             app: App::new(
                 AppConfig {
-                    viewport: crate::driver::logical_size(physical, 1.0),
+                    viewport: crate::driver::logical_size(physical.into(), 1.0),
                     scale: 1.0,
                     clear_color: Color::WHITE.into(),
                     repaint: RepaintMode::Damage,
@@ -713,7 +710,7 @@ impl Paced {
         let (frames, buffer) = (&mut self.frames, &mut self.buffer);
         let taken = self
             .pacing
-            .resize(physical, changed, |width, height| {
+            .resize(physical.into(), changed, |width, height| {
                 frames.resize(width.get(), height.get());
                 buffer.clear();
                 buffer.resize((width.get() * height.get()) as usize, 0x00ab_cdef);
@@ -722,7 +719,7 @@ impl Paced {
             .expect("the buffer takes any size");
         if taken {
             self.app
-                .set_viewport(crate::driver::logical_size(physical, scale), scale);
+                .set_viewport(crate::driver::logical_size(physical.into(), scale), scale);
             (self.physical, self.scale) = (physical, scale);
         }
         taken
@@ -1038,7 +1035,7 @@ fn a_failed_present_or_resize_counts_no_frame() {
     assert!(
         window
             .pacing
-            .resize(extent, false, |_, _| Err(lost()))
+            .resize(extent.into(), false, |_, _| Err(lost()))
             .is_err()
     );
     window.redraw();
@@ -1997,8 +1994,8 @@ mod pointer_focus {
     #[cfg(feature = "a11y")]
     #[test]
     fn a_reader_replacing_another_during_delivery_gets_a_fresh_full_tree() {
+        use crate::a11y_delivery::ReaderEvent as WindowEvent;
         use accesskit::{Action, ActionRequest, TreeId};
-        use accesskit_winit::WindowEvent;
         use smudge_core::semantics::{Announcer, Politeness};
         use std::cell::Cell;
         use std::rc::Rc;
