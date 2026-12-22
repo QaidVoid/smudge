@@ -6,8 +6,7 @@ use std::rc::Rc;
 
 use smudge_core::app::{App, FrameStats, RepaintMode};
 #[cfg(not(target_os = "android"))]
-use smudge_core::element::AnyElement;
-use smudge_core::element::IntoElement;
+use smudge_core::element::{AnyElement, IntoElement};
 use smudge_core::geometry::{Point, Size};
 use smudge_core::theme::{ColorToken, ColorValue};
 
@@ -15,11 +14,11 @@ use smudge_core::theme::{ColorToken, ColorValue};
 use crate::backend::PlatformEvent;
 #[cfg(not(target_os = "android"))]
 use crate::backend::winit::prepare;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
 use crate::desktop_theme::Locations;
 #[cfg(not(target_os = "android"))]
-use crate::driver::FrameScript;
-use crate::driver::Setup;
+use crate::driver::{FrameScript, Setup};
+#[cfg(not(target_os = "android"))]
 use crate::error::PlatformError;
 use crate::present::{PresentStats, PresentStatsHandle};
 use crate::renderer::RendererChoice;
@@ -644,26 +643,21 @@ pub fn run_view_with<S: 'static>(
     }
 }
 
-/// Checks the options and gathers what the app runs with.
+/// Gathers what the app runs with on a window of this crate, where the
+/// environment can choose the renderer and the desktop its theme.
+#[cfg(not(target_os = "android"))]
 fn setup<E: IntoElement + 'static>(
     options: WindowOptions,
     build: impl FnOnce() -> E + 'static,
     configure: impl FnOnce(&mut App) + 'static,
 ) -> Result<Setup, PlatformError> {
-    if matches!(options.clear_color, ColorValue::Literal(color) if !color.is_opaque()) {
-        return Err(PlatformError::ClearColor);
+    let mut setup = Setup::new(options, build, configure)?;
+    setup.renderer = setup.renderer.with_env_override()?;
+    #[cfg(not(target_family = "wasm"))]
+    {
+        setup.desktop_theme = Some(Locations::from_env(|key| std::env::var_os(key)));
     }
-    Ok(Setup {
-        renderer: options.renderer.with_env_override()?,
-        #[cfg(not(target_family = "wasm"))]
-        desktop_theme: Some(Locations::from_env(|key| std::env::var_os(key))),
-        options,
-        build: Box::new(|config| App::new(config, build)),
-        configure: Box::new(configure),
-        script: None,
-        #[cfg(all(feature = "hot-reload", target_os = "linux"))]
-        remount: None,
-    })
+    Ok(setup)
 }
 
 #[cfg(test)]

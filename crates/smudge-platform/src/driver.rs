@@ -10,16 +10,22 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
+#[cfg(not(target_arch = "wasm32"))]
+use smudge_core::app::FrameOutput;
 use smudge_core::app::{App, AppConfig, FrameStats};
+use smudge_core::element::IntoElement;
+#[cfg(not(target_arch = "wasm32"))]
+use smudge_core::geometry::PixelRect;
 use smudge_core::geometry::{Rect, Size};
 use smudge_core::input::InputEvent;
+use smudge_core::theme::ColorValue;
 use smudge_core::window::{Cursor, WindowCommand, WindowState as Geometry};
 use web_time::Instant;
 
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 use crate::a11y_delivery::{A11yDelivery, A11yWork, ReaderEvent};
 use crate::backend::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, SurfaceRequest, Waker};
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
 use crate::desktop_theme::{Locations, watch::DesktopTheme};
 use crate::error::PlatformError;
 use crate::present::{Attempt, PresentStats, PresentStatsHandle, PresentedFrame, Presenter};
@@ -29,14 +35,18 @@ use crate::web_appearance;
 use crate::window::{EventHook, FrameHook, WindowOptions};
 
 /// What an app runs with, before it has a surface.
-pub(crate) struct Setup {
+#[cfg_attr(
+    target_arch = "wasm32",
+    expect(unreachable_pub, reason = "no other crate provides a window there")
+)]
+pub struct Setup {
     /// The settings the window opens with.
     pub(crate) options: WindowOptions,
     /// The renderer that presents, after the environment override.
     pub(crate) renderer: RendererChoice,
     /// Theme locations resolved before the app can change its working
     /// directory, when the app follows the desktop's theme.
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
     pub(crate) desktop_theme: Option<Locations>,
     /// Creates the app and mounts its root.
     pub(crate) build: Build,
@@ -48,6 +58,44 @@ pub(crate) struct Setup {
     /// from a view.
     #[cfg(all(feature = "hot-reload", target_os = "linux"))]
     pub(crate) remount: Option<Remount>,
+}
+
+#[cfg_attr(
+    target_arch = "wasm32",
+    expect(unreachable_pub, reason = "no other crate provides a window there")
+)]
+impl Setup {
+    /// Gathers what an app runs with, which is what the functions that open a
+    /// window take.
+    ///
+    /// Neither the environment nor a desktop theme has a say in it. A window
+    /// from another crate brings a presenter of its own, so there the
+    /// renderer and the damage overlay of the options have no effect.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PlatformError::ClearColor`] when the clear color of the
+    /// options is a translucent literal.
+    pub fn new<E: IntoElement + 'static>(
+        options: WindowOptions,
+        build: impl FnOnce() -> E + 'static,
+        configure: impl FnOnce(&mut App) + 'static,
+    ) -> Result<Setup, PlatformError> {
+        if matches!(options.clear_color, ColorValue::Literal(color) if !color.is_opaque()) {
+            return Err(PlatformError::ClearColor);
+        }
+        Ok(Setup {
+            renderer: options.renderer,
+            #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+            desktop_theme: None,
+            options,
+            build: Box::new(|config| App::new(config, build)),
+            configure: Box::new(configure),
+            script: None,
+            #[cfg(all(feature = "hot-reload", target_os = "linux"))]
+            remount: None,
+        })
+    }
 }
 
 /// What creates an app, boxed so the run loop is not generic over its root.
@@ -211,7 +259,7 @@ impl Pacing {
                 Ok(Some(frame))
             }
             Attempt::Skipped => Ok(None),
-            #[cfg(any(feature = "gpu", test))]
+            #[cfg(any(feature = "gpu", test, not(target_arch = "wasm32")))]
             Attempt::Missed => {
                 self.owed = true;
                 self.misses = self.misses.saturating_add(1);
@@ -223,6 +271,14 @@ impl Pacing {
                 Ok(None)
             }
         }
+    }
+
+    /// Returns whether the next frame has to show even when nothing in it
+    /// changed, because the last one never did or because the window counts
+    /// its frames to close after the last.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn shows_unchanged(&self) -> bool {
+        self.owed || self.frame_limit.is_some()
     }
 
     /// Returns whether to ask for the next frame at once, after one started
@@ -346,7 +402,7 @@ pub(crate) struct Driver {
     /// The app whose frames the window runs.
     pub(crate) app: App,
     /// Follows desktop sheets for the user's app, never for the devtools panel.
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
     desktop_theme: Option<DesktopTheme>,
     /// The last reported geometry, including the size before maximization.
     geometry: Geometry,
@@ -509,7 +565,7 @@ impl Driver {
             clear_color: options.clear_color,
             repaint: options.repaint,
         });
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(not(any(target_family = "wasm", target_os = "android")))]
         let desktop_theme = setup.desktop_theme.map(|locations| {
             DesktopTheme::start(
                 locations,
@@ -572,7 +628,7 @@ impl Driver {
 
         let mut driver = Driver {
             app,
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(not(any(target_family = "wasm", target_os = "android")))]
             desktop_theme,
             geometry,
             presenter: None,
@@ -645,19 +701,24 @@ impl Driver {
             backend,
         };
         if let Some(surface) = surface {
-            driver.attach(surface)?;
+            let size = driver.app.surface_size();
+            let presenter = driver.presenter(size)?;
+            driver.attach(surface, presenter);
         }
         Ok(driver)
     }
 
+    /// Creates the presentation path of a surface of `size` physical pixels.
+    fn presenter(&self, size: (u32, u32)) -> Result<Presenter, PlatformError> {
+        self.backend
+            .presenter(self.renderer, size, self.show_damage)
+    }
+
     /// Starts presenting to a surface the window system opened. The app is
     /// laid out for its size already.
-    fn attach(&mut self, surface: SurfaceInfo) -> Result<(), PlatformError> {
+    fn attach(&mut self, surface: SurfaceInfo, presenter: Presenter) {
         self.geometry = surface.geometry;
         self.app.set_window_state(self.geometry);
-        let presenter =
-            self.backend
-                .presenter(self.renderer, self.app.surface_size(), self.show_damage)?;
         #[cfg(feature = "_devtools")]
         let presenter = {
             let mut presenter = presenter;
@@ -700,7 +761,6 @@ impl Driver {
         )))]
         self.request_redraw();
         self.dispatch(InputEvent::WindowFocus(self.backend.focused()));
-        Ok(())
     }
 
     /// Lets go of the surface and of everything the window showed, and keeps
@@ -744,8 +804,9 @@ impl Driver {
     pub(crate) fn event(&mut self, event: BackendEvent) {
         let result = match event {
             BackendEvent::SurfaceCreated(surface) => {
-                self.set_viewport(surface.size, surface.scale);
-                self.attach(surface).map(|()| {
+                self.presenter(surface.size).map(|presenter| {
+                    self.set_viewport(surface.size, surface.scale);
+                    self.attach(surface, presenter);
                     self.backend.request(SurfaceRequest::Title(&self.title));
                     self.backend
                         .request(SurfaceRequest::Icon(self.icon.as_ref()));
@@ -995,6 +1056,12 @@ impl Driver {
         self.redraw_if_needed();
     }
 
+    /// Returns whether the window has a surface.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn has_surface(&self) -> bool {
+        self.presenter.is_some()
+    }
+
     /// Returns whether the run is over, so no event has to arrive anymore.
     pub(crate) fn closing(&self) -> bool {
         self.closing
@@ -1014,11 +1081,13 @@ impl Driver {
     /// the input method is off. Such an event must reach no editor, and not
     /// the translator either, which would later report the composition's end
     /// to the widget that is composing by then.
+    #[cfg(not(target_os = "android"))]
     pub(crate) fn drops_composition(&self) -> bool {
         self.ime_held || !self.ime_allowed
     }
 
     /// Returns whether a widget holds the pointer lock and wants raw motion.
+    #[cfg(not(target_os = "android"))]
     pub(crate) fn pointer_locked(&self) -> bool {
         self.pointer_locked
     }
@@ -1033,6 +1102,7 @@ impl Driver {
     }
 
     /// Returns the number of physical pixels per logical pixel.
+    #[cfg(not(target_os = "android"))]
     pub(crate) fn scale(&self) -> f32 {
         self.scale
     }
@@ -1051,7 +1121,7 @@ impl Driver {
 
     /// Catches up on what changed while another window had the focus.
     fn returned_to(&mut self) {
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(not(any(target_family = "wasm", target_os = "android")))]
         if let Some(theme) = &mut self.desktop_theme
             && theme.focused(&mut self.app)
         {
@@ -1206,9 +1276,31 @@ impl Driver {
         let Some(presenter) = &mut self.presenter else {
             return Ok(());
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        let whole = [PixelRect {
+            x: 0,
+            y: 0,
+            width: self.physical.0,
+            height: self.physical.1,
+        }];
+        #[cfg(not(target_arch = "wasm32"))]
+        let output = if presenter.is_external() && self.pacing.shows_unchanged() {
+            FrameOutput {
+                damage: &whole,
+                full: true,
+                ..output
+            }
+        } else {
+            output
+        };
         let presented = self.pacing.attempt(driven, |driven| {
             presenter.render_and_present(&output, over.as_ref(), driven)
         })?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if presenter.lost_surface() {
+            self.detach();
+            return Ok(());
+        }
         let script = script_step.zip(self.script.as_mut());
         let handle = self.stats_handle.as_ref();
         observe_frame_attempt(
@@ -1300,7 +1392,9 @@ impl Driver {
     ///
     /// Without a surface there are no frames, so a tick, an event hook and a
     /// spring stand still. The timers go on, and one that is due again at
-    /// once waits for the time a frame would take.
+    /// once waits for the time a frame would take. On a window from another
+    /// crate they wait for the next surface, and what came due by then runs
+    /// before its first frame.
     fn wait_for_timers(&mut self) {
         #[cfg(all(
             unix,
@@ -1327,6 +1421,10 @@ impl Driver {
             }
         }
         let shown = self.presenter.is_some();
+        if !shown && self.backend.timers_need_surface() {
+            self.wait = None;
+            return;
+        }
         if shown && self.driven() {
             let decision = wait_decision(self.pacing.next_frame, self.app.now());
             if decision == WaitDecision::Now {

@@ -15,6 +15,8 @@ use web_time::Instant;
 
 #[cfg(not(target_os = "android"))]
 use crate::backend::winit::CpuPresenter;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::backend::{ExternalPresenter, Outcome};
 use crate::cover::Cover;
 use crate::error::PlatformError;
 
@@ -479,7 +481,8 @@ pub struct PresentStats {
     /// the wait that [`PresentStats::acquire`] holds or the drawing that
     /// [`PresentStats::raster`] holds.
     pub present: Duration,
-    /// Which renderer presented the frame, as its name: `cpu` or `gpu`.
+    /// Which renderer presented the frame, as its name: `cpu`, `gpu`, or
+    /// `external` for a window that another crate provides.
     ///
     /// Empty until the first present.
     pub renderer: &'static str,
@@ -758,7 +761,7 @@ pub(crate) enum Attempt<T> {
     Skipped,
     /// The surface had nothing to draw onto for the moment, so the window
     /// still owes the frame.
-    #[cfg(any(feature = "gpu", test))]
+    #[cfg(any(feature = "gpu", test, not(target_arch = "wasm32")))]
     Missed,
     /// The window is covered, so it owes the frame until it shows again.
     #[cfg(any(feature = "gpu", test))]
@@ -884,6 +887,9 @@ pub(crate) enum Presenter {
     /// The GPU renderer, presenting through a wgpu surface.
     #[cfg(feature = "gpu")]
     Gpu(Box<crate::gpu::GpuPath>),
+    /// The presenter of a window that another crate provides.
+    #[cfg(not(target_arch = "wasm32"))]
+    External(ExternalFrames),
     /// The CPU renderer, presenting to a surface in memory.
     #[cfg(all(test, not(target_arch = "wasm32")))]
     Fake(Box<crate::backend::fake::FakePresenter>),
@@ -894,8 +900,9 @@ impl Presenter {
     /// presented frame.
     ///
     /// A frame that changed nothing while the app draws frames on its own is
-    /// skipped, and so is any frame of a surface without pixels. Only the GPU
-    /// renderer misses a frame, when its surface has no texture to give.
+    /// skipped, and so is any frame of a surface without pixels. The GPU
+    /// renderer misses a frame when its surface has no texture to give, and
+    /// the presenter of another crate when it says so.
     ///
     /// `over` is a frame drawn over `frame`, the devtools overlay's, which
     /// never reaches what the renderer keeps of `frame`. The CPU renderer
@@ -914,6 +921,8 @@ impl Presenter {
             Presenter::Cpu(ref mut cpu) => Ok(cpu
                 .render_and_present(frame, over, driven)?
                 .map_or(Attempt::Skipped, Attempt::Presented)),
+            #[cfg(not(target_arch = "wasm32"))]
+            Presenter::External(ref mut external) => Ok(external.present(frame, over)),
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Presenter::Fake(ref mut fake) => Ok(fake.render_and_present(frame, over, driven)),
             #[cfg(feature = "gpu")]
@@ -940,11 +949,26 @@ impl Presenter {
         match *self {
             #[cfg(not(target_os = "android"))]
             Presenter::Cpu(ref mut cpu) => cpu.frames.raster_pixels(presented.coverage),
+            #[cfg(not(target_arch = "wasm32"))]
+            Presenter::External(_) => None,
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Presenter::Fake(ref mut fake) => fake.frames.raster_pixels(presented.coverage),
             #[cfg(feature = "gpu")]
             Presenter::Gpu(_) => Some(presented.full_surface_pixels()),
         }
+    }
+
+    /// Returns whether another crate provides the presenter.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn is_external(&self) -> bool {
+        matches!(self, Presenter::External(_))
+    }
+
+    /// Returns whether the last present found the surface gone, which only
+    /// the presenter of another crate tells.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn lost_surface(&self) -> bool {
+        matches!(self, Presenter::External(external) if external.lost)
     }
 
     /// Prepares for a frame drawn over every frame from now on, or for none.
@@ -953,6 +977,8 @@ impl Presenter {
         match *self {
             #[cfg(not(target_os = "android"))]
             Presenter::Cpu(ref mut cpu) => cpu.frames.set_overlay(shown),
+            #[cfg(not(target_arch = "wasm32"))]
+            Presenter::External(_) => {}
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Presenter::Fake(ref mut fake) => fake.frames.set_overlay(shown),
             #[cfg(feature = "gpu")]
@@ -969,6 +995,11 @@ impl Presenter {
         match *self {
             #[cfg(not(target_os = "android"))]
             Presenter::Cpu(ref mut cpu) => cpu.resize(width, height),
+            #[cfg(not(target_arch = "wasm32"))]
+            Presenter::External(ref mut external) => {
+                external.resize((width.get(), height.get()));
+                Ok(())
+            }
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Presenter::Fake(ref mut fake) => {
                 fake.resize(width.get(), height.get());
@@ -985,10 +1016,66 @@ impl Presenter {
         match *self {
             #[cfg(not(target_os = "android"))]
             Presenter::Cpu(_) => None,
+            #[cfg(not(target_arch = "wasm32"))]
+            Presenter::External(_) => None,
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Presenter::Fake(_) => None,
             Presenter::Gpu(ref gpu) => Some(gpu.adapter_summary()),
         }
+    }
+}
+
+/// The frames of a window that another crate provides, with what the
+/// statistics tell about them.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct ExternalFrames {
+    presenter: Box<dyn ExternalPresenter>,
+    /// The extent in physical pixels.
+    size: (u32, u32),
+    /// Whether the last present found the surface gone.
+    lost: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ExternalFrames {
+    /// Presents through `presenter` to a surface of `size` physical pixels.
+    pub(crate) fn new(presenter: Box<dyn ExternalPresenter>, size: (u32, u32)) -> ExternalFrames {
+        ExternalFrames {
+            presenter,
+            size,
+            lost: false,
+        }
+    }
+
+    fn present(
+        &mut self,
+        frame: &FrameOutput<'_>,
+        over: Option<&FrameOutput<'_>>,
+    ) -> Attempt<(PresentedFrame, Duration)> {
+        let started = Instant::now();
+        match self.presenter.present(frame, over) {
+            Outcome::Shown => {}
+            Outcome::Unchanged => return Attempt::Skipped,
+            Outcome::Missed => return Attempt::Missed,
+            Outcome::SurfaceLost => {
+                self.lost = true;
+                return Attempt::Skipped;
+            }
+        }
+        let stats = PresentStats {
+            surface_width: self.size.0,
+            surface_height: self.size.1,
+            raster: started.elapsed(),
+            renderer: "external",
+            ..PresentStats::default()
+        };
+        let coverage = RasterDraw::Full;
+        Attempt::Presented((PresentedFrame { stats, coverage }, Duration::ZERO))
+    }
+
+    fn resize(&mut self, size: (u32, u32)) {
+        self.size = size;
+        self.presenter.resize(size);
     }
 }
 

@@ -1,15 +1,38 @@
 //! The seam between the run loop and a window system.
 //!
-//! The [`Driver`](crate::driver::Driver) owns the app and decides when it
-//! draws. A backend owns the event loop, the window, the translation of input
-//! and everything else that belongs to one window system. The backend hands
-//! the driver a [`BackendEvent`] for everything that happens to the window,
-//! and the driver answers through [`Backend`]. The services of this crate
-//! that work on other threads reach the driver through a [`Waker`].
+//! The driver owns the app and decides when it draws. A backend owns the
+//! event loop, the window, the translation of input and everything else that
+//! belongs to one window system. The backend tells the driver what happens to
+//! the window with events, and the driver asks things of the window with
+//! requests. The driver never blocks. It runs on the thread that hands it the
+//! events, which is the app's own thread.
 //!
-//! The driver runs wherever the backend's event loop runs, and never blocks.
-//! It hands a [`Presenter`] whole frames, as a display list with its damage,
-//! so a presenter is free to draw them without a pixel buffer.
+//! # A window from another crate
+//!
+//! The public items of this module are a contract between this crate and
+//! Smudge's own backend crates, which show an app where no windowing library
+//! fits. Apps have no use for them. They can change in any release, together
+//! with the backends that use them.
+//!
+//! Such a backend implements [`ExternalWindow`] and [`ExternalPresenter`],
+//! gathers what the app runs with in a [`Setup`], and opens a
+//! [`DriverHandle`] with both. It keeps these rules:
+//!
+//! - The app starts without a surface. [`ExternalEvent::SurfaceCreated`]
+//!   brings one, and [`ExternalEvent::SurfaceLost`] takes it away while the
+//!   app goes on. The two take turns.
+//! - The driver calls the window only while the backend is inside one of the
+//!   methods of the handle. The one exception is
+//!   [`ExternalWindow::request_redraw`], which a signal that something else
+//!   on the app's thread writes between two calls reaches as well. A window
+//!   notes what it is asked for, and the backend acts on it once the call has
+//!   returned. It never calls the handle from inside a call of the window or
+//!   the presenter.
+//! - The backend calls [`DriverHandle::turn`] after the events it handed over,
+//!   when the instant that call returned has come, and after every call of
+//!   the function that ends its sleep.
+//! - Once [`DriverHandle::closing`] says so, the backend hands over nothing
+//!   more and ends the run with [`DriverHandle::finish`].
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -37,14 +60,25 @@ use web_time::Instant;
 
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 use crate::a11y_delivery::ReaderEvent;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::driver::logical_size;
 use crate::error::PlatformError;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::present::ExternalFrames;
 use crate::present::Presenter;
 use crate::renderer::RendererChoice;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod external;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) mod fake;
 #[cfg(not(target_os = "android"))]
 pub(crate) mod winit;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use crate::driver::Setup;
+#[cfg(not(target_arch = "wasm32"))]
+pub use external::{DriverHandle, ExternalEvent, ExternalPresenter, ExternalWindow, Outcome};
 
 /// What the services of this crate post to the run loop through a [`Waker`].
 ///
@@ -84,6 +118,10 @@ pub(crate) enum PlatformEvent {
     /// tree, an action a user ran in an assistive tool, or a notice that the
     /// platform stopped reading the tree.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+    #[cfg_attr(
+        target_os = "android",
+        expect(dead_code, reason = "no adapter runs there yet")
+    )]
     A11y(usize, ReaderEvent),
     /// The portal reported its initial appearance or a later change.
     #[cfg(all(
@@ -173,24 +211,42 @@ pub(crate) struct SurfaceInfo {
     pub(crate) first_frame_hold: Option<Instant>,
 }
 
+impl SurfaceInfo {
+    /// Describes a surface of `size` physical pixels, with `scale` physical
+    /// pixels per logical pixel, that fills its screen.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn new(size: (u32, u32), scale: f32) -> SurfaceInfo {
+        SurfaceInfo {
+            size,
+            scale,
+            geometry: Geometry::default().with_size(logical_size(size, scale)),
+            ime_off_for_passwords: false,
+            #[cfg(all(
+                unix,
+                not(any(
+                    target_os = "redox",
+                    target_family = "wasm",
+                    target_os = "android",
+                    target_os = "ios",
+                    target_os = "macos"
+                ))
+            ))]
+            first_frame_hold: None,
+        }
+    }
+}
+
 /// What a backend tells the driver.
+#[cfg_attr(
+    any(target_os = "android", target_arch = "wasm32"),
+    expect(dead_code, reason = "each window system sends only a part of them")
+)]
 pub(crate) enum BackendEvent {
     /// The window system opened a surface, the first one or the one after a
     /// [`BackendEvent::SurfaceLost`].
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "winit opens one window, with the driver")
-    )]
     SurfaceCreated(SurfaceInfo),
     /// The surface is about to go away. The driver has let go of it when the
     /// call returns, and keeps the app.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "a winit window keeps its surface while it is open"
-        )
-    )]
     SurfaceLost,
     /// The window has a new extent or scale.
     Configured {
@@ -233,16 +289,13 @@ pub(crate) enum BackendEvent {
     Closed,
     /// The connection to the window system broke, so the run ends with this
     /// error and nothing is asked of the window anymore.
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "a page has no connection")
-    )]
     ConnectionLost(PlatformError),
 }
 
-/// What the driver asks of a window.
+/// What the driver asks of a window, while it has a surface.
 #[derive(Debug)]
-pub(crate) enum SurfaceRequest<'a> {
+#[non_exhaustive]
+pub enum SurfaceRequest<'a> {
     /// Show the window, if it waited for its first frame.
     #[cfg(all(
         unix,
@@ -277,24 +330,36 @@ pub(crate) enum SurfaceRequest<'a> {
 
 /// The window system an app runs on.
 ///
-/// Every backend a build compiles is a variant, so the driver calls it
-/// without a trait object. An Android build compiles none yet, so there is no
-/// value of this type and no run there.
+/// Every backend of this crate that a build compiles is a variant, so the
+/// driver calls it without a trait object. A window from another crate is the
+/// one behind a trait.
 pub(crate) enum Backend {
     /// A window of the windowing library, on desktop and web targets.
     #[cfg(not(target_os = "android"))]
     Winit(winit::WinitWindow),
+    /// A window that another crate provides.
+    #[cfg(not(target_arch = "wasm32"))]
+    External(Rc<dyn ExternalWindow>),
     /// A window in memory.
     #[cfg(all(test, not(target_arch = "wasm32")))]
     Fake(fake::FakeWindow),
 }
 
+#[cfg_attr(
+    target_os = "android",
+    expect(
+        unused_variables,
+        reason = "a window from another crate has no use for them"
+    )
+)]
 impl Backend {
     /// Carries out `request`, and returns whether the window system took it.
     pub(crate) fn request(&mut self, request: SurfaceRequest<'_>) -> bool {
         match *self {
             #[cfg(not(target_os = "android"))]
             Backend::Winit(ref mut window) => window.request(request),
+            #[cfg(not(target_arch = "wasm32"))]
+            Backend::External(ref window) => window.request(request),
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Backend::Fake(ref mut window) => window.request(&request),
         }
@@ -305,16 +370,35 @@ impl Backend {
         match *self {
             #[cfg(not(target_os = "android"))]
             Backend::Winit(ref window) => window.window.is_maximized(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Backend::External(_) => false,
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Backend::Fake(_) => false,
         }
     }
 
-    /// Returns whether the window has the input focus now.
+    /// Returns whether the timers of the app wait while there is no surface.
+    /// A window from another crate can lose its surface because nobody looks
+    /// at the app, which then only hears from other threads.
+    pub(crate) fn timers_need_surface(&self) -> bool {
+        match *self {
+            #[cfg(not(target_os = "android"))]
+            Backend::Winit(_) => false,
+            #[cfg(not(target_arch = "wasm32"))]
+            Backend::External(_) => true,
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            Backend::Fake(_) => false,
+        }
+    }
+
+    /// Returns whether the window has the input focus now. A window from
+    /// another crate has it from the start, and reports later changes as input.
     pub(crate) fn focused(&self) -> bool {
         match *self {
             #[cfg(not(target_os = "android"))]
             Backend::Winit(ref window) => window.window.has_focus(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Backend::External(_) => true,
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Backend::Fake(ref window) => window.focused(),
         }
@@ -326,6 +410,8 @@ impl Backend {
         match *self {
             #[cfg(not(target_os = "android"))]
             Backend::Winit(ref window) => winit::frame_period(&window.window),
+            #[cfg(not(target_arch = "wasm32"))]
+            Backend::External(_) => None,
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Backend::Fake(_) => Some(crate::driver::DEFAULT_PERIOD),
         }
@@ -337,6 +423,8 @@ impl Backend {
         match *self {
             #[cfg(not(target_os = "android"))]
             Backend::Winit(ref window) => window.window.request_redraw(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Backend::External(ref window) => window.request_redraw(),
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Backend::Fake(ref window) => window.request_redraw(),
         }
@@ -348,6 +436,11 @@ impl Backend {
         match *self {
             #[cfg(not(target_os = "android"))]
             Backend::Winit(ref window) => window.redraw_handle(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Backend::External(ref window) => {
+                let window = Rc::clone(window);
+                Rc::new(move || window.request_redraw())
+            }
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Backend::Fake(ref window) => window.redraw_handle(),
         }
@@ -365,6 +458,11 @@ impl Backend {
             Backend::Winit(ref window) => {
                 winit::create_presenter(&window.window, choice, size.0, size.1, show_damage)
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            Backend::External(ref window) => Ok(Presenter::External(ExternalFrames::new(
+                window.presenter(size)?,
+                size,
+            ))),
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Backend::Fake(ref window) => window.presenter(size, show_damage),
         }
@@ -376,6 +474,8 @@ impl Backend {
         match *self {
             #[cfg(not(target_os = "android"))]
             Backend::Winit(ref mut window) => window.clipboard(waker),
+            #[cfg(not(target_arch = "wasm32"))]
+            Backend::External(_) => Box::new(smudge_core::clipboard::MemoryClipboard::default()),
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Backend::Fake(_) => Box::new(smudge_core::clipboard::MemoryClipboard::default()),
         }
@@ -387,6 +487,8 @@ impl Backend {
         match *self {
             #[cfg(not(target_os = "android"))]
             Backend::Winit(ref mut window) => window.watch_appearance(app, waker),
+            #[cfg(not(target_arch = "wasm32"))]
+            Backend::External(_) => {}
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Backend::Fake(_) => {}
         }
@@ -398,6 +500,8 @@ impl Backend {
         match *self {
             #[cfg(not(target_os = "android"))]
             Backend::Winit(_) => winit::watch_reduced_motion(app, waker),
+            #[cfg(not(target_arch = "wasm32"))]
+            Backend::External(_) => {}
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Backend::Fake(_) => {}
         }
@@ -410,6 +514,8 @@ impl Backend {
         match *self {
             #[cfg(not(target_os = "android"))]
             Backend::Winit(ref window) => Arc::clone(&window.reader_generation),
+            #[cfg(not(target_arch = "wasm32"))]
+            Backend::External(_) => Arc::default(),
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Backend::Fake(_) => Arc::default(),
         }
@@ -421,6 +527,8 @@ impl Backend {
         match *self {
             #[cfg(not(target_os = "android"))]
             Backend::Winit(ref mut window) => window.adapter.update_if_active(update),
+            #[cfg(not(target_arch = "wasm32"))]
+            Backend::External(_) => drop(update),
             #[cfg(all(test, not(target_arch = "wasm32")))]
             Backend::Fake(_) => drop(update),
         }
@@ -431,8 +539,8 @@ impl Backend {
     pub(crate) fn winit(&mut self) -> &mut winit::WinitWindow {
         match *self {
             Backend::Winit(ref mut window) => window,
-            #[cfg(all(test, not(target_arch = "wasm32")))]
-            Backend::Fake(_) => unreachable!("only the winit event handler asks for its window"),
+            #[cfg(not(target_arch = "wasm32"))]
+            _ => unreachable!("only the winit event handler asks for its window"),
         }
     }
 }

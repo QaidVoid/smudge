@@ -1,0 +1,246 @@
+//! The contract that lets another crate provide the window.
+
+use std::rc::Rc;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Instant;
+
+use smudge_core::app::FrameOutput;
+
+use smudge_core::input::InputEvent;
+
+use super::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, SurfaceRequest, Waker};
+use crate::driver::{Driver, Setup, logical_size};
+use crate::error::PlatformError;
+
+/// What the backend tells the driver of an [`ExternalWindow`].
+///
+/// A size is in physical pixels and can be empty, and a scale is the number
+/// of physical pixels per logical pixel. A size or a scale that the app cannot
+/// lay out for counts as an empty size, on which no frame shows. That is a
+/// scale that is not positive and finite, or a size so large that the
+/// app's logical pixels no longer tell its last pixel.
+#[non_exhaustive]
+pub enum ExternalEvent {
+    /// The window system opened a surface, the first one or the one after a
+    /// [`ExternalEvent::SurfaceLost`]. Its first frame repaints all of it.
+    SurfaceCreated {
+        /// The extent.
+        size: (u32, u32),
+        /// The scale.
+        scale: f32,
+    },
+    /// The surface is about to go away. The driver has let go of it when the
+    /// call returns, and keeps the app. It changes nothing without a surface.
+    SurfaceLost,
+    /// The surface has a new extent or scale. It changes nothing without a
+    /// surface, whose creation tells both.
+    Configured {
+        /// The extent.
+        size: (u32, u32),
+        /// The scale.
+        scale: f32,
+    },
+    /// The surface takes a frame now. The driver draws and presents it
+    /// before the call returns.
+    Redraw,
+    /// The input of one event of the window system, in order. It can be
+    /// empty, for an event that concerns input but carries none.
+    Input(Vec<InputEvent>),
+    /// The user or the window system closed the window.
+    Closed,
+}
+
+/// What became of a frame that an [`ExternalPresenter`] was given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// The surface shows the frame, or will without another call.
+    Shown,
+    /// The surface showed the same picture already, so nothing was done.
+    Unchanged,
+    /// The surface could not take a frame for the moment and shows older
+    /// content. The driver asks for another redraw after a short wait, whose
+    /// frame repaints everything. It waits longer after each miss, up to about
+    /// a second. An app that draws frames on its own, through a tick or an
+    /// animation, goes on with them, so its wait stays one refresh of a common
+    /// display.
+    Missed,
+    /// The surface is gone. The driver lets go of it as after an
+    /// [`ExternalEvent::SurfaceLost`] and waits for the next one.
+    SurfaceLost,
+}
+
+/// A window that another crate provides.
+///
+/// The driver calls it on the app's thread, and the app's callbacks hold on to
+/// it for as long as they live.
+pub trait ExternalWindow {
+    /// Carries out `request`, and returns whether the window system took it.
+    ///
+    /// A request the window has no use for returns `false`. Closing the window
+    /// is never requested, because [`DriverHandle::closing`] tells it.
+    fn request(&self, request: SurfaceRequest<'_>) -> bool;
+
+    /// Asks for one [`ExternalEvent::Redraw`] at the next refresh of the
+    /// display.
+    ///
+    /// This can come at any time on the app's thread, also while no method of
+    /// the handle runs, because every write of a signal that the app shows
+    /// asks at once. Then no call is left whose return the backend could act
+    /// on, so the window has to end the sleep of an idle loop by itself.
+    ///
+    /// The app can also ask while it handles an event and while it draws, and
+    /// the redraw that is running does not answer a wish that arrives during
+    /// it. Several wishes before the redraw ask for one, and a window without
+    /// a surface ignores them.
+    fn request_redraw(&self);
+
+    /// Creates what presents frames to the surface the backend just
+    /// announced, which has `size` physical pixels.
+    ///
+    /// The driver drops the presenter before [`ExternalEvent::SurfaceLost`]
+    /// returns.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error that rules out frames on this window. An error here
+    /// ends the app. A surface that went away meanwhile is no such error. Its
+    /// presenter says so at the first frame, with [`Outcome::SurfaceLost`].
+    fn presenter(&self, size: (u32, u32)) -> Result<Box<dyn ExternalPresenter>, PlatformError>;
+}
+
+/// Shows the frames of an app on the surface of an [`ExternalWindow`].
+pub trait ExternalPresenter {
+    /// Shows `frame`, with `overlay` over it when there is one, and returns
+    /// what became of it.
+    ///
+    /// The overlay is the frame of the devtools, which has a transparent clear
+    /// color and never changes what `frame` holds. The surface shows both
+    /// already when neither has damage and the frame before had an overlay
+    /// too, or none either.
+    ///
+    /// A frame whose damage is the whole surface can hold the same picture as
+    /// the last one. It follows a miss, or the app counts its frames, so it
+    /// has to be shown again.
+    fn present(&mut self, frame: &FrameOutput<'_>, overlay: Option<&FrameOutput<'_>>) -> Outcome;
+
+    /// Takes the surface's new extent of `size` physical pixels, neither of
+    /// which is zero. The next frame repaints all of it.
+    ///
+    /// The app is laid out for the new extent whether or not the surface could
+    /// take it, so there is no error to return. A surface that is gone or
+    /// refuses the extent shows up in the [`Outcome`] of that frame. A backend
+    /// that cannot go on at all sends [`ExternalEvent::Closed`] after the call,
+    /// which ends the app.
+    fn resize(&mut self, size: (u32, u32));
+}
+
+/// The run loop of one app on an [`ExternalWindow`].
+pub struct DriverHandle {
+    driver: Driver,
+    /// What other threads posted since the last turn.
+    posted: Receiver<PlatformEvent>,
+}
+
+impl DriverHandle {
+    /// Creates the app of `setup` on `window`, which has no surface yet.
+    ///
+    /// Until the first [`ExternalEvent::SurfaceCreated`] the app has the size
+    /// its options ask for and draws nothing.
+    ///
+    /// `wake` ends the backend's sleep, after which it calls
+    /// [`DriverHandle::turn`]. It is called from any thread, also while the
+    /// backend is awake, and then its next sleep has to end at once.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error that kept the app from starting.
+    pub fn open(
+        setup: Setup,
+        window: Rc<dyn ExternalWindow>,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<DriverHandle, PlatformError> {
+        let (post, posted) = channel();
+        let waker = Waker::new(move |event| {
+            if post.send(event).is_ok() {
+                wake();
+            }
+        });
+        let driver = Driver::open(setup, Backend::External(window), waker, None)?;
+        Ok(DriverHandle { driver, posted })
+    }
+
+    /// Handles one event of the window system.
+    pub fn event(&mut self, event: ExternalEvent) {
+        let shown = self.driver.has_surface();
+        self.driver.event(match event {
+            ExternalEvent::SurfaceCreated { size, scale } => {
+                let (size, scale) = usable(size, scale);
+                BackendEvent::SurfaceCreated(SurfaceInfo::new(size, scale))
+            }
+            ExternalEvent::SurfaceLost if shown => BackendEvent::SurfaceLost,
+            ExternalEvent::Configured { size, scale } if shown => {
+                let (size, scale) = usable(size, scale);
+                BackendEvent::Configured {
+                    size,
+                    scale,
+                    maximized: false,
+                }
+            }
+            ExternalEvent::SurfaceLost | ExternalEvent::Configured { .. } => return,
+            ExternalEvent::Redraw => BackendEvent::Redraw,
+            ExternalEvent::Input(inputs) => BackendEvent::Input(inputs),
+            ExternalEvent::Closed => BackendEvent::Closed,
+        });
+    }
+
+    /// Runs what is due between two frames, and returns when to turn again
+    /// if nothing happens before, or `None` to wait for the next event.
+    ///
+    /// Without a surface this delivers the messages of other threads and
+    /// closes an app that asks for it, while the app's timers wait. Those
+    /// that came due run once there is a surface again, before its first
+    /// frame.
+    ///
+    /// The instant can lie in the past. The next turn is due at once then,
+    /// unless the window owes a [`ExternalEvent::Redraw`], which brings it.
+    pub fn turn(&mut self) -> Option<Instant> {
+        while !self.driver.closing()
+            && let Ok(event) = self.posted.try_recv()
+        {
+            self.driver.service(event);
+        }
+        if self.driver.closing() {
+            return None;
+        }
+        self.driver.turn()
+    }
+
+    /// Returns whether the run is over, because the window or the app closed
+    /// it or because an error stopped it.
+    pub fn closing(&self) -> bool {
+        self.driver.closing()
+    }
+
+    /// Ends the run. The app is dropped when this returns, so its cleanup has
+    /// run.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error that stopped the run, if one did.
+    pub fn finish(self) -> Result<(), PlatformError> {
+        self.driver.finish()
+    }
+}
+
+/// Returns `size` and `scale`, or an empty size where the app would lay out
+/// for another number of pixels than the surface has.
+fn usable(size: (u32, u32), scale: f32) -> ((u32, u32), f32) {
+    let logical = logical_size(size, scale);
+    let exact = |length: f32, pixels: u32| (length * scale).round() as u64 == u64::from(pixels);
+    let whole = exact(logical.width, size.0) && exact(logical.height, size.1);
+    if whole && scale.is_finite() && scale > 0.0 {
+        (size, scale)
+    } else {
+        ((0, 0), 1.0)
+    }
+}

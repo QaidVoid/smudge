@@ -2,7 +2,7 @@
 
 <p class="lead">A window runs on two halves. The driver decides when the app's frames run and what they present. The backend knows one window system. They talk through plain events and requests, so the same run loop works on any window system, and an app keeps its state while it has no surface to draw on.</p>
 
-Everything on this page is private to `smudge-platform`. Apps see only `run` and its options.
+Apps see only `run` and its options. The parts that [another crate's window](#a-window-from-another-crate) needs are public in `smudge_platform::backend`, and the rest of this page is private to `smudge-platform`.
 
 ## Who owns what
 
@@ -16,7 +16,7 @@ Everything on this page is private to `smudge-platform`. Apps see only `run` and
 | The queue of window commands | Carrying out commands, cursors and input method requests |
 | The devtools overlay | Input translation, the clipboard and drag and drop |
 
-`Backend` is an enum with one variant for each backend in the build. Desktop and web windows share the winit backend. Test builds add a window system in memory, which runs on a virtual clock.
+`Backend` is an enum with one variant for each backend in the build. Desktop and web windows share the winit backend. One variant holds a window that another crate provides. Test builds add a window system in memory, which runs on a virtual clock.
 
 ## What crosses the seam
 
@@ -72,7 +72,7 @@ Some window systems take the surface away while the app goes on, for example whe
 While there is no surface:
 
 - No frame runs, so nothing is laid out, painted or presented. A tick callback does not run. Springs draw nothing but follow the clock, so a transition that ran out meanwhile shows its end in the first frame back.
-- Timers and deadlines run, and what they write is kept.
+- Timers and deadlines run, and what they write is kept. On a [window from another crate](#a-window-from-another-crate) the app's timers wait instead, and those that came due run before the first frame back.
 - Input that still arrives reaches the app. The input focus, a press, a composition, a hover and a file drag end with the surface, because the events that would end them may never come.
 - Messages from other threads are delivered as they arrive, so work that ends in the background can close the app. What a handler writes shows in the first frame back.
 - A command that closes the window ends the run. Any other window command is dropped.
@@ -80,6 +80,23 @@ While there is no surface:
 When a surface arrives, the driver takes its size and scale, creates a new presenter and asks for a frame, which repaints everything. The window system also learns the latest title and icon, the cursor and the input method state again.
 
 An app may start without a surface. It is laid out at the size its options ask for until the first one arrives.
+
+## A window from another crate
+
+`smudge_platform::backend` holds a contract for Smudge's own backend crates, which show an app where winit does not fit. Apps have no use for it, and it can change in any release. The web build leaves it out.
+
+- **`Setup`** gathers what `run` takes: the options, the build of the root and the configure step.
+- **`ExternalWindow`** is what the driver asks things of. It takes requests, notes that the app wants a frame, and creates the presenter for a new surface.
+- **`ExternalPresenter`** takes whole frames, with the devtools overlay beside them, and says what became of each. A frame the surface missed comes again after a short wait, whole and without a change of the app. A surface that is gone counts as lost.
+- **`DriverHandle`** is the driver of the app. The backend hands it an `ExternalEvent` for what happens to the window, calls `turn` as in the wait above, and ends the run with `finish`.
+
+The backend passes `DriverHandle::open` a function that ends its sleep, which any thread may call. What the other thread posted waits in the handle until the next `turn`.
+
+The driver calls the window only while the backend is inside a method of the handle. The window notes what it was asked for, and the backend acts on it after the call returned. A frame that asks for another one is therefore safe, and the driver is never entered twice. The wish for a redraw is the one call that can come at any other time, because a signal asks as soon as something writes it. The window then has to end the sleep of an idle loop itself.
+
+A surface can go away because nobody looks at the app. The app's timers wait until the next one, so an app in the background does nothing on its own. It still hears from its other threads, and a message can close it.
+
+An event about the surface that comes while there is none changes nothing. A size or a scale that the app cannot lay out for, such as a scale of zero, counts as an empty surface, on which nothing shows until a usable size arrives.
 
 ## The end of a run
 

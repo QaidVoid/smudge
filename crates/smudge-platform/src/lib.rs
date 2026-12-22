@@ -8,9 +8,10 @@
 //! the theme files. Other desktop systems check for changes on focus.
 //! Web apps have no desktop origin and style themselves with app sheets.
 //!
-//! On Android the crate builds without a windowing library, a clipboard or an
-//! accessibility adapter. It has no backend there yet, so the functions that
-//! open a window and the `handle` module do not exist.
+//! On Android the crate builds without a windowing library, a clipboard, an
+//! accessibility adapter or desktop styles. Another crate provides the window
+//! there, through the `backend` module, so the functions that open one and the
+//! `handle` module do not exist.
 //!
 //! Its only unsafe code is the hot reload receiver, compiled with the
 //! `hot-reload` feature on Linux, which loads the patch libraries a patch
@@ -54,16 +55,11 @@
     ),
     deny(unsafe_code)
 )]
-#![cfg_attr(
-    target_os = "android",
-    expect(
-        dead_code,
-        unused_variables,
-        reason = "no backend drives the run loop on Android yet"
-    )
-)]
-
+#[cfg(target_arch = "wasm32")]
+#[expect(unreachable_pub, reason = "no other crate provides a window there")]
 mod backend;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod backend;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 mod clipboard;
 #[cfg(all(
@@ -78,7 +74,7 @@ mod clipboard;
 ))]
 mod color_scheme;
 mod cover;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
 mod desktop_theme;
 #[cfg(feature = "_devtools")]
 mod devtools;
@@ -87,6 +83,13 @@ mod error;
 #[cfg(not(target_os = "android"))]
 mod events;
 #[cfg(feature = "gpu")]
+#[cfg_attr(
+    target_os = "android",
+    expect(
+        dead_code,
+        reason = "no window there presents through the GPU renderer"
+    )
+)]
 mod gpu;
 #[cfg(not(target_os = "android"))]
 pub mod handle;
@@ -110,6 +113,14 @@ mod wayland_data_device;
 #[cfg(all(feature = "hot-reload", target_os = "linux"))]
 #[allow(unsafe_code)]
 mod hot;
+#[cfg_attr(
+    target_os = "android",
+    expect(
+        dead_code,
+        unused_variables,
+        reason = "a window from another crate brings its own presenter"
+    )
+)]
 mod present;
 // Windows answers the reduced-motion setting only through a system call.
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
