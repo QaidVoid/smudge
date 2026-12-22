@@ -96,7 +96,44 @@ impl TextSystem {
             warned_families: HashSet::new(),
         };
         system.register_bundled_fonts();
+        #[cfg(all(target_os = "android", feature = "system-fonts"))]
+        {
+            let _ = system.prefer_family(crate::GenericFamily::Monospace, ANDROID_MONOSPACE);
+            if let Ok(font) = std::env::var("SMUDGE_EMOJI_FONT")
+                && let Some((face, path)) = font.split_once(' ')
+                && let Ok(face) = face.parse()
+            {
+                system.prefer_emoji_font(path.as_ref(), face);
+            }
+        }
         system
+    }
+
+    /// Draws emoji with a face of the font file at `path` before any other. A
+    /// file that cannot be read or has no such face changes nothing.
+    ///
+    /// Android updates its emoji font on its own, into a directory that apps
+    /// cannot list. `SmudgeActivity.java` puts the number of the face and the
+    /// path into the environment variable `SMUDGE_EMOJI_FONT`, with a space
+    /// between them.
+    #[cfg(any(
+        all(test, feature = "bundled-fonts"),
+        all(target_os = "android", feature = "system-fonts")
+    ))]
+    fn prefer_emoji_font(&mut self, path: &std::path::Path, face: u32) {
+        let collection = &mut self.fonts.collection;
+        let known: HashSet<_> = collection.family_ids().collect();
+        collection.load_fonts_from_paths([path]);
+        let mut added: Vec<_> = collection.family_ids().collect();
+        added.retain(|id| !known.contains(id));
+        let updated = added.into_iter().find(|id| {
+            let family = collection.family(*id);
+            family.is_some_and(|family| family.fonts().iter().any(|font| font.index() == face))
+        });
+        if let Some(family) = updated {
+            collection
+                .set_generic_families(fontique::GenericFamily::Emoji, std::iter::once(family));
+        }
     }
 
     /// Reports a missing font source or explicit named family before shaping.
@@ -416,6 +453,11 @@ impl TextSystem {
     #[cfg(not(feature = "bundled-fonts"))]
     fn register_bundled_fonts(&mut self) {}
 }
+
+/// The font with fixed widths on Android. The collection only knows it by the
+/// name of its family there, which it has not read yet when it looks for it.
+#[cfg(all(target_os = "android", feature = "system-fonts"))]
+const ANDROID_MONOSPACE: &str = "Droid Sans Mono";
 
 /// The generic families the bundled faces serve, and which the first font
 /// an app registers serves when nothing else does.

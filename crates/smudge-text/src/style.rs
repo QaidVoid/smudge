@@ -28,11 +28,11 @@ pub struct TextStyle {
     pub color: ColorValue,
 }
 
-/// The families text in the default style resolves through when the app's
-/// own fonts are the build's only source: the bundled sans by name, as in
-/// every build, then whatever serves sans serif, which is the first family
-/// the app registered.
-static APP_FONT_FAMILIES: std::sync::OnceLock<[parley::FontFamilyName<'static>; 2]> =
+/// The families text in the default style resolves through in a build without
+/// the bundled fonts: the bundled sans by name, as in every build, then
+/// whatever serves sans serif, which is the host's choice or else the first
+/// family the app registered.
+static SANS_FAMILIES: std::sync::OnceLock<[parley::FontFamilyName<'static>; 2]> =
     std::sync::OnceLock::new();
 
 static DEFAULT_SANS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -44,7 +44,7 @@ pub(crate) fn is_default_family(family: &parley::FontFamily<'_>) -> bool {
         ))) => DEFAULT_SANS
             .get()
             .is_some_and(|default| std::ptr::eq(*name, default.as_str())),
-        parley::FontFamily::List(std::borrow::Cow::Borrowed(names)) => APP_FONT_FAMILIES
+        parley::FontFamily::List(std::borrow::Cow::Borrowed(names)) => SANS_FAMILIES
             .get()
             .is_some_and(|defaults| std::ptr::eq(*names, defaults.as_slice())),
         _ => false,
@@ -69,7 +69,7 @@ pub(crate) fn resolved_family(families: Option<&[FontFamily]>) -> parley::FontFa
                 .map(|family| family_name(family).into_owned())
                 .collect(),
         )),
-        None => default_family(crate::BUILT_IN_FONTS),
+        None => default_family(cfg!(feature = "bundled-fonts")),
     }
 }
 
@@ -126,17 +126,17 @@ impl TextStyle {
     }
 }
 
-/// The family of the default style. A build with fonts of its own names
-/// the bundled sans alone, so the characters it lacks go to the host's
-/// fallbacks for their script and to its emoji font. A build whose only
-/// fonts are the app's has neither, so its default reaches the app's font
-/// through sans serif, by the ordinary query that matches each span's
-/// weight and style and covers characters across the family's files.
-pub(crate) fn default_family(built_in_fonts: bool) -> parley::FontFamily<'static> {
-    if built_in_fonts {
+/// The family of the default style. A build with the bundled fonts names the
+/// bundled sans alone, so the characters it lacks go to the host's fallbacks
+/// for their script and to its emoji font. Any other build reaches the app's
+/// font or the host's through sans serif, by the ordinary query that matches
+/// each span's weight and style and covers characters across the family's
+/// files. That one stays ahead of the families found for single characters.
+pub(crate) fn default_family(bundled: bool) -> parley::FontFamily<'static> {
+    if bundled {
         parley::FontFamily::named(DEFAULT_SANS.get_or_init(|| crate::fonts::SANS_FAMILY.to_owned()))
     } else {
-        let families = APP_FONT_FAMILIES.get_or_init(|| {
+        let families = SANS_FAMILIES.get_or_init(|| {
             [
                 parley::FontFamilyName::named(crate::fonts::SANS_FAMILY),
                 parley::FontFamilyName::Generic(parley::GenericFamily::SansSerif),
@@ -149,7 +149,7 @@ pub(crate) fn default_family(built_in_fonts: bool) -> parley::FontFamily<'static
 impl Default for TextStyle {
     fn default() -> Self {
         TextStyle {
-            family: default_family(crate::BUILT_IN_FONTS),
+            family: default_family(cfg!(feature = "bundled-fonts")),
             size: 14.0,
             weight: FontWeight::NORMAL,
             italic: false,

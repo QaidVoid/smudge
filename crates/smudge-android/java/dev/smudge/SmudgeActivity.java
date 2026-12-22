@@ -4,14 +4,21 @@ import android.app.Activity;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.fonts.Font;
+import android.graphics.text.PositionedGlyphs;
+import android.graphics.text.TextRunShaper;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Looper;
 import android.os.MessageQueue.OnFileDescriptorEventListener;
 import android.os.ParcelFileDescriptor;
+import android.system.ErrnoException;
+import android.system.Os;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager.LayoutParams;
+import java.io.File;
 
 /** The activity of an app, which shows it in one view that covers the whole window. */
 public final class SmudgeActivity extends Activity {
@@ -90,6 +97,7 @@ public final class SmudgeActivity extends Activity {
         if (wakes != null) {
             return;
         }
+        nameUpdatedEmojiFont();
         try {
             ActivityInfo info =
                     getPackageManager()
@@ -112,6 +120,32 @@ public final class SmudgeActivity extends Activity {
                             SmudgeView.follow(Native.woke());
                             return OnFileDescriptorEventListener.EVENT_INPUT;
                         });
+    }
+
+    /**
+     * Names the emoji font in an environment variable when Android has updated it: its face in the
+     * file, a space and the path. The new file lies in a directory that apps cannot list, so this
+     * asks which font Android itself uses.
+     */
+    private static void nameUpdatedEmojiFont() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            return;
+        }
+        String emoji = "\ud83d\ude00";
+        int length = emoji.length();
+        PositionedGlyphs glyphs =
+                TextRunShaper.shapeTextRun(
+                        emoji, 0, length, 0, length, 0, 0, false, new Paint());
+        Font font = glyphs.glyphCount() > 0 ? glyphs.getFont(0) : null;
+        File file = font != null ? font.getFile() : null;
+        if (file == null || !file.getPath().startsWith("/data/fonts/")) {
+            return;
+        }
+        try {
+            Os.setenv("SMUDGE_EMOJI_FONT", font.getTtcIndex() + " " + file.getPath(), true);
+        } catch (ErrnoException error) {
+            throw new IllegalStateException(error);
+        }
     }
 
     /**

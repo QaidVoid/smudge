@@ -821,3 +821,93 @@ fn an_unwritable_stderr_does_not_interrupt_text_layout() {
         "text layout still works when stderr rejects the warning: {status}"
     );
 }
+
+#[cfg(feature = "bundled-fonts")]
+#[test]
+fn an_updated_emoji_font_draws_before_the_one_it_updates() {
+    let fonts = concat!(env!("CARGO_MANIFEST_DIR"), "/../smudge-test/assets/fonts");
+    for (file, expected) in [
+        ("missing.ttf", smudge_test::CBDT_FONT),
+        ("SmudgeColrTest.ttf", smudge_test::COLR_FONT),
+    ] {
+        let mut system = TextSystem::bundled_only();
+        let names = system
+            .register_font(smudge_test::CBDT_FONT)
+            .expect("the test font has a face");
+        system
+            .prefer_family(GenericFamily::Emoji, &names[0])
+            .expect("the family is registered");
+        system.prefer_emoji_font(&std::path::Path::new(fonts).join(file), 0);
+        system.install();
+        let layout = TextLayout::new("\u{1f600}", &TextStyle::default(), None);
+        let font = first_font(&layout).expect("the emoji has a font");
+        assert!((*font.data).as_ref() == expected, "{file}");
+    }
+}
+
+/// Puts fonts into one collection file.
+#[cfg(feature = "bundled-fonts")]
+fn collection_of(fonts: &[&[u8]]) -> Vec<u8> {
+    let mut file = b"ttcf\0\x01\0\0".to_vec();
+    file.extend((fonts.len() as u32).to_be_bytes());
+    file.resize(12 + 4 * fonts.len(), 0);
+    for (face, font) in fonts.iter().enumerate() {
+        file.resize(file.len().next_multiple_of(4), 0);
+        let start = file.len();
+        file[12 + 4 * face..][..4].copy_from_slice(&(start as u32).to_be_bytes());
+        file.extend(*font);
+        for table in 0..usize::from(u16::from_be_bytes([font[4], font[5]])) {
+            let place = start + 12 + 16 * table + 8;
+            let offset = u32::from_be_bytes(file[place..][..4].try_into().expect("four bytes"));
+            file[place..][..4].copy_from_slice(&(offset + start as u32).to_be_bytes());
+        }
+    }
+    file
+}
+
+#[cfg(feature = "bundled-fonts")]
+#[test]
+fn an_updated_emoji_font_draws_with_the_face_that_was_asked_for() {
+    let file = collection_of(&[smudge_test::COLR_FONT, smudge_test::CBDT_FONT]);
+    let path = std::env::temp_dir().join(format!("smudge-emoji-{}.ttc", std::process::id()));
+    std::fs::write(&path, file).expect("the directory for temporary files is writable");
+    let faces: Vec<_> = (0..2)
+        .map(|face| {
+            let mut system = TextSystem::bundled_only();
+            system.prefer_emoji_font(&path, face);
+            system.install();
+            let layout = TextLayout::new("\u{1f600}", &TextStyle::default(), None);
+            first_font(&layout).expect("the emoji has a font").index
+        })
+        .collect();
+    std::fs::remove_file(&path).expect("the file was written before");
+    assert_eq!(faces, [0, 1]);
+}
+
+/// Without the bundled fonts, text in the default style draws from the sans
+/// serif font of the machine, whatever font a symbol before it needed.
+#[cfg(not(feature = "bundled-fonts"))]
+#[test]
+fn a_symbol_from_another_font_leaves_later_text_in_the_sans_serif_font() {
+    const SANS: &[u8] = include_bytes!("../tests/assets/SmudgeWordsOnly.ttf");
+    let mut system = TextSystem::empty();
+    for font in [SANS, MONO] {
+        system.register_font(font).expect("the fixture is a font");
+    }
+    let collection = &mut system.fonts.collection;
+    let sans = collection
+        .generic_families(GenericFamily::SansSerif)
+        .next()
+        .expect("the first font serves sans serif");
+    let latin = fontique::Script::from_bytes(*b"Latn");
+    collection.append_fallbacks(latin, std::iter::once(sans));
+    system.install();
+    let font = |text: &str| {
+        let layout = TextLayout::new(text, &TextStyle::default(), None);
+        first_font(&layout).expect("the text draws")
+    };
+    let before = font("word");
+    let symbol = font("\u{2192}");
+    assert_ne!(symbol, before, "the arrow needs the other font");
+    assert_eq!(font("word"), before);
+}

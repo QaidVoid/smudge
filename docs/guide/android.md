@@ -75,6 +75,17 @@ label = "My app"
 | `version` | The version people see. | the package's version |
 | `version-code` | A whole number that grows with every version you publish. | `1` |
 
+### Fonts
+
+The app brings Smudge's own fonts by default, which have no emoji and cover few scripts. The phone has fonts for many more. Let the app use those instead, and the APK gets smaller too:
+
+```toml
+[dependencies]
+smudge = { version = "0.6", default-features = false, features = ["window", "a11y", "system-fonts"] }
+```
+
+Emoji then draw in color, with the emoji font that Android itself uses, also after Android has updated it.
+
 ## Build an app
 
 ```sh

@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use smudge::core::app::{App, AppConfig, RepaintMode};
+use smudge::core::paint::{DisplayItem, PaintOp};
 use smudge::core::style::{Edges, Length};
 use smudge::core::timer;
 use smudge::prelude::*;
@@ -29,7 +30,7 @@ const GAP: f32 = 4.0;
 enum Limit {
     /// The same glyphs at the same places, with almost the same edges.
     Text,
-    /// Colors that differ little on average.
+    /// Colors that differ little on average, and are not all grey.
     Emoji,
 }
 
@@ -314,6 +315,10 @@ fn cells(scale: f32) -> Vec<Cell> {
         Box::new(arabic),
     );
     let emoji = |size: f32| Box::new(move || label("😀🍎🚗").font_size(size));
+    let devanagari = || label("नमस्ते दुनिया").font_size(18.0);
+    text("Devanagari", Limit::Text, wide, Box::new(devanagari));
+    let chinese = || label("你好，世界 漢字").font_size(18.0);
+    text("Chinese", Limit::Text, wide, Box::new(chinese));
     text("emoji, 20 pixels", Limit::Emoji, wide, emoji(20.0));
     text("emoji, 40 pixels", Limit::Emoji, (176.0, 70.0), emoji(40.0));
     let huge = move || label("g").font_size(600.0 / scale);
@@ -327,8 +332,9 @@ fn cells(scale: f32) -> Vec<Cell> {
     cells
 }
 
-/// Draws a page with the CPU renderer.
-fn reference(number: usize, surface: Surface) -> Vec<u8> {
+/// Draws a page with the CPU renderer, and returns its pixels and how many
+/// characters no font has.
+fn reference(number: usize, surface: Surface) -> (Vec<u8>, usize) {
     let config = AppConfig {
         viewport: Size::new(
             surface.width as f32 / surface.scale,
@@ -341,15 +347,25 @@ fn reference(number: usize, surface: Surface) -> Vec<u8> {
     let mut app = App::new(config, || page(number, surface));
     let mut renderer = CpuRenderer::new(surface.width, surface.height);
     app.frame();
-    renderer.render(&app.frame());
-    renderer.pixels().to_vec()
+    let frame = app.frame();
+    renderer.render(&frame);
+    let missing = frame.list.items().iter().map(|item| match item {
+        DisplayItem::Op(PaintOp::Glyphs(run)) => {
+            run.glyphs.iter().filter(|glyph| glyph.id == 0).count()
+        }
+        _ => 0,
+    });
+    (renderer.pixels().to_vec(), missing.sum())
 }
 
 /// Compares every cell of a page with the copy of the window. Returns a line
 /// for each, and a last one that says whether another page follows.
 fn compare(number: usize, surface: Surface, copy: &[u8]) -> String {
-    let wanted = reference(number, surface);
+    let (wanted, missing) = reference(number, surface);
     let mut lines = String::new();
+    if missing > 0 {
+        let _ = writeln!(lines, "FAILED no font has {missing} of the characters");
+    }
     if copy.len() != wanted.len() {
         return format!("FAILED the copy has {} bytes\nend\n", copy.len());
     }
@@ -399,11 +415,13 @@ struct Found {
     ink: f32,
     /// How far the center of the ink lies to the right and down, in pixels.
     apart: (f32, f32),
+    /// The largest difference between two channels of a pixel.
+    colorful: u8,
 }
 
 impl Area {
     fn measure(&self, wanted: &[u8], copy: &[u8]) -> Found {
-        let mut most = 0;
+        let (mut most, mut colorful) = (0, 0);
         let (mut sum, mut channels) = (0.0, 0.0_f32);
         let mut inks = [[0.0_f64; 3]; 2];
         for y in self.top..self.bottom {
@@ -416,6 +434,8 @@ impl Area {
                     ink[1] += dark * x as f64;
                     ink[2] += dark * y as f64;
                 }
+                let [red, green, blue] = [0, 1, 2].map(|channel| pair[1][channel]);
+                colorful = colorful.max(red.max(green).max(blue) - red.min(green).min(blue));
                 let drawn = pair.iter().any(|pixel| *pixel != [255; 3]);
                 for (wanted, found) in pair[0].iter().zip(pair[1]) {
                     let apart = wanted.abs_diff(*found);
@@ -434,6 +454,7 @@ impl Area {
             mean: sum / channels,
             ink: (found[0] / wanted[0]) as f32,
             apart: (center(1), center(2)),
+            colorful,
         }
     }
 }
@@ -447,7 +468,7 @@ impl Found {
                     && self.apart.1.abs() <= 0.5
                     && self.most <= 8
             }
-            Limit::Emoji => self.mean <= 8.0,
+            Limit::Emoji => self.mean <= 8.0 && self.colorful > 100,
         }
     }
 }
