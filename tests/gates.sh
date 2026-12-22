@@ -5,11 +5,11 @@
 #   tests/gates.sh --changed  the gates the change since the parent commit
 #                             needs, as AGENTS.md describes
 #
-# The tests run in the workspace's target directory, while lint, docs and
-# the wasm check run beside them, each in a target directory of its own, so
-# cargo's build lock does not make them wait for the tests. The consumer
-# check builds in target/consumers already. Each log goes to
-# target/gates/<step>.log, and a failing step prints its log.
+# The tests run in the workspace's target directory, while lint, docs, the
+# wasm check and the Android check run beside them, each in a target
+# directory of its own, so cargo's build lock does not make them wait for the
+# tests. The consumer check builds in target/consumers already. Each log goes
+# to target/gates/<step>.log, and a failing step prints its log.
 set -uo pipefail
 
 if ! root="$(cd "$(dirname "$0")/.." && pwd)" || ! cd "$root"; then
@@ -21,6 +21,7 @@ logs="$target/gates"
 mkdir -p "$logs"
 
 wasm_crates=(smudge-core smudge-cpu smudge-image smudge-platform smudge-text smudge-widgets smudge-markdown smudge-devtools smudge)
+android_crates=("${wasm_crates[@]}" smudge-a11y smudge-gpu)
 
 changed_files() {
     if jj root >/dev/null 2>&1; then
@@ -60,6 +61,7 @@ tests=()
 hot=true
 consumers=true
 wasm=true
+android=true
 frame=true
 if [[ "${1:-}" == "--changed" ]]; then
     if ! files="$(changed_files)"; then
@@ -101,6 +103,12 @@ if ! $full; then
     for crate in "${wasm_crates[@]}" docs-check; do
         if grep -qx "$crate" <<<"$crates"; then
             wasm=true
+        fi
+    done
+    android=false
+    for crate in "${android_crates[@]}"; do
+        if grep -qx "$crate" <<<"$crates"; then
+            android=true
         fi
     done
     frame=false
@@ -189,12 +197,25 @@ check_wasm() {
         cargo check --target wasm32-unknown-unknown -p docs-check --tests
 }
 
+check_android() {
+    local args=()
+    for crate in "${android_crates[@]}"; do
+        args+=(-p "$crate")
+    done
+    CARGO_TARGET_DIR="$target/gate-android" CARGO_BUILD_JOBS=4 RUSTFLAGS="-D warnings" \
+        cargo check --target aarch64-linux-android --features smudge/devtools,smudge/gpu,smudge/image-jpeg,smudge/image-gif,smudge/image-svg,smudge/image-webp,smudge/image-ico "${args[@]}"
+}
+
 step tests run_tests &
 pids=($!)
 step lint lint &
 pids+=($!)
 if $wasm; then
     step wasm check_wasm &
+    pids+=($!)
+fi
+if $android; then
+    step android check_android &
     pids+=($!)
 fi
 if $consumers; then
@@ -213,7 +234,7 @@ fi
 if $full; then
     echo "scope: every gate"
 else
-    echo "scope: tests of ${tests[*]:-nothing}; hot reload suite $hot; wasm $wasm; consumers $consumers"
+    echo "scope: tests of ${tests[*]:-nothing}; hot reload suite $hot; wasm $wasm; Android $android; consumers $consumers"
 fi
 if ((failed)); then
     exit 1
