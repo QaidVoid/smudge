@@ -41,6 +41,9 @@ pub(crate) fn open(
     core: impl FnOnce() -> Option<Box<dyn Clipboard>>,
 ) -> Option<Box<dyn Clipboard>> {
     first_available(open_data_control, core, || {
+        #[cfg(target_os = "ios")]
+        return None;
+        #[cfg(not(target_os = "ios"))]
         Some(Box::new(ArboardClipboard {
             inner: arboard::Clipboard::new().ok()?,
         }) as Box<dyn Clipboard>)
@@ -75,11 +78,13 @@ fn open_data_control() -> Option<Box<dyn Clipboard>> {
 }
 
 /// The operating system's clipboard, reached through arboard.
+#[cfg(not(target_os = "ios"))]
 struct ArboardClipboard {
     /// The arboard clipboard, which talks to the platform.
     inner: arboard::Clipboard,
 }
 
+#[cfg(not(target_os = "ios"))]
 impl Clipboard for ArboardClipboard {
     fn get(&mut self) -> Option<String> {
         // A read can fail while another application owns the clipboard, or

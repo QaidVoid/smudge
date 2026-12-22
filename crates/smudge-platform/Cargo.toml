@@ -84,6 +84,8 @@ winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
 accesskit_winit = { version = "0.34.2", default-features = false, features = ["accesskit_unix", "async-io", "rwh_06"], optional = true }
+
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
 arboard = { version = "3.7.0", default-features = false }
 
 # The checks start this program again as the client, whose event loop needs
