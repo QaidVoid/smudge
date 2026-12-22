@@ -17,8 +17,8 @@ use web_time::Instant;
 use winit::window::Window;
 
 use super::present::{Attempt, PresentStats, present_skipped};
+use crate::backend::winit::SharedWindow;
 use crate::error::PlatformError;
-use crate::window::SharedWindow;
 
 /// The names that mark a software rasterizer, matched case-insensitively
 /// against the adapter's name and driver.

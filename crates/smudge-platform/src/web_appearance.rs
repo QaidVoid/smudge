@@ -5,14 +5,16 @@ use smudge_core::geometry::Color;
 use winit::event_loop::EventLoopProxy;
 
 #[cfg(target_arch = "wasm32")]
-use super::{App, PlatformEvent};
+use crate::backend::PlatformEvent;
 #[cfg(target_arch = "wasm32")]
 use crate::web_clipboard::Listener;
+#[cfg(target_arch = "wasm32")]
+use smudge_core::app::App;
 
 /// Sets both preferences before the first frame. Each listener stands on
 /// its own so a missing media query never prevents an accent refresh.
 #[cfg(target_arch = "wasm32")]
-pub(super) fn watch(app: &mut App, proxy: &EventLoopProxy<PlatformEvent>) -> Vec<Listener> {
+pub(crate) fn watch(app: &mut App, proxy: &EventLoopProxy<PlatformEvent>) -> Vec<Listener> {
     let Some(window) = web_sys::window() else {
         return Vec::new();
     };
@@ -53,7 +55,7 @@ pub(super) fn watch(app: &mut App, proxy: &EventLoopProxy<PlatformEvent>) -> Vec
 /// Browsers have no accent change event. Read the system color afresh on
 /// startup, a color scheme change, or a return to the page.
 #[cfg(target_arch = "wasm32")]
-pub(super) fn accent() -> Option<Color> {
+pub(crate) fn accent() -> Option<Color> {
     use wasm_bindgen::JsCast;
 
     let window = web_sys::window()?;

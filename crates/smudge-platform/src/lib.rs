@@ -51,6 +51,7 @@
     deny(unsafe_code)
 )]
 
+mod backend;
 #[cfg(not(target_arch = "wasm32"))]
 mod clipboard;
 #[cfg(all(
@@ -69,6 +70,7 @@ mod cover;
 mod desktop_theme;
 #[cfg(feature = "_devtools")]
 mod devtools;
+mod driver;
 mod error;
 mod events;
 #[cfg(feature = "gpu")]
@@ -104,6 +106,8 @@ mod a11y_delivery;
 #[cfg_attr(target_os = "windows", allow(unsafe_code))]
 mod reduced_motion;
 mod renderer;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod web_appearance;
 #[cfg(target_arch = "wasm32")]
 mod web_clipboard;
 #[cfg(target_arch = "wasm32")]

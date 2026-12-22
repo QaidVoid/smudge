@@ -11,6 +11,9 @@ use smudge_core::geometry::{Color, Point, Size};
 use smudge_core::widget::panel;
 use smudge_core::window::WindowState as Geometry;
 
+use super::{WindowOptions, run_view, run_with};
+use crate::PlatformError;
+use crate::backend::winit::{restore_position, straight_rgba};
 #[cfg(all(
     unix,
     not(any(
@@ -21,12 +24,8 @@ use smudge_core::window::WindowState as Geometry;
         target_os = "macos"
     ))
 ))]
-use super::{FIRST_FRAME_HOLD, HoldDecision, hold_decision};
-use super::{
-    WaitDecision, WindowOptions, frame_flow, next_frame_at, observe_size, restore_position,
-    run_view, run_with, straight_rgba, wait_decision,
-};
-use crate::PlatformError;
+use crate::driver::{FIRST_FRAME_HOLD, HoldDecision, hold_decision};
+use crate::driver::{WaitDecision, frame_flow, next_frame_at, observe_size, wait_decision};
 use crate::present::Attempt;
 
 /// Returns options with an opaque clear color, so a test only has to change
@@ -77,7 +76,7 @@ fn portal_appearance_reaches_the_first_frame_and_clears_on_a_later_report() {
          @media (prefers-contrast: more) { :root { --border: #010203; } }",
     ));
     let accent = Color::rgb(34, 136, 0);
-    super::apply_appearance(
+    crate::driver::apply_appearance(
         &mut app,
         Appearance {
             scheme: Some(ColorScheme::Dark),
@@ -91,7 +90,7 @@ fn portal_appearance_reaches_the_first_frame_and_clears_on_a_later_report() {
         Color::rgb(1, 2, 3)
     );
 
-    super::apply_appearance(&mut app, Appearance::default());
+    crate::driver::apply_appearance(&mut app, Appearance::default());
     assert!(app.needs_frame());
     let light = Theme::light();
     assert_eq!(app.frame().clear_color, light.color(ColorToken::WINDOW));
@@ -386,8 +385,8 @@ fn scripted_feedback_pairs_attempts_and_ignores_the_bootstrap() {
 
     use smudge_core::app::{App, AppConfig, RepaintMode};
 
-    use super::FrameScript;
     use crate::PresentStats;
+    use crate::driver::FrameScript;
 
     let mut app = App::new(
         AppConfig {
@@ -456,8 +455,8 @@ fn scripted_feedback_pairs_attempts_and_ignores_the_bootstrap() {
     assert_eq!(script.begin(true, &mut app), None);
 }
 
-fn frame_feedback_test_script() -> super::FrameScript {
-    super::FrameScript {
+fn frame_feedback_test_script() -> crate::driver::FrameScript {
+    crate::driver::FrameScript {
         before: Box::new(|_, _| {}),
         after: Box::new(|_, _, _| std::ops::ControlFlow::Continue(())),
         next: 0,
@@ -467,7 +466,7 @@ fn frame_feedback_test_script() -> super::FrameScript {
 
 #[test]
 fn a_successful_script_present_keeps_the_existing_immediate_redraw_cadence() {
-    use super::request_immediate_redraw;
+    use crate::driver::request_immediate_redraw;
     let mut script = frame_feedback_test_script();
     assert!(request_immediate_redraw(true, true, None));
     assert!(!request_immediate_redraw(true, false, None));
@@ -479,7 +478,7 @@ fn a_successful_script_present_keeps_the_existing_immediate_redraw_cadence() {
 
 #[test]
 fn a_redraw_queued_behind_close_does_not_start_the_final_script_step() {
-    use super::script_redraw_allowed;
+    use crate::driver::script_redraw_allowed;
     use smudge_core::app::{App, AppConfig, RepaintMode};
 
     let mut app = App::new(
@@ -509,7 +508,7 @@ fn an_exiting_loop_rejects_a_queued_script_redraw_before_starting_it() {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use super::script_redraw_allowed;
+    use crate::driver::script_redraw_allowed;
     use smudge_core::app::{App, AppConfig, RepaintMode};
 
     let mut app = App::new(
@@ -529,7 +528,7 @@ fn an_exiting_loop_rejects_a_queued_script_redraw_before_starting_it() {
     let callbacks = Rc::new(Cell::new(0));
     let before_calls = callbacks.clone();
     let after_calls = callbacks.clone();
-    let mut script = super::FrameScript {
+    let mut script = crate::driver::FrameScript {
         before: Box::new(move |_, _| before_calls.set(before_calls.get() + 1)),
         after: Box::new(move |_, _, _| {
             after_calls.set(after_calls.get() + 1);
@@ -560,7 +559,7 @@ fn an_exiting_loop_rejects_a_queued_script_redraw_before_starting_it() {
 
 #[test]
 fn a_full_gpu_present_reports_surface_area_independent_of_damage() {
-    use super::PresentedFrame;
+    use crate::present::PresentedFrame;
     use crate::{PresentStats, PresentStatsHandle};
 
     let stats = PresentStats {
@@ -591,7 +590,8 @@ fn first_multi_region_coverage_is_counted_after_the_script_endpoint() {
     use smudge_core::app::FrameStats;
     use smudge_core::geometry::PixelRect;
 
-    use super::{FrameScript, PresentedFrame, observe_frame_attempt};
+    use crate::driver::{FrameScript, observe_frame_attempt};
+    use crate::present::PresentedFrame;
     use crate::{PresentStats, PresentStatsHandle, RasterCoverage};
 
     let counter = Rc::new(Cell::new(107u64));
@@ -655,7 +655,7 @@ fn first_multi_region_coverage_is_counted_after_the_script_endpoint() {
 struct Paced {
     app: smudge_core::app::App,
     frames: crate::present::CpuFrames,
-    pacing: super::Pacing,
+    pacing: crate::driver::Pacing,
     physical: PhysicalSize<u32>,
     scale: f32,
     buffer: Vec<u32>,
@@ -678,7 +678,7 @@ impl Paced {
         Paced {
             app: App::new(
                 AppConfig {
-                    viewport: super::logical_size(physical, 1.0),
+                    viewport: crate::driver::logical_size(physical, 1.0),
                     scale: 1.0,
                     clear_color: Color::WHITE.into(),
                     repaint: RepaintMode::Damage,
@@ -686,7 +686,7 @@ impl Paced {
                 build,
             ),
             frames: crate::present::CpuFrames::new(physical.width, physical.height, false),
-            pacing: super::Pacing {
+            pacing: crate::driver::Pacing {
                 drawable: physical.width > 0 && physical.height > 0,
                 frame_limit,
                 frames_presented: 0,
@@ -722,7 +722,7 @@ impl Paced {
             .expect("the buffer takes any size");
         if taken {
             self.app
-                .set_viewport(super::logical_size(physical, scale), scale);
+                .set_viewport(crate::driver::logical_size(physical, scale), scale);
             (self.physical, self.scale) = (physical, scale);
         }
         taken
@@ -839,7 +839,7 @@ fn an_app_that_keeps_itself_awake_is_paced_while_its_window_is_empty() {
         assert!(!window.redraw(), "nothing paces a frame that never shows");
         assert_eq!(
             window.pacing.next_frame,
-            Some(window.now + super::DEFAULT_PERIOD)
+            Some(window.now + crate::driver::DEFAULT_PERIOD)
         );
     }
     assert_eq!(ticks.get(), 4, "the app goes on while the window is empty");
@@ -879,7 +879,7 @@ fn a_surface_that_keeps_missing_is_asked_less_and_less_often() {
     window.answers = vec![Attempt::Missed; 20].into();
     assert!(!window.redraw());
     let slept: Vec<_> = (0..20).map(|_| window.retry()).collect();
-    assert_eq!(slept[0], super::DEFAULT_PERIOD);
+    assert_eq!(slept[0], crate::driver::DEFAULT_PERIOD);
     assert!(slept.is_sorted());
     assert!(slept[19] > Duration::from_secs(1) && slept[19] < Duration::from_secs(2));
     assert_eq!((window.attempts, window.submitted), (21, 1));
@@ -889,7 +889,7 @@ fn a_surface_that_keeps_missing_is_asked_less_and_less_often() {
     window.redraw();
     assert_eq!(
         window.retry(),
-        super::DEFAULT_PERIOD,
+        crate::driver::DEFAULT_PERIOD,
         "a present starts the waits over"
     );
 }
@@ -922,7 +922,7 @@ fn an_owed_frame_survives_later_frames_without_damage() {
     assert!(!window.redraw(), "a miss does not redraw at once");
     assert_eq!(
         window.pacing.next_frame,
-        Some(window.now + super::DEFAULT_PERIOD)
+        Some(window.now + crate::driver::DEFAULT_PERIOD)
     );
     window.redraw();
     extent.set(50.0);
@@ -978,7 +978,7 @@ fn a_covered_window_ticks_without_presenting_until_it_shows() {
             assert!(!window.redraw());
             assert_eq!(
                 window.pacing.next_frame,
-                Some(window.now + super::DEFAULT_PERIOD)
+                Some(window.now + crate::driver::DEFAULT_PERIOD)
             );
         }
         assert_eq!(ticks.get(), before + 3, "the app goes on");

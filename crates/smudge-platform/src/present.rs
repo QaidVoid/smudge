@@ -2,15 +2,20 @@
 //! of the surface a present has to carry.
 
 use std::cell::RefCell;
+use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::time::Duration;
 
 use smudge_core::app::FrameOutput;
 use smudge_core::geometry::PixelRect;
 use smudge_cpu::{CpuRenderer, XrgbRenderer};
+#[cfg(feature = "gpu")]
+use smudge_gpu::AdapterSummary;
 use web_time::Instant;
 
+use crate::backend::winit::CpuPresenter;
 use crate::cover::Cover;
+use crate::error::PlatformError;
 
 /// How many past frames the damage ring keeps.
 ///
@@ -849,6 +854,116 @@ pub(crate) fn missing_region(
         }
     }
     true
+}
+
+/// A frame that reached the window.
+#[derive(Clone, Copy)]
+pub(crate) struct PresentedFrame {
+    pub(crate) stats: PresentStats,
+    /// Which part of the surface the renderer drew for it.
+    pub(crate) coverage: RasterDraw,
+}
+
+#[cfg(any(feature = "gpu", test))]
+impl PresentedFrame {
+    pub(crate) fn full_surface_pixels(self) -> u64 {
+        u64::from(self.stats.surface_width) * u64::from(self.stats.surface_height)
+    }
+}
+
+/// The renderer and presentation path a window presents with.
+///
+/// Both paths are boxed: the wgpu handles of the GPU path and the renderer
+/// state of the CPU path dwarf a boxed pointer, and the enum only dispatches.
+pub(crate) enum Presenter {
+    /// The CPU renderer, presenting through the software surface.
+    Cpu(Box<CpuPresenter>),
+    /// The GPU renderer, presenting through a wgpu surface.
+    #[cfg(feature = "gpu")]
+    Gpu(Box<crate::gpu::GpuPath>),
+}
+
+impl Presenter {
+    /// Renders the frame and presents it, returning the statistics of a
+    /// presented frame.
+    ///
+    /// A frame that changed nothing while the app draws frames on its own is
+    /// skipped, and so is any frame of a surface without pixels. Only the GPU
+    /// renderer misses a frame, when its surface has no texture to give.
+    ///
+    /// `over` is a frame drawn over `frame`, the devtools overlay's, which
+    /// never reaches what the renderer keeps of `frame`. The CPU renderer
+    /// draws it apart, and the time that takes comes back beside the
+    /// statistics, which leave it out. The GPU renderer draws both in one
+    /// render, so there the raster time includes it and the time beside the
+    /// statistics is zero.
+    pub(crate) fn render_and_present(
+        &mut self,
+        frame: &FrameOutput<'_>,
+        over: Option<&FrameOutput<'_>>,
+        driven: bool,
+    ) -> Result<Attempt<(PresentedFrame, Duration)>, PlatformError> {
+        match self {
+            Presenter::Cpu(cpu) => Ok(cpu
+                .render_and_present(frame, over, driven)?
+                .map_or(Attempt::Skipped, Attempt::Presented)),
+            #[cfg(feature = "gpu")]
+            Presenter::Gpu(gpu) => Ok(match gpu.render_and_present(frame, over, driven)? {
+                Attempt::Presented((stats, overlay)) => Attempt::Presented((
+                    PresentedFrame {
+                        stats,
+                        coverage: RasterDraw::Full,
+                    },
+                    overlay,
+                )),
+                Attempt::Skipped => Attempt::Skipped,
+                Attempt::Missed => Attempt::Missed,
+                Attempt::Covered => Attempt::Covered,
+            }),
+        }
+    }
+
+    /// Returns how many pixels the renderer drew for `presented`, the last
+    /// frame, or `None` when that is unknown.
+    pub(crate) fn raster_pixels(&mut self, presented: PresentedFrame) -> Option<u64> {
+        match self {
+            Presenter::Cpu(cpu) => cpu.frames.raster_pixels(presented.coverage),
+            #[cfg(feature = "gpu")]
+            Presenter::Gpu(_) => Some(presented.full_surface_pixels()),
+        }
+    }
+
+    /// Prepares for a frame drawn over every frame from now on, or for none.
+    #[cfg(feature = "_devtools")]
+    pub(crate) fn set_overlay(&mut self, shown: bool) {
+        match self {
+            Presenter::Cpu(cpu) => cpu.frames.set_overlay(shown),
+            #[cfg(feature = "gpu")]
+            Presenter::Gpu(_) => {}
+        }
+    }
+
+    /// Takes the window's new extent.
+    pub(crate) fn resize(
+        &mut self,
+        width: NonZeroU32,
+        height: NonZeroU32,
+    ) -> Result<(), PlatformError> {
+        match self {
+            Presenter::Cpu(cpu) => cpu.resize(width, height),
+            #[cfg(feature = "gpu")]
+            Presenter::Gpu(gpu) => gpu.resize(width.get(), height.get()),
+        }
+    }
+
+    /// Returns the GPU adapter this presenter draws on, when it has one.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn adapter_summary(&self) -> Option<AdapterSummary> {
+        match self {
+            Presenter::Cpu(_) => None,
+            Presenter::Gpu(gpu) => Some(gpu.adapter_summary()),
+        }
+    }
 }
 
 #[cfg(test)]
