@@ -55,7 +55,7 @@
 
 ## Hot reload
 
-- **x86-64 Linux only.** `cargo smudge dev` patches a running app on x86-64 Linux. Elsewhere `cargo smudge new` and `cargo smudge init` work, and `dev` refuses.
+- **x86-64 Linux only.** `cargo smudge dev` patches a running app on x86-64 Linux. Elsewhere the other commands work, and `dev` refuses.
 - **The build directory must be the target directory.** A cargo configuration that moves the build directory away from the target directory, through `build.build-dir` or `CARGO_BUILD_BUILD_DIR`, keeps patches from finding the workspace's libraries.
 - **Statics of the patched app crate start fresh.** The patched code reaches a static of the app crate, `pub` or not, by a short distance from itself, and the patch is loaded too far from the running app to reach the app's copy, so a writable one starts over at its initial value in the patched code. `cargo smudge dev` names such statics once per session. Keep state that must survive a patch in the state passed to `run_view`, in signals, or in a `pub static` of a library crate: a patch shares those with the running app, as long as the static's type keeps its layout. An edited immutable static, such as a table or a string, shows its new value.
 - **Some library statics ask for a restart.** An edit of a library crate whose writable statics a patch cannot share, because they are private, their type changed, or the debug information does not describe them, asks for a restart.

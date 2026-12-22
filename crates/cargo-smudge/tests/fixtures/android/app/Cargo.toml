@@ -1,0 +1,13 @@
+[package]
+name = "hello-android"
+version = "1.2.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+smudge-android = { path = "../smudge-android" }
+
+[package.metadata.smudge.android]
+id = "dev.smudge.hello"
+label = "@Hello \"<world>\" & it's \\n"
+version-code = 7

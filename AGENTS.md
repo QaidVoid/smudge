@@ -42,6 +42,10 @@ Smudge is a native Rust GUI library. It has a retained widget tree, fine-grained
   - matches the version that our other dependencies already use when they share types (for example a font or GPU crate re-exported by another dependency).
 - Prefer re-exports from a dependency over adding the same crate separately, when the types must match.
 
+## Build tools
+
+The Android SDK, the NDK and a JDK are build tools, not dependencies. `cargo smudge` uses the ones installed on the machine, states the versions it was tested with, downloads nothing, and fails with the name of the missing tool. A new tool or a Java library needs the owner's approval, a license check and a pinned version.
+
 ## Code
 
 - Keep it simple. Do not add abstractions, generics, traits, feature flags or configuration for cases nothing uses yet. If a change seems to need that, stop and ask first.

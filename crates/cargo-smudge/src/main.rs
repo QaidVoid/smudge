@@ -1,16 +1,18 @@
 //! The `cargo smudge` subcommand: `new` and `init` make a Smudge app from
-//! the template, and `dev` builds, runs and hot-patches it.
+//! the template, `dev` builds, runs and hot-patches it, and `android build`
+//! packs it for Android.
 //!
 //! Behind `dev`, one executable plays three roles, chosen by how it is
 //! invoked. The driver runs cargo with this executable as the rustc
 //! wrapper and the linker, so one build produces the original binary and
 //! the records every later patch replays. See the `driver` module for the
-//! session, the `patch` module for one patch step and the `scaffold`
-//! module for `new` and `init`.
+//! session, the `patch` module for one patch step, the `scaffold` module
+//! for `new` and `init` and the `android` module for `android build`.
 
 #![allow(clippy::print_stdout)]
 // A dev tool reports its progress on stdout, like cargo itself.
 
+mod android;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod driver;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -53,6 +55,14 @@ fn main() -> ExitCode {
         }
         None => {}
     }
+    match android::parse(command) {
+        Some(Ok(options)) => return android::run(&options),
+        Some(Err(reason)) => {
+            eprintln!("cargo smudge: {reason}");
+            return usage();
+        }
+        None => {}
+    }
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     return linux_main(command);
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
@@ -79,13 +89,13 @@ fn linux_main(args: &[String]) -> ExitCode {
     }
 }
 
-/// The command elsewhere, where only `new` and `init` run: `dev` refuses,
-/// and names x86-64 Linux.
+/// The command elsewhere, where every other command runs and `dev`
+/// refuses, and names x86-64 Linux.
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 fn unsupported_main() -> ExitCode {
     eprintln!(
         "cargo smudge dev builds, runs and hot-patches Smudge apps on x86-64 \
-         Linux, which is the only platform it supports. The new and init \
+         Linux, which is the only platform it supports. The other \
          commands work everywhere."
     );
     ExitCode::FAILURE
@@ -129,7 +139,8 @@ fn usage() -> ExitCode {
         "usage: cargo smudge new PATH [--name NAME] [--vcs VCS] [--edition YEAR]\n       \
          cargo smudge init [PATH] [--name NAME] [--vcs VCS] [--edition YEAR]\n       \
          cargo smudge dev [--bin NAME | --example NAME] [-p NAME] \
-         [--features FEATURES] [--profile NAME]\n\
+         [--features FEATURES] [--profile NAME]\n       \
+         cargo smudge android build [-p NAME] [--release] [--target ABI]...\n\
          While dev runs, type `r` to restart the app and `q` to quit."
     );
     ExitCode::FAILURE

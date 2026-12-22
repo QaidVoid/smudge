@@ -1,0 +1,86 @@
+# On Android
+
+<p class="lead"><code>cargo smudge android build</code> packs an app into an APK with the tools of the Android SDK. There is no Gradle project, no Java file and no manifest to keep.</p>
+
+Android support is not finished. The command builds, packs and signs an app that depends on `smudge-android`, the crate that holds the activity, and that crate is not released yet. App bundles for Google Play, icons and permissions are not there either.
+
+## What you need
+
+| Tool | Version | Found through |
+|---|---|---|
+| Android SDK platform | 36 | `ANDROID_HOME`, or the place Android Studio installs the SDK to |
+| Android SDK build tools | 35 or later, tested with 36.1.0 | the same SDK, the newest one installed |
+| Android NDK | tested with 28.2.13676358 | `ANDROID_NDK_HOME`, or the newest one in the SDK |
+| JDK | 17 or later, tested with 21 and 25 | `JAVA_HOME`, or the `javac` on the `PATH` |
+
+Install the first three with the SDK's own manager, and the Rust targets with rustup:
+
+```sh
+sdkmanager "platforms;android-36" "build-tools;36.1.0" "ndk;28.2.13676358"
+rustup target add aarch64-linux-android x86_64-linux-android
+```
+
+The command downloads none of them. When one is missing, it names it and says how to install it. It is tested on Linux.
+
+## Set up the app
+
+Android loads an app as a library, while a desktop starts a binary. Keep the app in `src/lib.rs` and let both use its `main`:
+
+```rust
+use smudge::prelude::*;
+
+pub fn main() -> Result<(), PlatformError> {
+    run_view(
+        WindowOptions::new("My app", Size::new(320.0, 160.0)),
+        (),
+        |_| label("Hello").into_any(),
+    )
+}
+```
+
+The binary in `src/main.rs` only calls it, by the name of the package with underscores:
+
+```rust
+fn main() -> Result<(), smudge::prelude::PlatformError> {
+    my_app::main()
+}
+```
+
+`Cargo.toml` needs no `[lib]` section and no `crate-type`, because the command asks cargo for the kind of library Android loads. It needs one table, which says what the app is called:
+
+```toml
+[package.metadata.smudge.android]
+id = "com.example.myapp"
+label = "My app"
+```
+
+| Key | Meaning | Default |
+|---|---|---|
+| `id` | The application id, which names the app on a device and in a store. Two or more parts with a dot between them, of letters, digits and underscores, each starting with a letter. It cannot change once people have the app. | required |
+| `label` | The name people see. Any text. | the package's name |
+| `version` | The version people see. | the package's version |
+| `version-code` | A whole number that grows with every version you publish. | `1` |
+
+## Build an app
+
+```sh
+cargo smudge android build
+```
+
+This writes `target/android/debug/my-app.apk` for `arm64-v8a`, the architecture of phones. Install it with `adb install -r`. When a step fails, the command shows the message of the tool that failed, and the APK of the last good build stays as it was.
+
+| Option | Effect |
+|---|---|
+| `-p NAME` | Builds the package `NAME` of the workspace, instead of the one of the current directory. |
+| `--release` | Builds with the release profile, into `target/android/release`. A debug build can be debugged on the device, and a release build cannot. |
+| `--target ABI` | Builds for `arm64-v8a` or `x86_64`, the architecture of most emulators. Give it twice for an APK that holds both. |
+
+The APK runs on Android 10 and later. The library in it carries no symbols. The one cargo built keeps them, below `target/android/build`. Both are aligned for devices with 16 KB memory pages. Every app has a build folder of its own there, so two apps in one workspace compile their dependencies once each.
+
+The APK holds only the app's own library. When that needs another one that Android does not have, the build stops and names it. The usual one is `libc++_shared.so`, which C++ code brings in. Link it into the app instead. Set `CXXSTDLIB=c++_static` for the build, which crates that use `cc` follow, and link its second part from the app's build script with `println!("cargo:rustc-link-lib=c++abi");`.
+
+A small release build wants link-time optimization, which the app's `Cargo.toml` turns on as [Shipping a small binary](/guide/small-binary) describes.
+
+## The debug key
+
+Android installs only signed apps, so the first build makes a key and later builds use it again. It lies in `cargo-smudge/debug.keystore` in your data directory, which is `~/.local/share` on Linux, and only you can read it. Debug and release builds are both signed with it, so both install, but Google Play does not accept them. A device refuses an update signed with another key. Uninstall the app first if you removed the key or build on another machine.

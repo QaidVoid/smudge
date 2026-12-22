@@ -6,6 +6,8 @@
 #[rustfmt::skip]
 mod accessibility;
 #[rustfmt::skip]
+mod android;
+#[rustfmt::skip]
 mod concepts;
 #[rustfmt::skip]
 mod data_views;

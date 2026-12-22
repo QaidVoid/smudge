@@ -15,7 +15,7 @@
 | [`smudge-gpu`](https://crates.io/crates/smudge-gpu) | The GPU renderer. | [docs.rs](https://docs.rs/smudge-gpu) |
 | [`smudge-platform`](https://crates.io/crates/smudge-platform) | Windows, input, presentation, renderer choice, and the web build. | [docs.rs](https://docs.rs/smudge-platform) |
 | [`smudge-a11y`](https://crates.io/crates/smudge-a11y) | The bridge from the widget tree's semantics to the platform accessibility APIs. | [docs.rs](https://docs.rs/smudge-a11y) |
-| [`cargo-smudge`](https://crates.io/crates/cargo-smudge) | The `cargo smudge` subcommand: `new` and `init` make an app from the template, and `dev` builds, runs and hot-patches it. | [docs.rs](https://docs.rs/cargo-smudge) |
+| [`cargo-smudge`](https://crates.io/crates/cargo-smudge) | The `cargo smudge` subcommand: `new` and `init` make an app from the template, `dev` builds, runs and hot-patches it, and `android build` packs it for Android. | [docs.rs](https://docs.rs/cargo-smudge) |
 
 Add [`smudge-test`](https://crates.io/crates/smudge-test) as a development dependency to drive and render your app without a window using [`Harness`](https://docs.rs/smudge-test/latest/smudge_test/struct.Harness.html). Use the same release as `smudge`.
 
@@ -28,6 +28,7 @@ The repository also holds two unpublished crates: `smudge-bench` runs benchmarks
 | `cargo smudge new PATH` | Makes a package at `PATH` with `cargo new --bin`, adds `smudge` at the version of this `cargo-smudge`, pinned exactly, declares a `hot-reload` feature, and writes the counter template to `src/main.rs`. Takes `--name`, `--vcs` and `--edition`, which it passes to cargo. Works on every platform. |
 | `cargo smudge init [PATH]` | The same in an existing directory, the current one by default, with `cargo init --bin`. Refuses where a `Cargo.toml`, a `src/main.rs` or a `main.rs` already exists. |
 | `cargo smudge dev` | Builds the app, starts it and patches it on every save, as [Hot reload](/guide/hot-reload) describes. Turns on the package's own `hot-reload` feature when it declares one. Takes `--bin`, `--example`, `-p`, `--features` and `--profile`. Runs on x86-64 Linux. |
+| `cargo smudge android build` | Builds the app for Android and packs it into a signed APK, as [On Android](/guide/android) describes. Takes `-p`, `--release` and `--target`, which is `arm64-v8a` or `x86_64`. |
 
 ## How they fit
 

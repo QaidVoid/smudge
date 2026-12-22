@@ -24,6 +24,11 @@ const PAGES: &[(&str, &str, &str)] = &[
         include_str!("accessibility.rs"),
     ),
     (
+        "docs/guide/android.md",
+        include_str!("../../../guide/android.md"),
+        include_str!("android.rs"),
+    ),
+    (
         "docs/guide/concepts.md",
         include_str!("../../../guide/concepts.md"),
         include_str!("concepts.rs"),
