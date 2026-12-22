@@ -469,6 +469,105 @@ fn reads_the_declarations_an_indent_carries() {
 }
 
 #[test]
+fn tells_a_declaring_run_from_one_cargo_tracks_the_package_for() {
+    for text in [
+        "cargo:rerun-if-changed=a.txt\n",
+        "  cargo::rerun-if-changed=assets\n",
+        "cargo:rerun-if-env-changed=LABEL\n",
+        "chatter\ncargo::rerun-if-env-changed=LABEL\n",
+    ] {
+        assert!(declares_inputs(text), "{text:?} declares inputs");
+    }
+    for text in [
+        "",
+        "cargo:rustc-env=LABEL=a\n",
+        "rerun-if-changed=a.txt\n",
+        "cargo:warning=cargo:rerun-if-changed=a.txt\n",
+    ] {
+        assert!(!declares_inputs(text), "{text:?} declares nothing");
+    }
+}
+
+#[test]
+fn tracks_the_files_cargo_lists_for_a_package() {
+    let base = std::env::temp_dir().join("smudge-package-inputs");
+    let _ = std::fs::remove_dir_all(&base);
+    let package = base.join("ui");
+    let target = package.join("out");
+    let write = |file: &str, text: &str| {
+        let path = package.join(file);
+        std::fs::create_dir_all(path.parent().expect("a file has a directory")).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let manifest = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n");
+    write(
+        "Cargo.toml",
+        &format!("{}[workspace]\nexclude = [\"nested\"]\n", manifest("ui")),
+    );
+    write("src/lib.rs", "");
+    write("src/template.rs", "");
+    write("label.txt", "one");
+    write("nested/Cargo.toml", &manifest("nested"));
+    write("nested/src/lib.rs", "");
+    write("out/artifact", "");
+    std::fs::create_dir_all(package.join("assets")).unwrap();
+    let watch = [package.join("src")];
+    let patched = |path: &Path| is_patched_source(&watch, &[], path);
+    let compiled = |path: &Path| path == package.join("src/lib.rs");
+    let observe =
+        |ran| PackageInputs::observe(package.clone(), String::from("ui"), ran, &target, &compiled);
+    let names = |reason: Option<String>, file: &str| {
+        let named = package.join(file).display().to_string();
+        assert!(
+            reason
+                .as_ref()
+                .is_some_and(|reason| reason.contains(&named)),
+            "{file} did not refuse the patch: {reason:?}"
+        );
+    };
+
+    let mut inputs = observe(SystemTime::now());
+    write("src/lib.rs", "pub fn edited() {}");
+    write("src/joined.rs", "");
+    write("nested/label.txt", "");
+    write("out/deep/artifact", "");
+    std::fs::write(base.join("beside.txt"), "").unwrap();
+    assert_eq!(inputs.moved(&target, &patched), None);
+    std::thread::sleep(Duration::from_millis(20));
+    write("label.txt", "two");
+    names(inputs.moved(&target, &patched), "label.txt");
+
+    let mut inputs = observe(SystemTime::now());
+    write("assets/label.txt", "one");
+    names(inputs.moved(&target, &patched), "assets/label.txt");
+    names(inputs.moved(&target, &patched), "assets/label.txt");
+
+    let mut inputs = observe(SystemTime::now());
+    write("src/template.rs", "fn read_by_the_script() {}");
+    names(inputs.moved(&target, &patched), "src/template.rs");
+
+    let mut inputs = observe(SystemTime::now());
+    std::fs::remove_file(package.join("label.txt")).unwrap();
+    names(inputs.moved(&target, &patched), "label.txt");
+
+    write("out/run/invoked.timestamp", "");
+    std::thread::sleep(Duration::from_millis(20));
+    write("assets/label.txt", "two");
+    std::thread::sleep(Duration::from_millis(20));
+    write("out/run/stdout", "");
+    let ran = run_started(&target.join("run/stdout")).expect("the run left its stamp");
+    names(observe(ran).moved(&target, &patched), "assets/label.txt");
+
+    std::fs::write(package.join("Cargo.toml"), "[package\n").unwrap();
+    let unlisted = observe(SystemTime::now()).moved(&target, &patched);
+    assert!(
+        unlisted.is_some_and(|reason| reason.contains("unknown")),
+        "a package cargo cannot list let a patch through"
+    );
+    std::fs::remove_dir_all(&base).expect("the scratch could not go");
+}
+
+#[test]
 fn reads_the_keys_quotes_name() {
     // A quoted key names the same key as the bare one, and a dot
     // inside the quotes does not split.

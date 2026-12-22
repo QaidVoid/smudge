@@ -168,6 +168,8 @@ struct CrateRecord {
 struct ScriptGuard {
     /// The script's package directory.
     package: PathBuf,
+    /// The package's name, as cargo selects it.
+    name: String,
     /// The crate names the script's run reads, which a replay of one of
     /// them would leave the generated files old for.
     reads: Vec<String>,
@@ -184,6 +186,10 @@ struct ScriptGuard {
     /// group with when its reading began, until the session's baseline
     /// takes them.
     read_from: Vec<(u128, Vec<PathBuf>)>,
+    /// When the last run that declared no inputs started, which cargo reruns
+    /// over every file of the package, and none when every run declared
+    /// some.
+    undeclared: Option<SystemTime>,
     /// The build request the recording names, which tells the scripts
     /// one request's build ran from the ones other requests' feature
     /// selections left behind.
@@ -191,6 +197,24 @@ struct ScriptGuard {
     /// Whether the recording predates this request's marker, which a
     /// recording without a request stamp falls back to.
     fresh: bool,
+}
+
+/// The files cargo reruns a package's build script over when a run of it
+/// declared no inputs: every file cargo lists for the package. The Rust
+/// sources the build compiled stay out, and so do the ones that join the
+/// watched sources later, since counting them would refuse every edit of
+/// the package.
+struct PackageInputs {
+    /// The package's directory.
+    package: PathBuf,
+    /// The package's name, as cargo selects it.
+    name: String,
+    /// Each file with the state the script's last run saw it in, or none
+    /// when cargo could not list them.
+    files: Option<BTreeMap<PathBuf, u128>>,
+    /// The package's directories with their states, one of which moves
+    /// when a file joins the package.
+    dirs: BTreeMap<PathBuf, u128>,
 }
 
 /// One session: one fat build, one app, one connection.
@@ -237,6 +261,9 @@ struct Session {
     /// The build scripts of the packages this build compiled, which a
     /// patch can never rerun.
     build_scripts: Vec<ScriptGuard>,
+    /// The tracked files of the packages whose build scripts declared no
+    /// inputs, which every patch is checked against.
+    package_inputs: Vec<PackageInputs>,
     /// The directories whose `.rs` files are watched: the app crate's and
     /// every recorded workspace crate's.
     watch: Vec<PathBuf>,
@@ -823,16 +850,22 @@ fn bootstrap(
                     script_declared_inputs(&script.record, &package, None, active_build.as_deref())
                 }
             };
-            let ran = declared.2.unwrap_or_default();
-            read_from.push((ran, declared.0.clone()));
-            inputs.extend(declared.0);
+            let ran = declared.ran.unwrap_or_default();
+            read_from.push((ran, declared.files.clone()));
+            inputs.extend(declared.files);
+            let name = match script.record.env.get("CARGO_PKG_NAME") {
+                Some(name) => name.clone(),
+                None => package.file_name()?.to_string_lossy().into_owned(),
+            };
             Some(ScriptGuard {
                 package,
+                name,
                 reads: reads.into_iter().collect(),
                 inputs,
-                dirs: declared.1,
+                dirs: declared.dirs,
                 ran,
                 read_from,
+                undeclared: declared.undeclared,
                 request: script.record.request.clone(),
                 fresh,
             })
@@ -1048,6 +1081,29 @@ fn bootstrap(
             (dir, contents)
         })
         .collect();
+    let mut undeclared: BTreeMap<(PathBuf, String), SystemTime> = BTreeMap::new();
+    for script in &build_scripts {
+        if let Some(ran) = script.undeclared {
+            let last = undeclared
+                .entry((script.package.clone(), script.name.clone()))
+                .or_insert(ran);
+            *last = ran.max(*last);
+        }
+    }
+    let compiled: std::collections::BTreeSet<PathBuf> = sources
+        .iter()
+        .filter(|source| source.extension().is_some_and(|ext| ext == "rs"))
+        .filter_map(|source| source.canonicalize().ok())
+        .collect();
+    let package_inputs = undeclared
+        .into_iter()
+        .map(|((package, name), ran)| {
+            PackageInputs::observe(package, name, ran, &target, &|path| {
+                path.canonicalize()
+                    .is_ok_and(|path| compiled.contains(&path))
+            })
+        })
+        .collect();
     let script_inputs_present = build_scripts
         .iter()
         .flat_map(|script| script.inputs.iter().chain(script.dirs.iter()).cloned())
@@ -1180,6 +1236,7 @@ fn bootstrap(
         script_inputs_present,
         watched_present,
         build_scripts,
+        package_inputs,
         watch,
         watch_files,
         source_times,
@@ -2797,6 +2854,16 @@ fn apply_patch(session: &mut Session, changed: &[String], saved: &[(SystemTime, 
         println!("patch {generation}: not sent; {reason}");
         return;
     }
+    let target = session.dir.parent().unwrap_or(&session.dir);
+    let moved = session.package_inputs.iter_mut().find_map(|inputs| {
+        inputs.moved(target, &|path| {
+            is_patched_source(&session.watch, &session.watch_files, path)
+        })
+    });
+    if let Some(reason) = moved {
+        println!("patch {generation}: not sent; {reason}");
+        return;
+    }
     let mut plan = Plan {
         chain: &steps,
         dir: &session.dir,
@@ -3398,11 +3465,13 @@ fn script_input_saved(scripts: &[ScriptGuard], saved: &[(SystemTime, PathBuf)]) 
 /// from the run outputs the target's build directory holds for the
 /// script's package. Cargo reruns the script when any of them
 /// moves, and the expansion it baked from them is compile-time content
-/// a patch cannot regenerate. Answers two lists, the files and the
+/// a patch cannot regenerate. Answers the files apart from the
 /// directories, since a directory's content a single watched path
 /// cannot follow, with the end of the last run they come from, which
 /// cargo leaves as the change time of its output. What the runs wrote into
-/// their own inputs is older than that.
+/// their own inputs is older than that. It also answers whether a run
+/// declared nothing at all, which a run that left no output behind counts
+/// as.
 fn script_declared_inputs(
     record: &Recorded,
     package: &Path,
@@ -3415,8 +3484,12 @@ fn script_declared_inputs(
     // package the app's units consume. Each run declares its own inputs,
     // so every output in the window joins the guard, and the newest one
     // alone answers when the window catches nothing.
+    let unknown = Declared {
+        undeclared: Some(SystemTime::now()),
+        ..Declared::default()
+    };
     let Some(runs) = runs_of(record) else {
-        return (Vec::new(), Vec::new(), None);
+        return unknown;
     };
     let mut trees = vec![runs.build.clone()];
     if let Some(active) = active_build
@@ -3440,16 +3513,24 @@ fn script_declared_inputs(
             newest = Some((modified, output));
         }
     }
-    let outputs: Vec<PathBuf> = if windowed.is_empty() {
-        newest.into_iter().map(|(_, output)| output).collect()
+    let outputs = if windowed.is_empty() {
+        newest.into_iter().collect()
     } else {
-        windowed.into_iter().map(|(_, output)| output).collect()
+        windowed
     };
+    if outputs.is_empty() {
+        return unknown;
+    }
     let mut files = std::collections::BTreeSet::new();
     let mut dirs = std::collections::BTreeSet::new();
-    let ran = outputs.iter().filter_map(|output| changed_at(output)).max();
-    for output in outputs {
+    let ran = outputs
+        .iter()
+        .filter_map(|(_, output)| changed_at(output))
+        .max();
+    let mut undeclared = None;
+    for (modified, output) in outputs {
         let Ok(bytes) = std::fs::read(&output) else {
+            undeclared = unknown.undeclared;
             continue;
         };
         // The run's own chatter may carry bytes no encoding names, which
@@ -3459,8 +3540,39 @@ fn script_declared_inputs(
         let (output_files, output_dirs) = declared_inputs_of(&text, package);
         files.extend(output_files);
         dirs.extend(output_dirs);
+        if !declares_inputs(&text) {
+            undeclared = undeclared.max(Some(run_started(&output).unwrap_or(modified)));
+        }
     }
-    (files.into_iter().collect(), dirs.into_iter().collect(), ran)
+    Declared {
+        files: files.into_iter().collect(),
+        dirs: dirs.into_iter().collect(),
+        ran,
+        undeclared,
+    }
+}
+
+/// When the run that left `output` started, from the stamp cargo writes
+/// beside it before the script runs.
+fn run_started(output: &Path) -> Option<SystemTime> {
+    std::fs::metadata(output.with_file_name("invoked.timestamp"))
+        .and_then(|stamp| stamp.modified())
+        .ok()
+}
+
+/// Whether one run's output declares when cargo reruns the script, by a
+/// path or by an environment variable. Either kind replaces cargo's
+/// default of tracking the whole package.
+fn declares_inputs(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.trim();
+        line.strip_prefix("cargo::")
+            .or_else(|| line.strip_prefix("cargo:"))
+            .and_then(|directive| directive.split_once('='))
+            .is_some_and(|(key, value)| {
+                matches!(key, "rerun-if-changed" | "rerun-if-env-changed") && !value.is_empty()
+            })
+    })
 }
 
 /// The inputs one run's output declares: every `rerun-if-changed`
@@ -3497,9 +3609,18 @@ fn declared_inputs_of(text: &str, package: &Path) -> (Vec<PathBuf>, Vec<PathBuf>
     (files, dirs)
 }
 
-/// The files and the directories a script's runs declared, and when the
-/// last of those runs ended, in nanoseconds since the epoch.
-type Declared = (Vec<PathBuf>, Vec<PathBuf>, Option<u128>);
+/// What a script's runs declared.
+#[derive(Clone, Default)]
+struct Declared {
+    /// The files.
+    files: Vec<PathBuf>,
+    /// The directories.
+    dirs: Vec<PathBuf>,
+    /// When the last of those runs ended, in nanoseconds since the epoch.
+    ran: Option<u128>,
+    /// When the last run that declared nothing started.
+    undeclared: Option<SystemTime>,
+}
 
 /// Where the runs of one package's script keep their outputs.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -3605,6 +3726,155 @@ fn entry_nanos(path: &Path) -> Option<u128> {
         }
     }
     Some(u128::from(fold as u64))
+}
+
+impl PackageInputs {
+    /// The inputs of the package as they stand after the build. A file
+    /// written since the script's run started at `ran` counts as moved
+    /// already, since the run may have read what it held before. `compiled`
+    /// tells the sources that stay out.
+    fn observe(
+        package: PathBuf,
+        name: String,
+        ran: SystemTime,
+        target: &Path,
+        compiled: &dyn Fn(&Path) -> bool,
+    ) -> Self {
+        let now = SystemTime::now();
+        let dirs = package_dirs(&package, target);
+        let files = package_files(&package, &name, target, compiled).map(|files| {
+            files
+                .into_iter()
+                .filter_map(|path| {
+                    let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
+                    let state = if modified > ran && modified <= now {
+                        u128::MAX
+                    } else {
+                        entry_nanos(&path)?
+                    };
+                    Some((path, state))
+                })
+                .collect()
+        });
+        PackageInputs {
+            package,
+            name,
+            files,
+            dirs,
+        }
+    }
+
+    /// Why a patch could show what the script made from a file that has
+    /// changed, gone or joined since its run, or none when every file
+    /// stands. A file that joined is remembered, so the answer holds for
+    /// the rest of the session. Cargo lists the package again only once a
+    /// directory moved.
+    fn moved(&mut self, target: &Path, patched: &dyn Fn(&Path) -> bool) -> Option<String> {
+        let name = &self.name;
+        let unlisted = || {
+            format!(
+                "the build script of {name} declares no inputs and cargo did not \
+                 list the package's files, so whether the script must rerun is \
+                 unknown; restart the session"
+            )
+        };
+        let Some(files) = &mut self.files else {
+            return Some(unlisted());
+        };
+        let stands = |(path, then): (&PathBuf, &u128)| entry_nanos(path) == Some(*then);
+        let mut moved = files
+            .iter()
+            .find(|file| !stands(*file))
+            .map(|(path, _)| path.clone());
+        if moved.is_none() && !self.dirs.iter().all(stands) {
+            let dirs = package_dirs(&self.package, target);
+            let Some(now) = package_files(&self.package, name, target, patched) else {
+                return Some(unlisted());
+            };
+            moved = now.into_iter().find(|path| !files.contains_key(path));
+            if let Some(path) = &moved {
+                files.insert(path.clone(), u128::MAX);
+            }
+            self.dirs = dirs;
+        }
+        moved.map(|path| {
+            format!(
+                "the build script of {name} declares no inputs, so cargo reruns it \
+                 when {} changes, which a patch cannot do; restart the session, and \
+                 have the script name its inputs with cargo:rerun-if-changed to \
+                 patch past other files",
+                path.display()
+            )
+        })
+    }
+}
+
+/// Whether `path` is a Rust source the session patches, by the directories
+/// and the files it watches.
+fn is_patched_source(watch: &[PathBuf], watch_files: &[PathBuf], path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "rs")
+        && (watch.iter().any(|dir| path.starts_with(dir))
+            || watch_files.iter().any(|file| file == path))
+}
+
+/// The files that stand among the ones cargo lists for the package `name`
+/// in `package`, which are the ones its fingerprint of the package reads,
+/// without the build's own output in `target` and the sources `left_out`
+/// tells. Answers none when cargo cannot list them.
+fn package_files(
+    package: &Path,
+    name: &str,
+    target: &Path,
+    left_out: &dyn Fn(&Path) -> bool,
+) -> Option<Vec<PathBuf>> {
+    let output = Command::new("cargo")
+        .current_dir(package)
+        .args(["package", "--list", "--allow-dirty", "-p", name])
+        .env("CARGO_TARGET_DIR", target)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    let files = String::from_utf8(output.stdout).ok()?;
+    Some(
+        files
+            .lines()
+            .map(|file| package.join(file))
+            .filter(|path| !path.starts_with(target) && !left_out(path) && path.exists())
+            .collect(),
+    )
+}
+
+/// The state of every directory of `package`, apart from the packages
+/// nested in it, the build's output and what a version control tool keeps.
+fn package_dirs(package: &Path, target: &Path) -> BTreeMap<PathBuf, u128> {
+    let mut dirs = BTreeMap::new();
+    let mut seen: std::collections::BTreeSet<_> = dir_identity(target).into_iter().collect();
+    let mut stack = vec![package.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        if !dir_identity(&dir).is_some_and(|id| seen.insert(id)) {
+            continue;
+        }
+        let Some(state) = entry_nanos(&dir) else {
+            continue;
+        };
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let output_beside_manifest = name == "target" && dir == package;
+            if entry.file_type().is_ok_and(|kind| kind.is_file())
+                || output_beside_manifest
+                || name == ".git"
+                || name == ".jj"
+                || !path.is_dir()
+                || path.join("Cargo.toml").exists()
+            {
+                continue;
+            }
+            stack.push(path);
+        }
+        dirs.insert(dir, state);
+    }
+    dirs
 }
 
 /// Marks the session's guards stale when a script input moved without a

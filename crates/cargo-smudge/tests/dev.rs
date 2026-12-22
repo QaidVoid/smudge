@@ -4984,6 +4984,116 @@ fn watches_an_input_the_script_reads_at_run_time() {
 }
 
 #[test]
+fn refuses_a_value_a_script_without_declared_inputs_made_from_a_changed_file() {
+    require_linker();
+    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let ws = fixture_workspace("ws-undeclared");
+    let app = ws.join("app");
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    fs::create_dir_all(&target).expect("the shared target could not be made");
+    fs::write(ws.join("ui").join("label.txt"), "file-1").expect("the label could not be written");
+    fs::write(
+        ws.join("ui").join("build.rs"),
+        "//! The emitter of the label the library reads.\n\n\
+         fn main() {\n    \
+         let label = std::fs::read_to_string(\"label.txt\").expect(\"the input is readable\");\n    \
+         println!(\"cargo:rustc-env=UI_LABEL={}\", label.trim());\n    \
+         let mut runs = std::fs::OpenOptions::new().create(true).append(true)\n        \
+         .open(\"../script-runs\").expect(\"the count is writable\");\n    \
+         std::io::Write::write_all(&mut runs, b\"run\\n\").expect(\"the count is writable\");\n}\n",
+    )
+    .expect("ui's build script could not be written");
+    edit_in(
+        &ws,
+        "ui/src/lib.rs",
+        &[("    \"ui-1\"", "    concat!(env!(\"UI_LABEL\"), \"/a\")")],
+    );
+    let runs = || {
+        fs::read_to_string(ws.join("script-runs"))
+            .expect("the script ran")
+            .lines()
+            .count()
+    };
+    let mut session = Session::start(&app, &target);
+    session.wait("app running as pid", 1, FAT_TIMEOUT);
+    session.quit();
+    let built = runs();
+    let mut session = Session::start(&app, &target);
+    session.wait("app running as pid", 1, FAT_TIMEOUT);
+    assert_eq!(runs(), built, "the second build ran the script again");
+    fs::write(ws.join("app").join("notes.txt"), "notes").expect("the notes could not be written");
+    edit_in(&ws, "ui/src/lib.rs", &[("\"/a\"", "\"/b\"")]);
+    session.wait("patch 1: applied", 1, STEP_TIMEOUT);
+    session.wait("fixture ui=file-1/b", 1, STEP_TIMEOUT);
+    fs::write(ws.join("ui").join("joined.txt"), "").expect("the file could not be written");
+    for (patch, from, to) in [(2, "\"/b\"", "\"/c\""), (3, "\"/c\"", "\"/d\"")] {
+        edit_in(&ws, "ui/src/lib.rs", &[(from, to)]);
+        let out = session.wait(&format!("patch {patch}: "), 1, STEP_TIMEOUT);
+        assert!(
+            out.contains(&format!(
+                "patch {patch}: not sent; the build script of ui declares no inputs"
+            )) && out.contains("joined.txt"),
+            "the added file did not refuse patch {patch}:\n{out}"
+        );
+    }
+    session.restart();
+    session.wait("app running as pid", 2, FAT_TIMEOUT);
+    assert!(runs() > built, "the restart did not run the script");
+    edit_in(&ws, "ui/label.txt", &[("file-1", "file-2")]);
+    edit_in(&ws, "ui/src/lib.rs", &[("\"/d\"", "\"/e\"")]);
+    let out = session.wait("not sent", 3, STEP_TIMEOUT);
+    assert!(
+        out.contains("label.txt"),
+        "the changed file did not refuse the patch:\n{out}"
+    );
+    session.restart();
+    session.wait("app running as pid", 3, FAT_TIMEOUT);
+    edit_in(&ws, "ui/src/lib.rs", &[("\"/e\"", "\"/f\"")]);
+    session.wait("fixture ui=file-2/f", 1, STEP_TIMEOUT);
+    assert_eq!(
+        session.output().matches("fixture ui=file-1").count(),
+        1,
+        "a patch showed the old label:\n{}",
+        session.output()
+    );
+    session.quit();
+}
+
+#[test]
+fn patches_past_a_file_a_script_with_declared_inputs_leaves_out() {
+    require_linker();
+    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let ws = fixture_workspace("ws-leftout");
+    let app = ws.join("app");
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    fs::create_dir_all(&target).expect("the shared target could not be made");
+    fs::write(ws.join("ui").join("label.txt"), "file-1").expect("the label could not be written");
+    fs::write(ws.join("ui").join("notes.txt"), "one").expect("the notes could not be written");
+    fs::write(
+        ws.join("ui").join("build.rs"),
+        "//! The emitter of the label the library reads.\n\n\
+         fn main() {\n    \
+         println!(\"cargo:rerun-if-changed=label.txt\");\n    \
+         let label = std::fs::read_to_string(\"label.txt\").expect(\"the input is readable\");\n    \
+         println!(\"cargo:rustc-env=UI_LABEL={}\", label.trim());\n}\n",
+    )
+    .expect("ui's build script could not be written");
+    edit_in(
+        &ws,
+        "ui/src/lib.rs",
+        &[("    \"ui-1\"", "    concat!(env!(\"UI_LABEL\"), \"/a\")")],
+    );
+    let mut session = Session::start(&app, &target);
+    session.wait("app running as pid", 1, FAT_TIMEOUT);
+    edit_in(&ws, "ui/notes.txt", &[("one", "two")]);
+    fs::write(ws.join("ui").join("more.txt"), "").expect("the file could not be written");
+    edit_in(&ws, "ui/src/lib.rs", &[("\"/a\"", "\"/b\"")]);
+    session.wait("patch 1: applied", 1, STEP_TIMEOUT);
+    session.wait("fixture ui=file-1/b", 1, STEP_TIMEOUT);
+    session.quit();
+}
+
+#[test]
 fn guards_a_script_input_beside_a_recording_of_the_other_build_layout() {
     require_linker();
     let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
