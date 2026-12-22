@@ -16,14 +16,20 @@
 //!
 //! [`XrgbRenderer`] draws the same pixels straight into a window buffer of
 //! `0x00RRGGBB` words instead, so a window needs no second copy of the frame.
+//! On native targets, `PixelRenderer` draws into pixels of the caller's own
+//! layout and channel order.
 
 #![forbid(unsafe_code)]
 
 mod color_glyph;
 mod draw;
 mod glyph_cache;
+#[cfg(not(target_family = "wasm"))]
+mod pixels;
 mod renderer;
 mod xrgb;
 
+#[cfg(not(target_family = "wasm"))]
+pub use pixels::{ChannelOrder, PixelRenderer, PixelsError};
 pub use renderer::CpuRenderer;
 pub use xrgb::XrgbRenderer;

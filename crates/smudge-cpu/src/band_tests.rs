@@ -7,7 +7,7 @@ use smudge_core::paint::External;
 use smudge_core::path::{Path, PathPaint};
 
 use super::*;
-use crate::renderer::{Format, Painter};
+use crate::renderer::{Extent, Format, Painter};
 
 const WIDTH: u32 = 1024;
 const HEIGHT: u32 = 640;
@@ -477,8 +477,7 @@ fn a_path_repaints_the_same_bytes_from_partial_damage_and_bands() {
         let frame = frame(&list, &externals, &parts, 1.0);
         Painter::new().paint(
             bytemuck::cast_slice_mut(&mut words),
-            WIDTH,
-            HEIGHT,
+            Extent::packed(WIDTH, HEIGHT),
             &frame,
             Format::Xrgb,
             Some(workers),

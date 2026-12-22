@@ -4,7 +4,7 @@
 use smudge_core::app::FrameOutput;
 use smudge_core::geometry::PixelRect;
 
-use crate::renderer::{Format, Painter};
+use crate::renderer::{Extent, Format, Painter};
 
 /// A renderer that draws the damaged rectangles of each frame straight into a
 /// buffer the caller owns, one `u32` per pixel in the `0x00RRGGBB` format
@@ -116,8 +116,13 @@ impl XrgbRenderer {
             "the buffer must hold one entry per pixel of the {width}x{height} surface"
         );
         let pixels: &mut [u8] = bytemuck::cast_slice_mut(buffer);
-        self.painter
-            .paint(pixels, width, height, frame, Format::Xrgb, None);
+        self.painter.paint(
+            pixels,
+            Extent::packed(width, height),
+            frame,
+            Format::Xrgb,
+            None,
+        );
     }
 }
 
@@ -142,4 +147,4 @@ pub(crate) fn to_xrgb(pixels: &mut [u8], width: u32, rect: PixelRect) {
 
 #[cfg(test)]
 #[path = "xrgb_tests.rs"]
-mod tests;
+pub(crate) mod tests;

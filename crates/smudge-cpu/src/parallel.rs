@@ -88,11 +88,17 @@ impl Bands {
         })
     }
 
-    /// Lends the pixel slice of `band`, consuming the skipped rows and the band.
-    fn take<'a>(remaining: &mut &'a mut [u8], from: &mut u32, band: PixelRect) -> &'a mut [u8] {
-        let stride = band.width as usize * 4;
+    /// Lends the pixel slice of `band`, consuming the skipped rows and the
+    /// band. The last row of the surface can end without its padding.
+    fn take<'a>(
+        remaining: &mut &'a mut [u8],
+        from: &mut u32,
+        band: PixelRect,
+        row: u32,
+    ) -> &'a mut [u8] {
+        let stride = row as usize * 4;
         let start = (band.y - *from) as usize * stride;
-        let end = start + band.height as usize * stride;
+        let end = (start + band.height as usize * stride).min(remaining.len());
         let (used, rest) = std::mem::take(remaining).split_at_mut(end);
         *remaining = rest;
         *from = band.y + band.height;
@@ -102,6 +108,7 @@ impl Bands {
 
 /// Only the read-only, thread-safe parts of a frame reach a worker.
 struct RasterJob<'a> {
+    row: u32,
     surface: Surface,
     items: &'a [DisplayItem],
     plan: &'a RasterPlan,
@@ -116,7 +123,7 @@ impl RasterJob<'_> {
     fn paint(&self, pixels: &mut [u8], band: PixelRect, scratch: &mut Scratch) {
         let mut canvas = Canvas {
             pixels,
-            width: self.surface.width,
+            width: self.row,
             left: 0,
             top: band.y,
             surface: (self.surface.width, self.surface.height),
@@ -145,6 +152,7 @@ impl Painter {
     pub(super) fn paint_bands(
         &mut self,
         pixels: &mut [u8],
+        row: u32,
         surface: Surface,
         frame: &FrameOutput<'_>,
         format: Format,
@@ -159,6 +167,7 @@ impl Painter {
         }
         let defer_finish = !self.external_tail.is_empty();
         let job = RasterJob {
+            row,
             surface,
             items,
             plan: &self.plan,
@@ -171,11 +180,11 @@ impl Painter {
             let mut remaining = &mut *pixels;
             let mut top = 0;
             let first = bands.rows[0];
-            let caller_pixels = Bands::take(&mut remaining, &mut top, first);
+            let caller_pixels = Bands::take(&mut remaining, &mut top, first, row);
             let job = &job;
             let mut started = true;
             for (&band, scratch) in bands.rows[1..bands.count].iter().zip(&mut self.workers) {
-                let pixels = Bands::take(&mut remaining, &mut top, band);
+                let pixels = Bands::take(&mut remaining, &mut top, band, row);
                 if thread::Builder::new()
                     .spawn_scoped(scope, move || job.paint(pixels, band, scratch))
                     .is_err()
@@ -195,6 +204,7 @@ impl Painter {
         if defer_finish {
             let mut canvas = serial_canvas(
                 pixels,
+                row,
                 surface,
                 frame,
                 &mut self.glyphs,

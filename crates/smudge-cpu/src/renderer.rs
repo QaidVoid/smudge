@@ -11,6 +11,8 @@ use crate::draw::{
     Canvas, GlyphMasks, Layers, PathScratch, RasterPlan, Step, Surface, Walked, walk,
 };
 use crate::glyph_cache::GlyphCache;
+#[cfg(not(target_family = "wasm"))]
+use crate::pixels::to_bgra;
 use crate::xrgb::to_xrgb;
 
 #[cfg(not(target_family = "wasm"))]
@@ -137,18 +139,46 @@ pub(crate) enum Format {
     Rgba,
     /// Rewrite the painted pixels into window buffer words.
     Xrgb,
+    /// Swap the red and the blue channel and keep the alpha.
+    #[cfg(not(target_family = "wasm"))]
+    Bgra,
+}
+
+/// The extent of a surface and how its rows lie in the caller's pixels.
+#[derive(Copy, Clone)]
+pub(crate) struct Extent {
+    /// The surface width in pixels.
+    pub(crate) width: u32,
+    /// The surface height in pixels.
+    pub(crate) height: u32,
+    /// How many pixels lie between the starts of two rows.
+    pub(crate) row: u32,
+}
+
+impl Extent {
+    /// Describes a surface whose rows follow each other without padding.
+    pub(crate) fn packed(width: u32, height: u32) -> Extent {
+        Extent {
+            width,
+            height,
+            row: width,
+        }
+    }
 }
 
 impl Format {
     /// Converts `rect` on the canvas, relative to the start of its backing slice.
     fn finish(self, canvas: &mut Canvas<'_>, rect: PixelRect) {
-        if matches!(self, Self::Xrgb) {
-            let local = PixelRect {
-                x: rect.x - canvas.left,
-                y: rect.y - canvas.top,
-                ..rect
-            };
-            to_xrgb(canvas.pixels, canvas.width, local);
+        let local = PixelRect {
+            x: rect.x - canvas.left,
+            y: rect.y - canvas.top,
+            ..rect
+        };
+        match self {
+            Self::Rgba => {}
+            Self::Xrgb => to_xrgb(canvas.pixels, canvas.width, local),
+            #[cfg(not(target_family = "wasm"))]
+            Self::Bgra => to_bgra(canvas.pixels, canvas.width, local),
         }
     }
 }
@@ -177,13 +207,12 @@ impl Painter {
     pub(crate) fn paint(
         &mut self,
         pixels: &mut [u8],
-        width: u32,
-        height: u32,
+        extent: Extent,
         frame: &FrameOutput<'_>,
         format: Format,
         limit: Option<usize>,
     ) -> usize {
-        let threads = self.paint_damage(pixels, width, height, frame, format, limit);
+        let threads = self.paint_damage(pixels, extent, frame, format, limit);
         self.scratch.settle();
         #[cfg(not(target_family = "wasm"))]
         for worker in &mut self.workers {
@@ -197,8 +226,7 @@ impl Painter {
     fn paint_damage(
         &mut self,
         pixels: &mut [u8],
-        width: u32,
-        height: u32,
+        Extent { width, height, row }: Extent,
         frame: &FrameOutput<'_>,
         format: Format,
         limit: Option<usize>,
@@ -241,6 +269,7 @@ impl Painter {
         {
             let mut canvas = serial_canvas(
                 pixels,
+                row,
                 surface,
                 frame,
                 &mut self.glyphs,
@@ -262,13 +291,14 @@ impl Painter {
         self.plan.build(items, frame.scale, width, height);
         #[cfg(not(target_family = "wasm"))]
         if let Some(bands) = bands
-            && let Some(workers) = self.paint_bands(pixels, surface, frame, format, bands)
+            && let Some(workers) = self.paint_bands(pixels, row, surface, frame, format, bands)
         {
             return workers;
         }
 
         let mut canvas = serial_canvas(
             pixels,
+            row,
             surface,
             frame,
             &mut self.glyphs,
@@ -292,6 +322,7 @@ impl Painter {
 /// Borrows the cache and scratch for painting the whole surface on the caller.
 fn serial_canvas<'a>(
     pixels: &'a mut [u8],
+    row: u32,
     surface: Surface,
     frame: &FrameOutput<'a>,
     glyphs: &'a mut GlyphCache,
@@ -299,7 +330,7 @@ fn serial_canvas<'a>(
 ) -> Canvas<'a> {
     Canvas {
         pixels,
-        width: surface.width,
+        width: row,
         left: 0,
         top: 0,
         surface: (surface.width, surface.height),
@@ -393,8 +424,13 @@ impl CpuRenderer {
     fn render_internal(&mut self, frame: &FrameOutput<'_>, limit: Option<usize>) -> usize {
         let (width, height) = (self.width(), self.height());
         let pixels = self.pixmap.as_mut().map_or(&mut [][..], Pixmap::data_mut);
-        self.painter
-            .paint(pixels, width, height, frame, Format::Rgba, limit)
+        self.painter.paint(
+            pixels,
+            Extent::packed(width, height),
+            frame,
+            Format::Rgba,
+            limit,
+        )
     }
 
     /// Returns the surface width in physical pixels.
@@ -437,7 +473,7 @@ impl CpuRenderer {
 
 /// Returns `true` when every pixel of `rect` lies inside a surface of `width`
 /// by `height` pixels.
-fn inside_surface(rect: PixelRect, width: u32, height: u32) -> bool {
+pub(crate) fn inside_surface(rect: PixelRect, width: u32, height: u32) -> bool {
     let right = u64::from(rect.x) + u64::from(rect.width);
     let bottom = u64::from(rect.y) + u64::from(rect.height);
     right <= u64::from(width) && bottom <= u64::from(height)
@@ -497,7 +533,7 @@ fn paint_single(
     height: u32,
 ) {
     canvas.clear(rect, frame.clear_color);
-    let width = canvas.width;
+    let width = canvas.surface.0;
     let scale = frame.scale;
     let items = frame.list.items();
     let mut depth = 0usize;

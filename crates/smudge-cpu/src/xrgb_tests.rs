@@ -21,7 +21,7 @@ const SIZE: u32 = 48;
 const UNTOUCHED: u32 = 0xff12_3456;
 
 /// Builds a frame of `list` that repaints `damage` at `scale`.
-fn frame<'a>(
+pub(crate) fn frame<'a>(
     externals: &'a ExternalTable,
     list: &'a DisplayList,
     damage: &'a [PixelRect],
@@ -50,7 +50,7 @@ fn whole() -> PixelRect {
 /// A scene that exercises every drawing path: translucent and rounded fills,
 /// a border, text under an offset, an image and a clip. `step` moves and
 /// recolors parts of it, so consecutive steps differ in a few places.
-fn scene(step: u32) -> DisplayList {
+pub(crate) fn scene(step: u32) -> DisplayList {
     TextSystem::bundled_only().install();
     let shift = (step % 5) as f32 * 1.5;
     let mut list = DisplayList::new();
@@ -243,7 +243,7 @@ fn render_panics_when_the_buffer_has_another_size() {
 #[test]
 #[cfg(not(target_family = "wasm"))]
 fn banded_xrgb_converts_overlapping_damage_and_leaves_other_words_alone() {
-    use super::Format;
+    use super::{Extent, Format};
 
     let width = 1024;
     let height = 640;
@@ -273,8 +273,7 @@ fn banded_xrgb_converts_overlapping_damage_and_leaves_other_words_alone() {
     assert_eq!(
         serial.painter.paint(
             bytemuck::cast_slice_mut(&mut expected),
-            width,
-            height,
+            Extent::packed(width, height),
             &frame,
             Format::Xrgb,
             Some(1)
@@ -287,8 +286,7 @@ fn banded_xrgb_converts_overlapping_damage_and_leaves_other_words_alone() {
     assert_eq!(
         banded.painter.paint(
             bytemuck::cast_slice_mut(&mut actual),
-            width,
-            height,
+            Extent::packed(width, height),
             &frame,
             Format::Xrgb,
             Some(4)
