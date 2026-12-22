@@ -104,6 +104,12 @@ impl Encoder {
         );
     }
 
+    /// Releases the textures of the GPU views from `renderer`, before the
+    /// encoder goes and the renderer stays.
+    pub(crate) fn release_views(&mut self, renderer: &mut vello::Renderer) {
+        self.views.release(renderer);
+    }
+
     /// Replaces the scene's contents with `frame`'s display list, for a
     /// surface of `width` by `height` physical pixels.
     ///
@@ -612,16 +618,12 @@ impl ImageCache {
         let side = fitted_side(width, height, drawn_width, drawn_height, self.max_side);
         let entry = self.brushes.entry((image.id(), side)).or_insert_with(|| {
             let (to_width, to_height) = fitted_size(width, height, side);
+            let id = blob_id(image, side);
             let data = if (to_width, to_height) == (width, height) {
-                Blob::new(Arc::new(SharedPixels(image.clone())))
+                Blob::from_raw_parts(Arc::new(SharedPixels(image.clone())), id)
             } else {
-                Blob::new(Arc::new(downscale(
-                    image.pixels(),
-                    width,
-                    height,
-                    to_width,
-                    to_height,
-                )))
+                let pixels = downscale(image.pixels(), width, height, to_width, to_height);
+                Blob::from_raw_parts(Arc::new(pixels), id)
             };
             let brush = ImageBrush::new(ImageData {
                 data,
@@ -635,6 +637,17 @@ impl ImageCache {
         entry.1 = self.generation;
         &entry.0
     }
+}
+
+/// Returns the identity vello knows `image` by when its longer side is `side`
+/// pixels, which every encoder gives it, so that surfaces that share a
+/// renderer share the upload.
+///
+/// The highest bit keeps it apart from the identities vello's own counter
+/// gives the other images, and no side needs more than the lowest 17 bits.
+fn blob_id(image: &smudge_core::image::Image, side: u32) -> u64 {
+    const { assert!(ATLAS_SIDE <= 1 << 16) }
+    1 << 63 | image.id() << 17 | u64::from(side)
 }
 
 /// Returns the longer side a `width` by `height` image is handed to vello
@@ -1171,7 +1184,8 @@ impl OutlinePen for BezPen<'_> {
 
 /// Returns the vello font data for `blob`, creating it once per font file and
 /// face, or `None` when the bytes hold no such face. The entry counts as used
-/// in `generation`.
+/// in `generation`. The data keeps the identity of `blob`, so surfaces that
+/// share a renderer share its glyphs.
 ///
 /// The face is parsed once here because vello unwraps that parse, and a run
 /// in a face that does not parse draws nothing, as on the CPU.
@@ -1184,7 +1198,7 @@ fn font_data<'a>(
         let bytes: &[u8] = (*blob.data).as_ref();
         let font = skrifa::FontRef::from_index(bytes, blob.index)
             .is_ok()
-            .then(|| FontData::new(Blob::new(blob.data.clone()), blob.index));
+            .then(|| FontData::new(Blob::from_raw_parts(blob.data.clone(), blob.id), blob.index));
         (font, generation)
     });
     *stamp = generation;

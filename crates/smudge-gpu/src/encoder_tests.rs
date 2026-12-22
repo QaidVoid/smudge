@@ -613,3 +613,31 @@ fn an_overlay_keeps_its_font_and_a_returning_font_draws_the_same() {
     assert_eq!(identity(&encoder, &font), None);
     assert!(overlay(&mut encoder) == drawn);
 }
+
+#[test]
+fn encoders_that_share_a_renderer_name_images_and_fonts_alike() {
+    let photo =
+        Image::from_premultiplied_rgba(64, 64, vec![200; 64 * 64 * 4]).expect("a valid image");
+    let other =
+        Image::from_premultiplied_rgba(64, 64, vec![100; 64 * 64 * 4]).expect("a valid image");
+    let font = font_copy(7, 0);
+    let ids = || {
+        let mut encoder = Encoder::new(8192);
+        encode(&mut encoder, &text_in(&[&font]));
+        let (font, _) = &encoder.fonts[&(font.id, font.index)];
+        let font = font.as_ref().expect("the font parses").data.id();
+        let mut image = |image: &Image, drawn| {
+            let brush = encoder.images.brush(image, drawn, drawn);
+            brush.image.data.id()
+        };
+        [
+            font,
+            image(&photo, 64.0),
+            image(&photo, 16.0),
+            image(&other, 64.0),
+        ]
+    };
+    let first = ids();
+    assert_eq!(first, ids());
+    assert!(first[1] != first[2] && first[1] != first[3]);
+}

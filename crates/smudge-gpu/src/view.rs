@@ -363,9 +363,21 @@ impl Views {
         });
     }
 
+    /// Releases the textures of every view from `renderer`, which other
+    /// surfaces may go on using.
+    pub(crate) fn release(&mut self, renderer: &mut vello::Renderer) {
+        for (_, target) in self.targets.drain() {
+            renderer.override_image(&target.image, None);
+        }
+    }
+
     /// Returns the image vello composites for the view `id`, when the last
     /// prepared frame drew it.
     pub(crate) fn image(&self, id: u64) -> Option<&ImageData> {
         self.targets.get(&id).map(|target| &target.image)
     }
 }
+
+#[cfg(test)]
+#[path = "view_tests.rs"]
+mod tests;

@@ -6,8 +6,10 @@
 //! texture of the surface's size and copies it onto the surface texture with
 //! a blit pipeline.
 
+use std::cell::RefCell;
 use std::error::Error;
 use std::fmt;
+use std::rc::Rc;
 
 use smudge_core::app::FrameOutput;
 use vello::RenderParams;
@@ -20,6 +22,7 @@ use vello::wgpu::{
 };
 
 use crate::encoder::{Encoder, peniko_color};
+use crate::renderer::AdapterSummary;
 
 /// The surface formats the blit pattern supports: the intermediate texture is
 /// always RGBA8 and the blit converts while it samples.
@@ -153,6 +156,127 @@ impl Error for GpuError {
     }
 }
 
+/// A device and the renderer on it, which the surfaces of several windows
+/// share.
+///
+/// Compiled pipelines and cached images are the bulk of what a renderer
+/// holds, so windows that share one add little to it. A clone names the same
+/// device and renderer.
+#[derive(Clone)]
+pub struct GpuDevice {
+    /// The adapter the device came from.
+    adapter: Adapter,
+    /// The device the textures and the pipelines live on.
+    device: Device,
+    /// The queue draws are submitted to.
+    queue: Queue,
+    /// The vello renderer, which holds the compiled pipelines.
+    renderer: Rc<RefCell<vello::Renderer>>,
+}
+
+impl GpuDevice {
+    /// Creates the renderer on `device`.
+    ///
+    /// Request the device with [`device_limits`](crate::device_limits) and
+    /// [`device_features`](crate::device_features), for the reasons
+    /// [`GpuSurface::new`] gives.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GpuError::Render`] when Vello reports an initialization
+    /// error.
+    pub fn new(adapter: &Adapter, device: Device, queue: Queue) -> Result<GpuDevice, GpuError> {
+        let cache = crate::pipeline_cache::open(&device);
+        let renderer =
+            vello::Renderer::new(&device, crate::renderer::vello_options(cache.as_ref()))
+                .map_err(GpuError::Render)?;
+        if let Some(cache) = &cache {
+            crate::pipeline_cache::save(&device, cache);
+        }
+        Ok(GpuDevice {
+            adapter: adapter.clone(),
+            device,
+            queue,
+            renderer: Rc::new(RefCell::new(renderer)),
+        })
+    }
+
+    /// Returns what the adapter calls itself.
+    pub fn summary(&self) -> AdapterSummary {
+        AdapterSummary::of(&self.adapter.get_info())
+    }
+
+    /// Returns whether the device can present to `surface`.
+    pub fn supports(&self, surface: &Surface<'_>) -> bool {
+        self.adapter.is_surface_supported(surface)
+    }
+
+    /// Configures `surface` and returns a presenter for it that shares this
+    /// device and renderer. The surface has to come from the instance the
+    /// adapter came from.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GpuError::ZeroExtent`] when `width` or `height` is zero,
+    /// [`GpuError::SurfaceTooLarge`] when either exceeds the device's
+    /// `max_texture_dimension_2d` limit, or [`GpuError::UnsupportedFormat`]
+    /// when the surface offers no supported format.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a texture acquired from `surface` is still alive, because
+    /// wgpu cannot reconfigure a surface while one of its textures is out.
+    pub fn surface(
+        &self,
+        surface: Surface<'static>,
+        width: u32,
+        height: u32,
+    ) -> Result<GpuSurface, GpuError> {
+        let limit = check_extent(&self.device, width, height)?;
+        let capabilities = surface.get_capabilities(&self.adapter);
+        let format = pick_format(&capabilities.formats).ok_or(GpuError::UnsupportedFormat)?;
+        let config = SurfaceConfiguration {
+            usage: TextureUsages::RENDER_ATTACHMENT,
+            format,
+            color_space: SurfaceColorSpace::Auto,
+            width,
+            height,
+            present_mode: PresentMode::Fifo,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: CompositeAlphaMode::Auto,
+            view_formats: Vec::new(),
+        };
+        surface.configure(&self.device, &config);
+        Ok(GpuSurface {
+            surface,
+            config,
+            encoder: Encoder::new(limit),
+            blitter: TextureBlitter::new(&self.device, format),
+            target: create_target(&self.device, width, height),
+            shared: self.clone(),
+            reconfigure: false,
+            covered: false,
+        })
+    }
+}
+
+/// Checks that `device` can present a target of `width` by `height`, and
+/// returns the largest side it supports.
+fn check_extent(device: &Device, width: u32, height: u32) -> Result<u32, GpuError> {
+    if width == 0 || height == 0 {
+        return Err(GpuError::ZeroExtent { width, height });
+    }
+    let limit = device.limits().max_texture_dimension_2d;
+    if width > limit || height > limit {
+        return Err(GpuError::SurfaceTooLarge {
+            width,
+            height,
+            limit,
+        });
+    }
+    Ok(limit)
+}
+
 /// A GPU presenter that draws every frame onto a wgpu surface.
 ///
 /// The presenter renders the frame's whole display list on every
@@ -164,17 +288,16 @@ impl Error for GpuError {
 /// The surface is configured with the first format in the adapter's
 /// capability order that the presenter supports, with FIFO present mode, a
 /// latency of two frames, and automatic alpha composition.
+///
+/// The renderer may be shared with other surfaces, so a presenter stays on the
+/// thread that made it.
 pub struct GpuSurface {
-    /// The device the textures and the pipelines live on.
-    device: Device,
-    /// The queue draws are submitted to.
-    queue: Queue,
+    /// The device and the renderer, which other surfaces can share.
+    shared: GpuDevice,
     /// The surface the frames present to.
     surface: Surface<'static>,
     /// The configuration the surface is presented under.
     config: SurfaceConfiguration,
-    /// The vello renderer, which holds the compiled pipelines.
-    renderer: vello::Renderer,
     /// The scene encoder of the current frame, reused across frames.
     encoder: Encoder,
     /// The pipeline that copies the rendered texture onto the surface.
@@ -220,52 +343,8 @@ impl GpuSurface {
         width: u32,
         height: u32,
     ) -> Result<GpuSurface, GpuError> {
-        if width == 0 || height == 0 {
-            return Err(GpuError::ZeroExtent { width, height });
-        }
-        let limit = device.limits().max_texture_dimension_2d;
-        if width > limit || height > limit {
-            return Err(GpuError::SurfaceTooLarge {
-                width,
-                height,
-                limit,
-            });
-        }
-        let capabilities = surface.get_capabilities(adapter);
-        let format = pick_format(&capabilities.formats).ok_or(GpuError::UnsupportedFormat)?;
-        let config = SurfaceConfiguration {
-            usage: TextureUsages::RENDER_ATTACHMENT,
-            format,
-            color_space: SurfaceColorSpace::Auto,
-            width,
-            height,
-            present_mode: PresentMode::Fifo,
-            desired_maximum_frame_latency: 2,
-            alpha_mode: CompositeAlphaMode::Auto,
-            view_formats: Vec::new(),
-        };
-        surface.configure(&device, &config);
-        let cache = crate::pipeline_cache::open(&device);
-        let renderer =
-            vello::Renderer::new(&device, crate::renderer::vello_options(cache.as_ref()))
-                .map_err(GpuError::Render)?;
-        if let Some(cache) = &cache {
-            crate::pipeline_cache::save(&device, cache);
-        }
-        let blitter = TextureBlitter::new(&device, format);
-        let target = create_target(&device, width, height);
-        Ok(GpuSurface {
-            device,
-            queue,
-            surface,
-            config,
-            renderer,
-            encoder: Encoder::new(limit),
-            blitter,
-            target,
-            reconfigure: false,
-            covered: false,
-        })
+        check_extent(&device, width, height)?;
+        GpuDevice::new(adapter, device, queue)?.surface(surface, width, height)
     }
 
     /// Reconfigures the surface and the intermediate texture for a new size.
@@ -288,19 +367,12 @@ impl GpuSurface {
             width > 0 && height > 0,
             "a resized surface must keep a positive extent"
         );
-        let limit = self.device.limits().max_texture_dimension_2d;
-        if width > limit || height > limit {
-            return Err(GpuError::SurfaceTooLarge {
-                width,
-                height,
-                limit,
-            });
-        }
+        check_extent(&self.shared.device, width, height)?;
         self.config.width = width;
         self.config.height = height;
-        self.surface.configure(&self.device, &self.config);
+        self.surface.configure(&self.shared.device, &self.config);
         self.reconfigure = false;
-        self.target = create_target(&self.device, width, height);
+        self.target = create_target(&self.shared.device, width, height);
         Ok(())
     }
 
@@ -335,7 +407,7 @@ impl GpuSurface {
         acquire_with(
             &mut self.reconfigure,
             &mut self.covered,
-            || self.surface.configure(&self.device, &self.config),
+            || self.surface.configure(&self.shared.device, &self.config),
             || match self.surface.get_current_texture() {
                 CurrentSurfaceTexture::Success(texture) => Ok((texture, false)),
                 CurrentSurfaceTexture::Suboptimal(texture) => Ok((texture, true)),
@@ -406,10 +478,14 @@ impl GpuSurface {
             height: self.config.height,
             antialiasing_method: vello::AaConfig::Area,
         };
-        let GpuSurface {
+        let GpuDevice {
             device,
             queue,
             renderer,
+            ..
+        } = &self.shared;
+        let renderer = &mut *renderer.borrow_mut();
+        let GpuSurface {
             encoder,
             blitter,
             target,
@@ -450,6 +526,14 @@ impl GpuSurface {
         queue.submit([command.finish()]);
         queue.present(texture);
         Ok(())
+    }
+}
+
+impl Drop for GpuSurface {
+    fn drop(&mut self) {
+        if let Ok(mut renderer) = self.shared.renderer.try_borrow_mut() {
+            self.encoder.release_views(&mut renderer);
+        }
     }
 }
 
