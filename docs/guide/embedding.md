@@ -184,6 +184,8 @@ The build closure returns what the host keeps beside the view, here the signal b
 
 The first surface of such an app needs no size, and then it costs nothing.
 
+The repository has a small Wayland compositor that does this, in `tests/consumers/compositor`. Its title bars show the title, move the window and have a close button. It also shows how a waker, a timer and a keyboard of the host's own reach the app.
+
 Several `Embedded` fit apps that have nothing to do with each other. All of them stay on the thread that created them.
 
 ## Targets

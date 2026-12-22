@@ -1,0 +1,18 @@
+[package]
+name = "consumer-compositor"
+description = "A small Wayland compositor whose title bars Smudge draws"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+# Standalone, so the compositor library stays out of the workspace and its
+# lockfile.
+[workspace]
+
+[dependencies]
+smithay = { version = "=0.7.1", default-features = false, features = ["desktop", "renderer_pixman", "wayland_frontend"] }
+smudge = { version = "0.6.0", path = "../../../crates/smudge", default-features = false, features = ["embed", "bundled-fonts"] }
+
+[dev-dependencies]
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }

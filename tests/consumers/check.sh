@@ -9,11 +9,14 @@
 # documents builds on native, the bundled-font and app-font ones build on
 # wasm, wasm with system fonts alone fails, and a build with no font source
 # fails instead of drawing no text. One builds and matches every pointer
-# event as an application crate does. It also reads the IR of generic reactive
-# and text code compiled in an application crate, which must reach the
-# runtime and the text system through calls into the core and the text crate
-# and never address their thread-locals, because a hot patch built from that
-# crate would otherwise carry empty copies of its own. Run it from anywhere.
+# event as an application crate does. Another is a small Wayland compositor
+# that draws its title bars through the `embed` feature. It needs the pixman
+# and xkbcommon development files and is skipped without them, except in CI.
+# The check also reads the IR of generic reactive and text code compiled in an
+# application crate, which must reach the runtime and the text system through
+# calls into the core and the text crate and never address their thread-
+# locals, because a hot patch built from that crate would otherwise carry
+# empty copies of its own. Run it from anywhere.
 set -e
 # A relative target directory would resolve inside each consumer, so make
 # it absolute against the caller's directory first.
@@ -82,6 +85,16 @@ echo 'consumer: dock serialization is opt-in on native and wasm'
 
 echo 'consumer: pointer events are built and matched from another crate'
 ( cd pointer-events && cargo test -q )
+
+echo 'consumer: a compositor draws the title bars of its windows'
+if pkg-config --exists pixman-1 xkbcommon; then
+    ( cd compositor && cargo test -q )
+elif [ -n "${CI:-}" ]; then
+    echo 'the pixman and xkbcommon development files are missing' >&2
+    exit 1
+else
+    echo 'skipped: the pixman or xkbcommon development files are not installed'
+fi
 
 echo 'consumer: a library that forwards the font choice builds on its own'
 ( cd library && cargo check -q && cargo check -q --target wasm32-unknown-unknown )

@@ -1,0 +1,186 @@
+//! The output: when it needs a frame, and what that shows.
+
+use std::time::{Duration, Instant};
+
+use smithay::backend::allocator::Fourcc;
+use smithay::backend::renderer::damage::OutputDamageTracker;
+use smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement;
+use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
+use smithay::backend::renderer::element::{
+    AsRenderElements, Element, default_primary_scanout_output_compare, render_elements,
+};
+use smithay::backend::renderer::pixman::PixmanRenderer;
+use smithay::backend::renderer::{Bind, Color32F, ExportMem, Offscreen};
+use smithay::desktop::space::SpaceElement;
+use smithay::desktop::utils::{
+    surface_primary_scanout_output, update_surface_primary_scanout_output,
+};
+use smithay::output::Output;
+use smithay::reexports::calloop::RegistrationToken;
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+use smithay::reexports::pixman;
+use smithay::utils::{Physical, Point, Rectangle};
+
+use crate::{Compositor, Error};
+
+/// The time between two frames of the output.
+const REFRESH: Duration = Duration::from_micros(16_667);
+
+render_elements! {
+    /// What the output shows.
+    Shown<=PixmanRenderer>;
+    /// A surface of a client.
+    Client = WaylandSurfaceRenderElement<PixmanRenderer>,
+    /// A title bar.
+    Bar = MemoryRenderBufferRenderElement<PixmanRenderer>,
+}
+
+/// The pixels of the output, and when they change next.
+pub struct Screen {
+    renderer: PixmanRenderer,
+    image: pixman::Image<'static, 'static>,
+    damage: OutputDamageTracker,
+    /// Whether anything but a title bar asks for a frame.
+    pub changed: bool,
+    started: Instant,
+    drawn: Instant,
+    changes: Vec<Rectangle<i32, Physical>>,
+    timer: Option<(Instant, RegistrationToken)>,
+}
+
+impl Screen {
+    pub fn new(output: &Output) -> Result<Screen, Error> {
+        let mode = output.current_mode().expect("the output has a mode");
+        let mut renderer = PixmanRenderer::new()?;
+        let size = (mode.size.w, mode.size.h).into();
+        let image = renderer.create_buffer(Fourcc::Xrgb8888, size)?;
+        let now = Instant::now();
+        Ok(Screen {
+            renderer,
+            image,
+            damage: OutputDamageTracker::from_output(output),
+            changed: true,
+            started: now,
+            drawn: now - REFRESH,
+            changes: Vec::new(),
+            timer: None,
+        })
+    }
+
+    /// Returns when the next frame is due.
+    pub fn next_frame(&self) -> Option<Instant> {
+        self.timer.as_ref().map(|(due, _)| *due)
+    }
+}
+
+impl Compositor {
+    /// Returns what the last frame changed on the output.
+    pub fn changes(&self) -> &[Rectangle<i32, Physical>] {
+        &self.screen.changes
+    }
+
+    /// Returns the output as rows of pixels with blue first.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the renderer cannot read its image.
+    pub fn pixels(&mut self) -> Result<Vec<u8>, Error> {
+        let mode = self.output.current_mode().expect("the output has a mode");
+        let region = Rectangle::from_size((mode.size.w, mode.size.h).into());
+        let Screen {
+            renderer, image, ..
+        } = &mut self.screen;
+        let target = renderer.bind(image)?;
+        let copy = renderer.copy_framebuffer(&target, region, Fourcc::Xrgb8888)?;
+        Ok(renderer.map_texture(&copy)?.to_vec())
+    }
+
+    /// Sets the timer for the next frame that anything asks for, no earlier
+    /// than the output can show it.
+    pub fn plan_frame(&mut self) {
+        let mut bars = self.windows.iter().map(|framed| &framed.bar);
+        let app = &self.bars.app;
+        let is_waiting = self.screen.changed || bars.any(|bar| app.needs_render(bar.id()));
+        let wanted = match is_waiting {
+            true => Some(self.screen.drawn),
+            false => app.wants_advance(),
+        };
+        let due = wanted.map(|at| at.max(self.screen.drawn + REFRESH));
+        if due == self.next_frame() {
+            return;
+        }
+        if let Some((_, planned)) = self.screen.timer.take() {
+            self.events.remove(planned);
+        }
+        let Some(due) = due else { return };
+        let timer = Timer::from_deadline(due);
+        let planned = self.events.insert_source(timer, |_, (), compositor| {
+            compositor.screen.timer = None;
+            if let Err(error) = compositor.draw() {
+                eprintln!("a frame was not drawn: {error}");
+            }
+            TimeoutAction::Drop
+        });
+        self.screen.timer = planned.ok().map(|token| (due, token));
+    }
+
+    /// Draws a frame of the output.
+    fn draw(&mut self) -> Result<(), Error> {
+        self.screen.drawn = Instant::now();
+        self.bars.app.advance();
+        self.answer_requests();
+        self.screen.changed = false;
+
+        let scale = self.output.current_scale().fractional_scale();
+        let whole = Rectangle::from_size(self.output_size());
+        let Screen {
+            renderer,
+            image,
+            damage,
+            changes,
+            started,
+            ..
+        } = &mut self.screen;
+        let mut shown: Vec<Shown> = Vec::new();
+        let windows = self.windows.iter_mut().rev();
+        for framed in windows.filter(|framed| framed.is_mapped) {
+            let corner: Point<i32, Physical> = framed.location.to_physical_precise_round(scale);
+            let bar = self.bars.element(&mut framed.bar, corner, renderer)?;
+            let below = Point::from((0, bar.geometry(scale.into()).size.h));
+            shown.push(bar.into());
+            let inset: Point<i32, Physical> = framed
+                .window
+                .geometry()
+                .loc
+                .to_physical_precise_round(scale);
+            shown.extend(framed.window.render_elements::<Shown>(
+                renderer,
+                corner + below - inset,
+                scale.into(),
+                1.0,
+            ));
+        }
+
+        let mut target = renderer.bind(image)?;
+        let background = Color32F::new(0.12, 0.12, 0.14, 1.0);
+        let result = damage.render_output(renderer, &mut target, 1, &shown, background)?;
+        changes.clear();
+        changes.extend(result.damage.into_iter().flatten());
+
+        let (output, time) = (&self.output, started.elapsed());
+        for framed in self.windows.iter().filter(|framed| framed.is_mapped) {
+            let origin = framed.content_area().loc - framed.window.geometry().loc;
+            let visible = Rectangle::new(whole.loc - origin, whole.size);
+            framed.window.output_enter(output, visible);
+            framed.window.with_surfaces(|surface, data| {
+                let compare = default_primary_scanout_output_compare;
+                let states = &result.states;
+                update_surface_primary_scanout_output(surface, output, data, states, compare);
+            });
+            framed
+                .window
+                .send_frame(output, time, None, surface_primary_scanout_output);
+        }
+        Ok(())
+    }
+}

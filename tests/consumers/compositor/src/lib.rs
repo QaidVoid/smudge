@@ -1,0 +1,184 @@
+//! A small Wayland compositor whose title bars Smudge draws.
+//!
+//! It stacks the windows of its clients on one output in memory, and gives
+//! each a title bar that moves and closes it.
+//! Everything runs on one event loop: input reaches either a client or a
+//! title bar, a timer draws the next frame once something asks for one, and an
+//! idle compositor sleeps.
+
+mod drawing;
+pub mod keyboard;
+mod pointer;
+mod protocols;
+mod title_bars;
+mod windows;
+
+use std::os::unix::net::UnixStream;
+use std::sync::Arc;
+use std::time::Instant;
+
+use smithay::input::keyboard::Keycode;
+use smithay::input::{Seat, SeatState};
+use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
+use smithay::reexports::calloop::generic::Generic;
+use smithay::reexports::calloop::{self, Interest, LoopHandle, PostAction, ping};
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_surface::XdgSurface;
+use smithay::reexports::wayland_server::{Display, DisplayHandle};
+use smithay::utils::{Logical, Point};
+use smithay::wayland::compositor::CompositorState;
+use smithay::wayland::shell::xdg::XdgShellState;
+use smithay::wayland::shell::xdg::decoration::XdgDecorationState;
+use smithay::wayland::shm::ShmState;
+use smudge::commands::{SurfaceId, WindowCommand};
+use smudge::embed::HostRequest;
+
+use drawing::Screen;
+use pointer::{Hold, Target};
+use protocols::ClientState;
+use title_bars::TitleBars;
+use windows::Framed;
+
+pub use pointer::LEFT_BUTTON;
+
+/// What can go wrong between the compositor and its libraries.
+pub type Error = Box<dyn std::error::Error>;
+
+/// The compositor, which is the state of its event loop.
+pub struct Compositor {
+    display: DisplayHandle,
+    events: LoopHandle<'static, Compositor>,
+    compositor_state: CompositorState,
+    shell_state: XdgShellState,
+    _decoration_state: XdgDecorationState,
+    shm_state: ShmState,
+    seat_state: SeatState<Compositor>,
+    seat: Seat<Compositor>,
+    bars: TitleBars,
+    /// The object whose request runs, which a new window belongs to.
+    new_role: Option<XdgSurface>,
+    /// The windows, with the topmost last. Some may not show yet.
+    windows: Vec<Framed>,
+    pointer: Point<f64, Logical>,
+    /// When the pointer did something last, on the clock of its device.
+    pointer_time: u32,
+    /// What was under the pointer when that was last sent.
+    over: Option<Target>,
+    /// The buttons that are down, and what they belong to.
+    buttons: Vec<u32>,
+    hold: Option<Hold>,
+    /// The title bar that has the keyboard instead of a client.
+    keys_to_bar: Option<SurfaceId>,
+    /// The held keys that no client heard of, with the bar that did.
+    taken_keys: Vec<(Keycode, Option<SurfaceId>)>,
+    output: Output,
+    screen: Screen,
+}
+
+impl Compositor {
+    /// Creates a compositor with an output of `size` pixels in memory, and
+    /// adds its sources to an event loop. Call [`settle`](Self::settle) after
+    /// each round of that loop.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the output or the keyboard cannot be created.
+    pub fn new(
+        events: LoopHandle<'static, Compositor>,
+        size: (i32, i32),
+        scale: f64,
+    ) -> Result<Compositor, Error> {
+        let mut clients: Display<Compositor> = Display::new()?;
+        let display = clients.handle();
+        let readable = clients.backend().poll_fd().try_clone_to_owned()?;
+        let source = Generic::new(readable, Interest::READ, calloop::Mode::Level);
+        events.insert_source(source, move |_, _, compositor| {
+            clients.dispatch_clients(compositor)?;
+            Ok(PostAction::Continue)
+        })?;
+
+        let (ping, pinged) = ping::make_ping()?;
+        events.insert_source(pinged, |(), (), _| {})?;
+
+        let mut seat_state = SeatState::new();
+        let mut seat = seat_state.new_wl_seat(&display, "seat");
+        seat.add_keyboard(Default::default(), 400, 30)?;
+        seat.add_pointer();
+
+        let properties = PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Memory".into(),
+            model: "Memory".into(),
+        };
+        let output = Output::new("memory".into(), properties);
+        output.create_global::<Compositor>(&display);
+        let mode = Mode {
+            size: size.into(),
+            refresh: 60_000,
+        };
+        let scale = Scale::Fractional(scale);
+        output.change_current_state(Some(mode), None, Some(scale), Some((0, 0).into()));
+
+        Ok(Compositor {
+            compositor_state: CompositorState::new::<Compositor>(&display),
+            shell_state: XdgShellState::new_with_capabilities::<Compositor>(&display, []),
+            _decoration_state: XdgDecorationState::new::<Compositor>(&display),
+            shm_state: ShmState::new::<Compositor>(&display, []),
+            seat_state,
+            seat,
+            display,
+            events,
+            bars: TitleBars::new(move || ping.ping()),
+            new_role: None,
+            windows: Vec::new(),
+            pointer: (0.0, 0.0).into(),
+            pointer_time: 0,
+            over: None,
+            buttons: Vec::new(),
+            hold: None,
+            keys_to_bar: None,
+            taken_keys: Vec::new(),
+            screen: Screen::new(&output)?,
+            output,
+        })
+    }
+
+    /// Takes a client that connected.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the connection is already broken.
+    pub fn connect(&mut self, stream: UnixStream) -> std::io::Result<()> {
+        let data = Arc::new(ClientState::default());
+        self.display.insert_client(stream, data).map(drop)
+    }
+
+    /// Ends a round of the event loop: does what the title bars asked for,
+    /// plans the next frame and sends the clients what is waiting for them.
+    pub fn settle(&mut self) {
+        self.answer_requests();
+        if self.screen.changed {
+            self.update_hover(false);
+        }
+        self.plan_frame();
+        if let Err(error) = self.display.flush_clients() {
+            eprintln!("a client did not get its events: {error}");
+        }
+    }
+
+    /// Returns when the next frame is due, or `None` while the compositor
+    /// sleeps until something happens.
+    pub fn next_frame(&self) -> Option<Instant> {
+        self.screen.next_frame()
+    }
+
+    /// Does what the title bars asked for. This follows each event they get,
+    /// so a request always meets the press it came from.
+    fn answer_requests(&mut self) {
+        for request in self.bars.app.take_requests() {
+            if let HostRequest::Window(bar, WindowCommand::Move) = request {
+                self.start_move(bar);
+            }
+        }
+    }
+}

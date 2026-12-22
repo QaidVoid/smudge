@@ -43,7 +43,7 @@ jobs:
       - name: Check guide samples for wasm
         run: RUSTFLAGS="-D warnings" cargo check --locked --target wasm32-unknown-unknown -p docs-check --tests
       - name: Install a system font for the consumer check
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-dejavu-core
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-dejavu-core libpixman-1-dev libxkbcommon-dev pkg-config
       - name: Check feature consumers
         run: tests/consumers/check.sh
 
