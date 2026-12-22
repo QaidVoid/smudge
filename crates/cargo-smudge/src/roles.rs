@@ -347,9 +347,11 @@ fn record_and_run(dir: &Path, file: &str, rustc: &str, rest: &[String]) -> ExitC
     }
     recorded.push(String::from("-Cdebuginfo=2"));
     recorded.push(String::from("-Cstrip=none"));
+    let (env, native_env) = record::split_env(std::env::vars_os());
     let entry = Recorded {
         args: recorded,
-        env: record::current_env(),
+        env,
+        native_env,
         cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         request: std::env::var(REQUEST_ENVIRONMENT).ok(),
     };

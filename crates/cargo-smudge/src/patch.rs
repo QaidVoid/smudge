@@ -1064,7 +1064,7 @@ fn compile_step(record: &Recorded, args: &[String]) -> Result<Compiled, String> 
         .args(&args[1..])
         .current_dir(&record.cwd)
         .env_clear()
-        .envs(record.env.clone())
+        .envs(record.envs())
         .env_remove("RUSTC_WORKSPACE_WRAPPER")
         .env_remove("RUSTC_WRAPPER")
         .env_remove("CARGO_MAKEFLAGS")
@@ -1221,7 +1221,7 @@ fn link(
         command
             .current_dir(&record.cwd)
             .env_clear()
-            .envs(record.env.clone());
+            .envs(record.envs());
     }
     let output = command.output().map_err(|e| e.to_string())?;
     if !output.status.success() {

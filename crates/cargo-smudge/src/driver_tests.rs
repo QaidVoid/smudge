@@ -642,3 +642,22 @@ fn a_polling_error_fails_the_session_and_names_itself() {
         )))
     );
 }
+
+#[test]
+fn native_values_keep_distinct_request_texts() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let values: [&[u8]; 5] = [
+        b"RUSTFLAGS=\xff",
+        b"RUSTFLAGS=\xfe",
+        b"RUSTFLAGS=\\xFF",
+        b"\"RUSTFLAGS=\\xFF\"",
+        "RUSTFLAGS=\u{fffd}".as_bytes(),
+    ];
+    let texts: std::collections::BTreeSet<String> = values
+        .iter()
+        .map(|value| request_text(OsStr::from_bytes(value)))
+        .collect();
+    assert_eq!(texts.len(), values.len(), "two values collapsed: {texts:?}");
+    assert_eq!(request_text(OsStr::new("RUSTFLAGS=-g")), "RUSTFLAGS=-g");
+}

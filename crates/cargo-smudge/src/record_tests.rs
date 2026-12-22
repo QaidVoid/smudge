@@ -564,3 +564,41 @@ fn files_each_package_s_script_under_a_stem_of_its_own() {
         Some("build_script_build-20d6ec51a575fc55")
     );
 }
+
+#[test]
+fn a_record_keeps_native_environment_entries() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let native = |bytes: &[u8]| OsString::from_vec(bytes.to_vec());
+    let entries = [
+        (native(b"PLAIN"), native(b"text")),
+        (native(b"VALUE"), native(b"a\xff")),
+        (native(b"KEY\xfe"), native(b"text")),
+    ];
+    let (env, native_env) = split_env(entries.clone().into_iter());
+    let recorded = Recorded {
+        args: Vec::new(),
+        env,
+        native_env,
+        cwd: PathBuf::from("/"),
+        request: None,
+    };
+    let json = serde_json::to_string(&recorded).expect("the record serializes");
+    let loaded: Recorded = serde_json::from_str(&json).expect("the record loads");
+    let kept: Vec<(OsString, OsString)> = loaded
+        .envs()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect();
+    assert_eq!(kept, entries);
+}
+
+#[test]
+fn a_unicode_record_keeps_its_shape() {
+    let json = r#"{"args":["rustc"],"env":{"A":"b"},"cwd":"/","request":null}"#;
+    let loaded: Recorded = serde_json::from_str(json).expect("the record loads");
+    assert_eq!(loaded.envs().count(), 1);
+    assert_eq!(
+        serde_json::to_string(&loaded).expect("the record serializes"),
+        json
+    );
+}

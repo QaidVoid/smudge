@@ -2,6 +2,7 @@
 //! watches its sources and patches it on every save.
 
 use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsStr;
 use std::io;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -451,16 +452,20 @@ fn bootstrap(app: &Path, options: &Options) -> Result<Session, Interruption> {
     // cargo's cache is per directory. The flags cargo reads live in the
     // environment under several names, which the scan catches whole.
     let mut request_args = cargo_args(app, options);
-    request_args.push(app.display().to_string());
-    request_args.push(target.display().to_string());
+    request_args.push(request_text(app.as_os_str()));
+    request_args.push(request_text(target.as_os_str()));
     if let Ok(real) = target.canonicalize() {
-        request_args.push(real.display().to_string());
+        request_args.push(request_text(real.as_os_str()));
     }
     let root = workspace_root_of(app);
     request_args.push(rustc_identity(app, root.as_deref()));
-    let mut flag_variables: Vec<String> = std::env::vars()
-        .filter(|(key, _)| build_variable(key))
-        .map(|(key, value)| format!("{key}={value}"))
+    let mut flag_variables: Vec<String> = std::env::vars_os()
+        .filter(|(key, _)| build_variable(&key.to_string_lossy()))
+        .map(|(mut entry, value)| {
+            entry.push("=");
+            entry.push(value);
+            request_text(&entry)
+        })
         .collect();
     flag_variables.sort();
     request_args.extend(flag_variables);
@@ -470,7 +475,8 @@ fn bootstrap(app: &Path, options: &Options) -> Result<Session, Interruption> {
     // content joins the request, so a change renews it and the cached
     // units of the old selection rebuild from clean.
     for path in request_inputs(app) {
-        request_args.push(format!("{}={:016x}", path.display(), file_stamp(&path)));
+        let named = request_text(path.as_os_str());
+        request_args.push(format!("{named}={:016x}", file_stamp(&path)));
     }
     let request = serde_json::to_string(&request_args).map_err(|e| e.to_string())?;
     let known = std::fs::read_to_string(dir.join("build-request.json")).ok();
@@ -1326,7 +1332,11 @@ fn rustc_identity(app: &Path, root: Option<&Path>) -> String {
         .unwrap_or_else(|| PathBuf::from("rustc"));
     let search = effective_search_path(app);
     let (invocation, resolved) = resolve_program(app, root, &selected, &search);
-    let mut identity = format!("rustc {} -> {}", invocation.display(), resolved.display());
+    let mut identity = format!(
+        "rustc {} -> {}",
+        request_text(invocation.as_os_str()),
+        request_text(resolved.as_os_str())
+    );
     if let Ok(out) = Command::new(&invocation)
         .arg("-vV")
         .env("PATH", &search)
@@ -1336,6 +1346,16 @@ fn rustc_identity(app: &Path, root: Option<&Path>) -> String {
         identity.push_str(String::from_utf8_lossy(&out.stdout).trim());
     }
     identity
+}
+
+/// The text one native value joins the build request as: itself when it is
+/// Unicode, and otherwise its escaped bytes behind a NUL, which no
+/// environment entry or path contains, so two values never share a text.
+fn request_text(value: &OsStr) -> String {
+    match value.to_str() {
+        Some(text) => String::from(text),
+        None => format!("\0{value:?}"),
+    }
 }
 
 /// One stable name of a build request, which names the file its marker
@@ -1887,7 +1907,7 @@ fn sysroot_of(rustc: &Recorded) -> Option<PathBuf> {
             .args(["--print", "sysroot"])
             .current_dir(&rustc.cwd)
             .env_clear()
-            .envs(rustc.env.clone())
+            .envs(rustc.envs())
             .output()
             .ok()
             .filter(|output| output.status.success())

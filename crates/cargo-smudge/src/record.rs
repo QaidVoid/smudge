@@ -2,6 +2,7 @@
 //! the driver, and how they are read back.
 
 use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -13,8 +14,12 @@ use serde::{Deserialize, Serialize};
 pub(crate) struct Recorded {
     /// The arguments, starting with the program that ran.
     pub args: Vec<String>,
-    /// The environment the process saw.
+    /// The entries of the environment the process saw that are Unicode.
     pub env: BTreeMap<String, String>,
+    /// The other entries of that environment, byte for byte. Records
+    /// written before the field existed answer none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub native_env: Vec<(OsString, OsString)>,
     /// The directory the process ran in.
     pub cwd: PathBuf,
     /// The build request the invocation belonged to, which tells the
@@ -45,6 +50,19 @@ impl Recorded {
         let text =
             fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
         serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))
+    }
+
+    /// The whole environment the process saw.
+    pub(crate) fn envs(&self) -> impl Iterator<Item = (&OsStr, &OsStr)> {
+        let unicode = self
+            .env
+            .iter()
+            .map(|(key, value)| (OsStr::new(key), OsStr::new(value)));
+        let native = self
+            .native_env
+            .iter()
+            .map(|(key, value)| (key.as_os_str(), value.as_os_str()));
+        unicode.chain(native)
     }
 
     /// The last argument ending in `suffix`, which for rustc records is the
@@ -690,9 +708,25 @@ impl RecordedLink {
     }
 }
 
-/// Reads the environment of the current process as a record's environment.
-pub(crate) fn current_env() -> BTreeMap<String, String> {
-    std::env::vars().collect()
+/// Splits an environment into a record's Unicode entries and the others,
+/// which a record keeps byte for byte.
+pub(crate) fn split_env(
+    entries: impl Iterator<Item = (OsString, OsString)>,
+) -> (BTreeMap<String, String>, Vec<(OsString, OsString)>) {
+    let mut unicode = BTreeMap::new();
+    let mut native = Vec::new();
+    for (key, value) in entries {
+        match (key.into_string(), value.into_string()) {
+            (Ok(key), Ok(value)) => {
+                unicode.insert(key, value);
+            }
+            (key, value) => native.push((
+                key.map_or_else(|native| native, OsString::from),
+                value.map_or_else(|native| native, OsString::from),
+            )),
+        }
+    }
+    (unicode, native)
 }
 
 /// Writes `bytes` to `path`.

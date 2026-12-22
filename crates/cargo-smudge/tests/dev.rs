@@ -8,9 +8,11 @@
 
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
 use std::io::{self, Write as _};
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
@@ -118,17 +120,7 @@ impl Session {
         extra: &[&str],
         env: &[(&str, Option<&str>)],
     ) -> Session {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_cargo-smudge"));
-        command.arg("dev").args(extra).current_dir(app);
-        match target {
-            Some(target) => {
-                command.env("CARGO_TARGET_DIR", target);
-            }
-            None => {
-                command.env_remove("CARGO_TARGET_DIR");
-            }
-        }
-        command.env("CARGO_NET_OFFLINE", "true");
+        let mut command = Session::command(app, target, extra);
         for (key, value) in env {
             match value {
                 Some(value) => {
@@ -140,6 +132,22 @@ impl Session {
             }
         }
         Session::spawn(command)
+    }
+
+    /// The command that starts a session, which a test can still change.
+    fn command(app: &Path, target: Option<&Path>, extra: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_cargo-smudge"));
+        command.arg("dev").args(extra).current_dir(app);
+        match target {
+            Some(target) => {
+                command.env("CARGO_TARGET_DIR", target);
+            }
+            None => {
+                command.env_remove("CARGO_TARGET_DIR");
+            }
+        }
+        command.env("CARGO_NET_OFFLINE", "true");
+        command
     }
 
     /// Runs `command` as the session's process, with its streams piped.
@@ -675,6 +683,72 @@ fn tells_a_running_app_that_never_connects() {
         std::thread::sleep(Duration::from_millis(100));
     }
     session.quit();
+}
+
+#[test]
+fn compiles_and_replays_with_native_environment_entries() {
+    require_linker();
+    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let app = fixture("native-env");
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    fs::create_dir_all(&target).expect("the shared target could not be made");
+    let seen = app.join("seen.txt");
+    let rustc = app.join("rustc");
+    fs::write(
+        &rustc,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$SMUDGE_NATIVE\" >> '{}'\nexec '{}' \"$@\"\n",
+            seen.display(),
+            real_rustc().display()
+        ),
+    )
+    .expect("the compiler wrapper could not be written");
+    let permissions = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(&rustc, permissions).expect("the wrapper could not be made runnable");
+
+    let mut command = Session::command(&app, Some(&target), &[]);
+    command
+        .env("RUSTC", &rustc)
+        .env("SMUDGE_NATIVE", OsStr::from_bytes(b"native-\xff"))
+        .env(OsStr::from_bytes(b"SMUDGE_\xff"), "value");
+    let mut session = Session::spawn(command);
+    session.wait("app running as pid", 1, FAT_TIMEOUT);
+    fs::remove_file(&seen).expect("the build ran the compiler");
+    edit(&app, &[("\"alpha-1\"", "\"alpha-2\"")]);
+    session.wait("fixture alpha=alpha-2", 1, STEP_TIMEOUT);
+    let seen = fs::read(&seen).expect("the patch ran the compiler");
+    let records = seen
+        .strip_suffix(b"\n")
+        .expect("the compiler recorded a complete line");
+    assert!(
+        records
+            .split(|&byte| byte == b'\n')
+            .all(|record| record == b"native-\xff"),
+        "a replay saw another value: {}",
+        records.escape_ascii()
+    );
+    session.quit();
+}
+
+#[test]
+fn native_build_values_do_not_share_recordings() {
+    require_linker();
+    let _build = BUILD.lock().unwrap_or_else(|lock| lock.into_inner());
+    let app = fixture("native-flags");
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared-target");
+    fs::create_dir_all(&target).expect("the shared target could not be made");
+    for (value, renews) in [(b"\xff", true), (b"\xfe", true), (b"\xfe", false)] {
+        let mut command = Session::command(&app, Some(&target), &[]);
+        command.env("SMUDGE_RUSTFLAGS", OsStr::from_bytes(value));
+        let mut session = Session::spawn(command);
+        let out = session.wait("app running as pid", 1, FAT_TIMEOUT);
+        assert_eq!(
+            out.contains("rebuild from clean"),
+            renews,
+            "{value:?}:\n{out}"
+        );
+        session.quit();
+    }
 }
 
 #[test]
