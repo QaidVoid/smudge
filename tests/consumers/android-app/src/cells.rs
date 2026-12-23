@@ -4,6 +4,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use smudge::core::brush::{Extend, Gradient};
 use smudge::core::image::Image;
 use smudge::core::paint::{External, PaintOp};
 use smudge::core::path::{FillRule, LineCap, LineJoin};
@@ -86,6 +87,20 @@ const GLOW: Limit = Limit::Path {
     jagged: (360, 185),
 };
 
+/// Gradients with a hard edge along which the renderers can disagree about
+/// whole pixels.
+const SEAM: Limit = Limit::Shape {
+    inside: 20,
+    stray: (64, 255),
+};
+
+/// Gradients, which Android computes for each pixel and the CPU renderer reads
+/// from a ramp.
+const SHADE: Limit = Limit::Path {
+    inside: 4,
+    jagged: (360, 185),
+};
+
 /// Shadows behind other shapes.
 const LIST: Limit = Limit::Shape {
     inside: 8,
@@ -121,6 +136,7 @@ pub(crate) fn cells(scale: f32, window: (f32, f32)) -> Vec<Cell> {
     cells.extend(scopes(scale));
     cells.extend(pictures(scale));
     cells.extend(paths(scale));
+    cells.extend(gradients());
     for (name, limit, build) in [
         ("the scene list", LIST, list as fn() -> AnyElement),
         ("the scene form", path(45, 220), form),
@@ -622,6 +638,104 @@ fn paths(scale: f32) -> Vec<Cell> {
                 .clip(true)
                 .child(ops)
                 .into_any()
+        }),
+    ]
+}
+
+/// Gradients of every shape as fills, a line and a glow, with their ends and
+/// stops in places where the renderers could differ.
+fn gradients() -> Vec<Cell> {
+    const CLEAR: Color = Color::TRANSPARENT;
+    let one = |name, limit, paint: fn(Point, Rect) -> PathPaint| {
+        cell(name, limit, move || {
+            drawing(move |rect| {
+                let r = rect(10.0, 8.0, 80.0, 56.0);
+                let start = Point { x: r.x0, y: r.y0 };
+                vec![PaintOp::Path(Arc::new(paint(start, r)))]
+            })
+        })
+    };
+    fn fill(r: Rect, gradient: Gradient) -> PathPaint {
+        let corners = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)];
+        let outline = Path::polygon(corners.map(|(x, y)| Point { x, y }));
+        PathPaint::filled(outline, gradient)
+    }
+    fn to(start: Point, x: f32, y: f32) -> Point {
+        Point {
+            x: start.x + x,
+            y: start.y + y,
+        }
+    }
+    fn two(gradient: Gradient) -> Gradient {
+        gradient.with_stop(0.0, RED).with_stop(1.0, BLUE)
+    }
+    fn wave(start: Point) -> (Path, Gradient) {
+        let line = Path::new().move_to(to(start, 4.0, 30.0)).cubic_to(
+            to(start, 24.0, -14.0),
+            to(start, 46.0, 62.0),
+            to(start, 66.0, 14.0),
+        );
+        let trail = Gradient::linear(to(start, 4.0, 0.0), to(start, 66.0, 0.0))
+            .with_stop(0.1, CLEAR)
+            .with_stop(0.7, RED)
+            .with_stop(1.0, BLUE);
+        (line, trail)
+    }
+    vec![
+        one("gradient, slanted", SHADE, |start, r| {
+            fill(r, two(Gradient::linear(start, to(start, 70.0, 48.0))))
+        }),
+        one("gradient, to nothing", SHADE, |start, r| {
+            let gradient = Gradient::linear(start, to(start, 70.0, 0.0));
+            fill(r, gradient.with_stop(0.0, RED).with_stop(1.0, CLEAR))
+        }),
+        one("gradient, stops at one place", SEAM, |start, r| {
+            let gradient = Gradient::linear(start, to(start, 64.0, 0.0))
+                .with_stop(0.25, RED)
+                .with_stop(0.5, AMBER)
+                .with_stop(0.5, BLUE);
+            fill(r, gradient.with_stop(0.75, RED))
+        }),
+        one("gradient, again", SEAM, |start, r| {
+            let gradient = Gradient::linear(to(start, 20.0, 0.0), to(start, 42.0, 9.0));
+            fill(r, two(gradient).with_extend(Extend::Repeat))
+        }),
+        one("gradient, back and forth", SHADE, |start, r| {
+            let gradient = Gradient::linear(to(start, 20.0, 0.0), to(start, 42.0, 9.0));
+            fill(r, two(gradient).with_extend(Extend::Reflect))
+        }),
+        one("gradient, one stop", SHADE, |start, r| {
+            fill(r, Gradient::radial(start, 9.0).with_stop(0.4, BLUE))
+        }),
+        one("gradient, no stops", SHADE, |start, r| {
+            let stroke = Stroke::new(3.0, BLUE);
+            fill(r, Gradient::conic(start, 0.0)).with_stroke(stroke)
+        }),
+        one("gradient, around a point", SHADE, |start, r| {
+            fill(r, two(Gradient::radial(to(start, 30.0, 20.0), 34.0)))
+        }),
+        one("gradient, a disc", SEAM, |start, r| {
+            let gradient = Gradient::radial(to(start, 30.0, 20.0), 18.0).with_stop(0.0, RED);
+            fill(r, gradient.with_stop(1.0, BLUE).with_stop(1.0, CLEAR))
+        }),
+        one("gradient, rings", SHADE, |start, r| {
+            let gradient = two(Gradient::radial(to(start, 30.0, 20.0), 12.0));
+            fill(r, gradient.with_extend(Extend::Reflect))
+        }),
+        one("gradient, a turn", SEAM, |start, r| {
+            fill(r, two(Gradient::conic(to(start, 30.0, 20.0), 0.9)))
+        }),
+        one("gradient, a turn to nothing", SEAM, |start, r| {
+            let gradient = Gradient::conic(to(start, 30.0, 20.0), -2.0);
+            fill(r, gradient.with_stop(0.2, CLEAR).with_stop(0.8, BLUE))
+        }),
+        one("gradient, line", SHADE, |start, _| {
+            let (line, trail) = wave(start);
+            PathPaint::stroked(line, Stroke::new(5.0, trail).with_cap(LineCap::Round))
+        }),
+        one("gradient, blurred line", SHADE, |start, _| {
+            let (line, trail) = wave(start);
+            PathPaint::stroked(line, Stroke::new(5.0, trail).with_blur(9.0))
         }),
     ]
 }

@@ -3,7 +3,7 @@
 //! A [`Path`] is a list of segments in logical pixels: moves, lines,
 //! quadratic and cubic curves, and closes, with arcs, circles and ellipses
 //! built from cubic curves. A [`PathPaint`] says how to draw one: a fill
-//! color and its [`FillRule`], a [`Stroke`] with its width, joins, caps,
+//! with a [`Brush`] by a [`FillRule`], a [`Stroke`] with its width, joins, caps,
 //! dash and blur, or both, the fill first. [`PaintOp::Path`](crate::paint::PaintOp::Path)
 //! carries it to the renderers, which draw it the same way to within the
 //! antialiasing of each.
@@ -23,7 +23,8 @@
 //! assert!(paint.bounds().width() > 50.0);
 //! ```
 
-use crate::geometry::{Color, Point, Rect};
+use crate::brush::Brush;
+use crate::geometry::{Point, Rect};
 
 /// How far from the origin, in logical pixels, every point of a path must
 /// lie for the path to draw. A path that reaches further draws nothing, so
@@ -474,8 +475,9 @@ pub struct Stroke {
     /// The width of the line, in logical pixels. A width that is not
     /// finite and positive draws no stroke.
     pub width: f32,
-    /// The color of the line.
-    pub color: Color,
+    /// What the line is painted with, a color or a gradient in the coordinates
+    /// of the path.
+    pub brush: Brush,
     /// How the line turns a corner.
     pub join: LineJoin,
     /// How the line ends.
@@ -493,12 +495,13 @@ pub struct Stroke {
 }
 
 impl Stroke {
-    /// Creates a solid stroke `width` logical pixels wide in `color`, with
-    /// miter joins limited to four times half the width and butt caps.
-    pub fn new(width: f32, color: Color) -> Stroke {
+    /// Creates a stroke `width` logical pixels wide without dashes, painted
+    /// with `brush`, a color or a gradient. Its joins are miters limited to
+    /// four times half the width, and its caps are butt.
+    pub fn new(width: f32, brush: impl Into<Brush>) -> Stroke {
         Stroke {
             width,
-            color,
+            brush: brush.into(),
             join: LineJoin::Miter,
             cap: LineCap::Butt,
             miter_limit: 4.0,
@@ -603,8 +606,9 @@ impl Stroke {
 pub struct PathPaint {
     /// The path.
     pub path: Path,
-    /// The fill color, or `None` for no fill.
-    pub fill: Option<Color>,
+    /// What fills the path, a color or a gradient in its coordinates, or
+    /// `None` for no fill.
+    pub fill: Option<Brush>,
     /// Which points the fill covers.
     pub fill_rule: FillRule,
     /// The stroke, or `None` for no outline.
@@ -612,11 +616,12 @@ pub struct PathPaint {
 }
 
 impl PathPaint {
-    /// Creates a paint that fills `path` with `color` by the nonzero rule.
-    pub fn filled(path: Path, color: Color) -> PathPaint {
+    /// Creates a paint that fills `path` with `brush`, a color or a gradient,
+    /// by the nonzero rule.
+    pub fn filled(path: Path, brush: impl Into<Brush>) -> PathPaint {
         PathPaint {
             path,
-            fill: Some(color),
+            fill: Some(brush.into()),
             fill_rule: FillRule::NonZero,
             stroke: None,
         }
@@ -644,9 +649,19 @@ impl PathPaint {
         self
     }
 
-    /// Returns the paint with `color` filling the path under the stroke.
-    pub fn with_fill(mut self, color: Color) -> PathPaint {
-        self.fill = Some(color);
+    /// Returns the paint with `brush` filling the path under the stroke.
+    pub fn with_fill(mut self, brush: impl Into<Brush>) -> PathPaint {
+        self.fill = Some(brush.into());
+        self
+    }
+
+    /// Returns the paint with its path and its gradients moved by `by`.
+    pub fn translated(mut self, by: Point) -> PathPaint {
+        self.path = self.path.translated(by);
+        self.fill = self.fill.map(|brush| brush.translated(by));
+        if let Some(stroke) = &mut self.stroke {
+            stroke.brush = stroke.brush.translated(by);
+        }
         self
     }
 

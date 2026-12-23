@@ -4,6 +4,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use smudge_core::app::FrameOutput;
+use smudge_core::brush::{Brush, Gradient};
 use smudge_core::geometry::{Color, Corners, Point, Rect};
 use smudge_core::paint::{DisplayList, External, ExternalTable, PaintOp};
 use smudge_core::path::{Path, PathPaint, Stroke};
@@ -375,7 +376,7 @@ fn the_line_of_a_path_overlaps_its_fill_on_a_soft_clip_edge() {
 #[test]
 fn a_blurred_line_is_one_small_picture_that_moves_and_changes_its_color() {
     let mut encoder = Encoder::new();
-    let mut commands = |by: f32, color: Color| {
+    let mut commands = |by: f32, brush: Brush| {
         let path = Path::line(
             Point {
                 x: 20.0 + by,
@@ -386,14 +387,14 @@ fn a_blurred_line_is_one_small_picture_that_moves_and_changes_its_color() {
                 y: 30.0,
             },
         );
-        let glow = PathPaint::stroked(path, Stroke::new(4.0, color).with_blur(16.0));
+        let glow = PathPaint::stroked(path, Stroke::new(4.0, brush).with_blur(16.0));
         let list = list(|list| list.push_op(PaintOp::Path(Arc::new(glow))));
         encode(&mut encoder, &list, CLEAR, 2.0);
         let commands = encoder.ints()[wire::BITMAPS].get() as usize - wire::HEADER;
         let (ints, floats) = streams(&encoder);
         (ints[..commands].to_vec(), ints[commands..].to_vec(), floats)
     };
-    let (drawn, brought, edges) = commands(0.0, RED);
+    let (drawn, brought, edges) = commands(0.0, RED.into());
     assert_eq!(drawn[0], wire::IMAGE);
     assert_eq!(drawn[2], RED_ARGB);
     let [change, number, width, height] = brought[..4] else {
@@ -404,7 +405,7 @@ fn a_blurred_line_is_one_small_picture_that_moves_and_changes_its_color() {
         width <= 60 && height <= 40,
         "{width} by {height} for 220 by 100"
     );
-    let (moved, brought, moved_edges) = commands(3.0, Color::WHITE);
+    let (moved, brought, moved_edges) = commands(3.0, Color::WHITE.into());
     assert_eq!(
         (moved[..2].to_vec(), &brought),
         (drawn[..2].to_vec(), &vec![])
@@ -413,6 +414,12 @@ fn a_blurred_line_is_one_small_picture_that_moves_and_changes_its_color() {
     for (place, by) in [(0, 6.0), (1, 0.0), (2, 6.0), (3, 0.0)] {
         assert_eq!(moved_edges[place], edges[place] + by, "edge {place}");
     }
+    let shine = Gradient::linear(Point::default(), Point { x: 70.0, y: 0.0 })
+        .with_stop(0.0, RED)
+        .with_stop(1.0, Color::BLACK);
+    let (colored, brought, _) = commands(0.0, shine.into());
+    assert_eq!((colored[0], colored[2]), (wire::IMAGE, -1), "no tint");
+    assert_eq!((brought[0], brought[4]), (wire::BITMAP, 1), "with colors");
 }
 
 #[test]

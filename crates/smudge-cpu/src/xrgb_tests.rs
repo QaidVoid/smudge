@@ -7,9 +7,11 @@
 use std::sync::Arc;
 
 use smudge_core::app::FrameOutput;
+use smudge_core::brush::Gradient;
 use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
 use smudge_core::image::Image;
 use smudge_core::paint::{DisplayList, ExternalTable, PaintOp};
+use smudge_core::path::{Path, PathPaint, Stroke};
 use smudge_text::{TextLayout, TextStyle, TextSystem};
 
 use crate::{CpuRenderer, XrgbRenderer};
@@ -304,7 +306,18 @@ fn banded_xrgb_converts_overlapping_damage_and_leaves_other_words_alone() {
 #[test]
 fn a_buffer_with_alpha_holds_the_words_of_a_full_repaint() {
     let externals = ExternalTable::default();
-    let list = scene(1);
+    let mut list = scene(1);
+    let fading = Gradient::linear(Point { x: 4.0, y: 0.0 }, Point { x: 44.0, y: 0.0 })
+        .with_stop(0.0, Color::rgb(250, 140, 20))
+        .with_stop(1.0, Color::TRANSPARENT);
+    let line = Path::line(Point { x: 6.0, y: 40.0 }, Point { x: 42.0, y: 22.0 });
+    for stroke in [
+        Stroke::new(3.0, fading.clone()).with_blur(8.0),
+        Stroke::new(3.0, fading),
+    ] {
+        let paint = PathPaint::stroked(line.clone(), stroke);
+        list.push_op(PaintOp::Path(Arc::new(paint)));
+    }
     let see_through = |damage| FrameOutput {
         clear_color: Color::rgba(17, 36, 237, 100),
         ..frame(&externals, &list, damage, 1.0)

@@ -1,18 +1,20 @@
-//! The free paths that Java keeps, each under a number.
+//! The free paths and their gradients that Java keeps, each under a number.
 //!
 //! Making a path in Java costs an object, so one with the same outline and
 //! the same dashes is made once. Where it lies, how large it is and its colors
 //! belong to the command that draws it. An outline therefore counts from its
-//! first point, and equal ones in many places share a path. A path that a
-//! picture does not draw goes with that picture.
+//! first point, and equal ones in many places share a path. A gradient counts
+//! from the first point of the path that it paints, so it moves with that. What
+//! a picture does not draw goes with that picture.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use smudge_core::brush::{Brush, Extend, Gradient, GradientShape};
 use smudge_core::geometry::Point;
 use smudge_core::path::{Dash, FillRule, PathPaint, Segment};
 
-use crate::encode::Stream;
+use crate::encode::{Stream, argb};
 use crate::wire;
 
 /// How many parts of a logical pixel tell two outlines apart. The same outline
@@ -53,6 +55,47 @@ fn describe(paint: &PathPaint, start: Point, into: &mut Vec<i32>) {
     }
 }
 
+/// Writes what tells a gradient apart whose lengths count from `start`. They
+/// are exact, because a gradient that repeats often shows the smallest
+/// difference far away.
+fn describe_gradient(gradient: &Gradient, start: Point, into: &mut Vec<i32>) {
+    let (kind, place) = shape(gradient, start);
+    into.clear();
+    into.extend([GRADIENT, kind, extend(gradient)]);
+    into.extend(place.map(|length| (length + 0.0).to_bits() as i32));
+    for stop in gradient.stops() {
+        into.extend([(stop.offset + 0.0).to_bits() as i32, argb(stop.color)]);
+    }
+}
+
+/// Returns the number of a shape on the wire and its four lengths from `start`.
+fn shape(gradient: &Gradient, start: Point) -> (i32, [f32; 4]) {
+    let from = |at: Point| (at.x - start.x, at.y - start.y);
+    match gradient.shape() {
+        GradientShape::Linear { start, end } => {
+            let ((x0, y0), (x1, y1)) = (from(start), from(end));
+            (1, [x0, y0, x1, y1])
+        }
+        GradientShape::Radial { center, radius } => {
+            let (x, y) = from(center);
+            (2, [x, y, radius, 0.0])
+        }
+        GradientShape::Conic { center, angle } => {
+            let (x, y) = from(center);
+            (3, [x, y, angle.to_degrees(), 0.0])
+        }
+        _ => (0, [0.0; 4]),
+    }
+}
+
+fn extend(gradient: &Gradient) -> i32 {
+    match gradient.extend() {
+        Extend::Repeat => 1,
+        Extend::Reflect => 2,
+        _ => 0,
+    }
+}
+
 /// Returns the number of a segment on the wire and its points.
 fn parts(segment: &Segment) -> (i32, impl Iterator<Item = Point>) {
     let none = Point::default();
@@ -66,7 +109,19 @@ fn parts(segment: &Segment) -> (i32, impl Iterator<Item = Point>) {
     (kind, points.into_iter().take(count))
 }
 
-/// The paths of the last picture.
+/// What starts the description of a gradient. The one of a path starts with its
+/// fill rule.
+const GRADIENT: i32 = 2;
+
+/// What Java makes for a number.
+enum Made {
+    /// The outline and the dashes of a path.
+    Outline(Arc<PathPaint>),
+    /// A gradient that counts from this point.
+    Gradient(Arc<Gradient>, Point),
+}
+
+/// The paths and the gradients of the last picture.
 #[derive(Default)]
 pub(crate) struct Paths {
     /// The number of each by what [`describe`] writes for it.
@@ -75,8 +130,8 @@ pub(crate) struct Paths {
     used: Vec<u64>,
     /// The description of the current path.
     key: Vec<i32>,
-    /// The paths that the picture brings, with their numbers.
-    made: Vec<(usize, Arc<PathPaint>)>,
+    /// What the picture brings, with its numbers.
+    made: Vec<(usize, Made)>,
     /// The numbers that no path has.
     free: Vec<usize>,
     /// The number of the current picture.
@@ -94,9 +149,25 @@ impl Paths {
     pub(crate) fn number(&mut self, paint: &Arc<PathPaint>) -> (usize, Point) {
         let start = first(paint);
         describe(paint, start, &mut self.key);
+        (self.find(|| Made::Outline(paint.clone())), start)
+    }
+
+    /// Returns the number of the gradient of `brush` on a path that starts at
+    /// `start`, or `None` when it has one color.
+    pub(crate) fn gradient(&mut self, brush: &Brush, start: Point) -> Option<usize> {
+        let (Brush::Gradient(shared), Some(gradient)) = (brush, brush.gradient()) else {
+            return None;
+        };
+        describe_gradient(gradient, start, &mut self.key);
+        Some(self.find(|| Made::Gradient(shared.clone(), start)))
+    }
+
+    /// Returns the number of what the key describes, which `make` returns when
+    /// Java does not have it.
+    fn find(&mut self, make: impl FnOnce() -> Made) -> usize {
         if let Some(&number) = self.numbers.get(self.key.as_slice()) {
             self.used[number] = self.picture;
-            return (number, start);
+            return number;
         }
         let number = self.free.pop().unwrap_or(self.used.len());
         if number == self.used.len() {
@@ -104,8 +175,8 @@ impl Paths {
         }
         self.used[number] = self.picture;
         self.numbers.insert(self.key.as_slice().into(), number);
-        self.made.push((number, paint.clone()));
-        (number, start)
+        self.made.push((number, make()));
+        number
     }
 
     /// Notes that a part which Java kept in the last picture draws the path
@@ -117,8 +188,13 @@ impl Paths {
     /// Ends the picture, and writes which paths it brings and which it lets
     /// go. A new path gets the number of an old one only in a later picture.
     pub(crate) fn write(&mut self, ints: &mut Stream<i32>, floats: &mut Stream<f32>) {
-        for (number, paint) in self.made.drain(..) {
-            write(&paint, number, ints, floats);
+        for (number, made) in self.made.drain(..) {
+            match made {
+                Made::Outline(paint) => write(&paint, number, ints, floats),
+                Made::Gradient(gradient, start) => {
+                    write_gradient(&gradient, start, number, ints, floats);
+                }
+            }
         }
         let (free, used, picture) = (&mut self.free, &self.used, self.picture);
         self.numbers.retain(|_, number| {
@@ -156,6 +232,32 @@ fn write(paint: &PathPaint, number: usize, ints: &mut Stream<i32>, floats: &mut 
         }
     }
     ints.put([wire::END]);
+}
+
+/// Writes a gradient that Java makes.
+fn write_gradient(
+    gradient: &Gradient,
+    start: Point,
+    number: usize,
+    ints: &mut Stream<i32>,
+    floats: &mut Stream<f32>,
+) {
+    let (kind, place) = shape(gradient, start);
+    let from = floats.len() as i32;
+    let count = gradient.stops().len() as i32;
+    ints.put([
+        wire::GRADIENT,
+        number as i32,
+        from,
+        kind,
+        extend(gradient),
+        count,
+    ]);
+    floats.put(place);
+    for stop in gradient.stops() {
+        ints.put([argb(stop.color)]);
+        floats.put([stop.offset]);
+    }
 }
 
 #[cfg(test)]

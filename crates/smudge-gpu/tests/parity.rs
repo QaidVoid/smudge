@@ -293,6 +293,20 @@ const TOLERANCES: &[Tolerance] = &[
         over_eight: 0.0043,
     },
     Tolerance {
+        scene: "gradients",
+        scale: 1.0,
+        mean: 0.21,
+        max: 84,
+        over_eight: 0.0055,
+    },
+    Tolerance {
+        scene: "gradients",
+        scale: 2.0,
+        mean: 0.12,
+        max: 83,
+        over_eight: 0.002,
+    },
+    Tolerance {
         scene: "colr emoji",
         scale: 1.0,
         mean: 1.8799,
@@ -2336,6 +2350,7 @@ fn scenes() -> &'static [Scene] {
         ("cbdt emoji", cbdt_emoji),
         ("paths", paths),
         ("glows", glows),
+        ("gradients", gradients),
     ]
 }
 
@@ -2424,6 +2439,16 @@ fn glows() -> Element<Panel> {
             let circle = Path::circle(point(x + 25.0, 105.0), 13.0);
             let ring = Stroke::new(5.0, Color::rgba(220, 70, 40, 200)).with_blur(blur);
             painter.draw(PathPaint::filled(circle, Color::rgb(250, 210, 90)).with_stroke(ring));
+        }
+    });
+    panel().child(at(0.0, 0.0, 200.0, 150.0).child(canvas.width(px(200.0)).height(px(150.0))))
+}
+
+/// The gradients that every renderer draws alike.
+fn gradients() -> Element<Panel> {
+    let canvas = smudge_widgets::canvas(move |painter| {
+        for paint in smudge_test::gradients::gradients() {
+            painter.draw(paint);
         }
     });
     panel().child(at(0.0, 0.0, 200.0, 150.0).child(canvas.width(px(200.0)).height(px(150.0))))

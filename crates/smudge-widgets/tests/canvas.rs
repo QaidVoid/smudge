@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use smudge_core::brush::{Extend, Gradient};
 use smudge_core::element::show;
 use smudge_core::geometry::{Color, Corners, Point, Rect};
 use smudge_core::image::Image;
@@ -179,6 +180,76 @@ fn a_path_repainted_in_part_matches_a_full_repaint() {
         shown.update(|shown| *shown = !*shown);
         harness.frame();
         harness.assert_matches_full_repaint();
+    }
+}
+
+#[test]
+fn gradients_repainted_in_part_match_a_full_repaint() {
+    let shown = RwSignal::new(false);
+    let toggled = shown.clone();
+    let mut harness = Harness::new(160.0, 120.0, 1.25, move || {
+        let toggled = toggled.clone();
+        stack()
+            .width(px(160.0))
+            .height(px(120.0))
+            .child(canvas(|painter| {
+                let two = |gradient: Gradient| {
+                    let stops = gradient.with_stop(0.0, INK);
+                    stops.with_stop(0.8, Color::TRANSPARENT)
+                };
+                let (start, end) = (Point { x: 9.3, y: 60.1 }, Point { x: 150.0, y: 71.0 });
+                let middle = Point { x: 60.7, y: 58.3 };
+                let rings = two(Gradient::radial(middle, 13.0)).with_extend(Extend::Reflect);
+                painter.fill(&Path::circle(middle, 37.9), rings);
+                let trail = Stroke::new(6.0, two(Gradient::linear(end, start)));
+                painter.stroke(&Path::line(start, end), trail.with_blur(8.0));
+                let turn = Stroke::new(5.0, two(Gradient::conic(middle, 0.4)));
+                painter.stroke(&Path::circle(middle, 29.0), turn);
+            }))
+            .child(
+                panel()
+                    .width(px(13.0))
+                    .height(px(11.0))
+                    .margin(px(51.0))
+                    .background(move || {
+                        smudge_core::theme::ColorValue::from(if toggled.get() {
+                            Color::rgba(250, 200, 40, 120)
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                    }),
+            )
+    });
+    harness.frame();
+    for _ in 0..4 {
+        shown.update(|shown| *shown = !*shown);
+        harness.frame();
+        harness.assert_matches_full_repaint();
+    }
+}
+
+#[test]
+fn a_gradient_counts_from_the_corner_of_the_canvas() {
+    let mut harness = Harness::new(100.0, 40.0, 1.0, || {
+        let ends = [0.0, 40.0].map(|x| Point { x, y: 0.0 });
+        let hard = Gradient::linear(ends[0], ends[1])
+            .with_stop(0.5, Color::TRANSPARENT)
+            .with_stop(0.5, INK);
+        let bar = Path::line(Point { x: 0.0, y: 10.0 }, Point { x: 40.0, y: 10.0 });
+        let square = [(0.0, 0.0), (40.0, 0.0), (40.0, 5.0), (0.0, 5.0)];
+        let square = Path::polygon(square.map(|(x, y)| Point { x, y }));
+        let shown = canvas(move |painter| {
+            painter.fill(&square, hard.clone());
+            painter.stroke(&bar, Stroke::new(8.0, hard.clone()));
+        });
+        panel()
+            .padding(px(20.0))
+            .child(shown.width(px(40.0)).height(px(20.0)))
+    });
+    harness.frame();
+    for (y, name) in [(22, "the fill"), (30, "the line")] {
+        assert!(!inked(&harness, 38, y), "{name}");
+        assert!(inked(&harness, 42, y), "{name}");
     }
 }
 

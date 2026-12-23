@@ -27,6 +27,7 @@ pub mod glows;
 mod glyph_cache;
 #[cfg(not(target_family = "wasm"))]
 pub mod glyphs;
+mod gradients;
 #[cfg(not(target_family = "wasm"))]
 mod pixels;
 mod renderer;

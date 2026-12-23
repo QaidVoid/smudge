@@ -9,12 +9,14 @@
 
 use std::ops::Range;
 
+use smudge_core::brush::Brush;
 use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
 use smudge_core::paint::{DisplayItem, ExternalTable, GlyphRun, PaintOp, Shift};
 use smudge_core::path::{FillRule, LineCap, LineJoin, Path, PathPaint, Segment, Stroke};
 use smudge_core::style::Edges;
 
 use crate::glyph_cache::{GlyphCache, MAX_GLYPH_SIZE, MaskKey, Pixels};
+use crate::gradients::Shade;
 use crate::renderer::ShownGlow;
 
 /// The largest glyph position, in physical pixels from the surface origin,
@@ -906,6 +908,17 @@ impl PathScratch {
     }
 }
 
+/// Where a path goes.
+#[derive(Copy, Clone)]
+struct PathPlace {
+    /// The pixels of the surface that its bounds cover.
+    bounds: PixelRect,
+    /// The place of its coordinates on the surface, in logical pixels.
+    origin: Point,
+    /// The pixels to draw.
+    area: PixelRect,
+}
+
 /// Glyph access for serial drawing or a band with resident masks.
 pub(crate) enum GlyphMasks<'a> {
     /// Serial drawing can rasterize cache misses.
@@ -1044,7 +1057,10 @@ impl Canvas<'_> {
                     self.draw_path(paint, area, offset);
                 }
                 if let Some(ShownGlow { rect, mask, .. }) = glow {
-                    let color = paint.stroke.as_ref().map(|stroke| stroke.color);
+                    let color = paint
+                        .stroke
+                        .as_ref()
+                        .and_then(|stroke| stroke.brush.color());
                     self.draw_image(offset.rect(*rect), Corners::ZERO, mask, color, area);
                 }
             }
@@ -1127,9 +1143,51 @@ impl Canvas<'_> {
         let Some(path) = skia_path(&paint.path) else {
             return;
         };
-        let (width, height) = (x1 - x0, y1 - y0);
-        let pixels = self.paths.take(width as usize * height as usize * 4);
-        let Some(mut pixmap) = tiny_skia::PixmapMut::from_bytes(pixels, width, height) else {
+        let place = PathPlace {
+            bounds: PixelRect {
+                x: x0,
+                y: y0,
+                width: x1 - x0,
+                height: y1 - y0,
+            },
+            origin,
+            area,
+        };
+        let sharp = |stroke: &&Stroke| stroke.draws() && stroke.deviation().is_none();
+        let fill = paint.fill.as_ref();
+        let stroke = paint.stroke.as_ref().filter(sharp);
+        let shaded = |brush: Option<&Brush>| brush.and_then(Brush::gradient).is_some();
+        if shaded(fill) || shaded(stroke.map(|stroke| &stroke.brush)) {
+            self.draw_parts(paint, &path, (fill, None), place);
+            self.draw_parts(paint, &path, (None, stroke), place);
+        } else {
+            self.draw_parts(paint, &path, (fill, stroke), place);
+        }
+    }
+
+    /// Draws the fill, the stroke or both of `path`, the outline of `paint`.
+    /// Both only when neither is a gradient, which colors all that the buffer
+    /// holds.
+    fn draw_parts(
+        &mut self,
+        paint: &PathPaint,
+        path: &tiny_skia::Path,
+        (fill, stroke): (Option<&Brush>, Option<&Stroke>),
+        place: PathPlace,
+    ) {
+        let Some(brush) = fill.or(stroke.map(|stroke| &stroke.brush)) else {
+            return;
+        };
+        let shade = brush.gradient().map(Shade::new);
+        let PathPlace {
+            bounds,
+            origin,
+            area,
+        } = place;
+        let scale = self.scale;
+        let pixels = self.paths.take(bounds.area() as usize * 4);
+        let pixmap = tiny_skia::PixmapMut::from_bytes(pixels, bounds.width, bounds.height);
+        let Some(mut pixmap) = pixmap else {
             return;
         };
         let transform = tiny_skia::Transform::from_row(
@@ -1137,47 +1195,49 @@ impl Canvas<'_> {
             0.0,
             0.0,
             scale,
-            origin.x * scale - x0 as f32,
-            origin.y * scale - y0 as f32,
+            origin.x * scale - bounds.x as f32,
+            origin.y * scale - bounds.y as f32,
         );
-        if let Some(color) = paint.fill {
+        let solid = |brush: &Brush| skia_paint(brush.color().unwrap_or(Color::WHITE));
+        if let Some(brush) = fill {
             let rule = match paint.fill_rule {
                 FillRule::EvenOdd => tiny_skia::FillRule::EvenOdd,
                 _ => tiny_skia::FillRule::Winding,
             };
-            pixmap.fill_path(&path, &skia_paint(color), rule, transform, None);
+            pixmap.fill_path(path, &solid(brush), rule, transform, None);
         }
-        let sharp = |stroke: &&Stroke| stroke.draws() && stroke.deviation().is_none();
-        if let Some(stroke) = paint.stroke.as_ref().filter(sharp) {
+        if let Some(stroke) = stroke {
             pixmap.stroke_path(
-                &path,
-                &skia_paint(stroke.color),
+                path,
+                &solid(&stroke.brush),
                 &skia_stroke(stroke, &paint.path),
                 transform,
                 None,
             );
         }
-        let Some(area) = area.intersect(PixelRect {
-            x: x0,
-            y: y0,
-            width,
-            height,
-        }) else {
+        let Some(area) = area.intersect(bounds) else {
             return;
         };
         let source = self.paths.pixels.as_chunks::<4>().0;
         for y in area.y..area.y + area.height {
-            let from = ((y - y0) * width + (area.x - x0)) as usize;
+            let from = ((y - bounds.y) * bounds.width + (area.x - bounds.x)) as usize;
             let start = self.index(area.x, y);
             let row = &mut self.pixels[start..start + area.width as usize * 4];
-            for (target, pixel) in row
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(&source[from..from + area.width as usize])
-            {
-                if pixel[3] != 0 {
-                    blend_image(target, *pixel, 255);
+            let row = row.as_chunks_mut::<4>().0.iter_mut();
+            let source = &source[from..from + area.width as usize];
+            for (x, (target, pixel)) in (area.x..).zip(row.zip(source)) {
+                if pixel[3] == 0 {
+                    continue;
+                }
+                match &shade {
+                    Some(shade) => {
+                        let color = shade.at(Point {
+                            x: (x as f32 + 0.5) / scale - origin.x,
+                            y: (y as f32 + 0.5) / scale - origin.y,
+                        });
+                        blend_image(target, color, u32::from(pixel[3]));
+                    }
+                    None => blend_image(target, *pixel, 255),
                 }
             }
         }

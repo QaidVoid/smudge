@@ -549,7 +549,7 @@ let view = canvas(move |painter| {
 .height(px(240.0));
 ```
 
-A `Path` is built from moves, lines, quadratic and cubic curves, arcs and closes, and `Path::line`, `Path::polyline`, `Path::polygon`, `Path::circle` and `Path::ellipse` build the common ones. `fill` covers it by the nonzero rule, and `draw` with a `PathPaint` picks the even-odd rule, which cuts a hole wherever one subpath lies inside another, or fills and strokes in one call. A `Stroke` has a width, a color, miter, round or bevel joins, butt, round or square caps, a miter limit, an optional dash and an optional blur. A path with a point that is not finite, or more than a million logical pixels from the origin, draws nothing. A dash pattern that would cut its path into more than a hundred thousand pieces draws the stroke solid. Both renderers draw paths, so a canvas looks the same on the CPU and the GPU to within their antialiasing.
+A `Path` is built from moves, lines, quadratic and cubic curves, arcs and closes, and `Path::line`, `Path::polyline`, `Path::polygon`, `Path::circle` and `Path::ellipse` build the common ones. `fill` covers it by the nonzero rule, and `draw` with a `PathPaint` picks the even-odd rule, which cuts a hole wherever one subpath lies inside another, or fills and strokes in one call. A `Stroke` has a width, a color or a gradient, miter, round or bevel joins, butt, round or square caps, a miter limit, an optional dash and an optional blur. A path with a point that is not finite, or more than a million logical pixels from the origin, draws nothing. A dash pattern that would cut its path into more than a hundred thousand pieces draws the stroke solid. Both renderers draw paths, so a canvas looks the same on the CPU and the GPU to within their antialiasing.
 
 `with_blur` blurs a stroke, with the same radius as the blur of a shadow. Drawn under the sharp line, it is a glow:
 
@@ -572,6 +572,25 @@ let chart = canvas(move |painter| {
 A blur hides small details, so a renderer draws the line into a small mask, blurs that and stretches it. The wider the blur, the coarser the mask and the lower its cost: a glow 300 logical pixels wide with a blur of 12 has a mask 200 pixels wide. The renderers keep the mask while the path, the width of the line and the blur stay the same, also when the line moves or changes its color, so a glow that stands still costs as little as an image.
 
 A path that changes needs a new mask in that frame. This is made on the CPU by every renderer and takes time that grows with the area of the mask, so a narrow blur along a large path costs most. For a line that grows in every frame, use a wide blur, or give the glow only to the last piece of the line, as a short path of its own.
+
+`fill`, `Stroke::new` and `PathPaint` take a `Gradient` wherever they take a color. `Gradient::linear` runs along a line, `Gradient::radial` from a center outwards, and `Gradient::conic` around a center, all in the canvas's coordinates. Each `with_stop` adds a color at an offset between zero and one along that way, and two stops at one offset make a hard edge. `with_extend` takes an `Extend` from `smudge::core::brush`, which says what lies beyond the ends: the last color, or the colors again, forwards or in turns. A gradient without stops draws nothing. The alpha is part of what blends, so a gradient into `Color::TRANSPARENT` only fades. A blurred stroke takes the gradient too, so this line and its glow fade towards their old end. The CPU renderer and the GPU renderer draw a gradient in 512 steps, so a stripe narrower than one of them can vanish, and a blurred stroke takes its colors at the coarse resolution of its blur:
+
+```rust
+let line = Path::polyline([
+    Point { x: 20.0, y: 40.0 },
+    Point { x: 90.0, y: 20.0 },
+    Point { x: 180.0, y: 60.0 },
+]);
+let trail = Gradient::linear(Point { x: 20.0, y: 0.0 }, Point { x: 180.0, y: 0.0 })
+    .with_stop(0.0, Color::TRANSPARENT)
+    .with_stop(1.0, Color::rgb(80, 150, 255));
+let chart = canvas(move |painter| {
+    let stroke = Stroke::new(3.0, trail.clone());
+    painter.stroke(&line, stroke.clone().with_blur(12.0));
+    painter.stroke(&line, stroke);
+})
+.height(px(80.0));
+```
 
 `painter.color()` gives the canvas's computed text color, including an inherited color or one in transition. Pass it to `painter.text` or use it to fill a shape that should match nearby text.
 

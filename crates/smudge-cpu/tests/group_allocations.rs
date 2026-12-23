@@ -1,7 +1,7 @@
 //! A frame must not allocate to draw groups, once their layers exist, nor to
 //! draw a list without any, nor to draw a clip whose edge falls inside a
-//! pixel once its boundary buffer exists. Path frames must keep reusing the
-//! buffer they rasterize into.
+//! pixel once its boundary buffer exists, nor to draw a glow that did not
+//! change. Path frames must keep reusing the buffer they rasterize into.
 //!
 //! This file is its own test binary so that its counting allocator sees no
 //! other test's allocations while it measures.
@@ -11,9 +11,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use smudge_core::app::FrameOutput;
+use smudge_core::brush::Gradient;
 use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
 use smudge_core::paint::{DisplayList, ExternalTable, PaintOp};
-use smudge_core::path::{Path, PathPaint};
+use smudge_core::path::{Path, PathPaint, Stroke};
 use smudge_cpu::CpuRenderer;
 
 /// How many allocations have been made.
@@ -138,6 +139,28 @@ fn frames_with_and_without_groups_allocate_nothing_once_warm() {
         second_frame_allocations(&fractional, 1.25),
         0,
         "a clip whose edge falls inside a pixel"
+    );
+
+    let line = |at: f32| {
+        Path::polyline([
+            Point { x: at, y: at },
+            Point { x: 30.0, y: 20.0 },
+            Point { x: 60.0, y: at },
+        ])
+    };
+    let shine = Gradient::linear(Point::default(), Point { x: 60.0, y: 0.0 })
+        .with_stop(0.0, Color::BLACK)
+        .with_stop(1.0, Color::WHITE);
+    let mut glows = DisplayList::new();
+    for stroke in [Stroke::new(3.0, Color::BLACK), Stroke::new(3.0, shine)] {
+        let glow = PathPaint::stroked(line(10.0), stroke.with_blur(8.0));
+        glows.push_op(PaintOp::Path(Arc::new(glow)));
+    }
+    glows.finish();
+    assert_eq!(
+        second_frame_allocations(&glows, 1.0),
+        0,
+        "glows that stay the same"
     );
 
     let mut path = DisplayList::new();

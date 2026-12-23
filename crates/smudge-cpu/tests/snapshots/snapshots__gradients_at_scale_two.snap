@@ -1,0 +1,6 @@
+---
+source: crates/smudge-cpu/tests/snapshots.rs
+expression: "render_list(&gradient_scene(), 400, 300, 2.0)"
+extension: png
+snapshot_kind: binary
+---

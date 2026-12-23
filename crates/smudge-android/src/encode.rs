@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use smudge_core::app::FrameOutput;
+use smudge_core::brush::Brush;
 use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
 use smudge_core::image::Image;
 use smudge_core::paint::{DisplayItem, ExternalTable, GlyphRun, PaintOp, Shift};
@@ -1267,8 +1268,8 @@ impl Encoder {
     /// has anything to show.
     fn path(&mut self, paint: &Arc<PathPaint>, area: PixelRect) -> bool {
         let stroke = paint.stroke.as_ref();
-        let stroke = stroke.filter(|stroke| stroke.draws() && stroke.color.a > 0);
-        let fill = paint.fill.filter(|color| color.a > 0);
+        let stroke = stroke.filter(|stroke| stroke.draws() && stroke.brush.draws());
+        let fill = paint.fill.as_ref().filter(|brush| brush.draws());
         if !paint.path.is_drawable() || (fill.is_none() && stroke.is_none()) {
             return false;
         }
@@ -1293,7 +1294,7 @@ impl Encoder {
         {
             let rect = self.shift.rect(rect);
             let edges = [rect.x0, rect.y0, rect.x1, rect.y1].map(|edge| edge * self.scale);
-            let color = Some(stroke.color);
+            let color = stroke.brush.color();
             return solid(edges).is_some_and(|edges| self.picture(edges, [0.0; 4], &mask, color))
                 || drew;
         }
@@ -1301,14 +1302,15 @@ impl Encoder {
     }
 
     /// Writes the fill and the stroke of a free path without a blur.
-    fn outline(&mut self, paint: &Arc<PathPaint>, fill: Option<Color>, stroke: Option<&Stroke>) {
+    fn outline(&mut self, paint: &Arc<PathPaint>, fill: Option<&Brush>, stroke: Option<&Stroke>) {
         let (number, start) = self.paths.number(paint);
         self.paths_used.push(number);
         let number = number as i32;
-        let start = self.shift.point(start);
-        let place = [start.x * self.scale, start.y * self.scale, self.scale];
-        if let Some(color) = fill {
-            self.ints.put([wire::FILL_PATH, number, argb(color)]);
+        let at = self.shift.point(start);
+        let place = [at.x * self.scale, at.y * self.scale, self.scale];
+        if let Some(brush) = fill {
+            let [color, gradient] = self.brush(brush, start);
+            self.ints.put([wire::FILL_PATH, number, color, gradient]);
             self.floats.put(place);
         }
         if let Some(stroke) = stroke {
@@ -1322,11 +1324,24 @@ impl Encoder {
                 LineJoin::Bevel => 2,
                 _ => 0,
             };
-            let color = argb(stroke.color);
-            self.ints.put([wire::STROKE_PATH, number, color, cap, join]);
+            let [color, gradient] = self.brush(&stroke.brush, start);
+            self.ints
+                .put([wire::STROKE_PATH, number, color, gradient, cap, join]);
             self.floats.put(place);
             self.floats
                 .put([stroke.width, stroke.effective_miter_limit()]);
+        }
+    }
+
+    /// Returns the color and the number of the gradient of `brush`, as a path
+    /// that starts at `start` takes them.
+    fn brush(&mut self, brush: &Brush, start: Point) -> [i32; 2] {
+        match self.paths.gradient(brush, start) {
+            Some(number) => {
+                self.paths_used.push(number);
+                [argb(Color::BLACK), number as i32]
+            }
+            None => [argb(brush.color().unwrap_or(Color::TRANSPARENT)), -1],
         }
     }
 
@@ -1465,7 +1480,7 @@ fn corners([left, top, right, bottom]: [f32; 4]) -> [f32; 8] {
     [left, top, right, top, left, bottom, right, bottom]
 }
 
-fn argb(color: Color) -> i32 {
+pub(crate) fn argb(color: Color) -> i32 {
     i32::from_be_bytes([color.a, color.r, color.g, color.b])
 }
 

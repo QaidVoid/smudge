@@ -5,6 +5,7 @@ use std::sync::Arc;
 use proptest::prelude::*;
 use proptest::test_runner::FileFailurePersistence;
 use smudge_core::app::{App, AppConfig, FrameOutput, RepaintMode};
+use smudge_core::brush::Gradient;
 use smudge_core::element::{Element, for_each};
 use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
 use smudge_core::image::Image;
@@ -94,6 +95,14 @@ impl Java {
                     }
                     at += 1;
                     self.paths.insert(number, ints[start + 1..at].to_vec());
+                }
+                wire::GRADIENT => {
+                    let (from, count) = (ints[at] as usize, ints[at + 3] as usize);
+                    let mut made = ints[at + 1..at + 4 + count].to_vec();
+                    let lengths = &floats[from..from + 4 + count];
+                    made.extend(lengths.iter().map(|length| (length * 64.0).round() as i32));
+                    self.paths.insert(number, made);
+                    at += 4 + count;
                 }
                 wire::PATH_FREE => drop(self.paths.remove(&number).expect("a path to free")),
                 wire::KEEP => {
@@ -197,12 +206,16 @@ impl Java {
                 wire::RING_CUT => (1, 20),
                 wire::IMAGE => (3, 4),
                 wire::FILL_PATH | wire::STROKE_PATH => {
-                    let count = if command == wire::FILL_PATH { 2 } else { 4 };
+                    let count = if command == wire::FILL_PATH { 3 } else { 5 };
                     let mut place = take(if command == wire::FILL_PATH { 3 } else { 5 });
                     (place[0], place[1]) = (place[0] + by[0], place[1] + by[1]);
                     let mut own = self.paths[&ints[at]].clone();
                     own.push(command);
                     own.extend(&ints[at + 1..at + count]);
+                    if let Some(gradient) = self.paths.get(&ints[at + 2]) {
+                        let place = own.len() - (count - 2);
+                        own.splice(place..=place, gradient.iter().copied());
+                    }
                     at += count;
                     shapes.push(Shape {
                         ints: own,
@@ -401,7 +414,17 @@ impl Widget for Content {
                 6.0,
             );
             let stroke = Stroke::new(1.5, Color::BLACK);
-            let paint = PathPaint::filled(circle, Color::WHITE).with_stroke(stroke);
+            let top = Point { x: 0.0, y: y0 };
+            let shine = Gradient::linear(
+                top,
+                Point {
+                    x: 0.0,
+                    y: y0 + 20.0,
+                },
+            )
+            .with_stop(0.0, Color::WHITE)
+            .with_stop(1.0, color);
+            let paint = PathPaint::filled(circle, shine).with_stroke(stroke);
             out.push(PaintOp::Path(Arc::new(paint)));
         }
         let layout = TextLayout::new(&self.text, &TextStyle::default(), None);

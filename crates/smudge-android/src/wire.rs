@@ -437,13 +437,14 @@ pub(crate) const STRETCH: i32 = 13;
 /// that Java keeps for this bitmap in this size. Floats: four edges and four
 /// radii.
 pub(crate) const IMAGE: i32 = 14;
-/// Fills a path. Integers: its number and the color. Floats: the place of its
+/// Fills a path. Integers: its number, the color, and the number of the
+/// gradient that it has instead, or -1. Floats: the place of its
 /// origin from the left and from the top, and the number of physical pixels
 /// for each of its units.
 pub(crate) const FILL_PATH: i32 = 15;
-/// Strokes a path. Integers: its number, the color, its ends, which are zero
-/// for flat, one for round and two for square, and its joins, which are zero
-/// for a miter, one for round and two for a bevel. Floats: the three of
+/// Strokes a path. Integers: the three of [`FILL_PATH`], its ends, which are
+/// zero for flat, one for round and two for square, and its joins, which are
+/// zero for a miter, one for round and two for a bevel. Floats: the three of
 /// [`FILL_PATH`], the width and the limit of a miter, both in units of the
 /// path.
 pub(crate) const STROKE_PATH: i32 = 16;
@@ -476,7 +477,7 @@ pub(crate) const FREE: i32 = 3;
 /// [`END`]. Floats: with dashes, where they start and then their lengths, and
 /// for every segment its points.
 pub(crate) const PATH: i32 = 4;
-/// Lets a path go. Integers: its number.
+/// Lets a path or a gradient go. Integers: its number.
 pub(crate) const PATH_FREE: i32 = 5;
 /// Says where a hosted view is, once for each that the layout has. A view
 /// that a picture leaves out leaves the window. Integers: its number, its four
@@ -484,6 +485,14 @@ pub(crate) const PATH_FREE: i32 = 5;
 /// the width at which Java asks the view for its height and tells `viewHeight`,
 /// or zero.
 pub(crate) const PLACE: i32 = 6;
+/// Makes a gradient. Integers: its number, which no path has at the time, where
+/// its floats start, one for a linear shape, two for a radial and three for a
+/// conic one, what lies beyond its ends, which is zero for the last color, one
+/// for the colors again and two for the colors backwards, how many colors it
+/// has, and these. Floats: the four of its shape and the offset of each color.
+/// The shape is a start and an end, a center and a radius, or a center and an
+/// angle in degrees.
+pub(crate) const GRADIENT: i32 = 9;
 
 /// Keeps a part, whose lengths count from the top left corner of its own pixels.
 /// Integers: its number, where its commands start among all integers and how many

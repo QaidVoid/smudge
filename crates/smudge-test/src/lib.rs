@@ -26,6 +26,7 @@
 #[expect(unsafe_code, reason = "a global allocator is an unsafe trait")]
 pub mod allocations;
 mod editor;
+pub mod gradients;
 pub mod pieces;
 pub mod places;
 

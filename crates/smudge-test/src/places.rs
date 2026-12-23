@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use smudge_core::brush::Gradient;
 use smudge_core::geometry::{Color, Corners, Point, Rect};
 use smudge_core::image::Image;
 use smudge_core::paint::{DisplayItem, DisplayList, GlyphRun, PaintOp};
@@ -64,8 +65,7 @@ fn moved(op: &PaintOp, by: Point) -> PaintOp {
             }
         }
         PaintOp::Path(paint) => {
-            let paint = Arc::make_mut(paint);
-            paint.path = paint.path.translated(by);
+            *paint = Arc::new(PathPaint::clone(paint).translated(by));
         }
         op => panic!("no place is known for {op:?}"),
     }
@@ -75,8 +75,8 @@ fn moved(op: &PaintOp, by: Point) -> PaintOp {
 /// Returns a column of rows scrolled by `scroll`, each at a place of its own
 /// and with a scrolled column of the same kind inside it.
 ///
-/// The rows hold a shadow, a border, `text`, a path and an image, in groups
-/// and in square and rounded clips.
+/// The rows hold a shadow, a border, `text`, a path with a gradient and an
+/// image, in groups and in square and rounded clips.
 pub fn placed_rows(text: &GlyphRun, scroll: Point) -> DisplayList {
     let mut list = DisplayList::new();
     let back = Point {
@@ -147,7 +147,9 @@ fn draw_row(list: &mut DisplayList, text: &GlyphRun, row: u8, width: f32) {
             .line_to(Point { x: 45.0, y: 21.0 })
             .line_to(Point { x: 24.0, y: 17.5 })
             .close(),
-        Color::rgb(200, 30, 90),
+        Gradient::linear(Point { x: 26.0, y: 4.0 }, Point { x: 42.0, y: 20.0 })
+            .with_stop(0.0, Color::rgb(200, 30, 90))
+            .with_stop(1.0, Color::rgb(40, 160, 90)),
     ))));
     let pixels = [200, 30, 30, 255, 30, 200, 30, 255];
     let image = Image::from_straight_rgba(2, 1, pixels.to_vec()).expect("two pixels");

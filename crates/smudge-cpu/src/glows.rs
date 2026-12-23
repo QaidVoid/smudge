@@ -10,12 +10,14 @@
 
 use std::collections::HashMap;
 
+use smudge_core::brush::{Extend, Gradient, GradientShape};
 use smudge_core::geometry::{Color, Point, Rect};
 use smudge_core::image::Image;
 use smudge_core::path::{LineCap, LineJoin, PathPaint, Segment, Stroke};
 use tiny_skia::{Pixmap, Transform};
 
 use crate::draw::{skia_paint, skia_path, skia_stroke};
+use crate::gradients::Shade;
 
 /// How many pixels of a mask one deviation of its blur has. The curve between
 /// two of them is close to a line.
@@ -48,7 +50,8 @@ const LIMIT: usize = 8 << 20;
 const PARTS: f32 = 64.0;
 
 /// The masks of the blurred strokes that were drawn, by what decides their
-/// pixels. A stroke that moves or changes its color keeps its mask.
+/// pixels. A stroke that moves or changes its color keeps its mask, and one
+/// with a gradient has another image in the colors of that.
 #[derive(Default)]
 pub struct Glows {
     masks: HashMap<Box<[i32]>, Mask>,
@@ -103,16 +106,28 @@ impl Glows {
     /// `surface` is the whole surface in the coordinates of the path. Of a path
     /// that is much longer than that, the image shows only what is near it.
     ///
-    /// The image is drawn with the color of the stroke as its tint. Returns
-    /// `None` for a stroke that has no blur or draws nothing.
+    /// The image of a stroke with one color is drawn with that color as its
+    /// tint, and one with a gradient has the colors of that. Returns `None` for
+    /// a stroke that has no blur or draws nothing.
     pub fn draw(&mut self, paint: &PathPaint, scale: f32, surface: Rect) -> Option<(Rect, Image)> {
         let (stroke, deviation) = blurred(paint)?;
         let part = Part::new(paint, deviation, scale, surface)?;
         let mut key = std::mem::take(&mut self.key);
         key.clear();
         describe(paint, stroke, deviation, &part, &mut key);
+        let base = key.len();
+        if let Some(gradient) = stroke.brush.gradient() {
+            describe_gradient(gradient, first(paint), &mut key);
+        }
         let image = self.find(&key).or_else(|| {
-            let image = mask(paint, stroke, deviation, &part)?;
+            let mask = self.find(&key[..base]).or_else(|| {
+                let image = mask(paint, stroke, deviation, &part)?;
+                Some(self.keep(&key[..base], image))
+            })?;
+            let Some(gradient) = stroke.brush.gradient() else {
+                return Some(mask);
+            };
+            let image = colored(&mask, part.rect, gradient)?;
             Some(self.keep(&key, image))
         });
         self.key = key;
@@ -260,6 +275,60 @@ fn describe(paint: &PathPaint, stroke: &Stroke, deviation: f32, part: &Part, key
             );
         }
     }
+}
+
+/// Adds what decides the colors of `gradient` on a path that starts at `start`.
+/// The lengths are exact, because a gradient that repeats often shows the
+/// smallest difference far away.
+fn describe_gradient(gradient: &Gradient, start: Point, key: &mut Vec<i32>) {
+    let bits = |length: f32| (length + 0.0).to_bits() as i32;
+    let place = |at: Point| [bits(at.x - start.x), bits(at.y - start.y)];
+    key.push(match gradient.extend() {
+        Extend::Repeat => -6,
+        Extend::Reflect => -7,
+        _ => -8,
+    });
+    match gradient.shape() {
+        GradientShape::Linear { start, end } => {
+            key.push(0);
+            key.extend(place(start));
+            key.extend(place(end));
+        }
+        GradientShape::Radial { center, radius } => {
+            key.push(1);
+            key.extend(place(center));
+            key.push(bits(radius));
+        }
+        GradientShape::Conic { center, angle } => {
+            key.push(2);
+            key.extend(place(center));
+            key.push(bits(angle));
+        }
+        _ => {}
+    }
+    for stop in gradient.stops() {
+        let Color { r, g, b, a } = stop.color;
+        key.extend([bits(stop.offset), i32::from_be_bytes([a, r, g, b])]);
+    }
+}
+
+/// Returns `mask`, which fills `rect` in the coordinates of `gradient`, in the
+/// colors of that.
+fn colored(mask: &Image, rect: Rect, gradient: &Gradient) -> Option<Image> {
+    let shade = Shade::new(gradient);
+    let (width, height) = (mask.width(), mask.height());
+    let (wide, high) = (rect.width() / width as f32, rect.height() / height as f32);
+    let mut pixels = Vec::with_capacity(mask.pixels().len());
+    for (at, mask) in (0..).zip(mask.pixels().as_chunks::<4>().0) {
+        let color = shade.at(Point {
+            x: rect.x0 + ((at % width) as f32 + 0.5) * wide,
+            y: rect.y0 + ((at / width) as f32 + 0.5) * high,
+        });
+        pixels.extend(
+            color.map(|channel| ((u32::from(channel) * u32::from(mask[3]) + 127) / 255) as u8),
+        );
+    }
+    Image::from_premultiplied_rgba(width, height, pixels).ok()
 }
 
 /// Draws and blurs the stroke of `paint` inside `part`.

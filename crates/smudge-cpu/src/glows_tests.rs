@@ -1,3 +1,4 @@
+use smudge_core::brush::Gradient;
 use smudge_core::geometry::{Color, Point, Rect};
 use smudge_core::image::Image;
 use smudge_core::path::{LineCap, LineJoin, Path, PathPaint, Stroke};
@@ -139,7 +140,7 @@ fn a_glow_that_moves_or_changes_its_color_keeps_its_mask() {
         .draw(&glow(path(0.0), 3.0, 4.0), 2.0, SURFACE)
         .expect("a glow");
     let mut other = glow(path(1000.3), 3.0, 4.0);
-    other.stroke.as_mut().expect("a stroke").color = Color::WHITE;
+    other.stroke.as_mut().expect("a stroke").brush = Color::WHITE.into();
     let (moved, same) = glows.draw(&other, 2.0, SURFACE).expect("a glow");
     assert_eq!(same.id(), image.id());
     assert!((moved.x0 - rect.x0 - 1000.3).abs() < 1e-3);
@@ -251,4 +252,38 @@ fn a_mask_that_somebody_holds_is_not_made_again() {
     }
     let (_, again) = glows.draw(&large(0), 1.0, SURFACE).expect("a glow");
     assert_eq!(again.id(), held.id());
+}
+
+#[test]
+fn a_gradient_colors_the_mask_and_moves_with_its_path() {
+    let glow = |by: f32, end: Color| {
+        let at = |x: f32| Point { x: x + by, y: 20.0 };
+        let gradient = Gradient::linear(at(10.0), at(90.0))
+            .with_stop(0.0, Color::rgb(255, 0, 0))
+            .with_stop(1.0, end);
+        let stroke = Stroke::new(8.0, gradient).with_blur(8.0);
+        PathPaint::stroked(Path::line(at(10.0), at(90.0)), stroke)
+    };
+    let mut glows = Glows::default();
+    let blue = Color::rgb(0, 0, 255);
+    let (rect, image) = glows.draw(&glow(0.0, blue), 1.0, SURFACE).expect("a glow");
+    let middle = image.height() / 2 * image.width();
+    let pixel = |across: f32| {
+        let x = ((across - rect.x0) / rect.width() * image.width() as f32) as u32;
+        let at = (middle + x) as usize * 4;
+        [0, 1, 2, 3].map(|channel| image.pixels()[at + channel])
+    };
+    let ([red, _, none, alpha], [low, _, high, _]) = (pixel(14.0), pixel(86.0));
+    assert!(red > 100 && none < 20 && alpha.abs_diff(red + none) <= 2);
+    assert!(high > 100 && low < 20);
+    let (_, moved) = glows.draw(&glow(7.0, blue), 1.0, SURFACE).expect("a glow");
+    assert_eq!(moved.id(), image.id());
+    let mut longer = glow(0.0, blue);
+    let gradient = Gradient::linear(Point { x: 10.0, y: 20.0 }, Point { x: 90.001, y: 20.0 });
+    let gradient = gradient.with_stop(0.0, Color::rgb(255, 0, 0));
+    longer.stroke.as_mut().expect("a stroke").brush = gradient.with_stop(1.0, blue).into();
+    for changed in [glow(0.0, Color::BLACK), longer] {
+        let (_, other) = glows.draw(&changed, 1.0, SURFACE).expect("a glow");
+        assert_ne!(other.id(), image.id());
+    }
 }

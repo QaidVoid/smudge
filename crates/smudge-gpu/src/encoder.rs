@@ -2,12 +2,14 @@
 //! renderer and the surface presenter.
 
 use std::collections::HashMap;
+use std::f32::consts::TAU;
 use std::sync::Arc;
 
 use skrifa::instance::{LocationRef, NormalizedCoord, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{GlyphId, MetadataProvider};
 use smudge_core::app::FrameOutput;
+use smudge_core::brush::{Brush, Extend, GradientShape};
 use smudge_core::geometry::{Color, Corners, Point, Rect};
 use smudge_core::paint::{
     DisplayItem, EMBOLDEN_MITER_LIMIT, ExternalTable, FontBlob, GlyphRun, PaintOp, PositionedGlyph,
@@ -25,8 +27,8 @@ use vello::kurbo::{
     Rect as KurboRect, RoundedRect, RoundedRectRadii, Shape as _, Stroke as KurboStroke, Vec2,
 };
 use vello::peniko::{
-    BlendMode, Blob, Color as PenikoColor, Compose, Fill, FontData, ImageAlphaType, ImageBrush,
-    ImageData, ImageFormat,
+    self, BlendMode, Blob, Color as PenikoColor, Compose, Fill, FontData, ImageAlphaType,
+    ImageBrush, ImageData, ImageFormat,
 };
 use vello::{FontEmbolden, Glyph, Scene};
 
@@ -452,8 +454,8 @@ fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
             }
         }
         PaintOp::Path(ref paint) => {
-            draw_path(scene, ring, transform, paint);
             let scale = visibility.scale.as_coeffs()[0] as f32;
+            draw_path(scene, ring, transform, paint, scale);
             if let Some(stroke) = &paint.stroke
                 && visibility.shown(paint.bounds()).is_some()
                 && let Some((rect, mask)) = glows.draw(paint, scale, visibility.surface())
@@ -461,9 +463,12 @@ fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
             {
                 let (width, height) = (f64::from(mask.width()), f64::from(mask.height()));
                 let brush = images.brush(&mask, width, height);
-                draw_tinted(scene, drawn.inflate(1.0, 1.0), stroke.color, |scene| {
-                    draw_brush(scene, transform, rect, Corners::ZERO, brush);
-                });
+                let glow =
+                    |scene: &mut Scene| draw_brush(scene, transform, rect, Corners::ZERO, brush);
+                match stroke.brush.color() {
+                    Some(color) => draw_tinted(scene, drawn.inflate(1.0, 1.0), color, glow),
+                    None => glow(scene),
+                }
             }
         }
         // An operation added after this renderer draws nothing here.
@@ -530,29 +535,83 @@ fn draw_brush(
 }
 
 /// Fills and strokes `paint`, the fill first, but for a blurred stroke.
-fn draw_path(scene: &mut Scene, path: &mut BezPath, transform: Affine, paint: &PathPaint) {
+fn draw_path(
+    scene: &mut Scene,
+    path: &mut BezPath,
+    transform: Affine,
+    paint: &PathPaint,
+    scale: f32,
+) {
     if !paint.path.is_drawable() {
         return;
     }
     kurbo_path(&paint.path, path);
     let path = &*path;
-    if let Some(color) = paint.fill {
+    if let Some(brush) = &paint.fill {
         let rule = match paint.fill_rule {
             FillRule::EvenOdd => Fill::EvenOdd,
             _ => Fill::NonZero,
         };
-        scene.fill(rule, transform, peniko_color(color), None, path);
+        let place = from_centers(brush, scale);
+        scene.fill(rule, transform, &peniko_brush(brush), place, path);
     }
     let sharp = |stroke: &&PathStroke| stroke.draws() && stroke.deviation().is_none();
     if let Some(stroke) = paint.stroke.as_ref().filter(sharp) {
         scene.stroke(
             &kurbo_stroke(stroke, &paint.path),
             transform,
-            peniko_color(stroke.color),
-            None,
+            &peniko_brush(&stroke.brush),
+            from_centers(&stroke.brush, scale),
             path,
         );
     }
+}
+
+/// Moves a gradient so that each pixel takes the color at its center. The
+/// scene takes the one at its corner.
+fn from_centers(brush: &Brush, scale: f32) -> Option<Affine> {
+    let half = -0.5 / f64::from(scale);
+    brush.gradient().map(|_| Affine::translate((half, half)))
+}
+
+/// Returns `brush` as the scene takes it. That counts the first stop as the
+/// start wherever it lies, so its color also gets a stop there, and it counts
+/// directions from the right, so one before the start of a conic gradient has
+/// to repeat. Of several colors at the end it would take the first for what lies
+/// beyond, so all but the last move before it.
+fn peniko_brush(brush: &Brush) -> peniko::Brush {
+    let point = |at: Point| KurboPoint::new(f64::from(at.x), f64::from(at.y));
+    let Some(gradient) = brush.gradient() else {
+        return peniko_color(brush.color().unwrap_or(Color::TRANSPARENT)).into();
+    };
+    let mut shape = match gradient.shape() {
+        GradientShape::Linear { start, end } => {
+            peniko::Gradient::new_linear(point(start), point(end))
+        }
+        GradientShape::Radial { center, radius } => {
+            peniko::Gradient::new_radial(point(center), radius)
+        }
+        GradientShape::Conic { center, angle } => {
+            peniko::Gradient::new_sweep(point(center), angle, angle + TAU)
+        }
+        _ => return peniko_color(Color::TRANSPARENT).into(),
+    };
+    let extend = match (gradient.shape(), gradient.extend()) {
+        (GradientShape::Conic { .. }, _) | (_, Extend::Repeat) => peniko::Extend::Repeat,
+        (_, Extend::Reflect) => peniko::Extend::Reflect,
+        _ => peniko::Extend::Pad,
+    };
+    let stops = gradient.stops();
+    let first = stops.first().map(|stop| (0.0, stop.color));
+    let stops = stops.iter().enumerate().map(|(at, stop)| {
+        let ends = at + 1 == stops.len();
+        let offset = if ends { 1.0 } else { 1.0_f32.next_down() };
+        (stop.offset.min(offset), stop.color)
+    });
+    let stops = first.into_iter().chain(stops);
+    let stops = stops.map(|(offset, color)| peniko::ColorStop::from((offset, peniko_color(color))));
+    shape.stops.extend(stops);
+    shape.with_extend(extend).into()
 }
 
 /// Writes `path` into `bez` as kurbo's path type, replacing what it held.

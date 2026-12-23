@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use smudge_core::brush::Brush;
 use smudge_core::element::{Element, Value};
 use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
 use smudge_core::image::Image;
@@ -98,14 +99,13 @@ impl Painter {
 
     /// Draws `paint`: its path filled, stroked, or both.
     pub fn draw(&mut self, paint: PathPaint) {
-        let mut paint = paint;
-        paint.path = paint.path.translated(self.place.origin);
+        let paint = paint.translated(self.place.origin);
         self.ops.push(PaintOp::Path(Arc::new(paint)));
     }
 
-    /// Fills `path` with `color`.
-    pub fn fill(&mut self, path: &Path, color: Color) {
-        self.draw(PathPaint::filled(path.clone(), color));
+    /// Fills `path` with `brush`, a color or a gradient.
+    pub fn fill(&mut self, path: &Path, brush: impl Into<Brush>) {
+        self.draw(PathPaint::filled(path.clone(), brush));
     }
 
     /// Strokes `path` with `stroke`.

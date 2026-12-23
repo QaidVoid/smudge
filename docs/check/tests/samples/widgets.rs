@@ -360,6 +360,24 @@ fn a_glow_around_a_line() {
 }
 
 #[test]
+fn a_line_with_a_gradient() {
+    let line = Path::polyline([
+        Point { x: 20.0, y: 40.0 },
+        Point { x: 90.0, y: 20.0 },
+        Point { x: 180.0, y: 60.0 },
+    ]);
+    let trail = Gradient::linear(Point { x: 20.0, y: 0.0 }, Point { x: 180.0, y: 0.0 })
+        .with_stop(0.0, Color::TRANSPARENT)
+        .with_stop(1.0, Color::rgb(80, 150, 255));
+    let chart = canvas(move |painter| {
+        let stroke = Stroke::new(3.0, trail.clone());
+        painter.stroke(&line, stroke.clone().with_blur(12.0));
+        painter.stroke(&line, stroke);
+    })
+    .height(px(80.0));
+}
+
+#[test]
 fn animated_canvas() {
     use smudge::image::load_svg_bytes;
     use smudge::text::FontFamily as ShapingFamily;

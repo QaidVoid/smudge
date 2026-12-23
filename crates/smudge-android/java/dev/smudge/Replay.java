@@ -6,13 +6,16 @@ import android.graphics.BlendMode;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.DashPathEffect;
+import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.RadialGradient;
 import android.graphics.RecordingCanvas;
 import android.graphics.RectF;
 import android.graphics.RenderNode;
 import android.graphics.Shader;
+import android.graphics.SweepGradient;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
@@ -77,6 +80,7 @@ final class Replay {
     static final int PLACE = 6;
     static final int KEEP = 7;
     static final int DROP = 8;
+    static final int GRADIENT = 9;
 
     static final int END = 0;
     static final int MOVE = 1;
@@ -88,6 +92,10 @@ final class Replay {
     private static final Paint.Cap[] CAPS = {Paint.Cap.BUTT, Paint.Cap.ROUND, Paint.Cap.SQUARE};
     private static final Paint.Join[] JOINS = {
         Paint.Join.MITER, Paint.Join.ROUND, Paint.Join.BEVEL
+    };
+
+    private static final Shader.TileMode[] BEYOND = {
+        Shader.TileMode.CLAMP, Shader.TileMode.REPEAT, Shader.TileMode.MIRROR
     };
 
     /** The two triangles of each glyph, as places in the list of its corners. */
@@ -153,6 +161,9 @@ final class Replay {
 
     private Path[] paths = new Path[0];
     private DashPathEffect[] dashes = new DashPathEffect[0];
+
+    /** The gradients of paths, whose numbers no path has at the same time. */
+    private Shader[] gradients = new Shader[0];
 
     /** The parts of the picture that later ones only place. */
     private Piece[] pieces = new Piece[0];
@@ -320,6 +331,10 @@ final class Replay {
                 case PATH_FREE:
                     paths[number] = null;
                     dashes[number] = null;
+                    gradients[number] = null;
+                    break;
+                case GRADIENT:
+                    at = gradient(number, at);
                     break;
                 case PLACE:
                     if (at + 6 > end) {
@@ -405,12 +420,44 @@ final class Replay {
         }
     }
 
-    /** Makes a path from the record at this place, and returns the place after it. */
-    private int path(int number, int from) {
+    private void room(int number) {
         if (number >= paths.length) {
             paths = Arrays.copyOf(paths, number + 16);
             dashes = Arrays.copyOf(dashes, number + 16);
+            gradients = Arrays.copyOf(gradients, number + 16);
         }
+    }
+
+    /** Makes a gradient from the record at this place, and returns the place after it. */
+    private int gradient(int number, int at) {
+        room(number);
+        int f = ints[at];
+        int count = ints[at + 3];
+        int[] colors = Arrays.copyOfRange(ints, at + 4, at + 4 + count);
+        float[] offsets = Arrays.copyOfRange(floats, f + 4, f + 4 + count);
+        float x = floats[f];
+        float y = floats[f + 1];
+        float third = floats[f + 2];
+        Shader.TileMode beyond = BEYOND[ints[at + 2]];
+        switch (ints[at + 1]) {
+            case 1:
+                gradients[number] =
+                        new LinearGradient(x, y, third, floats[f + 3], colors, offsets, beyond);
+                break;
+            case 2:
+                gradients[number] = new RadialGradient(x, y, third, colors, offsets, beyond);
+                break;
+            default:
+                gradients[number] = new SweepGradient(x, y, colors, offsets);
+                matrix.setRotate(third, x, y);
+                gradients[number].setLocalMatrix(matrix);
+        }
+        return at + 4 + count;
+    }
+
+    /** Makes a path from the record at this place, and returns the place after it. */
+    private int path(int number, int from) {
+        room(number);
         int at = from;
         int f = ints[at++];
         Path path = new Path();
@@ -605,19 +652,19 @@ final class Replay {
                     break;
                 case FILL_PATH:
                     paint.setColor(ints[at + 1]);
-                    freePath(canvas, ints[at], paint, f);
-                    at += 2;
+                    freePath(canvas, ints[at], ints[at + 2], paint, f);
+                    at += 3;
                     f += 3;
                     break;
                 case STROKE_PATH:
                     strokes.setColor(ints[at + 1]);
-                    strokes.setStrokeCap(CAPS[ints[at + 2]]);
-                    strokes.setStrokeJoin(JOINS[ints[at + 3]]);
+                    strokes.setStrokeCap(CAPS[ints[at + 3]]);
+                    strokes.setStrokeJoin(JOINS[ints[at + 4]]);
                     strokes.setStrokeWidth(floats[f + 3]);
                     strokes.setStrokeMiter(floats[f + 4]);
                     strokes.setPathEffect(dashes[ints[at]]);
-                    freePath(canvas, ints[at], strokes, f);
-                    at += 4;
+                    freePath(canvas, ints[at], ints[at + 2], strokes, f);
+                    at += 5;
                     f += 5;
                     break;
                 case HOSTED:
@@ -852,13 +899,22 @@ final class Replay {
         return Math.round(length * 256) / 256f;
     }
 
-    /** Draws a free path at the place and in the scale at {@code from}. */
-    private void freePath(Canvas canvas, int number, Paint paint, int from) {
+    /**
+     * Draws a free path at the place and in the scale at {@code from}, in the color of the paint or
+     * with a gradient, whose number is -1 when there is none.
+     */
+    private void freePath(Canvas canvas, int number, int gradient, Paint paint, int from) {
+        if (gradient >= 0) {
+            paint.setShader(gradients[gradient]);
+        }
         canvas.save();
         canvas.translate(floats[from], floats[from + 1]);
         canvas.scale(floats[from + 2], floats[from + 2]);
         canvas.drawPath(paths[number], paint);
         canvas.restore();
+        if (gradient >= 0) {
+            paint.setShader(null);
+        }
     }
 
     /** Makes the path a rectangle with the four edges and the four radii at {@code from}. */

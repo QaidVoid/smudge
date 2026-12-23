@@ -899,3 +899,22 @@ fn paths_at_scale_one() {
 fn paths_at_scale_one_and_a_half() {
     assert_binary_snapshot!(".png", render_list(&path_scene(), 192, 126, 1.5));
 }
+
+fn gradient_scene() -> DisplayList {
+    let mut list = DisplayList::new();
+    for paint in smudge_test::gradients::gradients() {
+        list.push_op(PaintOp::Path(Arc::new(paint)));
+    }
+    list.finish();
+    list
+}
+
+#[test]
+fn gradients_at_scale_one() {
+    assert_binary_snapshot!(".png", render_list(&gradient_scene(), 200, 150, 1.0));
+}
+
+#[test]
+fn gradients_at_scale_two() {
+    assert_binary_snapshot!(".png", render_list(&gradient_scene(), 400, 300, 2.0));
+}
