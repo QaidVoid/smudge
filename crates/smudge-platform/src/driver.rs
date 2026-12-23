@@ -662,6 +662,8 @@ impl Driver {
             if let Some(surface) = &surface {
                 app.set_output(surface.output);
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            backend.prepare(app);
         });
         #[cfg(all(
             feature = "embed",

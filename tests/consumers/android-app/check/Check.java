@@ -87,8 +87,6 @@ public final class Check extends Instrumentation {
     /** The same for each task, by its number. */
     private final Map<Integer, Activity> made = new ConcurrentHashMap<>();
 
-    /** The theme that this turns on and off, which was off before. */
-    private String theme;
 
     private String failure;
     private int count;
@@ -131,9 +129,7 @@ public final class Check extends Instrumentation {
         } catch (Exception error) {
             failure = "stopped by " + error;
         } finally {
-            if (theme != null) {
-                shell("cmd overlay disable " + theme);
-            }
+            shell("settings delete secure font_weight_adjustment");
         }
         result.putString("result", failure == null ? "PASSED" : "FAILED: " + failure);
         finish(failure == null ? Activity.RESULT_OK : Activity.RESULT_CANCELED, result);
@@ -462,11 +458,11 @@ public final class Check extends Instrumentation {
         int flags = Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK;
         activity = startActivitySync(open.setFlags(flags));
         int other = activity.getTaskId();
-        dress(true, other);
+        remake(true, other);
         activity = made.get(other);
         compare("the second one before a hidden one, made anew");
         raise(one);
-        dress(false, one);
+        remake(false, one);
         activity = made.get(one);
         compare("the first one before a hidden one, made anew");
         Activity hidden = made.get(other);
@@ -517,10 +513,10 @@ public final class Check extends Instrumentation {
         int left = two[0].getTaskId();
         int right = two[1].getTaskId();
         touch(two[1], two[0]);
-        dress(true, left, right);
+        remake(true, left, right);
         showsIn(made.get(right), made.get(left), "the one that opened last, made anew");
         touch(made.get(left), made.get(right));
-        dress(false, left, right);
+        remake(false, left, right);
         Activity one = made.get(left);
         Activity other = made.get(right);
         showsIn(one, other, "the older one, made anew");
@@ -604,18 +600,15 @@ public final class Check extends Instrumentation {
     }
 
     /**
-     * Turns a theme of Android on or off. Android makes the activities of {@code seen} anew for
-     * that, and on some versions the ones behind them too.
+     * Turns bold text on or off. Android makes the activities of {@code seen} anew for that, and
+     * on some versions the ones behind them too.
      */
-    private void dress(boolean on, int... seen) {
+    private void remake(boolean bold, int... seen) throws Exception {
         List<Activity> old = new ArrayList<>();
         for (int task : seen) {
             old.add(made.get(task));
         }
-        if (theme == null) {
-            theme = Screen.theme(shell("cmd overlay list"));
-        }
-        shell("cmd overlay " + (on ? "enable " : "disable ") + theme);
+        Screen.remake(this, this::shell, bold, old);
         Screen.await("new activities", () -> !made.values().stream().anyMatch(old::contains));
         SystemClock.sleep(4000);
     }

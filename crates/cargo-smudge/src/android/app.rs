@@ -7,7 +7,7 @@ use std::process::Command;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::parts::{Backup, Entries, Part, Place, Table};
+use super::parts::{Background, Backup, Entries, Part, Place, Schemes, Table};
 use super::{Abi, MIN_API, TARGET_API};
 
 /// The highest version code Google Play takes.
@@ -42,6 +42,9 @@ pub(super) struct App {
     icon: Option<String>,
     /// What stays out of the copies Android makes of the app's data.
     backup: Option<Backup>,
+    /// The color of the window before the app draws, for people whose apps
+    /// are light and for those whose apps are dark.
+    background: [[u8; 3]; 2],
     /// What the app itself brings.
     pub(super) own: Part,
     /// Every package that brings something to an Android app.
@@ -104,6 +107,12 @@ const DOMAINS: [&str; 9] = [
     "device_database",
     "device_sharedpref",
 ];
+
+/// The name of the theme of the app's window.
+const THEME: &str = "SmudgeWindow";
+
+/// The color `--window` of the default palette, light and dark.
+const WINDOW: [[u8; 3]; 2] = [[0xff; 3], [0x1e; 3]];
 
 /// What a build for one target made.
 #[derive(Debug, PartialEq)]
@@ -190,6 +199,14 @@ impl App {
         if let Some(icon) = &config.icon {
             check_icon(icon)?;
         }
+        let background = match config.background {
+            None => WINDOW,
+            Some(Background::Always(color)) => [read_color("background", &color)?; 2],
+            Some(Background::Each(Schemes { light, dark })) => [
+                read_color("light background", &light)?,
+                read_color("dark background", &dark)?,
+            ],
+        };
         let library = list(&package["targets"])
             .iter()
             .find(|target| is_library(target))
@@ -224,6 +241,7 @@ impl App {
             code,
             icon: config.icon,
             backup: config.backup,
+            background,
             own: Package::new(package)?.part()?,
             packages,
             name,
@@ -310,7 +328,7 @@ impl App {
         android:exported="true"
         android:launchMode="singleTop"
         android:windowSoftInputMode="stateHidden|adjustResize"
-        android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|fontScale|uiMode|locale|layoutDirection">
+        android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|fontScale|uiMode|assetsPaths|locale|layoutDirection">
         <meta-data android:name="android.app.lib_name" android:value="{}" />
         <intent-filter>
             <action android:name="android.intent.action.MAIN" />
@@ -354,7 +372,7 @@ impl App {
         android:debuggable="{debuggable}"
         android:extractNativeLibs="false"
         android:enableOnBackInvokedCallback="true"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        android:theme="@style/{THEME}">
 {application}</application>
 </manifest>
 "#,
@@ -367,6 +385,39 @@ impl App {
             debuggable = !release,
             application = entries.text(Place::Application),
         )
+    }
+
+    /// The resources that every app has, each with its path: the theme of its
+    /// window for light and for dark apps. Android shows the window in the
+    /// color of the theme until the app draws, and the icons in its bars too.
+    pub(super) fn themes(&self) -> [(&'static str, String); 2] {
+        let [light, dark] = self.background;
+        let theme = |parent: &str, [r, g, b]: [u8; 3]| {
+            let light = is_light([r, g, b]);
+            let color = format!("#{r:02x}{g:02x}{b:02x}");
+            format!(
+                r#"<resources>
+    <style name="{THEME}" parent="@android:style/{parent}">
+        <item name="android:windowBackground">{color}</item>
+        <item name="android:statusBarColor">{color}</item>
+        <item name="android:navigationBarColor">{color}</item>
+        <item name="android:windowLightStatusBar">{light}</item>
+        <item name="android:windowLightNavigationBar">{light}</item>
+    </style>
+</resources>
+"#
+            )
+        };
+        [
+            (
+                "values/smudge_window.xml",
+                theme("Theme.Material.Light.NoActionBar", light),
+            ),
+            (
+                "values-night/smudge_window.xml",
+                theme("Theme.Material.NoActionBar", dark),
+            ),
+        ]
     }
 
     /// The resources that hold the app's backup rules, each with its name.
@@ -412,6 +463,29 @@ impl App {
             Some(Backup::None) => vec![extraction(&["cloud-backup", "device-transfer"])],
         }
     }
+}
+
+/// Reads a color such as `#101418`, which is there for `what`.
+///
+/// # Errors
+///
+/// Returns that it is none.
+fn read_color(what: &str, color: &str) -> Result<[u8; 3], String> {
+    color
+        .strip_prefix('#')
+        .filter(|digits| digits.len() == 6 && digits.bytes().all(|digit| digit.is_ascii_hexdigit()))
+        .and_then(|digits| u32::from_str_radix(digits, 16).ok())
+        .map(|color| {
+            let [_, r, g, b] = color.to_be_bytes();
+            [r, g, b]
+        })
+        .ok_or_else(|| format!("the {what} {color:?} is no color such as \"#101418\""))
+}
+
+/// Whether dark icons show better than light ones on a color.
+fn is_light(color: [u8; 3]) -> bool {
+    let [r, g, b] = color.map(|channel| (f32::from(channel) / 255.0).powf(2.2));
+    0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179
 }
 
 /// Reads the table `android` of the package `name`.

@@ -32,7 +32,7 @@ fn java_and_rust_agree_on_every_number() {
     java.append(&mut numbers(INPUT, "static final int "));
     java.append(&mut numbers(CONNECTION, "static final int "));
     java.append(&mut numbers(MENU, "static final int "));
-    assert_eq!(rust.len(), 114, "a constant was added, or one is not read");
+    assert_eq!(rust.len(), 116, "a constant was added, or one is not read");
     assert_eq!(java, rust);
 }
 

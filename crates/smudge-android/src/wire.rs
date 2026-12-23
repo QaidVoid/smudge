@@ -17,6 +17,7 @@
 //! | `paused` | view, paused | Whether something else has the person's attention while the view may still show |
 //! | `insets` | view, left, top, right, bottom, keyboard, ahead | What the system's bars and the cutout cover at each edge of the view, and how far the keyboard reaches from its bottom, in pixels. When it is ahead, the keyboard is still on its way there, and only the edges count |
 //! | `fontScale` | twelve sizes | What the sizes of `TextScale::SAMPLED` are on this device with the person's text size, in logical pixels |
+//! | `appearance` | dark, contrast, reduced motion, accent | What Android's settings say about the look of apps. The accent is a color, or zero without one. Java calls it before `create` too, so that the first frame fits |
 //! | `backMoves` | view, progress, edge | The back gesture has come this far, from 0 to 1, from the left edge (0), the right one (1) or none |
 //! | `backStops` | view | The person let go of the back gesture |
 //! | `back` | view | The person asked to go back while the last answer had [`BACK`] |
@@ -155,7 +156,7 @@
 use std::ffi::CStr;
 
 /// The native methods, by name and signature.
-pub(crate) const METHODS: [(&CStr, &CStr); 37] = [
+pub(crate) const METHODS: [(&CStr, &CStr); 38] = [
     (c"wakes", c"(J)I"),
     (c"create", c"(IIIF)I"),
     (c"started", c"(I)I"),
@@ -163,6 +164,7 @@ pub(crate) const METHODS: [(&CStr, &CStr); 37] = [
     (c"paused", c"(IZ)I"),
     (c"insets", c"(IIIIIIZ)I"),
     (c"fontScale", c"(FFFFFFFFFFFF)I"),
+    (c"appearance", c"(ZZZI)I"),
     (c"backMoves", c"(IFI)I"),
     (c"backStops", c"(I)I"),
     (c"back", c"(I)I"),
@@ -203,7 +205,7 @@ pub(crate) const FLOATS: usize = 1;
 pub(crate) const WIDTH: usize = 2;
 /// Where the height is that the picture was drawn for.
 pub(crate) const HEIGHT: usize = 3;
-/// Where the requests are, the constants from [`FRAME`] to [`TICK`], added up.
+/// Where the requests are, the constants from [`FRAME`] to [`DARK_ICONS_BELOW`], added up.
 pub(crate) const REQUESTS: usize = 4;
 /// Where the time is after which to call `woke`, in milliseconds, or -1 to
 /// wait for another thread.
@@ -282,6 +284,11 @@ pub(crate) const TICK: i32 = 8192;
 /// A finger scrolls the app, which has hosted views, or did so before it was
 /// lifted in this call. The one that has the finger loses it.
 pub(crate) const PANS: i32 = 16384;
+/// The new picture is light behind the bar at the top, so the icons there have
+/// to be dark. A new picture without it needs light ones.
+pub(crate) const DARK_ICONS: i32 = 65536;
+/// The same for the bar at the bottom.
+pub(crate) const DARK_ICONS_BELOW: i32 = 131072;
 
 /// The item that cuts.
 pub(crate) const MENU_CUT: i32 = 1;

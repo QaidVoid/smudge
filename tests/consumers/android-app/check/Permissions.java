@@ -288,16 +288,15 @@ public final class Permissions extends Instrumentation {
         saw("a new activity gives none while the person is in the other window");
 
         Activity second = made.get(task);
-        String theme = Screen.theme(shell("cmd overlay list"));
         try {
-            shell("cmd overlay enable " + theme);
-            await("an activity with the theme", () -> made.get(task) != second);
+            Screen.remake(this, this::shell, true, List.of(second, made.get(other.getTaskId())));
+            await("an activity with bold text", () -> made.get(task) != second);
             SystemClock.sleep(4000);
             saw("new activities give no answer");
             press("the dialog that stays", ALLOW);
             saw("the answer after new activities", "microphone got Granted");
         } finally {
-            shell("cmd overlay disable " + theme);
+            shell("settings delete secure font_weight_adjustment");
         }
         SystemClock.sleep(4000);
         for (int beside : tasks) {

@@ -1,3 +1,4 @@
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -124,12 +125,22 @@ fn refuses_other_values_a_manifest_cannot_carry() {
         ("icon", json!("icon.png")),
         ("backup", json!("cloud-only")),
         ("icon", json!("@mipmap/a\" b")),
+        ("background", json!("101418")),
+        ("background", json!("#1014")),
+        ("background", json!("#+01418")),
+        ("background", json!({"light": "#ffffff"})),
+        (
+            "background",
+            json!({"light": "#ffffff", "dark": "#101418", "dim": "#202428"}),
+        ),
+        ("background", json!({"light": "white", "dark": "#101418"})),
     ] {
         let mut metadata = metadata();
         table(&mut metadata)[field] = value.clone();
         assert!(
             refusal(&metadata).contains("version-code")
                 || refusal(&metadata).contains("@mipmap/icon")
+                || refusal(&metadata).contains("such as \"#101418\"")
                 || refusal(&metadata).contains("metadata.smudge.android"),
             "{field}"
         );
@@ -286,5 +297,89 @@ fn none_stops_the_cloud_and_the_direct_copy() {
             }
         }
         assert!(rules.contains("\"external\""), "{section}");
+    }
+}
+
+/// The themes of an app whose table has this `background`, light and dark.
+fn themes(background: &Value) -> [String; 2] {
+    let mut metadata = metadata();
+    if !background.is_null() {
+        table(&mut metadata)["background"] = background.clone();
+    }
+    let app = App::from_metadata(&metadata, None).expect("an app");
+    let [(light, day), (dark, night)] = app.themes();
+    assert_eq!(
+        (light, dark),
+        ("values/smudge_window.xml", "values-night/smudge_window.xml")
+    );
+    let named = "android:theme=\"@style/SmudgeWindow\"";
+    assert!(manifest(&app, true).contains(named));
+    [day, night]
+}
+
+#[test]
+fn the_window_begins_in_the_color_of_the_default_palette() {
+    let css = Path::new(env!("CARGO_MANIFEST_DIR")).join("../smudge-core/src/default.css");
+    let css = fs::read_to_string(css).expect("the default palette");
+    let colors: Vec<&str> = css
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("--window: ")?.strip_suffix(';'))
+        .collect();
+    let themes = themes(&Value::Null);
+    assert_eq!(colors.len(), themes.len());
+    for (theme, color) in themes.iter().zip(colors) {
+        assert_eq!(
+            theme.matches(&format!(">{color}</item>")).count(),
+            3,
+            "{theme}"
+        );
+    }
+}
+
+/// The theme of a window in `color`.
+fn theme(parent: &str, color: &str, dark_icons: bool) -> String {
+    format!(
+        r#"<resources>
+    <style name="SmudgeWindow" parent="@android:style/{parent}">
+        <item name="android:windowBackground">{color}</item>
+        <item name="android:statusBarColor">{color}</item>
+        <item name="android:navigationBarColor">{color}</item>
+        <item name="android:windowLightStatusBar">{dark_icons}</item>
+        <item name="android:windowLightNavigationBar">{dark_icons}</item>
+    </style>
+</resources>
+"#
+    )
+}
+
+#[test]
+fn the_window_begins_in_the_color_that_the_app_names() {
+    let (day, night) = (
+        "Theme.Material.Light.NoActionBar",
+        "Theme.Material.NoActionBar",
+    );
+    assert_eq!(
+        themes(&json!("#FFD60A")),
+        [theme(day, "#ffd60a", true), theme(night, "#ffd60a", true)]
+    );
+    assert_eq!(
+        themes(&json!({"light": "#fafafa", "dark": "#101418"})),
+        [theme(day, "#fafafa", true), theme(night, "#101418", false)]
+    );
+}
+
+#[test]
+fn a_wrong_background_is_quoted_with_its_place() {
+    for (value, reason) in [
+        (json!("white"), "the background \"white\" is no color"),
+        (
+            json!({"light": "#ffffff", "dark": "#10141"}),
+            "the dark background \"#10141\" is no color",
+        ),
+    ] {
+        let mut metadata = metadata();
+        table(&mut metadata)["background"] = value;
+        let refused = refusal(&metadata);
+        assert!(refused.contains(reason), "{refused}");
     }
 }

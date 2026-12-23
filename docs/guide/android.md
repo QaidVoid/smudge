@@ -5,7 +5,7 @@
 Android support is not finished. An app opens, draws, and keeps its state while the phone turns or another app is in front. This does not work yet:
 
 - The wheel of a mouse does not reach the app.
-- The system's dark mode, its reduced motion setting and screen readers have no effect.
+- Screen readers have no effect.
 - There are no app bundles for Google Play.
 
 Drawing looks as it does on the desktop, apart from a few edges. [Known limits](/reference/limits#drawing) lists them.
@@ -96,6 +96,7 @@ label = "My app"
 | `version-code` | A whole number that grows with every version you publish. | `1` |
 | `icon` | The resource that is the icon, such as `@mipmap/icon`. | the system's |
 | `backup` | Less backup than Android makes by itself: `device-only` or `none`. | Android's own backup |
+| `background` | The color of the window before the first frame, as `"#rrggbb"`, or one for each color scheme as `{ light = "#rrggbb", dark = "#rrggbb" }`. See [Appearance](#appearance). | the window color of the default palette |
 
 The keys `permissions`, `resources`, `java`, `manifest` and `rules` add Android parts to the app itself, in the way the next section describes for a crate.
 
@@ -570,7 +571,7 @@ Create the effect inside the app's view or its setup, which keep it alive. It re
 
 An app that comes back goes on where it was. Its state is the same, its animations continue without a jump, and timers that came due meanwhile run before the first frame. This also holds when the phone turns, when the person opens the app from the launcher again, and when Android replaces the activity. The app ends when its activity finishes, which [the back action](#insets-and-the-back-action) does on some versions of Android. The next start runs `main` again.
 
-An app that was opened twice, in two windows of the recent apps, is still one app. It shows in the window that was opened last or returned to last. When that window closes or something else covers it, the app goes on in the other one if that is still on the screen. Side by side, the window without the app keeps its last picture until the person touches it, or is empty until then if both were in the background or Android replaced them, as it does for a new theme or bold text.
+An app that was opened twice, in two windows of the recent apps, is still one app. It shows in the window that was opened last or returned to last. When that window closes or something else covers it, the app goes on in the other one if that is still on the screen. Side by side, the window without the app keeps its last picture until the person touches it, or is empty until then if both were in the background or Android replaced them, as it does for bold text.
 
 **Smooth motion.** While frames follow each other, whether an animation, a timer or another thread brings them, Smudge asks Android for the fastest mode of the display at its resolution, and gives that back about two seconds after the last one. It does so only on Android 12 and later and only for a mode that the display can change to without a flicker, because older versions do not tell which ones those are. Otherwise Android chooses the rate. Animations move by the time of the display's refresh. A thread that sends values faster than the display refreshes costs one frame for each refresh, and a value that changes nothing on the screen draws nothing. An app that shows a still picture does not wake up at all.
 
@@ -677,6 +678,35 @@ fn sheet(content: impl IntoElement) -> impl IntoElement {
     })
 }
 ```
+
+## Appearance
+
+An app follows Android's settings while it runs, through the same signals and media queries as on the desktop, and needs no code of its own for that:
+
+| Setting | What follows | Since |
+|---|---|---|
+| Dark theme | `window::color_scheme()`, `tokens_for` and `prefers-color-scheme` | Android 10 |
+| Animations turned off | `window::reduced_motion()` and `prefers-reduced-motion` | Android 10 |
+| The colors of the wallpaper | `ColorToken::ACCENT` | Android 12 |
+| Contrast | `prefers-contrast` | Android 14 |
+
+What the app chooses itself, for example with `app.set_color_scheme`, counts more than the setting. [Styling](/guide/styling#switching-the-color-scheme) shows how.
+
+Each of them changes the app at once, and Android does not replace the activity for it.
+
+**An accent of your own.** From Android 12 on the default accent is the person's color, so every app that uses it changes with the wallpaper. An app with a brand color sets `--accent` in its stylesheet, as [Accent and contrast](/guide/styling#accent-and-contrast) shows, and keeps it on every phone.
+
+**The first moment.** Android shows the window before the app draws its first frame. It has the window color of the default palette then, light or dark as the setting says. An app with a window color of its own names the same color in `Cargo.toml`, so that nothing flashes at the start:
+
+```toml
+[package.metadata.smudge.android]
+id = "com.example.myapp"
+background = { light = "#f6f7f9", dark = "#14161a" }
+```
+
+**An app that is always light** needs both: `app.set_color_scheme(Some(ColorScheme::Light))` for what it draws, and one color such as `background = "#f6f7f9"` for the moment before. An app that is always dark does the same with its own scheme and color.
+
+**The bars of the system** lie over the app, and their icons are dark or light after what the app draws there. Each bar goes by itself, so a dark header gets light icons while the bar at the bottom keeps dark ones. What counts is the last plain rectangle that covers the whole bar, such as the background of the root, a header or the shade behind a dialog, blended over what lies below it. Without one it is the window color. Content that scrolls does not count, and neither does a photo or a gradient behind a bar, so put a header with a plain color over a photo that would hide the icons.
 
 ## The size of text
 

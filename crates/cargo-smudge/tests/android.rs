@@ -409,7 +409,14 @@ fn runs_every_step_in_order_and_reuses_the_dex_file() {
         zipalign.expect("a call of zipalign")[1..5],
         ["-P", "16", "-f", "4"]
     );
-    for part in ["base", "dex", "Java_dev_smudge_Native_answer", "signed"] {
+    for part in [
+        "base",
+        "dex",
+        "Java_dev_smudge_Native_answer",
+        "signed",
+        "parent=\"@android:style/Theme.Material.Light.NoActionBar\"",
+        "parent=\"@android:style/Theme.Material.NoActionBar\"",
+    ] {
         assert!(scratch.holds("hello-android", part), "{part} is missing");
     }
 

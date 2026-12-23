@@ -20,6 +20,8 @@ final class Native {
 
     static native int fontScale(float of8, float of10, float of12, float of14, float of16, float of18, float of20, float of24, float of30, float of48, float of64, float of96);
 
+    static native int appearance(boolean dark, boolean contrast, boolean reducedMotion, int accent);
+
     static native int backMoves(int view, float progress, int edge);
 
     static native int backStops(int view);

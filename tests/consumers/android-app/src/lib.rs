@@ -26,7 +26,9 @@ mod services;
 mod typing;
 
 use smudge::core::style::{Edges, Length};
+use smudge::core::theme::ColorValue;
 use smudge::core::timer;
+use smudge::core::window::{color_scheme, reduced_motion};
 use smudge::prelude::*;
 
 #[cfg(feature = "pixels")]
@@ -60,6 +62,7 @@ pub fn main() -> Result<(), PlatformError> {
         Some("chart") => run(options, chart::view),
         Some("files") => run(options, files::view),
         Some("around") => around::run_bars(options),
+        Some("looks") => run(WindowOptions::default(), looks),
         Some("dialog") => around::run_dialog(options),
         Some("bands") => run(options, bands),
         Some("services") => services::run(options),
@@ -86,6 +89,29 @@ fn bands() -> impl IntoElement + 'static {
     scroll(column().children((0..60_u8).map(band)))
         .width(pct(100.0))
         .height(pct(100.0))
+}
+
+/// Squares of 40 logical pixels below each other, on the color of the palette's
+/// window: white where the app is dark, white where it moves less, the accent,
+/// and the border, which more contrast changes. Where it moves less, a black
+/// header lies behind the bar at the top. `check/Looks.java` knows them.
+fn looks() -> impl IntoElement + 'static {
+    fn mark(on: bool) -> ColorValue {
+        if on { Color::WHITE } else { Color::BLACK }.into()
+    }
+    let square = |at: u8, color: fn() -> ColorValue| {
+        shape(40.0, 80.0 + 60.0 * f32::from(at), 40.0, 40.0, Color::BLACK).background(color)
+    };
+    let header = shape(0.0, 0.0, 0.0, 70.0, Color::BLACK)
+        .width(|| pct(if reduced_motion() { 100.0 } else { 0.0 }));
+    panel()
+        .width(pct(100.0))
+        .height(pct(100.0))
+        .child(header)
+        .child(square(0, || mark(color_scheme() == ColorScheme::Dark)))
+        .child(square(1, || mark(reduced_motion())))
+        .child(square(2, || ColorToken::ACCENT.into()))
+        .child(square(3, || ColorToken::BORDER.into()))
 }
 
 /// A rectangle of one color.

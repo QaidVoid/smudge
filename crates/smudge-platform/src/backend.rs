@@ -469,6 +469,26 @@ impl Backend {
         }
     }
 
+    /// Lets a window from another crate tell `app` what it knows before the
+    /// view is built.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn prepare(&self, app: &mut App) {
+        match *self {
+            #[cfg(all(feature = "window", not(target_os = "android")))]
+            Backend::Winit(_) => {}
+            Backend::External(ref window) => window.prepare(app),
+            #[cfg(all(
+                feature = "embed",
+                not(any(target_arch = "wasm32", target_os = "android"))
+            ))]
+            Backend::Embedded(_) => {}
+            #[cfg(all(feature = "window", target_os = "linux"))]
+            Backend::Layer(_) => {}
+            #[cfg(all(test, feature = "window"))]
+            Backend::Fake(_) => {}
+        }
+    }
+
     /// Tells a window from another crate that the app has handled its input.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn input_done(&self) {

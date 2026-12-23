@@ -1,6 +1,8 @@
 package dev.smudge;
 
+import android.app.UiModeManager;
 import android.content.res.Configuration;
+import android.content.res.Resources;
 import android.graphics.Canvas;
 import android.graphics.Insets;
 import android.graphics.Rect;
@@ -8,6 +10,7 @@ import android.graphics.Region;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Choreographer;
@@ -179,6 +182,7 @@ final class SmudgeView extends ViewGroup
         number = ++last;
         density = density();
         Handlers.attach(activity, resumed);
+        tellAppearance();
         follow(Native.create(number, getWidth(), getHeight(), density));
         tellFontScale();
         tellInsets(getRootWindowInsets(), false);
@@ -219,6 +223,7 @@ final class SmudgeView extends ViewGroup
         resumed = !paused;
         if (current == this) {
             Handlers.resume(resumed);
+            tellAppearance();
         }
         follow(Native.paused(number, paused));
     }
@@ -407,6 +412,7 @@ final class SmudgeView extends ViewGroup
             replay.fetch();
             Hosted.settle(this);
             fresh = true;
+            activity.darkenIcons(requests & (Replay.DARK_ICONS | Replay.DARK_ICONS_BELOW));
             invalidate();
         }
         if ((requests & Replay.FRAME) != 0) {
@@ -582,7 +588,10 @@ final class SmudgeView extends ViewGroup
 
     @Override
     protected void onConfigurationChanged(Configuration configuration) {
-        tellFontScale();
+        if (current == this) {
+            tellFontScale();
+            tellAppearance();
+        }
         resized();
         tellLongPress();
     }
@@ -707,6 +716,30 @@ final class SmudgeView extends ViewGroup
         }
         follow(motion.send(number, event));
         return true;
+    }
+
+    /** Tells the app that shows now what the settings say about its look. */
+    static void appearanceChanged() {
+        if (current != null) {
+            current.tellAppearance();
+        }
+    }
+
+    private void tellAppearance() {
+        Resources resources = activity.getResources();
+        int night = resources.getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        boolean contrast =
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+                        && activity.getSystemService(UiModeManager.class).getContrast() > 0;
+        float speed =
+                Settings.Global.getFloat(
+                        activity.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1);
+        int accent =
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                        ? resources.getColor(android.R.color.system_accent1_500, null)
+                        : 0;
+        boolean dark = night == Configuration.UI_MODE_NIGHT_YES;
+        follow(Native.appearance(dark, contrast, speed == 0, accent));
     }
 
     /**

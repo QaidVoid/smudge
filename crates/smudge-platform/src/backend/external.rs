@@ -136,6 +136,14 @@ pub trait ExternalWindow {
         false
     }
 
+    /// Reports what the first build of the root may read already, such as the
+    /// color scheme that [`App::set_system_color_scheme`] takes. The driver
+    /// calls this once while [`DriverHandle::open`] creates the app. The default
+    /// reports nothing.
+    fn prepare(&self, app: &mut App) {
+        let _ = app;
+    }
+
     /// Asks for one [`ExternalEvent::Redraw`] at the next refresh of the
     /// display.
     ///

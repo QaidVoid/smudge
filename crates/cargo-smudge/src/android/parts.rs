@@ -30,6 +30,8 @@ pub(super) struct Table {
     pub(super) icon: Option<String>,
     /// What stays out of the copies Android makes of the app's data.
     pub(super) backup: Option<Backup>,
+    /// The color of the window before the app draws.
+    pub(super) background: Option<Background>,
     /// The permissions the package needs.
     #[serde(default)]
     permissions: Vec<String>,
@@ -52,6 +54,29 @@ pub(super) enum Backup {
     DeviceOnly,
     /// The data goes nowhere.
     None,
+}
+
+/// The color of the window before the app draws, as `#rrggbb`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(
+    untagged,
+    expecting = "background takes a color such as \"#101418\", or a table with a `light` and a `dark` one"
+)]
+pub(super) enum Background {
+    /// The same one for everybody.
+    Always(String),
+    /// One for each color scheme of the system.
+    Each(Schemes),
+}
+
+/// A color for each color scheme of the system.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Schemes {
+    /// The one for people whose apps are light.
+    pub(super) light: String,
+    /// The one for people whose apps are dark.
+    pub(super) dark: String,
 }
 
 /// What one package brings to the APK.

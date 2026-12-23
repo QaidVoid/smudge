@@ -14,9 +14,11 @@ use jni_sys::{
     jclass, jfloat, jfloatArray, jint, jintArray, jlong, jlongArray, jobject, jstring,
 };
 
+use smudge_core::geometry::Color;
 use smudge_core::style::Edges;
 
 use crate::bridge::{self, Reply};
+use crate::host::appearance::Appearance;
 use crate::host::keyboard::{Call, characters};
 use crate::host::{self, Host};
 use crate::motion::{Motion, newest};
@@ -102,6 +104,7 @@ pub unsafe fn load<E: Display>(
         paused as *mut c_void,
         insets as *mut c_void,
         font_scale as *mut c_void,
+        appearance as *mut c_void,
         back_moves as *mut c_void,
         back_stops as *mut c_void,
         back as *mut c_void,
@@ -269,6 +272,24 @@ extern "system" fn font_scale(
         of_8, of_10, of_12, of_14, of_16, of_18, of_20, of_24, of_30, of_48, of_64, of_96,
     ];
     with(|host| host.font_scale(sizes))
+}
+
+extern "system" fn appearance(
+    _: *mut JNIEnv,
+    _: jclass,
+    dark: jboolean,
+    contrast: jboolean,
+    reduced_motion: jboolean,
+    accent: jint,
+) -> jint {
+    let [_, r, g, b] = accent.to_be_bytes();
+    let appearance = Appearance {
+        dark,
+        contrast,
+        reduced_motion,
+        accent: (accent != 0).then_some(Color::rgb(r, g, b)),
+    };
+    with(|host| host.appearance(appearance))
 }
 
 extern "system" fn back_moves(

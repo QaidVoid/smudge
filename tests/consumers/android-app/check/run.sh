@@ -3,7 +3,7 @@
 # they found.
 # Usage: run.sh SERIAL [--pixels | --scroll SECONDS | --cards SECONDS |
 # --idle SECONDS | --motion SECONDS | --chart SECONDS | --around | --hands |
-# --services | --menu | --typing COUNT | --edits | --quiet | --bridge |
+# --looks | --services | --menu | --typing COUNT | --edits | --quiet | --bridge |
 # --permissions | --files | --hosted] [--release].
 # The tools come from ANDROID_HOME and JAVA_HOME, as for `cargo smudge android
 # build`. With --pixels it compares pages of cells with the CPU renderer. An
@@ -18,7 +18,10 @@
 # back action with what Android says. On an emulator it changes the font scale
 # for that and puts it back, and a phone keeps its own. With --hands a view
 # inside the app gives a finger up, which has to scroll the list behind it, and
-# a touchpad scrolls the list and drags on it. With --services it checks the
+# a touchpad scrolls the list and drags on it. With --looks it changes the dark
+# theme, the animations and the contrast of the system while the app runs, and
+# sets them to Android's own values at the end, which runs only on an emulator.
+# With --services it checks the
 # clipboard, links and a screen that stays on, which runs only on an emulator,
 # and one without a mail app. With --menu it opens the menu over the fields of
 # the app and over an EditText with a finger, and compares when it opens, what
@@ -65,6 +68,10 @@ case "${1:-}" in
         ;;
     --around)
         check=.Around
+        shift
+        ;;
+    --looks)
+        check=.Looks
         shift
         ;;
     --hands)
@@ -130,6 +137,10 @@ if [ "$check" = .Permissions ] && [ -z "$qemu" ]; then
     echo 'the check of permissions runs only on an emulator' >&2
     exit 1
 fi
+if [ "$check" = .Looks ] && [ -z "$qemu" ]; then
+    echo 'the check of looks changes settings of the system, so it runs only on an emulator' >&2
+    exit 1
+fi
 case "$("$adb" -s "$serial" shell getprop ro.product.cpu.abi | tr -d '\r')" in
     x86_64) abi=x86_64 ;;
     *) abi=arm64-v8a ;;
@@ -157,6 +168,12 @@ if [ "$extras" = '-e quiet 1' ]; then
     trap '"$adb" -s "$serial" shell ime reset >/dev/null' EXIT
     "$adb" -s "$serial" shell ime enable "$keys"
     "$adb" -s "$serial" shell ime set "$keys"
+fi
+# An emulator with Android 10 lets only root switch the dark theme.
+if [ "$check" = .Looks ] && [ "$("$adb" -s "$serial" shell getprop ro.build.version.sdk | tr -d '\r')" = 29 ]; then
+    "$adb" -s "$serial" root
+    sleep 3
+    "$adb" -s "$serial" wait-for-device
 fi
 since="$("$adb" -s "$serial" shell "date +'%m-%d %H:%M:%S.000'" | tr -d '\r')"
 run() {

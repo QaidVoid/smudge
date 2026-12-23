@@ -1,6 +1,7 @@
 package dev.smudge.consumer.check;
 
 import android.app.Activity;
+import android.app.Instrumentation;
 import android.content.ComponentName;
 import android.graphics.Bitmap;
 import android.os.Build;
@@ -9,6 +10,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.view.PixelCopy;
 import android.view.View;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
@@ -36,15 +38,17 @@ final class Screen {
         }
     }
 
-    /** Returns a theme of Android that is off, from {@code overlays}, the list of all overlays. */
-    static String theme(String overlays) {
-        String off = "[ ] ";
-        for (String line : overlays.split("\n")) {
-            if (line.startsWith(off + "com.android.theme.")) {
-                return line.substring(off.length()).trim();
-            }
+    /**
+     * Has Android make {@code activities} anew, and maybe others too. Bold text does that since
+     * version 12, and no setting does it before. {@code bold} says whether text is bold then.
+     */
+    static void remake(Instrumentation check, Shell shell, boolean bold, List<Activity> activities)
+            throws Exception {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            shell.run("settings put secure font_weight_adjustment " + (bold ? 300 : 0));
+        } else {
+            check.runOnMainSync(() -> activities.forEach(Activity::recreate));
         }
-        throw new IllegalStateException("a device without a theme that is off");
     }
 
     /**
@@ -80,6 +84,7 @@ final class Screen {
      * waits for its first picture in a new size.
      */
     static Bitmap copy(Activity activity) {
+        int error = -1;
         for (int time = 0; time < 20; time++) {
             View window = activity.getWindow().getDecorView();
             Bitmap shown =
@@ -92,8 +97,9 @@ final class Screen {
             if (answer.get() == PixelCopy.SUCCESS) {
                 return shown;
             }
+            error = answer.get();
             SystemClock.sleep(250);
         }
-        throw new IllegalStateException("the window cannot be copied");
+        throw new IllegalStateException("the window cannot be copied, error " + error);
     }
 }

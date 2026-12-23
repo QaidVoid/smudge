@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use smudge_core::app::FrameOutput;
+use smudge_core::app::{App, FrameOutput};
 use smudge_core::clipboard::Clipboard;
 use smudge_core::geometry::{Point, Rect};
 use smudge_core::input::TextTouch;
@@ -24,6 +24,8 @@ use smudge_platform::backend::{
     DriverHandle, ExternalEvent, ExternalPresenter, ExternalWindow, Outcome, SurfaceRequest,
 };
 
+use self::appearance::Appearance;
+use self::bars::Bars;
 use self::keyboard::{Call, Keyboard, Report, Source};
 use self::services::{Place, Services, SystemClipboard};
 use crate::bitmaps::Pixels;
@@ -32,6 +34,8 @@ use crate::encode::Encoder;
 use crate::motion::{Motion, Pointers};
 use crate::{run, wire};
 
+pub(crate) mod appearance;
+mod bars;
 pub(crate) mod keyboard;
 mod menu;
 mod services;
@@ -113,6 +117,9 @@ impl Host {
             open: Cell::new(false),
             redraw: Cell::new(false),
             picture: Cell::new(false),
+            light: Cell::default(),
+            covered: Cell::default(),
+            appearance: Cell::default(),
             called: Cell::new(false),
             services: Rc::default(),
             wake: Arc::new(wake),
@@ -237,6 +244,20 @@ impl Host {
         self.call(|host| {
             if let Some(app) = &mut host.app {
                 app.event(ExternalEvent::TextScale(TextScale::sampled(sizes)));
+            }
+            host.turn();
+        })
+    }
+
+    /// Takes what Android's settings say, also before the app starts, so that
+    /// its first frame fits them.
+    pub(crate) fn appearance(&mut self, appearance: Appearance) -> i32 {
+        self.call(|host| {
+            if host.canvas.appearance.replace(appearance) != appearance {
+                if let Some(app) = &mut host.app {
+                    appearance.report(app.app());
+                }
+                host.follow_changes();
             }
             host.turn();
         })
@@ -649,6 +670,7 @@ impl Host {
         let keyboard = logical(view.keyboard.saturating_sub(bottom.max(0)));
         if self.insets != (safe_area, keyboard) {
             self.insets = (safe_area, keyboard);
+            self.canvas.covered.set([safe_area.top, safe_area.bottom]);
             app.event(ExternalEvent::Insets {
                 safe_area,
                 keyboard,
@@ -708,6 +730,7 @@ impl Host {
             self.surface = None;
             self.paused = false;
             self.insets = NO_INSETS;
+            self.canvas.covered.take();
             self.pulled = false;
             self.until = None;
         }
@@ -729,6 +752,13 @@ impl Host {
         }
         if self.canvas.picture.take() {
             requests |= wire::PICTURE;
+            let [top, bottom] = self.canvas.light.get();
+            if top {
+                requests |= wire::DARK_ICONS;
+            }
+            if bottom {
+                requests |= wire::DARK_ICONS_BELOW;
+            }
         }
         if self.app.is_none() && self.view.is_some() {
             requests |= wire::FINISH;
@@ -850,6 +880,13 @@ struct Canvas {
     redraw: Cell<bool>,
     /// Whether the encoder holds a picture that Java has not been told of.
     picture: Cell<bool>,
+    /// Whether that picture is light behind the bar at the top and behind the
+    /// one at the bottom.
+    light: Cell<[bool; 2]>,
+    /// How much those two cover, in logical pixels.
+    covered: Cell<[f32; 2]>,
+    /// What Android's settings say about the look of apps.
+    appearance: Cell<Appearance>,
     /// Whether a call from Java runs.
     called: Cell<bool>,
     services: Rc<Services>,
@@ -881,6 +918,10 @@ impl ExternalWindow for Window {
         true
     }
 
+    fn prepare(&self, app: &mut App) {
+        self.0.appearance.get().report(app);
+    }
+
     fn clipboard(&self) -> Box<dyn Clipboard> {
         Box::new(SystemClipboard(Rc::clone(&self.0.services)))
     }
@@ -901,6 +942,7 @@ impl ExternalWindow for Window {
             size,
             overlaid: false,
             stale: true,
+            bars: Bars::default(),
         }))
     }
 }
@@ -913,6 +955,7 @@ struct Frames {
     overlaid: bool,
     /// Whether the surface has no picture of its size yet.
     stale: bool,
+    bars: Bars,
 }
 
 impl ExternalPresenter for Frames {
@@ -931,6 +974,10 @@ impl ExternalPresenter for Frames {
             .borrow_mut()
             .encode(frame, overlay, self.size);
         self.canvas.picture.set(true);
+        let covered = self.canvas.covered.get();
+        self.canvas
+            .light
+            .set(self.bars.read(frame, self.size, covered));
         self.overlaid = overlay.is_some();
         self.stale = false;
         Outcome::Shown

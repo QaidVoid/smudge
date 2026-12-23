@@ -1,9 +1,14 @@
 package dev.smudge;
 
 import android.app.Activity;
+import android.app.UiModeManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.content.res.TypedArray;
+import android.database.ContentObserver;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.fonts.Font;
@@ -11,13 +16,16 @@ import android.graphics.text.PositionedGlyphs;
 import android.graphics.text.TextRunShaper;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.Looper;
 import android.os.MessageQueue.OnFileDescriptorEventListener;
 import android.os.ParcelFileDescriptor;
+import android.provider.Settings;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.view.View;
 import android.view.Window;
+import android.view.WindowInsetsController;
 import android.view.WindowManager.LayoutParams;
 import android.window.BackEvent;
 import android.window.OnBackAnimationCallback;
@@ -37,6 +45,13 @@ public final class SmudgeActivity extends Activity {
 
     private Object callback;
 
+    @SuppressWarnings("deprecation")
+    private static final int LIGHT_BARS =
+            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+
+    /** What the last picture said about the icons in the system's bars, or -1 before one. */
+    private int darkIcons = -1;
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -48,6 +63,18 @@ public final class SmudgeActivity extends Activity {
         setContentView(view);
         view.create();
         view.requestFocus();
+    }
+
+    /** Gives the window the color of the new theme, which Android leaves as it was. */
+    @Override
+    public void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        Context changed = createConfigurationContext(configuration);
+        changed.setTheme(getApplicationInfo().theme);
+        TypedArray theme =
+                changed.obtainStyledAttributes(new int[] {android.R.attr.windowBackground});
+        getWindow().setBackgroundDrawable(theme.getDrawable(0));
+        theme.recycle();
     }
 
     @Override
@@ -147,6 +174,31 @@ public final class SmudgeActivity extends Activity {
         }
     }
 
+    /** Makes the icons in the system's bars show on what the app draws behind each. */
+    @SuppressWarnings("deprecation")
+    void darkenIcons(int bars) {
+        if (bars == darkIcons) {
+            return;
+        }
+        darkIcons = bars;
+        boolean top = (bars & Replay.DARK_ICONS) != 0;
+        boolean bottom = (bars & Replay.DARK_ICONS_BELOW) != 0;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            int status = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
+            int navigation = WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            getWindow()
+                    .getInsetsController()
+                    .setSystemBarsAppearance(
+                            (top ? status : 0) | (bottom ? navigation : 0), status | navigation);
+            return;
+        }
+        View decor = getWindow().getDecorView();
+        decor.setSystemUiVisibility(
+                decor.getSystemUiVisibility() & ~LIGHT_BARS
+                        | (top ? View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR : 0)
+                        | (bottom ? View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0));
+    }
+
     /** Tells the app how far the back gesture has come. */
     private static final class Gesture implements OnBackAnimationCallback {
         private final SmudgeView view;
@@ -215,6 +267,23 @@ public final class SmudgeActivity extends Activity {
             throw new IllegalStateException("no other thread could wake the app");
         }
         wakes = ParcelFileDescriptor.adoptFd(descriptor);
+        getApplicationContext()
+                .getContentResolver()
+                .registerContentObserver(
+                        Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE),
+                        false,
+                        new ContentObserver(new Handler(Looper.getMainLooper())) {
+                            @Override
+                            public void onChange(boolean self) {
+                                SmudgeView.appearanceChanged();
+                            }
+                        });
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            getApplicationContext()
+                    .getSystemService(UiModeManager.class)
+                    .addContrastChangeListener(
+                            getMainExecutor(), contrast -> SmudgeView.appearanceChanged());
+        }
         Looper.getMainLooper()
                 .getQueue()
                 .addOnFileDescriptorEventListener(
@@ -273,7 +342,8 @@ public final class SmudgeActivity extends Activity {
                         : LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         window.setAttributes(attributes);
         decor.setSystemUiVisibility(
-                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                decor.getSystemUiVisibility() & LIGHT_BARS
+                        | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                         | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                         | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
     }

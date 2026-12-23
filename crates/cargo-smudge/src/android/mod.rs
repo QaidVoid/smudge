@@ -226,7 +226,9 @@ fn build(tools: &Tools, options: &Options) -> Result<(PathBuf, String, File), St
     make_dir(&work)?;
     let lock = lock(&work.join("lock"))?;
     app.entries(std::slice::from_ref(&app.own))?;
-    compile_resources(tools, &work, &app, std::slice::from_ref(&app.own))?;
+    if app.own.resources.is_some() {
+        compile_resources(tools, &work, &app, std::slice::from_ref(&app.own))?;
+    }
 
     let stage = work.join("stage");
     fresh_dir(&stage)?;
@@ -339,8 +341,8 @@ fn report(entries: &Entries) {
     }
 }
 
-/// Compiles the resources of the `parts` and the backup rules of the app,
-/// and answers a file for each that has some.
+/// Compiles the resources of the `parts`, and the theme and the backup rules
+/// of the app, and answers a file for each folder.
 ///
 /// # Errors
 ///
@@ -354,14 +356,18 @@ fn compile_resources(
     let dir = work.join("resources");
     fresh_dir(&dir)?;
     let own = dir.join("own");
-    let rules = app.backup_rules();
-    for (name, text) in &rules {
-        make_dir(&own.join("xml"))?;
+    for folder in ["values", "values-night", "xml"] {
+        make_dir(&own.join(folder))?;
+    }
+    for (path, text) in app.themes() {
+        write(&own.join(path), text)?;
+    }
+    for (name, text) in app.backup_rules() {
         write(&own.join("xml").join(format!("{name}.xml")), text)?;
     }
     let mut compiled = Vec::new();
     let folders = parts.iter().filter_map(|part| part.resources.as_ref());
-    for resources in folders.chain((!rules.is_empty()).then_some(&own)) {
+    for resources in folders.chain([&own]) {
         let file = dir.join(format!("{}.zip", compiled.len()));
         step(
             "aapt2",
