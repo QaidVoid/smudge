@@ -257,6 +257,7 @@ public final class Bridge extends Instrumentation {
         View view = activity.getCurrentFocus();
         shell("input tap " + view.getWidth() / 2 + " " + view.getHeight() / 4);
         await("the field's focus", view::onCheckIsTextEditor);
+        runOnMainSync(() -> Typing.standAside(activity));
         SystemClock.sleep(2000);
         InputConnection[] keyboard = new InputConnection[1];
         seen.clear();

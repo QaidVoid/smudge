@@ -207,7 +207,7 @@ public final class Typing extends Instrumentation {
             text.append("Some words, and \ud83d\ude00 now and then.\n");
         }
         int middle = text.indexOf("Some", text.length() / 2);
-        standAside();
+        onMain(() -> standAside(activity));
         showReference();
         onMain(() -> begin(Kind.TEXT));
         long[][] times = new long[2][];
@@ -284,14 +284,11 @@ public final class Typing extends Instrumentation {
     }
 
     /** Takes the system's keyboard away from the app, so that only the check types. */
-    private void standAside() {
-        onMain(
-                () -> {
-                    View other = new View(activity);
-                    other.setFocusableInTouchMode(true);
-                    activity.addContentView(other, new FrameLayout.LayoutParams(1, 1));
-                    other.requestFocus();
-                });
+    static void standAside(Activity activity) {
+        View other = new View(activity);
+        other.setFocusableInTouchMode(true);
+        activity.addContentView(other, new FrameLayout.LayoutParams(1, 1));
+        other.requestFocus();
     }
 
     /** Empties both fields and connects to them. */
@@ -507,7 +504,7 @@ public final class Typing extends Instrumentation {
         ClassLoader classes = activity.getClass().getClassLoader();
         header = classes.loadClass("dev.smudge.Replay").getDeclaredMethod("header", int.class);
         header.setAccessible(true);
-        standAside();
+        onMain(() -> standAside(activity));
         int count = argument("count", 1500);
         int first = argument("seed", 1);
         showReference();
