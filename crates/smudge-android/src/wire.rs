@@ -24,7 +24,7 @@
 //! | `motion` | view, action, which, buttons, pointers, samples, who, times, axes | Pointers did something, as described below |
 //! | `longPress` | milliseconds | A finger rests this long before it is a long press |
 //! | `focus` | view, focused | Whether the window of the view has the focus |
-//! | `key` | view, connection, action, code, state, character | A key went down (0), up (1) or repeats (2), by Android's code and bits for the keys held with it, with the character it types or zero. The connection is the one that the keyboard sent it through, or zero for a real key |
+//! | `key` | view, connection, action, code, state, character | A key went down (0), up (1) or repeats (2), by Android's code and bits for the keys held with it, with the character it types or zero. The connection is the one that the keyboard sent it through, or [`FROM_KEYS`] |
 //! | `connect` | view | Makes a connection for the keyboard to the focused field, which changes nothing |
 //! | `edit` | connection, what, a, b, caret, text | The keyboard does one of the things from [`COMMIT`] on |
 //! | `read` | connection, what, a, b | Returns the answer to one of the questions from [`BEFORE`] on as a direct buffer, or null. The connection zero stands for the focused field, which Java asks about for itself |
@@ -32,7 +32,7 @@
 //! | `stopped` | view | The activity left the screen |
 //! | `destroyed` | view, finishing | The activity of the view ended. The app ends too when it finished, unless another view shows the app |
 //! | `trim` | nothing | Frees what the next frame can make anew, unless the app is on the screen |
-//! | `clipboard` | view, connection, action, text | The person copies, cuts or pastes, or the clipboard took a text or has one, as the module `host::services` lists them. The connection is the one that the keyboard asked through, or zero |
+//! | `clipboard` | view, connection, action, text | The person copies, cuts, pastes or uses the menu, or the clipboard took a text or has one, as the module `host::services` lists them. The connection is the one that the keyboard asked through, [`FROM_KEYS`] or [`FROM_MENU`] |
 //! | `clip` | text | Whether the clipboard has text, which Java learns from its description |
 //! | `service` | nothing | Takes the next thing to do for the app after a call that asked for [`SERVICES`], and returns what it is, or zero after the last one. The module `host::services` lists them |
 //! | `serviceText` | nothing | Returns the text that belongs to it in UTF-8 as a direct buffer, which counts until the next `service` |
@@ -116,6 +116,14 @@
 //! edge is the bits of a float, in physical pixels of the view. The flags are
 //! those of `CursorAnchorInfo`.
 //!
+//! # The menu
+//!
+//! Every call also writes the numbers from [`MENU`] to [`MENU_TEXT_Y`]. Java
+//! shows the system's floating menu with these items while there are any, and
+//! closes it when there are none. It keeps the four edges free, which hold the
+//! part of the selection that shows and its handles. While the start of the text
+//! moves, something scrolls the field, and Java hides the menu until it rests.
+//!
 //! # The bitmaps and the paths
 //!
 //! Java keeps bitmaps and paths, each under numbers that start at zero, and
@@ -178,8 +186,7 @@ pub(crate) const FLOATS: usize = 1;
 pub(crate) const WIDTH: usize = 2;
 /// Where the height is that the picture was drawn for.
 pub(crate) const HEIGHT: usize = 3;
-/// Where the requests are, the constants from [`FRAME`] to [`BRIDGE`], added
-/// up.
+/// Where the requests are, the constants from [`FRAME`] to [`TICK`], added up.
 pub(crate) const REQUESTS: usize = 4;
 /// Where the time is after which to call `woke`, in milliseconds, or -1 to
 /// wait for another thread.
@@ -206,8 +213,24 @@ pub(crate) const SELECTION_END: usize = 12;
 pub(crate) const MARK_START: usize = 13;
 /// Where that text ends, or -1.
 pub(crate) const MARK_END: usize = 14;
+/// Where the items of the menu are, from [`MENU_CUT`] to [`MENU_ALL`], added
+/// up, or zero while it is closed.
+pub(crate) const MENU: usize = 15;
+/// Where the left edge of the text is that the menu stands beside.
+pub(crate) const MENU_LEFT: usize = 16;
+/// Where its top edge is.
+pub(crate) const MENU_TOP: usize = 17;
+/// Where its right edge is.
+pub(crate) const MENU_RIGHT: usize = 18;
+/// Where its bottom edge is.
+pub(crate) const MENU_BOTTOM: usize = 19;
+/// Where the text of the field starts, from the left, which can lie outside of
+/// the view.
+pub(crate) const MENU_TEXT_X: usize = 20;
+/// Where it starts from the top.
+pub(crate) const MENU_TEXT_Y: usize = 21;
 /// How many integers come before the commands.
-pub(crate) const HEADER: usize = 15;
+pub(crate) const HEADER: usize = 22;
 
 /// Call `frame` at the next refresh of the display.
 pub(crate) const FRAME: i32 = 1;
@@ -236,6 +259,23 @@ pub(crate) const SHOW: i32 = 1024;
 pub(crate) const HIDE: i32 = 2048;
 /// Call `bridge` until the buffer it returns is empty.
 pub(crate) const BRIDGE: i32 = 4096;
+/// A finger moved the caret or an end of the selection, so give the light
+/// touch of the phone for that.
+pub(crate) const TICK: i32 = 8192;
+
+/// The item that cuts.
+pub(crate) const MENU_CUT: i32 = 1;
+/// The item that copies.
+pub(crate) const MENU_COPY: i32 = 2;
+/// The item that pastes.
+pub(crate) const MENU_PASTE: i32 = 4;
+/// The item that selects everything.
+pub(crate) const MENU_ALL: i32 = 8;
+
+/// Stands for a real keyboard where a call names a connection.
+pub(crate) const FROM_KEYS: i32 = 0;
+/// Stands for the menu where a call names a connection.
+pub(crate) const FROM_MENU: i32 = -1;
 
 /// A field for any text.
 pub(crate) const PLAIN: i32 = 1;

@@ -15,18 +15,19 @@ use std::rc::Rc;
 use smudge_core::app::App;
 use smudge_core::clipboard::Clipboard;
 use smudge_core::editor::EditorKey;
-use smudge_core::input::{ClipboardAction, InputEvent};
+use smudge_core::input::{ClipboardAction, InputEvent, TextTouch};
 use smudge_core::window::{OpenUrlError, UrlRequest};
 use smudge_platform::backend::{DriverHandle, ExternalEvent, SurfaceRequest};
 
 use super::Host;
-use super::keyboard::Keyboard;
+use super::keyboard::{Keyboard, Source};
+use super::menu;
 
-/// Put the text on the clipboard.
+/// Put the text on the clipboard, and say [`HAS_COPY`] if that worked.
 pub(super) const COPY: i32 = 1;
-/// Put the text on the clipboard and mark it as a secret.
+/// Do the same as for [`COPY`] with a text that is a secret.
 pub(super) const COPY_SECRET: i32 = 2;
-/// Put the text on the clipboard, and say [`HAS_CUT`] if that worked.
+/// Do the same as for [`COPY`] with a text that is cut.
 pub(super) const CUT: i32 = 3;
 /// Do the same as for [`CUT`] with a text that is a secret.
 pub(super) const CUT_SECRET: i32 = 4;
@@ -39,12 +40,16 @@ pub(super) const WANTS_COPY: i32 = 6;
 pub(super) const WANTS_CUT: i32 = 7;
 /// The person pastes, which Java hears back as [`READ`].
 pub(super) const WANTS_PASTE: i32 = 8;
-/// The clipboard has the text of the cut that Java fetched last.
-pub(super) const HAS_CUT: i32 = 9;
+/// The clipboard has the text that Java fetched last.
+pub(super) const HAS_COPY: i32 = 9;
 /// Read the clipboard, and say [`HAS_TEXT`] if it has text.
 pub(super) const READ: i32 = 10;
 /// This is the text for the [`READ`] that Java fetched last.
 pub(super) const HAS_TEXT: i32 = 11;
+/// The person selects everything from the menu.
+pub(super) const WANTS_ALL: i32 = 12;
+/// The person closed the menu.
+pub(super) const CLOSED: i32 = 13;
 
 /// The longest text the app can copy or open as a link, in bytes. Android moves
 /// both between processes through a buffer of one megabyte that others use as
@@ -56,8 +61,9 @@ enum Service {
     Copy {
         text: String,
         kind: i32,
-        /// Where the text of a cut goes away.
-        cut: Option<Place>,
+        /// What the text was taken for and where, when the app goes on there
+        /// once the clipboard has it.
+        then: Option<(ClipboardAction, Place)>,
     },
     Open(UrlRequest),
     Read(Paste),
@@ -66,22 +72,21 @@ enum Service {
 /// An input that pastes, before the clipboard was read for it.
 struct Paste {
     input: InputEvent,
-    /// The connection that it came through, or zero.
-    connection: i32,
-    /// Where the focus was, as [`App::focus_revision`] counts it.
-    focus: u64,
+    source: Source,
+    place: Place,
 }
 
-/// Where a cut takes its text: what has the focus, and the state of its text
-/// and selection when it is an editor.
+/// What a person acts on: what has the focus, and the state of its text and
+/// selection when it is an editor. What they chose for one place does nothing
+/// in another.
 #[derive(Clone, Copy, PartialEq)]
-struct Place {
+pub(super) struct Place {
     focus: u64,
     editor: Option<EditorKey>,
 }
 
 impl Place {
-    fn of(app: &App) -> Place {
+    pub(super) fn of(app: &App) -> Place {
         Place {
             focus: app.focus_revision(),
             editor: app.editor_key(app.root_surface()),
@@ -114,10 +119,17 @@ pub(super) struct Services {
     /// The text of the paste that the app handles.
     pasted: RefCell<Option<String>>,
     cut: RefCell<Option<Cut>>,
-    /// The place of the cut that Java writes to the clipboard.
-    cutting: Cell<Option<Place>>,
+    /// Where the copy that the app handles ends the selection and the menu.
+    copied: Cell<Option<Place>>,
+    /// What goes on once the clipboard has the text that Java writes to it.
+    writing: Cell<Option<(ClipboardAction, Place)>>,
     /// Whether the clipboard has text.
-    has_text: Cell<bool>,
+    pub(super) has_text: Cell<bool>,
+    /// What the menu is for that Java was told of last.
+    pub(super) menu: Cell<Option<Place>>,
+    /// Whether the menu was closed and the focused field still asks for it, as
+    /// a widget does that does not hear of the end.
+    pub(super) closed: Cell<bool>,
     /// Whether the app wants the screen to stay on.
     pub(super) awake: Cell<bool>,
 }
@@ -144,6 +156,23 @@ impl Services {
     pub(super) fn input_done(&self) {
         self.pasted.take();
         self.cut.take();
+        self.copied.take();
+    }
+
+    /// Returns whether the menu that Java shows is still for what the focused
+    /// field holds.
+    fn menu_counts(&self, app: &App) -> bool {
+        app.text_touch() == TextTouch::Menu && self.menu.get() == Some(Place::of(app))
+    }
+
+    /// Closes the menu, and ends the selection if that is still what the menu
+    /// was for.
+    fn close_menu(&self, app: &mut DriverHandle, counts: bool) {
+        self.closed.set(true);
+        app.app().close_text_menu();
+        if counts {
+            menu::end_selection(app);
+        }
     }
 
     /// Drops what waits for Java.
@@ -155,8 +184,8 @@ impl Services {
     fn next(&self) -> i32 {
         let (kind, text) = match self.waiting.borrow_mut().pop_front() {
             None => (0, String::new()),
-            Some(Service::Copy { text, kind, cut }) => {
-                self.cutting.set(cut);
+            Some(Service::Copy { text, kind, then }) => {
+                self.writing.set(then);
                 (kind, text)
             }
             Some(Service::Open(request)) => {
@@ -178,11 +207,16 @@ impl Services {
 pub(super) struct SystemClipboard(pub(super) Rc<Services>);
 
 impl SystemClipboard {
-    fn copy(&self, text: String, kind: i32, cut: Option<Place>) -> bool {
+    fn copy(&self, text: String, kind: i32) -> bool {
+        let copied = self.0.copied.take();
+        self.write(text, kind, copied.map(|at| (ClipboardAction::Copy, at)))
+    }
+
+    fn write(&self, text: String, kind: i32, then: Option<(ClipboardAction, Place)>) -> bool {
         let fits = text.len() <= LONGEST;
         if fits {
             let mut waiting = self.0.waiting.borrow_mut();
-            waiting.push_back(Service::Copy { text, kind, cut });
+            waiting.push_back(Service::Copy { text, kind, then });
         }
         fits
     }
@@ -193,7 +227,7 @@ impl SystemClipboard {
         match self.0.cut.take() {
             Some(Cut::Written(written)) => written == text,
             Some(Cut::Wanted(place)) => {
-                self.copy(text, kind, Some(place));
+                self.write(text, kind, Some((ClipboardAction::Cut, place)));
                 false
             }
             None => false,
@@ -213,11 +247,11 @@ impl Clipboard for SystemClipboard {
     }
 
     fn try_set(&mut self, text: String) -> bool {
-        self.copy(text, COPY, None)
+        self.copy(text, COPY)
     }
 
     fn try_set_sensitive(&mut self, text: String) -> bool {
-        self.copy(text, COPY_SECRET, None)
+        self.copy(text, COPY_SECRET)
     }
 
     fn try_set_for_cut(&mut self, text: String) -> bool {
@@ -235,15 +269,16 @@ impl Clipboard for SystemClipboard {
 
 /// Hands an input over that can copy, cut or paste, as every key can.
 ///
-/// What comes through a connection copies and cuts nothing in a field that
-/// keeps its text to itself, whichever key or call asks for it. It reaches the
-/// clipboard only while the app is on the screen, as `shown` tells. A paste
-/// goes on in [`paste`] once Java has read the clipboard.
+/// Only a real keyboard copies and cuts in a field that keeps its text to
+/// itself. A connection and the menu do not, whichever key or call asks for it.
+/// Both reach the clipboard only while the app is on the screen, as `shown`
+/// tells. A paste goes on in [`paste`] once Java has read the clipboard. A cut,
+/// and a copy while the menu is open, go on in [`written`] once it has the text.
 pub(super) fn hand_over(
     services: &Services,
     keyboard: &mut Keyboard,
     app: &mut DriverHandle,
-    connection: i32,
+    source: Source,
     shown: bool,
     input: InputEvent,
 ) {
@@ -253,16 +288,17 @@ pub(super) fn hand_over(
         _ => None,
     };
     if let Some(action) = action
-        && !may(keyboard, app.app(), connection, shown, action)
+        && !may(services, keyboard, app.app(), source, shown, action)
     {
         return;
     }
+    let place = Place::of(app.app());
     match action {
         Some(ClipboardAction::Paste) => {
             let paste = Paste {
                 input,
-                connection,
-                focus: app.app().focus_revision(),
+                source,
+                place,
             };
             services
                 .waiting
@@ -271,8 +307,10 @@ pub(super) fn hand_over(
             return;
         }
         Some(ClipboardAction::Cut) => {
-            let place = Place::of(app.app());
             services.cut.replace(Some(Cut::Wanted(place)));
+        }
+        Some(ClipboardAction::Copy) if services.menu_counts(app.app()) => {
+            services.copied.set(Some(place));
         }
         _ => {}
     }
@@ -280,7 +318,25 @@ pub(super) fn hand_over(
     app.app().apply_updates();
 }
 
-/// Hands the input over that waited for `text`, unless the focus has moved.
+/// Goes on with a cut or a copy whose text the clipboard has. The cut removes
+/// the text, and the copy ends the selection and closes the menu.
+fn written(services: &Services, app: &mut DriverHandle) {
+    match services.writing.take() {
+        Some((action, place)) if place == Place::of(app.app()) => {
+            if action == ClipboardAction::Copy {
+                return services.close_menu(app, true);
+            }
+            let text = services.text.borrow().clone();
+            services.cut.replace(Some(Cut::Written(text)));
+            app.event(ExternalEvent::Input(vec![InputEvent::Clipboard(action)]));
+            app.app().apply_updates();
+        }
+        _ => {}
+    }
+}
+
+/// Hands the input over that waited for `text`, unless the focus has moved. One
+/// from the menu also needs the text and the selection it was chosen for.
 fn paste(
     services: &Services,
     keyboard: &mut Keyboard,
@@ -291,11 +347,14 @@ fn paste(
     let Some(paste) = services.reading.take() else {
         return;
     };
-    if app.app().focus_revision() == paste.focus
+    let place = Place::of(app.app());
+    if place.focus == paste.place.focus
+        && (paste.source != Source::Menu || place == paste.place)
         && may(
+            services,
             keyboard,
             app.app(),
-            paste.connection,
+            paste.source,
             shown,
             ClipboardAction::Paste,
         )
@@ -307,20 +366,21 @@ fn paste(
 }
 
 fn may(
+    services: &Services,
     keyboard: &mut Keyboard,
     app: &App,
-    connection: i32,
+    source: Source,
     shown: bool,
     action: ClipboardAction,
 ) -> bool {
-    if connection == 0 {
+    if source == Source::Keys {
         return true;
     }
-    if !shown {
+    if !shown || (source == Source::Menu && !services.menu_counts(app)) {
         keyboard.refuse();
         return false;
     }
-    keyboard.lets(app, connection, action)
+    keyboard.lets(app, source, action)
 }
 
 impl Host {
@@ -339,22 +399,24 @@ impl Host {
                 WANTS_COPY => ClipboardAction::Copy,
                 WANTS_CUT => ClipboardAction::Cut,
                 WANTS_PASTE => ClipboardAction::Paste,
-                HAS_CUT => {
-                    if services.cutting.take() != Some(Place::of(app.app())) {
-                        return;
-                    }
-                    let written = Cut::Written(services.text.borrow().clone());
-                    services.cut.replace(Some(written));
-                    let cut = InputEvent::Clipboard(ClipboardAction::Cut);
-                    app.event(ExternalEvent::Input(vec![cut]));
-                    app.app().apply_updates();
-                    return;
-                }
+                HAS_COPY => return written(&services, app),
                 HAS_TEXT => return paste(&services, keyboard, app, shown, text),
+                WANTS_ALL if services.menu_counts(app.app()) => return menu::select_all(app),
+                CLOSED => {
+                    let counts = services.menu_counts(app.app());
+                    return services.close_menu(app, counts);
+                }
                 _ => return,
             };
             let input = InputEvent::Clipboard(action);
-            hand_over(&services, keyboard, app, connection, shown, input);
+            hand_over(
+                &services,
+                keyboard,
+                app,
+                Source::read(connection),
+                shown,
+                input,
+            );
         })
     }
 

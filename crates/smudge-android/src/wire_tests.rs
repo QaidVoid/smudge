@@ -7,6 +7,7 @@ const REPLAY: &str = include_str!("../java/dev/smudge/Replay.java");
 const MOTION: &str = include_str!("../java/dev/smudge/Motion.java");
 const INPUT: &str = include_str!("../java/dev/smudge/SmudgeInput.java");
 const CONNECTION: &str = include_str!("../java/dev/smudge/SmudgeConnection.java");
+const MENU: &str = include_str!("../java/dev/smudge/SmudgeMenu.java");
 const WIRE: &str = include_str!("wire.rs");
 
 /// The numbers that `source` declares on lines starting with `prefix`, whose
@@ -30,7 +31,8 @@ fn java_and_rust_agree_on_every_number() {
     java.append(&mut numbers(MOTION, "static final int "));
     java.append(&mut numbers(INPUT, "static final int "));
     java.append(&mut numbers(CONNECTION, "static final int "));
-    assert_eq!(rust.len(), 97, "a constant was added, or one is not read");
+    java.append(&mut numbers(MENU, "static final int "));
+    assert_eq!(rust.len(), 111, "a constant was added, or one is not read");
     assert_eq!(java, rust);
 }
 

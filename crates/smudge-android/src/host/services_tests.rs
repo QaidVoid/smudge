@@ -11,7 +11,7 @@ use smudge_core::window::{self, OpenUrlError};
 use smudge_platform::WindowOptions;
 
 use super::{
-    COPY, COPY_SECRET, CUT, CUT_SECRET, HAS_CUT, HAS_TEXT, Host, LONGEST, OPEN, READ, WANTS_COPY,
+    COPY, COPY_SECRET, CUT, CUT_SECRET, HAS_COPY, HAS_TEXT, Host, LONGEST, OPEN, READ, WANTS_COPY,
     WANTS_CUT, WANTS_PASTE,
 };
 use crate::{run, wire};
@@ -104,9 +104,7 @@ impl Phone {
                     self.android.clip = Some(text);
                     self.android.secret = matches!(service, COPY_SECRET | CUT_SECRET);
                     self.host.clip(true);
-                    if matches!(service, CUT | CUT_SECRET) {
-                        self.host.clipboard(1, 0, HAS_CUT, None);
-                    }
+                    self.host.clipboard(1, 0, HAS_COPY, None);
                 }
                 READ => {
                     self.android.reads += 1;
@@ -426,6 +424,6 @@ fn java_and_rust_agree_on_every_service() {
             .collect()
     };
     let rust = numbers(RUST, "const ");
-    assert_eq!(rust.len(), 11, "a constant was added, or one is not read");
+    assert_eq!(rust.len(), 13, "a constant was added, or one is not read");
     assert_eq!(numbers(SERVICES, "static final int "), rust);
 }

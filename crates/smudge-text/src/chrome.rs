@@ -17,7 +17,7 @@ use smudge_core::clipboard;
 use smudge_core::editor::{EditorEdit, EditorState};
 use smudge_core::element::Element;
 use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
-use smudge_core::input::{ClipboardAction, Handled, KeyEvent, Modifiers};
+use smudge_core::input::{ClipboardAction, Handled, KeyEvent, Modifiers, TextTouch};
 use smudge_core::paint::GlyphRun;
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
@@ -28,7 +28,7 @@ use smudge_core::widget::{PaintCx, Widget};
 use smudge_core::window;
 use web_time::Instant;
 
-use crate::handles::Handles;
+use crate::handles::{Handles, copied};
 use crate::input::{Editor, READ_BY_INPUT_METHODS, caret_left};
 use crate::layout::{TextLayout, break_rtl};
 use crate::style::TextStyle;
@@ -259,12 +259,25 @@ impl InputChrome {
 
     /// Applies an input method's edit, unless a hold owns the text. What it
     /// makes out of date follows from the edit counter, like a typed key's.
+    ///
+    /// An edit that only marks text leaves the handles alone, and one that
+    /// selects other text while the menu is open takes both along.
     pub(crate) fn apply_editor_edit(&self, edit: &EditorEdit) -> Option<Dirty> {
         if !READ_BY_INPUT_METHODS || self.holds_press() {
             return None;
         }
+        let menu = self.handles.touch(self) == TextTouch::Menu;
+        let before = self.editor.caret_range();
         self.editor.apply_edit(edit);
-        self.touched();
+        let after = self.editor.caret_range();
+        if !edit.replace.is_empty() || (after != before && (!menu || after.range().is_empty())) {
+            self.touched();
+            return Some(Dirty::Clean);
+        }
+        if after != before {
+            self.handles.select(self);
+        }
+        self.moved();
         Some(Dirty::Clean)
     }
 
@@ -890,14 +903,16 @@ pub(crate) fn handle_clipboard(chrome: &InputChrome, action: ClipboardAction) ->
             if chrome.editor.selection().is_empty() {
                 return Handled::No;
             }
-            if let Some(text) = chrome.editor.selected_text() {
-                clipboard::with(|slot| {
+            if let Some(text) = chrome.editor.selected_text()
+                && clipboard::with(|slot| {
                     if chrome.password.get() {
                         slot.try_set_sensitive(text)
                     } else {
                         slot.try_set(text)
                     }
-                });
+                }) == Some(true)
+            {
+                copied(true);
             }
         }
         ClipboardAction::Cut => {
@@ -918,6 +933,7 @@ pub(crate) fn handle_clipboard(chrome: &InputChrome, action: ClipboardAction) ->
             if let Some(text) = clipboard::with(|slot| slot.get()).flatten() {
                 chrome.editor.paste(&text);
                 chrome.touched();
+                copied(false);
             }
         }
     }

@@ -13,7 +13,7 @@ use std::rc::{Rc, Weak};
 
 use crate::element::{FocusTarget, GestureOrder, PreparationFlag, RevealOrder};
 use crate::geometry::{Point, Rect};
-use crate::input::{ClipboardAction, Handled, Key, KeyEvent};
+use crate::input::{ClipboardAction, Handled, Key, KeyEvent, TextTouch};
 use crate::reactive::prelude::{Get, Set};
 use crate::reactive::runtime::{ContextGuard, OwnerData};
 use crate::style::{Position, WritingDirection};
@@ -1013,6 +1013,23 @@ impl WidgetTree {
             .map_or(crate::input::ImePurpose::Normal, |node| {
                 node.with_widget(Widget::ime_purpose)
             })
+    }
+
+    /// Returns what a finger does to the text of the focused widget, gated
+    /// like [`WidgetTree::ime_area`].
+    pub(crate) fn text_touch(&self) -> TextTouch {
+        self.focused()
+            .filter(|&id| self.can_hold_focus(id) && !self.behind_trap(id))
+            .and_then(|id| self.nodes.get(id))
+            .map_or(TextTouch::Idle, |node| node.with_widget(Widget::text_touch))
+    }
+
+    /// Tells the focused widget that the menu over its text is closed.
+    pub(crate) fn close_text_menu(&mut self) {
+        if let Some(node) = self.focused().and_then(|id| self.nodes.get_mut(id)) {
+            let owner = node.owner.clone();
+            owner.with(|| node.widget.close_text_menu());
+        }
     }
 
     /// Returns the next focusable node in tree order after `from`, or the

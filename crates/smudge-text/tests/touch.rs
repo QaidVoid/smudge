@@ -3,18 +3,21 @@
 
 use std::time::Duration;
 
+use smudge_core::clipboard::MemoryClipboard;
+use smudge_core::editor::EditorEdit;
 use smudge_core::element::{Element, IntoElement, Layer, Placement};
 use smudge_core::geometry::{Point, Rect};
 use smudge_core::input::{
-    ImePurpose, InputEvent, Key, Modifiers, Pointer, PointerButton, PointerId,
+    ClipboardAction, ImePurpose, InputEvent, Key, Modifiers, Pointer, PointerButton, PointerId,
+    TextTouch,
 };
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{WritingDirection, px};
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::{
-    CaretRange, Editor, TextInput, TextInputExt, TextStyle, select_all_by_touch, text_area,
-    text_input,
+    CaretRange, Editor, TextAreaExt, TextInput, TextInputExt, TextStyle, select_all_by_touch,
+    text_area, text_input,
 };
 
 const LONG: Duration = Duration::from_millis(500);
@@ -149,6 +152,20 @@ impl Field {
 
     fn handles(&mut self) -> Vec<Rect> {
         handles(&mut self.harness)
+    }
+
+    fn touch(&mut self) -> TextTouch {
+        self.harness.app().text_touch()
+    }
+
+    /// Changes the selection or the marked text as a keyboard does.
+    fn keyboard(&mut self, change: impl FnOnce(&mut EditorEdit)) {
+        let app = self.harness.app();
+        let key = app.editor_key(app.root_surface()).expect("the focus");
+        let mut edit = app.focused_editor(key).expect("an editor").span().edit();
+        change(&mut edit);
+        self.harness.event(InputEvent::ImeEdit { key, edit });
+        self.harness.settle();
     }
 }
 
@@ -1475,5 +1492,250 @@ fn an_area_that_ends_at_the_window_scrolls_for_a_finger_at_its_bottom() {
         let (_, end) = selection(&mut harness);
         assert!(end + 24 > length, "handle {handle}: {end} of {length}");
         harness.touch_up(1, finger);
+    }
+}
+
+#[test]
+fn the_menu_opens_when_the_finger_that_selected_lifts() {
+    for area in [false, true] {
+        for double in [false, true] {
+            let mut field = Field::new(area, "hello brave new world");
+            let point = field.at(8);
+            if double {
+                field.tap(point);
+                assert_eq!(field.touch(), TextTouch::Idle, "a tap opens nothing");
+                field.down(point);
+            } else {
+                field.long_press(point);
+            }
+            assert_eq!(field.touch(), TextTouch::Drags);
+            let end = field.at(14);
+            field.go(end);
+            assert_eq!(field.touch(), TextTouch::Drags);
+            field.up(end);
+            assert_eq!(field.touch(), TextTouch::Menu);
+
+            field.harness.app().close_text_menu();
+            assert_eq!(field.touch(), TextTouch::Idle);
+            assert_eq!(field.handles().len(), 2, "the selection stays");
+            let finger = grip(field.handles()[1], true);
+            field.down(finger);
+            field.go(moved(finger, 30.0, 0.0));
+            assert_eq!(field.touch(), TextTouch::Drags);
+            field.harness.touch_cancel(1);
+            field.harness.settle();
+            assert_eq!(field.touch(), TextTouch::Menu);
+
+            field.wait();
+            field.tap(point);
+            assert_eq!(field.touch(), TextTouch::Idle, "a tap ends the selection");
+        }
+    }
+}
+
+#[test]
+fn a_long_press_without_text_under_it_opens_the_menu() {
+    for area in [false, true] {
+        for text in ["", "hi"] {
+            let mut field = Field::new(area, text);
+            let point = moved(field.at(text.len()), 60.0, 0.0);
+            field.tap(point);
+            field.tap(point);
+            assert_eq!(field.touch(), TextTouch::Idle, "two taps are for a word");
+            field.wait();
+            field.long_press(point);
+            assert_eq!(field.touch(), TextTouch::Drags);
+            field.up(point);
+            assert_eq!(field.touch(), TextTouch::Menu);
+            field.harness.advance(Duration::from_secs(5));
+            field.harness.settle();
+            assert!(field.handles().is_empty());
+            assert_eq!(field.touch(), TextTouch::Menu, "it outlives the handle");
+            field.keyboard(|edit| {
+                let end = edit.selection.1;
+                edit.replace = vec![(end..end, String::from("x"))];
+                edit.selection = (end + 1, end + 1);
+            });
+            assert_eq!(field.touch(), TextTouch::Idle);
+        }
+    }
+}
+
+#[test]
+fn a_tap_on_the_handle_of_the_caret_opens_the_menu_and_the_next_one_closes_it() {
+    for area in [false, true] {
+        let mut field = Field::new(area, "hello brave new world");
+        let point = field.at(8);
+        field.tap(point);
+        field.wait();
+        for wanted in [TextTouch::Menu, TextTouch::Idle, TextTouch::Menu] {
+            let finger = grip(field.handles()[0], true);
+            field.tap(finger);
+            assert_eq!(field.touch(), wanted);
+        }
+
+        let finger = grip(field.handles()[0], true);
+        field.down(finger);
+        field.go(moved(finger, 40.0, 0.0));
+        assert_eq!(field.touch(), TextTouch::Drags);
+        field.up(moved(finger, 40.0, 0.0));
+        assert_eq!(field.touch(), TextTouch::Menu, "it comes back after a drag");
+
+        field.harness.app().close_text_menu();
+        let finger = grip(field.handles()[0], true);
+        field.down(finger);
+        field.go(moved(finger, -40.0, 0.0));
+        field.go(finger);
+        field.up(finger);
+        assert_eq!(field.touch(), TextTouch::Idle, "a drag is no tap");
+
+        let finger = grip(field.handles()[0], true);
+        field.down(finger);
+        field.harness.touch_cancel(1);
+        field.harness.settle();
+        assert_eq!(field.touch(), TextTouch::Idle, "nor is a lost finger");
+    }
+}
+
+#[test]
+fn a_tap_soon_after_a_copy_opens_the_menu() {
+    let mut field = Field::new(false, "hello brave new world");
+    field
+        .harness
+        .app()
+        .set_clipboard(Box::new(MemoryClipboard::default()));
+    let point = field.at(8);
+    let copy = |field: &mut Field| {
+        field.wait();
+        field.long_press(point);
+        field.up(point);
+        field
+            .harness
+            .event(InputEvent::Clipboard(ClipboardAction::Copy));
+    };
+    copy(&mut field);
+    for _ in 0..2 {
+        field.wait();
+        field.tap(point);
+        assert_eq!(field.touch(), TextTouch::Menu);
+    }
+    field.harness.advance(Duration::from_secs(16));
+    field.tap(point);
+    assert_eq!(field.touch(), TextTouch::Idle, "long after it");
+
+    for edit in [ClipboardAction::Cut, ClipboardAction::Paste] {
+        copy(&mut field);
+        field.harness.event(InputEvent::Clipboard(edit));
+        field.harness.settle();
+        assert_eq!(field.touch(), TextTouch::Idle, "{edit:?} closes it");
+        field.wait();
+        field.tap(point);
+        assert_eq!(field.touch(), TextTouch::Idle, "{edit:?} was an edit");
+    }
+
+    copy(&mut field);
+    field.value.set(String::from("hello from the app"));
+    field.harness.settle();
+    field.wait();
+    field.tap(point);
+    assert_eq!(field.touch(), TextTouch::Menu, "the app wrote the text");
+}
+
+#[test]
+fn the_menu_ends_with_its_selection_and_waits_for_the_window() {
+    let open = || {
+        let mut field = Field::new(false, "hello brave new world");
+        let point = field.at(8);
+        field.long_press(point);
+        field.up(point);
+        assert_eq!(field.touch(), TextTouch::Menu);
+        field
+    };
+    let mut field = open();
+    field.harness.press_key(Key::ArrowRight);
+    assert_eq!(field.touch(), TextTouch::Idle);
+
+    let mut field = open();
+    field.value.set(String::from("other"));
+    field.harness.app().apply_updates();
+    assert_eq!(field.touch(), TextTouch::Idle);
+
+    let mut field = open();
+    field.harness.press_key(Key::Tab);
+    field.harness.app().clear_focus();
+    assert_eq!(field.touch(), TextTouch::Idle);
+
+    let mut field = open();
+    field.harness.event(InputEvent::WindowFocus(false));
+    field.harness.settle();
+    assert_eq!(field.touch(), TextTouch::Idle);
+    field.harness.event(InputEvent::WindowFocus(true));
+    field.harness.settle();
+    assert_eq!(field.touch(), TextTouch::Menu);
+
+    let mut field = Field::new(false, "");
+    let point = field.at(0);
+    field.long_press(point);
+    field.up(point);
+    assert_eq!(field.touch(), TextTouch::Menu);
+    for focused in [false, true] {
+        field.harness.event(InputEvent::WindowFocus(focused));
+        field.harness.settle();
+        assert_eq!(field.touch(), TextTouch::Idle, "the menu of a caret");
+    }
+}
+
+#[test]
+fn the_menu_of_a_caret_ends_when_the_app_moves_the_caret() {
+    let caret = RwSignal::new(CaretRange::default());
+    let bound = caret.clone();
+    let mut harness = Harness::new(WINDOW.0, WINDOW.1, 1.0, move || {
+        text_area(RwSignal::new(String::from("hello brave")))
+            .selection(bound.clone())
+            .width(px(WINDOW.0))
+            .height(px(WINDOW.1))
+    });
+    harness.settle();
+    let beside = Point { x: 200.0, y: 60.0 };
+    harness.touch_down(1, beside);
+    harness.advance(LONG);
+    harness.touch_up(1, beside);
+    harness.settle();
+    harness.advance(Duration::from_secs(5));
+    harness.settle();
+    assert!(handles(&mut harness).is_empty());
+    assert_eq!(harness.app().text_touch(), TextTouch::Menu);
+    let before = caret.get();
+    for moved in [CaretRange::default(), before] {
+        caret.set(moved);
+        harness.settle();
+        assert_eq!(harness.app().text_touch(), TextTouch::Idle);
+    }
+}
+
+#[test]
+fn the_keyboard_takes_an_open_menu_to_what_it_selects() {
+    for area in [false, true] {
+        let mut field = Field::new(area, "hello brave");
+        let point = field.at(8);
+        field.tap(point);
+        field.keyboard(|edit| edit.composing = Some(6..11));
+        assert_eq!(field.handles().len(), 1, "a mark leaves the handle");
+
+        field.keyboard(|edit| edit.selection = (0, 5));
+        assert_eq!(field.touch(), TextTouch::Idle);
+        assert!(field.handles().is_empty());
+
+        field.wait();
+        field.long_press(point);
+        field.up(point);
+        field.keyboard(|edit| edit.selection = (0, 11));
+        assert_eq!(field.touch(), TextTouch::Menu);
+        assert_eq!(field.handles().len(), 2);
+        field.harness.advance(Duration::from_secs(5));
+        field.harness.settle();
+        assert_eq!(field.handles().len(), 2, "they stay");
+        field.keyboard(|edit| edit.selection = (11, 11));
+        assert_eq!(field.touch(), TextTouch::Idle);
     }
 }

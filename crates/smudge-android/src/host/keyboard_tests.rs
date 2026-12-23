@@ -20,6 +20,7 @@ use crate::{run, wire};
 use android_field::Field;
 
 mod android_field;
+mod menu_tests;
 
 thread_local! {
     static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -208,10 +209,9 @@ impl Phone {
                     let held = Some(String::from(held));
                     self.host.clipboard(1, 0, services::HAS_TEXT, held);
                 }
-                services::COPY | services::COPY_SECRET => clips.push(Clip::Took(text)),
-                services::CUT | services::CUT_SECRET => {
+                services::COPY | services::COPY_SECRET | services::CUT | services::CUT_SECRET => {
                     clips.push(Clip::Took(text));
-                    self.host.clipboard(1, 0, services::HAS_CUT, None);
+                    self.host.clipboard(1, 0, services::HAS_COPY, None);
                 }
                 _ => panic!("the app asked for service {service}"),
             }

@@ -27,7 +27,7 @@ use std::rc::{Rc, Weak};
 use smudge_core::editor::{EditorEdit, EditorState};
 use smudge_core::element::{Element, Value};
 use smudge_core::geometry::{Corners, Point, Rect, Size};
-use smudge_core::input::{Handled, ImePurpose, Key, KeyEvent};
+use smudge_core::input::{Handled, ImePurpose, Key, KeyEvent, TextTouch};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, Semantics, TextSelection};
@@ -160,6 +160,14 @@ impl Widget for TextInput {
 
     fn text_sensitive(&self) -> bool {
         self.sensitive
+    }
+
+    fn text_touch(&self) -> TextTouch {
+        self.chrome.handles.touch(&self.chrome)
+    }
+
+    fn close_text_menu(&mut self) {
+        self.chrome.handles.close_menu();
     }
 
     fn editor_state(&self) -> Option<&dyn EditorState> {

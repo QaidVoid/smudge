@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use smudge_core::element::Element;
 use smudge_core::geometry::{Corners, Point, Rect};
-use smudge_core::input::{Drag, Handled, PointerKind, finger_drag};
+use smudge_core::input::{Drag, Handled, PointerKind, TextTouch, finger_drag};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{Edges, Length, px};
@@ -40,6 +40,14 @@ const DOUBLE_TAP: Duration = Duration::from_millis(300);
 
 /// How long the handle of the caret stays.
 const CARET_TIME: Duration = Duration::from_secs(4);
+
+/// How long after a copy a tap opens the menu, for a paste.
+const COPIED: Duration = Duration::from_secs(15);
+
+thread_local! {
+    /// When a text was copied last that no edit followed.
+    static LAST_COPY: Cell<Option<Instant>> = const { Cell::new(None) };
+}
 
 /// How far a finger moves before it is no tap any more, in logical pixels.
 const SLOP: f32 = 8.0;
@@ -122,6 +130,10 @@ pub(crate) struct Handles {
     shown: Cell<Shown>,
     /// The selection the handles belong to. Any other one hides them.
     range: Cell<CaretRange>,
+    /// Whether the person wants the menu for that selection.
+    menu: Cell<bool>,
+    /// Whether a finger holds the handle of the caret and has not moved it.
+    still: Cell<bool>,
     /// The two handles, once the first one shows.
     hung: OnceCell<[Hung; 2]>,
     /// Hides the handle of the caret.
@@ -157,6 +169,8 @@ impl Handles {
             view: Cell::new((Rect::default(), Rect::default())),
             shown: Cell::new(Shown::None),
             range: Cell::new(CaretRange::default()),
+            menu: Cell::new(false),
+            still: Cell::new(false),
             hung: OnceCell::new(),
             rest: RefCell::new(None),
             scroll: RefCell::new(None),
@@ -171,9 +185,46 @@ impl Handles {
         self.finger.get()
     }
 
-    /// Hides the handles, as everything but a finger does that edits the text
-    /// or moves the caret.
+    /// Returns what a platform follows. The menu waits while a finger drags
+    /// and while another window has the focus.
+    pub(crate) fn touch(&self, chrome: &InputChrome) -> TextTouch {
+        if self.dragged.get().is_some() {
+            TextTouch::Drags
+        } else if self.menu.get()
+            && chrome.active.get()
+            && chrome.editor.caret_range() == self.range.get()
+        {
+            TextTouch::Menu
+        } else {
+            TextTouch::Idle
+        }
+    }
+
+    pub(crate) fn close_menu(&self) {
+        self.menu.set(false);
+    }
+
+    fn open_menu(&self, chrome: &InputChrome) {
+        self.range.set(chrome.editor.caret_range());
+        self.menu.set(true);
+    }
+
+    /// Hangs the handles off a selection that the menu or the keyboard made.
+    pub(crate) fn select(&self, chrome: &InputChrome) {
+        self.rest.take();
+        self.show(chrome, Shown::Selection);
+    }
+
+    /// Hides the handles and closes the menu, as everything but a finger does
+    /// that edits the text or moves the caret.
     pub(crate) fn hide(&self) {
+        self.close_menu();
+        self.put_away();
+    }
+
+    /// Hides the handles and leaves the menu as it is.
+    fn put_away(&self) {
+        self.still.set(false);
         self.shown.set(Shown::None);
         self.rest.take();
         self.scroll.take();
@@ -182,7 +233,7 @@ impl Handles {
     }
 
     /// Ends the drag and takes the handles away while another window has the
-    /// focus. Those of a selection come back with it.
+    /// focus. The handles and the menu of a selection come back with it.
     pub(crate) fn pause(&self) {
         if self.shown.get() != Shown::Selection {
             self.hide();
@@ -216,11 +267,14 @@ impl Handles {
 
     /// Hangs the handles under the text as it lies in `content` now.
     pub(crate) fn place(&self, chrome: &InputChrome, content: Rect) {
-        if self.shown.get() == Shown::None {
+        if self.shown.get() == Shown::None && !self.menu.get() {
             return;
         }
         if chrome.editor.caret_range() != self.range.get() {
             self.hide();
+            return;
+        }
+        if self.shown.get() == Shown::None {
             return;
         }
         let Some(hung) = self.hung.get().filter(|_| chrome.active.get()) else {
@@ -260,6 +314,11 @@ impl Handles {
         self.range.set(chrome.editor.caret_range());
         chrome.follow_caret.set(self.dragged.get().is_none());
     }
+}
+
+/// Notes that a text was copied, or that an edit followed.
+pub(crate) fn copied(waits: bool) {
+    LAST_COPY.set(waits.then(timer::now));
 }
 
 /// Writes `value` when it is another one, so nothing wakes up for the same.
@@ -316,7 +375,7 @@ pub(crate) fn by_touch<W: Widget>(field: Element<W>, chrome: &Rc<InputChrome>) -
 /// text. At the bottom it moves up as far as a finger needs to reach it.
 fn handle(chrome: &Rc<InputChrome>, at: usize) -> Element<smudge_core::widget::Panel> {
     let look = chrome.handles.hung()[at].place.clone();
-    let chrome = Rc::clone(chrome);
+    let (chrome, lifted, lost) = (Rc::clone(chrome), Rc::clone(chrome), Rc::clone(chrome));
     panel().width(px(0.0)).height(px(0.0)).child(
         Element::new(Knob { look: Look::Middle })
             .absolute()
@@ -336,6 +395,8 @@ fn handle(chrome: &Rc<InputChrome>, at: usize) -> Element<smudge_core::widget::P
                 },
             )
             .on_pointer_down(move |position| grab(&chrome, at, position))
+            .on_pointer_up(move |_| toggle_menu(&lifted))
+            .on_pointer_cancel(move || lost.handles.still.set(false))
             .keep_pointer_drag()
             .keeps_focus(),
     )
@@ -385,17 +446,40 @@ pub(crate) fn handle_lift(chrome: &Rc<InputChrome>) {
         let (x, y) = text_point(chrome, position);
         chrome.editor.move_to_point(x, y);
         show_caret(chrome);
-        chrome.handles.tapped.set(Some((position, timer::now())));
+        let now = timer::now();
+        chrome.handles.tapped.set(Some((position, now)));
+        if LAST_COPY
+            .get()
+            .is_some_and(|copied| now.saturating_duration_since(copied) <= COPIED)
+        {
+            chrome.handles.open_menu(chrome);
+        }
     }
     handle_release(chrome);
 }
 
+/// Opens the menu or closes it after a finger tapped the handle of the caret.
+fn toggle_menu(chrome: &InputChrome) {
+    let handles = &chrome.handles;
+    if handles.still.take() {
+        if handles.menu.get() {
+            handles.close_menu();
+        } else {
+            handles.open_menu(chrome);
+        }
+    }
+}
+
 /// Selects the word under a finger that rests or taps for the second time, or
 /// places the caret beside the text. The drag that may follow goes on from
-/// there.
+/// there, and the menu opens after it, unless two taps selected nothing.
 fn long_press(chrome: &Rc<InputChrome>, position: Point) {
     let handles = &chrome.handles;
     handles.press.set(None);
+    let twice = handles
+        .tapped
+        .take()
+        .is_some_and(|(_, lifted)| timer::now().saturating_duration_since(lifted) <= DOUBLE_TAP);
     if chrome.holds_press() {
         return;
     }
@@ -414,6 +498,9 @@ fn long_press(chrome: &Rc<InputChrome>, position: Point) {
     } else {
         handles.dragged.set(Some(Dragged::Caret));
     }
+    if words || !twice {
+        handles.open_menu(chrome);
+    }
 }
 
 /// Shows the caret after a finger moved it, with its handle for a while.
@@ -426,12 +513,12 @@ fn show_caret(chrome: &Rc<InputChrome>) {
     }
 }
 
-/// Hides the handle of the caret once it rested long enough.
+/// Hides the handle of the caret once it rested long enough. The menu stays.
 fn hide_later(chrome: &Rc<InputChrome>) {
     let weak = Rc::downgrade(chrome);
     *chrome.handles.rest.borrow_mut() = Some(timer::after_cancellable(CARET_TIME, move || {
         if let Some(chrome) = weak.upgrade() {
-            chrome.handles.hide();
+            chrome.handles.put_away();
         }
     }));
 }
@@ -451,7 +538,7 @@ fn grab(chrome: &Rc<InputChrome>, at: usize, position: Point) {
         x: root.x0 + position.x - GRAB * 0.5,
         y: root.y1 + position.y,
     };
-    if let Some((tap, lifted)) = handles.tapped.take()
+    if let Some((tap, lifted)) = handles.tapped.get()
         && handles.shown.get() == Shown::Caret
         && timer::now().saturating_duration_since(lifted) <= DOUBLE_TAP
     {
@@ -465,6 +552,7 @@ fn grab(chrome: &Rc<InputChrome>, at: usize, position: Point) {
         });
         return;
     }
+    handles.tapped.take();
     let mut held = at;
     if handles.shown.get() == Shown::Selection {
         let away = |at: usize| {
@@ -484,6 +572,7 @@ fn grab(chrome: &Rc<InputChrome>, at: usize, position: Point) {
         handles.dragged.set(Some(Dragged::End(held == 1)));
     } else {
         handles.rest.take();
+        handles.still.set(true);
         handles.dragged.set(Some(Dragged::Caret));
     }
     let rect = places[held].0;
@@ -527,6 +616,9 @@ fn drag(chrome: &Rc<InputChrome>, step: Drag) {
                         });
                     }
                     handles.view.set((finger.shown, finger.window));
+                    if finger.went.x.hypot(finger.went.y) > SLOP {
+                        handles.still.set(false);
+                    }
                 }
                 extend(chrome);
                 let now = timer::now();
@@ -541,7 +633,11 @@ fn drag(chrome: &Rc<InputChrome>, step: Drag) {
         Drag::Ended => {
             handles.scroll.take();
             settle(chrome);
-            if handles.dragged.take().is_some() && handles.shown.get() == Shown::Caret {
+            let dragged = handles.dragged.take();
+            if matches!(dragged, Some(Dragged::End(_))) {
+                handles.open_menu(chrome);
+            }
+            if dragged.is_some() && handles.shown.get() == Shown::Caret {
                 hide_later(chrome);
             }
         }
@@ -616,6 +712,7 @@ fn extend(chrome: &InputChrome) {
         }
     }
     if chrome.editor.caret_range() != before {
+        handles.still.set(false);
         handles.changed.set(Some(timer::now()));
         chrome.moved();
         handles.show(chrome, handles.shown.get());

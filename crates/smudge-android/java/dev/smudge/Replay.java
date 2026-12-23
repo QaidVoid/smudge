@@ -31,7 +31,7 @@ final class Replay {
     static final int REQUESTS = 4;
     static final int WAIT = 5;
     static final int BITMAPS = 6;
-    static final int HEADER = 15;
+    static final int HEADER = 22;
 
     static final int FRAME = 1;
     static final int PICTURE = 2;

@@ -1561,7 +1561,9 @@ impl<K: Clone + Eq + Hash + 'static> Scope<K> {
             self.update();
         }
         if let Some(text) = self.selected_text() {
-            smudge_core::clipboard::with(|clipboard| clipboard.try_set(text));
+            if smudge_core::clipboard::with(|clipboard| clipboard.try_set(text)) == Some(true) {
+                crate::handles::copied(true);
+            }
             Handled::Yes
         } else {
             Handled::No

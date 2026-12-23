@@ -543,6 +543,21 @@ pub enum ImePurpose {
     Email,
 }
 
+/// What a finger does to the text of the focused field, for a platform that
+/// has a menu for selected text and answers a dragged handle with a tick.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TextTouch {
+    /// Nothing that the platform has to follow.
+    #[default]
+    Idle,
+    /// A finger drags the caret or an end of the selection.
+    Drags,
+    /// The person asked for the menu that cuts, copies, pastes and selects
+    /// everything. It stays open until this changes.
+    Menu,
+}
+
 /// A key on the keyboard, by meaning rather than by position.
 ///
 /// A printable key arrives as [`Key::Character`]. Everything the platform

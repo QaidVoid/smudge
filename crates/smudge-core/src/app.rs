@@ -1789,6 +1789,19 @@ impl App {
         self.surface.tree.ime_purpose()
     }
 
+    /// Returns what a finger does to the text of the focused widget, as its
+    /// [`Widget::text_touch`](crate::widget::Widget::text_touch) says, or
+    /// nothing when no widget that takes keys holds the focus.
+    pub fn text_touch(&self) -> crate::input::TextTouch {
+        self.surface.tree.text_touch()
+    }
+
+    /// Tells the focused widget that the platform closed the menu over its
+    /// text. The selection stays.
+    pub fn close_text_menu(&mut self) {
+        self.surface.tree.close_text_menu();
+    }
+
     /// Returns whether the input method has to start over, and clears the
     /// request.
     ///

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use crate::editor::{EditorEdit, EditorState};
 use crate::element::Element;
 use crate::geometry::{Color, Corners, Point, Rect, Size};
-use crate::input::{Handled, ImePurpose, KeyEvent};
+use crate::input::{Handled, ImePurpose, KeyEvent, TextTouch};
 use crate::paint::{External, ExternalId, ExternalTable, PaintOp};
 use crate::path::{Dash, Path, PathPaint, Stroke};
 use crate::semantics::{Role, Semantics, TextSelection};
@@ -343,6 +343,16 @@ pub trait Widget: Any + type_name::TypeName {
     fn ime_purpose(&self) -> ImePurpose {
         ImePurpose::Normal
     }
+
+    /// Returns what a finger does to the text of this widget. The default
+    /// says nothing.
+    fn text_touch(&self) -> TextTouch {
+        TextTouch::Idle
+    }
+
+    /// Hears that the platform closed the menu that [`TextTouch::Menu`]
+    /// asked for, so [`Widget::text_touch`] no longer returns it.
+    fn close_text_menu(&mut self) {}
 
     /// Returns whether this widget keeps its text to itself, like a password
     /// field. No input method then reads the text through

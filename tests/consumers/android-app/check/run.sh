@@ -3,7 +3,8 @@
 # they found.
 # Usage: run.sh SERIAL [--pixels | --scroll SECONDS | --cards SECONDS |
 # --idle SECONDS | --motion SECONDS | --chart SECONDS | --around | --hands |
-# --services | --typing COUNT | --edits | --quiet | --bridge] [--release].
+# --services | --menu | --typing COUNT | --edits | --quiet | --bridge]
+# [--release].
 # The tools come from ANDROID_HOME and JAVA_HOME, as for `cargo smudge android
 # build`. With --pixels it compares pages of cells with the CPU renderer. With
 # --scroll or --cards it measures the memory and the frames of a list of text
@@ -17,7 +18,10 @@
 # inside the app gives a finger up, which has to scroll the list behind it, and
 # a touchpad scrolls the list and drags on it. With --services it checks the
 # clipboard, links and a screen that stays on, which runs only on an emulator,
-# and one without a mail app. With --typing it sends as many random sequences
+# and one without a mail app. With --menu it opens the menu over the fields of
+# the app and over an EditText with a finger, and compares when it opens, what
+# it holds and what each item does, which runs only on an emulator too. With
+# --typing it sends as many random sequences
 # of calls to the fields of the app and to an EditText, and compares them,
 # which takes a debug build, because a release build renames the classes. On an
 # emulator it also copies, cuts and pastes as the panel of a keyboard does.
@@ -61,6 +65,10 @@ case "${1:-}" in
         ;;
     --services)
         check=.Services
+        shift
+        ;;
+    --menu)
+        check=.Menus
         shift
         ;;
     --typing)

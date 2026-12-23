@@ -18,7 +18,9 @@ use smudge_core::editor::{
     FocusGeneration, FocusedEditor, TextUnit,
 };
 use smudge_core::geometry::{Point, Rect};
-use smudge_core::input::{ClipboardAction, ImePurpose, InputEvent, Key, KeyEvent, Modifiers};
+use smudge_core::input::{
+    ClipboardAction, ImePurpose, InputEvent, Key, KeyEvent, Modifiers, TextTouch,
+};
 use smudge_core::style::WritingDirection;
 use smudge_core::tree::WidgetId;
 use smudge_platform::backend::{DriverHandle, ExternalEvent};
@@ -56,6 +58,28 @@ pub(crate) struct Call {
     pub(crate) b: i32,
     pub(crate) caret: i32,
     pub(crate) text: String,
+}
+
+/// Where an input comes from, which decides what it may do with the clipboard.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Source {
+    /// The keys of a real keyboard.
+    Keys,
+    /// The menu over the field.
+    Menu,
+    /// The connection with this number, which the phone's keyboard uses.
+    Connection(i32),
+}
+
+impl Source {
+    /// Reads the number of a connection as the [`wire`] module describes it.
+    pub(crate) fn read(connection: i32) -> Source {
+        match connection {
+            wire::FROM_KEYS => Source::Keys,
+            wire::FROM_MENU => Source::Menu,
+            number => Source::Connection(number),
+        }
+    }
 }
 
 /// One stay of the focus on an editor.
@@ -291,7 +315,7 @@ pub(crate) fn characters(units: &[u16]) -> String {
         .collect()
 }
 
-fn low_high(span: &EditorSpan) -> (usize, usize) {
+pub(super) fn low_high(span: &EditorSpan) -> (usize, usize) {
     let (anchor, cursor) = span.selection();
     (anchor.min(cursor), anchor.max(cursor))
 }
@@ -306,7 +330,7 @@ pub(crate) struct Report {
     /// The bits from [`wire::BEGIN`] on.
     pub(crate) requests: i32,
     /// The numbers from [`wire::ANSWER`] on.
-    pub(crate) numbers: [i32; wire::HEADER - wire::ANSWER],
+    pub(crate) numbers: [i32; wire::MENU - wire::ANSWER],
 }
 
 /// What the app and Android's keyboard know of each other.
@@ -356,7 +380,10 @@ impl Keyboard {
 
     /// Forgets what the view before knew, and keeps the word that its keyboard
     /// still worked on as it is.
-    pub(crate) fn leave_view(&mut self, app: Option<&mut DriverHandle>) {
+    pub(crate) fn leave_view(&mut self, mut app: Option<&mut DriverHandle>) {
+        if let Some(app) = &mut app {
+            app.app().close_text_menu();
+        }
         if let Some(app) = app
             && let Some(view) = focused(app.app())
             && view.span().composing().is_some()
@@ -545,20 +572,20 @@ impl Keyboard {
         self.hide = stay(app.app()) == before;
     }
 
-    /// Reads a key of the keyboard, whose connection needs the focus like for
-    /// any other call, or one of a real keyboard. Returns the input for every
+    /// Reads a key. One of a connection needs the field of that connection to
+    /// have the focus, like any other call. Returns the input for every
     /// key that the app has a name for, and the others stay with Android.
     pub(crate) fn key(
         &mut self,
         app: &mut App,
-        connection: i32,
+        source: Source,
         action: i32,
         code: i32,
         state: i32,
         character: i32,
     ) -> Option<InputEvent> {
         app.apply_updates();
-        if connection != 0 && !self.counts(app, connection) {
+        if source != Source::Keys && self.field(app, source).is_none() {
             self.refused += 1;
             return None;
         }
@@ -602,14 +629,11 @@ impl Keyboard {
         }))
     }
 
-    /// Returns whether a connection may copy, cut or paste now. A field that
-    /// keeps its text to itself only takes text, because the keyboard can read
-    /// the clipboard.
-    pub(crate) fn lets(&mut self, app: &App, connection: i32, action: ClipboardAction) -> bool {
-        let units = self.find(connection).and_then(|at| self.units(app, at));
-        self.refused += u32::from(units.is_none());
-        self.answer = units
-            .is_some_and(|units| action == ClipboardAction::Paste || !units.view.is_sensitive());
+    /// Returns whether an input from `source` may copy, cut or paste now.
+    pub(crate) fn lets(&mut self, app: &App, source: Source, action: ClipboardAction) -> bool {
+        let field = self.field(app, source);
+        self.refused += u32::from(field.is_none());
+        self.answer = field.is_some_and(|view| gives(&view, action));
         self.answer
     }
 
@@ -618,9 +642,15 @@ impl Keyboard {
         self.answer = false;
     }
 
-    fn counts(&self, app: &App, connection: i32) -> bool {
-        self.find(connection)
-            .is_some_and(|at| self.units(app, at).is_some())
+    /// Lends the focused field, unless `source` is a connection to another.
+    fn field<'a>(&self, app: &'a App, source: Source) -> Option<FocusedEditor<'a>> {
+        match source {
+            Source::Connection(number) => {
+                let at = self.find(number)?;
+                self.units(app, at).map(|units| units.view)
+            }
+            _ => focused(app),
+        }
     }
 
     /// Tells the app whether the window has the focus. The field keeps its
@@ -628,6 +658,7 @@ impl Keyboard {
     pub(crate) fn focus(&mut self, app: &mut DriverHandle, focused: bool) {
         self.held = Modifiers::default();
         app.event(ExternalEvent::Input(vec![InputEvent::WindowFocus(focused)]));
+        app.app().apply_updates();
     }
 
     /// Hands `inputs` to the app, and shows the keyboard after a tap that
@@ -774,6 +805,9 @@ impl Keyboard {
             requests |= wire::BEGIN;
         } else if self.state != state {
             requests |= wire::SELECTION;
+            if app.text_touch() == TextTouch::Drags {
+                requests |= wire::TICK;
+            }
         }
         self.key = Some(key);
         self.state = state;
@@ -819,8 +853,15 @@ impl Keyboard {
 }
 
 /// Lends the field that has the focus.
-fn focused(app: &App) -> Option<FocusedEditor<'_>> {
+pub(super) fn focused(app: &App) -> Option<FocusedEditor<'_>> {
     app.focused_editor(app.editor_key(app.root_surface())?)
+}
+
+/// Returns whether a field lets the phone's keyboard and the menu do `action`.
+/// One that keeps its text to itself only takes text, because other apps can
+/// read the clipboard.
+pub(super) fn gives(view: &FocusedEditor<'_>, action: ClipboardAction) -> bool {
+    action == ClipboardAction::Paste || !view.is_sensitive()
 }
 
 /// Returns where a tap goes to a field that shows its text in `shown`.

@@ -696,6 +696,8 @@ fn offset_at(&self, point: Point) -> Option<TextOffset> {
 
 The app asks only about bytes that lie in the text and between two characters, and drops an answer that does not.
 
+On Android the system has a menu that cuts, copies, pastes and selects everything. A widget with touch gestures of its own asks for it with `Widget::text_touch`: return `TextTouch::Drags` while a finger moves the caret or an end of the selection, and `TextTouch::Menu` once the menu should show. `Widget::close_text_menu` says that the menu was closed, by the person or by the system. Return something else from then on until the person asks again. The menu stands beside the selection that the three methods describe, and its items arrive as `ClipboardAction` in `on_clipboard` and as an edit that selects everything.
+
 ## Pointer and keyboard events
 
 Any element can handle input:

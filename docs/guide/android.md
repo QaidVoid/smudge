@@ -392,6 +392,18 @@ The word that the keyboard still works on is part of the text. It reaches the si
 
 A password field and a `sensitive` one give the keyboard none of their text and ask it to suggest and learn nothing. The panel of the keyboard pastes into them, and copies and cuts nothing there, also while the field shows its text. A `sensitive` field with the purpose `ImePurpose::Number` still gets the keyboard for digits.
 
+**The menu that cuts, copies and pastes** is Android's own, with its labels in the person's language. The app has nothing to turn on. It opens over a text field when a finger lifts after it selected something, after a long press beside the text or in an empty field, and with a tap on the handle of the caret. Within 15 seconds of a copy, a tap in any field opens it too, so the next tap can paste. An edit ends that time, as in Android's own fields.
+
+| Item | When it is there |
+|---|---|
+| Cut, Copy | Something is selected, and the field is neither a password field nor `sensitive`. |
+| Paste | The clipboard has text. The menu asks for that without reading it, so the notice about a read comes only with a paste. |
+| Select all | The field has text that is not selected. A password field that hides its text has no such item, because a long press selects all of it. |
+
+The menu goes away while a finger drags and while the text scrolls, and comes back afterwards. It also goes when another window or another app takes over. When the person returns, the menu of a selection comes back. The one over a caret does not, as in Android's own fields. Typing, a text that your code writes, a turn of the phone and the loss of the focus close it. So does the back action, which ends the selection and does nothing else at that press. After a cut or a copy the caret stands at the end of what was selected.
+
+The items that other apps add in Android's own text fields, such as a translation, are missing on purpose, because each of them would hand the selected text to another app. An app cannot add items of its own yet.
+
 ## Insets and the back action
 
 The app covers the whole screen, behind the status bar, the navigation bar and the camera. `safe_area_padding()` on the root keeps its children clear of them and of the on-screen keyboard, while the background still reaches every edge:

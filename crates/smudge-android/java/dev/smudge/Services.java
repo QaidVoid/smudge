@@ -22,9 +22,11 @@ final class Services {
     static final int WANTS_COPY = 6;
     static final int WANTS_CUT = 7;
     static final int WANTS_PASTE = 8;
-    static final int HAS_CUT = 9;
+    static final int HAS_COPY = 9;
     static final int READ = 10;
     static final int HAS_TEXT = 11;
+    static final int WANTS_ALL = 12;
+    static final int CLOSED = 13;
 
     /** How much is carried out before the thread gets to do something else. */
     private static final int BATCH = 64;
@@ -115,10 +117,9 @@ final class Services {
                     }
                     continue;
                 }
-                boolean cut = service == CUT || service == CUT_SECRET;
                 boolean copied = copy(text, service == COPY_SECRET || service == CUT_SECRET);
-                if (cut && copied && view != null) {
-                    SmudgeView.follow(Native.clipboard(view.number, 0, HAS_CUT, null));
+                if (copied && view != null) {
+                    SmudgeView.follow(Native.clipboard(view.number, 0, HAS_COPY, null));
                 }
             }
             SmudgeView.turnSoon();

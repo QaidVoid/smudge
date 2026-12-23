@@ -3,6 +3,7 @@ package dev.smudge;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Insets;
+import android.graphics.Rect;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -60,6 +61,7 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
     private final SmudgeActivity activity;
     private final Motion motion = new Motion();
     private final SmudgeInput input;
+    private final SmudgeMenu menu = new SmudgeMenu(this);
 
     /** Keeps what the pictures need. Rust sends all of it again to a view that takes over. */
     private Replay replay = new Replay();
@@ -262,8 +264,9 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
         }
     }
 
-    /** Ends the frames, and the hurry of the display with them. */
+    /** Ends the frames, the hurry of the display with them, and the menu. */
     private void rest() {
+        menu.close();
         cancelFrame();
         flowing = false;
         row = 0;
@@ -392,6 +395,7 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
             activity.finish();
         }
         input.answer(requests);
+        menu.answer(requests);
         keepScreenOn((requests & Replay.SCREEN_ON) != 0);
     }
 
@@ -513,6 +517,15 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
         follow(Native.focus(number, focused));
     }
 
+    /** Another view of the window took the focus, so the menu is for no field any more. */
+    @Override
+    protected void onFocusChanged(boolean focused, int direction, Rect from) {
+        super.onFocusChanged(focused, direction, from);
+        if (!focused && menu.isWanted()) {
+            menu.back();
+        }
+    }
+
     @Override
     public boolean onCheckIsTextEditor() {
         return current == this && input.editsText();
@@ -525,18 +538,27 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
 
     @Override
     public boolean onKeyDown(int code, KeyEvent event) {
-        return key(0, input.accent, event) || super.onKeyDown(code, event);
+        return key(SmudgeMenu.FROM_KEYS, input.accent, event) || super.onKeyDown(code, event);
     }
 
     @Override
     public boolean onKeyUp(int code, KeyEvent event) {
-        return key(0, input.accent, event) || super.onKeyUp(code, event);
+        return key(SmudgeMenu.FROM_KEYS, input.accent, event) || super.onKeyUp(code, event);
     }
 
-    /**
-     * Hands a key to the app, and returns whether the app has a name for it. The connection is zero
-     * for a key of a real keyboard.
-     */
+    /** Lets the back key close the menu before it hides the keyboard, up to version 12. */
+    @Override
+    public boolean onKeyPreIme(int code, KeyEvent event) {
+        if (code != KeyEvent.KEYCODE_BACK || !menu.isWanted()) {
+            return super.onKeyPreIme(code, event);
+        }
+        if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
+            menu.back();
+        }
+        return true;
+    }
+
+    /** Hands a key to the app, and returns whether the app has a name for it. */
     boolean key(int connection, SmudgeInput.Accent accent, KeyEvent event) {
         return input.key(number, connection, accent, event);
     }

@@ -35,6 +35,7 @@ use crate::a11y::text_runs;
 use crate::chrome::CARET_WIDTH;
 use crate::document::TextDocument;
 use crate::glyphs::{glyph_runs, highlighted_glyph_runs};
+use crate::handles::copied;
 use crate::input_index::{Metrics, ParagraphIndex};
 use crate::layout::{
     TextLayout, caret_rect, cursor_at_point, rtl_caret_cluster, rtl_cluster_edge, rtl_line_index,
@@ -2352,8 +2353,10 @@ impl Editor {
         }
     }
 
-    /// Tells a reader of the focused editor what one replacement changed.
+    /// Tells a reader of the focused editor what one replacement changed. A
+    /// tap no longer offers to paste what was copied before it.
     fn report(&self, delta: &Delta, forward: bool) {
+        copied(false);
         if READ_BY_INPUT_METHODS {
             let (removed, inserted) = if forward {
                 (&delta.removed, &delta.inserted)

@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 use smudge_core::app::FrameOutput;
 use smudge_core::clipboard::Clipboard;
+use smudge_core::geometry::Rect;
+use smudge_core::input::TextTouch;
 use smudge_core::style::Edges;
 use smudge_core::text::TextScale;
 use smudge_core::window::{BackEdge, BackProgress};
@@ -22,8 +24,8 @@ use smudge_platform::backend::{
     DriverHandle, ExternalEvent, ExternalPresenter, ExternalWindow, Outcome, SurfaceRequest,
 };
 
-use self::keyboard::{Call, Keyboard, Report};
-use self::services::{Services, SystemClipboard};
+use self::keyboard::{Call, Keyboard, Report, Source};
+use self::services::{Place, Services, SystemClipboard};
 use crate::bitmaps::Pixels;
 use crate::bridge::{Bridges, Reply};
 use crate::encode::Encoder;
@@ -31,6 +33,7 @@ use crate::motion::{Motion, Pointers};
 use crate::{run, wire};
 
 pub(crate) mod keyboard;
+mod menu;
 mod services;
 
 /// What the app assumes before a view says anything.
@@ -313,9 +316,10 @@ impl Host {
         let services = Rc::clone(&self.canvas.services);
         let shown = self.surface.is_some();
         self.with_keyboard(view, |keyboard, app| {
-            let key = keyboard.key(app.app(), connection, action, code, state, character);
+            let source = Source::read(connection);
+            let key = keyboard.key(app.app(), source, action, code, state, character);
             if let Some(input) = key {
-                services::hand_over(&services, keyboard, app, connection, shown, input);
+                services::hand_over(&services, keyboard, app, source, shown, input);
             }
         })
     }
@@ -635,6 +639,9 @@ impl Host {
             (None, Some((size, scale))) => ExternalEvent::SurfaceCreated { size, scale },
             (Some(_), Some((size, scale))) => ExternalEvent::Configured { size, scale },
         });
+        if self.surface.is_some() && surface.is_some() {
+            app.app().close_text_menu();
+        }
         if surface.is_none() {
             if std::mem::take(&mut self.pulled) {
                 app.event(ExternalEvent::BackProgress(None));
@@ -678,6 +685,7 @@ impl Host {
         let scale = self.view.as_ref().map_or(1.0, |view| view.scale);
         let app = self.app.as_mut().map(DriverHandle::app);
         let keyboard = app.map_or_else(Report::default, |app| self.keyboard.report(app, scale));
+        let menu = self.menu(scale);
         let encoder = self.canvas.encoder.borrow();
         let redraw = self.canvas.redraw.get();
         let mut requests = keyboard.requests;
@@ -708,11 +716,39 @@ impl Host {
             let wait = until.saturating_duration_since(now).as_nanos();
             i32::try_from(wait.div_ceil(1_000_000)).unwrap_or(i32::MAX)
         });
-        encoder.ask(requests, wait, keyboard.numbers);
+        encoder.ask(requests, wait, keyboard.numbers, menu);
         let (skipped, memory) = (encoder.skipped(), encoder.memory());
         drop(encoder);
         self.tell(skipped);
         memory
+    }
+
+    /// Returns what the menu over the focused field holds and where it stands,
+    /// clear of the bars and the keyboard.
+    fn menu(&mut self, scale: f32) -> menu::Report {
+        let services = &self.canvas.services;
+        let ((width, height), app) = match (&self.surface, &mut self.app) {
+            (Some((size, _)), Some(app)) => (*size, app.app()),
+            _ => return menu::Report::default(),
+        };
+        let (bars, keyboard) = self.insets;
+        let room = Rect::new(
+            bars.left,
+            bars.top,
+            width as f32 / scale - bars.right,
+            height as f32 / scale - bars.bottom - keyboard,
+        );
+        if app.text_touch() != TextTouch::Menu {
+            services.closed.set(false);
+        }
+        if services.closed.get() {
+            services.menu.set(None);
+            return menu::Report::default();
+        }
+        let menu = menu::report(app, services.has_text.get(), room, scale);
+        let open = menu[0] != 0;
+        services.menu.set(open.then(|| Place::of(app)));
+        menu
     }
 
     /// Logs once that pictures leave operations out.
