@@ -29,14 +29,22 @@ proptest = "1.12.0"
 smudge-test = { path = "../smudge-test" }
 
 [features]
-default = ["a11y"]
+default = ["window", "a11y"]
+# The windows of this crate on the desktop and the web, with the functions
+# that open one, the clipboard and the desktop's styles. An app that a host
+# program draws needs none of it, and without it no window system is linked.
+# The web cannot do without it. It has no effect on Android, whose window
+# comes from another crate.
+window = ["dep:arboard", "dep:objc2-app-kit", "dep:raw-window-handle", "dep:rustix", "dep:softbuffer", "dep:wayland-client", "dep:wayland-protocols", "dep:wayland-protocols-wlr", "dep:windows-sys", "dep:winit"]
 # The GPU renderer and its wgpu presentation path. futures-executor blocks on
 # wgpu's adapter and device requests, which are immediately ready on native.
-gpu = ["dep:smudge-gpu", "dep:futures-executor"]
+# It presents to the windows of this crate, so it implies `window`.
+gpu = ["window", "dep:smudge-gpu", "dep:futures-executor"]
 # The accessibility projection, fed to AccessKit's winit adapter. The
 # dependencies live in the non-wasm target table, so this feature is a no-op
-# on wasm, which has no accessibility backend.
-a11y = ["dep:smudge-a11y", "dep:accesskit", "dep:accesskit_winit"]
+# on wasm, which has no accessibility backend. Implies `window`, since the
+# adapter does not build without a window system.
+a11y = ["window", "dep:smudge-a11y", "dep:accesskit", "dep:accesskit_winit"]
 # The `embed` module, which runs an app inside a host program that draws its
 # surfaces. It has no effect on the web and on Android.
 embed = []
@@ -44,9 +52,8 @@ embed = []
 # applies the patches a patch builder sends, and the window remounts its root
 # through the patched view. The dependency lives in the Linux target table, so
 # this feature is a no-op everywhere else. Never on by default: with it off,
-# no patching code
-# is compiled in.
-hot-reload = ["dep:subsecond", "smudge-core/hot-reload"]
+# no patching code is compiled in. Implies `window`.
+hot-reload = ["window", "dep:subsecond", "smudge-core/hot-reload"]
 # The devtools overlay: a key shows the panel of `smudge-devtools` over the
 # app, in an app of its own the window draws on top. Taken without its font
 # defaults, so the app's font choice applies. Never on by default. The
@@ -64,10 +71,10 @@ wasm-bindgen = "0.2.129"
 web-sys = { version = "0.3.106", default-features = false, features = ["std", "Window", "MediaQueryList", "MediaQueryListEvent", "HtmlCanvasElement", "Event", "EventTarget", "KeyboardEvent", "ClipboardEvent", "DataTransfer", "Document", "Element", "Navigator", "Clipboard", "DragEvent", "CssStyleDeclaration", "File", "FileList", "Blob"] }
 
 [target.'cfg(all(unix, not(any(target_os = "redox", target_family = "wasm", target_os = "android", target_os = "ios", target_os = "macos"))))'.dependencies]
-rustix = { version = "1.1.5", default-features = false, features = ["event", "fs", "process", "std"] }
-wayland-client = { version = "0.31.15", default-features = false, features = ["system"] }
-wayland-protocols = { version = "0.32.13", default-features = false, features = ["client", "staging"] }
-wayland-protocols-wlr = { version = "0.3.12", default-features = false, features = ["client"] }
+rustix = { version = "1.1.5", default-features = false, features = ["event", "fs", "process", "std"], optional = true }
+wayland-client = { version = "0.31.15", default-features = false, features = ["system"], optional = true }
+wayland-protocols = { version = "0.32.13", default-features = false, features = ["client", "staging"], optional = true }
+wayland-protocols-wlr = { version = "0.3.12", default-features = false, features = ["client"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 subsecond = { version = "=0.7.10", default-features = false, optional = true }
@@ -76,30 +83,55 @@ subsecond = { version = "=0.7.10", default-features = false, optional = true }
 wayland-protocols-misc = { version = "0.3.12", default-features = false, features = ["client"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61.2", default-features = false, features = ["Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", default-features = false, features = ["Win32_UI_WindowsAndMessaging"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWorkspace", "NSAccessibility"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWorkspace", "NSAccessibility"], optional = true }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
-raw-window-handle = { version = "0.6.2", default-features = false }
-softbuffer = { version = "0.4", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
-winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+raw-window-handle = { version = "0.6.2", default-features = false, optional = true }
+softbuffer = { version = "0.4", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"], optional = true }
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"], optional = true }
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
 accesskit_winit = { version = "0.34.2", default-features = false, features = ["accesskit_unix", "async-io", "rwh_06"], optional = true }
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
-arboard = { version = "3.7.0", default-features = false }
+arboard = { version = "3.7.0", default-features = false, optional = true }
 
 # The checks start this program again as the client, whose event loop needs
 # the main thread.
 [[test]]
 name = "servers"
 harness = false
+required-features = ["window"]
+
+[[test]]
+name = "desktop_theme"
+required-features = ["window"]
+
+[[example]]
+name = "boxes"
+required-features = ["window"]
+
+[[example]]
+name = "chrome"
+required-features = ["window"]
+
+[[example]]
+name = "controls"
+required-features = ["window"]
+
+[[example]]
+name = "text_inputs"
+required-features = ["window"]
+
+[[example]]
+name = "web_boxes"
+required-features = ["window"]
 
 [package.metadata.docs.rs]
 # Every feature but `_devtools`, which brings no font source of its own, so a
 # build of this crate alone with it fails the text crate's guard. Its module
 # is private, so the docs lose nothing.
-features = ["gpu", "a11y", "embed", "hot-reload"]
+features = ["window", "gpu", "a11y", "embed", "hot-reload"]

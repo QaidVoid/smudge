@@ -54,7 +54,7 @@ use smudge_core::input::{ImePurpose, InputEvent};
 use smudge_core::style::Edges;
 #[cfg(not(target_arch = "wasm32"))]
 use smudge_core::text::TextScale;
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "window", not(target_os = "android")))]
 use smudge_core::window::SurfaceId;
 #[cfg(not(target_arch = "wasm32"))]
 use smudge_core::window::{BackProgress, Capability};
@@ -83,9 +83,9 @@ use crate::renderer::RendererChoice;
 pub(crate) mod embedded;
 #[cfg(not(target_arch = "wasm32"))]
 mod external;
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
 pub(crate) mod fake;
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "window", not(target_os = "android")))]
 pub(crate) mod winit;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -104,11 +104,12 @@ pub(crate) enum PlatformEvent {
     /// only a frame can finish.
     Wake,
     /// Theme files have been quiet for 50 ms after an edit.
-    #[cfg(target_os = "linux")]
+    #[cfg(all(feature = "window", target_os = "linux"))]
     DesktopThemeChanged,
     /// Selection or drag events are ready on the window's Wayland queue,
     /// so run the loop's about-to-wait even if winit's queue heard nothing.
     #[cfg(all(
+        feature = "window",
         unix,
         not(any(
             target_os = "redox",
@@ -141,6 +142,7 @@ pub(crate) enum PlatformEvent {
     A11y(Arc<AtomicUsize>, usize, ReaderEvent),
     /// The portal reported its initial appearance or a later change.
     #[cfg(all(
+        feature = "window",
         unix,
         not(any(
             target_os = "redox",
@@ -162,6 +164,7 @@ pub(crate) enum PlatformEvent {
     #[cfg(any(
         target_arch = "wasm32",
         all(
+            feature = "window",
             unix,
             not(any(
                 target_os = "redox",
@@ -215,6 +218,7 @@ pub(crate) struct SurfaceInfo {
     /// Until when the first frame waits for the desktop's first appearance
     /// report, when it does.
     #[cfg(all(
+        feature = "window",
         unix,
         not(any(
             target_os = "redox",
@@ -238,6 +242,7 @@ impl SurfaceInfo {
             geometry: Geometry::default().with_size(logical_size(size, scale)),
             ime_off_for_passwords: false,
             #[cfg(all(
+                feature = "window",
                 unix,
                 not(any(
                     target_os = "redox",
@@ -254,7 +259,7 @@ impl SurfaceInfo {
 
 /// What a backend tells the driver.
 #[cfg_attr(
-    any(target_os = "android", target_arch = "wasm32"),
+    any(not(feature = "window"), target_os = "android", target_arch = "wasm32"),
     expect(dead_code, reason = "each window system sends only a part of them")
 )]
 pub(crate) enum BackendEvent {
@@ -338,6 +343,7 @@ pub(crate) enum BackendEvent {
 pub enum SurfaceRequest<'a> {
     /// Show the window, if it waited for its first frame.
     #[cfg(all(
+        feature = "window",
         unix,
         not(any(
             target_os = "redox",
@@ -389,7 +395,7 @@ pub enum SurfaceRequest<'a> {
 /// one behind a trait.
 pub(crate) enum Backend {
     /// A window of the windowing library, on desktop and web targets.
-    #[cfg(not(target_os = "android"))]
+    #[cfg(all(feature = "window", not(target_os = "android")))]
     Winit(winit::WinitWindow),
     /// A window that another crate provides.
     #[cfg(not(target_arch = "wasm32"))]
@@ -401,12 +407,12 @@ pub(crate) enum Backend {
     ))]
     Embedded(embedded::EmbeddedWindow),
     /// A window in memory.
-    #[cfg(all(test, not(target_arch = "wasm32")))]
+    #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
     Fake(fake::FakeWindow),
 }
 
 #[cfg_attr(
-    target_os = "android",
+    not(all(feature = "window", not(target_os = "android"))),
     expect(
         unused_variables,
         reason = "a window from another crate has no use for them"
@@ -416,7 +422,7 @@ impl Backend {
     /// Carries out `request`, and returns whether the window system took it.
     pub(crate) fn request(&mut self, request: SurfaceRequest<'_>) -> bool {
         match *self {
-            #[cfg(not(target_os = "android"))]
+            #[cfg(all(feature = "window", not(target_os = "android")))]
             Backend::Winit(ref mut window) => window.request(request),
             #[cfg(not(target_arch = "wasm32"))]
             Backend::External(ref window) => window.request(request),
@@ -425,7 +431,7 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(ref mut window) => window.request(&request),
-            #[cfg(all(test, not(target_arch = "wasm32")))]
+            #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(ref mut window) => window.request(request),
         }
     }
@@ -434,7 +440,7 @@ impl Backend {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn input_done(&self) {
         match *self {
-            #[cfg(not(target_os = "android"))]
+            #[cfg(all(feature = "window", not(target_os = "android")))]
             Backend::Winit(_) => {}
             Backend::External(ref window) => window.input_done(),
             #[cfg(all(
@@ -442,14 +448,14 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(_) => {}
-            #[cfg(test)]
+            #[cfg(all(test, feature = "window"))]
             Backend::Fake(_) => {}
         }
     }
 
     /// Lends the window's native handles to the code of `surface` for as long
     /// as the window is there.
-    #[cfg(not(target_os = "android"))]
+    #[cfg(all(feature = "window", not(target_os = "android")))]
     pub(crate) fn lend_handles(&self, surface: SurfaceId) {
         match *self {
             Backend::Winit(ref window) => {
@@ -463,7 +469,7 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(_) => {}
-            #[cfg(all(test, not(target_arch = "wasm32")))]
+            #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(ref window) => window.lend_handles(surface),
         }
     }
@@ -472,7 +478,7 @@ impl Backend {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn capabilities(&self) -> &[Capability] {
         match *self {
-            #[cfg(not(target_os = "android"))]
+            #[cfg(all(feature = "window", not(target_os = "android")))]
             Backend::Winit(ref window) => window.capabilities(),
             Backend::External(_) => &[],
             #[cfg(all(
@@ -480,7 +486,7 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(ref window) => &window.host.capabilities,
-            #[cfg(test)]
+            #[cfg(all(test, feature = "window"))]
             Backend::Fake(ref window) => window.capabilities(),
         }
     }
@@ -488,7 +494,7 @@ impl Backend {
     /// Returns whether the window is maximized.
     pub(crate) fn maximized(&self) -> bool {
         match *self {
-            #[cfg(not(target_os = "android"))]
+            #[cfg(all(feature = "window", not(target_os = "android")))]
             Backend::Winit(ref window) => window.window.is_maximized(),
             #[cfg(not(target_arch = "wasm32"))]
             Backend::External(_) => false,
@@ -497,7 +503,7 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(ref window) => window.state().maximized,
-            #[cfg(all(test, not(target_arch = "wasm32")))]
+            #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => false,
         }
     }
@@ -505,7 +511,7 @@ impl Backend {
     /// Returns whether the window covers a whole screen.
     pub(crate) fn fullscreen(&self) -> bool {
         match *self {
-            #[cfg(not(target_os = "android"))]
+            #[cfg(all(feature = "window", not(target_os = "android")))]
             Backend::Winit(ref window) => window.window.fullscreen().is_some(),
             #[cfg(not(target_arch = "wasm32"))]
             Backend::External(_) => false,
@@ -514,7 +520,7 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(ref window) => window.state().fullscreen,
-            #[cfg(all(test, not(target_arch = "wasm32")))]
+            #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => false,
         }
     }
@@ -524,7 +530,7 @@ impl Backend {
     /// whose timers then wait while it hears from other threads.
     pub(crate) fn stops_without_surface(&self) -> bool {
         match *self {
-            #[cfg(not(target_os = "android"))]
+            #[cfg(all(feature = "window", not(target_os = "android")))]
             Backend::Winit(_) => false,
             #[cfg(not(target_arch = "wasm32"))]
             Backend::External(_) => true,
@@ -533,7 +539,7 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(_) => false,
-            #[cfg(all(test, not(target_arch = "wasm32")))]
+            #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(ref window) => window.stops_without_surface(),
         }
     }
@@ -542,7 +548,7 @@ impl Backend {
     /// another crate has it from the start, and reports later changes as input.
     pub(crate) fn focused(&self) -> bool {
         match *self {
-            #[cfg(not(target_os = "android"))]
+            #[cfg(all(feature = "window", not(target_os = "android")))]
             Backend::Winit(ref window) => window.window.has_focus(),
             #[cfg(not(target_arch = "wasm32"))]
             Backend::External(_) => true,
@@ -551,7 +557,7 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(ref window) => window.focused(),
-            #[cfg(all(test, not(target_arch = "wasm32")))]
+            #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(ref window) => window.focused(),
         }
     }
@@ -560,7 +566,7 @@ impl Backend {
     /// awake, or `None` when the window system paces redraws itself.
     pub(crate) fn frame_period(&self) -> Option<Duration> {
         match *self {
-            #[cfg(not(target_os = "android"))]
+            #[cfg(all(feature = "window", not(target_os = "android")))]
             Backend::Winit(ref window) => winit::frame_period(&window.window),
             #[cfg(not(target_arch = "wasm32"))]
             Backend::External(_) => None,
@@ -569,7 +575,7 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(_) => None,
-            #[cfg(all(test, not(target_arch = "wasm32")))]
+            #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => Some(crate::driver::DEFAULT_PERIOD),
         }
     }
@@ -578,7 +584,7 @@ impl Backend {
     /// one only, and calls while there is no surface do nothing.
     pub(crate) fn request_redraw(&self) {
         match *self {
-            #[cfg(not(target_os = "android"))]
+            #[cfg(all(feature = "window", not(target_os = "android")))]
             Backend::Winit(ref window) => window.window.request_redraw(),
             #[cfg(not(target_arch = "wasm32"))]
             Backend::External(ref window) => window.request_redraw(),
@@ -587,7 +593,7 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(ref window) => window.wanted.set(true),
-            #[cfg(all(test, not(target_arch = "wasm32")))]
+            #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(ref window) => window.request_redraw(),
         }
     }
@@ -596,7 +602,7 @@ impl Backend {
     /// callbacks of the app, which can outlive the window.
     pub(crate) fn redraw_handle(&self) -> Rc<dyn Fn()> {
         match *self {
-            #[cfg(not(target_os = "android"))]
+            #[cfg(all(feature = "window", not(target_os = "android")))]
             Backend::Winit(ref window) => window.redraw_handle(),
             #[cfg(not(target_arch = "wasm32"))]
             Backend::External(ref window) => {
@@ -608,7 +614,7 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(ref window) => window.redraw_handle(),
-            #[cfg(all(test, not(target_arch = "wasm32")))]
+            #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(ref window) => window.redraw_handle(),
         }
     }
@@ -621,7 +627,7 @@ impl Backend {
         show_damage: bool,
     ) -> Result<Presenter, PlatformError> {
         match *self {
-            #[cfg(not(target_os = "android"))]
+            #[cfg(all(feature = "window", not(target_os = "android")))]
             Backend::Winit(ref window) => {
                 winit::create_presenter(&window.window, choice, size.0, size.1, show_damage)
             }
@@ -635,7 +641,7 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(_) => Ok(Presenter::Embedded(Box::new(Frames::new(size)))),
-            #[cfg(all(test, not(target_arch = "wasm32")))]
+            #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(ref window) => window.presenter(size, show_damage),
         }
     }
@@ -643,7 +649,7 @@ impl Backend {
     /// Opens the clipboard the app uses.
     pub(crate) fn clipboard(&self) -> Box<dyn Clipboard> {
         match *self {
-            #[cfg(not(target_os = "android"))]
+            #[cfg(all(feature = "window", not(target_os = "android")))]
             Backend::Winit(ref window) => window.clipboard(),
             #[cfg(not(target_arch = "wasm32"))]
             Backend::External(ref window) => window.clipboard(),
@@ -652,7 +658,7 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(_) => Box::new(smudge_core::clipboard::MemoryClipboard::default()),
-            #[cfg(all(test, not(target_arch = "wasm32")))]
+            #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => Box::new(smudge_core::clipboard::MemoryClipboard::default()),
         }
     }
@@ -661,7 +667,7 @@ impl Backend {
     /// their changes through `waker`.
     pub(crate) fn watch_appearance(&mut self, app: &mut App, waker: &Waker) {
         match *self {
-            #[cfg(not(target_os = "android"))]
+            #[cfg(all(feature = "window", not(target_os = "android")))]
             Backend::Winit(ref mut window) => window.watch_appearance(app, waker),
             #[cfg(not(target_arch = "wasm32"))]
             Backend::External(_) => {}
@@ -670,7 +676,7 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(_) => {}
-            #[cfg(all(test, not(target_arch = "wasm32")))]
+            #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => {}
         }
     }
@@ -679,7 +685,7 @@ impl Backend {
     /// posting its changes through `waker`.
     pub(crate) fn watch_reduced_motion(&mut self, app: &mut App, waker: &Waker) {
         match *self {
-            #[cfg(not(target_os = "android"))]
+            #[cfg(all(feature = "window", not(target_os = "android")))]
             Backend::Winit(_) => winit::watch_reduced_motion(app, waker),
             #[cfg(not(target_arch = "wasm32"))]
             Backend::External(_) => {}
@@ -688,7 +694,7 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(_) => {}
-            #[cfg(all(test, not(target_arch = "wasm32")))]
+            #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => {}
         }
     }
@@ -698,7 +704,7 @@ impl Backend {
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
     pub(crate) fn reader_generation(&self) -> Arc<AtomicUsize> {
         match *self {
-            #[cfg(not(target_os = "android"))]
+            #[cfg(all(feature = "window", not(target_os = "android")))]
             Backend::Winit(ref window) => Arc::clone(&window.reader_generation),
             #[cfg(not(target_arch = "wasm32"))]
             Backend::External(_) => Arc::default(),
@@ -707,7 +713,7 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(_) => Arc::default(),
-            #[cfg(all(test, not(target_arch = "wasm32")))]
+            #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => Arc::default(),
         }
     }
@@ -716,7 +722,7 @@ impl Backend {
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
     pub(crate) fn update_a11y(&mut self, update: impl FnOnce() -> accesskit::TreeUpdate) {
         match *self {
-            #[cfg(not(target_os = "android"))]
+            #[cfg(all(feature = "window", not(target_os = "android")))]
             Backend::Winit(ref mut window) => window.adapter.update_if_active(update),
             #[cfg(not(target_arch = "wasm32"))]
             Backend::External(_) => drop(update),
@@ -725,7 +731,7 @@ impl Backend {
                 not(any(target_arch = "wasm32", target_os = "android"))
             ))]
             Backend::Embedded(_) => drop(update),
-            #[cfg(all(test, not(target_arch = "wasm32")))]
+            #[cfg(all(test, feature = "window", not(target_arch = "wasm32")))]
             Backend::Fake(_) => drop(update),
         }
     }
@@ -745,7 +751,7 @@ impl Backend {
     }
 
     /// Returns whether this is the window the windowing library names `id`.
-    #[cfg(not(target_os = "android"))]
+    #[cfg(all(feature = "window", not(target_os = "android")))]
     pub(crate) fn is_winit(&self, id: ::winit::window::WindowId) -> bool {
         match *self {
             Backend::Winit(ref window) => window.window.id() == id,
@@ -756,6 +762,7 @@ impl Backend {
 
     /// Returns what names the window's surface on the Wayland connection.
     #[cfg(all(
+        feature = "window",
         unix,
         not(any(
             target_os = "redox",
@@ -773,7 +780,7 @@ impl Backend {
     }
 
     /// Returns the window of the windowing library, for its event handler.
-    #[cfg(not(target_os = "android"))]
+    #[cfg(all(feature = "window", not(target_os = "android")))]
     pub(crate) fn winit(&mut self) -> &mut winit::WinitWindow {
         match *self {
             Backend::Winit(ref mut window) => window,

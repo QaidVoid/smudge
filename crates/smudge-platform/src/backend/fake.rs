@@ -347,6 +347,7 @@ impl FakeLoop {
             },
             renderer: RendererChoice::Cpu,
             #[cfg(not(target_family = "wasm"))]
+            #[cfg(feature = "window")]
             desktop_theme: None,
             build: Box::new(move |config, prepare| {
                 App::prepared(config, clock.into(), prepare, build)
@@ -376,6 +377,7 @@ impl FakeLoop {
                 .with_size(Size::new(size.0 as f32 / scale, size.1 as f32 / scale)),
             ime_off_for_passwords: false,
             #[cfg(all(
+                feature = "window",
                 unix,
                 not(any(
                     target_os = "redox",

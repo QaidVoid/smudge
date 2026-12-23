@@ -999,6 +999,7 @@ fn the_stats_name_no_adapter_once_the_cpu_presents() {
 }
 
 #[cfg(all(
+    feature = "window",
     unix,
     not(any(
         target_os = "redox",

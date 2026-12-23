@@ -134,6 +134,12 @@ pub use smudge_core::window as commands;
 #[cfg(all(feature = "window", not(target_os = "android")))]
 pub use smudge_platform as window;
 
+#[cfg(all(
+    feature = "embed",
+    not(feature = "window"),
+    any(target_arch = "wasm32", target_os = "android")
+))]
+use smudge_platform as _;
 /// Running an app inside a host program, such as a compositor or a game, that
 /// brings the clock, the input and the pixels. Available with the `embed`
 /// feature, but not on the web and on Android.

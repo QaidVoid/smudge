@@ -8,7 +8,7 @@
 |---|---|---|
 | `window` | yes | Windows, input and presentation through `smudge-platform`, and `run`. A headless build that only uses `App` leaves it out and keeps a font feature: `default-features = false, features = ["bundled-fonts"]`. |
 | `a11y` | yes | The accessibility projection that screen readers read, forwarded to the `a11y` feature of `smudge-platform`. Implies `window`. It has no effect on the web. Building without it drops the whole accessibility stack. New in 0.3: before, `window` alone brought it in, so a build that lists features after `default-features = false` must now name `a11y` to keep screen reader support. |
-| `embed` | no | Runs an application inside a host program that brings the clock, the input and the pixels, through `smudge::embed`. Does not need `window`. It has no effect on the web and on Android. See [Inside another program](/guide/embedding). |
+| `embed` | no | Runs an application inside a host program that brings the clock, the input and the pixels, through `smudge::embed`. Does not need `window`, and without it the build links no window system. It has no effect on the web and on Android. See [Inside another program](/guide/embedding). |
 | `bundled-fonts` | yes | Embeds Noto Sans in regular, bold, italic and bold italic, and Noto Sans Mono, so text never depends on the machine. Forwarded to the same feature of `smudge-text` and `smudge-widgets`. On wasm this and `app-fonts` are the font sources. |
 | `app-fonts` | no | Counts the fonts the application registers with `TextSystem::register_font` as its font source, so it can leave out `bundled-fonts` and `system-fonts`. Adds no code. Text draws nothing until a font is registered. Forwarded to the same feature of `smudge-text`. |
 | `gpu` | no | The GPU renderer and its window path, with the Vulkan, Metal and DX12 backends. Implies `window`. Windows still start on the CPU renderer unless `WindowOptions::renderer` or `SMUDGE_RENDERER` asks for `Auto` or `Gpu`. New in 0.3: before, `Auto` was the default with this feature. |
@@ -74,10 +74,11 @@ bundled-fonts = ["smudge/bundled-fonts"]
 
 | Feature | Default | What it adds |
 |---|---|---|
-| `a11y` | yes | The accessibility projection for screen readers on the desktop. It has no effect on the web. |
+| `window` | yes | The windows of this crate, with `run`, the `handle` module, the clipboard and the desktop's styles. An application that a host program draws leaves it out and links no window system. The web needs it. It has no effect on Android, whose window comes from `smudge-android`. The `smudge` feature of the same name turns this on. New in 0.7: before, the crate always had them, so a build with `default-features = false` that opens a window must now name `window`. |
+| `a11y` | yes | The accessibility projection for screen readers on the desktop. Implies `window`. It has no effect on the web. |
 | `embed` | no | The `embed` module. The `smudge` feature of the same name turns this on. |
-| `gpu` | no | The GPU renderer. The `smudge` feature of the same name turns this on. |
-| `hot-reload` | no | The hot reload receiver behind `run_view` and `run_view_with`, on Linux. The `smudge` feature of the same name turns this on. See [Hot reload](/guide/hot-reload). |
+| `gpu` | no | The GPU renderer. Implies `window`. The `smudge` feature of the same name turns this on. |
+| `hot-reload` | no | The hot reload receiver behind `run_view` and `run_view_with`, on Linux. Implies `window`. The `smudge` feature of the same name turns this on. See [Hot reload](/guide/hot-reload). |
 | `_devtools` | no | The devtools overlay a key shows over the window. The `smudge` feature `devtools` turns this on. |
 
 ## Runtime switches

@@ -26,6 +26,7 @@ use super::{
     observe_size, script_redraw_allowed, wait_decision,
 };
 #[cfg(all(
+    feature = "window",
     unix,
     not(any(
         target_os = "redox",
@@ -85,6 +86,7 @@ pub(crate) struct Pane {
     /// held. A follower holds its first frame so that a dark desktop sees
     /// no light frame first.
     #[cfg(all(
+        feature = "window",
         unix,
         not(any(
             target_os = "redox",
@@ -264,6 +266,7 @@ impl Pane {
             script,
             rendered: false,
             #[cfg(all(
+                feature = "window",
                 unix,
                 not(any(
                     target_os = "redox",
@@ -376,6 +379,7 @@ impl Pane {
     /// run is `closing`.
     pub(super) fn draws(&self, closing: bool) -> bool {
         #[cfg(all(
+            feature = "window",
             unix,
             not(any(
                 target_os = "redox",
@@ -411,6 +415,7 @@ impl Pane {
         self.pacing.frame_period = self.backend.frame_period();
         self.ime_off_for_passwords = surface.ime_off_for_passwords;
         #[cfg(all(
+            feature = "window",
             unix,
             not(any(
                 target_os = "redox",
@@ -427,6 +432,7 @@ impl Pane {
             }
         }
         #[cfg(not(all(
+            feature = "window",
             unix,
             not(any(
                 target_os = "redox",
@@ -453,6 +459,7 @@ impl Pane {
         self.presenter = None;
         self.pacing.lose_surface();
         #[cfg(all(
+            feature = "window",
             unix,
             not(any(
                 target_os = "redox",
@@ -750,6 +757,7 @@ impl Pane {
     /// A present the surface missed is attempted again when that is due.
     pub(super) fn pace(&mut self, app: &App) -> (Pace, Option<Instant>) {
         #[cfg(all(
+            feature = "window",
             unix,
             not(any(
                 target_os = "redox",
@@ -785,6 +793,7 @@ impl Pane {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn is_held(&self) -> bool {
         #[cfg(all(
+            feature = "window",
             unix,
             not(any(
                 target_os = "redox",
@@ -796,6 +805,7 @@ impl Pane {
         ))]
         return self.first_frame_hold.is_some();
         #[cfg(not(all(
+            feature = "window",
             unix,
             not(any(
                 target_os = "redox",
@@ -838,6 +848,7 @@ impl Pane {
     /// Ends the hold on the first frame, shows the window on X11 when it
     /// waited for that, and asks for the first frame.
     #[cfg(all(
+        feature = "window",
         unix,
         not(any(
             target_os = "redox",
@@ -1243,7 +1254,7 @@ impl Pane {
     /// the input method is off. Such an event must reach no editor, and not
     /// the translator either, which would later report the composition's end
     /// to the widget that is composing by then.
-    #[cfg(not(target_os = "android"))]
+    #[cfg(all(feature = "window", not(target_os = "android")))]
     pub(crate) fn drops_composition(&self) -> bool {
         self.ime_held || !self.ime_allowed
     }

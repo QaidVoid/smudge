@@ -8,6 +8,10 @@
 //! the theme files. Other desktop systems check for changes on focus.
 //! Web apps have no desktop origin and style themselves with app sheets.
 //!
+//! The `window` feature, on by default, holds all of that. Without it the
+//! crate links no window system, and an app runs in a host program through the
+//! `embed` module or in a window of another crate through [`backend`].
+//!
 //! On Android the crate builds without a windowing library, a clipboard, an
 //! accessibility adapter or desktop styles. Another crate provides the window
 //! there, through the `backend` module, so the functions that open one and the
@@ -24,8 +28,9 @@
 #![cfg_attr(
     not(any(
         all(feature = "hot-reload", target_os = "linux"),
-        target_os = "windows",
+        all(feature = "window", target_os = "windows"),
         all(
+            feature = "window",
             unix,
             not(any(
                 target_os = "redox",
@@ -41,8 +46,9 @@
 #![cfg_attr(
     any(
         all(feature = "hot-reload", target_os = "linux"),
-        target_os = "windows",
+        all(feature = "window", target_os = "windows"),
         all(
+            feature = "window",
             unix,
             not(any(
                 target_os = "redox",
@@ -55,14 +61,23 @@
     ),
     deny(unsafe_code)
 )]
+#[cfg(all(target_arch = "wasm32", not(feature = "window")))]
+compile_error!(
+    "smudge-platform needs its `window` feature on the web, where no other crate provides a window"
+);
+
 #[cfg(target_arch = "wasm32")]
 #[expect(unreachable_pub, reason = "no other crate provides a window there")]
 mod backend;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod backend;
-#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+#[cfg(all(
+    feature = "window",
+    not(any(target_arch = "wasm32", target_os = "android"))
+))]
 mod clipboard;
 #[cfg(all(
+    feature = "window",
     unix,
     not(any(
         target_os = "redox",
@@ -74,7 +89,10 @@ mod clipboard;
 ))]
 mod color_scheme;
 mod cover;
-#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+#[cfg(all(
+    feature = "window",
+    not(any(target_family = "wasm", target_os = "android"))
+))]
 mod desktop_theme;
 #[cfg(feature = "_devtools")]
 mod devtools;
@@ -85,20 +103,21 @@ mod driver;
 ))]
 pub mod embed;
 mod error;
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "window", not(target_os = "android")))]
 mod events;
 #[cfg(feature = "gpu")]
 #[cfg_attr(
-    target_os = "android",
+    not(all(feature = "window", not(target_os = "android"))),
     expect(
         dead_code,
         reason = "no window there presents through the GPU renderer"
     )
 )]
 mod gpu;
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "window", not(target_os = "android")))]
 pub mod handle;
 #[cfg(all(
+    feature = "window",
     unix,
     not(any(
         target_os = "redox",
@@ -119,7 +138,7 @@ mod wayland_data_device;
 #[allow(unsafe_code)]
 mod hot;
 #[cfg_attr(
-    target_os = "android",
+    not(all(feature = "window", not(target_os = "android"))),
     expect(
         dead_code,
         unused_variables,
@@ -132,7 +151,7 @@ mod present;
 mod a11y_actions;
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 mod a11y_delivery;
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(all(feature = "window", any(target_os = "windows", target_os = "macos")))]
 #[cfg_attr(target_os = "windows", allow(unsafe_code))]
 mod reduced_motion;
 mod renderer;
@@ -148,7 +167,7 @@ pub use error::{BackendError, PlatformError};
 pub use present::{PresentStats, PresentStatsHandle, RasterCoverage};
 pub use renderer::{RENDERER_ENVIRONMENT, RendererChoice};
 pub use window::{ClientFrame, EventHook, FrameHook, RunUntil, WindowOptions};
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "window", not(target_os = "android")))]
 pub use window::{run, run_view, run_view_with, run_with, run_with_frame_script};
 
 #[cfg(all(feature = "hot-reload", target_os = "linux"))]

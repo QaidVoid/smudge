@@ -2,7 +2,7 @@
 
 <p class="lead">A compositor, a game or a plugin can run a Smudge app without giving it a window. The host brings the clock, the input and the pixels, and draws the app's surfaces wherever it wants them.</p>
 
-Turn on the `embed` feature. An app that opens no window of its own needs neither `window` nor `a11y`:
+Turn on the `embed` feature. An app that opens no window of its own needs neither `window` nor `a11y`, and without them the program links no window system:
 
 ```toml
 [dependencies]

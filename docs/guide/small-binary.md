@@ -161,7 +161,7 @@ strip -o lists target/release/lists-size
 stat -c %s lists
 ```
 
-The first command lists the features of `smudge-text`, which name the font sources, and those of `smudge-platform`, which include `a11y` when it is on. In this row they are `system-fonts` alone and none. The release profile strips debug information but keeps the symbol table, so the binary is stripped before it is measured. For the size-profile column, set the environment variables from the top of this page for the build.
+The first command lists the features of `smudge-text`, which name the font sources, and those of `smudge-platform`, which include `a11y` when it is on. In this row they are `system-fonts` alone and `window` alone. The release profile strips debug information but keeps the symbol table, so the binary is stripped before it is measured. For the size-profile column, set the environment variables from the top of this page for the build.
 
 ### SVG on WebAssembly
 

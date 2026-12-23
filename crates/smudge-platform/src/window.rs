@@ -1,25 +1,28 @@
 //! The window, its run loop and the frames it presents.
 
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "window", not(target_os = "android")))]
 use std::ops::ControlFlow as ScriptFlow;
 use std::rc::Rc;
 
 use smudge_core::app::{App, FrameStats, RepaintMode};
 use smudge_core::element::AnyElement;
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "window", not(target_os = "android")))]
 use smudge_core::element::IntoElement;
 use smudge_core::geometry::Size;
 use smudge_core::window::WindowAttributes;
 
 #[cfg(all(feature = "hot-reload", target_os = "linux"))]
 use crate::backend::PlatformEvent;
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "window", not(target_os = "android")))]
 use crate::backend::winit::prepare;
-#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+#[cfg(all(
+    feature = "window",
+    not(any(target_family = "wasm", target_os = "android"))
+))]
 use crate::desktop_theme::Locations;
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "window", not(target_os = "android")))]
 use crate::driver::{FrameScript, Setup};
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "window", not(target_os = "android")))]
 use crate::error::PlatformError;
 use crate::present::{PresentStats, PresentStatsHandle};
 use crate::renderer::RendererChoice;
@@ -183,8 +186,8 @@ pub struct WindowOptions {
     /// [`WindowAttributes::size`], and
     /// follows that size as it changes. An id that names no element, or an
     /// element that is not a canvas, makes the run return
-    /// [`PlatformError::WebCanvas`] before the event loop starts. Off the web
-    /// the field is ignored.
+    /// [`PlatformError::WebCanvas`](crate::PlatformError::WebCanvas) before the
+    /// event loop starts. Off the web the field is ignored.
     pub web_canvas: Option<String>,
 }
 
@@ -294,7 +297,7 @@ impl std::fmt::Debug for WindowOptions {
 /// )?;
 /// # Ok::<(), smudge_platform::PlatformError>(())
 /// ```
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "window", not(target_os = "android")))]
 pub fn run<E: IntoElement + 'static>(
     options: impl Into<WindowOptions>,
     build: impl FnOnce() -> E + 'static,
@@ -361,7 +364,7 @@ pub fn run<E: IntoElement + 'static>(
 /// )?;
 /// # Ok::<(), smudge_platform::PlatformError>(())
 /// ```
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "window", not(target_os = "android")))]
 pub fn run_with<E: IntoElement + 'static>(
     options: impl Into<WindowOptions>,
     build: impl FnOnce() -> E + 'static,
@@ -398,7 +401,7 @@ pub fn run_with<E: IntoElement + 'static>(
 /// )?;
 /// # Ok::<(), smudge_platform::PlatformError>(())
 /// ```
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "window", not(target_os = "android")))]
 pub fn run_with_frame_script<E: IntoElement + 'static>(
     options: impl Into<WindowOptions>,
     build: impl FnOnce() -> E + 'static,
@@ -515,7 +518,7 @@ pub fn run_with_frame_script<E: IntoElement + 'static>(
 /// )?;
 /// # Ok::<(), smudge_platform::PlatformError>(())
 /// ```
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "window", not(target_os = "android")))]
 pub fn run_view<S: 'static>(
     options: impl Into<WindowOptions>,
     state: S,
@@ -594,7 +597,7 @@ pub fn run_view<S: 'static>(
 /// )?;
 /// # Ok::<(), smudge_platform::PlatformError>(())
 /// ```
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "window", not(target_os = "android")))]
 pub fn run_view_with<S: 'static>(
     options: impl Into<WindowOptions>,
     state: S,
@@ -638,7 +641,7 @@ pub fn run_view_with<S: 'static>(
 
 /// Gathers what the app runs with on a window of this crate, where the
 /// environment can choose the renderer and the desktop its theme.
-#[cfg(not(target_os = "android"))]
+#[cfg(all(feature = "window", not(target_os = "android")))]
 fn setup<E: IntoElement + 'static>(
     options: WindowOptions,
     build: impl FnOnce() -> E + 'static,
@@ -653,6 +656,6 @@ fn setup<E: IntoElement + 'static>(
     Ok(setup)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "window"))]
 #[path = "window_tests.rs"]
 mod tests;
