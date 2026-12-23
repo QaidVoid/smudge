@@ -141,7 +141,8 @@ impl Typist {
         self.commit();
     }
 
-    fn write(&self, text: &str) {
+    /// Types a finished text in one go.
+    pub fn write(&self, text: &str) {
         self.method.commit_string(text.to_owned());
         self.commit();
     }
@@ -204,7 +205,8 @@ impl Desk {
         self.typist.as_mut().expect("an input method")
     }
 
-    fn start_typist(&mut self) {
+    /// Starts an input method that asks for no keys yet.
+    pub fn start_typist(&mut self) {
         let (ours, theirs) = UnixStream::pair().expect("a socket pair");
         let connected = self.compositor.connect_input_method(ours);
         connected.expect("the program connects");
@@ -238,7 +240,7 @@ impl Desk {
     }
 
     /// Lets the input method do something and waits for what follows.
-    fn types(&mut self, act: impl FnOnce(&mut Typist)) {
+    pub fn types(&mut self, act: impl FnOnce(&mut Typist)) {
         act(self.typist());
         self.rest();
     }

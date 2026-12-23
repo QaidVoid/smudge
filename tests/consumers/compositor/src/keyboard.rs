@@ -62,8 +62,8 @@ enum Listener {
 
 impl Compositor {
     /// Presses or releases a key. The logo key with F10 opens the menu of the
-    /// active window, and with F2 the field for its name. Either has the
-    /// keyboard until Escape or a choice closes it.
+    /// active window, with F2 the field for its name and with F3 the launcher.
+    /// Each has the keyboard until Escape or a choice closes it.
     ///
     /// An input method that wants the keys gets each one first and hands back
     /// what it has no use for. A key that is pressed twice comes up in between.
@@ -106,13 +106,15 @@ impl Compositor {
         let (held, sym) = stroke;
         let key = self.held_key(code);
         (key.is_down, key.lent) = (true, None);
-        if held.logo && matches!(sym.raw(), keysyms::KEY_F10 | keysyms::KEY_F2) {
+        let opens = [keysyms::KEY_F2, keysyms::KEY_F3, keysyms::KEY_F10];
+        if held.logo && opens.contains(&sym.raw()) {
             self.hear(code, Listener::Compositor, stroke, time);
-            if let Some(active) = self.active().map(|framed| framed.bar.id()) {
-                match sym.raw() {
-                    keysyms::KEY_F2 => self.open_rename(active),
-                    _ => self.open_menu(active, (0, HEIGHT)),
-                }
+            let active = self.active().map(|framed| framed.bar.id());
+            match (sym.raw(), active) {
+                (keysyms::KEY_F3, _) => self.open_launcher(),
+                (keysyms::KEY_F2, Some(active)) => self.open_rename(active),
+                (_, Some(active)) => self.open_menu(active, (0, HEIGHT)),
+                (_, None) => {}
             }
             return false;
         }

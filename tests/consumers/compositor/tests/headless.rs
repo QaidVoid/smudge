@@ -1,6 +1,7 @@
 //! Runs the compositor without a screen, with clients in the same process.
 
 mod host;
+mod shell;
 mod typing;
 
 use std::collections::HashMap;

@@ -6,12 +6,28 @@ mod nested;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::process::Command;
+use std::time::SystemTime;
 
+use consumer_compositor::launcher::Program;
 use consumer_compositor::{Compositor, Error};
 use nested::Nested;
 use smithay::reexports::calloop::EventLoop;
 use smithay::reexports::rustix;
 use smithay::wayland::socket::ListeningSocketSource;
+
+/// What the launcher offers, each by its name and its command.
+const PROGRAMS: [(&str, &str); 3] = [
+    ("Browser", "firefox"),
+    ("Files", "nautilus"),
+    ("Terminal", "foot"),
+];
+
+/// Returns the time in UTC, since the standard library knows no other zone.
+fn clock() -> String {
+    let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    let minutes = since.map_or(0, |since| since.as_secs() / 60);
+    format!("{:02}:{:02} UTC", minutes / 60 % 24, minutes % 60)
+}
 
 fn main() -> Result<(), Error> {
     let mut events: EventLoop<Compositor> = EventLoop::try_new()?;
@@ -20,8 +36,15 @@ fn main() -> Result<(), Error> {
     let mut compositor = Compositor::new(events.handle(), size, scale)?;
 
     let socket = ListeningSocketSource::new_auto()?;
-    let display = socket.socket_name().display();
+    let display_name = socket.socket_name().to_owned();
+    let display = display_name.display();
     println!("Start a program in the window with: WAYLAND_DISPLAY={display} foot");
+    let programs = PROGRAMS.map(|(name, command)| Program {
+        name: name.to_owned(),
+        command: command.to_owned(),
+    });
+    compositor.offer_programs(programs.into(), display_name);
+    compositor.open_panel(clock);
     events
         .handle()
         .insert_source(socket, |stream, (), compositor| {

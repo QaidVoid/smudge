@@ -3,8 +3,8 @@
 //! It stacks the windows of its clients on one output in memory, and gives
 //! each a title bar and a window menu. A drag on the title moves the window,
 //! and one on its edges resizes it. The menus of the clients show above their
-//! windows. An input method types into the clients and into the field that gives
-//! a window another name.
+//! windows. An input method types into the clients and into the fields of the
+//! compositor. A panel lists the windows, and a launcher starts programs.
 //!
 //! Everything runs on one event loop: input reaches either a client or a
 //! title bar, a timer draws the next frame once something asks for one, and an
@@ -13,6 +13,8 @@
 mod drawing;
 mod input_method;
 pub mod keyboard;
+pub mod launcher;
+mod panel;
 mod pointer;
 mod popups;
 mod protocols;
@@ -46,6 +48,8 @@ use smudge::embed::HostRequest;
 use drawing::Screen;
 use input_method::InputMethod;
 use keyboard::{HeldKey, LentKey};
+use launcher::Programs;
+use panel::Panel;
 use pointer::{Hold, Target};
 use protocols::ClientState;
 use title_bars::TitleBars;
@@ -101,6 +105,9 @@ pub struct Compositor {
     /// The presses that the input method has not handed back.
     lent_keys: Vec<LentKey>,
     input_method: InputMethod,
+    /// The panel, once the host opened it, and what the launcher starts.
+    panel: Option<Panel>,
+    programs: Programs,
     output: Output,
     screen: Screen,
 }
@@ -177,6 +184,8 @@ impl Compositor {
             held_keys: Vec::new(),
             lent_keys: Vec::new(),
             input_method,
+            panel: None,
+            programs: Programs::default(),
             screen: Screen::new(&output)?,
             output,
         })
@@ -196,6 +205,7 @@ impl Compositor {
         self.end_popup_grab();
         self.windows.iter().for_each(Framed::dismiss_popups);
         self.give_keys();
+        self.fit_panel();
         self.refit_windows();
         Ok(())
     }
@@ -228,6 +238,7 @@ impl Compositor {
         self.answer_requests();
         if self.screen.changed {
             self.update_hover(false);
+            self.list_windows();
         }
         self.plan_frame();
         if let Err(error) = self.display.flush_clients() {
@@ -262,8 +273,9 @@ impl Compositor {
             match (command, menu.map(|menu| menu.owner)) {
                 (WindowCommand::Close, Some(owner)) => {
                     let menu = self.menu.as_ref();
-                    if let Some(name) = menu.and_then(|menu| menu.name.take()) {
-                        self.name_window(owner, name);
+                    let name = menu.and_then(|menu| menu.name.take());
+                    if let Some((bar, name)) = owner.zip(name) {
+                        self.name_window(bar, name);
                     }
                     self.close_menu();
                 }
@@ -273,12 +285,13 @@ impl Compositor {
                     }
                 }
                 (WindowCommand::ToggleMaximize, owner) => {
-                    let bar = owner.unwrap_or(from);
+                    let bar = owner.flatten().unwrap_or(from);
                     if let Some(framed) = self.window(bar).filter(|framed| framed.can_toggle()) {
                         let maximized = !framed.state.maximized;
                         self.maximize(bar, maximized);
                     }
                 }
+                (WindowCommand::Focus, None) => self.raise(from),
                 (WindowCommand::Move, None) => self.start_move(from),
                 (WindowCommand::ShowMenu(at), None) => {
                     self.open_menu(from, (at.x as i32, at.y as i32));

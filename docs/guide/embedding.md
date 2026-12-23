@@ -249,6 +249,31 @@ The first surface of such an app needs no size, and then it costs nothing.
 
 The repository has a small Wayland compositor that does this, in `tests/consumers/compositor`. Its title bars are the `title_bar` widget, it opens the window menu as a surface that fits its items, and it resizes windows at the edges it finds around them. It also shows how a waker, a timer, a keyboard and an [input method](#input-methods) of the host's own reach the app. `cargo run` there opens it in a window on your desktop, and prints how to start a program inside of it.
 
+Each part of the example is a file to start from:
+
+| File in `src` | What it shows |
+|---|---|
+| `title_bars.rs` | The one `Embedded` behind everything the compositor draws, and the title bars. |
+| `windows.rs` | The order, the size and the menu of the windows, and the field that renames one. |
+| `panel.rs` | A panel along the bottom that lists the windows and shows the time. Maximized windows leave its space free. |
+| `launcher.rs` | A field that finds a program by its name and starts it. |
+| `pointer.rs`, `keyboard.rs` | Who gets the pointer and each key. |
+| `popups.rs` | The menus that the programs open. |
+| `text_input.rs`, `input_method.rs`, `virtual_keyboard.rs` | The input method of the desktop. |
+| `protocols.rs` | What else the programs ask for. |
+| `drawing.rs` | When a frame is due, and what it contains. |
+| `nested.rs` | The window on your desktop. A window manager has a display and input devices in its place. |
+
+The panel and the launcher belong to the compositor itself. They need no protocol, and they see its windows as they are.
+
+A window manager has three parts, and it helps to know which one a question belongs to:
+
+| Part | What it does |
+|---|---|
+| Smudge | Lays out and draws the title bars, menus, panels and fields, and gives you their pixels or textures with what changed. Takes the input you send to them, and says which cursor, size, popup, clipboard text or text field they ask for. |
+| The protocol library | Speaks Wayland with the programs, keeps the state of their surfaces, and knows displays, input devices and keymaps. |
+| You | Decide where windows are, what is on top, who gets the pointer and the keyboard, which shortcuts exist and when a frame is drawn. Put the pixels of the programs and of Smudge together on the screen. |
+
 The menus that the programs open themselves are popups of the window system, and a compositor has rules to keep for them. The example has each of these in one place, and a window manager needs them too:
 
 - A press, the moves after it and its release go to one surface, wherever the pointer is meanwhile. Nothing hears of the rest once that surface is gone. The one exception is a press that opens a menu, because it may end on a choice in there. The program names the serial of that press for it. A menu that a key opened leaves a held press where it began. `Hold` in `pointer.rs` is that rule.
@@ -379,7 +404,7 @@ The example compositor plays both parts that a window manager has. `text_input.r
 - **The keys** go to an input method that asked for them, and come back through a virtual keyboard. The compositor remembers for each held key who heard it go down, so that the same one hears it come up and no key repeats for good.
 - **Only the program that the compositor started** can be the input method, because it reads every key and types everywhere.
 
-Four things are left for a window manager. The suggestions get no pointer. Of several windows with suggestions only the newest shows. A keyboard of the input method with a keymap of its own types nothing, because the clients get one keymap. And the example loads the bundled font alone, which has no Chinese letters, so a window manager needs the fonts of the system.
+Five things are left for a window manager. The suggestions get no pointer. Of several windows with suggestions only the newest shows. A keyboard of the input method with a keymap of its own types nothing, because the clients get one keymap. A program that asks for a second `wl_keyboard` while one of its menus is open may hear on it of a key that the input method holds back. And the example loads the bundled font alone, which has no Chinese letters, so a window manager needs the fonts of the system.
 
 ## Screen readers
 

@@ -138,7 +138,9 @@ impl Compositor {
     /// than the output can show it.
     pub fn plan_frame(&mut self) {
         let menu = self.menu.iter().map(|menu| &menu.drawn);
-        let mut drawn = menu.chain(self.windows.iter().map(|framed| &framed.bar));
+        let panel = self.panel.iter().map(|panel| &panel.drawn);
+        let bars = self.windows.iter().map(|framed| &framed.bar);
+        let mut drawn = menu.chain(panel).chain(bars);
         let app = &self.bars.app;
         let is_waiting = self.screen.changed || drawn.any(|surface| app.needs_render(surface.id()));
         let wanted = match is_waiting {
@@ -167,13 +169,14 @@ impl Compositor {
     /// Draws a frame of the output.
     fn draw(&mut self) -> Result<(), Error> {
         self.screen.drawn = Instant::now();
+        self.screen.changed = false;
         self.bars.app.advance();
         self.answer_requests();
-        self.screen.changed = false;
 
         let scale = self.output.current_scale().fractional_scale();
         let whole = Rectangle::from_size(self.output_size());
         let suggestions = self.suggestions();
+        let panel_place = self.panel_place();
         let Screen {
             renderer,
             image,
@@ -191,6 +194,11 @@ impl Compositor {
         if let Some(menu) = &mut self.menu {
             let corner = menu.place.to_physical_precise_round(scale);
             let element = self.bars.element(&mut menu.drawn, corner, renderer)?;
+            shown.push(element.into());
+        }
+        if let Some(panel) = &mut self.panel {
+            let corner = panel_place.to_physical_precise_round(scale);
+            let element = self.bars.element(&mut panel.drawn, corner, renderer)?;
             shown.push(element.into());
         }
         let windows = self.windows.iter_mut().rev();

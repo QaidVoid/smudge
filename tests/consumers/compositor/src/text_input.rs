@@ -195,9 +195,9 @@ impl Dispatch<ZwpTextInputManagerV3, ()> for Compositor {
 }
 
 /// A client without the keyboard starts no field, so nothing that it says
-/// matters until it has one. A value that makes no sense
-/// counts as if the client had left it out. The protocol has no error for one, and a newer client can send some that this
-/// compositor does not know.
+/// matters until it has one. A value that makes no sense counts as if the
+/// client had left it out. The protocol has no error for one, and a newer
+/// client can send some that this compositor does not know.
 impl Dispatch<ZwpTextInputV3, ()> for Compositor {
     fn request(
         compositor: &mut Compositor,

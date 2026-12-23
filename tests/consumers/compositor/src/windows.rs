@@ -80,19 +80,34 @@ struct Pulled {
 pub struct Menu {
     /// The surface that shows it.
     pub drawn: Drawn,
-    /// What it belongs to on that title bar.
-    anchor: PopupPlace,
+    /// What it belongs to on that title bar, or on the output without one.
+    pub anchor: PopupPlace,
     /// Its top left corner on the output, in logical pixels.
     pub place: Point<i32, Logical>,
-    /// The title bar of the window.
-    pub owner: SurfaceId,
+    /// The title bar of the window. The launcher has none.
+    pub owner: Option<SurfaceId>,
     /// The name that the field chose for the window.
     pub name: Rc<Cell<Option<String>>>,
 }
 
+impl Menu {
+    /// A menu that opens at a place on a title bar.
+    fn of(bar: SurfaceId, at: (i32, i32), drawn: Drawn, name: Rc<Cell<Option<String>>>) -> Menu {
+        let (x, y) = (at.0 as f32, at.1 as f32);
+        Menu {
+            drawn,
+            anchor: PopupPlace::new(Rect::new(x, y, x, y)).grab(true),
+            place: Point::default(),
+            owner: Some(bar),
+            name,
+        }
+    }
+}
+
 impl Compositor {
-    /// Gives a window a name.
+    /// Gives a window a name, which its title bar and the panel show.
     pub fn name_window(&mut self, bar: SurfaceId, title: String) {
+        self.screen.changed = true;
         self.bars.app.set_title(bar, title.clone());
         if let Some(framed) = self.window_mut(bar) {
             framed.title = title;
@@ -147,7 +162,11 @@ impl Compositor {
     /// Ends what the pointer and the menu do with a window that goes away. The
     /// buttons that are down stay with it, so no other window hears of them.
     pub fn let_go(&mut self, bar: SurfaceId) {
-        if self.menu.as_ref().is_some_and(|menu| menu.owner == bar) {
+        if self
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.owner == Some(bar))
+        {
             self.close_menu();
         }
         if let Some(framed) = self.window(bar) {
@@ -185,7 +204,12 @@ impl Compositor {
         framed.follow_client();
         let is_same = before == (framed.state.maximized, framed.state.resizable);
         self.report(bar);
-        if !is_same && self.menu.as_ref().is_some_and(|menu| menu.owner == bar) {
+        if !is_same
+            && self
+                .menu
+                .as_ref()
+                .is_some_and(|menu| menu.owner == Some(bar))
+        {
             self.close_menu();
         }
     }
@@ -216,7 +240,7 @@ impl Compositor {
         if self.hold.as_ref().is_some_and(|hold| hold.grabs(bar)) {
             self.hold = Some(Hold::Nothing);
         }
-        let whole = self.output_size();
+        let whole = self.work_area();
         if let Some(framed) = self.window_mut(bar) {
             framed.set_maximized(maximized, whole);
         }
@@ -225,7 +249,7 @@ impl Compositor {
     /// Fits the title bars and the maximized windows to the output, after that
     /// got another size or scale.
     pub fn refit_windows(&mut self) {
-        let whole = self.output_size();
+        let whole = self.work_area();
         let mapped = self.windows.iter().filter(|framed| framed.is_mapped);
         for bar in mapped.map(|framed| framed.bar.id()).collect::<Vec<_>>() {
             self.follow_client(bar);
@@ -246,7 +270,7 @@ impl Compositor {
         let size = framed.can_toggle().then_some(framed.state.maximized);
         let window = framed.toplevel.clone();
         let menu = self.bars.open_menu(window, size);
-        self.show_menu(bar, at, menu, Rc::default());
+        self.show_menu(Menu::of(bar, at, menu, Rc::default()));
     }
 
     /// Opens the field for another name of a window below its title bar.
@@ -255,26 +279,13 @@ impl Compositor {
         let Some(framed) = self.window(bar) else {
             return;
         };
-        let name = framed.title.clone();
-        let (field, name) = self.bars.open_field(name);
-        self.show_menu(bar, (0, HEIGHT), field, name);
+        let (field, name) = self.bars.open_field(framed.title.clone());
+        self.show_menu(Menu::of(bar, (0, HEIGHT), field, name));
     }
 
-    fn show_menu(
-        &mut self,
-        bar: SurfaceId,
-        at: (i32, i32),
-        drawn: Drawn,
-        name: Rc<Cell<Option<String>>>,
-    ) {
-        let (x, y) = (at.0 as f32, at.1 as f32);
-        self.menu = Some(Menu {
-            drawn,
-            name,
-            anchor: PopupPlace::new(Rect::new(x, y, x, y)).grab(true),
-            place: Point::default(),
-            owner: bar,
-        });
+    /// Shows a menu, which has the keyboard until it closes.
+    pub fn show_menu(&mut self, menu: Menu) {
+        self.menu = Some(menu);
         self.fit_menu();
         self.give_keys();
     }
@@ -287,14 +298,13 @@ impl Compositor {
             return;
         };
         let mut windows = self.windows.iter();
-        let Some(framed) = windows.find(|framed| framed.bar.id() == menu.owner) else {
-            return;
-        };
-        let start = Point::default() - framed.location;
+        let owner = windows.find(|framed| Some(framed.bar.id()) == menu.owner);
+        let corner = owner.map_or_else(Point::default, |framed| framed.location);
+        let start = Point::default() - corner;
         let end = start + whole;
         let room = Rect::new(start.x as f32, start.y as f32, end.x as f32, end.y as f32);
         let area = self.bars.fit(&mut menu.drawn, menu.anchor, room, scale);
-        menu.place = framed.location + Point::from((area.x0 as i32, area.y0 as i32));
+        menu.place = corner + Point::from((area.x0 as i32, area.y0 as i32));
         self.screen.changed = true;
     }
 

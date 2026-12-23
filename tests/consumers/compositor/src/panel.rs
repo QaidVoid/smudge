@@ -1,0 +1,161 @@
+//! The panel along the bottom of the output, with the open windows and a
+//! clock. Maximized windows leave its space free.
+
+use std::time::{Duration, SystemTime};
+
+use smithay::utils::{Logical, Point, Size as Extent};
+use smudge::commands::WindowHandle;
+use smudge::core::semantics::Role;
+use smudge::core::timer;
+use smudge::prelude::*;
+use smudge::widgets::default_stylesheet;
+
+use crate::Compositor;
+use crate::title_bars::Drawn;
+use crate::windows::Framed;
+
+/// The height of the panel in logical pixels.
+const HEIGHT: i32 = 34;
+
+/// The panel and the windows it lists.
+pub struct Panel {
+    /// The surface that shows it.
+    pub drawn: Drawn,
+    windows: RwSignal<Vec<Listed>>,
+}
+
+/// A window in the list, which its title bar stands for.
+#[derive(Clone)]
+struct Listed {
+    window: WindowHandle,
+    title: String,
+    is_active: bool,
+}
+
+impl Compositor {
+    /// Opens the panel in place of the one before. `clock` returns the time as the panel shows it, and is
+    /// asked again whenever a minute begins.
+    pub fn open_panel(&mut self, clock: impl Fn() -> String + 'static) {
+        let (drawn, windows) = self.bars.open(move || {
+            let windows = RwSignal::new(Vec::new());
+            (windows.clone(), panel(windows, clock))
+        });
+        if let Some(before) = self.panel.replace(Panel { drawn, windows }) {
+            self.bars.app.close_surface(before.drawn.id());
+        }
+        self.fit_panel();
+        self.refit_windows();
+    }
+
+    /// Gives the panel the width of the output.
+    pub fn fit_panel(&mut self) {
+        let width = self.output_size().w;
+        let scale = self.output.current_scale().fractional_scale();
+        if let Some(panel) = &mut self.panel {
+            self.bars.resize(&mut panel.drawn, (width, HEIGHT), scale);
+            self.screen.changed = true;
+        }
+    }
+
+    /// The top left corner of the panel on the output.
+    pub fn panel_place(&self) -> Point<i32, Logical> {
+        (0, self.output_size().h - HEIGHT).into()
+    }
+
+    /// The size of the area for maximized windows, which starts at the top
+    /// left corner of the output.
+    pub fn work_area(&self) -> Extent<i32, Logical> {
+        let whole = self.output_size();
+        match self.panel {
+            Some(_) => (whole.w, (whole.h - HEIGHT).max(1)).into(),
+            None => whole,
+        }
+    }
+
+    /// Tells the panel which windows show, in the order they opened. It draws
+    /// only when that changed.
+    pub fn list_windows(&mut self) {
+        let Some(panel) = &self.panel else { return };
+        let active = self.active().map(|framed| framed.bar.id());
+        let mut shown: Vec<_> = self.windows.iter().filter(|one| one.is_mapped).collect();
+        let before = panel.windows.get();
+        let place = |id| before.iter().position(|listed| listed.window.id() == id);
+        shown.sort_by_key(|framed| place(framed.bar.id()).unwrap_or(usize::MAX));
+        let is_same = |(listed, framed): (&Listed, &&Framed)| {
+            let is_active = Some(framed.bar.id()) == active;
+            listed.window.id() == framed.bar.id()
+                && listed.title == framed.title
+                && listed.is_active == is_active
+        };
+        if before.len() == shown.len() && before.iter().zip(&shown).all(is_same) {
+            return;
+        }
+        let listed = shown.into_iter().map(|framed| Listed {
+            window: framed.bar.handle(),
+            title: framed.title.clone(),
+            is_active: Some(framed.bar.id()) == active,
+        });
+        panel.windows.set(listed.collect());
+    }
+}
+
+/// A press on a window asks for its focus, which arrives as a request of its
+/// title bar.
+fn panel(windows: RwSignal<Vec<Listed>>, clock: impl Fn() -> String + 'static) -> impl IntoElement {
+    let time = RwSignal::new(clock());
+    follow_minutes(time.clone(), clock);
+    let listed = windows.clone();
+    let list = for_each(
+        move || listed.get(),
+        |listed| listed.window.id(),
+        move |listed| {
+            let id = listed.window.id();
+            let (titles, actives) = (windows.clone(), windows.clone());
+            let find = move |windows: &RwSignal<Vec<Listed>>| {
+                windows.get().into_iter().find(|one| one.window.id() == id)
+            };
+            entry(
+                move || find(&titles).map_or_else(String::new, |one| one.title),
+                move || find(&actives).is_some_and(|one| one.is_active),
+            )
+            .max_width(px(160.0))
+            .on_press(move || listed.window.focus())
+        },
+    );
+    row()
+        .background(ColorToken::SURFACE)
+        .align_items(Align::Center)
+        .padding(px(3.0))
+        .child(row().grow(1.0).min_width(px(0.0)).gap(px(4.0)).child(list))
+        .child(label(move || time.get()).padding(px(6.0)))
+}
+
+/// Sets the time once whenever a minute begins, so the compositor sleeps in
+/// between.
+fn follow_minutes(time: RwSignal<String>, clock: impl Fn() -> String + 'static) {
+    let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    let into_minute = since.map_or(0, |since| since.as_millis() % 60_000);
+    let rest = Duration::from_millis(60_000 - into_minute as u64);
+    let mut next = Some((time, clock));
+    timer::after(rest, move || {
+        if let Some((time, clock)) = next.take() {
+            time.set(clock());
+            follow_minutes(time, clock);
+        }
+    });
+}
+
+/// A button of one line, which looks pressed in while `is_chosen` is true.
+pub fn entry(
+    text: impl Fn() -> String + Clone + 'static,
+    is_chosen: impl Fn() -> bool + 'static,
+) -> Element<smudge::core::widget::Panel> {
+    smudge::prelude::panel()
+        .style_name("button")
+        .default_stylesheet(default_stylesheet())
+        .class_if("primary", is_chosen)
+        .activate_on_keys()
+        .role(Role::Button)
+        .accessible_label(text.clone())
+        .child(label(text).class("caption").max_lines(Some(1)))
+}

@@ -22,8 +22,10 @@ pub const RIGHT_BUTTON: u32 = 0x111;
 /// raises all follow from it.
 #[derive(Clone, PartialEq)]
 pub enum Target {
-    /// The window menu.
+    /// The window menu or the launcher.
     Menu(SurfaceId),
+    /// The panel.
+    Panel(SurfaceId),
     /// The title bar of a window.
     Bar(SurfaceId),
     /// An edge of the window with this title bar.
@@ -73,7 +75,7 @@ impl Target {
     /// The title bar of the window that this belongs to.
     fn window(&self) -> Option<SurfaceId> {
         match self {
-            Target::Menu(_) => None,
+            Target::Menu(_) | Target::Panel(_) => None,
             Target::Bar(bar) | Target::Edge(bar, _) | Target::Client(bar, ..) => Some(*bar),
         }
     }
@@ -81,7 +83,7 @@ impl Target {
     /// The surface of the app, if this is one.
     fn drawn(&self) -> Option<SurfaceId> {
         match self {
-            Target::Menu(drawn) | Target::Bar(drawn) => Some(*drawn),
+            Target::Menu(drawn) | Target::Panel(drawn) | Target::Bar(drawn) => Some(*drawn),
             Target::Edge(..) | Target::Client(..) => None,
         }
     }
@@ -194,6 +196,13 @@ impl Compositor {
         {
             return Some(Target::Menu(menu.drawn.id()));
         }
+        if let Some(panel) = &self.panel
+            && Rectangle::new(self.panel_place(), panel.drawn.size())
+                .to_f64()
+                .contains(location)
+        {
+            return Some(Target::Panel(panel.drawn.id()));
+        }
         let mut shown = self.windows.iter().rev().filter(|framed| framed.is_mapped);
         shown.find_map(|framed| {
             let bar = framed.bar.id();
@@ -258,7 +267,9 @@ impl Compositor {
             self.raise(bar);
         }
         match target {
-            Some(Target::Menu(drawn) | Target::Bar(drawn)) => Hold::Drawn(drawn, self.pointer),
+            Some(Target::Menu(drawn) | Target::Panel(drawn) | Target::Bar(drawn)) => {
+                Hold::Drawn(drawn, self.pointer)
+            }
             Some(Target::Client(bar, surface, place)) => Hold::Client(bar, surface, place),
             Some(Target::Edge(bar, pull)) if button == LEFT_BUTTON => {
                 let from = self.pointer;
@@ -354,8 +365,12 @@ impl Compositor {
     /// Returns where the pointer is on a title bar or the menu.
     fn place_on(&self, surface: SurfaceId) -> AppPoint {
         let menu = self.menu.as_ref().filter(|menu| menu.drawn.id() == surface);
+        let panel = self.panel.as_ref();
         let corner = match menu {
             Some(menu) => Some(menu.place),
+            None if panel.is_some_and(|panel| panel.drawn.id() == surface) => {
+                Some(self.panel_place())
+            }
             None => self.window(surface).map(|framed| framed.location),
         };
         let corner = corner.unwrap_or_default();

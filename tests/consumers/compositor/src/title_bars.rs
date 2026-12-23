@@ -58,7 +58,7 @@ impl TitleBars {
     /// Opens the title bar of a window. Its buttons arrive as requests of the
     /// bar's surface.
     pub fn open_bar(&mut self) -> Drawn {
-        self.open(title_bar)
+        self.open(|| ((), title_bar())).0
     }
 
     /// Opens the menu of `window`, which offers another size if `maximized`
@@ -69,24 +69,24 @@ impl TitleBars {
             true => item("Restore", commands::toggle_maximize),
             false => item("Maximize", commands::toggle_maximize),
         });
-        self.open(move || {
-            column()
-                .background(ColorToken::SURFACE)
-                .children(other_size)
-                .child(item("Close", move || window.send_close()))
-        })
+        let menu = self.open(move || {
+            let close = item("Close", move || window.send_close());
+            let items = column().background(ColorToken::SURFACE);
+            ((), items.children(other_size).child(close))
+        });
+        menu.0
     }
 
     /// Opens a field for another name of a window. The new one is in the cell
     /// once Enter asks to close the surface.
     pub fn open_field(&mut self, name: String) -> (Drawn, Rc<Cell<Option<String>>>) {
-        let chosen = Rc::new(Cell::new(None));
-        let choice = Rc::clone(&chosen);
-        let field = self.open(move || {
+        self.open(move || {
+            let chosen = Rc::new(Cell::new(None));
+            let choice = Rc::clone(&chosen);
             let name = RwSignal::new(name);
             let current = name.clone();
             let field = text_input(name).autofocus().width(px(180.0));
-            field.on_key_first(move |event| {
+            let field = field.on_key_first(move |event| {
                 if event.key != Key::Enter {
                     return Handled::No;
                 }
@@ -95,9 +95,9 @@ impl TitleBars {
                     commands::close();
                 }
                 Handled::Yes
-            })
-        });
-        (field, chosen)
+            });
+            (chosen, field)
+        })
     }
 
     /// Gives a surface the size that its content wants, and returns its area
@@ -110,16 +110,20 @@ impl TitleBars {
         area
     }
 
-    fn open<E: IntoElement + 'static>(&mut self, build: impl FnOnce() -> E + 'static) -> Drawn {
-        let opened = self
-            .app
-            .open_surface(WindowAttributes::new(), || ((), build()));
-        let (handle, ()) = opened.expect("an embedded app shows several surfaces");
-        Drawn {
+    /// Opens a surface, and returns what the host keeps of it beside what it
+    /// shows.
+    pub fn open<T: 'static, E: IntoElement + 'static>(
+        &mut self,
+        build: impl FnOnce() -> (T, E) + 'static,
+    ) -> (Drawn, T) {
+        let opened = self.app.open_surface(WindowAttributes::new(), build);
+        let (handle, kept) = opened.expect("an embedded app shows several surfaces");
+        let drawn = Drawn {
             handle,
             configured: ((0, 0), 0.0),
             buffer: MemoryRenderBuffer::new(Fourcc::Xrgb8888, (0, 0), 1, Transform::Normal, None),
-        }
+        };
+        (drawn, kept)
     }
 
     /// Gives a surface its size in logical pixels.
@@ -197,6 +201,11 @@ impl Drawn {
     /// The name of the surface.
     pub fn id(&self) -> SurfaceId {
         self.handle.id()
+    }
+
+    /// What another surface of the app asks for its focus with.
+    pub fn handle(&self) -> WindowHandle {
+        self.handle.clone()
     }
 
     /// The size of the surface in logical pixels.
