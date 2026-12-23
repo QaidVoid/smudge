@@ -424,7 +424,7 @@ impl Label {
                 scope_range(*range),
                 Some(layout.size().height),
                 self.direction,
-                layout.layout.is_rtl().then(|| layout.last_cut()).flatten(),
+                layout.last_cut(),
                 cx,
                 out,
             );

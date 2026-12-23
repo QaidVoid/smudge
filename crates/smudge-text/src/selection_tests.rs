@@ -3,26 +3,32 @@ use std::rc::Rc;
 use super::{Endpoint, Order, block_range, carried, join, ordered};
 
 #[test]
-fn revealing_a_caret_in_a_cut_rtl_label_uses_the_painted_edge() {
+fn revealing_a_caret_in_a_cut_label_uses_the_painted_edge() {
     use crate::a11y::{Hidden, text_runs};
     use crate::layout::{LinePlacement, TextLayout};
     use crate::{TextAlign, TextStyle, TextSystem};
     use smudge_core::geometry::Point;
-    use smudge_core::style::WritingDirection::{LeftToRight, RightToLeft};
+    use smudge_core::style::WritingDirection::{self, LeftToRight, RightToLeft};
 
     TextSystem::bundled_only().install();
     let style = TextStyle::default();
-    let text = "שלום\nעוד";
-    let placements = [LeftToRight, RightToLeft]
-        .into_iter()
-        .flat_map(|direction| {
+    let placements = |directions: &'static [WritingDirection]| {
+        directions.iter().flat_map(|&direction| {
             [TextAlign::Start, TextAlign::Center, TextAlign::End]
                 .map(|align| LinePlacement::new(120.0, align, direction))
-        });
-    let ways = placements
-        .clone()
-        .flat_map(|before| placements.clone().map(move |placement| (before, placement)));
-    for (before, placement) in ways {
+        })
+    };
+    let ways = [
+        ("שלום\nעוד", &[LeftToRight, RightToLeft][..]),
+        ("four\nmore", &[LeftToRight]),
+    ]
+    .into_iter()
+    .flat_map(|(text, directions)| {
+        placements(directions).flat_map(move |before| {
+            placements(directions).map(move |placement| (text, before, placement))
+        })
+    });
+    for (text, before, placement) in ways {
         let mut layout = TextLayout::new(text, &style, None);
         layout.truncate(text, Some(1), None, &style);
         layout.place_lines(None, before);
@@ -33,7 +39,8 @@ fn revealing_a_caret_in_a_cut_rtl_label_uses_the_painted_edge() {
             super::caret_in(&layout.layout, offset, upstream, shift, layout.last_cut())
         };
         let start = caret(0, false);
-        let inside = caret('ש'.len_utf8(), false);
+        let first = text.chars().next().expect("a letter");
+        let inside = caret(first.len_utf8(), false);
         let hidden = caret(text.len(), true);
         layout.place_lines(None, placement);
         let (_, cut) = layout.last_cut().expect("the first row is cut");
@@ -48,19 +55,44 @@ fn revealing_a_caret_in_a_cut_rtl_label_uses_the_painted_edge() {
             &[],
         );
         let visible = &runs[0];
-        assert!((start.x0 - visible.bounds.x1).abs() < 0.01);
+        let (first, last) = (visible.bounds.x0, visible.bounds.x1);
+        let (begin, end, step) = if layout.layout.is_rtl() {
+            (last, first, -visible.character_widths[0])
+        } else {
+            (first, last, visible.character_widths[0])
+        };
+        assert!((start.x0 - begin).abs() < 0.01);
         assert!(
             start.y0 < visible.bounds.y1,
             "the reading start is on the first row"
         );
 
-        let after_first_glyph = visible.bounds.x1 - visible.character_widths[0];
-        assert!((inside.x0 - after_first_glyph).abs() < 0.01);
-
-        assert!((hidden.x0 - visible.bounds.x0).abs() < 0.01);
+        assert!((inside.x0 - (begin + step)).abs() < 0.01);
+        assert!((hidden.x0 - end).abs() < 0.01);
         assert!(
             hidden.y1 <= visible.bounds.y1,
             "reveal stays on the visible row"
+        );
+    }
+}
+
+#[test]
+fn revealing_a_caret_in_the_hidden_end_of_a_row_stays_at_its_ellipsis() {
+    use crate::layout::{LinePlacement, TextLayout};
+    use crate::{TextStyle, TextSystem};
+
+    TextSystem::bundled_only().install();
+    let style = TextStyle::default();
+    for text in ["four five six", "שלום עולם עוד"] {
+        let mut layout = TextLayout::new(text, &style, None);
+        layout.truncate(text, Some(1), Some(60.0), &style);
+        let (_, cut) = layout.last_cut().expect("the row is cut");
+        let shift = super::moves(&layout.layout, LinePlacement::default())
+            .then_some(|row| layout.line_shift(row, LinePlacement::default()));
+        let caret = super::caret_in(&layout.layout, text.len(), true, shift, layout.last_cut());
+        assert!(
+            (caret.x0 - (cut.edge + cut.shift)).abs() < 0.01,
+            "{text}: {caret:?}"
         );
     }
 }

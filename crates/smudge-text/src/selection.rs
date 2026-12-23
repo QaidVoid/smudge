@@ -832,7 +832,7 @@ fn caret_in<B: Brush>(
     };
     let cursor = Cursor::from_byte_index(layout, offset, affinity);
     let rtl = layout.is_rtl();
-    let project = shift.is_some() || (rtl && cut.is_some());
+    let project = shift.is_some() || cut.is_some();
     let mut caret = caret_rect(layout, cursor, 1.0, rtl && (project || aligned_rtl(layout)));
     if !project {
         return caret;
@@ -840,7 +840,6 @@ fn caret_in<B: Brush>(
     let Some(row) = rtl_line_index(layout, cursor) else {
         return caret;
     };
-    let cut = cut.filter(|_| rtl);
     let visible = cut.map_or(row, |(last, _)| last.min(row));
     let Some(line) = layout.get(visible) else {
         return caret;
@@ -855,7 +854,11 @@ fn caret_in<B: Brush>(
             caret.y0 = metrics.block_min_coord;
             caret.y1 = metrics.block_max_coord;
         } else {
-            x = x.max(cut.edge);
+            x = if rtl {
+                x.max(cut.edge)
+            } else {
+                x.min(cut.edge)
+            };
         }
         if shift.is_none() {
             x += cut.shift;
@@ -1600,28 +1603,33 @@ pub(crate) fn selection_color(cx: &PaintCx<'_>) -> Color {
 /// content box, in the selection color the text inputs use.
 ///
 /// A truncated text keeps its hidden lines in the layout, so the rectangles
-/// are cut below `shown`, the height of the lines it shows. An RTL cut
-/// also clips and translates the highlight of its last line.
+/// are cut below `shown`, the height of the lines it shows. A `cut` ends the
+/// highlight of its last line at the ellipsis.
 pub(crate) fn paint_selected<B: Brush>(
     layout: &parley::Layout<B>,
     range: Range<usize>,
     shown: Option<f32>,
     direction: WritingDirection,
-    rtl_cut: Option<(usize, CutPlacement)>,
+    cut: Option<(usize, CutPlacement)>,
     cx: &PaintCx<'_>,
     out: &mut Vec<PaintOp>,
 ) {
     let color = selection_color(cx);
     let origin = cx.content.origin();
     let bottom = shown.map_or(f32::INFINITY, |shown| origin.y + shown);
+    let rtl = layout.is_rtl();
     let mut emit = |mut area: Rect, index| {
-        if let Some((line, cut)) = rtl_cut {
+        if let Some((line, cut)) = cut {
             if index > line {
                 return;
             }
             if index == line {
-                area.x0 = area.x0.max(cut.edge) + cut.shift;
-                area.x1 += cut.shift;
+                if rtl {
+                    area.x0 = area.x0.max(cut.edge) + cut.shift;
+                    area.x1 += cut.shift;
+                } else {
+                    area.x1 = area.x1.min(cut.edge);
+                }
             }
         }
         let rect = Rect::new(
@@ -1641,7 +1649,7 @@ pub(crate) fn paint_selected<B: Brush>(
     selection_rects(
         layout,
         range,
-        direction == WritingDirection::RightToLeft || rtl_cut.is_some(),
+        direction == WritingDirection::RightToLeft || (rtl && cut.is_some()),
         &mut emit,
     );
 }
@@ -1772,30 +1780,41 @@ fn box_hit<K>(key: K, layout: &RichLayout, at: Point) -> Option<Hit<K>> {
     })
 }
 
-/// Maps pointer hits in a cut RTL line back to the uncut text. The marker
-/// has no source bytes, so it resolves to the nearby visible cluster edge.
+/// Maps pointer hits in a cut line back to the uncut text. The marker has no
+/// source bytes, so it resolves to the nearby visible cluster edge.
 fn label_hit<K>(key: K, layout: &TextLayout, mut at: Point) -> Hit<K> {
     let source = &layout.layout;
-    if source.is_rtl()
-        && let Some((index, cut)) = layout.last_cut()
+    let rtl = source.is_rtl();
+    if let Some((index, cut)) = layout.last_cut()
         && let Some(line) = source.get(index)
         && at.y >= line.metrics().block_min_coord
     {
         at.y = at.y.min(line.metrics().block_max_coord - 0.01);
         at.x -= cut.shift;
-        if at.x <= cut.edge {
+        let hidden = if rtl {
+            at.x <= cut.edge
+        } else {
+            at.x >= cut.edge
+        };
+        if hidden {
             let mut x = line.metrics().offset;
-            let visible = line
+            let mut kept = line
                 .runs()
                 .flat_map(|run| run.visual_clusters())
-                .find(|cluster| {
+                .filter(|cluster| {
                     let start = x;
                     x += cluster.advance();
-                    start >= cut.edge - 0.01 && x > start && !cluster.is_hard_line_break()
+                    let kept = if rtl {
+                        start >= cut.edge - 0.01
+                    } else {
+                        x <= cut.edge + 0.01
+                    };
+                    kept && x > start && !cluster.is_hard_line_break()
                 });
+            let visible = if rtl { kept.next() } else { kept.last() };
             let cursor = visible.map_or_else(
                 || Cursor::from_byte_index(source, line.text_range().start, Affinity::Downstream),
-                |cluster| rtl_cluster_edge(source, cluster, false),
+                |cluster| rtl_cluster_edge(source, cluster, !rtl),
             );
             let offset = cursor.index();
             return Hit {

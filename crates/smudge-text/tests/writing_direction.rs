@@ -2610,6 +2610,85 @@ fn a_drag_beside_an_aligned_line_leaves_its_separator_out() {
 }
 
 #[test]
+fn a_selection_in_a_cut_line_ends_at_the_ellipsis() {
+    use smudge_text::{SelectableExt, selection_scope};
+
+    const TEXT: &str = "one two three\nfour five six seven eight\nnine";
+    for align in [TextAlign::Start, TextAlign::Center, TextAlign::End] {
+        let mut harness = surface(110.0, 80.0, move || {
+            panel().column().child(selection_scope(
+                || Rc::from([0u8]),
+                |_: &u8| String::from(TEXT),
+                move || {
+                    label(TEXT)
+                        .max_lines(Some(2))
+                        .text_align(align)
+                        .padding(px(PAD))
+                        .selectable(0u8)
+                },
+            ))
+        });
+        harness.settle();
+        let row = run(&node(&mut harness, Role::Label), "four").clone();
+        let kept = row.character_widths.iter().filter(|&&w| w > 0.0).count();
+        assert!(
+            (1..row.text.len()).contains(&kept),
+            "{align:?}: {kept} kept"
+        );
+        let edge = row.bounds.x1;
+        let y = center(row.bounds).y;
+        let from = Point {
+            x: row.bounds.x0 + 1.0,
+            y,
+        };
+        let below = row.bounds.y1 + 6.0;
+        let second = row.bounds.x0 + row.character_widths[0] + row.character_widths[1];
+        for (x, y, letters) in [
+            (edge + 5.0, y, kept),
+            (edge + 5.0, below, kept),
+            (second, below, 2),
+        ] {
+            let to = Point { x, y };
+            harness.button_down(from);
+            harness.move_to(to);
+            harness.button_up(to);
+            harness.settle();
+            let selection = node(&mut harness, Role::Label)
+                .text_selection
+                .expect("the drag selects");
+            let start = TEXT.find("four").expect("the second line");
+            assert_eq!(selection.anchor.byte, start, "{align:?}");
+            assert_eq!(selection.focus.byte, start + letters, "{align:?}: {to:?}");
+        }
+        harness.press_key_with(
+            Key::Character("a".into()),
+            Modifiers {
+                control: !cfg!(target_os = "macos"),
+                meta: cfg!(target_os = "macos"),
+                ..Modifiers::default()
+            },
+        );
+        harness.settle();
+        let list = &harness.app().frame().list;
+        let last = list
+            .items()
+            .iter()
+            .filter_map(|item| match item {
+                DisplayItem::Op(PaintOp::FillRect { rect, color, .. }) if color.a == 96 => {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .filter(|rect| rect.y1 > y)
+            .collect::<Vec<_>>();
+        assert_eq!(last.len(), 1, "{align:?}: only the kept row is highlighted");
+        near(last[0].x0, row.bounds.x0);
+        near(last[0].x1, edge);
+        harness.assert_matches_full_repaint();
+    }
+}
+
+#[test]
 fn a_field_takes_its_alignment_from_its_own_rule_and_not_from_the_container() {
     let mut harness = surface(200.0, 120.0, || {
         panel()
