@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use smudge::core::app::{App, AppConfig, RepaintMode};
 use smudge::core::paint::{DisplayItem, DisplayList, PaintOp, Shift};
+use smudge::core::stylesheet::Stylesheet;
 use smudge::core::timer;
 use smudge::prelude::*;
 use smudge_cpu::CpuRenderer;
@@ -85,7 +86,7 @@ pub(crate) fn run() -> Result<(), PlatformError> {
         .title("Pixels")
         .size(Size::new(320.0, 320.0))
         .clear_color(Color::WHITE);
-    smudge::prelude::run(window, || {
+    let build = || {
         let shown = RwSignal::new(Shown::Nothing);
         let drawn = RwSignal::new(Drawn::First);
         follow(shown.clone(), drawn.clone());
@@ -100,7 +101,18 @@ pub(crate) fn run() -> Result<(), PlatformError> {
             },
             move |shown| element(shown, &drawn),
         ))
-    })
+    };
+    run_with(window, build, dress)
+}
+
+/// Gives the window and the CPU renderer the same colors, whichever the person
+/// chose for the phone.
+fn dress(app: &mut App) {
+    app.set_color_scheme(Some(ColorScheme::Light));
+    app.add_stylesheet(Stylesheet::parse(
+        "check.css",
+        ":root { --accent: #0060d0; }",
+    ));
 }
 
 /// Looks for the files of the check again and again, and only rarely while a
@@ -271,6 +283,7 @@ fn reference(number: usize, surface: Surface, drawn: Drawn) -> (Vec<u8>, usize) 
         repaint: RepaintMode::Full,
     };
     let mut app = App::new(config, || page(number, surface, &RwSignal::new(drawn)));
+    dress(&mut app);
     let mut renderer = CpuRenderer::new(surface.width, surface.height);
     app.frame();
     let mut frame = app.frame();
