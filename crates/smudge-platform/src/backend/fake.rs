@@ -257,6 +257,10 @@ pub(crate) struct FakeLoop {
     posted: Receiver<PlatformEvent>,
     events: VecDeque<BackendEvent>,
     /// How long the next surface holds its first frame.
+    #[cfg_attr(
+        any(windows, target_os = "macos"),
+        expect(dead_code, reason = "no first frame waits there")
+    )]
     pub(crate) hold: Option<Duration>,
     /// Hears that the loop is about to sleep without an end.
     pub(crate) asleep: Option<Sender<()>>,
