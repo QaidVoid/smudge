@@ -17,7 +17,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
+import android.system.ErrnoException;
 import android.system.Os;
+import android.system.OsConstants;
 import android.util.Log;
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -167,6 +169,7 @@ public class Exports extends Instrumentation {
         }
     }
 
+    /** Looks at the rights of each private file. One can go away while this looks. */
     private void isPrivate() {
         String[] names = copies.list();
         holds(names != null && names.length > 0, "a copy is there before the screen opens");
@@ -177,8 +180,9 @@ public class Exports extends Instrumentation {
             try {
                 int mode = Os.stat(file.getPath()).st_mode & 0777;
                 holds((mode & 077) == 0, "the app's own rights: " + Integer.toOctalString(mode));
-            } catch (Exception error) {
-                holds(false, "a copy without rights: " + error);
+            } catch (ErrnoException error) {
+                boolean isGone = error.errno == OsConstants.ENOENT;
+                holds(isGone, "a copy without rights: " + error);
             }
         }
         holds(!blocks || new File(copies, "next-" + last).mkdir(), "a journal has its place");
