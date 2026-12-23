@@ -1,4 +1,4 @@
-use crate::geometry::{Color, Point};
+use crate::geometry::{Color, Point, Rect};
 
 use super::{Dash, LineCap, LineJoin, PATH_LIMIT, Path, PathPaint, Segment, Stroke};
 
@@ -129,6 +129,21 @@ fn a_line_or_curve_without_a_move_starts_where_a_renderer_would() {
 
     assert!(Path::new().close().segments().is_empty());
     assert!(!Path::new().close().is_drawable());
+}
+
+#[test]
+fn a_blur_reaches_three_deviations_further_and_needs_a_length() {
+    let line = Path::line(Point { x: 10.0, y: 10.0 }, Point { x: 50.0, y: 10.0 });
+    let bounds = |blur| {
+        let stroke = Stroke::new(4.0, Color::BLACK)
+            .with_join(LineJoin::Round)
+            .with_blur(blur);
+        PathPaint::stroked(line.clone(), stroke).bounds()
+    };
+    assert_eq!(bounds(10.0), Rect::new(-7.0, -7.0, 67.0, 27.0));
+    for wrong in [0.0, -4.0, f32::NAN, f32::INFINITY] {
+        assert_eq!(bounds(wrong), Rect::new(8.0, 8.0, 52.0, 12.0));
+    }
 }
 
 #[test]

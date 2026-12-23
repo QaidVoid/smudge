@@ -2,14 +2,16 @@
 //! damaged rectangles of each one.
 
 use smudge_core::app::FrameOutput;
-use smudge_core::geometry::{Color, PixelRect};
-use smudge_core::paint::{DisplayItem, Shift};
+use smudge_core::geometry::{Color, PixelRect, Point, Rect};
+use smudge_core::image::Image;
+use smudge_core::paint::{DisplayItem, PaintOp, Shift};
 use smudge_core::renderer::Renderer;
 use tiny_skia::Pixmap;
 
 use crate::draw::{
     Canvas, GlyphMasks, Layers, PathScratch, RasterPlan, Step, Surface, Walked, walk,
 };
+use crate::glows::Glows;
 use crate::glyph_cache::GlyphCache;
 #[cfg(not(target_family = "wasm"))]
 use crate::pixels::to_bgra;
@@ -97,6 +99,10 @@ pub struct CpuRenderer {
 pub(crate) struct Painter {
     /// The glyph masks that survive between frames.
     glyphs: GlyphCache,
+    /// The masks of blurred strokes that survive between frames.
+    glows: Glows,
+    /// The ones that the frame being repainted draws, in paint order.
+    shown: Vec<ShownGlow>,
     /// The display list's drawable operations and groups of the frame being
     /// repainted, with their buffers reused between frames.
     plan: RasterPlan,
@@ -108,6 +114,25 @@ pub(crate) struct Painter {
     /// Visible external image operations collected in paint order.
     #[cfg(not(target_family = "wasm"))]
     external_tail: Vec<crate::draw::PlannedOp>,
+}
+
+/// The mask of a blurred stroke that a frame draws.
+pub(crate) struct ShownGlow {
+    /// Where the operation lies in memory, which tells it from the others of its
+    /// display list.
+    op: usize,
+    /// The rectangle that the mask fills in the coordinates of the path.
+    pub(crate) rect: Rect,
+    pub(crate) mask: Image,
+}
+
+impl ShownGlow {
+    /// Returns the one of `op` among the ones of its display list.
+    pub(crate) fn of<'a>(op: &PaintOp, shown: &'a [ShownGlow]) -> Option<&'a ShownGlow> {
+        let place = std::ptr::from_ref(op).addr();
+        let found = shown.binary_search_by_key(&place, |glow| glow.op);
+        found.ok().map(|at| &shown[at])
+    }
 }
 
 /// Buffers that can be reused between paint regions and frames.
@@ -191,6 +216,8 @@ impl Painter {
     pub(crate) fn new() -> Painter {
         Painter {
             glyphs: GlyphCache::new(),
+            glows: Glows::default(),
+            shown: Vec::new(),
             plan: RasterPlan::new(),
             scratch: Scratch::new(),
             #[cfg(not(target_family = "wasm"))]
@@ -222,6 +249,55 @@ impl Painter {
             worker.settle();
         }
         threads
+    }
+
+    /// Finds or makes the masks of the blurred strokes that the damage shows.
+    fn prepare_glows(&mut self, frame: &FrameOutput<'_>, surface: Surface) {
+        self.shown.clear();
+        self.glows.begin();
+        let blurred = |item: &DisplayItem| match item {
+            DisplayItem::Op(PaintOp::Path(paint)) => paint
+                .stroke
+                .as_ref()
+                .is_some_and(|stroke| stroke.deviation().is_some()),
+            _ => false,
+        };
+        let items = frame.list.items();
+        if !items.iter().any(blurred) {
+            return;
+        }
+        let whole = PixelRect {
+            x: 0,
+            y: 0,
+            width: surface.width,
+            height: surface.height,
+        };
+        let [right, bottom] = [surface.width, surface.height].map(|side| side as f32);
+        walk(
+            |item| {
+                if let Walked::Op {
+                    op, area, offset, ..
+                } = item
+                    && let PaintOp::Path(paint) = op
+                    && (frame.damage.iter()).any(|damage| damage.intersect(area).is_some())
+                {
+                    let Point { x, y } = offset.point(Point::default());
+                    let (right, bottom) = (right / surface.scale, bottom / surface.scale);
+                    let around = Rect::new(-x, -y, right - x, bottom - y);
+                    let glow = self.glows.draw(paint, surface.scale, around);
+                    self.shown.extend(glow.map(|(rect, mask)| ShownGlow {
+                        op: std::ptr::from_ref(op).addr(),
+                        rect,
+                        mask,
+                    }));
+                }
+            },
+            &mut self.plan.clips,
+            &mut self.plan.offsets,
+            items,
+            surface,
+            whole,
+        );
     }
 
     /// Repaints the damage for [`Painter::paint`], leaving the layer
@@ -259,6 +335,7 @@ impl Painter {
             false
         };
         let items = frame.list.items();
+        self.prepare_glows(frame, surface);
         if !parallel
             && let [rect] = frame.damage
             && !items.iter().any(|item| {
@@ -277,6 +354,7 @@ impl Painter {
                 frame,
                 &mut self.glyphs,
                 &mut self.scratch.paths,
+                &self.shown,
             );
             paint_single(
                 &mut canvas,
@@ -306,6 +384,7 @@ impl Painter {
             frame,
             &mut self.glyphs,
             &mut self.scratch.paths,
+            &self.shown,
         );
         for &rect in frame.damage {
             paint_rect(
@@ -330,6 +409,7 @@ fn serial_canvas<'a>(
     frame: &FrameOutput<'a>,
     glyphs: &'a mut GlyphCache,
     paths: &'a mut PathScratch,
+    glows: &'a [ShownGlow],
 ) -> Canvas<'a> {
     Canvas {
         pixels,
@@ -341,6 +421,7 @@ fn serial_canvas<'a>(
         glyphs: GlyphMasks::Live(glyphs),
         externals: Some(frame.externals),
         paths,
+        glows,
     }
 }
 

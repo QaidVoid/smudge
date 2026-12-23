@@ -343,6 +343,23 @@ fn canvas_sample() {
 }
 
 #[test]
+fn a_glow_around_a_line() {
+    use smudge::core::path::LineJoin;
+
+    let line = Path::polyline([
+        Point { x: 20.0, y: 60.0 },
+        Point { x: 60.0, y: 20.0 },
+        Point { x: 100.0, y: 60.0 },
+    ]);
+    let chart = canvas(move |painter| {
+        let stroke = Stroke::new(3.0, Color::rgb(80, 150, 255)).with_join(LineJoin::Round);
+        painter.stroke(&line, stroke.clone().with_blur(12.0));
+        painter.stroke(&line, stroke);
+    })
+    .height(px(80.0));
+}
+
+#[test]
 fn animated_canvas() {
     use smudge::image::load_svg_bytes;
     use smudge::text::FontFamily as ShapingFamily;

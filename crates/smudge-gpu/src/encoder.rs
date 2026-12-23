@@ -16,6 +16,7 @@ use smudge_core::path::{
     FillRule, LineCap, LineJoin, Path, PathPaint, Segment, Stroke as PathStroke,
 };
 use smudge_core::style::Edges;
+use smudge_cpu::glows::Glows;
 
 use crate::color_cache::ColorCache;
 use crate::view::Views;
@@ -53,6 +54,8 @@ pub(crate) struct Encoder {
     colors: ColorCache,
     /// The images handed to vello.
     images: ImageCache,
+    /// The masks of blurred strokes, which are drawn as images.
+    glows: Glows,
     /// Scratch for the outline of a border ring or a path, reused across
     /// operations.
     ring: BezPath,
@@ -75,6 +78,7 @@ impl Encoder {
                 generation: 0,
                 max_side: max_texture_side.clamp(1, ATLAS_SIDE),
             },
+            glows: Glows::default(),
             ring: BezPath::new(),
             visibility: Visibility::default(),
             views: Views::default(),
@@ -127,6 +131,7 @@ impl Encoder {
         self.images
             .brushes
             .retain(|_, (_, stamp)| generation - *stamp <= 2);
+        self.glows.begin();
         self.fonts
             .retain(|_, (_, stamp)| generation - *stamp <= FONT_FRAMES);
         self.append(frame, width, height);
@@ -208,6 +213,8 @@ pub(crate) struct Visibility {
     scale: Affine,
     offset: Affine,
     offsets: Vec<Affine>,
+    /// The physical surface.
+    whole: KurboRect,
     visible: KurboRect,
     clips: Vec<KurboRect>,
 }
@@ -218,13 +225,25 @@ impl Visibility {
         self.scale = Affine::scale(f64::from(scale));
         self.offset = Affine::IDENTITY;
         self.offsets.clear();
-        self.visible = KurboRect::new(0.0, 0.0, f64::from(width), f64::from(height));
+        self.whole = KurboRect::new(0.0, 0.0, f64::from(width), f64::from(height));
+        self.visible = self.whole;
         self.clips.clear();
     }
 
     /// Maps the current offset scope's logical coordinates into physical pixels.
     fn transform(&self) -> Affine {
         self.scale * self.offset
+    }
+
+    /// Returns the surface in the coordinates of the current offset scope.
+    fn surface(&self) -> Rect {
+        let local = self.transform().inverse().transform_rect_bbox(self.whole);
+        Rect::new(
+            local.x0 as f32,
+            local.y0 as f32,
+            local.x1 as f32,
+            local.y1 as f32,
+        )
     }
 
     /// Clips the visible area to `rect` and returns the clip in local coordinates.
@@ -288,6 +307,7 @@ fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
         colors,
         ring,
         images,
+        glows,
         views,
         visibility,
     } = encoder;
@@ -431,7 +451,21 @@ fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
                 draw_brush(scene, transform, rect, radius, brush);
             }
         }
-        PaintOp::Path(ref paint) => draw_path(scene, ring, transform, paint),
+        PaintOp::Path(ref paint) => {
+            draw_path(scene, ring, transform, paint);
+            let scale = visibility.scale.as_coeffs()[0] as f32;
+            if let Some(stroke) = &paint.stroke
+                && visibility.shown(paint.bounds()).is_some()
+                && let Some((rect, mask)) = glows.draw(paint, scale, visibility.surface())
+                && let Some(drawn) = visibility.shown(rect)
+            {
+                let (width, height) = (f64::from(mask.width()), f64::from(mask.height()));
+                let brush = images.brush(&mask, width, height);
+                draw_tinted(scene, drawn.inflate(1.0, 1.0), stroke.color, |scene| {
+                    draw_brush(scene, transform, rect, Corners::ZERO, brush);
+                });
+            }
+        }
         // An operation added after this renderer draws nothing here.
         _ => {}
     }
@@ -495,7 +529,7 @@ fn draw_brush(
     }
 }
 
-/// Fills and strokes `paint`, the fill first.
+/// Fills and strokes `paint`, the fill first, but for a blurred stroke.
 fn draw_path(scene: &mut Scene, path: &mut BezPath, transform: Affine, paint: &PathPaint) {
     if !paint.path.is_drawable() {
         return;
@@ -509,7 +543,8 @@ fn draw_path(scene: &mut Scene, path: &mut BezPath, transform: Affine, paint: &P
         };
         scene.fill(rule, transform, peniko_color(color), None, path);
     }
-    if let Some(stroke) = paint.stroke.as_ref().filter(|stroke| stroke.draws()) {
+    let sharp = |stroke: &&PathStroke| stroke.draws() && stroke.deviation().is_none();
+    if let Some(stroke) = paint.stroke.as_ref().filter(sharp) {
         scene.stroke(
             &kurbo_stroke(stroke, &paint.path),
             transform,

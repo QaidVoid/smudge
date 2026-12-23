@@ -8,6 +8,7 @@ use std::sync::Arc;
 use smudge_core::app::FrameOutput;
 use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
 use smudge_core::paint::{DisplayList, ExternalTable, GlyphRun, PaintOp};
+use smudge_core::path::{Path, PathPaint, Stroke};
 use smudge_text::{TextLayout, TextStyle, TextSystem};
 
 use crate::CpuRenderer;
@@ -973,4 +974,47 @@ fn fresh_and_resized_surfaces_are_isolated_before_and_after_partial_damage() {
         assert!(next.encode_png().is_empty());
     }
     assert_eq!(existing.pixels(), &[255; 64]);
+}
+
+/// A list with a blurred line that crosses the surface in each of `rows`.
+fn glows(rows: impl Iterator<Item = u32>, length: f32) -> DisplayList {
+    let mut list = DisplayList::new();
+    for row in rows {
+        let y = 20.0 + 40.0 * row as f32;
+        let points = [(-9.0, y), (60.0, y + row as f32 * 0.1), (length, y)];
+        let line = Path::polyline(points.map(|(x, y)| Point { x, y }));
+        let stroke = Stroke::new(3.0, Color::rgb(200, 40, 40)).with_blur(6.0);
+        list.push_op(PaintOp::Path(Arc::new(PathPaint::stroked(line, stroke))));
+    }
+    list.finish();
+    list
+}
+
+#[test]
+fn only_glows_that_show_in_the_damage_have_a_mask() {
+    let list = glows(0..500, 150.0);
+    let mut renderer = CpuRenderer::new(200, 200);
+    let part = PixelRect {
+        x: 0,
+        y: 85,
+        width: 200,
+        height: 30,
+    };
+    render(&mut renderer, &list, &[part], 1.0);
+    assert_eq!(renderer.painter.shown.len(), 1);
+    render(&mut renderer, &list, &[surface(200)], 1.0);
+    assert_eq!(renderer.painter.shown.len(), 5);
+}
+
+#[test]
+fn damage_through_a_long_glow_matches_a_full_repaint() {
+    let list = glows(1..3, 90_000.0);
+    let mut full = CpuRenderer::new(120, 120);
+    render(&mut full, &list, &[surface(120)], 1.5);
+    let mut parts = CpuRenderer::new(120, 120);
+    for tile in tiles(120, 37) {
+        render(&mut parts, &list, &[tile], 1.5);
+    }
+    assert_eq!(first_difference(&full, &parts), None);
+    assert!(full.pixels().chunks(4).any(|pixel| pixel[1] < 200));
 }

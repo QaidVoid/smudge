@@ -1,11 +1,13 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use smudge_core::app::FrameOutput;
-use smudge_core::geometry::{Color, Corners, PixelRect, Rect};
+use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
 use smudge_core::image::Image;
 use smudge_core::paint::{DisplayList, External, ExternalTable, PaintOp};
+use smudge_core::path::{Path, PathPaint, Stroke};
 use smudge_cpu::CpuRenderer;
 
 use super::Pictures;
@@ -178,6 +180,57 @@ fn a_shadow_has_the_pixels_of_the_cpu_renderer() {
             let wanted = renderer.pixels().iter().skip(3).step_by(4);
             let apart = found.iter().zip(wanted).map(|(a, b)| a.abs_diff(*b)).max();
             assert!(apart <= Some(3), "{apart:?} for {rect:?}, {radius}, {blur}");
+        }
+    }
+}
+
+#[test]
+fn a_glow_at_the_end_of_the_layout_has_the_pixels_of_the_cpu_renderer() {
+    for scale in [1.0, 1.25, 2.625, 3.0] {
+        let [right, bottom] = [200.0, 160.0].map(|side: f32| (side / scale).round());
+        for past in [0.0, 4.0, 9.0] {
+            let stroke = || Stroke::new(3.0, Color::BLACK).with_blur(6.0);
+            let line = |x: f32, y: f32| {
+                let points = [(-40.0, -9.0), (-20.0, -25.0), (0.0, 0.0)];
+                let points = points.map(|(across, down)| Point {
+                    x: x + across,
+                    y: y + down,
+                });
+                PathPaint::stroked(Path::polyline(points), stroke())
+            };
+            let reach = line(0.0, 0.0).bounds();
+            let glow = line(right + past - reach.x1, bottom + past - reach.y1);
+            let mut list = DisplayList::new();
+            list.push_op(PaintOp::Path(Arc::new(glow)));
+            list.finish();
+            let externals = ExternalTable::default();
+            let frame = frame(&list, &externals, scale);
+            let mut encoder = Encoder::new();
+            encoder.encode(&frame, None, (200, 160));
+            let mut java = Java::default();
+            let (ints, floats) = java.fetch(&mut encoder);
+            assert_eq!(ints[0], wire::IMAGE);
+            let (width, height, _) = java.bitmaps[&ints[1]];
+            let corners = |[x0, y0, x1, y1]: [f32; 4]| [x0, y0, x1, y0, x0, y1, x1, y1];
+            let edges = [floats[0], floats[1], floats[2], floats[3]];
+            let whole = [0.0, 0.0, width as f32, height as f32];
+            let part = [corners(edges), corners(whole)].concat();
+            let found = stretch(&java, &[wire::STRETCH, ints[1], ints[2], 1], &part);
+            let mut renderer = CpuRenderer::new(200, 160);
+            renderer.render(&frame);
+            let wanted: Vec<u8> = renderer
+                .pixels()
+                .iter()
+                .skip(3)
+                .step_by(4)
+                .copied()
+                .collect();
+            assert!(wanted.iter().any(|alpha| *alpha > 60));
+            let apart = found.iter().zip(&wanted).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(
+                apart <= Some(3),
+                "{apart:?} at {scale}, {past} past the end"
+            );
         }
     }
 }

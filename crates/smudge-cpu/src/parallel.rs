@@ -6,7 +6,7 @@ use smudge_core::app::FrameOutput;
 use smudge_core::geometry::{Color, PixelRect};
 use smudge_core::paint::{DisplayItem, PaintOp};
 
-use super::{Format, Painter, Scratch, paint_rect, serial_canvas};
+use super::{Format, Painter, Scratch, ShownGlow, paint_rect, serial_canvas};
 use crate::draw::{Canvas, GlyphMasks, PlannedOp, RasterPlan, Step, Surface, warm_glyphs};
 use crate::glyph_cache::GlyphCache;
 
@@ -115,6 +115,7 @@ struct RasterJob<'a> {
     damage: &'a [PixelRect],
     clear: Color,
     glyphs: &'a GlyphCache,
+    glows: &'a [ShownGlow],
     finish: Format,
 }
 
@@ -131,6 +132,7 @@ impl RasterJob<'_> {
             glyphs: GlyphMasks::Resident(self.glyphs),
             externals: None,
             paths: &mut scratch.paths,
+            glows: self.glows,
         };
         for part in self.damage.iter().filter_map(|rect| rect.intersect(band)) {
             paint_rect(
@@ -174,6 +176,7 @@ impl Painter {
             damage: frame.damage,
             clear: frame.clear_color,
             glyphs: &self.glyphs,
+            glows: &self.shown,
             finish: if defer_finish { Format::Rgba } else { format },
         };
         let started = thread::scope(|scope| {
@@ -209,6 +212,7 @@ impl Painter {
                 frame,
                 &mut self.glyphs,
                 &mut self.scratch.paths,
+                &self.shown,
             );
             for &rect in frame.damage {
                 for op in &self.external_tail {

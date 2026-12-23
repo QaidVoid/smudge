@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use smudge_core::image::Image;
 use smudge_core::paint::{External, Shift};
-use smudge_core::path::{Path, PathPaint};
+use smudge_core::path::{Path, PathPaint, Stroke};
 
 use super::*;
 use crate::renderer::{Extent, Format, Painter};
@@ -227,10 +227,10 @@ fn offset_clips_glyphs_and_paths_in_nested_groups_match_across_bands() {
             y: 445.14,
         },
     ]);
-    list.push_op(PaintOp::Path(Arc::new(PathPaint::filled(
-        path,
-        Color::rgba(4, 100, 196, 210),
-    ))));
+    let glow = Stroke::new(9.0, Color::rgba(200, 90, 20, 220)).with_blur(17.0);
+    list.push_op(PaintOp::Path(Arc::new(
+        PathPaint::filled(path, Color::rgba(4, 100, 196, 210)).with_stroke(glow),
+    )));
     for y in [108.75, 236.75, 364.75] {
         let layout = TextLayout::new(
             "Ag",

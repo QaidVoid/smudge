@@ -254,6 +254,8 @@ The canvas draws fills, borders and clips itself. The other operations need some
 
 **Paths** are kept by content, counted from their first point. A path that only moves, scales, or changes its color or line width is the same path, and so is an equal one in another row. Java makes it once. The cache holds the paths of the last picture and no others.
 
+**Blurred lines** are images too. The module `glows` of `smudge-cpu` draws the line with four pixels for each deviation of its blur, blurs that, and keeps the mask while the path, its width and its blur stay the same. The CPU renderer and the GPU renderer stretch the same masks, so a glow looks the same everywhere. Android's own blur would need the outline of a new path as a mask in full size, which it fills on the CPU.
+
 **Clips.** The canvas clips each shape by itself. On a pixel that a clip covers in part, a shape below would shine through an opaque one above it. The encoder therefore looks for shapes that overlap on such an edge, and gives only these clips a layer, which draws the shapes together and clips the result.
 
 Android 10 clips without soft edges, so a pixel at the edge of a rounded clip would show as a whole or not at all. Java finds out once, by clipping a bitmap of one pixel. Where clips are hard, every clip with a soft edge becomes a layer, and its outside is erased from the layer at the end. Clips at whole pixels need none of this.

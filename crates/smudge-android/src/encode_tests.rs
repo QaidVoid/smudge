@@ -373,6 +373,49 @@ fn the_line_of_a_path_overlaps_its_fill_on_a_soft_clip_edge() {
 }
 
 #[test]
+fn a_blurred_line_is_one_small_picture_that_moves_and_changes_its_color() {
+    let mut encoder = Encoder::new();
+    let mut commands = |by: f32, color: Color| {
+        let path = Path::line(
+            Point {
+                x: 20.0 + by,
+                y: 30.0,
+            },
+            Point {
+                x: 70.0 + by,
+                y: 30.0,
+            },
+        );
+        let glow = PathPaint::stroked(path, Stroke::new(4.0, color).with_blur(16.0));
+        let list = list(|list| list.push_op(PaintOp::Path(Arc::new(glow))));
+        encode(&mut encoder, &list, CLEAR, 2.0);
+        let commands = encoder.ints()[wire::BITMAPS].get() as usize - wire::HEADER;
+        let (ints, floats) = streams(&encoder);
+        (ints[..commands].to_vec(), ints[commands..].to_vec(), floats)
+    };
+    let (drawn, brought, edges) = commands(0.0, RED);
+    assert_eq!(drawn[0], wire::IMAGE);
+    assert_eq!(drawn[2], RED_ARGB);
+    let [change, number, width, height] = brought[..4] else {
+        panic!("a bitmap comes with the picture");
+    };
+    assert_eq!((change, number), (wire::BITMAP, drawn[1]));
+    assert!(
+        width <= 60 && height <= 40,
+        "{width} by {height} for 220 by 100"
+    );
+    let (moved, brought, moved_edges) = commands(3.0, Color::WHITE);
+    assert_eq!(
+        (moved[..2].to_vec(), &brought),
+        (drawn[..2].to_vec(), &vec![])
+    );
+    assert_eq!(moved[2], -1, "white");
+    for (place, by) in [(0, 6.0), (1, 0.0), (2, 6.0), (3, 0.0)] {
+        assert_eq!(moved_edges[place], edges[place] + by, "edge {place}");
+    }
+}
+
+#[test]
 fn a_soft_clip_sees_through_the_clips_inside_and_takes_a_group_as_one_shape() {
     let picture = |group: bool| {
         let (ints, _) = drawn(1.0, |list| {

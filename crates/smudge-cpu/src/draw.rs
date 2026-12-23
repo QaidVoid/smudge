@@ -15,6 +15,7 @@ use smudge_core::path::{FillRule, LineCap, LineJoin, Path, PathPaint, Segment, S
 use smudge_core::style::Edges;
 
 use crate::glyph_cache::{GlyphCache, MAX_GLYPH_SIZE, MaskKey, Pixels};
+use crate::renderer::ShownGlow;
 
 /// The largest glyph position, in physical pixels from the surface origin,
 /// that is placed at all.
@@ -946,6 +947,8 @@ pub(crate) struct Canvas<'a> {
     pub(crate) externals: Option<&'a ExternalTable>,
     /// The pixels a path is rasterized into, shared across frames.
     pub(crate) paths: &'a mut PathScratch,
+    /// The masks of the frame's blurred strokes.
+    pub(crate) glows: &'a [ShownGlow],
 }
 
 impl Canvas<'_> {
@@ -1035,7 +1038,16 @@ impl Canvas<'_> {
                 ref image,
                 tint,
             } => self.draw_image(offset.rect(rect), radius, image, tint, area),
-            PaintOp::Path(ref paint) => self.draw_path(paint, area, offset),
+            PaintOp::Path(ref paint) => {
+                let glow = ShownGlow::of(op, self.glows);
+                if paint.fill.is_some() || glow.is_none() {
+                    self.draw_path(paint, area, offset);
+                }
+                if let Some(ShownGlow { rect, mask, .. }) = glow {
+                    let color = paint.stroke.as_ref().map(|stroke| stroke.color);
+                    self.draw_image(offset.rect(*rect), Corners::ZERO, mask, color, area);
+                }
+            }
             PaintOp::External { rect, radius, id } => {
                 if let Some(image) = self
                     .externals
@@ -1087,7 +1099,8 @@ impl Canvas<'_> {
         );
     }
 
-    /// Draws `paint`, moved by the logical `offset`, into `area`.
+    /// Draws `paint` without a blurred stroke, moved by the logical `offset`,
+    /// into `area`.
     ///
     /// The path is rasterized with tiny-skia into a scratch buffer that
     /// covers the paint's bounds on the surface, and the part of it inside
@@ -1134,7 +1147,8 @@ impl Canvas<'_> {
             };
             pixmap.fill_path(&path, &skia_paint(color), rule, transform, None);
         }
-        if let Some(stroke) = paint.stroke.as_ref().filter(|stroke| stroke.draws()) {
+        let sharp = |stroke: &&Stroke| stroke.draws() && stroke.deviation().is_none();
+        if let Some(stroke) = paint.stroke.as_ref().filter(sharp) {
             pixmap.stroke_path(
                 &path,
                 &skia_paint(stroke.color),
@@ -1428,8 +1442,8 @@ impl Canvas<'_> {
     }
 
     /// Returns a canvas that draws into `pixels`, which cover `rect` of the
-    /// same surface, with this canvas's glyphs, external content and path
-    /// scratch.
+    /// same surface, with this canvas's glyphs, external content, path
+    /// scratch and glows.
     fn over<'b>(&'b mut self, pixels: &'b mut [u8], rect: PixelRect) -> Canvas<'b> {
         Canvas {
             pixels,
@@ -1441,6 +1455,7 @@ impl Canvas<'_> {
             glyphs: self.glyphs.reborrow(),
             externals: self.externals,
             paths: self.paths,
+            glows: self.glows,
         }
     }
 }
@@ -1902,7 +1917,7 @@ fn premultiply(channel: u8, alpha: u32) -> u8 {
 }
 /// Builds a tiny-skia path from `path`, or `None` when it has no segment
 /// tiny-skia can draw.
-fn skia_path(path: &Path) -> Option<tiny_skia::Path> {
+pub(crate) fn skia_path(path: &Path) -> Option<tiny_skia::Path> {
     let mut builder = tiny_skia::PathBuilder::new();
     for segment in path.segments() {
         match *segment {
@@ -1921,7 +1936,7 @@ fn skia_path(path: &Path) -> Option<tiny_skia::Path> {
 }
 
 /// Builds an antialiased tiny-skia paint of `color`.
-fn skia_paint(color: Color) -> tiny_skia::Paint<'static> {
+pub(crate) fn skia_paint(color: Color) -> tiny_skia::Paint<'static> {
     let mut paint = tiny_skia::Paint::default();
     paint.set_color_rgba8(color.r, color.g, color.b, color.a);
     paint.anti_alias = true;
@@ -1929,7 +1944,7 @@ fn skia_paint(color: Color) -> tiny_skia::Paint<'static> {
 }
 
 /// Builds the tiny-skia stroke `stroke` describes.
-fn skia_stroke(stroke: &Stroke, path: &Path) -> tiny_skia::Stroke {
+pub(crate) fn skia_stroke(stroke: &Stroke, path: &Path) -> tiny_skia::Stroke {
     tiny_skia::Stroke {
         width: stroke.width,
         miter_limit: stroke.effective_miter_limit(),

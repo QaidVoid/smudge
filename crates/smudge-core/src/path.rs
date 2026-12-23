@@ -3,8 +3,8 @@
 //! A [`Path`] is a list of segments in logical pixels: moves, lines,
 //! quadratic and cubic curves, and closes, with arcs, circles and ellipses
 //! built from cubic curves. A [`PathPaint`] says how to draw one: a fill
-//! color and its [`FillRule`], a [`Stroke`] with its width, joins, caps and
-//! dash, or both, the fill first. [`PaintOp::Path`](crate::paint::PaintOp::Path)
+//! color and its [`FillRule`], a [`Stroke`] with its width, joins, caps,
+//! dash and blur, or both, the fill first. [`PaintOp::Path`](crate::paint::PaintOp::Path)
 //! carries it to the renderers, which draw it the same way to within the
 //! antialiasing of each.
 //!
@@ -486,6 +486,10 @@ pub struct Stroke {
     pub miter_limit: f32,
     /// The dash pattern, or `None` for a solid line.
     pub dash: Option<Dash>,
+    /// The blur radius in logical pixels, twice the Gaussian standard
+    /// deviation, as for a shadow. A radius that is not finite and positive
+    /// draws the line without blur.
+    pub blur: f32,
 }
 
 impl Stroke {
@@ -499,6 +503,7 @@ impl Stroke {
             cap: LineCap::Butt,
             miter_limit: 4.0,
             dash: None,
+            blur: 0.0,
         }
     }
 
@@ -527,6 +532,38 @@ impl Stroke {
         self
     }
 
+    /// Returns the stroke blurred by `blur` logical pixels, for a glow.
+    ///
+    /// The renderers draw the line into a small mask, blur that and stretch
+    /// it. The blur decides how fine the mask is, so a wide one costs less than
+    /// a narrow one, and very little beside what it covers. The renderers keep
+    /// the mask while the path, its width and its blur stay the same, also
+    /// where it moves or changes its color. A path that changes in every frame
+    /// needs a new mask in every frame, whose cost grows with its area. A line
+    /// that grows is cheaper with a glow around its last piece alone.
+    ///
+    /// ```
+    /// use smudge_core::geometry::{Color, Point};
+    /// use smudge_core::path::{LineJoin, Path, PathPaint, Stroke};
+    ///
+    /// let line = Path::line(Point { x: 20.0, y: 20.0 }, Point { x: 90.0, y: 20.0 });
+    /// let glow = Stroke::new(4.0, Color::rgb(80, 150, 255))
+    ///     .with_join(LineJoin::Round)
+    ///     .with_blur(8.0);
+    /// assert_eq!(PathPaint::stroked(line, glow).bounds().y1, 20.0 + 2.0 + 12.0);
+    /// ```
+    pub fn with_blur(mut self, blur: f32) -> Stroke {
+        self.blur = blur;
+        self
+    }
+
+    /// Returns the standard deviation of the blur in logical pixels, or `None`
+    /// for a line without blur.
+    pub fn deviation(&self) -> Option<f32> {
+        let blurs = self.blur.is_finite() && self.blur > 0.0 && self.blur <= PATH_LIMIT;
+        blurs.then_some(self.blur / 2.0)
+    }
+
     /// Returns whether the stroke draws anything.
     pub fn draws(&self) -> bool {
         self.width.is_finite() && self.width > 0.0 && self.width <= PATH_LIMIT
@@ -545,7 +582,8 @@ impl Stroke {
     /// Returns how far past the path the stroke can reach, in logical
     /// pixels: half its width, times the miter limit for miter joins and the
     /// square root of two for square caps, whichever reaches further, and
-    /// at least half a pixel, which a hairline thinner than a pixel covers.
+    /// at least half a pixel, which a hairline thinner than a pixel covers. A
+    /// blur adds three deviations.
     fn reach(&self) -> f32 {
         let join = match self.join {
             LineJoin::Miter => self.effective_miter_limit(),
@@ -555,7 +593,7 @@ impl Stroke {
             LineCap::Square => std::f32::consts::SQRT_2,
             _ => 1.0,
         };
-        (self.width / 2.0 * join.max(cap)).max(0.5)
+        (self.width / 2.0 * join.max(cap)).max(0.5) + self.deviation().unwrap_or(0.0) * 3.0
     }
 }
 

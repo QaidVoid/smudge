@@ -80,6 +80,12 @@ const FAINT_PATH: Limit = Limit::Path {
     jagged: (500, 110),
 };
 
+/// Blurred lines.
+const GLOW: Limit = Limit::Path {
+    inside: 4,
+    jagged: (360, 185),
+};
+
 /// Shadows behind other shapes.
 const LIST: Limit = Limit::Shape {
     inside: 8,
@@ -591,6 +597,13 @@ fn paths(scale: f32) -> Vec<Cell> {
         one("path, line over fill", FAINT_PATH, |at| {
             let stroke = Stroke::new(4.0, Color::rgba(200, 30, 40, 128));
             PathPaint::filled(star(at), AMBER).with_stroke(stroke)
+        }),
+        one("path, blurred line", GLOW, |at| {
+            PathPaint::stroked(star(at), Stroke::new(3.0, BLUE).with_blur(4.0))
+        }),
+        one("path, wide blur over fill", GLOW, |at| {
+            let stroke = Stroke::new(8.0, Color::rgba(200, 30, 40, 200)).with_blur(20.0);
+            PathPaint::filled(blob(at), AMBER).with_stroke(stroke)
         }),
         cell("path, line over fill on a clip", SHAPE, move || {
             let ops = drawing(|rect| {

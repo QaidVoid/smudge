@@ -344,6 +344,7 @@ fn a_frame_without_layers_frees_the_buffers_of_earlier_ones() {
         glyphs: super::GlyphMasks::Live(&mut glyphs),
         externals: None,
         paths: &mut paths,
+        glows: &[],
     };
 
     layers.open(Some(FULL), 0.5);

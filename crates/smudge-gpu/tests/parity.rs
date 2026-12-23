@@ -279,6 +279,20 @@ const TOLERANCES: &[Tolerance] = &[
         over_eight: 0.017,
     },
     Tolerance {
+        scene: "glows",
+        scale: 1.0,
+        mean: 0.26,
+        max: 32,
+        over_eight: 0.005,
+    },
+    Tolerance {
+        scene: "glows",
+        scale: 2.0,
+        mean: 0.24,
+        max: 47,
+        over_eight: 0.0043,
+    },
+    Tolerance {
         scene: "colr emoji",
         scale: 1.0,
         mean: 1.8799,
@@ -2321,6 +2335,7 @@ fn scenes() -> &'static [Scene] {
         ("colr sweep", colr_sweep),
         ("cbdt emoji", cbdt_emoji),
         ("paths", paths),
+        ("glows", glows),
     ]
 }
 
@@ -2378,6 +2393,38 @@ fn paths() -> Element<Panel> {
                 point(194.0, 142.0),
             );
         painter.stroke(&curve, Stroke::new(3.0, Color::rgb(30, 110, 200)));
+    });
+    panel().child(at(0.0, 0.0, 200.0, 150.0).child(canvas.width(px(200.0)).height(px(150.0))))
+}
+
+/// A canvas with lines and rings under blurs from a pixel to a wide one.
+fn glows() -> Element<Panel> {
+    use smudge_core::geometry::Point;
+    use smudge_core::path::{LineCap, LineJoin, Path, PathPaint, Stroke};
+
+    let canvas = smudge_widgets::canvas(move |painter| {
+        let point = |x: f32, y: f32| Point { x, y };
+        for (index, blur) in [2.0, 5.0, 12.0, 30.0].into_iter().enumerate() {
+            let x = 50.0 * index as f32;
+            let beat = [
+                (8.0, 40.0),
+                (18.0, 40.0),
+                (24.0, 12.0),
+                (30.0, 60.0),
+                (42.0, 40.0),
+            ];
+            let glow = Stroke::new(4.0, Color::rgb(40, 110, 230))
+                .with_join(LineJoin::Round)
+                .with_cap(LineCap::Round)
+                .with_blur(blur);
+            painter.stroke(
+                &Path::polyline(beat.map(|(across, y)| point(x + across, y))),
+                glow,
+            );
+            let circle = Path::circle(point(x + 25.0, 105.0), 13.0);
+            let ring = Stroke::new(5.0, Color::rgba(220, 70, 40, 200)).with_blur(blur);
+            painter.draw(PathPaint::filled(circle, Color::rgb(250, 210, 90)).with_stroke(ring));
+        }
     });
     panel().child(at(0.0, 0.0, 200.0, 150.0).child(canvas.width(px(200.0)).height(px(150.0))))
 }

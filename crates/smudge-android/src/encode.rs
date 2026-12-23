@@ -12,9 +12,10 @@ use smudge_core::app::FrameOutput;
 use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
 use smudge_core::image::Image;
 use smudge_core::paint::{DisplayItem, ExternalTable, GlyphRun, PaintOp, Shift};
-use smudge_core::path::{LineCap, LineJoin, PathPaint};
+use smudge_core::path::{LineCap, LineJoin, PathPaint, Stroke};
 use smudge_core::style::Edges;
 use smudge_core::tree::WidgetId;
+use smudge_cpu::glows::{self, Glows};
 use smudge_cpu::shadows::{REACH, ShadowKey};
 
 use crate::atlas::{self, Atlas, Quad};
@@ -74,6 +75,8 @@ pub(crate) struct Encoder {
     /// Reachable for its tests, which give it a smaller limit.
     pub(crate) pictures: Pictures,
     paths: Paths,
+    /// The masks of blurred strokes, which are drawn as pictures.
+    glows: Glows,
     /// The glyphs that wait to be written, because more of them can come
     /// from the same bitmaps.
     quads: Vec<Quad>,
@@ -276,6 +279,7 @@ impl Encoder {
             atlas: Atlas::new(atlas::LIMIT),
             pictures: Pictures::new(pictures::LIMIT),
             paths: Paths::default(),
+            glows: Glows::default(),
             quads: Vec::new(),
             waiting: PixelRect::default(),
             places: Vec::new(),
@@ -347,6 +351,7 @@ impl Encoder {
         self.shown = (size, frame.scale);
         self.pictures.begin(&mut self.bitmaps);
         self.paths.begin();
+        self.glows.begin();
         self.list(frame);
         if let Some(overlay) = overlay {
             self.list(overlay);
@@ -672,7 +677,7 @@ impl Encoder {
 
     /// Returns whether an operation looks the same wherever it is drawn. A
     /// shadow whose mask is too large to stretch has one only for the pixels
-    /// that show.
+    /// that show, and so has the blurred stroke of a long path.
     fn keepable(&self, op: &PaintOp) -> bool {
         match *op {
             PaintOp::External { .. } => false,
@@ -684,8 +689,17 @@ impl Encoder {
                 let radius = radius.min(width / 2.0).min(height / 2.0).max(0.0);
                 ShadowKey::new(width / unit, height / unit, radius / unit).is_some()
             }
+            PaintOp::Path(ref paint) => glows::is_whole(paint, self.scale),
             _ => true,
         }
+    }
+
+    /// Returns the surface in the coordinates of the current node.
+    fn around(&self) -> Rect {
+        let Point { x, y } = self.shift.point(Point::default());
+        let [right, bottom] = [self.surface.width, self.surface.height];
+        let [right, bottom] = [right, bottom].map(|side| side as f32 / self.scale);
+        Rect::new(-x, -y, right - x, bottom - y)
     }
 
     /// Returns the pixels that `area` of a part covers inside the innermost
@@ -1217,11 +1231,25 @@ impl Encoder {
     /// Writes an image stretched over `rect`, and returns whether it has
     /// anything to show. A tint colors its alpha.
     fn image(&mut self, rect: Rect, radius: Corners, image: &Image, tint: Option<Color>) -> bool {
-        let color = tint.unwrap_or(Color::WHITE);
-        let Some(edges) = self.edges(rect).filter(|_| color.a > 0) else {
+        let Some(edges) = self.edges(rect) else {
             return false;
         };
         let radii = self.radii(radius, edges);
+        self.picture(edges, radii, image, tint)
+    }
+
+    /// Does the same between `edges` in physical pixels.
+    fn picture(
+        &mut self,
+        edges: [f32; 4],
+        radii: [f32; 4],
+        image: &Image,
+        tint: Option<Color>,
+    ) -> bool {
+        let color = tint.unwrap_or(Color::WHITE);
+        if color.a == 0 {
+            return false;
+        }
         let bitmap = self
             .pictures
             .image(&mut self.bitmaps, image, tint.is_some());
@@ -1250,6 +1278,30 @@ impl Encoder {
         {
             self.overlap(area);
         }
+        let blurs = stroke.is_some_and(|stroke| stroke.deviation().is_some());
+        let (glow, stroke) = if blurs {
+            (stroke, None)
+        } else {
+            (None, stroke)
+        };
+        let drew = fill.is_some() || stroke.is_some();
+        if drew {
+            self.outline(paint, fill, stroke);
+        }
+        if let Some(stroke) = glow
+            && let Some((rect, mask)) = self.glows.draw(paint, self.scale, self.around())
+        {
+            let rect = self.shift.rect(rect);
+            let edges = [rect.x0, rect.y0, rect.x1, rect.y1].map(|edge| edge * self.scale);
+            let color = Some(stroke.color);
+            return solid(edges).is_some_and(|edges| self.picture(edges, [0.0; 4], &mask, color))
+                || drew;
+        }
+        drew
+    }
+
+    /// Writes the fill and the stroke of a free path without a blur.
+    fn outline(&mut self, paint: &Arc<PathPaint>, fill: Option<Color>, stroke: Option<&Stroke>) {
         let (number, start) = self.paths.number(paint);
         self.paths_used.push(number);
         let number = number as i32;
@@ -1276,7 +1328,6 @@ impl Encoder {
             self.floats
                 .put([stroke.width, stroke.effective_miter_limit()]);
         }
-        true
     }
 
     /// Writes a filled rectangle, and returns whether it has anything to show.

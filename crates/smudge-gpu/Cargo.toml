@@ -12,6 +12,7 @@ futures-executor = "0.3.34"
 png = { version = "0.18.1", default-features = false }
 skrifa = "0.49.0"
 smudge-core = { version = "0.6.0", path = "../smudge-core" }
+smudge-cpu = { version = "0.6.0", path = "../smudge-cpu" }
 vello = { version = "=0.12.0", default-features = false, features = ["wgpu"] }
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "vulkan", "metal", "dx12", "wgsl"] }
 
@@ -20,7 +21,6 @@ workspace = true
 
 [dev-dependencies]
 parley = { version = "0.13.0", default-features = false, features = ["std"] }
-smudge-cpu = { path = "../smudge-cpu" }
 smudge-test = { path = "../smudge-test" }
 smudge-text = { path = "../smudge-text" }
 smudge-widgets = { path = "../smudge-widgets" }

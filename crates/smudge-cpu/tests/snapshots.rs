@@ -849,6 +849,47 @@ fn path_scene() -> DisplayList {
     list
 }
 
+/// Blurred lines beside the same ones without a blur, over a filled shape.
+fn glow_scene() -> DisplayList {
+    use smudge_core::path::{LineCap, LineJoin, Path, PathPaint, Stroke};
+
+    let mut list = DisplayList::new();
+    let mut push = |paint: PathPaint| list.push_op(PaintOp::Path(Arc::new(paint)));
+    let point = |x: f32, y: f32| Point { x, y };
+    let blue = Color::rgb(40, 110, 230);
+    for (index, blur) in [0.0, 2.0, 6.0, 16.0].into_iter().enumerate() {
+        let x = 32.0 * index as f32;
+        let beat = [
+            (4.0, 24.0),
+            (12.0, 24.0),
+            (16.0, 8.0),
+            (20.0, 34.0),
+            (28.0, 24.0),
+        ];
+        let stroke = Stroke::new(3.0, blue)
+            .with_join(LineJoin::Round)
+            .with_cap(LineCap::Round)
+            .with_blur(blur);
+        let beat = Path::polyline(beat.map(|(across, y)| point(x + across, y)));
+        push(PathPaint::stroked(beat, stroke));
+        let circle = Path::circle(point(x + 16.0, 58.0), 7.0);
+        let ring = Stroke::new(3.0, Color::rgba(220, 70, 40, 200)).with_blur(blur);
+        push(PathPaint::filled(circle, Color::rgb(250, 210, 90)).with_stroke(ring));
+    }
+    list.finish();
+    list
+}
+
+#[test]
+fn glows_at_scale_one() {
+    assert_binary_snapshot!(".png", render_list(&glow_scene(), 128, 80, 1.0));
+}
+
+#[test]
+fn glows_at_scale_two() {
+    assert_binary_snapshot!(".png", render_list(&glow_scene(), 256, 160, 2.0));
+}
+
 #[test]
 fn paths_at_scale_one() {
     assert_binary_snapshot!(".png", render_list(&path_scene(), 128, 84, 1.0));
