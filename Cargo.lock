@@ -3247,6 +3247,7 @@ dependencies = [
  "smudge-platform",
  "smudge-test",
  "smudge-text",
+ "smudge-widgets",
 ]
 
 [[package]]

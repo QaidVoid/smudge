@@ -24,6 +24,7 @@ smudge-cpu = { path = "../smudge-cpu" }
 smudge-platform = { path = "../smudge-platform", default-features = false }
 smudge-test = { path = "../smudge-test" }
 smudge-text = { path = "../smudge-text" }
+smudge-widgets = { path = "../smudge-widgets" }
 
 [package.metadata.docs.rs]
 default-target = "aarch64-linux-android"
