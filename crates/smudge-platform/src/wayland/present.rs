@@ -2,7 +2,6 @@
 
 use std::io;
 use std::num::NonZeroU32;
-use std::os::fd::AsFd;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -211,24 +210,10 @@ impl ShmPresenter {
         if self.slots.len() == MAX_BUFFERS {
             return Ok(None);
         }
-        let (width, height) = self.size;
-        let memory = OutgoingBuffer::new(width, height)?;
+        let memory = OutgoingBuffer::new(self.size.0, self.size.1)?;
         let released = Arc::new(AtomicBool::new(false));
         let shell = &self.shown.shell;
-        let pool = shell
-            .shm
-            .create_pool(memory.as_fd(), memory.size(), &shell.queue, ());
-        // The size of the memory fits, and so does each side of it.
-        let buffer = pool.create_buffer(
-            0,
-            width as i32,
-            height as i32,
-            width as i32 * 4,
-            Format::Xrgb8888,
-            &shell.queue,
-            Arc::clone(&released),
-        );
-        pool.destroy();
+        let buffer = shell.buffer(&memory, self.size, Format::Xrgb8888, Arc::clone(&released));
         self.slots.push(Slot {
             memory,
             buffer,

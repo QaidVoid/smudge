@@ -3388,6 +3388,7 @@ dependencies = [
  "web-time",
  "windows-sys 0.61.2",
  "winit",
+ "xcursor",
 ]
 
 [[package]]

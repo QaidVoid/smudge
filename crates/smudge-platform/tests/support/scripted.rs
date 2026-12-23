@@ -78,6 +78,8 @@ pub(crate) struct Offer {
     pub(crate) layers: bool,
     /// Whether it scales by fractions, for which it stretches buffers.
     pub(crate) fractions: bool,
+    /// Whether it knows cursors by name.
+    pub(crate) shapes: bool,
     /// The version of the surfaces. From 6 on they have whole scales of their own.
     pub(crate) surfaces: u32,
     /// The version of the seat, whose mouse is there from the start.
@@ -132,6 +134,32 @@ impl Scripted {
         let mut command = private(program, &self.dir);
         command.env("WAYLAND_DISPLAY", SOCKET);
         command
+    }
+
+    /// Writes the cursor `name` of the theme "test" with a square picture and a
+    /// tip for each of `sizes`, and returns the directory of the theme.
+    pub(crate) fn write_cursor(&self, name: &str, sizes: &[(u32, u32)]) -> PathBuf {
+        const IMAGE: u32 = 0xfffd_0002;
+        let (mut index, mut images) = (Vec::new(), Vec::new());
+        for (size, tip) in sizes {
+            let at = 16 + 12 * sizes.len() + 4 * images.len();
+            index.extend([IMAGE, *size, at as u32]);
+            images.extend([36, IMAGE, *size, 1, *size, *size, *tip, *tip, 0]);
+            images.extend(vec![0xffff_0000; (size * size) as usize]);
+        }
+        let head = [
+            u32::from_le_bytes(*b"Xcur"),
+            16,
+            0x1_0000,
+            sizes.len() as u32,
+        ];
+        let words = head.into_iter().chain(index).chain(images);
+        let bytes: Vec<u8> = words.flat_map(u32::to_le_bytes).collect();
+        let themes = self.dir.join("icons");
+        let cursors = themes.join("test/cursors");
+        std::fs::create_dir_all(&cursors).expect("the directory is writable");
+        std::fs::write(cursors.join(name), bytes).expect("the directory is writable");
+        themes
     }
 
     /// Runs `task` with the state of the compositor.
@@ -297,7 +325,9 @@ impl Desk {
         display.create_global::<Desk, WlShm, ()>(1, ());
         display.create_global::<Desk, ZxdgOutputManagerV1, ()>(3, ());
         display.create_global::<Desk, WlSeat, ()>(offer.seat, ());
-        display.create_global::<Desk, WpCursorShapeManagerV1, ()>(1, ());
+        if offer.shapes {
+            display.create_global::<Desk, WpCursorShapeManagerV1, ()>(1, ());
+        }
         if offer.layers {
             display.create_global::<Desk, ZwlrLayerShellV1, ()>(4, ());
         }
@@ -701,8 +731,21 @@ requests!(WlSeat, (), wl_seat, |desk, _, request, _, init| {
     }
 });
 requests!(WlPointer, (), wl_pointer, |desk, _, request, _, _| {
-    if let wl_pointer::Request::SetCursor { serial, .. } = request {
-        desk.cursors.push(format!("nothing {serial}"));
+    if let wl_pointer::Request::SetCursor {
+        serial,
+        surface,
+        hotspot_x,
+        hotspot_y,
+    } = request
+    {
+        let said = surface.map(|surface| {
+            let picture = desk.surface(&surface).picture.as_ref();
+            let picture = picture.expect("a cursor with a picture");
+            let (width, scale) = (picture.size.0, picture.scale);
+            format!("{width} pixels at scale {scale}, tip {hotspot_x} {hotspot_y}")
+        });
+        let said = said.unwrap_or_else(|| String::from("nothing"));
+        desk.cursors.push(format!("{said} {serial}"));
     }
 });
 requests!(

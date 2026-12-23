@@ -5,11 +5,13 @@ use smudge_core::input::{InputEvent, Pointer, PointerButton};
 use smudge_core::window::{Cursor, ResizeEdge};
 use wayland_client::protocol::wl_pointer::{self, Axis, ButtonState, WlPointer};
 use wayland_client::protocol::wl_seat::{self, Capability, WlSeat};
+use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
     self, Shape, WpCursorShapeDeviceV1,
 };
 
+use super::window::Shown;
 use super::{Shell, State};
 
 /// The newest version of a seat that this module knows.
@@ -43,6 +45,8 @@ struct Mouse {
     pointer: WlPointer,
     /// What shows a cursor by its name, from a compositor that can.
     shapes: Option<WpCursorShapeDeviceV1>,
+    /// What shows a picture of the cursor otherwise.
+    picture: Option<WlSurface>,
     /// The window under it.
     over: Option<u64>,
     /// The serial of the event that put it there.
@@ -57,6 +61,9 @@ impl Drop for Mouse {
     fn drop(&mut self) {
         if let Some(shapes) = &self.shapes {
             shapes.destroy();
+        }
+        if let Some(picture) = &self.picture {
+            picture.destroy();
         }
         if self.pointer.version() >= wl_pointer::REQ_RELEASE_SINCE {
             self.pointer.release();
@@ -115,11 +122,12 @@ impl Seats {
         }
     }
 
-    /// Shows `cursor` for every pointer over the window called `key`, or none.
-    pub(super) fn show_cursor(&self, key: u64, cursor: Option<Cursor>) {
-        let mice = self.seats.iter().filter_map(|seat| seat.mouse.as_ref());
+    /// Shows the cursor of `window`, whose name is `key`, for every pointer over
+    /// it.
+    pub(super) fn show_cursor(&mut self, key: u64, window: &Shown) {
+        let mice = self.seats.iter_mut().filter_map(|seat| seat.mouse.as_mut());
         for mouse in mice.filter(|mouse| mouse.over == Some(key)) {
-            mouse.show(cursor);
+            mouse.show(window);
         }
     }
 
@@ -161,16 +169,37 @@ impl Seats {
 }
 
 impl Mouse {
-    /// Shows `cursor`, or none. A compositor that knows no names keeps showing
-    /// its own.
-    fn show(&self, cursor: Option<Cursor>) {
-        let Some(shapes) = &self.shapes else {
+    /// Shows the cursor of `window`, or none if it hides. Without
+    /// names and without a theme the compositor decides what shows, and nothing
+    /// hides, because no picture could bring the cursor back.
+    fn show(&mut self, window: &Shown) {
+        let shell = &*window.shell;
+        let cursor = window.cursor();
+        if let Some(shapes) = &self.shapes {
+            return match cursor {
+                Some(cursor) => shapes.set_shape(self.entered, shape(cursor)),
+                None => self.pointer.set_cursor(self.entered, None, 0, 0),
+            };
+        }
+        let mut theme = shell.theme.borrow_mut();
+        let picture = theme.picture(shell, cursor.unwrap_or_default(), window.cursor_scale());
+        let Some(picture) = picture else {
             return;
         };
-        match cursor {
-            Some(cursor) => shapes.set_shape(self.entered, shape(cursor)),
-            None => self.pointer.set_cursor(self.entered, None, 0, 0),
+        if cursor.is_none() {
+            return self.pointer.set_cursor(self.entered, None, 0, 0);
         }
+        let surface = self
+            .picture
+            .get_or_insert_with(|| shell.compositor.create_surface(&shell.queue, 0));
+        let tip = |pixel: u32| (pixel / picture.scale) as i32;
+        let (width, height) = (picture.size.0 as i32, picture.size.1 as i32);
+        surface.set_buffer_scale(picture.scale as i32);
+        surface.attach(Some(&picture.buffer), 0, 0);
+        surface.damage_buffer(0, 0, width, height);
+        surface.commit();
+        let (x, y) = (tip(picture.tip.0), tip(picture.tip.1));
+        self.pointer.set_cursor(self.entered, Some(surface), x, y);
     }
 }
 
@@ -258,6 +287,7 @@ impl Dispatch<WlSeat, u32> for State {
             let shapes = state.0.shapes.as_ref();
             seat.mouse = Some(Mouse {
                 shapes: shapes.map(|all| all.get_pointer(&pointer, queue, ())),
+                picture: None,
                 pointer,
                 over: None,
                 entered: 0,
@@ -296,7 +326,7 @@ impl Dispatch<WlPointer, u32> for State {
                 mouse.entered = serial;
                 mouse.position = point(surface_x, surface_y);
                 if let Some(window) = mouse.over.and_then(|key| shell.window(key)) {
-                    mouse.show(window.cursor());
+                    mouse.show(&window);
                 }
                 InputEvent::pointer_moved(mouse.position)
             }

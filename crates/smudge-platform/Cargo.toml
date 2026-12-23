@@ -35,7 +35,7 @@ default = ["window", "a11y"]
 # program draws needs none of it, and without it no window system is linked.
 # The web cannot do without it. It has no effect on Android, whose window
 # comes from another crate.
-window = ["dep:arboard", "dep:bytemuck", "dep:objc2-app-kit", "dep:raw-window-handle", "dep:rustix", "dep:softbuffer", "dep:wayland-client", "dep:wayland-protocols", "dep:wayland-protocols-wlr", "dep:windows-sys", "dep:winit"]
+window = ["dep:arboard", "dep:bytemuck", "dep:objc2-app-kit", "dep:raw-window-handle", "dep:rustix", "dep:softbuffer", "dep:wayland-client", "dep:wayland-protocols", "dep:wayland-protocols-wlr", "dep:windows-sys", "dep:winit", "dep:xcursor"]
 # The GPU renderer and its wgpu presentation path. futures-executor blocks on
 # wgpu's adapter and device requests, which are immediately ready on native.
 # It presents to the windows of this crate, so it implies `window`.
@@ -75,6 +75,7 @@ rustix = { version = "1.1.5", default-features = false, features = ["event", "fs
 wayland-client = { version = "0.31.15", default-features = false, features = ["system"], optional = true }
 wayland-protocols = { version = "0.32.13", default-features = false, features = ["client", "staging", "unstable"], optional = true }
 wayland-protocols-wlr = { version = "0.3.12", default-features = false, features = ["client"], optional = true }
+xcursor = { version = "0.3.11", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 bytemuck = { version = "1.25.2", default-features = false, optional = true }

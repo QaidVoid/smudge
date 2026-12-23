@@ -376,6 +376,7 @@ impl Shown {
     fn rescale(&self, scale: u32) {
         if scale > 0 && self.scale.replace(scale) != scale {
             self.rescaled.set(true);
+            self.change_cursor();
         }
     }
 
@@ -398,11 +399,16 @@ impl Shown {
         self.cursor_visible.get().then(|| self.cursor.get())
     }
 
+    /// Returns how many pixels of a cursor make a logical one.
+    pub(super) fn cursor_scale(&self) -> u32 {
+        self.scale.get().div_ceil(SCALE_STEPS)
+    }
+
     /// Shows another cursor to every pointer that is over the window.
     fn change_cursor(&self) {
         if let Some(objects) = self.objects.borrow().as_ref() {
-            let seats = self.shell.seats.borrow();
-            seats.show_cursor(objects.key, self.cursor());
+            let mut seats = self.shell.seats.borrow_mut();
+            seats.show_cursor(objects.key, self);
         }
     }
 

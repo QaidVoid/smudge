@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::io::BufRead;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::thread;
@@ -139,6 +139,10 @@ pub(crate) const CHECKS: &[(&str, Check)] = &[
         the_cursor_is_the_one_of_the_widget_below_it,
     ),
     (
+        "the_cursor_theme_helps_out_where_cursors_have_no_names",
+        the_cursor_theme_helps_out_where_cursors_have_no_names,
+    ),
+    (
         "an_ordinary_window_beside_a_strip_is_refused",
         an_ordinary_window_beside_a_strip_is_refused,
     ),
@@ -157,6 +161,7 @@ fn offer(screens: &[Screen]) -> Offer {
         screens: screens.to_vec(),
         layers: true,
         fractions: true,
+        shapes: true,
         surfaces: 5,
         seat: 9,
     }
@@ -683,9 +688,9 @@ fn a_wheel_scrolls_by_notches_and_a_touchpad_by_pixels() -> Result<(), String> {
     );
     assert!(client.finish());
 
-    for (seat, notches, way) in [(5, true, 80), (4, false, 30)] {
+    for (seat, notches, way) in [(7, true, 80), (5, true, 80), (4, false, 30)] {
         let compositor = Scripted::start(
-            "old-wheel",
+            &format!("wheel-{seat}"),
             Offer {
                 seat,
                 ..offer(&[PLAIN])
@@ -728,6 +733,78 @@ fn the_cursor_is_the_one_of_the_widget_below_it() -> Result<(), String> {
         desk.point(0, enter(7, 5.0, 20.0));
     });
     becomes(&["Pointer 7"]);
+    assert!(client.finish());
+    Ok(())
+}
+
+fn the_cursor_theme_helps_out_where_cursors_have_no_names() -> Result<(), String> {
+    let nameless = |name, screen| {
+        let shapes = false;
+        Scripted::start(
+            name,
+            Offer {
+                shapes,
+                ..offer(&[screen])
+            },
+        )
+    };
+    let start = |compositor: &Scripted, themes: PathBuf| {
+        let mut command = compositor.client(&this("listens"));
+        command
+            .env("XCURSOR_PATH", themes)
+            .env("XCURSOR_THEME", "test");
+        let client = Client::start(command);
+        shown(compositor, 0);
+        client
+    };
+    // What shows over the button, over nothing, over the part without a cursor
+    // and over the button again.
+    let tour = |compositor: &Scripted, client: &mut Client| {
+        compositor.with(|desk| desk.point(0, enter(3, 5.0, 20.0)));
+        [5.0, 400.0, 105.0, 5.0].map(|x| {
+            compositor
+                .with(move |desk| desk.point(0, move |pointer, _| pointer.motion(0, x, 20.0)));
+            settle(compositor, client);
+            compositor.with(|desk| desk.cursors.last().cloned().unwrap_or_default())
+        })
+    };
+
+    let sizes = [(24, 4), (48, 10)];
+    for (screen, arrow) in [
+        (PLAIN, "24 pixels at scale 1, tip 4 4 3"),
+        (WIDE, "48 pixels at scale 2, tip 5 5 3"),
+    ] {
+        let compositor = nameless("theme", screen);
+        compositor.write_cursor("left_ptr", &sizes);
+        let themes = compositor.write_cursor("pointer", &[(25, 6)]);
+        let mut client = start(&compositor, themes);
+        let hand = "25 pixels at scale 1, tip 6 6 3";
+        assert_eq!(
+            tour(&compositor, &mut client),
+            [hand, arrow, "nothing 3", hand]
+        );
+        assert!(client.finish());
+    }
+
+    let compositor = nameless("broken-theme", PLAIN);
+    let themes = compositor.write_cursor("left_ptr", &sizes);
+    std::fs::write(themes.join("test/cursors/pointer"), "Xcur and nothing more")
+        .expect("the directory is writable");
+    let mut client = start(&compositor, themes);
+    let arrow = "24 pixels at scale 1, tip 4 4 3";
+    assert_eq!(
+        tour(&compositor, &mut client),
+        [arrow, arrow, "nothing 3", arrow]
+    );
+    assert!(client.finish());
+
+    let compositor = nameless("no-theme", PLAIN);
+    let mut client = start(&compositor, PathBuf::from("/nonexistent"));
+    assert_eq!(
+        tour(&compositor, &mut client),
+        [""; 4],
+        "the cursor could not come back"
+    );
     assert!(client.finish());
     Ok(())
 }
