@@ -87,8 +87,6 @@ pub struct TextArea {
     /// Bumped when an edit changed the height of the wrapped text, which
     /// lays the body out again in the same frame.
     relayout: RwSignal<u64>,
-    /// Whether the area keeps its text from the input method.
-    sensitive: bool,
 }
 
 impl TextArea {
@@ -121,7 +119,6 @@ impl TextArea {
             font_generation: 0,
             measured,
             relayout,
-            sensitive: false,
         }
     }
 
@@ -181,10 +178,6 @@ impl Widget for TextArea {
             text_selection: Some(selection),
             ..Semantics::new(Role::MultilineTextInput)
         })
-    }
-
-    fn text_sensitive(&self) -> bool {
-        self.sensitive
     }
 
     fn text_touch(&self) -> TextTouch {
@@ -753,7 +746,7 @@ impl TextAreaExt for Element<TextArea> {
 
     fn sensitive(self, sensitive: bool) -> Self {
         self.bind(SensitiveKey, Value::Static(sensitive), |area, sensitive| {
-            area.sensitive = sensitive;
+            area.chrome.editor.set_sensitive(sensitive);
             Dirty::Clean
         })
     }

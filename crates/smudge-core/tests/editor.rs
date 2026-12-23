@@ -130,6 +130,10 @@ impl EditorState for Note {
         self.0.multiline.get()
     }
 
+    fn editor_sensitive(&self) -> bool {
+        self.0.sensitive.get()
+    }
+
     fn caret_rect(&self, at: TextOffset) -> Option<Rect> {
         let x = at.byte as f32 * 10.0;
         Some(Rect::new(x, 0.0, x + 1.0, 20.0))
@@ -166,10 +170,6 @@ struct TextKey;
 
 impl Widget for NoteWidget {
     fn paint(&self, _cx: &PaintCx<'_>, _out: &mut Vec<PaintOp>) {}
-
-    fn text_sensitive(&self) -> bool {
-        self.0.0.sensitive.get()
-    }
 
     fn text_editable(&self) -> bool {
         true
@@ -1004,6 +1004,36 @@ fn a_sensitive_editor_gives_positions_and_no_text() {
     assert_eq!(view.span().selection(), (7, 7));
     assert_eq!(view.count(0..7, TextUnit::Utf16), 5);
     assert_eq!(view.step(5, -2, TextUnit::Utf16), 1);
+}
+
+#[test]
+fn an_editor_that_becomes_a_secret_gives_no_more_text() {
+    let note = Note::with_text("open");
+    let field = note.clone();
+    let mut harness = harness(move || field.element());
+    let key = focus(&mut harness);
+    let log = observe(harness.app());
+    assert!(
+        harness
+            .app()
+            .focused_editor(key)
+            .unwrap()
+            .text(0..4)
+            .is_some()
+    );
+
+    note.0.sensitive.set(true);
+    let view = harness.app().focused_editor(key).unwrap();
+    assert!(view.is_sensitive());
+    assert_eq!(view.text(0..4), None);
+    note.push("!");
+    assert!(log.borrow().iter().all(|seen| seen.text.is_none()));
+
+    note.0.sensitive.set(false);
+    note.push("?");
+    let key = key_of(harness.app()).unwrap();
+    let view = harness.app().focused_editor(key).unwrap();
+    assert_eq!(view.text(0..6).as_deref(), Some("open!?"));
 }
 
 #[test]

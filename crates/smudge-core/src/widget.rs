@@ -359,14 +359,6 @@ pub trait Widget: Any + type_name::TypeName {
     /// asked for, so [`Widget::text_touch`] no longer returns it.
     fn close_text_menu(&mut self) {}
 
-    /// Returns whether this widget keeps its text to itself, like a password
-    /// field. No input method then reads the text through
-    /// [`FocusedEditor`](crate::editor::FocusedEditor), whether or not it is
-    /// shown. The app asks when the widget gains the focus.
-    fn text_sensitive(&self) -> bool {
-        false
-    }
-
     /// Returns the widget's text for an input method to read, or [`None`],
     /// the default, for a widget that edits no text. See
     /// [`crate::editor`] for the whole contract.

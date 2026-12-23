@@ -63,8 +63,6 @@ pub struct TextInput {
     runs: RefCell<Option<ParagraphCache>>,
     /// The font generation the shaped text was laid out under.
     font_generation: u64,
-    /// Whether the field keeps its text from the input method.
-    sensitive: bool,
     /// What the text is for, while the field shows it.
     purpose: ImePurpose,
     /// Whether a touch selects the whole text, whatever its purpose.
@@ -87,7 +85,6 @@ impl TextInput {
             style: TextStyle::default(),
             runs: RefCell::new(None),
             font_generation: 0,
-            sensitive: false,
             purpose: ImePurpose::Normal,
             whole: false,
         }
@@ -156,10 +153,6 @@ impl Widget for TextInput {
             text_selection: Some(selection),
             ..Semantics::new(self.role_now())
         })
-    }
-
-    fn text_sensitive(&self) -> bool {
-        self.sensitive
     }
 
     fn text_touch(&self) -> TextTouch {
@@ -645,7 +638,7 @@ impl TextInputExt for Element<TextInput> {
             PasswordFieldKey,
             Value::Static(()),
             |input, ()| {
-                input.sensitive = true;
+                input.chrome.editor.set_sensitive(true);
                 Dirty::Clean
             },
         )
@@ -656,7 +649,9 @@ impl TextInputExt for Element<TextInput> {
             SensitiveKey,
             Value::Static(sensitive),
             |input, sensitive| {
-                input.sensitive |= sensitive;
+                if sensitive {
+                    input.chrome.editor.set_sensitive(true);
+                }
                 Dirty::Clean
             },
         )

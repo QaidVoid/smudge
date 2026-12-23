@@ -201,6 +201,8 @@ pub struct Editor {
     /// caret, selection and accessibility text runs on, so nothing but the
     /// bound signal sees the text.
     secret: RefCell<Option<String>>,
+    /// Whether the editor keeps its text from the input method.
+    sensitive: Cell<bool>,
 }
 
 /// The character a masked editor shows in place of each grapheme.
@@ -692,7 +694,13 @@ impl Editor {
             builds: Cell::new(0),
             single_line,
             secret: RefCell::new(None),
+            sensitive: Cell::new(false),
         }
+    }
+
+    /// Keeps the text from the input method, or lets it read the text.
+    pub(crate) fn set_sensitive(&self, sensitive: bool) {
+        self.sensitive.set(sensitive);
     }
 
     /// Masks the text, showing one bullet per grapheme in its place, or
@@ -2638,6 +2646,10 @@ impl EditorState for Editor {
 
     fn editor_multiline(&self) -> bool {
         !self.single_line
+    }
+
+    fn editor_sensitive(&self) -> bool {
+        self.sensitive.get()
     }
 
     fn caret_affinity(&self) -> TextAffinity {

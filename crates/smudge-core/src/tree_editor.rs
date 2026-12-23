@@ -87,12 +87,7 @@ fn attach(tree: &WidgetTree, book: &Rc<EditorBook>) {
             state.editor_link().attach(book, tree.focus_revision);
             let laid_out = node.rect != Rect::default();
             book.place(node.content, node.clip, laid_out);
-            book.focus(
-                id,
-                tree.focus_revision,
-                widget.text_sensitive(),
-                node.owner.clone(),
-            );
+            book.focus(id, tree.focus_revision, node.owner.clone());
         }
     });
 }

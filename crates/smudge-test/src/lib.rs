@@ -25,7 +25,10 @@
 
 #[expect(unsafe_code, reason = "a global allocator is an unsafe trait")]
 pub mod allocations;
+mod editor;
 pub mod places;
+
+pub use editor::TestEditor;
 
 use std::cell::Cell;
 use std::fmt::Write as _;

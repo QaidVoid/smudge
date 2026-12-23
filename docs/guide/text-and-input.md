@@ -652,7 +652,7 @@ impl Widget for LineEditor {
 - **`apply_editor_edit` applies one edit of the input method** as one change and one undo step. The app has checked that its offsets fit the text. Return what needs to be painted or laid out again, or `None` to refuse the edit and change nothing. When you adjust the text you were given, such as by dropping a line break, the app notices and tells the input method. An edit with `continues` set belongs to the one before it, and one undo takes back both.
 - **`editor_multiline` returns `true`** for an editor that takes several lines. The keyboard then shows a key for a new line. Without it, the text is one line.
 - **The composing range is part of the text.** It only marks the word the keyboard is still working on. When the focus leaves, end the mark and keep the word. A composition that arrives through `Element::on_ime_preedit`, as on the desktop, is not in the text yet and goes when it is cancelled.
-- **`Widget::text_sensitive` keeps a secret.** The app then gives the input method the positions and never the text.
+- **`editor_sensitive` returns `true`** for an editor that keeps a secret. The app then gives the input method the positions and never the text. It asks for every read, so the answer can change while the editor has the focus.
 
 The widget also has to be `focusable`, and to report where its caret is in `Widget::ime_area`.
 

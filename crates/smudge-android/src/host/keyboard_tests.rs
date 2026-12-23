@@ -11,6 +11,7 @@ use smudge_core::style::px;
 use smudge_core::widget::panel;
 use smudge_platform::WindowOptions;
 use smudge_platform::backend::ExternalEvent;
+use smudge_test::TestEditor;
 use smudge_text::{TextInput, TextInputExt, TextSystem, text_area, text_input};
 
 use super::{Call, characters};
@@ -1002,6 +1003,28 @@ fn a_field_that_keeps_its_text_gives_none_of_it() {
     phone.call(connection, wire::SELECT_ALL, 0, 0);
     assert!(phone.write(connection, wire::COMMIT, "new", 1));
     assert_eq!(value.get(), "new");
+}
+
+#[test]
+fn a_field_that_becomes_a_secret_gives_no_more_text() {
+    let editor = TestEditor::new("open");
+    let shown = editor.clone();
+    let mut phone = Phone::new(move || vec![shown.element().into_any()]);
+    phone.tap(10.0, 10.0);
+    let connection = phone.connect();
+    let text = |phone: &mut Phone, connection| phone.text(connection, wire::BEFORE, 9, 0);
+    assert_eq!(text(&mut phone, connection).unwrap().text, "open");
+
+    editor.set_sensitive(true);
+    editor.write("hidden");
+    assert_eq!(text(&mut phone, connection), None);
+    assert!(
+        phone.refresh() & wire::BEGIN != 0,
+        "the keyboard starts over"
+    );
+    assert_eq!(phone.header(wire::KIND), wire::PLAIN | wire::SECRET);
+    let connection = phone.connect();
+    assert_eq!(text(&mut phone, connection), None);
 }
 
 #[test]

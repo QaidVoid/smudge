@@ -39,9 +39,8 @@ use crate::window::SurfaceId;
 ///
 /// The text is the editor's value, without the preedit of a composition that
 /// runs outside it. A widget reports its own text even when it is a secret.
-/// The app asks
-/// [`Widget::text_sensitive`](crate::widget::Widget::text_sensitive) and
-/// keeps the text of such an editor from every reader.
+/// The app asks [`EditorState::editor_sensitive`] and keeps the text of such
+/// an editor from every reader.
 pub trait EditorState {
     /// Returns the link the app ties the editor to while it has the focus.
     /// It has to be the same link for as long as the editor lives.
@@ -64,6 +63,14 @@ pub trait EditorState {
     /// Enter key starts a new one instead of finishing the text. This is
     /// false unless the editor says otherwise.
     fn editor_multiline(&self) -> bool {
+        false
+    }
+
+    /// Returns whether the editor keeps its text to itself, like a password
+    /// field. No input method then reads the text through [`FocusedEditor`],
+    /// whether or not it is shown. The app asks for every read, so an editor
+    /// can become a secret while it has the focus.
+    fn editor_sensitive(&self) -> bool {
         false
     }
 
@@ -117,6 +124,10 @@ impl<T: EditorState + ?Sized> EditorState for &T {
 
     fn editor_multiline(&self) -> bool {
         (**self).editor_multiline()
+    }
+
+    fn editor_sensitive(&self) -> bool {
+        (**self).editor_sensitive()
     }
 
     fn caret_affinity(&self) -> TextAffinity {
@@ -626,7 +637,6 @@ pub struct FocusedEditor<'a> {
     book: &'a EditorBook,
     state: &'a dyn EditorState,
     key: EditorKey,
-    sensitive: bool,
 }
 
 impl<'a> FocusedEditor<'a> {
@@ -638,7 +648,7 @@ impl<'a> FocusedEditor<'a> {
     /// Returns whether the editor keeps its text to itself, like a password
     /// field, whether or not it shows it on screen.
     pub fn is_sensitive(&self) -> bool {
-        self.sensitive
+        self.state.editor_sensitive()
     }
 
     /// Returns whether the text can have several lines.
@@ -654,7 +664,7 @@ impl<'a> FocusedEditor<'a> {
     /// Returns the text of `range`, or `None` for a sensitive editor and for
     /// a range that lies outside the text or cuts a character.
     pub fn text(&self, range: Range<usize>) -> Option<String> {
-        if self.sensitive {
+        if self.is_sensitive() {
             return None;
         }
         self.read(range)
@@ -664,7 +674,7 @@ impl<'a> FocusedEditor<'a> {
     /// `max_bytes`, cut between characters. It is `None` for a sensitive
     /// editor, and when the selected text alone is longer.
     pub fn text_around(&self, max_bytes: usize) -> Option<EditorText> {
-        if self.sensitive {
+        if self.is_sensitive() {
             return None;
         }
         let span = self.span();
@@ -1064,7 +1074,6 @@ enum Phase {
 struct Focused {
     node: WidgetId,
     focus: u64,
-    sensitive: bool,
     owner: Owner,
 }
 
@@ -1128,13 +1137,8 @@ impl EditorBook {
         self.focused.replace(None);
     }
 
-    pub(crate) fn focus(&self, node: WidgetId, focus: u64, sensitive: bool, owner: Owner) {
-        self.focused.replace(Some(Focused {
-            node,
-            focus,
-            sensitive,
-            owner,
-        }));
+    pub(crate) fn focus(&self, node: WidgetId, focus: u64, owner: Owner) {
+        self.focused.replace(Some(Focused { node, focus, owner }));
         self.advance();
     }
 
@@ -1170,7 +1174,6 @@ impl EditorBook {
             book: self,
             state,
             key: self.key()?,
-            sensitive: self.focused.borrow().as_ref()?.sensitive,
         })
     }
 
