@@ -27,6 +27,8 @@ mod host;
 )]
 mod jni;
 #[cfg(any(target_os = "android", all(test, unix)))]
+mod motion;
+#[cfg(any(target_os = "android", all(test, unix)))]
 mod paths;
 #[cfg(any(target_os = "android", all(test, unix)))]
 mod pictures;

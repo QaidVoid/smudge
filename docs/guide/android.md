@@ -4,7 +4,7 @@
 
 Android support is not finished. An app opens, draws, and keeps its state while the phone turns or another app is in front. This does not work yet:
 
-- Touch, the keyboard, the back gesture and the clipboard do not reach the app.
+- The keyboard, the wheel of a mouse, the back gesture and the clipboard do not reach the app.
 - Nothing tells the app how much room the status bar, the navigation bar and a camera take. The app draws behind them.
 - The system's dark mode, its reduced motion setting and screen readers have no effect.
 - There are no app bundles for Google Play, no icons and no permissions.
@@ -138,6 +138,17 @@ An app that comes back goes on where it was. Its state is the same, its animatio
 An app that was opened twice, in two windows of the recent apps, is still one app. It shows in the window that was opened last or returned to last.
 
 **Smooth motion.** While frames follow each other, whether an animation, a timer or another thread brings them, Smudge asks Android for the fastest mode of the display at its resolution, and gives that back about two seconds after the last one. It does so only on Android 12 and later and only for a mode that the display can change to without a flicker, because older versions do not tell which ones those are. Otherwise Android chooses the rate. Animations move by the time of the display's refresh. A thread that sends values faster than the display refreshes costs one frame for each refresh, and a value that changes nothing on the screen draws nothing. An app that shows a still picture does not wake up at all.
+
+## Touch, pens and the mouse
+
+Fingers press, scroll, fling and pinch as [Touch, pens and gestures](/guide/text-and-input#touch-pens-and-gestures) describes, with the same handlers as on a desktop. Some things are Android's own:
+
+- A finger becomes a long press after the time the person chose in Android's accessibility settings, which `app.set_long_press_time` would set elsewhere.
+- When a gesture of the system takes the finger, such as a back swipe from the edge, `on_pointer_cancel` runs and nothing is pressed. From Android 13, a finger that Android takes for the palm of the hand ends the same way.
+- A pen reports its pressure and its tilt, and its eraser end is a pointer of its own kind, `PointerKind::Eraser`. The buttons on its side are `PointerButton::Secondary` and `PointerButton::Middle`.
+- A mouse hovers and presses with all its buttons, so its right button opens a context menu.
+
+A fling takes its speed from the times at which the screen noticed the finger, so it is the same when the app is busy for a moment.
 
 ## The debug key
 

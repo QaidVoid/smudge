@@ -288,6 +288,9 @@ pub(crate) enum BackendEvent {
     /// Whether something else has the person's attention, while the surface
     /// stays. It keeps its value until the next one, also without a surface.
     Paused(bool),
+    /// How long a finger rests before it is a long press, which the person can
+    /// choose on some systems.
+    LongPressTime(Duration),
     /// Whether other windows cover this one whole, so nothing it presents
     /// shows.
     #[cfg(feature = "gpu")]

@@ -19,6 +19,7 @@ use smudge_platform::backend::{
 
 use crate::bitmaps::Pixels;
 use crate::encode::Encoder;
+use crate::motion::{Motion, Pointers};
 use crate::{run, wire};
 
 /// The app and the view of this process.
@@ -29,6 +30,8 @@ pub(crate) struct Host {
     /// The surface the app draws on: its size in physical pixels, and its
     /// scale.
     surface: Option<((u32, u32), f32)>,
+    /// What the pointers over the view hold.
+    pointers: Pointers,
     /// Whether the app knows itself as paused.
     paused: bool,
     /// When the app wants to turn again.
@@ -80,6 +83,7 @@ impl Host {
             app: None,
             view: None,
             surface: None,
+            pointers: Pointers::default(),
             paused: false,
             until: None,
             main: Box::new(main),
@@ -163,11 +167,44 @@ impl Host {
             if !host.shows(view) {
                 return;
             }
-            let refreshed = host.moment(time);
+            let refreshed = host.refreshed(time);
             if host.canvas.redraw.take()
                 && let Some(app) = &mut host.app
             {
                 app.event(ExternalEvent::Redraw { refreshed });
+            }
+            host.turn();
+        })
+    }
+
+    pub(crate) fn motion(&mut self, view: i32, motion: Motion<'_>) -> i32 {
+        self.call(|host| {
+            let Some((_, scale)) = host.surface.filter(|_| host.shows(view)) else {
+                return;
+            };
+            let mut pointers = std::mem::take(&mut host.pointers);
+            let spare = host
+                .app
+                .as_mut()
+                .map(DriverHandle::spare_inputs)
+                .unwrap_or_default();
+            let now = Instant::now();
+            let time = |time| host.moment(time).min(now);
+            let inputs = pointers.read(motion, scale, time, spare);
+            host.pointers = pointers;
+            if let Some(app) = &mut host.app {
+                app.event(ExternalEvent::Input(inputs));
+            }
+            host.turn();
+        })
+    }
+
+    pub(crate) fn long_press(&mut self, millis: i32) -> i32 {
+        self.call(|host| {
+            if let Some(app) = &mut host.app
+                && let Ok(millis) = u64::try_from(millis)
+            {
+                app.event(ExternalEvent::LongPressTime(Duration::from_millis(millis)));
             }
             host.turn();
         })
@@ -225,26 +262,32 @@ impl Host {
 
     /// Returns the moment that Java's clock calls `time`, or this one when no
     /// call told the clock.
-    ///
-    /// A time that seems to lie ahead shows that the thread was held up between
-    /// the two readings of the clocks, so Rust's was read too late by that much
-    /// at least.
-    fn moment(&mut self, time: i64) -> Instant {
+    fn moment(&self, time: i64) -> Instant {
         let now = Instant::now();
-        let Some((anchor, zero)) = &mut self.clock else {
+        let Some((anchor, zero)) = self.clock else {
             return now;
         };
-        let apart = Duration::from_nanos(time.abs_diff(*zero));
-        let moment = if time < *zero {
+        let apart = Duration::from_nanos(time.abs_diff(zero));
+        let moment = if time < zero {
             anchor.checked_sub(apart)
         } else {
             anchor.checked_add(apart)
         };
-        let Some(moment) = moment else {
-            return now;
-        };
+        moment.unwrap_or(now)
+    }
+
+    /// Returns the moment of the refresh at `time`, and sets the clock right.
+    ///
+    /// A refresh that seems to lie ahead shows that the thread was held up
+    /// between the two readings of the clocks, so Rust's was read too late by
+    /// that much at least. The time of an input event shows nothing, because
+    /// whatever made the event chose it.
+    fn refreshed(&mut self, time: i64) -> Instant {
+        let (moment, now) = (self.moment(time), Instant::now());
         let ahead = moment.saturating_duration_since(now);
-        *anchor = anchor.checked_sub(ahead).unwrap_or(*anchor);
+        if let Some((anchor, _)) = &mut self.clock {
+            *anchor = anchor.checked_sub(ahead).unwrap_or(*anchor);
+        }
         moment.min(now)
     }
 
@@ -309,6 +352,7 @@ impl Host {
             (Some(_), Some((size, scale))) => ExternalEvent::Configured { size, scale },
         });
         if surface.is_none() {
+            self.pointers = Pointers::default();
             self.canvas.redraw.set(false);
         }
         self.surface = surface;

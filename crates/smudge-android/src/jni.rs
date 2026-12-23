@@ -11,10 +11,11 @@ use std::ptr;
 
 use jni_sys::{
     JNI_ERR, JNI_OK, JNI_VERSION_1_6, JNIEnv, JNINativeMethod, JavaVM, jboolean, jclass, jfloat,
-    jint, jlong, jobject,
+    jfloatArray, jint, jintArray, jlong, jlongArray, jobject,
 };
 
 use crate::host::Host;
+use crate::motion::{Motion, newest};
 use crate::wire;
 
 /// Android's priority of an error in the log.
@@ -25,8 +26,13 @@ unsafe extern "C" {
     fn __android_log_write(priority: c_int, tag: *const c_char, text: *const c_char) -> c_int;
 }
 
+/// What the arrays of the last motion held, in memory that the next one uses
+/// again.
+type Arrays = (Vec<jint>, Vec<jlong>, Vec<jfloat>);
+
 thread_local! {
     static HOST: RefCell<Option<Host>> = const { RefCell::new(None) };
+    static ARRAYS: RefCell<Arrays> = const { RefCell::new((Vec::new(), Vec::new(), Vec::new())) };
 }
 
 /// Exports what Android calls when it loads the app's library, so the
@@ -86,6 +92,8 @@ pub unsafe fn load<E: Display>(
         resized as *mut c_void,
         paused as *mut c_void,
         frame as *mut c_void,
+        motion as *mut c_void,
+        long_press as *mut c_void,
         woke as *mut c_void,
         stopped as *mut c_void,
         destroyed as *mut c_void,
@@ -192,6 +200,62 @@ extern "system" fn paused(_: *mut JNIEnv, _: jclass, view: jint, paused: jboolea
 
 extern "system" fn frame(_: *mut JNIEnv, _: jclass, view: jint, time: jlong) -> jint {
     with(|host| host.frame(view, time))
+}
+
+extern "system" fn motion(
+    env: *mut JNIEnv,
+    _: jclass,
+    view: jint,
+    action: jint,
+    which: jint,
+    buttons: jint,
+    pointers: jint,
+    samples: jint,
+    who: jintArray,
+    times: jlongArray,
+    axes: jfloatArray,
+) -> jint {
+    let (first, samples) = newest(samples);
+    let pointers = pointers.clamp(0, 256);
+    let lengths = [
+        pointers * wire::WHO as jint,
+        samples,
+        samples * pointers * wire::AXES as jint,
+    ];
+    ARRAYS.with_borrow_mut(|(ints, longs, floats)| {
+        ints.resize(lengths[0] as usize, 0);
+        longs.resize(lengths[1] as usize, 0);
+        floats.resize(lengths[2] as usize, 0.0);
+        // SAFETY: Java passes the environment of this thread and three live
+        // arrays of these types. Each vector has room for the length that the
+        // machine copies, and an array that is shorter raises an exception
+        // and copies nothing.
+        unsafe {
+            let calls = &(**env).v1_1;
+            (calls.GetIntArrayRegion)(env, who, 0, lengths[0], ints.as_mut_ptr());
+            (calls.GetLongArrayRegion)(env, times, first, lengths[1], longs.as_mut_ptr());
+            (calls.GetFloatArrayRegion)(
+                env,
+                axes,
+                first * pointers * wire::AXES as jint,
+                lengths[2],
+                floats.as_mut_ptr(),
+            );
+        }
+        let motion = Motion {
+            action,
+            which,
+            buttons,
+            who: ints,
+            times: longs,
+            axes: floats,
+        };
+        with(|host| host.motion(view, motion))
+    })
+}
+
+extern "system" fn long_press(_: *mut JNIEnv, _: jclass, millis: jint) -> jint {
+    with(|host| host.long_press(millis))
 }
 
 extern "system" fn woke(_: *mut JNIEnv, _: jclass) -> jint {

@@ -22,8 +22,9 @@ use smudge_core::window::{
 use smudge_platform::{PlatformError, WindowOptions};
 use smudge_text::label;
 
-use super::{Host, ring};
+use super::{ExternalEvent, Host, ring};
 use crate::bitmaps::Pixels;
+use crate::motion::Motion;
 use crate::{run, wire};
 
 const BAR: Color = Color::rgb(200, 30, 30);
@@ -470,6 +471,54 @@ fn a_clock_that_was_read_too_late_is_set_right_by_the_first_refresh() {
 }
 
 #[test]
+fn an_event_from_the_future_leaves_the_clock_as_it_is() {
+    let paints = Rc::default();
+    let painted = Rc::clone(&paints);
+    let main = move || {
+        let painted = Rc::clone(&painted);
+        let view = move || {
+            Element::new(Stopwatch(painted))
+                .width(px(50.0))
+                .height(px(20.0))
+        };
+        run::run(WindowOptions::default(), view).expect("the options are sound");
+    };
+    let mut host = Host::new(main, log).expect("a pair of sockets");
+    let zero = Instant::now();
+    let nanoseconds = |moment: Instant| (moment - zero).as_nanos() as i64;
+    host.wakes(nanoseconds(Instant::now()))
+        .expect("a descriptor");
+    host.create(1, 200, 100, 2.0);
+    host.started(1);
+    let refresh = |host: &mut Host| {
+        thread::sleep(Duration::from_millis(5));
+        let now = Instant::now();
+        host.frame(1, nanoseconds(now));
+        now
+    };
+    let first = refresh(&mut host);
+    host.motion(
+        1,
+        Motion {
+            action: wire::DOWN,
+            which: 0,
+            buttons: 0,
+            who: &[0, 1],
+            times: &[nanoseconds(Instant::now()) + 400_000_000],
+            axes: &[10.0, 10.0, 0.5, 0.0, 0.0],
+        },
+    );
+    let second = refresh(&mut host);
+    let paints: &RefCell<Vec<Duration>> = &paints;
+    let moved = paints.borrow()[1] - paints.borrow()[0];
+    let apart = moved.abs_diff(second - first);
+    assert!(
+        apart < Duration::from_millis(1),
+        "the time is off by {apart:?}"
+    );
+}
+
+#[test]
 fn an_app_that_is_paused_draws_a_change_and_asks_for_no_other_frame() {
     let mut phone = Phone::new(Acts::EachFrame);
     phone.show(1, (400, 100));
@@ -821,4 +870,28 @@ fn the_log_names_missing_drawing_once() {
     host.tell(3);
     host.tell(4);
     assert_eq!(LOG.take().len(), 1);
+}
+
+#[test]
+fn a_pointer_fills_the_same_buffer_again() {
+    let mut phone = Phone::new(Acts::Never);
+    phone.show(1, (200, 200));
+    let mut buffers = Vec::new();
+    for action in [wire::DOWN, wire::MOVED, wire::MOVED, wire::UP] {
+        let motion = Motion {
+            action,
+            which: 0,
+            buttons: 0,
+            who: &[0, 1],
+            times: &[0],
+            axes: &[20.0, 20.0, 1.0, 0.0, 0.0],
+        };
+        phone.host.motion(1, motion);
+        let app = phone.host.app.as_mut().expect("the app has started");
+        let spare = app.spare_inputs();
+        buffers.push((spare.as_ptr(), spare.capacity()));
+        assert!(spare.is_empty() && spare.capacity() > 0);
+        app.event(ExternalEvent::Input(spare));
+    }
+    assert!(buffers.iter().all(|buffer| *buffer == buffers[0]));
 }

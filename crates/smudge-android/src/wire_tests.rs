@@ -4,6 +4,7 @@ use super::METHODS;
 
 const NATIVE: &str = include_str!("../java/dev/smudge/Native.java");
 const REPLAY: &str = include_str!("../java/dev/smudge/Replay.java");
+const MOTION: &str = include_str!("../java/dev/smudge/Motion.java");
 const WIRE: &str = include_str!("wire.rs");
 
 /// The numbers that `source` declares on lines starting with `prefix`, whose
@@ -23,8 +24,9 @@ fn numbers(source: &str, prefix: &str) -> BTreeMap<String, i32> {
 #[test]
 fn java_and_rust_agree_on_every_number() {
     let rust = numbers(WIRE, "pub(crate) const ");
-    let java = numbers(REPLAY, "static final int ");
-    assert_eq!(rust.len(), 39, "a constant was added, or one is not read");
+    let mut java = numbers(REPLAY, "static final int ");
+    java.append(&mut numbers(MOTION, "static final int "));
+    assert_eq!(rust.len(), 48, "a constant was added, or one is not read");
     assert_eq!(java, rust);
 }
 
@@ -35,6 +37,9 @@ fn java_declares_every_method_with_its_signature() {
         "long" => "J",
         "float" => "F",
         "boolean" => "Z",
+        "int[]" => "[I",
+        "long[]" => "[J",
+        "float[]" => "[F",
         "ByteBuffer" => "Ljava/nio/ByteBuffer;",
         _ => panic!("the test does not know the type {name}"),
     };

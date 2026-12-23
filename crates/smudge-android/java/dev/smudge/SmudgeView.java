@@ -8,6 +8,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.Choreographer;
 import android.view.Display;
+import android.view.MotionEvent;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
@@ -48,6 +50,7 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
     private static final List<SmudgeView> OPEN = new ArrayList<>();
 
     private final Activity activity;
+    private final Motion motion = new Motion();
 
     /** Keeps what the pictures need. Rust sends all of it again to a view that takes over. */
     private Replay replay = new Replay();
@@ -132,6 +135,7 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
         trimming = false;
         fresh = false;
         follow(Native.started(number));
+        tellLongPress();
     }
 
     /** Takes over from a view beside this one, because the person turned to this one. */
@@ -353,6 +357,57 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
     @Override
     protected void onConfigurationChanged(Configuration configuration) {
         resized();
+        tellLongPress();
+    }
+
+    /** People who need longer for a tap set this time in the settings of Android. */
+    private static void tellLongPress() {
+        follow(Native.longPress(ViewConfiguration.getLongPressTimeout()));
+    }
+
+    /** A view inside this one can give a finger up at any time, so its way is noted until then. */
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        boolean taken = super.dispatchTouchEvent(event);
+        motion.watch(event, getChildCount() > 0);
+        return taken;
+    }
+
+    /**
+     * A touch that turns to this window counts in the app too, which draws for this window before it
+     * hears of it.
+     */
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN && started && current != this) {
+            chosen();
+            follow(Native.frame(number, System.nanoTime()));
+        }
+        for (int pointer = 0; pointer < event.getPointerCount(); pointer++) {
+            if (motion.had(event, pointer)) {
+                follow(motion.hand(number, event, pointer));
+            }
+        }
+        follow(motion.send(number, event));
+        return true;
+    }
+
+    @Override
+    public boolean onHoverEvent(MotionEvent event) {
+        follow(motion.send(number, event));
+        return true;
+    }
+
+    /** Takes the buttons of a mouse and of a pen. */
+    @Override
+    public boolean onGenericMotionEvent(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action != MotionEvent.ACTION_BUTTON_PRESS
+                && action != MotionEvent.ACTION_BUTTON_RELEASE) {
+            return super.onGenericMotionEvent(event);
+        }
+        follow(motion.send(number, event));
+        return true;
     }
 
     private void resized() {

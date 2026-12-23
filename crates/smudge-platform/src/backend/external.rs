@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use smudge_core::app::FrameOutput;
 
@@ -57,8 +57,12 @@ pub enum ExternalEvent {
     /// A paused app draws what changes. Its tick and its animations stand
     /// still and ask for no frame.
     Paused(bool),
+    /// How long a finger rests before it is a long press, which the person can
+    /// choose on some systems.
+    LongPressTime(Duration),
     /// The input of one event of the window system, in order. It can be
     /// empty, for an event that concerns input but carries none.
+    /// [`DriverHandle::spare_inputs`] returns a buffer to fill.
     Input(Vec<InputEvent>),
     /// The user or the window system closed the window.
     Closed,
@@ -209,11 +213,22 @@ impl DriverHandle {
             ExternalEvent::SurfaceLost | ExternalEvent::Configured { .. } => return,
             ExternalEvent::Redraw { refreshed } => BackendEvent::Redraw(Some(refreshed)),
             ExternalEvent::Paused(paused) => BackendEvent::Paused(paused),
+            ExternalEvent::LongPressTime(time) => BackendEvent::LongPressTime(time),
             ExternalEvent::Input(inputs) => BackendEvent::Input(inputs),
             ExternalEvent::Closed => BackendEvent::Closed,
         };
         self.driver.event(root, event);
         self.refuse_windows();
+    }
+
+    /// Returns the emptied buffer of the last [`ExternalEvent::Input`], so the
+    /// next one needs no memory of its own.
+    pub fn spare_inputs(&mut self) -> Vec<InputEvent> {
+        let root = self.driver.root();
+        self.driver
+            .pane(root)
+            .map(|pane| std::mem::take(&mut pane.spare_inputs))
+            .unwrap_or_default()
     }
 
     /// Runs what is due between two frames, and returns when to turn again

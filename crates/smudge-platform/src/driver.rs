@@ -738,6 +738,10 @@ impl Driver {
                 self.redraw_if_needed();
                 Ok(())
             }
+            BackendEvent::LongPressTime(time) => {
+                self.app.set_long_press_time(time);
+                Ok(())
+            }
             BackendEvent::Input(mut inputs) => {
                 if inputs
                     .iter()

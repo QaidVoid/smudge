@@ -18,6 +18,10 @@ final class Native {
 
     static native int frame(int view, long time);
 
+    static native int motion(int view, int action, int which, int buttons, int pointers, int samples, int[] who, long[] times, float[] axes);
+
+    static native int longPress(int millis);
+
     static native int woke();
 
     static native int stopped(int view);

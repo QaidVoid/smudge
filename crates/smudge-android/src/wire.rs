@@ -16,6 +16,8 @@
 //! | `resized` | view, width, height, density | The view has this size in pixels, and this number of pixels per logical pixel |
 //! | `paused` | view, paused | Whether something else has the person's attention while the view may still show |
 //! | `frame` | view, time | The display refreshed at this value of `System.nanoTime`. Draws a frame if the app asked for one |
+//! | `motion` | view, action, which, buttons, pointers, samples, who, times, axes | Pointers did something, as described below |
+//! | `longPress` | milliseconds | A finger rests this long before it is a long press |
 //! | `woke` | nothing | The descriptor became readable, or [`WAIT`] has passed |
 //! | `stopped` | view | The activity left the screen |
 //! | `destroyed` | view, finishing | The activity of the view ended. The app ends too when it finished, unless another view shows the app |
@@ -32,6 +34,21 @@
 //! streams' memory, which starts at one and changes when a stream outgrew its
 //! memory or gave it back. The buffers Java got before then point to freed
 //! memory, so it calls `ints` and `floats` again before it reads.
+//!
+//! # The pointers
+//!
+//! `motion` tells one `MotionEvent`. The action is one of the constants from
+//! [`DOWN`] to [`HANDED`]. It concerns the pointer at the place `which`, or
+//! all of them when that is -1. The buttons are those that Android calls
+//! pressed, as its own bits. The array `who` holds [`WHO`] integers for each
+//! pointer: Android's number for it and the type of its tool, which is a mouse
+//! for a touchpad that moves the pointer. The array `times` holds the time of
+//! each sample as a value of `System.nanoTime`, oldest first, and the last
+//! sample is the event itself. The array `axes` holds [`AXES`] floats for each
+//! pointer of each sample: its place from the top left corner of the view in
+//! physical pixels, its pressure from 0 to 1, how far it leans from upright
+//! and the direction it points in, both in radians. Java keeps the arrays for
+//! the next event, so they can be longer than what they hold.
 //!
 //! # The streams
 //!
@@ -65,13 +82,15 @@
 use std::ffi::CStr;
 
 /// The native methods, by name and signature.
-pub(crate) const METHODS: [(&CStr, &CStr); 13] = [
+pub(crate) const METHODS: [(&CStr, &CStr); 15] = [
     (c"wakes", c"(J)I"),
     (c"create", c"(IIIF)I"),
     (c"started", c"(I)I"),
     (c"resized", c"(IIIF)I"),
     (c"paused", c"(IZ)I"),
     (c"frame", c"(IJ)I"),
+    (c"motion", c"(IIIIII[I[J[F)I"),
+    (c"longPress", c"(I)I"),
     (c"woke", c"()I"),
     (c"stopped", c"(I)I"),
     (c"destroyed", c"(IZ)I"),
@@ -196,6 +215,27 @@ pub(crate) const QUAD: i32 = 3;
 pub(crate) const CUBIC: i32 = 4;
 /// Closes the outline.
 pub(crate) const CLOSE: i32 = 5;
+
+/// How many integers `who` holds for a pointer.
+pub(crate) const WHO: usize = 2;
+/// How many floats `axes` holds for a pointer of a sample.
+pub(crate) const AXES: usize = 5;
+
+/// A finger or the tip of a pen came down, or the first button of a mouse.
+pub(crate) const DOWN: i32 = 1;
+/// A finger or the tip of a pen was lifted, or the last button of a mouse.
+pub(crate) const UP: i32 = 2;
+/// Pointers that are down moved, or another button changed.
+pub(crate) const MOVED: i32 = 3;
+/// The system took one pointer away, or all of them.
+pub(crate) const CANCEL: i32 = 4;
+/// A mouse or a pen moved over the view.
+pub(crate) const HOVER: i32 = 5;
+/// A mouse or a pen no longer hovers, because it left or because it pressed.
+pub(crate) const LEAVE: i32 = 6;
+/// Another view handed a finger over. The first sample is where and when it
+/// went down, and the others are its moves since.
+pub(crate) const HANDED: i32 = 7;
 
 #[cfg(test)]
 #[path = "wire_tests.rs"]
