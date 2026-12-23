@@ -977,6 +977,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smudge",
+ "smudge-ads",
  "smudge-cpu",
  "wayland-protocols-wlr",
  "web-sys",
@@ -3234,6 +3235,15 @@ dependencies = [
  "proptest",
  "smudge-core",
  "smudge-widgets",
+]
+
+[[package]]
+name = "smudge-ads"
+version = "0.6.0"
+dependencies = [
+ "smudge-android",
+ "smudge-core",
+ "smudge-test",
 ]
 
 [[package]]

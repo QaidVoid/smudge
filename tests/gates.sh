@@ -22,7 +22,7 @@ target="${CARGO_TARGET_DIR:-$root/target}"
 logs="$target/gates"
 mkdir -p "$logs"
 
-wasm_crates=(smudge-core smudge-cpu smudge-image smudge-platform smudge-text smudge-widgets smudge-markdown smudge-devtools smudge)
+wasm_crates=(smudge-core smudge-cpu smudge-image smudge-platform smudge-text smudge-widgets smudge-markdown smudge-devtools smudge smudge-ads)
 android_crates=("${wasm_crates[@]}" smudge-a11y smudge-android)
 
 changed_files() {

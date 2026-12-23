@@ -137,6 +137,7 @@ Most apps depend on `smudge` alone, which re-exports the rest.
 | `smudge-gpu` | The GPU renderer, and app-drawn wgpu content. |
 | `smudge-platform` | Windows, input, presentation and the web build. |
 | `smudge-android` | The Android window, drawn through the system's canvas. |
+| `smudge-ads` | Ads from AdMob in apps for Android, with consent. Not part of the facade. |
 | `smudge-a11y` | The bridge to the platform accessibility APIs. |
 | `smudge-devtools` | The devtools panel drawn over a running app. |
 | `cargo-smudge` | `cargo smudge new`, `cargo smudge dev`, which hot-patches a running app, and `cargo smudge android`, which makes an app for Android, packs it into an APK and runs it on a phone. |

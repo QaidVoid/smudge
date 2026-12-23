@@ -9,7 +9,7 @@
 # the small-binary guide documents builds on native, the bundled-font and
 # app-font ones build on wasm, wasm with system fonts alone fails, an app that
 # forbids unsafe code checks for Android, so does an app with a crate that
-# brings Android parts, a window from another crate shows an app through public
+# brings Android parts and one with ads, a window from another crate shows an app through public
 # items only, an app uses a Wayland protocol of its own, and a build with no
 # font source fails instead of drawing no text. One builds and matches every
 # pointer event as an application crate does, and one has a text editor of its
@@ -55,7 +55,10 @@ lacking() {
 lack="$(lacking)"
 packing=
 if [ -z "$lack" ]; then
-    ( CARGO_TARGET_DIR="${CARGO_TARGET_DIR%/consumers}" android-parts/check/run.sh ) > "$CARGO_TARGET_DIR/android-parts.log" 2>&1 &
+    (
+        export CARGO_TARGET_DIR="${CARGO_TARGET_DIR%/consumers}"
+        android-parts/check/run.sh && android-ads/check/run.sh
+    ) > "$CARGO_TARGET_DIR/android-parts.log" 2>&1 &
     packing=$!
 fi
 
@@ -166,6 +169,9 @@ echo 'consumer: a crate without unsafe code calls its own Java code'
 echo 'consumer: an app with a crate that brings Android parts checks'
 ( cd android-parts && cargo check -q --target aarch64-linux-android && cargo check -q )
 
+echo 'consumer: an app with ads checks'
+( cd android-ads && RUSTFLAGS="-D warnings" cargo check -q --target aarch64-linux-android && cargo check -q )
+
 echo 'consumer: a window from another crate shows an app'
 ( cd platform-backend && cargo test -q )
 
@@ -232,7 +238,7 @@ for profile in dev release; do
 done
 
 if [ -n "$packing" ]; then
-    echo 'consumer: the parts of a crate reach the APK'
+    echo 'consumer: the parts of a crate and the libraries for ads reach the APK'
     wait "$packing" || {
         cat "$CARGO_TARGET_DIR/android-parts.log" >&2
         exit 1

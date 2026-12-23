@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 smudge = { version = "0.6.0", path = "../../crates/smudge", features = ["devtools", "embed", "gpu", "image-svg", "markdown", "serde", "syntax-highlighting"] }
+smudge-ads = { version = "0.6.0", path = "../../crates/smudge-ads" }
 smudge-cpu = { path = "../../crates/smudge-cpu" }
 
 [dev-dependencies]

@@ -1,0 +1,25 @@
+[package]
+name = "smudge-ads"
+description = "Ads from AdMob in Android apps made with the Smudge GUI library"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+smudge-core = { version = "0.6.0", path = "../smudge-core" }
+
+[target.'cfg(target_os = "android")'.dependencies]
+smudge-android = { version = "0.6.0", path = "../smudge-android" }
+
+[dev-dependencies]
+smudge-test = { path = "../smudge-test" }
+
+[package.metadata.smudge.android]
+java = "java"
+libraries = "libraries.tsv"
+manifest = "android.xml"

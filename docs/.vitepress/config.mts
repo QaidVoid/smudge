@@ -82,6 +82,7 @@ export default defineConfig({
             { text: 'Windows and renderers', link: '/guide/rendering' },
             { text: 'On the web', link: '/guide/web' },
             { text: 'On Android', link: '/guide/android' },
+            { text: 'Ads', link: '/guide/ads' },
             { text: 'Inside another program', link: '/guide/embedding' },
             { text: 'Desktop shells', link: '/guide/shells' },
             { text: 'Accessibility', link: '/guide/accessibility' },

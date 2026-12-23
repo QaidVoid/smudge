@@ -149,7 +149,7 @@ Only crates that are built into the Android app count. One that is left out by a
 
 ### Java libraries for ads
 
-A crate brings Java sources and no compiled libraries. The one exception is `smudge-ads`, because Google gives its SDK for ads only as compiled files. The key `libraries` names the list of these files, and it works for no other crate.
+A crate brings Java sources and no compiled libraries. The one exception is `smudge-ads`, which [Ads](/guide/ads) describes, because Google gives its SDK for ads only as compiled files. The key `libraries` names the list of these files, and it works for no other crate.
 
 An app without `smudge-ads` downloads nothing and holds nothing of this. For an app with it, the build does the following:
 
