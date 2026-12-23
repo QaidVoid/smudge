@@ -594,6 +594,7 @@ impl WidgetTree {
             }
             node.dirty = Dirty::Clean;
             painted += 1;
+            self.redrawn(id);
         }
         queue.clear();
         self.paint_queue = queue;

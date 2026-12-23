@@ -536,6 +536,30 @@ pub enum DisplayItem {
     PushGroup(f32),
     /// Blends the group the matching [`DisplayItem::PushGroup`] opened.
     PopGroup,
+    /// Says that the next `len` items draw the same as in every other list of
+    /// this surface that has them under the same `id` and `version`.
+    ///
+    /// Another surface, or another [`App`](crate::app::App) in the same place,
+    /// can use the same numbers for something else. A renderer therefore keeps
+    /// what it made of the items for one surface, and lets it go with that.
+    ///
+    /// It draws nothing, so a renderer that keeps nothing passes over it. One
+    /// that keeps what it made of the items can use it again, moved by the
+    /// open places and offsets. What it makes of them can also depend on the
+    /// scale and the clips around them, which the version leaves out.
+    ///
+    /// The items open and close their own scopes. They hold no other piece and
+    /// no [`PaintOp::External`], whose content changes without a new version.
+    /// The core writes pieces only after
+    /// [`App::mark_pieces`](crate::app::App::mark_pieces).
+    Piece {
+        /// The node whose subtree the items draw.
+        id: WidgetId,
+        /// Differs whenever the items of `id` do.
+        version: u64,
+        /// How many items belong to it.
+        len: usize,
+    },
 }
 
 /// How far the open places and offsets of a display list move an item.
@@ -754,6 +778,27 @@ impl DisplayList {
         self.items.push(DisplayItem::PopGroup);
     }
 
+    /// Starts a [`DisplayItem::Piece`], and returns its place for
+    /// [`DisplayList::end_piece`].
+    pub(crate) fn start_piece(&mut self, id: WidgetId, version: u64) -> usize {
+        self.items.push(DisplayItem::Piece {
+            id,
+            version,
+            len: 0,
+        });
+        self.items.len() - 1
+    }
+
+    /// Ends the piece at `place`, or takes it back when nothing follows it.
+    pub(crate) fn end_piece(&mut self, place: usize) {
+        let count = self.items.len() - place - 1;
+        if count == 0 {
+            self.items.truncate(place);
+        } else if let DisplayItem::Piece { len, .. } = &mut self.items[place] {
+            *len = count;
+        }
+    }
+
     /// Returns the items in paint order.
     pub fn items(&self) -> &[DisplayItem] {
         &self.items
@@ -816,7 +861,7 @@ impl DisplayList {
                     debug_assert!(open_groups > 0, "PopGroup with no open group");
                     open_groups = open_groups.saturating_sub(1);
                 }
-                DisplayItem::Op(_) => {}
+                DisplayItem::Op(_) | DisplayItem::Piece { .. } => {}
             }
         }
         debug_assert_eq!(open, 0, "PushClip with no matching PopClip");

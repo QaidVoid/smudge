@@ -636,6 +636,18 @@ impl App {
         self.surface.force_full = true;
     }
 
+    /// Makes the display lists of this surface name the parts that draw the
+    /// same as before, as [`DisplayItem::Piece`](crate::paint::DisplayItem::Piece)
+    /// describes, from the next one on.
+    ///
+    /// This is for a renderer that keeps what it made of a part. A part is as
+    /// much of the tree as possible that has not changed since the list before.
+    /// What a scroll container holds is always parted, so its rows stay the same
+    /// while they move.
+    pub fn mark_pieces(&mut self) {
+        self.surface.tree.mark_pieces();
+    }
+
     /// Adds an app stylesheet after the ones already registered.
     ///
     /// Rules may use style names and classes set by element builders. Within

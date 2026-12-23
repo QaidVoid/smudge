@@ -491,6 +491,7 @@ impl WidgetTree {
         node.scroll_offset = offset;
         let parent = node.parent;
         self.mark_scroll_room(id);
+        self.redrawn(id);
         if let Some((target, _, geometry)) = &self.measured_reveal
             && matches!(
                 geometry.bounds,
@@ -1353,6 +1354,7 @@ impl WidgetTree {
             }
         }
         node.paint_shift = shift;
+        let placed = shift.place;
         node.paint_rect = paint_rect;
         node.paint_content = paint_content;
         if matches!(
@@ -1411,6 +1413,12 @@ impl WidgetTree {
             .copied()
         {
             let (origin, shift) = frame.child(&self.nodes[child], pins);
+            if pins && self.pieces.is_some() {
+                let was = self.nodes[child].paint_shift.place;
+                if was.y - place.y != shift.place.y - placed.y {
+                    self.redrawn(id);
+                }
+            }
             subtree_changed |= self.update_subtree(child, origin, frame.clip, hidden, shift);
             index += 1;
         }

@@ -35,6 +35,7 @@ use crate::style::{
 };
 use crate::text::TextScale;
 use crate::theme::{ColorScheme, Theme};
+use crate::tree::display_list_pass::Pieces;
 use crate::variants::{Variants, resolve};
 use crate::widget::{AvailableSpace, MeasureInput, Widget};
 
@@ -1036,6 +1037,8 @@ pub(crate) struct WidgetTree {
     /// The painted bounds the next frame must repaint: the nodes removed
     /// since the last frame, and the subtrees a child reorder restacked.
     pending_damage: Vec<PaintedBounds>,
+    /// What the lists know about pieces, once they hold some.
+    pieces: Option<Pieces>,
     /// Nodes whose rectangle or content box a layout changed, or whose row
     /// it moved while they have a layout handler, with the geometry and the
     /// place of the row before each change. Layout handlers use the first
@@ -1335,6 +1338,7 @@ impl WidgetTree {
             wanted: None,
             root_size: (Length::Auto, Length::Auto),
             pending_damage: Vec::new(),
+            pieces: None,
             laid_out: Vec::new(),
             layout_previous: HashMap::new(),
             range_offsets: Vec::new(),

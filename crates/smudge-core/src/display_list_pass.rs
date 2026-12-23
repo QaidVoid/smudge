@@ -10,11 +10,71 @@
 //! repainting anything that only scrolled. A row of a pinning column paints
 //! from its own top, so it gets a scope for its place in the same way.
 
+use slotmap::SecondaryMap;
+
 use crate::geometry::{Corners, Point};
-use crate::paint::DisplayList;
-use crate::style::Position;
+use crate::paint::{DisplayList, PaintOp};
+use crate::style::{Overflow, Position};
 
 use super::{WidgetId, WidgetTree};
+
+/// The most items that the descendants of a node add to one piece. The rows of
+/// a long list therefore stay pieces of their own while the list rests, and
+/// are not made again when it moves on.
+const JOINED: usize = 32;
+
+/// What the lists know about pieces.
+pub(super) struct Pieces {
+    /// The number of the next list. The first one is 1.
+    next: u64,
+    nodes: SecondaryMap<WidgetId, Known>,
+}
+
+/// What is known about the subtree of a node.
+#[derive(Clone, Copy, Default)]
+struct Known {
+    /// The first list that has what the subtree draws now.
+    drawn: u64,
+    /// The last list that looked for pieces in it.
+    visited: u64,
+    /// Whether it could be one piece in that list.
+    whole: bool,
+}
+
+impl Default for Pieces {
+    fn default() -> Pieces {
+        Pieces {
+            next: 1,
+            nodes: SecondaryMap::new(),
+        }
+    }
+}
+
+impl Pieces {
+    /// Notes that the subtree of `id` changes with the next list, and returns
+    /// whether that is news. If not, its ancestors know already.
+    fn changes(&mut self, id: WidgetId) -> bool {
+        let known = self.nodes.entry(id).map(|entry| entry.or_default());
+        known.is_some_and(|known| std::mem::replace(&mut known.drawn, self.next) != self.next)
+    }
+
+    /// Returns the version of the subtree of `id` when it is one piece that an
+    /// earlier list has too.
+    fn version(&self, id: WidgetId) -> Option<u64> {
+        let known = self.nodes.get(id)?;
+        let kept = known.whole && known.drawn <= known.visited && known.drawn < self.next;
+        kept.then_some(known.drawn)
+    }
+
+    /// Notes whether the subtree of `id` can be one piece, as the next list
+    /// finds it.
+    fn visited(&mut self, id: WidgetId, whole: bool) {
+        if let Some(entry) = self.nodes.entry(id) {
+            let known = entry.or_default();
+            (known.visited, known.whole) = (self.next, whole);
+        }
+    }
+}
 
 impl WidgetTree {
     /// Rebuilds `list` from the tree in paint order.
@@ -47,34 +107,103 @@ impl WidgetTree {
     /// The list is cleared first, which keeps its allocated capacity, and
     /// [`DisplayList::finish`] runs at the end to check that the clips and
     /// offsets balance.
-    pub(crate) fn build_display_list(&self, list: &mut DisplayList) {
+    ///
+    /// Once [`WidgetTree::mark_pieces`] has run, a subtree whose drawing has
+    /// not changed since a list before is announced by a
+    /// [`Piece`](crate::paint::DisplayItem::Piece), unless something in it can
+    /// scroll, draws external content or lies outside its clip, where it has
+    /// not painted yet, or its descendants draw a lot. Then the search goes on
+    /// in its children.
+    pub(crate) fn build_display_list(&mut self, list: &mut DisplayList) {
         list.clear();
+        let mut pieces = self.pieces.take();
         if let Some(root) = self.root {
-            self.emit(root, list);
+            self.emit(root, list, pieces.as_mut());
         }
         // Every overlay draws over the main tree, in the order they opened,
         // with no clip or offset around it.
         for overlay in &self.overlays {
             if self.overlay_shown(overlay) {
-                self.emit(overlay.root, list);
+                self.emit(overlay.root, list, pieces.as_mut());
             }
         }
         list.finish();
+        if let Some(pieces) = &mut pieces {
+            pieces.next += 1;
+        }
+        self.pieces = pieces;
     }
 
-    /// Appends `id` and its subtree to `list` in paint order.
-    fn emit(&self, id: WidgetId, list: &mut DisplayList) {
+    /// Makes the lists from the next one on hold pieces.
+    pub(crate) fn mark_pieces(&mut self) {
+        self.pieces.get_or_insert_default();
+    }
+
+    /// Notes that `id` draws something else in the next list, which makes the
+    /// subtrees of its ancestors differ too. An overlay is drawn on its own, so
+    /// its host stays as it is.
+    pub(super) fn redrawn(&mut self, id: WidgetId) {
+        let mut changed = Some(id);
+        while let Some(id) = changed
+            && let Some(node) = self.nodes.get(id)
+            && let Some(pieces) = &mut self.pieces
+            && pieces.changes(id)
+        {
+            changed = node.parent.filter(|_| !self.is_overlay_root(id));
+        }
+    }
+
+    /// Appends `id` and its subtree to `list` in paint order, as one of the
+    /// `pieces` when it can be one. Returns whether the subtree can be part of
+    /// a piece. There are no pieces inside of one, and none at all until
+    /// [`WidgetTree::mark_pieces`] runs.
+    fn emit(&self, id: WidgetId, list: &mut DisplayList, pieces: Option<&mut Pieces>) -> bool {
+        let Some(pieces) = pieces else {
+            return self.emit_subtree(id, list, None);
+        };
+        if let Some(version) = pieces.version(id) {
+            let place = list.start_piece(id, version);
+            self.emit_subtree(id, list, None);
+            list.end_piece(place);
+            return true;
+        }
+        let own = self
+            .nodes
+            .get(id)
+            .map_or(0, |node| node.ops.len() + node.inner_ops.len());
+        let most = list.len() + own + JOINED;
+        let whole = self.emit_subtree(id, list, Some(pieces)) && list.len() <= most;
+        pieces.visited(id, whole);
+        whole
+    }
+
+    /// Appends `id` and its subtree to `list` in paint order, and returns
+    /// whether all of it can be one piece.
+    fn emit_subtree(
+        &self,
+        id: WidgetId,
+        list: &mut DisplayList,
+        mut pieces: Option<&mut Pieces>,
+    ) -> bool {
         let Some(style) = self.style(id) else {
-            return;
+            return true;
         };
         if style.layout.hidden {
-            return;
+            return true;
         }
         let clips = style.layout.overflow.clips();
         let node = self.nodes.get(id).expect("the id is a live node");
         if node.opacity <= 0.0 {
-            return;
+            return true;
         }
+        let external =
+            |ops: &[PaintOp]| ops.iter().any(|op| matches!(op, PaintOp::External { .. }));
+        let mut whole = pieces.is_none()
+            || (style.layout.overflow != Overflow::Scroll
+                && node.scroll_offset == Point::default()
+                && !node.clip.is_empty()
+                && !external(&node.ops)
+                && !external(&node.inner_ops));
         let grouped = node.opacity < 1.0;
         if grouped {
             list.push_group(node.opacity);
@@ -126,10 +255,10 @@ impl WidgetTree {
                 y: place.y - node.paint_shift.place.y,
             };
             if place == Point::default() {
-                self.emit(child, list);
+                whole &= self.emit(child, list, pieces.as_deref_mut());
             } else {
                 list.push_place(place);
-                self.emit(child, list);
+                whole &= self.emit(child, list, pieces.as_deref_mut());
                 list.pop_place();
             }
         }
@@ -142,5 +271,6 @@ impl WidgetTree {
         if grouped {
             list.pop_group();
         }
+        whole
     }
 }

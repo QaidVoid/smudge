@@ -43,7 +43,7 @@ impl Widget for ExternalMark {
     }
 }
 
-fn external_ids(tree: &WidgetTree) -> Vec<ExternalId> {
+fn external_ids(tree: &mut WidgetTree) -> Vec<ExternalId> {
     let mut list = DisplayList::new();
     tree.build_display_list(&mut list);
     list.items()
@@ -327,7 +327,7 @@ fn repaint_replaces_only_the_registrations_of_the_widget_that_paints() {
     tree.layout(VIEWPORT);
     paint_frame(&mut tree, &mut damage);
 
-    let original = external_ids(&tree);
+    let original = external_ids(&mut tree);
     let [outer, inner, other_outer, other_inner] = original.as_slice() else {
         panic!("each widget paints an external operation inside and outside its border");
     };
@@ -344,7 +344,7 @@ fn repaint_replaces_only_the_registrations_of_the_widget_that_paints() {
 
     tree.apply_paint(first, |paint| paint.opacity = 0.5);
     paint_frame(&mut tree, &mut damage);
-    let updated = external_ids(&tree);
+    let updated = external_ids(&mut tree);
     assert_eq!(updated.len(), 4);
     assert_eq!(&updated[2..], &original[2..]);
     for (&old, &new) in original[..2].iter().zip(&updated[..2]) {
@@ -374,13 +374,13 @@ fn hiding_or_removing_a_widget_releases_its_external_registrations() {
     let mut damage = DamageAccumulator::new();
     tree.layout(VIEWPORT);
     paint_frame(&mut tree, &mut damage);
-    let original = external_ids(&tree);
+    let original = external_ids(&mut tree);
     assert_eq!(original.len(), 2);
 
     tree.apply_layout(child, |layout| layout.hidden = true);
     tree.layout(VIEWPORT);
     paint_frame(&mut tree, &mut damage);
-    assert!(external_ids(&tree).is_empty());
+    assert!(external_ids(&mut tree).is_empty());
     for id in original {
         assert!(tree.externals().get(id).is_none());
     }
@@ -388,7 +388,7 @@ fn hiding_or_removing_a_widget_releases_its_external_registrations() {
     tree.apply_layout(child, |layout| layout.hidden = false);
     tree.layout(VIEWPORT);
     paint_frame(&mut tree, &mut damage);
-    let visible = external_ids(&tree);
+    let visible = external_ids(&mut tree);
     assert_eq!(visible.len(), 2);
     tree.remove(child);
     for id in visible {
@@ -408,11 +408,11 @@ fn detaching_a_kept_widget_preserves_its_cached_registrations() {
     let mut damage = DamageAccumulator::new();
     tree.layout(VIEWPORT);
     paint_frame(&mut tree, &mut damage);
-    let original = external_ids(&tree);
+    let original = external_ids(&mut tree);
     assert_eq!(original.len(), 2);
 
     tree.park_kept_child(child);
-    assert!(external_ids(&tree).is_empty());
+    assert!(external_ids(&mut tree).is_empty());
     for &id in &original {
         assert!(tree.externals().get(id).is_some());
     }
@@ -421,7 +421,7 @@ fn detaching_a_kept_widget_preserves_its_cached_registrations() {
     tree.finish_kept_moves();
     tree.layout(VIEWPORT);
     paint_frame(&mut tree, &mut damage);
-    assert_eq!(external_ids(&tree), original);
+    assert_eq!(external_ids(&mut tree), original);
     for id in original {
         assert!(tree.externals().get(id).is_some());
     }
@@ -479,7 +479,7 @@ impl Widget for ParentColorMark {
     }
 }
 
-fn marker_colors(tree: &WidgetTree) -> Vec<Color> {
+fn marker_colors(tree: &mut WidgetTree) -> Vec<Color> {
     let mut list = DisplayList::new();
     tree.build_display_list(&mut list);
     list.items()
@@ -512,7 +512,7 @@ fn a_retained_color_dependent_widget_repaints_when_its_parent_changes() {
     tree.layout(VIEWPORT);
     paint_frame(&mut tree, &mut damage);
     let rect = tree.rect(child);
-    assert_eq!(marker_colors(&tree), [red]);
+    assert_eq!(marker_colors(&mut tree), [red]);
 
     tree.move_subtree(child, second, 0);
     tree.finish_kept_moves();
@@ -520,7 +520,7 @@ fn a_retained_color_dependent_widget_repaints_when_its_parent_changes() {
     paint_frame(&mut tree, &mut damage);
     assert_eq!(tree.rect(child), rect, "geometry stays exactly the same");
     assert_eq!(
-        marker_colors(&tree),
+        marker_colors(&mut tree),
         [blue],
         "the retained node paints with its new parent's color"
     );
@@ -555,7 +555,7 @@ fn an_overlay_root_does_not_read_its_hosts_text_color() {
     tree.layout(VIEWPORT);
     paint_frame(&mut tree, &mut damage);
     assert_eq!(
-        marker_colors(&tree),
+        marker_colors(&mut tree),
         [Color::BLACK],
         "an overlay starts a separate paint tree"
     );
@@ -580,7 +580,7 @@ fn clipped_nodes_do_not_resolve_parent_colors_before_they_paint() {
     tree.layout(VIEWPORT);
     paint_frame(&mut tree, &mut damage);
     assert!(
-        marker_colors(&tree).is_empty(),
+        marker_colors(&mut tree).is_empty(),
         "the hidden subtree never paints"
     );
 
@@ -594,5 +594,5 @@ fn clipped_nodes_do_not_resolve_parent_colors_before_they_paint() {
     tree.apply_layout(parent, |layout| layout.hidden = false);
     tree.layout(VIEWPORT);
     paint_frame(&mut tree, &mut damage);
-    assert_eq!(marker_colors(&tree), [red]);
+    assert_eq!(marker_colors(&mut tree), [red]);
 }
