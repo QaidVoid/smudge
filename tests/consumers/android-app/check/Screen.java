@@ -1,7 +1,9 @@
 package dev.smudge.consumer.check;
 
 import android.app.Activity;
+import android.content.ComponentName;
 import android.graphics.Bitmap;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -9,9 +11,19 @@ import android.view.PixelCopy;
 import android.view.View;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /** What the checks see of the screen, and how they wait for it. */
 final class Screen {
+    /** Puts a task beside the one on the screen. Its number and the side follow. */
+    private static final String SPLIT =
+            "dumpsys activity service SystemUIService WMShell splitscreen moveToSideStage ";
+
+    /** Runs a command as the shell of the device, and returns what it wrote. */
+    interface Shell {
+        String run(String command) throws Exception;
+    }
+
     private Screen() {}
 
     static void await(String what, BooleanSupplier reached) {
@@ -22,6 +34,45 @@ final class Screen {
             }
             SystemClock.sleep(50);
         }
+    }
+
+    /** Returns a theme of Android that is off, from {@code overlays}, the list of all overlays. */
+    static String theme(String overlays) {
+        String off = "[ ] ";
+        for (String line : overlays.split("\n")) {
+            if (line.startsWith(off + "com.android.theme.")) {
+                return line.substring(off.length()).trim();
+            }
+        }
+        throw new IllegalStateException("a device without a theme that is off");
+    }
+
+    /**
+     * Opens {@code app} in two new tasks beside each other, from the home screen. Returns their
+     * activities, the older one first.
+     */
+    static Activity[] openTwo(
+            ComponentName app, Shell shell, Supplier<Activity> newest) throws Exception {
+        String start = "am start -f 0x18000000 -n " + app.flattenToString();
+        boolean modes = Build.VERSION.SDK_INT < Build.VERSION_CODES.S;
+        Activity[] two = new Activity[2];
+        for (int at = 0; at < 2; at++) {
+            Activity last = newest.get();
+            shell.run("input keyevent KEYCODE_HOME");
+            SystemClock.sleep(2000);
+            shell.run(start + (modes ? " --windowingMode " + (3 + at) : ""));
+            await("another activity", () -> newest.get() != last);
+            SystemClock.sleep(3000);
+            two[at] = newest.get();
+        }
+        if (!modes) {
+            shell.run(SPLIT + two[0].getTaskId() + " 1");
+        }
+        await(
+                "two activities beside each other",
+                () -> two[0].isInMultiWindowMode() && two[1].isInMultiWindowMode());
+        SystemClock.sleep(3000);
+        return two;
     }
 
     /** Copies what the window of {@code activity} shows. */

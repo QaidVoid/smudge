@@ -29,9 +29,10 @@ import java.util.List;
  * The view that shows the app.
  *
  * <p>One view shows the app at a time, and it has the highest number. Rust ignores the calls with
- * any other, because Android can destroy an activity after it created the next one. A view that
- * starts, or that the person turns to, while another one shows the app takes over with a new number.
- * When the view that shows the app ends, one that is still on the screen takes over.
+ * any other, because Android can destroy an activity after it created the next one. A view that the
+ * person turns to takes over with a new number, and so does one that starts while the app is in no
+ * view on the screen. When the view that shows the app ends or leaves the screen, one that is still
+ * there takes over.
  */
 final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback {
     private static final Handler HANDLER = new Handler(Looper.getMainLooper());
@@ -134,7 +135,32 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
 
     void create() {
         OPEN.add(this);
-        takeOver();
+        takeOverIfUnseen();
+    }
+
+    /**
+     * Takes over unless the app shows in a window on the screen. Android can make all windows anew
+     * at once, in any order, and calls the one that the person turned to the top one.
+     */
+    private void takeOverIfUnseen() {
+        if (current == null || (current != this && !current.started)) {
+            takeOver();
+        }
+    }
+
+    /**
+     * Moves the app to a window that is still on the screen. An activity that Android makes anew
+     * keeps the app, because the next one follows at once.
+     */
+    private void handOver() {
+        if (activity.isChangingConfigurations()) {
+            return;
+        }
+        for (SmudgeView view : new ArrayList<>(OPEN)) {
+            if (current == null || !current.started) {
+                view.chosen();
+            }
+        }
     }
 
     private void takeOver() {
@@ -160,9 +186,7 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
     }
 
     void started() {
-        if (current != this) {
-            takeOver();
-        }
+        takeOverIfUnseen();
         started = true;
         show();
     }
@@ -199,6 +223,7 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
         moving = null;
         rest();
         follow(Native.stopped(number));
+        handOver();
         if (trimming || current != this) {
             trim();
         }
@@ -243,11 +268,7 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
         if (shows) {
             Handlers.detach();
         }
-        for (SmudgeView view : new ArrayList<>(OPEN)) {
-            if (current == null) {
-                view.chosen();
-            }
-        }
+        handOver();
     }
 
     private void askForFrame() {

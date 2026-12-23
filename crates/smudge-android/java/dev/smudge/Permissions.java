@@ -63,9 +63,16 @@ public final class Permissions implements SmudgeHandler {
         current = this;
     }
 
+    /**
+     * Ends a request whose activity Android has destroyed when the app moves to another window, which
+     * can be there without a new activity. Nothing says that the first one ever comes back.
+     */
     @Override
     public void onCreate(Activity activity, SmudgeSender sender) {
         app = sender;
+        if (asking != 0 && asker == null) {
+            end(activity, ENDED, 0);
+        }
     }
 
     /** Replies last, so an exception fails the call and ends the request. */
@@ -124,15 +131,17 @@ public final class Permissions implements SmudgeHandler {
     }
 
     /**
-     * Android tells an activity that finished no answer. One that is only made anew can wait for its
-     * successor, unless the app has moved to another window and that one would wait as well.
+     * Android tells an activity that finished no answer. One that it makes anew right now waits for
+     * its successor. That one can come much later when Android only wants the memory back, so this
+     * waits for it only while no other window has the app.
      */
     static void destroyed(Activity activity) {
         Permissions open = open();
         if (open == null || open.asker != activity) {
             return;
         }
-        if (activity.isFinishing() || !Handlers.isWith(activity)) {
+        boolean waits = activity.isChangingConfigurations() || Handlers.isWith(activity);
+        if (activity.isFinishing() || !waits) {
             open.end(activity, ENDED, 0);
         } else {
             open.asker = null;

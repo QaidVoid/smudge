@@ -31,7 +31,9 @@ import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Scanner;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -82,6 +84,12 @@ public final class Check extends Instrumentation {
     /** The activity that Android created last. */
     private volatile Activity newest;
 
+    /** The same for each task, by its number. */
+    private final Map<Integer, Activity> made = new ConcurrentHashMap<>();
+
+    /** The theme that this turns on and off, which was off before. */
+    private String theme;
+
     private String failure;
     private int count;
 
@@ -122,6 +130,10 @@ public final class Check extends Instrumentation {
             }
         } catch (Exception error) {
             failure = "stopped by " + error;
+        } finally {
+            if (theme != null) {
+                shell("cmd overlay disable " + theme);
+            }
         }
         result.putString("result", failure == null ? "PASSED" : "FAILED: " + failure);
         finish(failure == null ? Activity.RESULT_OK : Activity.RESULT_CANCELED, result);
@@ -330,15 +342,24 @@ public final class Check extends Instrumentation {
         replace(activity::recreate);
         compare("recreated");
 
-        runOnMainSync(activity::finish);
-        activity = startActivitySync(open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         int last = count;
-        count = 0;
-        compare("opened again");
+        openAgain(open);
         expect(count < last, "an app that was closed starts anew");
+        behind(open);
+        openAgain(open);
+        besideAnew(open.setFlags(CLEAR_TOP));
+        openAgain(open);
         if (Build.HARDWARE.equals("ranchu")) {
             swipeBack();
         }
+    }
+
+    /** Ends the app and opens it again, so that its bar has room to grow. */
+    private void openAgain(Intent open) throws Exception {
+        runOnMainSync(activity::finish);
+        activity = startActivitySync(open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        count = 0;
+        compare("opened again");
     }
 
     /**
@@ -421,13 +442,7 @@ public final class Check extends Instrumentation {
         runOnMainSync(() -> expect(blank(old), "the hidden view kept no picture"));
         turn(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, false);
 
-        Intent cover = new Intent().setClassName(getContext(), "android.app.Activity");
-        runOnMainSync(() -> first.startActivityForResult(cover, 1));
-        Screen.await("what covers the first activity", () -> !second.hasWindowFocus());
-        SystemClock.sleep(1500);
-        runOnMainSync(() -> first.finishActivity(1));
-        Screen.await("the first activity", first::hasWindowFocus);
-        activity = first;
+        raise(first.getTaskId());
         compare("back in the first activity");
         turn(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, true);
         compare("the first activity turned to landscape");
@@ -438,50 +453,105 @@ public final class Check extends Instrumentation {
     }
 
     /**
+     * Makes all activities anew while one is behind the other, once for each of them. The app stays
+     * in the one in front, whichever Android makes last.
+     */
+    private void behind(Intent open) throws Exception {
+        int one = activity.getTaskId();
+        leave();
+        int flags = Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK;
+        activity = startActivitySync(open.setFlags(flags));
+        int other = activity.getTaskId();
+        dress(true, other);
+        activity = made.get(other);
+        compare("the second one before a hidden one, made anew");
+        raise(one);
+        dress(false, one);
+        activity = made.get(one);
+        compare("the first one before a hidden one, made anew");
+        Activity hidden = made.get(other);
+        runOnMainSync(hidden::finish);
+        Screen.await("the end of the hidden activity", hidden::isDestroyed);
+        compare("the first one alone");
+    }
+
+    /** Brings a hidden activity to the front, as the list of recent apps does. */
+    private void raise(int task) {
+        Activity front = activity;
+        Activity hidden = made.get(task);
+        Intent cover = new Intent().setClassName(getContext(), "android.app.Activity");
+        runOnMainSync(() -> hidden.startActivityForResult(cover, 1));
+        Screen.await("what covers the hidden activity", () -> !front.hasWindowFocus());
+        SystemClock.sleep(1500);
+        runOnMainSync(() -> hidden.finishActivity(1));
+        Screen.await("the hidden activity", () -> made.get(task).hasWindowFocus());
+        activity = made.get(task);
+    }
+
+    /**
      * Opens two activities beside each other. The app shows in the one that the person touched
      * last, and in the other one when that one ends.
      */
     private void beside(Intent open) throws Exception {
-        Activity alone = activity;
-        String start = "am start -f 0x18000000 -n " + open.getComponent().flattenToString();
-        boolean modes = Build.VERSION.SDK_INT < Build.VERSION_CODES.S;
-        leave();
-        replace(() -> shell(start + (modes ? " --windowingMode 3" : "")));
-        Activity one = activity;
-        SystemClock.sleep(3000);
-        shell("input keyevent KEYCODE_HOME");
-        SystemClock.sleep(2000);
-        replace(() -> shell(start + (modes ? " --windowingMode 4" : "")));
-        Activity other = activity;
-        SystemClock.sleep(3000);
-        if (!modes) {
-            shell(SPLIT + one.getTaskId() + " 1");
-        }
-        Screen.await(
-                "two activities beside each other",
-                () -> one.isInMultiWindowMode() && other.isInMultiWindowMode());
-        SystemClock.sleep(3000);
+        int alone = activity.getTaskId();
+        Activity[] two = Screen.openTwo(open.getComponent(), this::shell, () -> newest);
+        Activity one = two[0];
+        Activity other = two[1];
         touch(other, one);
         showsIn(other, one, "the one that opened last");
         touch(one, other);
         showsIn(one, other, "the older one after a touch");
         touch(other, one);
         showsIn(other, one, "the other one after a touch");
-        runOnMainSync(other::finish);
-        Screen.await("the end of the other one", other::isDestroyed);
-        expect(goesOn(one), "the app goes on in the one that is left");
-        runOnMainSync(one::finish);
-        Screen.await("the end of the older one", one::isDestroyed);
-        SystemClock.sleep(2000);
-        getTargetContext().startActivity(open);
-        Screen.await("the first activity", alone::hasWindowFocus);
-        activity = alone;
-        compare("the first activity after the two");
+        endTwo(other, one);
+        backTo(alone, open);
     }
 
-    /** Puts a task beside the one on the screen. Its number and the side follow. */
-    private static final String SPLIT =
-            "dumpsys activity service SystemUIService WMShell splitscreen moveToSideStage ";
+    /**
+     * Makes two activities beside each other anew, which leaves the app in the one that the person
+     * touched last. The other one shows it while something covers that one, and when it ends.
+     */
+    private void besideAnew(Intent open) throws Exception {
+        int alone = activity.getTaskId();
+        Activity[] two = Screen.openTwo(open.getComponent(), this::shell, () -> newest);
+        int left = two[0].getTaskId();
+        int right = two[1].getTaskId();
+        touch(two[1], two[0]);
+        dress(true, left, right);
+        showsIn(made.get(right), made.get(left), "the one that opened last, made anew");
+        touch(made.get(left), made.get(right));
+        dress(false, left, right);
+        Activity one = made.get(left);
+        Activity other = made.get(right);
+        showsIn(one, other, "the older one, made anew");
+
+        Intent cover = new Intent().setClassName(getContext(), "android.app.Activity");
+        runOnMainSync(() -> one.startActivityForResult(cover, 1));
+        SystemClock.sleep(3000);
+        expect(goesOn(other), "the app goes on beside the one that is covered");
+        runOnMainSync(() -> one.finishActivity(1));
+        SystemClock.sleep(3000);
+        showsIn(one, other, "the one that is uncovered");
+        endTwo(one, other);
+        backTo(alone, open);
+    }
+
+    /** Ends the activity that shows the app, and then the one that is left. */
+    private void endTwo(Activity shown, Activity left) throws Exception {
+        runOnMainSync(shown::finish);
+        Screen.await("the end of the one that showed the app", shown::isDestroyed);
+        expect(goesOn(left), "the app goes on in the one that is left");
+        runOnMainSync(left::finish);
+        Screen.await("the end of the one that was left", left::isDestroyed);
+        SystemClock.sleep(2000);
+    }
+
+    private void backTo(int alone, Intent open) throws Exception {
+        getTargetContext().startActivity(open);
+        Screen.await("the first activity", () -> made.get(alone).hasWindowFocus());
+        activity = made.get(alone);
+        compare("the first activity after the two");
+    }
 
     private void showsIn(Activity shown, Activity still, String which) throws Exception {
         expect(goesOn(shown), "the app shows in " + which);
@@ -530,6 +600,24 @@ public final class Check extends Instrumentation {
     public void callActivityOnCreate(Activity created, Bundle state) {
         super.callActivityOnCreate(created, state);
         newest = created;
+        made.put(created.getTaskId(), created);
+    }
+
+    /**
+     * Turns a theme of Android on or off. Android makes the activities of {@code seen} anew for
+     * that, and on some versions the ones behind them too.
+     */
+    private void dress(boolean on, int... seen) {
+        List<Activity> old = new ArrayList<>();
+        for (int task : seen) {
+            old.add(made.get(task));
+        }
+        if (theme == null) {
+            theme = Screen.theme(shell("cmd overlay list"));
+        }
+        shell("cmd overlay " + (on ? "enable " : "disable ") + theme);
+        Screen.await("new activities", () -> !made.values().stream().anyMatch(old::contains));
+        SystemClock.sleep(4000);
     }
 
     private static final int CLEAR_TOP =
@@ -611,10 +699,15 @@ public final class Check extends Instrumentation {
         int y = pixels(258);
         int start = pixels(40);
         int end = start;
-        while (end < shown.getWidth() && Color.red(shown.getPixel(end, y)) > 200) {
+        while (end < shown.getWidth() && yellow(shown.getPixel(end, y))) {
             end++;
         }
         return Math.round((end - start) / (2 * density()));
+    }
+
+    /** A window without the app is white. */
+    private static boolean yellow(int color) {
+        return Color.red(color) > 200 && Color.blue(color) < 200;
     }
 
     /** Returns whether a view draws nothing in its middle. */

@@ -3,6 +3,7 @@ package dev.smudge.consumer.check;
 import android.Manifest;
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.Instrumentation;
 import android.app.UiAutomation;
 import android.content.Intent;
@@ -14,13 +15,17 @@ import android.os.SystemClock;
 import android.provider.Settings;
 import android.system.Os;
 import android.util.Log;
+import android.view.View;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 import java.io.BufferedReader;
 import java.io.FileReader;
 import java.lang.reflect.Method;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 
@@ -58,6 +63,13 @@ public final class Permissions extends Instrumentation {
     private List<String> seen;
     private Method tell;
     private UiAutomation hands;
+
+    /** The activity that Android created last. */
+    private volatile Activity newest;
+
+    /** The same for each task, by its number. */
+    private final Map<Integer, Activity> made = new ConcurrentHashMap<>();
+
     private String failure;
 
     @Override
@@ -79,7 +91,9 @@ public final class Permissions extends Instrumentation {
                 throw new IllegalStateException("a device that is no emulator");
             }
             AccessibilityServiceInfo info = hands.getServiceInfo();
-            info.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+            info.flags |=
+                    AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+                            | AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
             hands.setServiceInfo(info);
             shell("am force-stop com.android.permissioncontroller");
             Os.setenv("SMUDGE_SCENE", "bridge", true);
@@ -101,6 +115,7 @@ public final class Permissions extends Instrumentation {
                     denies();
                     resets();
                     windows();
+                    dropped();
                     changes();
                     returns();
                     notifications();
@@ -232,24 +247,106 @@ public final class Permissions extends Instrumentation {
         shell("am force-stop com.android.permissioncontroller");
     }
 
-    /** Makes the activity anew while a dialog is open. */
+    /** Notes the activity by its task, where the check looks for one that Android made anew. */
+    @Override
+    public void callActivityOnCreate(Activity created, Bundle state) {
+        super.callActivityOnCreate(created, state);
+        newest = created;
+        made.put(created.getTaskId(), created);
+    }
+
+    /**
+     * Makes the activity anew while its dialog is open and another activity shows beside it, and
+     * then both of them. The answer still comes, and only once.
+     */
     private void changes() throws Exception {
+        int alone = activity.getTaskId();
+        leave();
+        Activity[] two =
+                Screen.openTwo(activity.getComponentName(), this::shell, () -> newest);
+        do {
+            activity = two[0].hasWindowFocus() ? two[0] : two[1];
+            SystemClock.sleep(3000);
+        } while (!activity.hasWindowFocus());
+        Activity other = activity == two[0] ? two[1] : two[0];
+        int[] tasks = {two[0].getTaskId(), two[1].getTaskId()};
+        int task = activity.getTaskId();
         tell("ask microphone");
-        dialog("a dialog over the activity", ALLOW);
+        dialog("a dialog over one of two activities", ALLOW);
         Activity old = activity;
-        ActivityMonitor monitor = addMonitor(old.getClass().getName(), null, false);
         runOnMainSync(old::recreate);
+        await("a new activity", () -> made.get(task) != old);
         SystemClock.sleep(2000);
         saw("a new activity gives no answer");
-        press("the dialog that stays", ALLOW);
-        activity = waitForMonitorWithTimeout(monitor, 20000);
-        removeMonitor(monitor);
-        saw("the answer after a new activity", "microphone got Granted");
-        focus();
-        holds(activity != old, "the activity is another one");
+
+        touch(other);
+        SystemClock.sleep(2000);
+        Activity left = made.get(task);
+        runOnMainSync(left::recreate);
+        await("another new activity", () -> made.get(task) != left);
+        SystemClock.sleep(2000);
+        saw("a new activity gives none while the person is in the other window");
+
+        Activity second = made.get(task);
+        String theme = Screen.theme(shell("cmd overlay list"));
+        try {
+            shell("cmd overlay enable " + theme);
+            await("an activity with the theme", () -> made.get(task) != second);
+            SystemClock.sleep(4000);
+            saw("new activities give no answer");
+            press("the dialog that stays", ALLOW);
+            saw("the answer after new activities", "microphone got Granted");
+        } finally {
+            shell("cmd overlay disable " + theme);
+        }
+        SystemClock.sleep(4000);
+        for (int beside : tasks) {
+            runOnMainSync(made.get(beside)::finish);
+        }
+        SystemClock.sleep(2000);
+        getTargetContext().startActivity(launch());
+        await("the first activity", () -> made.get(alone).hasWindowFocus());
+        activity = made.get(alone);
     }
 
     /** Grants what was denied while the app is in the background. */
+    /**
+     * Android drops the hidden activity that asked, its task is closed, and the person goes on in
+     * another window.
+     */
+    private void dropped() throws Exception {
+        Activity stays = activity;
+        leave();
+        int flags = Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK;
+        activity = startActivitySync(launch().setFlags(flags));
+        focus();
+        tell("ask microphone");
+        dialog("a dialog of the window that Android drops", DENY);
+        Activity gone = activity;
+        int task = gone.getTaskId();
+        leave();
+        for (int time = 0; time < 10 && !gone.isDestroyed(); time++) {
+            runOnMainSync(() -> gone.releaseInstance());
+            SystemClock.sleep(1000);
+        }
+        await("the end of the activity that asked", gone::isDestroyed);
+        saw("an activity that can come back ends nothing");
+        for (ActivityManager.AppTask one :
+                getTargetContext().getSystemService(ActivityManager.class).getAppTasks()) {
+            if (one.getTaskInfo().taskId == task) {
+                one.finishAndRemoveTask();
+            }
+        }
+        SystemClock.sleep(1000);
+        activity = stays;
+        getTargetContext().startActivity(launch());
+        focus();
+        saw("another window goes on without it", "microphone got Cancelled");
+        tell("ask camera");
+        saw("a request after that too", "camera got Granted");
+        shell("am force-stop com.android.permissioncontroller");
+    }
+
     private void returns() throws Exception {
         seen.clear();
         leave();
@@ -261,6 +358,17 @@ public final class Permissions extends Instrumentation {
 
     private String own() {
         return getTargetContext().getPackageName();
+    }
+
+    /** Turns to a window that is beside another one, with a finger on its middle. */
+    private void touch(Activity one) throws Exception {
+        View shown = one.getWindow().getDecorView();
+        int[] at = new int[2];
+        shown.getLocationOnScreen(at);
+        int x = at[0] + shown.getWidth() / 2;
+        int y = at[1] + shown.getHeight() / 2;
+        shell("input tap " + x + " " + y);
+        await("the focus of the other window", one::hasWindowFocus);
     }
 
     private void leave() throws Exception {
@@ -389,7 +497,12 @@ public final class Permissions extends Instrumentation {
         await(
                 what,
                 () -> {
-                    found[0] = find(hands.getRootInActiveWindow(), buttons);
+                    for (AccessibilityWindowInfo window : hands.getWindows()) {
+                        AccessibilityNodeInfo root = window.getRoot();
+                        if (found[0] == null && root != null) {
+                            found[0] = find(root, buttons);
+                        }
+                    }
                     return found[0] != null;
                 });
         Log.i(TAG, "ok " + what);
