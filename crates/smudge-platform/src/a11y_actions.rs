@@ -10,6 +10,7 @@ pub(crate) fn dispatch(app: &mut App, projection: &Projection, request: ActionRe
     if request.target_tree != TreeId::ROOT {
         return false;
     }
+    app.apply_updates();
     let id = WidgetId::from_u64(request.target_node.0);
     match request.action {
         Action::Click => {

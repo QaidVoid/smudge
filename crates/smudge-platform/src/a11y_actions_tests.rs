@@ -683,3 +683,29 @@ fn a_reader_is_offered_to_open_what_is_closed_and_to_close_what_is_open() {
         assert_eq!(open.get(), opens);
     }
 }
+
+#[test]
+fn a_reader_does_not_press_a_button_that_its_last_press_disabled() {
+    let presses = RwSignal::new(0);
+    let (count, spent) = (presses.clone(), presses.clone());
+    let mut harness = Harness::new(260.0, 150.0, 1.0, move || {
+        panel()
+            .role(smudge_core::semantics::Role::Button)
+            .disabled(move || spent.get() > 0)
+            .on_press(move || count.update(|count| *count += 1))
+    });
+    let mut projection = Projection::new("test");
+    let update = project(&mut harness, &mut projection, true);
+    let (button, _) = field(&update, Role::Button);
+    let mut press = || {
+        let request = ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: button,
+            data: None,
+        };
+        dispatch(harness.app(), &projection, request)
+    };
+    assert_eq!([press(), press()], [true, false]);
+    assert_eq!(presses.get(), 1);
+}
