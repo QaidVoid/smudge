@@ -673,3 +673,20 @@ fn banded_raster_matches_serial_pixels_in_every_scene() {
         }
     }
 }
+
+#[test]
+fn a_sample_repaints_the_live_chart_with_one_path() {
+    let (scene, driver, mut app) = mount("s18");
+    for frame in 0..3 {
+        scene.step(&driver, &mut app, frame);
+        let output = app.frame();
+        let paths = output
+            .list
+            .items()
+            .iter()
+            .filter(|item| matches!(item, DisplayItem::Op(PaintOp::Path(_))));
+        assert_eq!(paths.count(), 1);
+        assert_eq!(output.damage.len(), 1);
+        assert_eq!(app.stats().nodes_painted, 1);
+    }
+}

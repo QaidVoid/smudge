@@ -230,3 +230,38 @@ fn table_focus() {
     let focused = view.focused();
     focused.set(Some(String::from("guide.md")));
 }
+
+/// Stands in for the thread that measures.
+fn measure(sender: smudge::core::channel::UiSender<Vec<f32>>) {
+    let _ = sender.send(vec![0.0]);
+}
+
+#[test]
+fn live_chart() {
+    use smudge::core::channel::channel;
+    use smudge::prelude::*;
+    use smudge::widgets::chart::{LiveSeries, live_line};
+
+    fn pulse() -> Element<Panel> {
+        let series = LiveSeries::new(600);
+        let samples = series.clone();
+        let sender = channel(move |batch: Vec<f32>| samples.extend(&batch));
+        std::thread::spawn(move || measure(sender));
+
+        let empty = series.clone();
+        column()
+            .child(live_line(&series).accessible_label("Pulse").height(px(160.0)))
+            .child(show(move || empty.is_empty(), || label("Nothing measured yet")))
+    }
+}
+
+#[test]
+fn live_chart_range() {
+    use smudge::widgets::chart::{LiveLineExt, LiveSeries, live_line};
+
+    let load = LiveSeries::new(120);
+    let chart = live_line(&load)
+        .range(0.0..=100.0)
+        .line_width(1.5)
+        .height(px(80.0));
+}

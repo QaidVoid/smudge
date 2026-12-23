@@ -82,6 +82,23 @@ impl Path {
         Path::default()
     }
 
+    /// Creates an empty path with room for `segments` segments, so that adding
+    /// that many allocates nothing more.
+    ///
+    /// ```
+    /// use smudge_core::geometry::Point;
+    /// use smudge_core::path::Path;
+    ///
+    /// let slope = (0..100).fold(Path::with_capacity(101), |path, at| {
+    ///     path.line_to(Point { x: at as f32, y: at as f32 })
+    /// });
+    /// ```
+    pub fn with_capacity(segments: usize) -> Path {
+        Path {
+            segments: Vec::with_capacity(segments),
+        }
+    }
+
     /// Returns the path with a new subpath started at `to`.
     pub fn move_to(mut self, to: Point) -> Path {
         self.segments.push(Segment::MoveTo(to));

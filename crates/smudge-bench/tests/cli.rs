@@ -30,6 +30,7 @@ fn an_invalid_scene_shows_the_same_choices_as_help() {
         .expect("help lists scene keys after --scene");
     assert!(keys.split('|').any(|key| key == "s16"));
     assert!(keys.split('|').any(|key| key == "s17"));
+    assert!(keys.split('|').any(|key| key == "s18"));
 }
 
 const DEFAULT_REPORT: &str = "s2-damage-headless.jsonl";

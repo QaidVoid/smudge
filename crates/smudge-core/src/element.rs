@@ -1996,6 +1996,35 @@ impl<W: Widget> Element<W> {
         self
     }
 
+    /// Paints the node again whenever `read` runs again. Unlike a binding of
+    /// the widget it does not make assistive technology ask for the node's
+    /// description, which suits a drawing that changes with every frame.
+    #[doc(hidden)]
+    pub fn repaint_with(self, read: impl Fn() + 'static) -> Self {
+        self.mark_with(read, |tree, id| tree.mark_render(id, Dirty::Paint))
+    }
+
+    /// Makes assistive technology ask for what the widget says of itself
+    /// whenever `read` runs again, without painting the node.
+    #[doc(hidden)]
+    pub fn describe_with(self, read: impl Fn() + 'static) -> Self {
+        self.mark_with(read, |tree, id| tree.mark_a11y(id, false))
+    }
+
+    fn mark_with(mut self, read: impl Fn() + 'static, mark: fn(&mut WidgetTree, WidgetId)) -> Self {
+        self.bindings.push(Binding {
+            key: None,
+            install: Box::new(move |id, queue| {
+                let queue = queue.clone();
+                RenderEffect::new_unwrapped(move || {
+                    read();
+                    queue.push(Box::new(move |tree| mark(tree, id)));
+                })
+            }),
+        });
+        self
+    }
+
     /// Sets the same margin on all four sides from a length or a theme token.
     pub fn margin(self, margin: impl Into<Value<LengthValue>>) -> Self {
         self.layout_value(Prop::Margin, margin, |layout, margin| {

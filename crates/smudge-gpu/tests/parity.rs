@@ -2328,6 +2328,43 @@ impl Rng {
     }
 }
 
+#[test]
+fn a_sample_that_stands_alone_in_a_live_chart_is_a_dot_on_both_renderers() {
+    use smudge_widgets::chart::{LiveLineExt, LiveSeries, live_line};
+
+    let Some((device, queue, _)) = headless_device() else {
+        return;
+    };
+    let mut app = App::new(
+        AppConfig {
+            viewport: Size::new(60.0, 40.0),
+            scale: 1.0,
+            clear_color: Color::WHITE.into(),
+            repaint: RepaintMode::Full,
+        },
+        || {
+            let series = LiveSeries::new(3);
+            series.extend(&[f32::NAN, 7.0, f32::NAN]);
+            live_line(&series)
+                .line_width(12.0)
+                .text_color(Color::BLACK)
+                .width(px(60.0))
+                .height(px(40.0))
+        },
+    );
+    let frame = app.frame();
+    let mut cpu = CpuRenderer::new(60, 40);
+    cpu.render(&frame);
+    let mut gpu = GpuRenderer::new(device, queue, 60, 40).expect("the test extent is valid");
+    gpu.render(&frame);
+    let drawn = gpu.read_pixels().expect("GPU readback succeeded");
+    for pixels in [cpu.pixels(), &drawn] {
+        let red = |x: usize, y: usize| pixels[(y * 60 + x) * 4];
+        assert_eq!((red(30, 20), red(27, 17), red(32, 22)), (0, 0, 0));
+        assert_eq!((red(20, 20), red(40, 20), red(30, 30)), (255, 255, 255));
+    }
+}
+
 /// Draws a single glyph on both renderers without shaping or loading system fonts.
 fn single_color_glyph(
     gpu: &mut GpuRenderer,

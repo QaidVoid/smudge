@@ -7,7 +7,8 @@
 //! `rests` they move for five seconds and rest for five in turn. With `around`
 //! bars show what the system covers and the sizes of its text, and `dialog`
 //! opens a dialog over a form. With `bands` a list of colored bands scrolls
-//! under a finger. The scenes `services` and `bridge` show nothing and answer
+//! under a finger, and `chart` draws samples that another thread sends sixty
+//! times a second. The scenes `services` and `bridge` show nothing and answer
 //! `check/Services.java` and `check/Bridge.java`. With `form` the form is there
 //! for typing, and with `typing` it has a field for each kind of text. The
 //! variable names the scene for a person too, who opens the app from the
@@ -17,6 +18,7 @@
 use std::time::Duration;
 
 mod around;
+mod chart;
 mod form;
 mod motion;
 mod services;
@@ -54,6 +56,7 @@ pub fn main() -> Result<(), PlatformError> {
     match scene.as_deref().or(option_env!("SMUDGE_SCENE")) {
         Some("motion") => motion::run(options),
         Some("rests") => motion::run_and_rest(options),
+        Some("chart") => run(options, chart::view),
         Some("around") => around::run_bars(options),
         Some("dialog") => around::run_dialog(options),
         Some("bands") => run(options, bands),

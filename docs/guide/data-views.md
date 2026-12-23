@@ -172,6 +172,48 @@ focused.set(Some(String::from("guide.md")));
 
 Each write scrolls the row into view and focuses it once, so the user can scroll away afterwards. A write made before the first layout waits for it. The newest write or user move of the focus wins, and an open dialog that traps the focus keeps it. Writing `None` cancels a request that is still waiting and leaves the focus where it is. A key that no row has asks for nothing, and a request ends when its row is removed, so a row added later under that key does not take the focus. The signal keeps its key after the focus leaves the table, but only as a record. A row that scrolls away and back does not take the focus, and Tab enters at the selected row or the first mounted one.
 
+## A live chart
+
+`live_line` draws a signal while it is measured, such as a pulse or the load of a machine. The samples live in a `LiveSeries`, which keeps the newest ones and forgets the oldest. It belongs to the thread of the user interface and lives as long as you keep a handle to it, also after the view that made it is gone. That thread is busy with drawing, so a thread that measures sends its samples through a channel:
+
+```rust
+use smudge::core::channel::channel;
+use smudge::prelude::*;
+use smudge::widgets::chart::{LiveSeries, live_line};
+
+fn pulse() -> Element<Panel> {
+    let series = LiveSeries::new(600);
+    let samples = series.clone();
+    let sender = channel(move |batch: Vec<f32>| samples.extend(&batch));
+    std::thread::spawn(move || measure(sender));
+
+    let empty = series.clone();
+    column()
+        .child(live_line(&series).accessible_label("Pulse").height(px(160.0)))
+        .child(show(move || empty.is_empty(), || label("Nothing measured yet")))
+}
+```
+
+Here `measure` is your own code, which sends a `Vec<f32>` whenever it has new samples. The width of the chart holds as many samples as the series keeps, here ten seconds of sixty samples each, and the newest one is at the right edge. The chart takes no size of its own, so give it a height. It is blank as long as the series is empty, and the label beside it says why.
+
+`push(None)` leaves a gap in the line, for example while a sensor has lost its signal. A value that is infinite or not a number does the same. `latest()` is the newest sample for a label that shows the number, and `clear()` forgets all samples.
+
+The values from the bottom to the top follow the samples that the chart shows. They end at round numbers, grow as soon as a sample lies outside, and shrink once the samples use less than half of them, so one outlier matters only until it has left the chart. A constant signal runs through the middle. Set the values yourself when they have a meaning of their own:
+
+```rust
+use smudge::widgets::chart::{LiveLineExt, LiveSeries, live_line};
+
+let load = LiveSeries::new(120);
+let chart = live_line(&load)
+    .range(0.0..=100.0)
+    .line_width(1.5)
+    .height(px(80.0));
+```
+
+Drawing a frame costs what the chart is wide and not how many samples it holds. The line has at most four points for each pixel column, the first, the lowest, the highest and the last sample there, so a peak of one sample still shows. Each gap adds a few points, and so does each place where the line leaves a range you set. The chart also reads every sample it holds in each frame, which is quick for thousands of them and slow for a million. A line that goes up and down in every column costs several times as much as a calm one, so show seconds of a fast signal and not minutes. All samples that arrive between two frames share one repaint of the chart, and its neighbors do not repaint. A chart that is `hidden` causes no frames, but one that is scrolled out of view does. Without new samples the chart asks for no frame, apart from one within a second after the last sample that paints nothing and serves assistive technology. On Android every repaint makes a new path, which the system draws in full.
+
+The line has the `color` of the style name `live-line`, which is the accent color unless a stylesheet changes it. Assistive technology hears an image with the name you give it and the newest value. The value changes at most once a second and is not announced.
+
 ## Building a view before the app
 
 A tree or a table does not have to be built inside the app's build closure. One built before `App::new` starts following its data when the app mounts it, and behaves as if the closure had built it. The app that mounts the view owns it from then on. Removing the view stops its updates and releases what its callbacks captured. The keyed lists do not make this promise, so build those inside the app.

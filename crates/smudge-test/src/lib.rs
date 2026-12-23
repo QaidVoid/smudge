@@ -665,6 +665,11 @@ impl Harness {
         self.screen.pixel(x, y)
     }
 
+    /// Returns the display list of the last frame.
+    pub fn list(&self) -> &DisplayList {
+        &self.screen.list
+    }
+
     /// Returns the smallest rectangle, in physical pixels of the current
     /// surface, around every pixel that differs from the clear color of the
     /// last frame, or `None` when every pixel equals it.

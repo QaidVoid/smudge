@@ -24,6 +24,7 @@ use smudge_core::theme::ColorToken;
 use smudge_core::widget::{Panel, panel};
 use smudge_markdown::{MarkdownOptions, MarkdownSource, markdown, markdown_blocks};
 use smudge_text::{LabelExt, TextInputExt, TextSystem, label, text_input};
+use smudge_widgets::chart::{LiveSeries, live_line};
 use smudge_widgets::{
     ScrollExt, checkbox, collapsible, column, number_field, progress, radio_group, row, scroll,
     slider, switch, virtual_list, virtual_list_keyed,
@@ -140,6 +141,8 @@ pub(crate) struct Driver {
     warmup: u64,
     /// The ink and shadow switches of the large static tree.
     display_list: Option<DisplayListScene>,
+    /// The samples of the live chart, once it mounted.
+    chart: Option<LiveSeries>,
     /// The write ends of the animated colors, in mount order.
     colors: Vec<SetColor>,
     /// The write ends of the animated texts, in mount order.
@@ -160,6 +163,9 @@ pub(crate) struct Driver {
     /// Whether each group of scattered boxes shows its alternate color.
     scattered_alternate: [bool; SCATTERED_GROUPS],
 }
+
+/// How many samples the live chart shows, which are ten seconds of them.
+const CHART_SAMPLES: u64 = 600;
 
 /// The paint switches of the large static tree.
 struct DisplayListScene {
@@ -225,6 +231,7 @@ impl Driver {
         Driver {
             warmup: u64::from(warmup),
             display_list: None,
+            chart: None,
             colors: Vec::new(),
             texts: Vec::new(),
             injected_at: None,
@@ -348,7 +355,7 @@ impl Scene {
 /// scene changes the colors of 50 boxes at a time across a large surface.
 /// The large static tree repaints one label and periodically adds or removes
 /// a shadow before a long run of unchanged operations.
-static SCENES: [Scene; 17] = [
+static SCENES: [Scene; 18] = [
     Scene {
         key: "s1",
         viewport: Size {
@@ -498,6 +505,12 @@ static SCENES: [Scene; 17] = [
         viewport: Size::new(VIEWPORT.0, VIEWPORT.1),
         mount: mount_large_display_list,
         step: step_large_display_list,
+    },
+    Scene {
+        key: "s18",
+        viewport: Size::new(360.0, 160.0),
+        mount: mount_live_chart,
+        step: step_live_chart,
     },
 ];
 
@@ -1604,6 +1617,43 @@ fn step_large_display_list(driver: &Shared, _app: &mut App, frame: u64) {
             scene.shadow.update(|shown| *shown = !*shown);
         }
     }
+}
+
+/// Mounts a live chart that is full with ten seconds of a pulse wave.
+fn mount_live_chart(driver: &mut Driver) -> Element<Panel> {
+    let series = LiveSeries::new(CHART_SAMPLES as usize);
+    fill_chart(&series);
+    let chart = live_line(&series)
+        .accessible_label("Pulse")
+        .width(px(360.0))
+        .height(px(160.0));
+    driver.chart = Some(series);
+    panel().child(chart)
+}
+
+fn fill_chart(series: &LiveSeries) {
+    for at in 0..CHART_SAMPLES {
+        series.push(Some(pulse_wave(at)));
+    }
+}
+
+/// Adds one sample to the live chart, as 60 of them a second do. The first step
+/// of a repeat starts from the same samples as the mount.
+fn step_live_chart(driver: &Shared, _app: &mut App, frame: u64) {
+    if let Some(series) = &driver.borrow().chart {
+        if frame == 0 {
+            fill_chart(series);
+        }
+        series.push(Some(pulse_wave(CHART_SAMPLES + frame)));
+    }
+}
+
+/// Returns a sample of a pulse of 75 beats a minute, which drifts slowly and
+/// is small against its offset.
+fn pulse_wave(at: u64) -> f32 {
+    let bump = |center: f32, width: f32| (-(((at % 48) as f32 - center) / width).powi(2)).exp();
+    let drift = (at as f32 * 0.002).sin();
+    512.0 + drift + 4.0 * bump(12.0, 4.0) + 1.5 * bump(26.0, 6.0)
 }
 
 #[cfg(test)]

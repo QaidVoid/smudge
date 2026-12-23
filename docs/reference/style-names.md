@@ -31,6 +31,7 @@ A dot always indicates a class.
 | `mark` | Painted glyph, for example a check or arrow | Paints with `color` |
 | `progress` | Track and painted fill | `.own-ink` and `.indeterminate` when the share is unknown |
 | `spinner` | Painted arc | `.own-ink` keeps accent ink at the root |
+| `live-line` | Live chart, whose line paints with `color` | `.own-ink` keeps accent ink at the root |
 | `toast-host`, `toast` | Notification stack and individual card, with a label and optional button | `.success`, `.info`, `.warning` or `.error` on the card when a kind is set |
 
 `.own-ink` gives the default color rule enough specificity to apply at

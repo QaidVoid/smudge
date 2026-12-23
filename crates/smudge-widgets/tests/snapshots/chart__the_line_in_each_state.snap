@@ -1,0 +1,6 @@
+---
+source: crates/smudge-widgets/tests/chart.rs
+expression: harness.png()
+extension: png
+snapshot_kind: binary
+---

@@ -29,6 +29,7 @@ use smudge_core::text::{TextRole, text_scale};
 
 mod button;
 mod canvas;
+pub mod chart;
 mod collapsible;
 mod color_picker;
 mod containers;

@@ -28,6 +28,7 @@ counts, and on the window backend the present's statistics.
 | `s15` | A keyed list of 5,000 seeded entries that follows its end, rotating through a three-paragraph prose reply, a reply with a 40-line fenced code block, a tool card with a header row and an open section of ten monospace output labels, and a diff of 30 rows each holding one truncated monospace label on a colored panel. A new prose reply starts every 120 frames, and every frame appends 20 bytes to the newest reply | 1280 by 800 | A coding-agent transcript: each reply renders its own source with `markdown_blocks` inside one row. `latency_us` starts immediately before each push. Frame 0 of each repeat restores the initial entries and the last initial reply |
 | `s16` | 500 seeded, nonoverlapping 20 by 20 boxes scattered across the surface | 1920 by 1080 | Scattered damage. Each frame changes the color of exactly 50 boxes, cycling through ten groups |
 | `s17` | A static, nonvirtualized tree with 100,000 mounted nodes, including one label that changes ink every frame | 1280 by 800 | Paint-only display list updates. Every tenth measured frame adds or removes one shadow at the front of the list, shifting the label and 99,997 visible box fills |
+| `s18` | A live chart, full with ten seconds of a pulse wave, that gets one of 60 samples a second in every frame | 360 by 160 | A new path of 600 points over the whole surface in every frame. Run it with `--scale 3`. Paint and raster took 2.1 ms at the median on a Ryzen 7 7700 that was busy with other work |
 
 Scene variation comes from an in-crate xorshift generator seeded per scene.
 Repeats replay the same frame sequence. In a window run, `s16` carries the
@@ -48,7 +49,7 @@ still changes the ink and no extra shadow toggle is needed at the boundary.
 ## Flags
 
 ```sh
-smudge-bench --scene s1|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|s14|s15|s16|s17 [--mode damage|full] [--backend headless|window]
+smudge-bench --scene s1|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|s14|s15|s16|s17|s18 [--mode damage|full] [--backend headless|window]
              [--renderer cpu|gpu]
              [--warmup 30] [--frames 300] [--repeats 3] [--scale 1.0]
              [--label <text>] [--out <path>]

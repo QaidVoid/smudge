@@ -553,6 +553,10 @@ fn the_style_name_tables_and_all_default_selectors_agree() {
             "window_frame.css",
             include_str!("../../../../crates/smudge-widgets/src/window_frame.css"),
         ),
+        smudge::core::stylesheet::Stylesheet::parse_default(
+            "chart.css",
+            include_str!("../../../../crates/smudge-widgets/src/chart.css"),
+        ),
     ];
     let mut selected = BTreeSet::new();
     for sheet in &sheets {

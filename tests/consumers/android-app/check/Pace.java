@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Intent;
 import android.os.Bundle;
+import android.os.Debug;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -30,9 +31,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 
 /**
- * Counts what wakes the app while it shows one picture, or the refreshes that a moving list misses.
- * The argument {@code scene} is {@code idle} or {@code motion}, and {@code seconds} the time to
- * count for. An idle app has not used the Java class that another scene calls either.
+ * Counts what wakes the app while it shows one picture, the refreshes that a moving list misses, or
+ * the pauses of a chart that gets sixty samples a second. The argument {@code scene} is {@code
+ * idle}, {@code motion} or {@code chart}, and {@code seconds} the time to count for. An idle app has
+ * not used the Java class that another scene calls either.
  */
 public final class Pace extends Instrumentation {
     private static final String TAG = "smudge-check";
@@ -68,7 +70,12 @@ public final class Pace extends Instrumentation {
                             .getLaunchIntentForPackage(getTargetContext().getPackageName());
             activity = startActivitySync(open);
             SystemClock.sleep(8000);
-            passed = scene.equals("idle") ? idle() : motion();
+            passed =
+                    switch (scene) {
+                        case "idle" -> idle();
+                        case "chart" -> chart();
+                        default -> motion();
+                    };
         } catch (Exception error) {
             Log.i(TAG, "stopped by " + error);
         }
@@ -176,6 +183,7 @@ public final class Pace extends Instrumentation {
         activity.getWindow().removeOnFrameMetricsAvailableListener(listener);
         thread.quitSafely();
         thread.join();
+        countObjects();
 
         int reports = total.size();
         refreshes.removeIf(time -> time < start || time >= end);
@@ -215,6 +223,97 @@ public final class Pace extends Instrumentation {
                 && share <= 1
                 && drew <= expected * 1.01f
                 && lost.get() == 0;
+    }
+
+    /**
+     * At most one of 100 new frames comes later than 40 ms after the one before, which is when a
+     * second sample in a row is late, and no part of the time that is longer than 100 ms has none.
+     */
+    private boolean chart() throws Exception {
+        List<Long> times = Collections.synchronizedList(new ArrayList<>());
+        List<Long> total = Collections.synchronizedList(new ArrayList<>());
+        HandlerThread thread = new HandlerThread("frame times");
+        thread.start();
+        OnFrameMetricsAvailableListener listener =
+                (window, metrics, dropped) -> {
+                    times.add(metrics.getMetric(FrameMetrics.VSYNC_TIMESTAMP));
+                    total.add(metrics.getMetric(FrameMetrics.TOTAL_DURATION));
+                };
+        activity.getWindow()
+                .addOnFrameMetricsAvailableListener(listener, new Handler(thread.getLooper()));
+        long start = System.nanoTime();
+        SystemClock.sleep(seconds * 1000L);
+        long end = System.nanoTime();
+        SystemClock.sleep(500);
+        activity.getWindow().removeOnFrameMetricsAvailableListener(listener);
+        thread.quitSafely();
+        thread.join();
+        countObjects();
+        times.removeIf(time -> time < start || time >= end);
+        int frames = times.size();
+        if (frames == 0) {
+            Log.i(TAG, "nothing moved");
+            return false;
+        }
+        times.add(start);
+        times.add(end);
+        Collections.sort(times);
+        int late = 0;
+        long longest = 0;
+        for (int frame = 1; frame < times.size(); frame++) {
+            long pause = times.get(frame) - times.get(frame - 1);
+            longest = Math.max(longest, pause);
+            late += pause > 40_000_000L ? 1 : 0;
+        }
+        Collections.sort(total);
+        String text =
+                "%d frames in %d s, %d late, the longest pause was %.1f ms, frames took %.1f ms at"
+                        + " the median and at most %.1f ms";
+        Log.i(
+                TAG,
+                String.format(
+                        Locale.ROOT,
+                        text,
+                        frames,
+                        seconds,
+                        late,
+                        longest / 1e6,
+                        total.get(total.size() / 2) / 1e6,
+                        total.get(total.size() - 1) / 1e6));
+        return late * 100 <= frames && longest <= 100_000_000L;
+    }
+
+    /** Tells how many Java objects the UI thread makes for a frame. */
+    @SuppressWarnings("deprecation")
+    private void countObjects() {
+        AtomicInteger draws = new AtomicInteger();
+        int[] made = new int[2];
+        View decor = activity.getWindow().getDecorView();
+        ViewTreeObserver.OnDrawListener drawn = draws::incrementAndGet;
+        runOnMainSync(
+                () -> {
+                    decor.getViewTreeObserver().addOnDrawListener(drawn);
+                    Debug.startAllocCounting();
+                    Debug.resetThreadAllocCount();
+                    Debug.resetThreadAllocSize();
+                });
+        SystemClock.sleep(5000);
+        runOnMainSync(
+                () -> {
+                    made[0] = Debug.getThreadAllocCount();
+                    made[1] = Debug.getThreadAllocSize();
+                    Debug.stopAllocCounting();
+                    decor.getViewTreeObserver().removeOnDrawListener(drawn);
+                });
+        int frames = Math.max(1, draws.get());
+        Log.i(
+                TAG,
+                String.format(
+                        Locale.ROOT,
+                        "%d frames, each with %.1f Java objects of %.0f bytes in all",
+                        draws.get(),
+                        (float) made[0] / frames,
+                        (float) made[1] / frames));
     }
 
     private static float fastest(Display display) {

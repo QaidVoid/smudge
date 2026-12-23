@@ -2,23 +2,24 @@
 # Builds the app and its checks, installs both on one device and prints what
 # they found.
 # Usage: run.sh SERIAL [--pixels | --scroll SECONDS | --cards SECONDS |
-# --idle SECONDS | --motion SECONDS | --around | --hands | --services |
-# --typing COUNT | --edits | --quiet | --bridge] [--release].
-# The tools come from ANDROID_HOME and JAVA_HOME, as for
-# `cargo smudge android build`. With --pixels it compares pages of cells with
-# the CPU renderer. With --scroll or --cards it measures the memory and the
-# frames of a list of text or of cards that scrolls. With --idle it counts what
-# wakes an app that has nothing to do, and with --motion the refreshes that a
-# moving list misses. With --around it compares the insets, the size of text and
-# the way of the back action with what Android says. On an emulator it changes
-# the font scale for that and puts it back, and a phone keeps its own. With
-# --hands a view inside the app gives a finger up, which has to scroll the list
-# behind it, and a touchpad scrolls the list and drags on it. With --services it
-# checks the clipboard, links and a screen that stays on, which runs only on an
-# emulator, and one without a mail app. With --typing it sends as many random
-# sequences of calls to the fields of the app and to an EditText, and compares
-# them, which takes a debug build, because a release build renames the classes.
-# On an emulator it also copies, cuts and pastes as the panel of a keyboard does.
+# --idle SECONDS | --motion SECONDS | --chart SECONDS | --around | --hands |
+# --services | --typing COUNT | --edits | --quiet | --bridge] [--release].
+# The tools come from ANDROID_HOME and JAVA_HOME, as for `cargo smudge android
+# build`. With --pixels it compares pages of cells with the CPU renderer. With
+# --scroll or --cards it measures the memory and the frames of a list of text
+# or of cards that scrolls. With --idle it counts what wakes an app that has
+# nothing to do, and with --motion the refreshes that a moving list misses.
+# With --chart it looks for pauses in a chart that gets sixty samples a second.
+# With --around it compares the insets, the size of text and the way of the
+# back action with what Android says. On an emulator it changes the font scale
+# for that and puts it back, and a phone keeps its own. With --hands a view
+# inside the app gives a finger up, which has to scroll the list behind it, and
+# a touchpad scrolls the list and drags on it. With --services it checks the
+# clipboard, links and a screen that stays on, which runs only on an emulator,
+# and one without a mail app. With --typing it sends as many random sequences
+# of calls to the fields of the app and to an EditText, and compares them,
+# which takes a debug build, because a release build renames the classes. On an
+# emulator it also copies, cuts and pastes as the panel of a keyboard does.
 # With --edits it times edits of a long text in the app and in an EditText. In a
 # release build the app may take no longer, and a debug build only reports the
 # times. With --quiet a keyboard of its own types words, which the log must not
@@ -44,7 +45,7 @@ case "${1:-}" in
         extras="-e cards 1 -e scroll $2"
         shift 2
         ;;
-    --idle | --motion)
+    --idle | --motion | --chart)
         check=.Pace
         extras="-e scene ${1#--} -e seconds $2"
         shift 2

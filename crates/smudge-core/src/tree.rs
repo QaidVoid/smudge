@@ -2455,7 +2455,8 @@ impl WidgetTree {
         }
     }
 
-    fn mark_render(&mut self, id: WidgetId, dirty: Dirty) {
+    /// Marks rendering work alone, for a change that no description tells of.
+    pub(crate) fn mark_render(&mut self, id: WidgetId, dirty: Dirty) {
         if dirty == Dirty::Layout {
             self.forget_wanted_size();
         }
@@ -3438,7 +3439,9 @@ impl WidgetTree {
         self.mark_a11y(id, true);
     }
 
-    fn mark_a11y(&mut self, id: WidgetId, affects_parent: bool) {
+    /// Records that the description of `id` may have changed, and with
+    /// `affects_parent` that its place among its parent's children may have.
+    pub(crate) fn mark_a11y(&mut self, id: WidgetId, affects_parent: bool) {
         if self.a11y_reset || !self.nodes.contains_key(id) {
             return;
         }
