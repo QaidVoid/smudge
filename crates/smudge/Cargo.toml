@@ -122,6 +122,10 @@ name = "scrolling"
 required-features = ["window"]
 
 [[example]]
+name = "strip"
+required-features = ["window"]
+
+[[example]]
 name = "tour"
 required-features = ["window"]
 
