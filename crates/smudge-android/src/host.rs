@@ -300,8 +300,13 @@ impl Host {
         state: i32,
         character: i32,
     ) -> i32 {
+        let services = Rc::clone(&self.canvas.services);
+        let shown = self.surface.is_some();
         self.with_keyboard(view, |keyboard, app| {
-            keyboard.key(app, connection, action, code, state, character);
+            let key = keyboard.key(app.app(), connection, action, code, state, character);
+            if let Some(input) = key {
+                services::hand_over(&services, keyboard, app, connection, shown, input);
+            }
         })
     }
 

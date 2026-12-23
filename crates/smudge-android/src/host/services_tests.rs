@@ -11,8 +11,8 @@ use smudge_core::window::{self, OpenUrlError};
 use smudge_platform::WindowOptions;
 
 use super::{
-    COPY, COPY_SECRET, CUT, CUT_SECRET, HAS_CUT, Host, LONGEST, OPEN, WANTS_COPY, WANTS_CUT,
-    WANTS_PASTE,
+    COPY, COPY_SECRET, CUT, CUT_SECRET, HAS_CUT, HAS_TEXT, Host, LONGEST, OPEN, READ, WANTS_COPY,
+    WANTS_CUT, WANTS_PASTE,
 };
 use crate::{run, wire};
 
@@ -84,12 +84,7 @@ impl Phone {
     }
 
     fn act(&mut self, action: i32) {
-        let mut text = None;
-        if action == WANTS_PASTE {
-            self.android.reads += 1;
-            text.clone_from(&self.android.clip);
-        }
-        self.host.clipboard(1, action, text);
+        self.host.clipboard(1, 0, action, None);
         self.follow();
     }
 
@@ -110,7 +105,13 @@ impl Phone {
                     self.android.secret = matches!(service, COPY_SECRET | CUT_SECRET);
                     self.host.clip(true);
                     if matches!(service, CUT | CUT_SECRET) {
-                        self.host.clipboard(1, HAS_CUT, None);
+                        self.host.clipboard(1, 0, HAS_CUT, None);
+                    }
+                }
+                READ => {
+                    self.android.reads += 1;
+                    if let Some(clip) = self.android.clip.clone() {
+                        self.host.clipboard(1, 0, HAS_TEXT, Some(clip));
                     }
                 }
                 OPEN => {
@@ -217,8 +218,8 @@ fn copy_and_cut_reach_the_focus_and_write_what_it_selects() {
     assert_eq!(phone.android.clip.as_deref(), Some("copied"));
     phone.act(WANTS_CUT);
     assert_eq!(phone.android.clip.as_deref(), Some("cut"));
-    phone.host.clipboard(2, WANTS_COPY, None);
-    phone.host.clipboard(1, 0, None);
+    phone.host.clipboard(2, 0, WANTS_COPY, None);
+    phone.host.clipboard(1, 0, 0, None);
     phone.follow();
     assert_eq!(phone.android.clip.as_deref(), Some("cut"));
 }
@@ -258,7 +259,7 @@ fn cutter(text: &str, secret: bool) -> (Phone, Rc<RefCell<String>>) {
 fn a_cut_removes_the_text_once_the_clipboard_has_it() {
     for secret in [false, true] {
         let (mut phone, held) = cutter("text", secret);
-        phone.host.clipboard(1, WANTS_CUT, None);
+        phone.host.clipboard(1, 0, WANTS_CUT, None);
         assert_eq!(*held.borrow(), "text", "the clipboard has yet to take it");
         phone.follow();
         assert_eq!(phone.android.clip.as_deref(), Some("text"));
@@ -284,7 +285,7 @@ fn a_cut_that_the_clipboard_refuses_removes_nothing() {
 #[test]
 fn a_cut_removes_only_the_text_that_the_clipboard_has() {
     let (mut phone, held) = cutter("first", false);
-    phone.host.clipboard(1, WANTS_CUT, None);
+    phone.host.clipboard(1, 0, WANTS_CUT, None);
     held.replace(String::from("second"));
     phone.follow();
     assert_eq!(phone.android.clip.as_deref(), Some("first"));
@@ -407,12 +408,16 @@ fn java_and_rust_agree_on_every_service() {
     let numbers = |source: &'static str, prefix: &str| -> BTreeMap<&str, i32> {
         source
             .lines()
-            .filter_map(|line| line.trim().strip_prefix(prefix))
+            .filter_map(|line| {
+                line.trim()
+                    .trim_start_matches("pub(super) ")
+                    .strip_prefix(prefix)
+            })
             .filter_map(|line| line.trim_end_matches(';').split_once(" = "))
             .filter_map(|(name, value)| Some((name.trim_end_matches(": i32"), value.parse().ok()?)))
             .collect()
     };
     let rust = numbers(RUST, "const ");
-    assert_eq!(rust.len(), 9, "a constant was added, or one is not read");
+    assert_eq!(rust.len(), 11, "a constant was added, or one is not read");
     assert_eq!(numbers(SERVICES, "static final int "), rust);
 }

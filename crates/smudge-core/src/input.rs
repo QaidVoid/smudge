@@ -472,8 +472,13 @@ pub enum ClipboardAction {
 }
 
 impl ClipboardAction {
-    /// Recognizes the keyboard equivalents of clipboard actions.
-    pub(crate) fn from_key(event: &KeyEvent) -> Option<Self> {
+    /// Returns the action that a press of this key asks for, or `None` for
+    /// any other key.
+    ///
+    /// [`App::handle_event`](crate::app::App::handle_event) goes by this for
+    /// every key, so a backend that has to prepare the clipboard, or to keep
+    /// it away from a field, asks here before it hands the key over.
+    pub fn from_key(event: &KeyEvent) -> Option<Self> {
         if !event.pressed
             || !event.modifiers.command()
             || (!cfg!(target_os = "macos") && event.modifiers.alt && !event.modifiers.meta)

@@ -9,7 +9,6 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.PersistableBundle;
 import android.util.Log;
-import android.view.KeyEvent;
 import java.nio.charset.StandardCharsets;
 
 /** What the app asks of Android besides its window: the clipboard and links. */
@@ -24,6 +23,8 @@ final class Services {
     static final int WANTS_CUT = 7;
     static final int WANTS_PASTE = 8;
     static final int HAS_CUT = 9;
+    static final int READ = 10;
+    static final int HAS_TEXT = 11;
 
     /** How much is carried out before the thread gets to do something else. */
     private static final int BATCH = 64;
@@ -40,8 +41,8 @@ final class Services {
     private Services() {}
 
     /**
-     * Follows whether the clipboard has text, and takes the keys for it. Android tells an app
-     * without the focus that there is nothing, so each change of the focus asks again.
+     * Follows whether the clipboard has text. Android tells an app without the focus that there is
+     * nothing, so each change of the focus asks again.
      */
     static void attach(SmudgeView view) {
         if (clipboard == null) {
@@ -51,7 +52,6 @@ final class Services {
         }
         view.getViewTreeObserver()
                 .addOnWindowFocusChangeListener(focused -> look());
-        view.addOnUnhandledKeyEventListener((shown, event) -> key(view, event));
     }
 
     /** Reads only the description. Android tells the person when an app reads the content. */
@@ -65,50 +65,6 @@ final class Services {
             text = found;
             Native.clip(found);
         }
-    }
-
-    /** Takes a key that copies, cuts or pastes, and returns whether it was one. */
-    static boolean key(SmudgeView view, KeyEvent event) {
-        boolean control = event.hasModifiers(KeyEvent.META_CTRL_ON);
-        int action;
-        switch (event.getKeyCode()) {
-            case KeyEvent.KEYCODE_C:
-                action = control ? WANTS_COPY : 0;
-                break;
-            case KeyEvent.KEYCODE_X:
-                action = control ? WANTS_CUT : 0;
-                break;
-            case KeyEvent.KEYCODE_V:
-                action = control ? WANTS_PASTE : 0;
-                break;
-            case KeyEvent.KEYCODE_COPY:
-                action = WANTS_COPY;
-                break;
-            case KeyEvent.KEYCODE_CUT:
-                action = WANTS_CUT;
-                break;
-            case KeyEvent.KEYCODE_PASTE:
-                action = WANTS_PASTE;
-                break;
-            default:
-                return false;
-        }
-        if (action != 0 && event.getAction() == KeyEvent.ACTION_DOWN) {
-            edit(view, action);
-        }
-        return action != 0;
-    }
-
-    /** Lets the app copy, cut or paste where its focus is. Reads the clipboard for a paste only. */
-    static void edit(SmudgeView view, int action) {
-        String pasted = null;
-        if (action == WANTS_PASTE) {
-            pasted = read();
-            if (pasted == null) {
-                return;
-            }
-        }
-        SmudgeView.follow(Native.clipboard(view.number, action, pasted));
     }
 
     /**
@@ -152,10 +108,17 @@ final class Services {
                     SmudgeView.follow(Native.opened(view != null && open(view.getContext(), text)));
                     continue;
                 }
+                if (service == READ) {
+                    String pasted = view == null ? null : read();
+                    if (pasted != null) {
+                        SmudgeView.follow(Native.clipboard(view.number, 0, HAS_TEXT, pasted));
+                    }
+                    continue;
+                }
                 boolean cut = service == CUT || service == CUT_SECRET;
                 boolean copied = copy(text, service == COPY_SECRET || service == CUT_SECRET);
                 if (cut && copied && view != null) {
-                    SmudgeView.follow(Native.clipboard(view.number, HAS_CUT, null));
+                    SmudgeView.follow(Native.clipboard(view.number, 0, HAS_CUT, null));
                 }
             }
             SmudgeView.turnSoon();

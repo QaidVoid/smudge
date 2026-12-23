@@ -18,7 +18,7 @@ use smudge_core::editor::{
     FocusGeneration, FocusedEditor, TextUnit,
 };
 use smudge_core::geometry::{Point, Rect};
-use smudge_core::input::{ImePurpose, InputEvent, Key, KeyEvent, Modifiers};
+use smudge_core::input::{ClipboardAction, ImePurpose, InputEvent, Key, KeyEvent, Modifiers};
 use smudge_core::style::WritingDirection;
 use smudge_core::tree::WidgetId;
 use smudge_platform::backend::{DriverHandle, ExternalEvent};
@@ -545,26 +545,22 @@ impl Keyboard {
         self.hide = stay(app.app()) == before;
     }
 
-    /// Takes a key of the keyboard, whose connection needs the focus like for
-    /// any other call, or one of a real keyboard. The app gets every key that
-    /// it has a name for, and the others stay with Android.
+    /// Reads a key of the keyboard, whose connection needs the focus like for
+    /// any other call, or one of a real keyboard. Returns the input for every
+    /// key that the app has a name for, and the others stay with Android.
     pub(crate) fn key(
         &mut self,
-        app: &mut DriverHandle,
+        app: &mut App,
         connection: i32,
         action: i32,
         code: i32,
         state: i32,
         character: i32,
-    ) {
-        app.app().apply_updates();
-        if connection != 0 {
-            let at = self.find(connection);
-            if at.and_then(|at| self.units(app.app(), at)).is_none() {
-                self.refused += 1;
-                self.answer = false;
-                return;
-            }
+    ) -> Option<InputEvent> {
+        app.apply_updates();
+        if connection != 0 && !self.counts(app, connection) {
+            self.refused += 1;
+            return None;
         }
         let pressed = action != wire::KEY_UP;
         let held = match code {
@@ -585,23 +581,46 @@ impl Keyboard {
             .ok()
             .and_then(char::from_u32)
             .filter(|character| !character.is_control());
+        if modifier {
+            self.answer = true;
+            return Some(InputEvent::ModifiersChanged(modifiers));
+        }
+        if let Some(action) = clipboard_key(code) {
+            self.answer = true;
+            return pressed.then_some(InputEvent::Clipboard(action));
+        }
+        let shortcut = letter(code)
+            .filter(|_| modifiers.command() && character.is_none_or(|typed| !typed.is_ascii()));
+        let key = named(code).or_else(|| shortcut.or(character).map(typed))?;
         self.answer = true;
-        let input = if modifier {
-            InputEvent::ModifiersChanged(modifiers)
-        } else if let Some(key) = named(code).or_else(|| character.map(typed)) {
-            InputEvent::Key(KeyEvent {
-                key,
-                pressed,
-                repeat: action == wire::KEY_REPEAT,
-                modifiers,
-                text: character.filter(|_| pressed).map(String::from),
-            })
-        } else {
-            self.answer = false;
-            return;
-        };
-        app.event(ExternalEvent::Input(vec![input]));
-        app.app().apply_updates();
+        Some(InputEvent::Key(KeyEvent {
+            key,
+            pressed,
+            repeat: action == wire::KEY_REPEAT,
+            modifiers,
+            text: character.filter(|_| pressed).map(String::from),
+        }))
+    }
+
+    /// Returns whether a connection may copy, cut or paste now. A field that
+    /// keeps its text to itself only takes text, because the keyboard can read
+    /// the clipboard.
+    pub(crate) fn lets(&mut self, app: &App, connection: i32, action: ClipboardAction) -> bool {
+        let units = self.find(connection).and_then(|at| self.units(app, at));
+        self.refused += u32::from(units.is_none());
+        self.answer = units
+            .is_some_and(|units| action == ClipboardAction::Paste || !units.view.is_sensitive());
+        self.answer
+    }
+
+    /// Notes that the last call did nothing.
+    pub(crate) fn refuse(&mut self) {
+        self.answer = false;
+    }
+
+    fn counts(&self, app: &App, connection: i32) -> bool {
+        self.find(connection)
+            .is_some_and(|at| self.units(app, at).is_some())
     }
 
     /// Tells the app whether the window has the focus. The field keeps its
@@ -853,6 +872,23 @@ fn named(code: i32) -> Option<Key> {
         131..=142 => Key::Function((code - 130) as u8),
         _ => return None,
     })
+}
+
+/// Returns what a key that is only for the clipboard asks for.
+fn clipboard_key(code: i32) -> Option<ClipboardAction> {
+    Some(match code {
+        277 => ClipboardAction::Cut,
+        278 => ClipboardAction::Copy,
+        279 => ClipboardAction::Paste,
+        _ => return None,
+    })
+}
+
+/// Returns the Latin letter of a key, which names a shortcut on a keyboard
+/// that types other letters.
+fn letter(code: i32) -> Option<char> {
+    let place = u8::try_from(code).ok()?.checked_sub(29)?;
+    (place < 26).then(|| char::from(b'a' + place))
 }
 
 fn typed(character: char) -> Key {

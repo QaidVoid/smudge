@@ -2,8 +2,11 @@ package dev.smudge.consumer.check;
 
 import android.app.Activity;
 import android.app.Instrumentation;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -40,6 +43,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class Typing extends Instrumentation {
     private static final String TAG = "smudge-check";
     private static final int STEPS = 60;
+
+    /** The first of the numbers that Android gives to the entries of a menu, behind all keys. */
+    private static final int MENU = 0x01000000;
+
     private static final int CAPS =
             TextUtils.CAP_MODE_CHARACTERS
                     | TextUtils.CAP_MODE_WORDS
@@ -54,7 +61,8 @@ public final class Typing extends Instrumentation {
         LINE(190, InputType.TYPE_TEXT_FLAG_CAP_SENTENCES),
         EMAIL(240, InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS),
         PASSWORD(290, InputType.TYPE_TEXT_VARIATION_PASSWORD),
-        SHOWN_PASSWORD(340, 0);
+        SHOWN_PASSWORD(340, 0),
+        REVEALED(390, 0);
 
         final int top;
         final int type;
@@ -188,7 +196,11 @@ public final class Typing extends Instrumentation {
         return null;
     }
 
-    /** Times single edits in a text of 100,000 characters, with frames between them. */
+    /**
+     * Times single edits in a text of 100,000 characters, with frames between them. The time holds
+     * the call from Java and the layout of the paragraph. Only a release build on a phone has to
+     * keep below a millisecond, because an emulator shares its processor with other work.
+     */
     private String edits() {
         StringBuilder text = new StringBuilder();
         while (text.length() < 100_000) {
@@ -245,10 +257,17 @@ public final class Typing extends Instrumentation {
         Log.i(
                 TAG,
                 String.format(
-                        "200 edits of %d units took %d us in the middle, %d us at 95%% and %d us"
-                                + " at most",
+                        "200 edits of %d units, each with the call and the layout, took %d us in"
+                                + " the middle, %d us at 95%% and %d us at most",
                         text.length(), times[100] / 1000, times[190] / 1000, times[199] / 1000));
-        return times[199] < 1_000_000 ? null : "an edit took more than a millisecond";
+        int flags = getTargetContext().getApplicationInfo().flags;
+        boolean release = (flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0;
+        boolean slow = times[199] >= 1_000_000;
+        return slow && release && !emulator() ? "an edit took more than a millisecond" : null;
+    }
+
+    private static boolean emulator() {
+        return Build.HARDWARE.equals("ranchu");
     }
 
     /** Takes the system's keyboard away from the app, so that only the check types. */
@@ -349,6 +368,113 @@ public final class Typing extends Instrumentation {
         fail("requests for the caret", taken ? null : "the app takes the wrong ones");
     }
 
+    /**
+     * Copies, cuts and pastes on both sides through the clipboard, first with calls as the panel of
+     * a keyboard makes them and then with keys. The clipboard of a phone belongs to its owner, so
+     * this runs only on an emulator.
+     */
+    private void panel() {
+        if (!emulator()) {
+            Log.i(TAG, "no emulator, so nothing is copied");
+            return;
+        }
+        int[] calls = {
+            android.R.id.copy,
+            android.R.id.cut,
+            android.R.id.paste,
+            android.R.id.pasteAsPlainText,
+            KeyEvent.KEYCODE_COPY,
+            KeyEvent.KEYCODE_CUT,
+            KeyEvent.KEYCODE_PASTE,
+        };
+        ClipboardManager clipboard = activity.getSystemService(ClipboardManager.class);
+        for (Kind kind : new Kind[] {Kind.TEXT, Kind.LINE, Kind.EMAIL}) {
+            for (int call : calls) {
+                for (boolean marked : new boolean[] {false, true}) {
+                    begin(kind);
+                    String name = "the panel's " + call + " in " + kind + " marked " + marked;
+                    String clip = kind == Kind.TEXT ? "a\nb \ud83d\ude00" : "a b";
+                    Script.Call steps =
+                            new Script.Call(name, side -> panel(side, clipboard, clip, call, marked));
+                    String difference = differ(steps, kind, 9, 9);
+                    own.close();
+                    reference.close();
+                    fail(name, difference);
+                }
+            }
+        }
+        begin(Kind.TEXT);
+        InputConnection left = own.connection();
+        tap(Kind.LINE);
+        boolean refused = !left.performContextMenuAction(android.R.id.paste);
+        reference.close();
+        fail("a paste for a field that was left", refused ? null : "the app took it");
+        for (Kind kind : new Kind[] {Kind.PASSWORD, Kind.REVEALED}) {
+            fail("a secret in " + kind, secret(kind, clipboard));
+        }
+    }
+
+    /** Asks in every way for a password, and returns what gave it away or removed it. */
+    private String secret(Kind kind, ClipboardManager clipboard) {
+        int control = KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON;
+        int both = control | KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON;
+        int[][] ways = {
+            {android.R.id.copy, 0},
+            {android.R.id.cut, 0},
+            {KeyEvent.KEYCODE_COPY, 0},
+            {KeyEvent.KEYCODE_CUT, 0},
+            {KeyEvent.KEYCODE_C, control},
+            {KeyEvent.KEYCODE_X, control},
+            {KeyEvent.KEYCODE_C, both},
+            {KeyEvent.KEYCODE_X, both},
+        };
+        String hidden = "hidden";
+        String found = null;
+        begin(kind);
+        reference.close();
+        own.connection().commitText(hidden, 1);
+        for (int[] way : ways) {
+            own.connection().performContextMenuAction(android.R.id.selectAll);
+            clipboard.setPrimaryClip(ClipData.newPlainText(null, "kept"));
+            if (way[0] >= MENU) {
+                own.connection().performContextMenuAction(way[0]);
+            } else {
+                own.press(way[0], way[1]);
+            }
+            boolean kept = "kept".equals(held(clipboard)) && own.marks()[1] == hidden.length();
+            found = found == null && !kept ? "by " + Arrays.toString(way) : found;
+        }
+        own.close();
+        tap(Kind.SHOWN_PASSWORD);
+        own.connect();
+        found = found == null && !hidden.equals(own.text()) ? "the text changed" : found;
+        own.close();
+        return found;
+    }
+
+    private static String panel(
+            Script.Target side, ClipboardManager clipboard, String clip, int call, boolean marked) {
+        InputConnection connection = side.connection();
+        clipboard.setPrimaryClip(ClipData.newPlainText(null, clip));
+        connection.commitText("one two", 1);
+        if (marked) {
+            connection.setComposingRegion(4, 7);
+        }
+        if (!marked || call == android.R.id.copy || call == android.R.id.cut) {
+            connection.setSelection(1, 6);
+        }
+        if (call >= MENU) {
+            connection.performContextMenuAction(call);
+        } else {
+            side.press(call, 0);
+        }
+        return held(clipboard);
+    }
+
+    private static String held(ClipboardManager clipboard) {
+        return clipboard.getPrimaryClip().getItemAt(0).getText().toString();
+    }
+
     private String compare() throws ReflectiveOperationException {
         ClassLoader classes = activity.getClass().getClassLoader();
         header = classes.loadClass("dev.smudge.Replay").getDeclaredMethod("header", int.class);
@@ -368,6 +494,7 @@ public final class Typing extends Instrumentation {
         waitForIdleSync();
         onMain(() -> edit.requestFocus());
         onMain(this::fixed);
+        onMain(this::panel);
         for (int seed = first; seed < first + count; seed++) {
             int now = seed;
             onMain(() -> sequence(now));

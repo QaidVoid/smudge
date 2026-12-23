@@ -245,7 +245,7 @@ The word that the keyboard still works on is part of the text. It reaches the si
 
 **What is typed is never logged.** The log of Android holds none of it, only that a call came for a field that had lost the focus or that the app was slow. A panic is logged with its place. Its message can quote text, so a release build logs only one that is written out in the code, as in `panic!("no such page")`.
 
-A password field and a `sensitive` one give the keyboard none of their text and ask it to suggest and learn nothing. A `sensitive` field with the purpose `ImePurpose::Number` still gets the keyboard for digits.
+A password field and a `sensitive` one give the keyboard none of their text and ask it to suggest and learn nothing. The panel of the keyboard pastes into them, and copies and cuts nothing there, also while the field shows its text. A `sensitive` field with the purpose `ImePurpose::Number` still gets the keyboard for digits.
 
 ## Insets and the back action
 
@@ -333,7 +333,7 @@ These work at any time:
 | `try_set(text)` | Copies the text. It returns `false` for more than 256 KiB, which Android could not take. |
 | `try_set_sensitive(text)` | Copies a secret, such as a password. Android 13 and later hide it in the preview they show after a copy. |
 
-A copy also arrives when nothing shows the app anymore, so an app can clear the clipboard when it is left. A password field copies nothing while it hides its text, and marks what it copies as a secret while it shows it.
+A copy also arrives when nothing shows the app anymore, so an app can clear the clipboard when it is left. A password field copies nothing while it hides its text. While it shows the text, the keys of a real keyboard copy it, marked as a secret.
 
 **Links.** `window::open_url` opens a link in the browser or the mail app, and tells what became of it:
 

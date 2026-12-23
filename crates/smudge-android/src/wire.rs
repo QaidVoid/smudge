@@ -32,7 +32,7 @@
 //! | `stopped` | view | The activity left the screen |
 //! | `destroyed` | view, finishing | The activity of the view ended. The app ends too when it finished, unless another view shows the app |
 //! | `trim` | nothing | Frees what the next frame can make anew, unless the app is on the screen |
-//! | `clipboard` | view, action, text | The person copies, cuts or pastes, or the clipboard has the text of the cut. A paste brings the text of the clipboard, which the app can read only during this call |
+//! | `clipboard` | view, connection, action, text | The person copies, cuts or pastes, or the clipboard took a text or has one, as the module `host::services` lists them. The connection is the one that the keyboard asked through, or zero |
 //! | `clip` | text | Whether the clipboard has text, which Java learns from its description |
 //! | `service` | nothing | Takes the next thing to do for the app after a call that asked for [`SERVICES`], and returns what it is, or zero after the last one. The module `host::services` lists them |
 //! | `serviceText` | nothing | Returns the text that belongs to it in UTF-8 as a direct buffer, which counts until the next `service` |
@@ -151,7 +151,7 @@ pub(crate) const METHODS: [(&CStr, &CStr); 31] = [
     (c"stopped", c"(I)I"),
     (c"destroyed", c"(IZ)I"),
     (c"trim", c"()I"),
-    (c"clipboard", c"(IILjava/lang/String;)I"),
+    (c"clipboard", c"(IIILjava/lang/String;)I"),
     (c"clip", c"(Z)V"),
     (c"service", c"()I"),
     (c"serviceText", c"()Ljava/nio/ByteBuffer;"),
@@ -178,8 +178,9 @@ pub(crate) const WAIT: usize = 5;
 /// Where the place in the integer stream is at which the commands end and the
 /// changes of the bitmaps begin.
 pub(crate) const BITMAPS: usize = 6;
-/// Where one is after `edit` and `key` did what they were called for, and zero
-/// otherwise. After a [`BATCH_END`] it says whether another batch is open.
+/// Where one is after `edit`, `key` and the `clipboard` of a connection did what
+/// they were called for, and zero otherwise. After a [`BATCH_END`] it says
+/// whether another batch is open.
 pub(crate) const ANSWER: usize = 7;
 /// Where the kind of the focused field is, from [`PLAIN`] to [`PASSWORD`] and
 /// with [`LINES`] and [`SECRET`], or zero without one.

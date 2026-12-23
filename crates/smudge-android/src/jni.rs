@@ -431,6 +431,7 @@ extern "system" fn clipboard(
     env: *mut JNIEnv,
     _: jclass,
     view: jint,
+    connection: jint,
     action: jint,
     pasted: jstring,
 ) -> jint {
@@ -438,7 +439,7 @@ extern "system" fn clipboard(
     // null.
     let text =
         (!pasted.is_null()).then(|| String::from_utf16_lossy(&unsafe { units(env, pasted) }));
-    with(|host| host.clipboard(view, action, text))
+    with(|host| host.clipboard(view, connection, action, text))
 }
 
 extern "system" fn clip(_: *mut JNIEnv, _: jclass, text: jboolean) {

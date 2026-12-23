@@ -18,10 +18,13 @@
 # emulator, and one without a mail app. With --typing it sends as many random
 # sequences of calls to the fields of the app and to an EditText, and compares
 # them, which takes a debug build, because a release build renames the classes.
-# With --edits it times edits of a long text. With --quiet a keyboard of its own
-# types words, which the log must not hold, and that keyboard takes the place of
-# the system's meanwhile. Otherwise it checks the life of the app and turns the
-# screen, which suits an emulator.
+# On an emulator it also copies, cuts and pastes as the panel of a keyboard does.
+# With --edits it times edits of a long text, each with the call from Java and
+# the layout. None may take more than a millisecond in a release build on a
+# phone, and an emulator or a debug build only reports the times. With --quiet a
+# keyboard of its own types words, which the log must not hold, and that
+# keyboard takes the place of the system's meanwhile. Otherwise it checks the
+# life of the app and turns the screen, which suits an emulator.
 set -eu
 serial="$1"
 shift

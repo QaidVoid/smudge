@@ -2,41 +2,48 @@
 //! screen that stays on.
 //!
 //! Rust never calls Java, so it has no way to ask for the clipboard in the
-//! middle of a handler. Java hands the text over with the paste instead, and
-//! the app can read it while it handles that. What the app copies or opens
-//! waits here until Java fetches it after the call. A cut comes twice, because
-//! the app removes the text only when the clipboard has it.
+//! middle of a handler. An input that pastes waits here until Java has read
+//! the clipboard for it, and the app can read the text while it handles that
+//! input. What the app copies or opens waits until Java fetches it after the
+//! call. A cut comes twice, because the app removes the text only when the
+//! clipboard has it.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 
+use smudge_core::app::App;
 use smudge_core::clipboard::Clipboard;
 use smudge_core::input::{ClipboardAction, InputEvent};
 use smudge_core::window::{OpenUrlError, UrlRequest};
-use smudge_platform::backend::{ExternalEvent, SurfaceRequest};
+use smudge_platform::backend::{DriverHandle, ExternalEvent, SurfaceRequest};
 
 use super::Host;
+use super::keyboard::Keyboard;
 
 /// Put the text on the clipboard.
-const COPY: i32 = 1;
+pub(super) const COPY: i32 = 1;
 /// Put the text on the clipboard and mark it as a secret.
-const COPY_SECRET: i32 = 2;
+pub(super) const COPY_SECRET: i32 = 2;
 /// Put the text on the clipboard, and say [`HAS_CUT`] if that worked.
-const CUT: i32 = 3;
+pub(super) const CUT: i32 = 3;
 /// Do the same as for [`CUT`] with a text that is a secret.
-const CUT_SECRET: i32 = 4;
+pub(super) const CUT_SECRET: i32 = 4;
 /// Open the text as a link, and call `opened`.
 const OPEN: i32 = 5;
 
 /// The person copies what is selected.
-const WANTS_COPY: i32 = 6;
+pub(super) const WANTS_COPY: i32 = 6;
 /// The person cuts what is selected.
-const WANTS_CUT: i32 = 7;
-/// The person pastes this text.
-const WANTS_PASTE: i32 = 8;
+pub(super) const WANTS_CUT: i32 = 7;
+/// The person pastes, which Java hears back as [`READ`].
+pub(super) const WANTS_PASTE: i32 = 8;
 /// The clipboard has the text of the cut that Java fetched last.
-const HAS_CUT: i32 = 9;
+pub(super) const HAS_CUT: i32 = 9;
+/// Read the clipboard, and say [`HAS_TEXT`] if it has text.
+pub(super) const READ: i32 = 10;
+/// This is the text for the [`READ`] that Java fetched last.
+pub(super) const HAS_TEXT: i32 = 11;
 
 /// The longest text the app can copy or open as a link, in bytes. Android moves
 /// both between processes through a buffer of one megabyte that others use as
@@ -47,6 +54,16 @@ const LONGEST: usize = 256 * 1024;
 enum Service {
     Copy { text: String, kind: i32 },
     Open(UrlRequest),
+    Read(Paste),
+}
+
+/// An input that pastes, before the clipboard was read for it.
+struct Paste {
+    input: InputEvent,
+    /// The connection that it came through, or zero.
+    connection: i32,
+    /// Where the focus was, as [`App::focus_revision`] counts it.
+    focus: u64,
 }
 
 /// The cut that the app handles.
@@ -64,9 +81,11 @@ enum Cut {
 pub(super) struct Services {
     waiting: RefCell<VecDeque<Service>>,
     /// The text of the service that Java fetched last.
-    text: RefCell<String>,
+    pub(super) text: RefCell<String>,
     /// The link that Java tries to open.
     opening: RefCell<Option<UrlRequest>>,
+    /// The paste that Java reads the clipboard for.
+    reading: RefCell<Option<Paste>>,
     /// The text of the paste that the app handles.
     pasted: RefCell<Option<String>>,
     cut: RefCell<Option<Cut>>,
@@ -114,6 +133,10 @@ impl Services {
                 let url = String::from(request.url());
                 self.opening.replace(Some(request));
                 (OPEN, url)
+            }
+            Some(Service::Read(paste)) => {
+                self.reading.replace(Some(paste));
+                (READ, String::new())
             }
         };
         self.text.replace(text);
@@ -180,26 +203,122 @@ impl Clipboard for SystemClipboard {
     }
 }
 
+/// Hands an input over that can copy, cut or paste, as every key can.
+///
+/// What comes through a connection copies and cuts nothing in a field that
+/// keeps its text to itself, whichever key or call asks for it. It reaches the
+/// clipboard only while the app is on the screen, as `shown` tells. A paste
+/// goes on in [`paste`] once Java has read the clipboard.
+pub(super) fn hand_over(
+    services: &Services,
+    keyboard: &mut Keyboard,
+    app: &mut DriverHandle,
+    connection: i32,
+    shown: bool,
+    input: InputEvent,
+) {
+    let action = match &input {
+        InputEvent::Clipboard(action) => Some(*action),
+        InputEvent::Key(key) => ClipboardAction::from_key(key),
+        _ => None,
+    };
+    if let Some(action) = action
+        && !may(keyboard, app.app(), connection, shown, action)
+    {
+        return;
+    }
+    match action {
+        Some(ClipboardAction::Paste) => {
+            let paste = Paste {
+                input,
+                connection,
+                focus: app.app().focus_revision(),
+            };
+            services
+                .waiting
+                .borrow_mut()
+                .push_back(Service::Read(paste));
+            return;
+        }
+        Some(ClipboardAction::Cut) => drop(services.cut.replace(Some(Cut::Wanted))),
+        _ => {}
+    }
+    app.event(ExternalEvent::Input(vec![input]));
+    app.app().apply_updates();
+}
+
+/// Hands the input over that waited for `text`, unless the focus has moved.
+fn paste(
+    services: &Services,
+    keyboard: &mut Keyboard,
+    app: &mut DriverHandle,
+    shown: bool,
+    text: Option<String>,
+) {
+    let Some(paste) = services.reading.take() else {
+        return;
+    };
+    if app.app().focus_revision() == paste.focus
+        && may(
+            keyboard,
+            app.app(),
+            paste.connection,
+            shown,
+            ClipboardAction::Paste,
+        )
+    {
+        services.pasted.replace(text);
+        app.event(ExternalEvent::Input(vec![paste.input]));
+        app.app().apply_updates();
+    }
+}
+
+fn may(
+    keyboard: &mut Keyboard,
+    app: &App,
+    connection: i32,
+    shown: bool,
+    action: ClipboardAction,
+) -> bool {
+    if connection == 0 {
+        return true;
+    }
+    if !shown {
+        keyboard.refuse();
+        return false;
+    }
+    keyboard.lets(app, connection, action)
+}
+
 impl Host {
-    pub(crate) fn clipboard(&mut self, view: i32, action: i32, text: Option<String>) -> i32 {
-        self.call(|host| {
-            let services = &host.canvas.services;
-            let written = || Cut::Written(services.text.borrow().clone());
-            let (action, cut) = match action {
-                WANTS_COPY => (ClipboardAction::Copy, None),
-                WANTS_CUT => (ClipboardAction::Cut, Some(Cut::Wanted)),
-                WANTS_PASTE => (ClipboardAction::Paste, None),
-                HAS_CUT => (ClipboardAction::Cut, Some(written())),
+    pub(crate) fn clipboard(
+        &mut self,
+        view: i32,
+        connection: i32,
+        action: i32,
+        text: Option<String>,
+    ) -> i32 {
+        let services = Rc::clone(&self.canvas.services);
+        let shown = self.surface.is_some();
+        self.with_keyboard(view, |keyboard, app| {
+            app.app().apply_updates();
+            let action = match action {
+                WANTS_COPY => ClipboardAction::Copy,
+                WANTS_CUT => ClipboardAction::Cut,
+                WANTS_PASTE => ClipboardAction::Paste,
+                HAS_CUT => {
+                    let written = Cut::Written(services.text.borrow().clone());
+                    services.cut.replace(Some(written));
+                    let cut = InputEvent::Clipboard(ClipboardAction::Cut);
+                    app.event(ExternalEvent::Input(vec![cut]));
+                    app.app().apply_updates();
+                    return;
+                }
+                HAS_TEXT => return paste(&services, keyboard, app, shown, text),
                 _ => return,
             };
-            if host.shows(view)
-                && let Some(app) = &mut host.app
-            {
-                services.pasted.replace(text);
-                services.cut.replace(cut);
-                app.event(ExternalEvent::Input(vec![InputEvent::Clipboard(action)]));
-            }
-            host.turn();
+            let input = InputEvent::Clipboard(action);
+            hand_over(&services, keyboard, app, connection, shown, input);
         })
     }
 

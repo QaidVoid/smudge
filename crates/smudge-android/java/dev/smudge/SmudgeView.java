@@ -512,11 +512,10 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
 
     /**
      * Hands a key to the app, and returns whether the app has a name for it. The connection is zero
-     * for a key of a real keyboard. The keys of the clipboard come first, because the app can paste
-     * only what Java has read.
+     * for a key of a real keyboard.
      */
     boolean key(int connection, SmudgeInput.Accent accent, KeyEvent event) {
-        return Services.key(this, event) || input.key(number, connection, accent, event);
+        return input.key(number, connection, accent, event);
     }
 
     /** Takes the buttons of a mouse and of a pen. */

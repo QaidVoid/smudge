@@ -88,6 +88,10 @@ final class SmudgeConnection extends BaseInputConnection {
                 Native.edit(number, what, a, b, caret, text == null ? null : text.toString()));
     }
 
+    private boolean clipboard(int action) {
+        return !closed && SmudgeView.follow(Native.clipboard(view.number, number, action, null));
+    }
+
     private SmudgeInput.Answer ask(int what, int a, int b) {
         return closed ? null : SmudgeInput.ask(number, what, a, b);
     }
@@ -141,9 +145,22 @@ final class SmudgeConnection extends BaseInputConnection {
         return edit(REPLACE, start, end, caret, text);
     }
 
+    /** Pasted text has no styles, so both ways to paste do the same. */
     @Override
     public boolean performContextMenuAction(int id) {
-        return id == android.R.id.selectAll && edit(SELECT_ALL, 0, 0, 0, null);
+        switch (id) {
+            case android.R.id.selectAll:
+                return edit(SELECT_ALL, 0, 0, 0, null);
+            case android.R.id.copy:
+                return clipboard(Services.WANTS_COPY);
+            case android.R.id.cut:
+                return clipboard(Services.WANTS_CUT);
+            case android.R.id.paste:
+            case android.R.id.pasteAsPlainText:
+                return clipboard(Services.WANTS_PASTE);
+            default:
+                return false;
+        }
     }
 
     @Override

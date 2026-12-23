@@ -50,7 +50,7 @@ final class Native {
 
     static native int trim();
 
-    static native int clipboard(int view, int action, String text);
+    static native int clipboard(int view, int connection, int action, String text);
 
     static native void clip(boolean text);
 

@@ -14,7 +14,7 @@ use smudge_platform::backend::ExternalEvent;
 use smudge_text::{TextInput, TextInputExt, TextSystem, text_area, text_input};
 
 use super::{Call, characters};
-use crate::host::Host;
+use crate::host::{Host, services};
 use crate::motion::Motion;
 use crate::{run, wire};
 use android_field::Field;
@@ -55,6 +55,13 @@ struct Places {
     /// Android's bits for what shows, and the rectangle.
     caret: (i32, Rect),
     mark: Vec<(char, i32, Rect)>,
+}
+
+/// What happens to the clipboard.
+#[derive(Debug, PartialEq)]
+enum Clip {
+    Read,
+    Took(String),
 }
 
 type Rows = Vec<AnyElement>;
@@ -178,6 +185,37 @@ impl Phone {
     fn send_key(&mut self, connection: i32, code: i32, state: i32) -> bool {
         self.host.key(1, connection, 0, code, state, 0);
         self.header(wire::ANSWER) != 0
+    }
+
+    /// Copies, cuts or pastes as the keyboard's own panel does, and returns
+    /// whether the app let it, with what happened to the clipboard.
+    fn clip(&mut self, connection: i32, action: i32, held: &str) -> (bool, Vec<Clip>) {
+        self.host.clipboard(1, connection, action, None);
+        let let_it = self.header(wire::ANSWER) != 0;
+        (let_it, self.follow(held))
+    }
+
+    /// Does what the app asks of the clipboard, which holds `held` at first.
+    fn follow(&mut self, held: &str) -> Vec<Clip> {
+        let mut clips = Vec::new();
+        loop {
+            let service = self.host.service();
+            let text = self.host.canvas.services.text.borrow().clone();
+            match service {
+                0 => return clips,
+                services::READ => {
+                    clips.push(Clip::Read);
+                    let held = Some(String::from(held));
+                    self.host.clipboard(1, 0, services::HAS_TEXT, held);
+                }
+                services::COPY | services::COPY_SECRET => clips.push(Clip::Took(text)),
+                services::CUT | services::CUT_SECRET => {
+                    clips.push(Clip::Took(text));
+                    self.host.clipboard(1, 0, services::HAS_CUT, None);
+                }
+                _ => panic!("the app asked for service {service}"),
+            }
+        }
     }
 
     fn write(&mut self, connection: i32, what: i32, text: &str, caret: i32) -> bool {
@@ -1288,4 +1326,232 @@ fn the_place_of_the_caret_waits_for_the_frame_of_the_last_edit() {
     assert!(phone.asks(wire::SELECTION) && phone.asks(wire::FRAME));
     assert!(!phone.asks(wire::CARET), "the frame is of the edit before");
     assert!(phone.refresh() & wire::CARET != 0);
+}
+
+fn took(text: &str) -> (bool, Vec<Clip>) {
+    (true, vec![Clip::Took(String::from(text))])
+}
+
+#[test]
+fn the_panel_of_the_keyboard_copies_cuts_and_pastes() {
+    let (mut phone, value, connection) = Phone::typing("one two", false);
+    phone.call(connection, wire::SELECT, 0, 3);
+    assert_eq!(
+        phone.clip(connection, services::WANTS_COPY, ""),
+        took("one")
+    );
+    assert_eq!(
+        (value.get(), phone.told()),
+        ("one two".into(), [0, 3, -1, -1])
+    );
+    assert_eq!(phone.clip(connection, services::WANTS_CUT, ""), took("one"));
+    assert_eq!((value.get(), phone.told()), (" two".into(), [0, 0, -1, -1]));
+    phone.write(connection, wire::COMMIT, "x", 1);
+    let pasted = phone.clip(connection, services::WANTS_PASTE, "a\nb");
+    assert_eq!(pasted, (true, vec![Clip::Read]));
+    assert_eq!(
+        (value.get(), phone.told()),
+        ("xa b two".into(), [4, 4, -1, -1])
+    );
+    assert!(!phone.asks(wire::BEGIN));
+    phone.key(54, 0x1000, Some('z'));
+    assert_eq!(value.get(), "x two", "a paste is one step to undo");
+}
+
+#[test]
+fn a_paste_meets_the_app_as_typed_text_does() {
+    let [value] = values(["1"]);
+    let bound = value.clone();
+    let mut phone = Phone::new(move || {
+        let digits = bound.clone();
+        let filter = RenderEffect::new(move || {
+            let text = digits.get();
+            let kept: String = text.chars().filter(char::is_ascii_digit).collect();
+            if kept != text {
+                digits.set(kept);
+            }
+        });
+        vec![
+            field(&bound)
+                .on_key(move |_| {
+                    let _ = &filter;
+                    Handled::No
+                })
+                .into_any(),
+        ]
+    });
+    phone.tap_row(0);
+    let connection = phone.connect();
+    phone.clip(connection, services::WANTS_PASTE, "a2b3");
+    assert_eq!(value.get(), "123");
+    assert!(phone.asks(wire::BEGIN), "the app changed what was pasted");
+    value.set("9".into());
+    phone.clip(connection, services::WANTS_PASTE, "5");
+    assert_eq!(value.get(), "95");
+}
+
+/// Presses every key that can copy, cut or paste, with all other keys held in
+/// both ways that a keyboard says so, after `before`. Returns what happened to
+/// the clipboard with each.
+fn press_clipboard_keys(
+    phone: &mut Phone,
+    connection: i32,
+    mut before: impl FnMut(&mut Phone),
+) -> Vec<Clip> {
+    const HELD: [(i32, i32); 4] = [(59, 1), (57, 2), (113, 0x1000), (117, 0x1_0000)];
+    let letters = [
+        (31, 'c'),
+        (31, 'C'),
+        (31, '\u{441}'),
+        (52, 'x'),
+        (52, 'X'),
+        (50, 'v'),
+    ];
+    let keys = letters.map(|(code, letter)| (code, letter as i32));
+    let mut clips = Vec::new();
+    for (code, character) in keys.into_iter().chain([(277, 0), (278, 0), (279, 0)]) {
+        for held in 0..16 {
+            for by_state in [true, false] {
+                before(phone);
+                let held: Vec<_> = (0..4)
+                    .filter(|key| held & 1 << key != 0)
+                    .map(|key| HELD[key])
+                    .collect();
+                let state = held.iter().map(|key| key.1).sum::<i32>() * i32::from(by_state);
+                let holds = if by_state { &[][..] } else { &held[..] };
+                for key in holds {
+                    phone.host.key(1, connection, 0, key.0, 0, 0);
+                }
+                phone.host.key(1, connection, 0, code, state, character);
+                clips.extend(phone.follow("held"));
+                for key in holds {
+                    phone.host.key(1, connection, wire::KEY_UP, key.0, 0, 0);
+                }
+            }
+        }
+    }
+    clips
+}
+
+#[test]
+fn a_secret_takes_a_paste_and_gives_no_copy() {
+    let texts = values(["", "", ""]);
+    let fields = texts.clone();
+    let masked = RwSignal::new(true);
+    let masks = masked.clone();
+    let mut phone = Phone::new(move || {
+        let masks = masks.clone();
+        vec![
+            field(&fields[0]).password(move || masks.get()).into_any(),
+            field(&fields[1]).sensitive(true).into_any(),
+            field(&fields[2]).into_any(),
+        ]
+    });
+    for (row, mask) in [(0, true), (0, false), (1, false), (2, false)] {
+        masked.set(mask);
+        phone.refresh();
+        phone.tap_row(row);
+        let connection = phone.connect();
+        let text = &texts[row as usize];
+        let begin = |phone: &mut Phone| {
+            text.set("secret".into());
+            phone.call(connection, wire::SELECT_ALL, 0, 0);
+        };
+        begin(&mut phone);
+        let clips = press_clipboard_keys(&mut phone, connection, |phone| {
+            assert!(row == 2 || !text.get().is_empty(), "a key cut the text");
+            begin(phone);
+        });
+        let copies = clips.iter().filter(|clip| **clip != Clip::Read).count();
+        assert!(copies < clips.len(), "a key pastes");
+        assert_eq!(copies > 0, row == 2, "field {row}, masked {mask}");
+        if row == 2 {
+            continue;
+        }
+        begin(&mut phone);
+        for action in [services::WANTS_COPY, services::WANTS_CUT] {
+            assert_eq!(phone.clip(connection, action, ""), (false, vec![]));
+        }
+        assert_eq!(text.get(), "secret");
+        phone.clip(connection, services::WANTS_PASTE, "new");
+        assert_eq!(text.get(), "new");
+    }
+}
+
+#[test]
+fn a_real_keyboard_copies_with_every_shortcut_of_the_desktop() {
+    let (mut phone, value, _) = Phone::typing("", false);
+    let clips = press_clipboard_keys(&mut phone, 0, |phone| {
+        value.set("text".into());
+        phone.key(29, 0x1000, Some('\u{444}'));
+    });
+    let took = |clip: &&Clip| **clip == Clip::Took(String::from("text"));
+    assert!(!phone.key(i32::MIN, 0x1000, None) && !phone.key(300, 0x1000, None));
+    let shortcuts = 2 * [0b0100, 0b0101, 0b1100, 0b1101, 0b1110, 0b1111].len();
+    let always = 2 * 16;
+    assert_eq!(
+        clips.iter().filter(took).count(),
+        5 * shortcuts + 2 * always
+    );
+    let reads = clips.iter().filter(|clip| **clip == Clip::Read).count();
+    assert_eq!(reads, shortcuts + always);
+}
+
+#[test]
+fn a_paste_needs_the_field_of_its_connection() {
+    let texts = values(["", ""]);
+    let fields = texts.clone();
+    let mut phone = Phone::new(move || fields.iter().map(|text| field(text).into_any()).collect());
+    phone.tap_row(0);
+    let first = phone.connect();
+    phone.tap_row(1);
+    phone.host.key(1, 0, 0, 279, 0, 0);
+    phone.tap_row(0);
+    phone.follow("late");
+    phone.tap_row(1);
+    let second = phone.connect();
+    for action in [services::WANTS_PASTE, services::WANTS_CUT] {
+        assert_eq!(phone.clip(first, action, "lost"), (false, vec![]));
+    }
+    phone.host.clipboard(1, second, services::WANTS_PASTE, None);
+    phone.tap_row(0);
+    phone.follow("late");
+    assert_eq!(texts.map(|text| text.get()), ["", ""]);
+}
+
+#[test]
+fn a_connection_leaves_the_clipboard_alone_while_nothing_shows_the_app() {
+    let (mut phone, value, connection) = Phone::typing("one", false);
+    phone.call(connection, wire::SELECT_ALL, 0, 0);
+    phone
+        .host
+        .clipboard(1, connection, services::WANTS_PASTE, None);
+    phone.host.stopped(1);
+    phone.follow("late");
+    for action in [
+        services::WANTS_COPY,
+        services::WANTS_CUT,
+        services::WANTS_PASTE,
+    ] {
+        assert_eq!(phone.clip(connection, action, "held"), (false, vec![]));
+    }
+    assert_eq!(press_clipboard_keys(&mut phone, connection, |_| ()), []);
+    phone.call(connection, wire::SELECT_ALL, 0, 0);
+    phone.write(connection, wire::COMMIT, "word", 1);
+    assert_eq!(value.get(), "word", "a word ends while the app goes");
+}
+
+#[test]
+fn a_paste_into_a_word_in_progress_loses_nothing() {
+    let (mut phone, value, connection) = Phone::typing("", false);
+    phone.call(connection, wire::BATCH, 0, 0);
+    phone.write(connection, wire::COMPOSE, "wo", 1);
+    phone.clip(connection, services::WANTS_PASTE, "X");
+    phone.call(connection, wire::BATCH_END, 0, 0);
+    assert_eq!((value.get(), phone.told()), ("woX".into(), [3, 3, 0, 2]));
+    phone.write(connection, wire::COMMIT, "word", 1);
+    assert_eq!(
+        (value.get(), phone.told()),
+        ("wordX".into(), [4, 4, -1, -1])
+    );
 }
