@@ -487,6 +487,22 @@ fn real_rustc() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("rustc"))
 }
 
+/// The cache folder of the user who runs the tests.
+///
+/// A session with a scratch `HOME` gets this folder too. A compiler cache
+/// behind `cargo` or `cc` can start a server for each cache folder, and one
+/// for a scratch home would outlive the test.
+fn user_cache() -> PathBuf {
+    std::env::var_os("XDG_CACHE_HOME").map_or_else(
+        || {
+            std::env::home_dir()
+                .expect("a home directory")
+                .join(".cache")
+        },
+        PathBuf::from,
+    )
+}
+
 /// Writes a `rustc` wrapper under `dir` that injects one `--cfg` into
 /// every compilation it passes through, keeping `-vV` identical between
 /// wrappers, and answers the directory, which a search path or a config
@@ -4739,9 +4755,14 @@ fn rebuilds_when_the_home_config_compiler_changes() {
         .expect("the home config could not be written");
     };
     select(&a);
+    let cache = user_cache();
     let env = [
         ("CARGO_HOME", None),
         ("HOME", Some(home.to_str().expect("the home spells"))),
+        (
+            "XDG_CACHE_HOME",
+            Some(cache.to_str().expect("the cache spells")),
+        ),
     ];
     let mut session = Session::start_env(&app, Some(&target), &[], &env);
     session.wait("app running as pid", 1, FAT_TIMEOUT);
