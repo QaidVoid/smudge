@@ -1620,34 +1620,62 @@ fn a_scroll_paints_exactly_the_rows_that_come_into_view() {
     }
 }
 
-/// The end of the rows must stay the end of the layout, so rows of broken
-/// heights cannot always keep their fraction of a pixel, but mostly do.
-#[test]
-fn a_row_added_to_a_followed_list_rarely_repaints_rows_of_broken_heights() {
-    let items = RwSignal::new((0..100).collect::<Vec<_>>());
-    let following = Some(RwSignal::new(true));
-    let (mut harness, rows) = counting_harness(&items, HEIGHTS[1], following);
-    rows.iter().for_each(|row| row.painted.set(0));
-    for key in 100..160 {
-        items.update(|items| items.push(key));
-        harness.settle();
-        harness.assert_matches_full_repaint();
-    }
-    assert!(rows[100..160].iter().all(|row| row.painted.get() > 0));
-    let paints: u32 = rows.iter().map(|row| row.painted.get()).sum();
-    assert!(paints < 250, "{paints} paints for 60 new rows");
-}
-
 #[test]
 fn a_row_added_to_a_followed_list_repaints_no_other_row() {
-    let items = RwSignal::new((0..100).collect::<Vec<_>>());
-    let following = Some(RwSignal::new(true));
-    let (mut harness, rows) = counting_harness(&items, HEIGHTS[0], following);
-    assert_eq!(shown_keys(&harness).last(), Some(&99));
-    assert_paints_only_what_appears(&mut harness, &rows, 100..160, |_, key| {
-        items.update(|items| items.push(key));
-    });
-    assert_eq!(shown_keys(&harness).last(), Some(&159));
+    for height in HEIGHTS {
+        let items = RwSignal::new((0..100).collect::<Vec<_>>());
+        let following = Some(RwSignal::new(true));
+        let (mut harness, rows) = counting_harness(&items, height, following);
+        assert_eq!(shown_keys(&harness).last(), Some(&99));
+        assert_paints_only_what_appears(&mut harness, &rows, 100..160, |_, key| {
+            items.update(|items| items.push(key));
+        });
+        assert_eq!(shown_keys(&harness).last(), Some(&159));
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 64, ..config() })]
+
+    /// A row that enters or leaves the window makes none of the others taller
+    /// or shorter, which would move the end and let the row in or out again.
+    #[test]
+    fn a_followed_list_of_any_heights_comes_to_rest(
+        heights in prop::collection::vec(11.0f32..90.0, 160),
+        viewport in 100.0f32..300.0,
+        above in 0.0f32..20.0,
+    ) {
+        let heights: Rc<[f32]> = heights.into();
+        let items = RwSignal::new((0..60).collect::<Vec<usize>>());
+        let shown = items.clone();
+        let mut harness = Harness::new(100.0, 320.0, 1.0, move || {
+            let (heights, shown) = (Rc::clone(&heights), shown.clone());
+            let list = virtual_list_keyed(
+                move || Rc::from(shown.get()),
+                |key| *key,
+                40.0,
+                move |key| panel().height(px(heights[*key])),
+            );
+            panel()
+                .column()
+                .child(panel().height(px(above)).shrink(0.0))
+                .child(
+                    list.height(px(viewport))
+                        .shrink(0.0)
+                        .follow_end(RwSignal::new(true)),
+                )
+        });
+        harness.settle();
+        for key in 60..160 {
+            items.update(|items| items.push(key));
+            let mut frames = 0;
+            while harness.woken() || harness.app().needs_frame() {
+                harness.frame();
+                frames += 1;
+                prop_assert!(frames < 6, "row {key} leaves the app without rest");
+            }
+        }
+    }
 }
 
 #[test]

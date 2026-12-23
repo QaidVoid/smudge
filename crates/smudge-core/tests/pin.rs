@@ -7,7 +7,7 @@ use std::rc::Rc;
 use proptest::prelude::*;
 use proptest::test_runner::FileFailurePersistence;
 use smudge_core::app::{App, AppConfig, RepaintMode};
-use smudge_core::element::{Element, show};
+use smudge_core::element::{Element, for_each, show};
 use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
@@ -523,6 +523,40 @@ proptest! {
                 harness.click(Point { x: 100.0, y: (seen.y0 + seen.y1) / 2.0 });
                 prop_assert_eq!(nested.pressed.get(), Some((row, at)));
             }
+        }
+    }
+}
+
+/// Rows that keep their fraction of a pixel, while the ones above them leave,
+/// can together end on another pixel than they would alone.
+#[test]
+fn what_touches_the_end_of_pinned_rows_still_does_when_rows_leave() {
+    for footer in [false, true] {
+        let gone = RwSignal::new(0u32);
+        let first = gone.clone();
+        let mut app = App::new(config(), move || {
+            let first = first.clone();
+            let rows = for_each(
+                move || (first.get()..12).collect::<Vec<_>>(),
+                |key| *key,
+                |key| panel().height(px(10.0 + (key % 5) as f32 * 0.3)),
+            );
+            let rows = rows.column().shrink(0.0).pin_child(|| Some((0, 0.0)));
+            let around = panel().column().shrink(0.0).child(rows);
+            panel().column().child(if footer {
+                around.child(panel().height(px(5.0)))
+            } else {
+                around
+            })
+        });
+        for left in (2..=12).rev() {
+            gone.set(12 - left);
+            let _ = app.frame();
+            let (around, inside) = (rects_at(&app, 1)[0], rects_at(&app, 2));
+            let end = rects_at(&app, 3).last().expect("a row is left").y1;
+            assert_eq!(inside[0].y1, end, "the column of {left} rows");
+            let below = if footer { inside[1].y0 } else { around.y1 };
+            assert_eq!(below, end, "below {left} rows, footer {footer}");
         }
     }
 }

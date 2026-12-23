@@ -665,9 +665,10 @@ impl WidgetTree {
     /// they could come out a pixel taller or shorter while nothing about them
     /// changed. So the flowing children move by less than a pixel, all by the
     /// same, to the fraction that the pinned one or else the first known one
-    /// had before. When the first one is pinned to the top, the layout around
-    /// the column goes by its end, so they stay where the engine put them
-    /// unless they end on the same pixel.
+    /// had before. Together they can then come out a pixel taller or shorter
+    /// than the engine made them, and every box that ends where they end
+    /// follows them. When another box touches that end, and the pin asks for
+    /// the top, they stay where the engine put them.
     ///
     /// Their tops add up from their heights and the gaps of the style, so two
     /// children that touch round their common edge from the same number, and a
@@ -679,6 +680,7 @@ impl WidgetTree {
         let gap = self.row_gap(id);
         let children = std::mem::take(&mut self.nodes[id].children);
         let mut end = None::<(f64, f32, f32)>;
+        let mut first = None;
         let mut kept = None;
         for &child in &children {
             if !self.nodes[child].flows() {
@@ -696,6 +698,7 @@ impl WidgetTree {
                 }
                 None => column.plus(0.0, y).down(),
             };
+            first = first.or(Some((top, y)));
             end = Some((top + f64::from(height), y + height, layout.margin.bottom));
             let known = std::mem::replace(&mut self.nodes[child].top, top);
             if known.is_finite() && (kept.is_none() || pin.is_some_and(|pin| pin.0 == child)) {
@@ -704,12 +707,8 @@ impl WidgetTree {
         }
         let by = kept.filter(|by| by.is_finite());
         let by = by.map_or(0.0, |by| by - round(by));
-        let moves = pin.is_some_and(|(child, y)| {
-            let kept = end.is_some_and(|(top, end, _)| {
-                round(top + by) == round(column.plus(0.0, end).down())
-            });
-            y != 0.0 || children.first() != Some(&child) || kept
-        });
+        let boxes = end.map_or(Some(0), |(_, end, _)| self.boxes_ending_at(id, end));
+        let moves = pin.is_some_and(|(_, y)| y != 0.0 || boxes.is_some());
         for &child in &children {
             if !self.nodes[child].flows() {
                 continue;
@@ -730,6 +729,52 @@ impl WidgetTree {
             self.nodes[child].top = top;
         }
         self.nodes[id].children = children;
+        if moves && let Some(((top, y), (bottom, end, _))) = first.zip(end) {
+            let height = round(bottom + by) - round(top + by);
+            let (_, engine) = column.plus(0.0, y).pixels_to(column.plus(0.0, end));
+            let taller = height as f32 - engine;
+            let mut ending = Some(id);
+            for _ in 0..boxes.unwrap_or(0) {
+                let node = &mut self.nodes[ending.expect("the boxes are the column and around it")];
+                node.layout.size.height += taller;
+                node.layout = finite(node.layout);
+                ending = node.parent;
+            }
+        }
+    }
+
+    /// Counts the boxes that end where the children of the column `id` end,
+    /// `end` below its top in the engine's layout: the column and those around
+    /// it, up to the first that has room below or clips its content. Returns
+    /// `None` when a box beside one of them reaches that end too.
+    fn boxes_ending_at(&self, mut id: WidgetId, mut end: f32) -> Option<usize> {
+        let mut boxes = 0;
+        loop {
+            let slack = slack(end);
+            let layout = self.engine_layout(id);
+            let inside = layout.size.height - layout.border.bottom - layout.padding.bottom;
+            let node = &self.nodes[id];
+            if inside > end + slack || node.resolved.layout.overflow.clips() {
+                return Some(boxes);
+            }
+            boxes += 1;
+            let around = node.parent.filter(|_| node.flows());
+            let Some(around) = around.filter(|&around| self.nodes[around].children.contains(&id))
+            else {
+                return Some(boxes);
+            };
+            end = layout.location.y + layout.size.height;
+            let beside = self.nodes[around].children.iter().any(|&child| {
+                let layout = self.engine_layout(child);
+                child != id
+                    && self.nodes[child].flows()
+                    && layout.location.y + layout.size.height >= end - slack
+            });
+            if beside {
+                return None;
+            }
+            id = around;
+        }
     }
 
     /// Returns the space the style of `id` puts between two rows.

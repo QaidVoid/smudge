@@ -1,5 +1,5 @@
-//! Drives a keyed virtual list with random input and edits, and compares each
-//! frame with a full repaint of the same content.
+//! Drives a keyed virtual list with random input and edits, compares each
+//! frame with a full repaint of the same content, and waits for the last one.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -17,9 +17,9 @@ use smudge_text::{TextSystem, label};
 use smudge_widgets::{ListScroll, ScrollExt, scroll, virtual_list_keyed_with_scroll};
 
 /// How many keys have a height of their own.
-const KEYS: u64 = 400;
+const KEYS: u64 = 600;
 
-/// The most frames that a test draws after one change.
+/// The most frames that one change takes until the app rests.
 const FRAMES: usize = 6;
 
 /// The scales the window can have.
@@ -58,7 +58,7 @@ fn action() -> impl Strategy<Value = Action> {
         1 => (150.0f32..350.0, 200.0f32..350.0, prop::sample::select(SCALES.to_vec()))
             .prop_map(|(width, height, scale)| Window(Size::new(width, height), scale)),
         1 => prop::sample::select(vec![0.0f32, 0.33, 1.0]).prop_map(Seek),
-        1 => (1u64..4).prop_map(Append),
+        2 => (1u64..16).prop_map(Append),
         1 => any::<prop::sample::Index>().prop_map(Insert),
         1 => any::<prop::sample::Index>().prop_map(Remove),
         1 => (1usize..10).prop_map(Rotate),
@@ -172,18 +172,22 @@ fn list(knobs: &Knobs, nested: bool) -> Element<Panel> {
     }
 }
 
-/// Compares the frames after a change with a full repaint, up to the one in
-/// which the app rests.
-fn compare_frames(harness: &mut Harness) {
-    for _ in 0..FRAMES {
-        if !harness.woken() && !harness.app().needs_frame() {
-            break;
+/// Runs frames until the app rests, before and after its animations, and
+/// compares each with a full repaint.
+fn settle(harness: &mut Harness) {
+    for animated in [false, true] {
+        if animated {
+            harness.advance(Duration::from_millis(700));
+            harness.assert_matches_full_repaint();
         }
-        harness.frame();
-        harness.assert_matches_full_repaint();
+        let mut frames = 0;
+        while harness.woken() || harness.app().needs_frame() {
+            assert!(frames < FRAMES, "the app still asks for frames");
+            harness.frame();
+            harness.assert_matches_full_repaint();
+            frames += 1;
+        }
     }
-    harness.advance(Duration::from_millis(700));
-    harness.assert_matches_full_repaint();
 }
 
 /// Checks that the rows in view touch, and that each is filled by its content.
@@ -239,8 +243,10 @@ fn apply(action: Action, knobs: &Knobs, next: &mut u64, harness: &mut Harness) {
         }
         Action::Seek(share) => knobs.index.seek_fraction(share),
         Action::Append(count) => {
-            let keys = fresh(count);
-            knobs.items.update(|items| items.extend(keys));
+            for key in fresh(count) {
+                knobs.items.update(|items| items.push(key));
+                settle(harness);
+            }
         }
         Action::Insert(place) => {
             let keys = fresh(1);
@@ -281,7 +287,7 @@ proptest! {
     })]
 
     #[test]
-    fn every_frame_of_a_changing_list_draws_like_a_full_repaint(
+    fn a_changing_list_draws_like_a_full_repaint_and_comes_to_rest(
         whole in any::<bool>(),
         nested in any::<bool>(),
         following in any::<bool>(),
@@ -307,10 +313,14 @@ proptest! {
         };
         let built = knobs.clone();
         let mut harness = Harness::new(320.0, 300.0, scale, move || list(&built, nested));
-        compare_frames(&mut harness);
+        settle(&mut harness);
         for action in actions {
+            let action = match action {
+                Action::Resize(place, height) if whole => Action::Resize(place, height.round()),
+                action => action,
+            };
             apply(action, &knobs, &mut next, &mut harness);
-            compare_frames(&mut harness);
+            settle(&mut harness);
             check_rows(&mut harness);
         }
     }
