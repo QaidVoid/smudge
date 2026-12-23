@@ -338,17 +338,22 @@ fn a_long_press_selects_the_word_with_a_handle_at_each_end() {
 
 #[test]
 fn a_long_press_beside_the_text_places_the_caret() {
-    for area in [false, true] {
-        let mut field = Field::new(area, "hello");
-        let beside = moved(field.at(5), 60.0, 0.0);
+    everywhere(|mut field, text| {
+        let end = field.at(text.len());
+        let beside = Point {
+            x: FIELD.x1 - 30.0,
+            ..end
+        };
+        assert!(beside.x > end.x + 5.0, "{text}");
         field.long_press(beside);
-        assert_eq!(field.selection(), (5, 5));
+        assert_eq!(field.selection(), (text.len(), text.len()), "{text}");
         assert_eq!(field.handles().len(), 1);
-        let second = field.at(2);
+        let first = text.chars().next().expect("text").len_utf8();
+        let second = field.at(first);
         field.go(second);
         field.up(second);
-        assert_eq!(field.selection(), (2, 2), "the drag moves the caret");
-    }
+        assert_eq!(field.selection(), (first, first), "the drag moves it");
+    });
 }
 
 #[test]
@@ -421,6 +426,49 @@ fn a_handle_takes_whole_words_out_and_single_characters_back() {
         assert_eq!(field.selection(), (0, 9), "the start takes a word too");
         field.up(out);
     }
+}
+
+#[test]
+fn a_handle_grows_by_words_and_shrinks_by_characters_in_every_script() {
+    everywhere(|mut field, text| {
+        let point = moved(field.at(inside_word(text, 1)), 1.0, 0.0);
+        let (first, last) = field.word(point);
+        let next = last + usize::from(text[last..].starts_with(' '));
+        let steps: Vec<usize> = text[next..]
+            .char_indices()
+            .map(|(at, _)| next + at)
+            .collect();
+        let inside = moved(field.at(steps[1]), 1.0, 0.0);
+        let (_, end) = field.word(inside);
+        let almost = *steps.iter().rfind(|at| **at < end).expect("a character");
+
+        field.long_press(point);
+        field.up(point);
+        assert_eq!(field.selection(), (first, last), "{text}");
+        let left = text[first..].starts_with('\u{5d9}');
+        let handle = field.handles()[usize::from(!left)];
+        let finger = grip(handle, !left);
+        let to = |x: f32| moved(finger, x - tip(handle).x, 0.0);
+        field.down(finger);
+        let (start, stop) = (field.at(next).x, field.at(end).x);
+        let past_middle = (start + stop) * 0.5 + (stop - start).signum() * 0.6;
+        let nearest = (field.at(almost).x - past_middle).abs();
+        assert!(
+            nearest < (stop - past_middle).abs(),
+            "{text}: nearer a letter"
+        );
+        field.go(to(past_middle));
+        assert_eq!(field.selection(), (first, end), "{text}: the whole word");
+        let ahead = stop - past_middle;
+        let back = to(field.at(steps[1]).x - ahead);
+        field.go(back);
+        assert_eq!(
+            field.selection(),
+            (first, steps[1]),
+            "{text}: one character"
+        );
+        field.up(back);
+    });
 }
 
 #[test]
