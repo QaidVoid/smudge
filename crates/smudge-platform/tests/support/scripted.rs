@@ -53,7 +53,7 @@ use wayland_server::{
     Resource,
 };
 
-use crate::server::{private, private_dir, wait_for};
+use crate::server::{PATIENCE, private, private_dir, wait_for};
 
 /// The name of the compositor's socket.
 const SOCKET: &str = "wayland-scripted";
@@ -97,12 +97,23 @@ pub(crate) struct Scripted {
 impl Drop for Scripted {
     /// Waits until the socket is gone, so that a later compositor can have the
     /// same name.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the compositor broke or does not end in time.
     fn drop(&mut self) {
         self.tasks = None;
-        let ended = self.thread.take().map(JoinHandle::join);
+        let thread = self.thread.take().expect("only a drop ends it");
+        let ended = wait_for(|| thread.is_finished().then_some(()));
+        let ended = ended.map(|()| thread.join());
         let _ = std::fs::remove_dir_all(&self.dir);
-        if matches!(ended, Some(Err(_))) && !thread::panicking() {
-            panic!("the compositor broke");
+        if thread::panicking() {
+            return;
+        }
+        match ended {
+            Some(Ok(())) => {}
+            Some(Err(_)) => panic!("the compositor broke"),
+            None => panic!("the compositor does not end"),
         }
     }
 }
@@ -121,7 +132,9 @@ impl Scripted {
             ready.send(()).expect("the check waits");
             serve(&mut display, &mut desk, &socket, &waiting);
         });
-        started.recv().expect("the compositor starts");
+        started
+            .recv_timeout(PATIENCE)
+            .expect("the compositor starts in time");
         Scripted {
             tasks: Some(tasks),
             thread: Some(thread),
@@ -173,7 +186,9 @@ impl Scripted {
         });
         let tasks = self.tasks.as_ref().expect("only a drop ends it");
         tasks.send(task).expect("the compositor runs");
-        answered.recv().expect("the compositor runs")
+        answered
+            .recv_timeout(PATIENCE)
+            .expect("the compositor answers in time")
     }
 
     /// Asks `ready` until it has an answer.

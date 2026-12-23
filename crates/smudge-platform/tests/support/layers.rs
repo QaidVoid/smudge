@@ -205,7 +205,8 @@ fn settle(compositor: &Scripted, client: &mut Client) {
     wait_for(|| (!watching()).then_some(())).expect("the desktop's colors are known");
     compositor.with(|_| ());
     client.say("hello");
-    while client.line().expect("the client runs") != "hello" {}
+    let (before, answer) = client.until(|line| line == "hello");
+    assert!(answer.is_some(), "no answer after {before:#?}");
     compositor.with(|_| ());
     compositor.with(|_| ());
 }
@@ -332,8 +333,8 @@ fn a_hidden_window_stays_hidden_whatever_changes() -> Result<(), String> {
     }
     // The answer to this one shows that the client did all of them.
     client.say("window");
-    let mut lines = std::iter::from_fn(|| client.line());
-    assert!(lines.any(|line| line == "Failed(Unsupported(Toplevel))"));
+    let (before, refused) = client.until(|line| line == "Failed(Unsupported(Toplevel))");
+    assert!(refused.is_some(), "no refusal after {before:#?}");
     settle(&compositor, &mut client);
     assert_eq!(compositor.with(|desk| desk.surfaces.len()), 2);
     assert!(client.finish());
@@ -1077,11 +1078,14 @@ fn a_shell_says_why_it_cannot_run() -> Result<(), String> {
 fn a_run_leaves_nothing_in_its_process() -> Result<(), String> {
     let session = Wayland::start("thrice", &[("zwlr_layer_shell_v1", 4)])?;
     let client = Client::start(session.client(&this("thrice")));
-    let mut said = std::iter::from_fn(|| client.line()).filter(|line| line.starts_with("holds"));
-    let first = said.next().expect("the first run ends");
-    assert_eq!(said.next().as_ref(), Some(&first));
-    assert_eq!(said.next().as_ref(), Some(&first));
-    assert_eq!(first, "holds 0 rings and 0 watchers");
+    for run in 1..=3 {
+        let (_, left) = client.until(|line| line.starts_with("holds"));
+        assert_eq!(
+            left.as_deref(),
+            Some("holds 0 rings and 0 watchers"),
+            "run {run}"
+        );
+    }
     Ok(())
 }
 
@@ -1183,15 +1187,9 @@ fn a_strip_that_closes_after_its_first_size_is_closed_for_the_app() -> Result<()
         trace.contains(&String::from("ack_configure")).then_some(())
     });
     compositor.with(|desk| desk.close(0));
-    let mut last = None;
-    let lines: Vec<_> = std::iter::from_fn(|| client.line())
-        .take_while(|line| {
-            last = line.strip_prefix("PLAIN-1 is ").map(str::to_owned);
-            last.is_none()
-        })
-        .collect();
+    let (lines, last) = client.until(|line| line.starts_with("PLAIN-1 is "));
     assert_eq!(lines, ["built", "cleaned up"]);
-    assert_eq!(last.as_deref(), Some("Closed"));
+    assert_eq!(last.as_deref(), Some("PLAIN-1 is Closed"));
     assert!(client.finish());
     Ok(())
 }
@@ -1227,23 +1225,19 @@ fn a_shell_ends_with_its_compositor() -> Result<(), String> {
 fn a_strip_docks_sleeps_and_takes_clicks() -> Result<(), String> {
     let session = Wayland::start("strip", &[("zwlr_layer_shell_v1", 4)])?;
     let window = Client::start(session.client(&this("maximized")));
-    let height = |line: Option<String>| -> u32 {
-        let line = line.expect("the window draws");
-        line.parse().unwrap_or_else(|_| panic!("a height: {line}"))
+    let height = |wanted: &dyn Fn(u32) -> bool| {
+        let parse = |line: &str| line.parse::<u32>().expect("a height");
+        let (before, found) = window.until(|line| wanted(parse(line)));
+        let found = found.map(|line| parse(&line));
+        found.unwrap_or_else(|| panic!("the window keeps its height: {before:?}"))
     };
-    let mut whole = height(window.line());
     // The first frame can come before the compositor made the window larger.
-    while whole < 400 {
-        whole = height(window.line());
-    }
+    let whole = height(&|height| height >= 400);
     // The compositor alone knows which of its monitors has the window.
     let strip = Client::start(session.client(&this("strips")));
     // It can draw again before it has another size.
-    let other = |than: u32| {
-        let mut heights = std::iter::repeat_with(|| height(window.line()));
-        heights.find(|height| *height != than)
-    };
-    assert_eq!(other(whole), Some(whole - 34), "the strip and its margin");
+    let other = |than: u32| height(&|height| height != than);
+    assert_eq!(other(whole), whole - 34, "the strip and its margin");
 
     thread::sleep(Duration::from_millis(500));
     let process = format!("/proc/{}", strip.id());
@@ -1256,18 +1250,18 @@ fn a_strip_docks_sleeps_and_takes_clicks() -> Result<(), String> {
     );
 
     assert!(strip.finish());
-    assert_eq!(other(whole - 34), Some(whole), "it leaves nothing behind");
+    assert_eq!(other(whole - 34), whole, "it leaves nothing behind");
 
     let strip = Client::start(session.client(&this("listens")));
-    assert_eq!(other(whole), Some(whole - 34));
+    assert_eq!(other(whole), whole - 34);
     session.click(20, 12);
-    let mut said = std::iter::from_fn(|| strip.line());
     // The compositor chooses which of its outputs is on the left.
     for wanted in [" down 16 10", " up 16 10"] {
-        assert!(said.any(|line| line.ends_with(wanted)), "{wanted}");
+        let (before, said) = strip.until(|line| line.ends_with(wanted));
+        assert!(said.is_some(), "no{wanted} in {before:#?}");
     }
     drop(strip);
-    assert_eq!(other(whole - 34), Some(whole), "a killed one neither");
+    assert_eq!(other(whole - 34), whole, "a killed one neither");
     assert!(window.finish());
     Ok(())
 }

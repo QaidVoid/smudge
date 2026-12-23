@@ -425,18 +425,18 @@ mod linux {
         const A: u32 = 30;
         let session = Wayland::start("keys", UNION)?;
         let client = Client::start(session.client(&this("keys")));
-        let mut lines = std::iter::from_fn(|| client.line()).filter(|line| line != "presented");
+        let next = || client.until(|line| line != "presented").1;
         let shown = wait_for(|| session.titles().first().cloned());
         assert_eq!(shown.as_deref(), Some(TITLE));
         session.key(A, true);
-        assert_eq!(lines.next().as_deref(), Some("pressed true, repeat false"));
+        assert_eq!(next().as_deref(), Some("pressed true, repeat false"));
         for _ in 0..5 {
-            assert_eq!(lines.next().as_deref(), Some("pressed true, repeat true"));
+            assert_eq!(next().as_deref(), Some("pressed true, repeat true"));
         }
         session.key(A, false);
-        let released = lines.find(|line| !line.ends_with("repeat true"));
+        let ended = |line: &str| line != "presented" && !line.ends_with("repeat true");
+        let (_, released) = client.until(ended);
         assert_eq!(released.as_deref(), Some("pressed false, repeat false"));
-        drop(lines);
         assert!(client.finish(), "the client ended with an error");
         Ok(())
     }
@@ -450,13 +450,12 @@ mod linux {
         assert_eq!(shown.as_deref(), Some(TITLE));
         let press = |key| [true, false].map(|down| session.key(key, down));
         press(TAB);
-        let mut lines = std::iter::from_fn(|| client.line()).filter(|line| line != "presented");
+        let next = || client.until(|line| line != "presented").1;
         for _ in 0..2 {
             press(SPACE);
-            let said = lines.next();
+            let said = next();
             assert_eq!(said.as_deref(), Some("Failed(Unsupported(LayerShell))"));
         }
-        drop(lines);
         assert!(client.finish(), "the client ended with an error");
         Ok(())
     }
@@ -464,17 +463,17 @@ mod linux {
     fn a_wayland_window_covers_the_monitor_it_asks_for() -> Result<(), String> {
         let session = Wayland::start("monitors", UNION)?;
         let client = Client::start(session.client(&this("monitors")));
-        let lines = std::iter::from_fn(|| client.line());
-        let mut told = lines.filter_map(|line| {
-            let (wanted, on) = line.split_once(" on ")?;
-            Some((wanted.to_owned(), on.to_owned()))
-        });
         let mut places = BTreeMap::new();
-        let settled = told.any(|(wanted, on)| {
-            places.insert(wanted, on);
+        let (_, settled) = client.until(|line| {
+            if let Some((wanted, on)) = line.split_once(" on ") {
+                places.insert(wanted.to_owned(), on.to_owned());
+            }
             places.len() == 2 && places.iter().all(|(wanted, on)| wanted == on)
         });
-        assert!(settled, "a window stays on another monitor: {places:?}");
+        assert!(
+            settled.is_some(),
+            "a window stays on another monitor: {places:?}"
+        );
         assert!(client.finish(), "the client ended with an error");
         Ok(())
     }
@@ -482,10 +481,10 @@ mod linux {
     fn an_x11_window_opens_on_a_monitor_and_moves_to_another_one() -> Result<(), String> {
         let session = Wayland::start("moves", UNION)?;
         let client = Client::start(session.x11_client(&this("moves"))?);
-        let mut told = std::iter::from_fn(|| client.line());
         let mut before = "";
         for wanted in ["in the middle of Some(1)", "in the middle of Some(0)"] {
-            let first = told.find(|line| line.starts_with("in the middle") && line != before);
+            let other = |line: &str| line.starts_with("in the middle") && line != before;
+            let (_, first) = client.until(other);
             assert_eq!(first.as_deref(), Some(wanted));
             before = wanted;
         }

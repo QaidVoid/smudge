@@ -11,12 +11,13 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::net::Shutdown;
 use std::os::fd::AsFd;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -45,7 +46,7 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
 const COMPOSITOR: &str = "labwc 0.20.3 ";
 
 /// How long a server or a client may take to do what a test waits for.
-const PATIENCE: Duration = Duration::from_secs(20);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(10);
 
 /// Closes every descriptor above the standard three, then becomes the program
 /// in the arguments. A shell does it, because closing a descriptor by its
@@ -141,6 +142,19 @@ impl Server {
     }
 }
 
+/// Connects to `socket`, unless nobody takes the connection in time.
+///
+/// The system lets a connection wait for as long as the server is busy, so
+/// another thread waits for it, which ends with the server.
+fn connect(socket: PathBuf) -> Option<UnixStream> {
+    let (answer, answered) = channel();
+    thread::spawn(move || {
+        let connected = wait_for(|| UnixStream::connect(&socket).ok());
+        let _ = answer.send(connected);
+    });
+    answered.recv_timeout(PATIENCE).ok().flatten()
+}
+
 /// Returns what `program` says about its version.
 ///
 /// # Errors
@@ -149,12 +163,15 @@ impl Server {
 fn version(program: &str, dir: &Path) -> Result<String, String> {
     let mut command = Command::new(program);
     command.arg("--version");
-    sandboxed(&command, dir)
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
-        .ok_or_else(|| format!("{program} does not start, or bwrap does not"))
+    let missing = || format!("{program} does not start, or bwrap does not");
+    let mut command = sandboxed(&command, dir);
+    let child = command.stdout(log(dir, "version")?).spawn();
+    let mut process = Process(child.map_err(|_| missing())?);
+    let ended = wait_for(|| process.0.try_wait().ok().flatten());
+    if !ended.is_some_and(|status| status.success()) {
+        return Err(missing());
+    }
+    fs::read_to_string(dir.join("version")).map_err(|_| missing())
 }
 
 /// A headless Wayland session: a compositor with two outputs, a seat with a
@@ -203,11 +220,10 @@ impl Wayland {
                 .find(|name| name.starts_with("wayland-") && !name.ends_with(".lock"))
         })
         .ok_or_else(|| format!("{program} opened no socket, see {}", dir.display()))?;
-        let stream =
-            wait_for(|| UnixStream::connect(dir.join(&socket)).ok()).ok_or("no connection")?;
+        let stream = connect(dir.join(&socket)).ok_or("the compositor takes no connection")?;
         let connection = Connection::from_socket(stream).map_err(|error| error.to_string())?;
-        let (globals, _) =
-            registry_queue_init::<Watcher>(&connection).map_err(|error| error.to_string())?;
+        let (globals, _) = in_time(&connection, || registry_queue_init::<Watcher>(&connection))
+            .map_err(|error| format!("the compositor names nothing it offers: {error}"))?;
         for (name, version) in needs {
             let offered = globals.contents().with_list(|list| {
                 let named = list.iter().filter(|global| global.interface == *name);
@@ -256,9 +272,8 @@ impl Wayland {
             .globals
             .bind(&queue.handle(), 1..=1, ())
             .expect("the compositor has a seat");
-        queue
-            .roundtrip(&mut watcher)
-            .expect("the compositor answers");
+        in_time(&self.connection, || queue.roundtrip(&mut watcher))
+            .expect("the compositor tells of its seat");
         watcher.seat
     }
 
@@ -316,9 +331,8 @@ impl Wayland {
             .bind(&queue.handle(), 1..=1, ())
             .expect("the compositor lists its windows");
         for _ in 0..2 {
-            queue
-                .roundtrip(&mut watcher)
-                .expect("the compositor answers");
+            in_time(&self.connection, || queue.roundtrip(&mut watcher))
+                .expect("the compositor tells of its windows");
         }
         manager.stop();
         watcher.titles
@@ -350,9 +364,8 @@ fn devices(
         KEYMAP.len() as u32 + 1,
     );
     let pointer = pointers.create_virtual_pointer(Some(&seat), &handle, ());
-    queue
-        .roundtrip(&mut Watcher::default())
-        .map_err(|error| error.to_string())?;
+    in_time(connection, || queue.roundtrip(&mut Watcher::default()))
+        .map_err(|error| format!("the compositor takes no keyboard and no pointer: {error}"))?;
     Ok((keyboard, pointer))
 }
 
@@ -527,6 +540,24 @@ fn log(dir: &Path, name: &str) -> Result<fs::File, String> {
     fs::File::create(dir.join(name)).map_err(|error| error.to_string())
 }
 
+/// Runs `ask`, which waits for the compositor at the other end of `connection`.
+/// The connection ends when that takes too long, and the wait with it.
+fn in_time<T>(connection: &Connection, ask: impl FnOnce() -> T) -> T {
+    let socket = connection.as_fd().try_clone_to_owned();
+    let socket = UnixStream::from(socket.expect("a descriptor is free"));
+    let (answered, waits) = channel::<()>();
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            if waits.recv_timeout(PATIENCE) == Err(RecvTimeoutError::Timeout) {
+                let _ = socket.shutdown(Shutdown::Both);
+            }
+        });
+        let answer = ask();
+        drop(answered);
+        answer
+    })
+}
+
 /// Asks `ready` until it has an answer, or gives up.
 pub(crate) fn wait_for<T>(mut ready: impl FnMut() -> Option<T>) -> Option<T> {
     let end = Instant::now() + PATIENCE;
@@ -578,6 +609,25 @@ impl Client {
     /// nothing for too long or has ended.
     pub(crate) fn line(&self) -> Option<String> {
         self.lines.recv_timeout(PATIENCE).ok()
+    }
+
+    /// Reads lines until one is `wanted`, however many come before it. Returns
+    /// those, and the wanted one unless it does not come in time.
+    pub(crate) fn until(
+        &self,
+        mut wanted: impl FnMut(&str) -> bool,
+    ) -> (Vec<String>, Option<String>) {
+        let end = Instant::now() + PATIENCE;
+        let mut before = Vec::new();
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            match self.lines.recv_timeout(left) {
+                Ok(line) if wanted(&line) => return (before, Some(line)),
+                Ok(_) if left.is_zero() => return (before, None),
+                Ok(line) => before.push(line),
+                Err(_) => return (before, None),
+            }
+        }
     }
 
     /// Writes `line` to the client.
