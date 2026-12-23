@@ -1230,6 +1230,47 @@ fn moves_that_arrive_together_after_a_stall_throw_no_farther() {
 }
 
 #[test]
+fn a_flick_after_a_pause_is_as_fast_as_one_from_rest() {
+    let flick = [(8, 1.0), (8, 3.0), (8, 6.0), (8, 9.0)];
+    for timed in [true, false] {
+        for still in [41, 45, 60] {
+            let mut path = vec![(8, 2.0); 12];
+            path.push((still, 0.5));
+            path.extend(flick);
+            let after_pause = thrown(&path, 0, timed);
+            let mut path = vec![(still, 0.5)];
+            path.extend(flick);
+            let from_rest = thrown(&path, 0, timed);
+            assert!(
+                after_pause > from_rest * 0.95,
+                "timed {timed}, {still} ms: {after_pause} and {from_rest}"
+            );
+        }
+    }
+}
+
+#[test]
+fn dense_moves_that_arrive_a_little_late_keep_their_speed() {
+    let steady = thrown(&[(4, 6.0); 60], 0, false);
+    let gaps = [5, 3, 3, 6, 3, 4];
+    for end in 0..gaps.len() {
+        let uneven: Vec<_> = (0..60 + end)
+            .map(|at| (gaps[at % gaps.len()], 6.0))
+            .collect();
+        let late = thrown(&uneven, 0, false);
+        assert!(
+            (late - steady).abs() < steady * 0.2,
+            "{end}: {late} is far from {steady}"
+        );
+    }
+    let dense = thrown(&[(2, 3.0); 120], 0, false);
+    assert!(
+        (dense - steady).abs() < steady * 0.05,
+        "{dense} is far from {steady}"
+    );
+}
+
+#[test]
 fn the_place_a_finger_is_lifted_at_scrolls_but_gives_no_speed() {
     let offset = RwSignal::new(0.0);
     let mut harness = harness(scroller(&offset, panel()));

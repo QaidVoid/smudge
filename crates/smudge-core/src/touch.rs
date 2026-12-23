@@ -41,8 +41,9 @@ const STANDSTILL: Duration = Duration::from_millis(40);
 /// The shortest stretch of a finger's latest path that tells its speed.
 const LATEST: Duration = Duration::from_millis(16);
 
-/// How close together reports without a time of their own count as one. A
-/// busy app hears several at once, long after the finger was there.
+/// How close together reports without a time of their own count as one, for up
+/// to [`LATEST`]. A busy app hears several at once, long after the finger was
+/// there, and only the last of them says where it is now.
 const TOGETHER: Duration = Duration::from_millis(4);
 
 /// The slowest speed that keeps the content moving, in logical pixels per
@@ -103,6 +104,8 @@ struct Contact {
     /// The latest part of the path, oldest first, on the finger's own clock
     /// when it has one and on the app's otherwise.
     path: Vec<(Point, Instant)>,
+    /// When the first of the reports came that the end of the path stands for.
+    joined: Instant,
     /// Whether the times of the path are the finger's own.
     timed: bool,
     /// Whether the finger may still press what it came down on.
@@ -128,8 +131,10 @@ impl Contact {
         }
         if let Some((last, at)) = self.path.last_mut() {
             let gap = time.saturating_duration_since(*at);
-            if gap.is_zero() || (!timed && gap < TOGETHER) {
+            let since = time.saturating_duration_since(self.joined);
+            if gap.is_zero() || (!timed && gap < TOGETHER && since < LATEST) {
                 *last = self.at;
+                *at = time.max(*at);
                 return;
             }
         }
@@ -141,6 +146,7 @@ impl Contact {
             self.path.drain(..last);
         }
         self.path.push((self.at, time));
+        self.joined = time;
     }
 
     /// Returns how fast the finger moves when it is lifted at `now`, in
@@ -148,7 +154,9 @@ impl Contact {
     ///
     /// The fit over the latest path is exact for a steady or a slowing
     /// finger, but overshoots when the finger has just sped up, so it never
-    /// exceeds the average speed over the very end of the path.
+    /// exceeds the average speed over the very end of the path. What came
+    /// before a pause would slow a flick after it, so the path since the pause
+    /// counts alone when that is faster.
     fn velocity(&self, now: Instant) -> Point {
         let [.., (_, before), (last, newest)] = self.path[..] else {
             return Point::default();
@@ -166,18 +174,31 @@ impl Contact {
             .rfind(|(_, at)| newest.duration_since(*at) >= LATEST)
             .unwrap_or(&self.path[0]);
         let lately = newest.duration_since(since).as_secs_f32();
+        let resumed = self
+            .path
+            .windows(2)
+            .rposition(|pair| pair[1].1.duration_since(pair[0].1) > STANDSTILL)
+            .map(|at| &self.path[at + 1..])
+            .filter(|path| newest.duration_since(path[0].1) >= LATEST);
         let speed = |coordinate: fn(Point) -> f32| {
-            let fit = slope(self.path.iter().map(|&(position, at)| {
-                (
-                    -newest.duration_since(at).as_secs_f64(),
-                    f64::from(coordinate(position)),
-                )
-            })) as f32;
             let latest = (coordinate(last) - coordinate(from)) / lately;
-            if fit * latest > 0.0 && fit.abs() < latest.abs() {
-                fit
-            } else {
-                latest
+            let over = |path: &[(Point, Instant)]| {
+                let fit = slope(path.iter().map(|&(position, at)| {
+                    (
+                        -newest.duration_since(at).as_secs_f64(),
+                        f64::from(coordinate(position)),
+                    )
+                })) as f32;
+                if fit * latest > 0.0 && fit.abs() < latest.abs() {
+                    fit
+                } else {
+                    latest
+                }
+            };
+            let whole = over(&self.path);
+            match resumed.map(over) {
+                Some(since) if since.abs() > whole.abs() => since,
+                _ => whole,
             }
         };
         Point {
@@ -516,6 +537,7 @@ impl WidgetTree {
             began: now,
             at: position,
             path: vec![(position, pointer.time.unwrap_or(now))],
+            joined: pointer.time.unwrap_or(now),
             timed: pointer.time.is_some(),
             presses: false,
             strayed: false,
