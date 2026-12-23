@@ -94,6 +94,7 @@ use crate::theme::{ColorScheme, ColorToken, ColorValue};
 use crate::tree::WidgetTree;
 
 mod attributes;
+mod layer;
 mod outputs;
 mod popup;
 mod shared;
@@ -101,6 +102,7 @@ mod shared;
 pub use attributes::{
     Capability, SurfaceError, SurfaceRole, SurfaceState, ToplevelKind, WindowAttributes,
 };
+pub use layer::{ExclusiveZone, KeyboardInteractivity, LayerAttributes, ShellLayer, update_layer};
 pub use outputs::{Output, OutputId, output, outputs, set_output};
 pub(crate) use outputs::{report_output, report_outputs};
 pub use popup::{PopupAlign, PopupPlace, PopupSide};
@@ -182,6 +184,8 @@ pub enum WindowCommand {
     /// Move the window to the middle of a monitor, or let it cover that one if
     /// it covers its screen.
     MoveTo(OutputId),
+    /// Let the surface of a desktop shell sit on its monitor like this.
+    SetLayer(LayerAttributes),
     /// End the run, whichever windows are open.
     Quit,
 }
@@ -493,8 +497,8 @@ pub fn quit() {
 /// nothing, because the app is not told.
 ///
 /// It is known while the first window is built already. An app in a headless
-/// test supports [`Capability::SeveralWindows`] alone, and code with no live
-/// application above it supports nothing.
+/// test supports [`Capability::SeveralWindows`] and [`Capability::Toplevel`]
+/// alone, and code with no live application above it supports nothing.
 ///
 /// ```
 /// use smudge_core::widget::panel;
@@ -980,6 +984,14 @@ pub(crate) fn take_title(book: &Rc<RefCell<WindowBook>>) -> Option<String> {
     book.borrow_mut().title.take()
 }
 
+/// Notes the `role` that the window system gives the surface.
+pub(crate) fn report_role(book: &RefCell<WindowBook>, role: &SurfaceRole) {
+    book.borrow_mut().layer = match role {
+        SurfaceRole::Layer(layer) => Some(layer.clone()),
+        _ => None,
+    };
+}
+
 /// Takes the icon set since the windowing layer last looked, if any.
 pub(crate) fn take_icon(book: &Rc<RefCell<WindowBook>>) -> Option<Option<crate::image::Image>> {
     book.borrow_mut().icon.take()
@@ -1010,6 +1022,7 @@ pub(crate) fn new_book(
             shared: Rc::clone(shared),
             title: None,
             icon: None,
+            layer: None,
             inhibiting: Rc::default(),
             urls: Vec::new(),
             root: root.clone(),
@@ -1087,6 +1100,8 @@ pub(crate) struct WindowBook {
     /// The icon set since the windowing layer last took it, `Some(None)`
     /// when it was taken away.
     icon: Option<Option<Image>>,
+    /// How the surface of a desktop shell sits, with what is still queued.
+    layer: Option<LayerAttributes>,
     /// Shared with every live request to keep the screen on.
     inhibiting: Rc<()>,
     /// The links to open since the windowing layer last took them.

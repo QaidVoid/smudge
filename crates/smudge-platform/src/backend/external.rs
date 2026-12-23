@@ -12,7 +12,7 @@ use smudge_core::text::TextScale;
 use smudge_core::window::{BackProgress, Capability, SurfaceError};
 
 use super::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, SurfaceRequest, Waker};
-use crate::driver::{Driver, Setup, usable};
+use crate::driver::{Driver, Setup, require_ordinary, usable};
 use crate::error::PlatformError;
 
 /// What the backend tells the driver of an [`ExternalWindow`].
@@ -225,6 +225,7 @@ impl DriverHandle {
         window: Rc<dyn ExternalWindow>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<DriverHandle, PlatformError> {
+        require_ordinary(&setup.options.window)?;
         let (post, posted) = channel();
         let waker = Waker::new(move |event| {
             if post.send(event).is_ok() {

@@ -230,7 +230,7 @@ impl Embedded {
     /// [`window::supports`](smudge_core::window::supports) reads. They hold
     /// from the start, because `build` may read them and open a window. An app
     /// whose host shows more than one surface needs
-    /// [`Capability::SeveralWindows`].
+    /// [`Capability::SeveralWindows`]. Every host has [`Capability::Toplevel`].
     ///
     /// The first surface reaches the host as a [`HostRequest::OpenSurface`]
     /// like every other. A host that opens all of its surfaces itself, with
@@ -242,7 +242,8 @@ impl Embedded {
         attributes: WindowAttributes,
         build: impl FnOnce() -> E + 'static,
     ) -> Embedded {
-        let host = Rc::new(Host::new(capabilities.into_iter().collect()));
+        let capabilities = std::iter::once(Capability::Toplevel).chain(capabilities);
+        let host = Rc::new(Host::new(capabilities.collect()));
         let clock = VirtualClock::new(now());
         let inbox = Arc::new(Inbox::default());
         let app_clock = clock.clone();
@@ -358,7 +359,7 @@ impl Embedded {
     ///
     /// Returns [`SurfaceError::Unsupported`] and never runs `build` when the
     /// host was created without [`Capability::SeveralWindows`], or without
-    /// [`Capability::Popup`] for a popup.
+    /// the one that the role needs, such as [`Capability::Popup`].
     pub fn open_surface<S: 'static, E: IntoElement>(
         &mut self,
         attributes: WindowAttributes,

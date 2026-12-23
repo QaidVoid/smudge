@@ -68,7 +68,7 @@ use crate::a11y_delivery::ReaderEvent;
     ))
 ))]
 use crate::driver::FIRST_FRAME_HOLD;
-use crate::driver::{DEFAULT_PERIOD, Driver, Setup, observe_size};
+use crate::driver::{DEFAULT_PERIOD, Driver, Setup, observe_size, require_ordinary};
 use crate::error::{BackendError, PlatformError};
 use crate::events::EventTranslator;
 use crate::present::{CpuFrames, PresentStats, PresentedFrame, Presenter};
@@ -153,6 +153,7 @@ pub(crate) struct Prepared {
 
 /// Creates the event loop that runs `setup`.
 pub(crate) fn prepare(setup: Setup) -> Result<Prepared, PlatformError> {
+    require_ordinary(&setup.options.window)?;
     #[cfg(target_arch = "wasm32")]
     let canvas = setup
         .options
@@ -548,7 +549,7 @@ fn open_window(
     let attributes = {
         use smudge_core::window::{SurfaceRole, ToplevelKind};
         use winit::platform::windows::WindowAttributesExtWindows as _;
-        match (options.role, owner) {
+        match (&options.role, owner) {
             (SurfaceRole::Toplevel(ToplevelKind::Dialog { .. }), Some(owner)) => {
                 attributes.with_owner_window(owner)
             }
@@ -803,6 +804,7 @@ impl WinitWindow {
         if cfg!(target_os = "windows") {
             &[
                 Capability::SeveralWindows,
+                Capability::Toplevel,
                 Capability::DialogParent,
                 Capability::Maximize,
                 Capability::Minimize,
@@ -813,6 +815,7 @@ impl WinitWindow {
         } else if matches!(handle, Ok(RawWindowHandle::Wayland(_))) {
             &[
                 Capability::SeveralWindows,
+                Capability::Toplevel,
                 Capability::Maximize,
                 Capability::Minimize,
                 Capability::WindowMenu,
@@ -821,6 +824,7 @@ impl WinitWindow {
         } else {
             &[
                 Capability::SeveralWindows,
+                Capability::Toplevel,
                 Capability::Maximize,
                 Capability::Minimize,
                 Capability::OutputPlacement,

@@ -1026,6 +1026,7 @@ impl Pane {
             WindowCommand::Focus
             | WindowCommand::Minimize
             | WindowCommand::MoveTo(_)
+            | WindowCommand::SetLayer(_)
             | WindowCommand::ShowMenu(_) => {
                 self.backend.request(SurfaceRequest::Command(command));
             }

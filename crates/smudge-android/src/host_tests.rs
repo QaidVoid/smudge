@@ -277,6 +277,21 @@ fn a_further_window_fails_with_the_reason() {
 }
 
 #[test]
+fn an_app_whose_first_window_never_shows_does_not_start() {
+    let hidden = || {
+        let options = WindowAttributes::new().visible(false);
+        run::run(options, panel).expect("the options are sound");
+    };
+    let mut host = Host::new(hidden, log).expect("a pair of sockets");
+    host.create(1, 200, 100, 2.0);
+    let said = LOG.take();
+    assert!(
+        said.iter().any(|text| text.contains("hiding a window")),
+        "{said:?}"
+    );
+}
+
+#[test]
 fn a_strip_of_glyphs_comes_with_its_pixels_once_and_outlives_the_surface() {
     let text = || {
         run::run(WindowOptions::default(), || label("Hello")).expect("the options are sound");

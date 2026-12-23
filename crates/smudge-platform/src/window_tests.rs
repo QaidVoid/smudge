@@ -9,12 +9,11 @@ use smudge_core::app::RepaintMode;
 use smudge_core::element::IntoElement;
 use smudge_core::geometry::{Color, Size};
 use smudge_core::widget::panel;
-use smudge_core::window::WindowAttributes;
-use smudge_core::window::WindowState as Geometry;
+use smudge_core::window::{Capability, LayerAttributes, WindowAttributes, WindowState as Geometry};
 
 use super::{WindowOptions, run_view, run_with};
 use crate::PlatformError;
-use crate::backend::winit::{opening_size, straight_rgba};
+use crate::backend::winit::{opening_size, prepare, straight_rgba};
 #[cfg(all(
     feature = "window",
     unix,
@@ -27,7 +26,7 @@ use crate::backend::winit::{opening_size, straight_rgba};
     ))
 ))]
 use crate::driver::{FIRST_FRAME_HOLD, HoldDecision, hold_decision};
-use crate::driver::{WaitDecision, frame_flow, next_frame_at, observe_size, wait_decision};
+use crate::driver::{Setup, WaitDecision, frame_flow, next_frame_at, observe_size, wait_decision};
 use crate::present::Attempt;
 
 /// Returns options with an opaque clear color, so a test only has to change
@@ -114,6 +113,24 @@ fn run_view_rejects_a_translucent_clear_color_before_any_window_opens() {
     .expect_err("a clear color that is not opaque must be rejected");
 
     assert!(matches!(error, PlatformError::ClearColor));
+}
+
+#[test]
+fn a_first_window_that_the_system_cannot_show_fails_before_any_window_opens() {
+    let attributes = || options(Color::WHITE).window;
+    let panel_of_a_shell = attributes().layer(LayerAttributes::new());
+    for (window, missing) in [
+        (attributes().visible(false), Capability::Hide),
+        (panel_of_a_shell.clone(), Capability::LayerShell),
+        (panel_of_a_shell.visible(false), Capability::LayerShell),
+    ] {
+        let setup = Setup::new(window.into(), panel, |_| {}).expect("the color is opaque");
+        let refused = prepare(setup).err();
+        let Some(PlatformError::Unsupported(named)) = refused else {
+            panic!("the window system showed what it cannot: {refused:?}");
+        };
+        assert_eq!(named, missing);
+    }
 }
 
 #[test]

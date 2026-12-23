@@ -272,7 +272,7 @@ impl FakeLoop {
     /// Creates a loop whose window has no surface yet and gets the input focus
     /// with one.
     pub(crate) fn new() -> FakeLoop {
-        FakeLoop::with_capabilities(&[Capability::SeveralWindows])
+        FakeLoop::with_capabilities(&[Capability::SeveralWindows, Capability::Toplevel])
     }
 
     /// Creates a loop as [`FakeLoop::new`] does, of a window system that can

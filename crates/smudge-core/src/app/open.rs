@@ -34,7 +34,7 @@ impl App {
         build: impl FnOnce() -> E,
     ) -> WindowHandle {
         let handle = WindowHandle::new(&self.shared);
-        let missing = self.shared.borrow().lacks(&attributes.role);
+        let missing = self.shared.borrow().lacks(&attributes);
         if let Some(missing) = missing {
             let missing = SurfaceError::Unsupported(missing);
             self.set_surface_state(handle.id(), SurfaceState::Failed(missing));
@@ -83,6 +83,7 @@ impl App {
             &surface.window,
         );
         crate::window::show_title(&surface.window, attributes.title.clone());
+        crate::window::report_role(&surface.window, &attributes.role);
         surface.mount(build);
         if attributes.role == SurfaceRole::Toplevel(ToplevelKind::Dialog { modal: true })
             && let Some(mut parent) = self.surface_mut(parent)
@@ -132,9 +133,10 @@ impl App {
     /// The windowing layer calls this in the setup it gives
     /// [`App::prepared`], so the first build knows it already. An app
     /// it never told anything, such as one in a headless test, can open
-    /// surfaces and has no other capability. When
-    /// [`Capability::SeveralWindows`] is not among `capabilities`,
-    /// [`window::open`](crate::window::open) fails from then on.
+    /// ordinary windows and has no other capability. From then on
+    /// [`window::open`](crate::window::open) fails without
+    /// [`Capability::SeveralWindows`] among `capabilities`, or without the one
+    /// that the role of the new window needs.
     pub fn set_capabilities(&mut self, capabilities: impl IntoIterator<Item = Capability>) {
         let signal = self.shared.borrow().capabilities.clone();
         let capabilities: Vec<_> = capabilities.into_iter().collect();

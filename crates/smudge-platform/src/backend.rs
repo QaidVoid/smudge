@@ -494,9 +494,9 @@ impl Backend {
             #[cfg(all(feature = "window", not(target_os = "android")))]
             Backend::Winit(ref window) => window.capabilities(),
             Backend::External(ref window) if window.has_input_method() => {
-                &[Capability::InputMethod]
+                &[Capability::Toplevel, Capability::InputMethod]
             }
-            Backend::External(_) => &[],
+            Backend::External(_) => &[Capability::Toplevel],
             #[cfg(all(
                 feature = "embed",
                 not(any(target_arch = "wasm32", target_os = "android"))

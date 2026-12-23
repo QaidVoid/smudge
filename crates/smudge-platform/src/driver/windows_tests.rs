@@ -18,8 +18,8 @@ use smudge_core::theme::{ColorScheme, ColorToken};
 use smudge_core::timer;
 use smudge_core::widget::{Panel, panel};
 use smudge_core::window::{
-    self, Activity, Capability, Output, OutputId, SurfaceError, SurfaceId, SurfaceRole,
-    SurfaceState, ToplevelKind, WindowAttributes, WindowHandle,
+    self, Activity, Capability, LayerAttributes, Output, OutputId, SurfaceError, SurfaceId,
+    SurfaceRole, SurfaceState, ToplevelKind, WindowAttributes, WindowCommand, WindowHandle,
 };
 
 use crate::backend::fake::{FakeLoop, Screen};
@@ -568,10 +568,14 @@ fn commands_and_titles_reach_the_window_they_are_for() {
         pad().on_press(move || {
             window::toggle_maximize();
             window::set_output(monitor);
+            window::update_layer(|layer| layer.namespace("dock"));
         })
     });
     let screen = system.screen_of(other.id());
     let root = driver.root();
+    let role = SurfaceRole::Layer(LayerAttributes::new());
+    let window = driver.app.surface_mut(other.id());
+    window.expect("it is open").set_role(&role);
     system.screen.requests.take();
     screen.requests.take();
     system.send_to(&mut driver, other.id(), click());
@@ -580,11 +584,13 @@ fn commands_and_titles_reach_the_window_they_are_for() {
     other.focus();
     system.settle(&mut driver);
     let asked = screen.requests.take();
+    let dock = LayerAttributes::new().namespace("dock");
     for request in [
         "Command(ToggleMaximize)",
         "Title(\"Two\")",
         "Command(Focus)",
         &format!("Command(MoveTo({monitor:?}))"),
+        &format!("Command({:?})", WindowCommand::SetLayer(dock)),
     ] {
         assert!(asked.iter().any(|asked| asked == request), "{asked:?}");
     }

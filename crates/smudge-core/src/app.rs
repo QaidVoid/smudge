@@ -1188,6 +1188,16 @@ impl App {
         crate::window::report_output(&self.surface.window, output);
     }
 
+    /// Reports the role that the window system gives the surface, which
+    /// [`window::update_layer`](crate::window::update_layer) starts from.
+    ///
+    /// A surface that the app opens has the role it asked for. For the first
+    /// one the windowing layer calls this in the setup it gives
+    /// [`App::prepared`], so the first build knows it already.
+    pub fn set_role(&mut self, role: &crate::window::SurfaceRole) {
+        crate::window::report_role(&self.surface.window, role);
+    }
+
     /// Reports the monitors, which [`window::outputs`](crate::window::outputs)
     /// returns on every surface.
     ///

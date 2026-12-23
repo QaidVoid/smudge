@@ -18,8 +18,9 @@ use super::*;
 /// handler has returned, and [`WindowHandle::state`] tells when the window is
 /// there. With no live application above the running code nothing opens and
 /// the state is [`SurfaceState::Closed`]. Where the window system shows only
-/// one window, as the web and Android do, or has no popups while the role asks
-/// for one, `build` never runs and the state is [`SurfaceState::Failed`].
+/// one window, as the web and Android do, or none with the role that the
+/// attributes ask for, `build` never runs and the state is
+/// [`SurfaceState::Failed`].
 ///
 /// # Examples
 ///
@@ -48,7 +49,7 @@ pub fn open<E: IntoElement>(
     };
     let book = book.borrow();
     let handle = WindowHandle::new(&book.shared);
-    let missing = book.shared.borrow().lacks(&attributes.role);
+    let missing = book.shared.borrow().lacks(&attributes);
     if let Some(missing) = missing {
         handle.report(SurfaceState::Failed(SurfaceError::Unsupported(missing)));
         book.shared.borrow_mut().forget(handle.id());
@@ -228,7 +229,9 @@ impl SharedBook {
     pub(crate) fn new(root: &Owner) -> SharedBook {
         SharedBook {
             #[cfg(not(target_arch = "wasm32"))]
-            capabilities: Some(root.with(|| RwSignal::new(vec![Capability::SeveralWindows]))),
+            capabilities: Some(
+                root.with(|| RwSignal::new(vec![Capability::SeveralWindows, Capability::Toplevel])),
+            ),
             outputs: Some(root.with(|| RwSignal::new(Vec::new()))),
             activity: Some(root.with(|| RwSignal::new(Activity::Active))),
             text_scale: Some(root.with(|| RwSignal::new(TextScale::default()))),
@@ -259,11 +262,11 @@ impl SharedBook {
     }
 
     /// Returns what the window system lacks to open another surface with
-    /// `role`, without subscribing the running effect to it.
-    pub(crate) fn lacks(&self, role: &SurfaceRole) -> Option<Capability> {
+    /// `attributes`, without subscribing the running effect to it.
+    pub(crate) fn lacks(&self, attributes: &WindowAttributes) -> Option<Capability> {
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = role;
+            let _ = attributes;
             Some(Capability::SeveralWindows)
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -272,8 +275,13 @@ impl SharedBook {
                 let known = self.capabilities.as_ref();
                 known.is_some_and(|known| known.read(|known| known.contains(&wanted)))
             };
-            let popup = matches!(role, SurfaceRole::Popup(_)).then_some(Capability::Popup);
-            let mut needed = [Some(Capability::SeveralWindows), popup]
+            let role = match attributes.role {
+                SurfaceRole::Toplevel(_) => Capability::Toplevel,
+                SurfaceRole::Popup(_) => Capability::Popup,
+                SurfaceRole::Layer(_) => Capability::LayerShell,
+            };
+            let hide = (!attributes.visible).then_some(Capability::Hide);
+            let mut needed = [Some(Capability::SeveralWindows), Some(role), hide]
                 .into_iter()
                 .flatten();
             needed.find(|wanted| !has(*wanted))

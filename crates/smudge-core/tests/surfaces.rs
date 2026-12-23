@@ -20,8 +20,9 @@ use smudge_core::theme::ColorScheme;
 use smudge_core::timer::{self, VirtualClock};
 use smudge_core::widget::{Panel, panel};
 use smudge_core::window::{
-    self, Capability, SurfaceError, SurfaceId, SurfaceRole, SurfaceState, ToplevelKind,
-    WindowAttributes, WindowChange, WindowCommand, WindowHandle, WindowState,
+    self, Capability, LayerAttributes, ShellLayer, SurfaceError, SurfaceId, SurfaceRole,
+    SurfaceState, ToplevelKind, WindowAttributes, WindowChange, WindowCommand, WindowHandle,
+    WindowState,
 };
 use web_time::Instant;
 
@@ -942,6 +943,80 @@ fn no_surface_is_built_for_a_window_that_cannot_open() {
 }
 
 #[test]
+fn a_window_opens_only_where_its_role_and_its_wishes_are_known() {
+    let mut app = App::new(config(), panel);
+    let strip = || small().layer(LayerAttributes::new());
+    let shell = [Capability::SeveralWindows, Capability::LayerShell];
+    let desktop = [Capability::SeveralWindows, Capability::Toplevel];
+    let hiding = [
+        Capability::SeveralWindows,
+        Capability::Toplevel,
+        Capability::Hide,
+    ];
+    for (attributes, has, lacks) in [
+        (strip(), &desktop[..], Some(Capability::LayerShell)),
+        (strip(), &shell, None),
+        (small(), &shell, Some(Capability::Toplevel)),
+        (small(), &desktop, None),
+        (small().visible(false), &desktop, Some(Capability::Hide)),
+        (small().visible(false), &hiding, None),
+    ] {
+        app.set_capabilities(has.iter().copied());
+        let expected = match lacks {
+            Some(lacks) => SurfaceState::Failed(SurfaceError::Unsupported(lacks)),
+            None => SurfaceState::Opening,
+        };
+        let outside = app.open_surface(attributes.clone(), panel);
+        assert_eq!(outside.state(), expected, "{attributes:?}");
+        let mut inside = None;
+        app.configure(|_| inside = Some(window::open(attributes.clone(), panel)));
+        let inside = inside.map(|handle| handle.state());
+        assert_eq!(inside, Some(expected), "{attributes:?}");
+        let asked = app.take_window_changes().len();
+        assert_eq!(asked, if lacks.is_some() { 0 } else { 2 });
+    }
+}
+
+#[test]
+fn a_change_of_the_layer_starts_from_the_last_one() {
+    let change = || {
+        window::update_layer(|layer| layer.layer(ShellLayer::Overlay));
+        window::update_layer(|layer| layer.namespace("dock"));
+        window::update_layer(|layer| layer);
+    };
+    let panel_at = |namespace: &str| LayerAttributes::new().namespace(namespace);
+    let changed = [
+        panel_at("strip").layer(ShellLayer::Overlay),
+        panel_at("dock").layer(ShellLayer::Overlay),
+    ];
+    let taken = |app: &mut App| {
+        let commands = app.take_window_commands();
+        let layer = |(surface, command)| match command {
+            WindowCommand::SetLayer(layer) => (surface, layer),
+            other => panic!("{other:?}"),
+        };
+        commands.into_iter().map(layer).collect::<Vec<_>>()
+    };
+
+    let mut app = App::new(config(), panel);
+    app.set_capabilities([Capability::SeveralWindows, Capability::LayerShell]);
+    app.configure(|_| change());
+    assert_eq!(taken(&mut app), [], "an ordinary window has no layer");
+
+    let strip = small().layer(panel_at("strip"));
+    app.set_role(&strip.role);
+    app.configure(|_| change());
+    let root = app.root_surface();
+    assert_eq!(taken(&mut app), changed.clone().map(|layer| (root, layer)));
+
+    let other = app.open_surface(strip, move || {
+        change();
+        panel()
+    });
+    assert_eq!(taken(&mut app), changed.map(|layer| (other.id(), layer)));
+}
+
+#[test]
 fn a_request_that_ends_before_it_is_built_never_is() {
     let built = Rc::new(Cell::new(0));
     let handles = Rc::new(RefCell::new(Vec::new()));
@@ -1020,9 +1095,13 @@ fn an_effect_that_opens_a_window_opens_one() {
             window::open(small(), panel);
         });
     });
-    app.set_capabilities([Capability::SeveralWindows]);
+    app.set_capabilities([Capability::SeveralWindows, Capability::Toplevel]);
     app.frame();
-    app.set_capabilities([Capability::SeveralWindows, Capability::DialogParent]);
+    app.set_capabilities([
+        Capability::SeveralWindows,
+        Capability::Toplevel,
+        Capability::DialogParent,
+    ]);
     app.frame();
     assert_eq!(opened.get(), 1);
     assert_eq!(app.take_window_changes().len(), 1);
@@ -1039,7 +1118,7 @@ fn an_unchanged_set_of_capabilities_wakes_nothing() {
             window::supports(Capability::SeveralWindows)
         });
     });
-    app.set_capabilities([Capability::SeveralWindows]);
+    app.set_capabilities([Capability::SeveralWindows, Capability::Toplevel]);
     app.frame();
     assert_eq!(runs.get(), 1);
 }

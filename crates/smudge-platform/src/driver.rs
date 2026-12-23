@@ -31,7 +31,8 @@ use smudge_core::timer::Clock;
 ))]
 use smudge_core::widget::panel;
 use smudge_core::window::{
-    Activity, SurfaceId, WindowAttributes, WindowCommand, WindowState as Geometry,
+    Activity, Capability, SurfaceId, SurfaceRole, WindowAttributes, WindowCommand,
+    WindowState as Geometry,
 };
 #[cfg(all(
     feature = "window",
@@ -424,6 +425,17 @@ pub(crate) fn script_redraw_allowed(script: Option<&FrameScript>, loop_exiting: 
     script.is_none_or(|script| !loop_exiting && !script.finished)
 }
 
+/// Refuses a first `window` that a backend cannot show, which is that of a
+/// desktop shell and one that stays hidden.
+pub(crate) fn require_ordinary(window: &WindowAttributes) -> Result<(), PlatformError> {
+    let missing = match window.role {
+        SurfaceRole::Layer(_) => Capability::LayerShell,
+        _ if !window.visible => Capability::Hide,
+        _ => return Ok(()),
+    };
+    Err(PlatformError::Unsupported(missing))
+}
+
 /// Returns whether a window with `attributes` lets what is behind it through.
 fn is_translucent(attributes: &WindowAttributes) -> bool {
     matches!(attributes.clear_color, ColorValue::Literal(color) if !color.is_opaque())
@@ -631,6 +643,7 @@ impl Driver {
             #[cfg(not(target_arch = "wasm32"))]
             app.set_capabilities(backend.capabilities().iter().copied());
             app.set_window_title(options.window.title.clone());
+            app.set_role(&options.window.role);
             if let Some(surface) = &surface {
                 app.set_outputs(surface.outputs.clone());
                 app.set_output(surface.output);

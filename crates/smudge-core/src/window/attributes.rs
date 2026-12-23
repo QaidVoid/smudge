@@ -44,6 +44,14 @@ pub struct WindowAttributes {
     /// [`fullscreen`](Self::fullscreen) follows it. One that is gone counts as
     /// left out.
     pub output: Option<OutputId>,
+    /// Whether the window ever shows, which is the default. A window that does
+    /// not still runs its effects and timers, and can open others.
+    ///
+    /// It is for the first window of an app whose windows all come and go, such
+    /// as a desktop shell with a panel on each monitor. It needs
+    /// [`Capability::Hide`]. A host program that draws the surfaces of an app
+    /// reads the wish itself.
+    pub visible: bool,
     /// Whether the window starts maximized. The web ignores it.
     pub maximized: bool,
     /// Whether the window starts covering the whole screen it opens on. The
@@ -122,6 +130,12 @@ impl WindowAttributes {
         self
     }
 
+    /// Returns these attributes with the window showing or not.
+    pub fn visible(mut self, visible: bool) -> Self {
+        self.visible = visible;
+        self
+    }
+
     /// Returns these attributes with the window maximized at the start, or
     /// not.
     pub fn maximized(mut self, maximized: bool) -> Self {
@@ -172,6 +186,12 @@ impl WindowAttributes {
         self.role = role;
         self
     }
+
+    /// Returns these attributes for a surface of a desktop shell that sits on
+    /// its monitor as `layer` says.
+    pub fn layer(self, layer: LayerAttributes) -> Self {
+        self.role(SurfaceRole::Layer(layer))
+    }
 }
 
 impl Default for WindowAttributes {
@@ -183,6 +203,7 @@ impl Default for WindowAttributes {
             max_size: None,
             position: None,
             output: None,
+            visible: true,
             maximized: false,
             fullscreen: false,
             decorations: true,
@@ -204,6 +225,7 @@ impl std::fmt::Debug for WindowAttributes {
             .field("max_size", &self.max_size)
             .field("position", &self.position)
             .field("output", &self.output)
+            .field("visible", &self.visible)
             .field("maximized", &self.maximized)
             .field("fullscreen", &self.fullscreen)
             .field("decorations", &self.decorations)
@@ -217,14 +239,17 @@ impl std::fmt::Debug for WindowAttributes {
 }
 
 /// What a surface is for, which decides what the window system makes of it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum SurfaceRole {
-    /// A window of its own.
+    /// A window of its own. It needs [`Capability::Toplevel`].
     Toplevel(ToplevelKind),
     /// A popup beside the surface whose code opens it, such as a menu that
     /// extends past its window. It needs [`Capability::Popup`].
     Popup(PopupPlace),
+    /// A surface of a desktop shell, such as a panel at the edge of a monitor.
+    /// It needs [`Capability::LayerShell`].
+    Layer(LayerAttributes),
 }
 
 impl Default for SurfaceRole {
@@ -257,6 +282,9 @@ pub enum ToplevelKind {
 pub enum Capability {
     /// Showing more than one window.
     SeveralWindows,
+    /// Showing ordinary windows. An app on Wayland whose first window has the
+    /// role [`SurfaceRole::Layer`] cannot do it yet.
+    Toplevel,
     /// Keeping a dialog above the window whose code opened it.
     DialogParent,
     /// Maximizing a window from code.
@@ -269,6 +297,12 @@ pub enum Capability {
     OutputPlacement,
     /// Showing a popup that extends past its window.
     Popup,
+    /// Showing surfaces of a desktop shell. An app has it on a Wayland
+    /// compositor that offers them, if its first window is one, also one that
+    /// is not [`visible`](WindowAttributes::visible).
+    LayerShell,
+    /// Keeping a window from showing.
+    Hide,
     /// Composing text with an input method, as many languages need it. Without
     /// one, a field takes what the keys type. The web composes text too, but
     /// [`supports`](super::supports) knows nothing of it there.
@@ -279,12 +313,15 @@ impl std::fmt::Display for Capability {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Capability::SeveralWindows => "showing more than one window",
+            Capability::Toplevel => "showing an ordinary window",
             Capability::DialogParent => "keeping a dialog above its parent",
             Capability::Maximize => "maximizing a window",
             Capability::Minimize => "minimizing a window",
             Capability::WindowMenu => "showing the menu of a window",
             Capability::OutputPlacement => "placing a window on a monitor",
             Capability::Popup => "showing a popup outside of its window",
+            Capability::LayerShell => "showing surfaces of a desktop shell",
+            Capability::Hide => "hiding a window",
             Capability::InputMethod => "composing text with an input method",
         })
     }
