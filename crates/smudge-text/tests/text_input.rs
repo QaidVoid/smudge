@@ -13,7 +13,9 @@ use proptest::prelude::*;
 
 use smudge_core::clipboard::{Clipboard, MemoryClipboard};
 use smudge_core::geometry::{Color, PixelRect, Point, Rect};
-use smudge_core::input::{ClipboardAction, Handled, InputEvent, Key, Modifiers};
+use smudge_core::input::{
+    ClipboardAction, Handled, InputEvent, Key, Modifiers, Pointer, PointerButton,
+};
 use smudge_core::paint::{DisplayItem, PaintOp};
 use smudge_core::reactive::RwSignal;
 use smudge_core::reactive::prelude::*;
@@ -2081,6 +2083,48 @@ fn a_claimed_press_places_the_caret_when_the_hold_ends_as_a_click() {
         "Xword",
         "the click placed the caret where the press began"
     );
+}
+
+#[test]
+fn clicks_that_arrive_late_are_as_far_apart_as_they_were() {
+    for held_back in [false, true] {
+        for (apart, late, expected) in [(100, 700, "foo X"), (500, 0, "foo barX")] {
+            let hold = PressHold::new();
+            let (mut harness, value) = held("foo bar", &hold);
+            focus(&mut harness);
+            harness.advance(Duration::from_secs(1));
+            let begun = harness.app().now();
+            for (time, wait) in [(begun, late), (begun + Duration::from_millis(apart), 0)] {
+                if held_back {
+                    hold.claim();
+                }
+                let position = Point {
+                    x: VIEWPORT.0 - 10.0,
+                    y: VIEWPORT.1 / 2.0,
+                };
+                let button = PointerButton::Primary;
+                let pointer = Pointer::MOUSE.with_time(time);
+                harness.event(InputEvent::PointerDown {
+                    position,
+                    button,
+                    pointer,
+                });
+                harness.event(InputEvent::PointerUp {
+                    position,
+                    button,
+                    pointer,
+                });
+                hold.click();
+                harness.advance(Duration::from_millis(wait));
+            }
+            harness.type_text("X");
+            assert_eq!(
+                value.get(),
+                expected,
+                "{apart} ms apart, held back: {held_back}"
+            );
+        }
+    }
 }
 
 #[test]

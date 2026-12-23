@@ -17,7 +17,7 @@ use smudge_core::clipboard;
 use smudge_core::editor::{EditorEdit, EditorState};
 use smudge_core::element::Element;
 use smudge_core::geometry::{Color, Corners, Point, Rect, Size};
-use smudge_core::input::{ClipboardAction, Handled, KeyEvent, Modifiers, TextTouch};
+use smudge_core::input::{ClipboardAction, Handled, KeyEvent, Modifiers, TextTouch, event_time};
 use smudge_core::paint::GlyphRun;
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{RwSignal, prelude::*};
@@ -137,7 +137,7 @@ pub(crate) struct HoldSlot {
     /// Whether the press is held.
     pub(crate) claimed: RwSignal<bool>,
     /// When and where the held press began, relative to the input's
-    /// rectangle, stamped when the press arrived so a click that ends the
+    /// rectangle, stamped with the time of the press so a click that ends the
     /// hold sits in the same double-click time a direct click does.
     pub(crate) held: Cell<Option<(Instant, Point)>>,
     /// The input the answer serves, which tells a stale answer left by an
@@ -666,19 +666,19 @@ pub(crate) fn caret_node(chrome: &Rc<InputChrome>) -> Element<Caret> {
 pub(crate) fn handle_press(chrome: &InputChrome, position: Point) {
     let hold = chrome.hold.read(|hold| hold.clone());
     if let Some(hold) = hold.filter(|hold| hold.holds_press()) {
-        hold.held.set(Some((timer::now(), position)));
+        hold.held.set(Some((event_time(), position)));
         return;
     }
     if chrome.handles.take_press(position) {
         return;
     }
-    click_at(chrome, position, timer::now());
+    click_at(chrome, position, event_time());
 }
 
 /// Places the caret at `position`, or selects a word on a second click on
 /// the same spot soon after, and starts a selection drag.
 ///
-/// `pressed_at` is when the click's press arrived, which a hold keeps from
+/// `pressed_at` is when the click's press happened, which a hold keeps from
 /// the press itself, so a click that waited for its hold still sits in the
 /// same double-click time.
 pub(crate) fn click_at(chrome: &InputChrome, position: Point, pressed_at: Instant) {

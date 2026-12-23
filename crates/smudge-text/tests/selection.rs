@@ -2,11 +2,12 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use smudge_core::clipboard::{Clipboard, MemoryClipboard};
 use smudge_core::element::{Element, IntoElement, RevealOrder};
 use smudge_core::geometry::{Color, Point};
-use smudge_core::input::{Key, Modifiers};
+use smudge_core::input::{InputEvent, Key, Modifiers, Pointer, PointerButton};
 use smudge_core::reactive::RwSignal;
 use smudge_core::style::px;
 use smudge_core::widget::{Panel, panel};
@@ -141,6 +142,41 @@ fn a_hover_style_does_not_stop_a_double_click_from_selecting_a_word() {
     harness.click(FIRST);
     harness.click(FIRST);
     assert_eq!(copy(&mut harness, &mut clipboard).as_deref(), Some("First"));
+}
+
+#[test]
+fn clicks_that_arrive_late_are_as_far_apart_as_they_were() {
+    for (apart, late, selected) in [(100, 700, Some("First")), (500, 0, None)] {
+        let (mut harness, mut clipboard) = scene(|| {
+            selection_scope(
+                || Rc::from([0u32]),
+                text,
+                || {
+                    panel()
+                        .column()
+                        .child(label(text(&0)).height(px(ROW)).selectable(0u32))
+                },
+            )
+        });
+        let begun = harness.app().now();
+        for (time, wait) in [(begun, late), (begun + Duration::from_millis(apart), 0)] {
+            let button = PointerButton::Primary;
+            let pointer = Pointer::MOUSE.with_time(time);
+            harness.event(InputEvent::PointerDown {
+                position: FIRST,
+                button,
+                pointer,
+            });
+            harness.event(InputEvent::PointerUp {
+                position: FIRST,
+                button,
+                pointer,
+            });
+            harness.advance(Duration::from_millis(wait));
+        }
+        let copied = copy(&mut harness, &mut clipboard);
+        assert_eq!(copied.as_deref(), selected, "{apart} ms apart");
+    }
 }
 
 #[test]
