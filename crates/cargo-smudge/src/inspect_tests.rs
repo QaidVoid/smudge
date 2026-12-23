@@ -171,3 +171,58 @@ fn a_load_segment_whose_end_overflows_is_an_error() {
     let error = Library::read(&fixture.write()).expect_err("no such place");
     assert!(error.contains("program header 2"), "{error}");
 }
+
+#[test]
+fn a_load_segment_needs_pages_of_sixteen_kilobytes() {
+    for machine in [EM_AARCH64, EM_X86_64] {
+        for (alignment, fits) in [(0x1000, false), (0x4000, true), (0x10000, true), (0, false)] {
+            let mut library = Fixture::new(machine, 0x4000, false).library;
+            library.loads[1].alignment = alignment;
+            library.loads[1].address = 0x10300;
+            let checked = library.check_pages();
+            assert_eq!(checked.is_ok(), fits, "{alignment:#x}: {checked:?}");
+            if let Err(reason) = checked {
+                assert!(reason.contains("load segment 1"), "{reason}");
+                assert!(
+                    reason.contains("p_offset 0x300, p_vaddr 0x10300"),
+                    "{reason}"
+                );
+            }
+        }
+        let mut library = Fixture::new(machine, 0x4000, false).library;
+        library.loads[1].address += 0x1000;
+        let reason = library
+            .check_pages()
+            .expect_err("another place in the page");
+        assert!(
+            reason.contains("load segment 1 lies at different places"),
+            "{reason}"
+        );
+        library.loads.clear();
+        assert!(library.check_pages().is_err(), "nothing was checked");
+    }
+}
+
+#[test]
+fn relro_ends_with_its_page_or_with_its_load_segment() {
+    for machine in [EM_AARCH64, EM_X86_64] {
+        for (load, relro, fits) in [
+            (0x200, None, true),
+            (0x4000, Some(0x3d00), true),
+            (0x200, Some(0x200), true),
+            (0x4000, Some(0xd00), false),
+            (0x200, Some(0x100), false),
+            (0x200, Some(u64::MAX), false),
+        ] {
+            let mut library = Fixture::new(machine, 0x4000, true).library;
+            library.loads[1].memory_size = load;
+            library.relro = relro.map(|size| segment([0x300, 0x4300, 0x40, size], PF_R, 1));
+            let checked = library.check_pages();
+            assert_eq!(checked.is_ok(), fits, "{relro:x?}: {checked:?}");
+            if relro == Some(0xd00) {
+                let reason = checked.expect_err("it ends inside a page");
+                assert!(reason.contains("ends at 0x5000"), "{reason}");
+            }
+        }
+    }
+}

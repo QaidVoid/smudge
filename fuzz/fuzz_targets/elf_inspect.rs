@@ -30,6 +30,7 @@ fn check(bytes: &[u8]) {
     match Library::read(bytes) {
         Ok(library) => {
             assert_eq!(library.is_64, bytes[4] == 2);
+            let _ = library.check_pages();
             for load in &library.loads {
                 assert!(load.offset + load.file_size <= bytes.len() as u64);
             }

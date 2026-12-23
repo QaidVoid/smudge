@@ -85,3 +85,10 @@ path = "fuzz_targets/elf_inspect.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "apk_archive"
+path = "fuzz_targets/apk_archive.rs"
+test = false
+doc = false
+bench = false

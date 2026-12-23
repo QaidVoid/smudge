@@ -115,20 +115,28 @@ if [ "$1" = -list ]; then [ -s "$out" ]; exit; fi
 echo half >> "$out"; sleep 0.5; echo key >> "$out""#;
 
 /// Plays R8 and `apksigner`, which both run on `java`. The signer stops
-/// half way when the test asks it to or the key is empty.
+/// half way when the test asks it to or the key is empty. It puts what it
+/// reads between the library and the directory of the archive that
+/// [`Scratch::library`] made, which ends with the place of that directory.
 const JAVA: &str = r#"if [ "$name" = r8 ]; then
     after --output "$@"; echo dex > "$out/classes.dex"
     for each; do case "$each" in
         *.pro) cat "$each" >> "$out/classes.dex";;
         @*) while IFS= read -r class; do cat "$class" >> "$out/classes.dex"; done < "${each#@}";;
     esac; done
+elif [ "$3" = verify ]; then
+    if [ "$FAKE_FAILURE" = signature ]; then echo "broken on purpose" >&2; exit 1; fi
 else
     after --ks "$@"; key=$out
     after --out "$@"; echo half > "$out"
     if [ "$FAKE_FAILURE" = signing ] || ! [ -s "$key" ]; then
         echo "broken on purpose" >&2; exit 1
     fi
-    { cat "$last"; echo signed; } > "$out"
+    { cat "$FAKE_LOG.library" "$last"; echo signed; } > "$out"
+    at=$(wc -c < "$out")
+    cat "$FAKE_LOG.directory" >> "$out"
+    printf "$(printf '\\%03o\\%03o\\%03o\\0\\0\\0' \
+        $((at & 255)) $((at >> 8 & 255)) $((at >> 16 & 255)))" >> "$out"
 fi"#;
 
 /// A phone in the list of devices.
@@ -171,7 +179,52 @@ impl Scratch {
             &dir.join("ndk/meta/system_libs.json"),
             r#"{ "libc.so": "21", "libicu.so": "31" }"#,
         );
-        Scratch(dir)
+        let scratch = Scratch(dir);
+        scratch.library(0x4000);
+        scratch
+    }
+
+    /// Makes the start and the end of each APK that is signed from now on.
+    /// They hold a library whose one load segment has this alignment.
+    fn library(&self, alignment: u64) {
+        let name = b"lib/arm64-v8a/libhello_android.so";
+        let numbers = |numbers: &[u64]| -> Vec<u8> {
+            numbers
+                .iter()
+                .flat_map(|number| number.to_le_bytes())
+                .collect()
+        };
+        let library = [
+            &b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0\x03\0\xb7\0\x01\0\0\0"[..],
+            &numbers(&[0, 64, 0]),
+            b"\0\0\0\0\x40\0\x38\0\x01\0\0\0\0\0\0\0\x01\0\0\0\x05\0\0\0",
+            &numbers(&[0, 0, 0, 120, 120, alignment]),
+        ]
+        .concat();
+        let length = (name.len() as u16).to_le_bytes();
+        let gap = 0x4000 - 30 - name.len();
+        let mut start = [&b"PK\x03\x04"[..], &[0; 22], &length].concat();
+        start.extend((gap as u16).to_le_bytes());
+        start.extend(name);
+        start.resize(0x4000, 0);
+        start.extend(&library);
+        let size = (library.len() as u32).to_le_bytes();
+        let entry = [
+            &b"PK\x01\x02"[..],
+            &[0; 16],
+            &size,
+            &size,
+            &length,
+            &[0; 16],
+            name,
+        ]
+        .concat();
+        let size = (entry.len() as u32).to_le_bytes();
+        let end = [&b"PK\x05\x06\0\0\0\0\x01\0\x01\0"[..], &size].concat();
+        for (part, bytes) in [("library", start), ("directory", [entry, end].concat())] {
+            std::fs::write(self.0.join(format!("log.{part}")), bytes)
+                .expect("a file could not be written");
+        }
     }
 
     /// The command `android build` in the app's directory, with the fake
@@ -404,6 +457,39 @@ fn a_failed_step_shows_its_message_and_leaves_no_apk() {
     assert_ok(&scratch.build(&[], "").0);
     assert!(!scratch.build(&[], "signing").0.status.success());
     assert!(scratch.holds("hello-android", "signed"));
+}
+
+#[test]
+fn a_library_for_small_pages_gives_no_apk() {
+    let scratch = Scratch::new("pages");
+    scratch.library(0x1000);
+    let (output, _) = scratch.build(&[], "");
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "the library was not checked");
+    for part in [
+        "signed.apk",
+        "lib/arm64-v8a/libhello_android.so",
+        "load segment 0",
+        "max-page-size=16384",
+    ] {
+        assert!(errors.contains(part), "{part} is missing:\n{errors}");
+    }
+    assert!(!scratch.apk().exists(), "it left an APK");
+    scratch.library(0x4000);
+    assert_ok(&scratch.build(&[], "").0);
+}
+
+#[test]
+fn a_release_with_a_broken_signature_gives_no_apk() {
+    let scratch = Scratch::new("signature");
+    let (output, _) = scratch.build(&["--release"], "signature");
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "the signature was not checked");
+    assert!(errors.contains("the signature of the APK"), "{errors}");
+    let apk = scratch.0.join("target/android/release/hello-android.apk");
+    assert!(!apk.exists(), "it left an APK");
+    assert_ok(&scratch.build(&["--release"], "").0);
+    assert!(apk.exists());
 }
 
 #[test]

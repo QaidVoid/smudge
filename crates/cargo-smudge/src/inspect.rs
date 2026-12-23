@@ -7,6 +7,9 @@ use object::elf::{FileHeader32, FileHeader64, PT_GNU_RELRO, PT_LOAD};
 use object::read::elf::{FileHeader, ProgramHeader};
 use object::{Endianness, FileKind};
 
+/// The size of the largest memory page of an Android device.
+pub(crate) const PAGE: u64 = 0x4000;
+
 /// What the header and the program headers of an ELF file say.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Library {
@@ -56,6 +59,62 @@ impl Library {
             Ok(FileKind::Elf64) => read::<FileHeader64<Endianness>>(bytes),
             _ => Err(String::from("this is no ELF file")),
         }
+    }
+
+    /// Checks that a loader can map the library with pages of [`PAGE`] bytes.
+    ///
+    /// Each load segment needs that alignment or a larger one, and has to lie
+    /// at the same place in a page of the file and of memory. The loader
+    /// makes whole pages read-only for the RELRO segment, so that one ends at
+    /// the end of a page, or with its load segment, where no data follows
+    /// that the library writes to.
+    ///
+    /// # Errors
+    ///
+    /// Returns the segment that breaks a rule, with its numbers.
+    pub(crate) fn check_pages(&self) -> Result<(), String> {
+        if self.loads.is_empty() {
+            return Err(String::from("the library has no load segment"));
+        }
+        for (index, load) in self.loads.iter().enumerate() {
+            let Segment {
+                offset,
+                address,
+                alignment,
+                ..
+            } = *load;
+            let numbers =
+                format!("(p_align {alignment:#x}, p_offset {offset:#x}, p_vaddr {address:#x})");
+            if alignment < PAGE || !alignment.is_power_of_two() {
+                return Err(format!(
+                    "load segment {index} is not aligned to {PAGE:#x} bytes {numbers}"
+                ));
+            }
+            if offset % alignment != address % alignment {
+                return Err(format!(
+                    "load segment {index} lies at different places in a page of the file and of \
+                     memory {numbers}"
+                ));
+            }
+        }
+        let Some(relro) = self.relro else {
+            return Ok(());
+        };
+        let end = |segment: &Segment| segment.address.checked_add(segment.memory_size);
+        let fits = end(&relro).is_some_and(|last| {
+            last % PAGE == 0
+                || self
+                    .loads
+                    .iter()
+                    .any(|load| load.address <= relro.address && end(load) == Some(last))
+        });
+        if fits {
+            return Ok(());
+        }
+        Err(format!(
+            "the RELRO segment ends at {:#x}, inside a page that the library writes to",
+            relro.address.saturating_add(relro.memory_size)
+        ))
     }
 }
 

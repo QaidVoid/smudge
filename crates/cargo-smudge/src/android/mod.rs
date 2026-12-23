@@ -6,11 +6,14 @@
 //! turns the manifest and the resources into a first APK, `javac` and R8 turn the Java
 //! sources into a dex file, `jar` stores that file and the library in the
 //! APK, `zipalign` aligns it and `apksigner` signs it. Everything is made
-//! in a work directory, and only a finished APK reaches the output path.
+//! in a work directory, and only a finished APK that fits devices with
+//! memory pages of 16 KB reaches the output path.
 
 mod app;
+mod archive;
 mod device;
 mod key;
+mod pages;
 mod parts;
 mod tools;
 
@@ -309,6 +312,13 @@ fn build(tools: &Tools, options: &Options) -> Result<(PathBuf, String, File), St
             .arg(&aligned),
     )
     .map_err(|reason| key::explain(tools, &key, reason))?;
+    if options.release {
+        let mut verify = tools.java("java");
+        verify.arg("-jar").arg(&tools.apksigner).arg("verify");
+        step("apksigner", verify.arg(&signed))
+            .map_err(|reason| format!("the signature of the APK is not valid: {reason}"))?;
+    }
+    pages::check(&signed)?;
     let apk = out.join(format!("{}.apk", app.name));
     std::fs::rename(&signed, &apk).map_err(|error| format!("{}: {error}", apk.display()))?;
     println!("made {}", apk.display());

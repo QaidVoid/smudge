@@ -303,11 +303,24 @@ This writes `target/android/debug/my-app.apk` for `arm64-v8a`, the architecture 
 | `--release` | Builds with the release profile, into `target/android/release`. A debug build can be debugged on the device, and a release build cannot. |
 | `--target ABI` | Builds for `arm64-v8a` or `x86_64`, the architecture of most emulators. Give it twice for an APK that holds both. |
 
-The APK runs on Android 10 and later. The library in it carries no symbols. The one cargo built keeps them, below `target/android/build`. Both are aligned for devices with 16 KB memory pages. Every app has a build folder of its own there, so two apps in one workspace compile their dependencies once each.
+The APK runs on Android 10 and later. The library in it carries no symbols. The one cargo built keeps them, below `target/android/build`. Every app has a build folder of its own there, so two apps in one workspace compile their dependencies once each.
 
 The APK holds only the app's own library. When that needs another one that Android does not have, the build stops and names it. The usual one is `libc++_shared.so`, which C++ code brings in. Link it into the app instead. Set `CXXSTDLIB=c++_static` for the build, which crates that use `cc` follow, and link its second part from the app's build script with `println!("cargo:rustc-link-lib=c++abi");`.
 
 A small release build wants link-time optimization, which the app's `Cargo.toml` turns on as [Shipping a small binary](/guide/small-binary) describes.
+
+### 16 KB pages
+
+Some newer devices have memory pages of 16 KB instead of 4 KB, and Google Play asks that an app runs on both. The command links the library with `-Wl,-z,max-page-size=16384` and stores it uncompressed at the start of such a page. It then checks every native library in the finished APK. When one does not fit, the build stops, the last good APK stays, and the message names the library and what is wrong with it:
+
+| Message | What helps |
+|---|---|
+| A load segment is not aligned to `0x4000` bytes | Something links with a smaller page size. Look for an NDK older than version 28, and for `max-page-size` in `RUSTFLAGS` and in the linker arguments of a build script. |
+| A load segment lies at different places in a page of the file and of memory | A tool or a linker script moved the segment after or while it was linked. Link the library without it. |
+| The RELRO segment ends inside a page that the library writes to | Android would make that data read-only, and the app would crash. Link with the linker of a newer NDK. |
+| The archive holds the library compressed, or not at the start of a page | Something changed the APK after it was packed. |
+
+In a release build `apksigner verify` then checks the signature of the APK in the same way, because an APK with a broken signature does not install.
 
 ## The life of an app
 
