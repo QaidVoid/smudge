@@ -271,8 +271,12 @@ impl Views {
                         DisplayItem::PopClip => {
                             self.visibility.pop_clip();
                         }
-                        DisplayItem::PushOffset(delta) => self.visibility.push_offset(*delta),
-                        DisplayItem::PopOffset => self.visibility.pop_offset(),
+                        DisplayItem::PushOffset(delta) | DisplayItem::PushPlace(delta) => {
+                            self.visibility.push_offset(*delta);
+                        }
+                        DisplayItem::PopOffset | DisplayItem::PopPlace => {
+                            self.visibility.pop_offset()
+                        }
                         _ => {}
                     }
                     continue;

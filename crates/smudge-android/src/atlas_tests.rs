@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use smudge_core::app::FrameOutput;
 use smudge_core::geometry::{Color, PixelRect, Point, Rect};
-use smudge_core::paint::{DisplayList, ExternalTable, GlyphRun, PaintOp};
+use smudge_core::paint::{DisplayList, ExternalTable, GlyphRun, PaintOp, Shift};
 use smudge_cpu::CpuRenderer;
 use smudge_text::{FontFamily, FontWeight, TextLayout, TextStyle, TextSystem};
 
@@ -425,7 +425,7 @@ fn text_that_returns_in_any_order_stays_near_the_limit() {
             quads.clear();
             random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let run = &glyphs[(random >> 8) as usize % glyphs.len()];
-            atlas.draw(&mut bitmaps, run, 1.0, Point::default(), area, &mut quads);
+            atlas.draw(&mut bitmaps, run, 1.0, Shift::default(), area, &mut quads);
             assert_eq!(quads.len(), 1);
         }
         atlas.end(&mut bitmaps);

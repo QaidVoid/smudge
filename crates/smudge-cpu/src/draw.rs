@@ -10,7 +10,7 @@
 use std::ops::Range;
 
 use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
-use smudge_core::paint::{DisplayItem, ExternalTable, GlyphRun, PaintOp};
+use smudge_core::paint::{DisplayItem, ExternalTable, GlyphRun, PaintOp, Shift};
 use smudge_core::path::{FillRule, LineCap, LineJoin, Path, PathPaint, Segment, Stroke};
 use smudge_core::style::Edges;
 
@@ -36,16 +36,6 @@ pub(crate) struct Surface {
     pub(crate) height: u32,
 }
 
-/// Translates `rect` by `offset`, unless the offset is zero, which is what
-/// operations outside every offset scope carry.
-fn maybe_translated(rect: Rect, offset: Point) -> Rect {
-    if offset == Point::default() {
-        rect
-    } else {
-        rect.translated(offset)
-    }
-}
-
 /// What a walk of a display list hands its caller, in paint order.
 pub(crate) enum Walked<'a> {
     /// A drawable operation.
@@ -57,7 +47,7 @@ pub(crate) enum Walked<'a> {
         /// The physical pixels the operation can change.
         area: PixelRect,
         /// The logical offset the operation is drawn at.
-        offset: Point,
+        offset: Shift,
     },
     /// The start of a group drawn at this opacity.
     Open(f32),
@@ -93,7 +83,7 @@ pub(crate) enum Walked<'a> {
 pub(crate) fn walk<'a>(
     mut on_item: impl FnMut(Walked<'a>),
     clips: &mut Vec<(Option<PixelRect>, bool)>,
-    offsets: &mut Vec<Point>,
+    offsets: &mut Vec<Shift>,
     items: &'a [DisplayItem],
     surface: Surface,
     root: PixelRect,
@@ -104,13 +94,13 @@ pub(crate) fn walk<'a>(
     // The clip that operations see, always the top of `clips`, and the offset
     // operations and clips are translated by, the sum of the open scopes.
     let mut current = Some(root);
-    let mut offset = Point::default();
+    let mut offset = Shift::default();
     for (index, item) in items.iter().enumerate() {
         match item {
             DisplayItem::Op(op) => {
                 if let Some(clip) = current
                     && let Some(area) = PixelRect::from_logical(
-                        maybe_translated(op.bounds(), offset),
+                        offset.rect(op.bounds()),
                         surface.scale,
                         surface.width,
                         surface.height,
@@ -151,12 +141,13 @@ pub(crate) fn walk<'a>(
             }
             DisplayItem::PushOffset(delta) => {
                 offsets.push(offset);
-                offset = Point {
-                    x: offset.x + delta.x,
-                    y: offset.y + delta.y,
-                };
+                offset.push_offset(*delta);
             }
-            DisplayItem::PopOffset => {
+            DisplayItem::PushPlace(place) => {
+                offsets.push(offset);
+                offset.push_place(*place);
+            }
+            DisplayItem::PopOffset | DisplayItem::PopPlace => {
                 // An unbalanced list keeps the offset it has, as with clips.
                 offset = offsets.pop().unwrap_or(offset);
             }
@@ -177,12 +168,12 @@ pub(crate) fn walk<'a>(
 fn clip_area(
     outer: Option<PixelRect>,
     rect: Rect,
-    offset: Point,
+    offset: Shift,
     surface: Surface,
 ) -> Option<(PixelRect, PixelRect)> {
     let outer = outer.filter(|_| !rect.is_empty())?;
     let whole = PixelRect::from_logical(
-        maybe_translated(rect, offset),
+        offset.rect(rect),
         surface.scale,
         surface.width,
         surface.height,
@@ -198,15 +189,13 @@ fn push_clip<'a>(
     outer: Option<PixelRect>,
     rect: Rect,
     radii: Corners,
-    offset: Point,
+    offset: Shift,
     surface: Surface,
     clips: &mut Vec<(Option<PixelRect>, bool)>,
 ) -> Option<PixelRect> {
     let mut covered = false;
     let inner = clip_area(outer, rect, offset, surface).map(|(inner, whole)| {
-        if let Some(clip) =
-            CoverageClip::new(maybe_translated(rect, offset), radii, surface, whole, inner)
-        {
+        if let Some(clip) = CoverageClip::new(offset.rect(rect), radii, surface, whole, inner) {
             covered = true;
             on_item(Walked::Coverage(clip));
         }
@@ -419,7 +408,7 @@ pub(crate) struct PlannedOp {
     pub(crate) area: PixelRect,
     /// The logical offset the operation's geometry is drawn at, the sum of
     /// the offset scopes around it.
-    pub(crate) offset: Point,
+    pub(crate) offset: Shift,
 }
 
 /// One step of a [`RasterPlan`].
@@ -471,7 +460,7 @@ pub(crate) struct RasterPlan {
     /// The clip stack scratch of the walk, reused between builds and walks.
     pub(crate) clips: Vec<(Option<PixelRect>, bool)>,
     /// The offset stack scratch of the walk, reused between builds and walks.
-    pub(crate) offsets: Vec<Point>,
+    pub(crate) offsets: Vec<Shift>,
 }
 
 impl RasterPlan {
@@ -789,7 +778,7 @@ impl Layers {
         base: &mut Canvas<'_>,
         op: &PaintOp,
         area: PixelRect,
-        offset: Point,
+        offset: Shift,
     ) {
         route(&mut self.open, base, area, &mut |canvas, part| {
             canvas.draw(op, part, offset);
@@ -982,15 +971,14 @@ impl Canvas<'_> {
     /// `offset` is the logical translation the offset scopes around the
     /// operation apply to it: the operation's geometry is drawn moved by it,
     /// while `area` is where the moved operation can land.
-    pub(crate) fn draw(&mut self, op: &PaintOp, area: PixelRect, offset: Point) {
+    pub(crate) fn draw(&mut self, op: &PaintOp, area: PixelRect, offset: Shift) {
         match *op {
             PaintOp::FillRect {
                 rect,
                 radius,
                 color,
             } => {
-                if let Some(shape) = Shape::new(maybe_translated(rect, offset), radius, self.scale)
-                {
+                if let Some(shape) = Shape::new(offset.rect(rect), radius, self.scale) {
                     self.fill(
                         area,
                         color,
@@ -1004,7 +992,7 @@ impl Canvas<'_> {
                 radius,
                 blur,
                 color,
-            } => self.shadow(area, maybe_translated(rect, offset), radius, blur, color),
+            } => self.shadow(area, offset.rect(rect), radius, blur, color),
             PaintOp::StrokeRect {
                 rect,
                 radius,
@@ -1014,13 +1002,7 @@ impl Canvas<'_> {
                 if !width.is_finite() || width <= 0.0 {
                     return;
                 }
-                self.ring(
-                    area,
-                    maybe_translated(rect, offset),
-                    radius,
-                    Edges::all(width),
-                    color,
-                );
+                self.ring(area, offset.rect(rect), radius, Edges::all(width), color);
             }
             PaintOp::StrokeSides {
                 rect,
@@ -1044,7 +1026,7 @@ impl Canvas<'_> {
                 if widths == Edges::all(0.0) {
                     return;
                 }
-                self.ring(area, maybe_translated(rect, offset), radius, widths, color);
+                self.ring(area, offset.rect(rect), radius, widths, color);
             }
             PaintOp::Glyphs(ref run) => self.draw_glyphs(run.as_ref(), area, offset),
             PaintOp::Image {
@@ -1052,7 +1034,7 @@ impl Canvas<'_> {
                 radius,
                 ref image,
                 tint,
-            } => self.draw_image(maybe_translated(rect, offset), radius, image, tint, area),
+            } => self.draw_image(offset.rect(rect), radius, image, tint, area),
             PaintOp::Path(ref paint) => self.draw_path(paint, area, offset),
             PaintOp::External { rect, radius, id } => {
                 if let Some(image) = self
@@ -1060,7 +1042,7 @@ impl Canvas<'_> {
                     .and_then(|table| table.get(id))
                     .and_then(|content| content.fallback.as_ref())
                 {
-                    self.draw_image(maybe_translated(rect, offset), radius, image, None, area);
+                    self.draw_image(offset.rect(rect), radius, image, None, area);
                 }
             }
             // An operation added after this renderer draws nothing here.
@@ -1114,12 +1096,13 @@ impl Canvas<'_> {
     /// gives the same bytes as a full one: rasterizing just the area would
     /// move the path by the area's corner, which rounds its coordinates
     /// differently.
-    fn draw_path(&mut self, paint: &PathPaint, area: PixelRect, offset: Point) {
+    fn draw_path(&mut self, paint: &PathPaint, area: PixelRect, offset: Shift) {
         if !paint.path.is_drawable() {
             return;
         }
         let scale = self.scale;
-        let bounds = maybe_translated(paint.bounds(), offset);
+        let bounds = offset.rect(paint.bounds());
+        let origin = offset.point(Point::default());
         let (surface_width, surface_height) = self.surface;
         let x0 = ((bounds.x0 * scale).floor().max(0.0) as u32).min(surface_width);
         let y0 = ((bounds.y0 * scale).floor().max(0.0) as u32).min(surface_height);
@@ -1141,8 +1124,8 @@ impl Canvas<'_> {
             0.0,
             0.0,
             scale,
-            offset.x * scale - x0 as f32,
-            offset.y * scale - y0 as f32,
+            origin.x * scale - x0 as f32,
+            origin.y * scale - y0 as f32,
         );
         if let Some(color) = paint.fill {
             let rule = match paint.fill_rule {
@@ -1264,7 +1247,7 @@ impl Canvas<'_> {
     /// [`PLACEMENT_LIMIT`] physical pixels from the surface origin draws
     /// nothing, and so does a glyph whose mask, widened and slanted, would be
     /// wider or taller than the largest mask the cache rasterizes.
-    fn draw_glyphs(&mut self, run: &GlyphRun, area: PixelRect, offset: Point) {
+    fn draw_glyphs(&mut self, run: &GlyphRun, area: PixelRect, offset: Shift) {
         let Some(placement) = GlyphPlacement::new(run, self.scale, offset) else {
             return;
         };
@@ -1466,8 +1449,7 @@ impl Canvas<'_> {
 pub(crate) struct GlyphPlacement<'a> {
     run: &'a GlyphRun,
     scale: f32,
-    shift_x: f32,
-    shift_y: f32,
+    offset: Shift,
     size: i32,
     native_ppem: bool,
     mask_cutoff: u16,
@@ -1477,7 +1459,7 @@ pub(crate) struct GlyphPlacement<'a> {
 
 impl<'a> GlyphPlacement<'a> {
     /// Quantizes a drawable run's size and synthesis to the cache key units.
-    pub(crate) fn new(run: &'a GlyphRun, scale: f32, offset: Point) -> Option<Self> {
+    pub(crate) fn new(run: &'a GlyphRun, scale: f32, offset: Shift) -> Option<Self> {
         let size_px = run.size * scale;
         if run.color.a == 0
             || !run.size.is_finite()
@@ -1496,8 +1478,7 @@ impl<'a> GlyphPlacement<'a> {
         Some(Self {
             run,
             scale,
-            shift_x: offset.x * scale,
-            shift_y: offset.y * scale,
+            offset,
             size,
             native_ppem: size_px.fract() == 0.0,
             mask_cutoff: size_px.ceil() as u16,
@@ -1509,8 +1490,12 @@ impl<'a> GlyphPlacement<'a> {
     /// Yields the mask key and integer origin for each glyph that can be placed.
     pub(crate) fn positions(&self, instance: u32) -> impl Iterator<Item = (MaskKey, i64, i64)> {
         self.run.glyphs.iter().filter_map(move |glyph| {
-            let x = glyph.x * self.scale + self.shift_x;
-            let y = (glyph.y * self.scale + self.shift_y).round();
+            let at = Point {
+                x: glyph.x,
+                y: glyph.y,
+            };
+            let Point { x, y } = self.offset.pixels(at, self.scale);
+            let y = y.round();
             if !(-PLACEMENT_LIMIT..=PLACEMENT_LIMIT).contains(&x)
                 || !(-PLACEMENT_LIMIT..=PLACEMENT_LIMIT).contains(&y)
             {
@@ -1541,7 +1526,7 @@ pub(crate) fn warm_glyphs(
     cache: &mut GlyphCache,
     run: &GlyphRun,
     scale: f32,
-    offset: Point,
+    offset: Shift,
 ) -> bool {
     let Some(placement) = GlyphPlacement::new(run, scale, offset) else {
         return true;

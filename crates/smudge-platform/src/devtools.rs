@@ -617,6 +617,8 @@ impl Devtools {
                 DisplayItem::PopClip => list.pop_clip(),
                 DisplayItem::PushOffset(offset) => list.push_offset(*offset),
                 DisplayItem::PopOffset => list.pop_offset(),
+                DisplayItem::PushPlace(place) => list.push_place(*place),
+                DisplayItem::PopPlace => list.pop_place(),
                 DisplayItem::PushGroup(opacity) => list.push_group(*opacity),
                 DisplayItem::PopGroup => list.pop_group(),
                 _ => {}

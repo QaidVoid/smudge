@@ -1010,6 +1010,86 @@ fn a_fractional_clip_edge_blends_the_same_way_on_both_renderers() {
 }
 
 #[test]
+fn a_place_draws_like_coordinates_that_hold_it() {
+    use smudge_core::app::FrameOutput;
+    use smudge_core::geometry::PixelRect;
+    use smudge_core::paint::ExternalTable;
+    use smudge_test::places::{placed_rows, without_places};
+    use smudge_text::{TextLayout, TextStyle};
+
+    let Some((device, queue, _)) = headless_device() else {
+        return;
+    };
+    TextSystem::bundled_only().install();
+    let runs = TextLayout::new("Row gy", &TextStyle::default(), None)
+        .glyph_runs_at(Point { x: 5.0, y: 4.0 }, Color::BLACK);
+    for scale in SCALES {
+        let (width, height) = ((130.0 * scale) as u32, (90.0 * scale) as u32);
+        for scroll in [0.0, 7.5, 40.75] {
+            let list = placed_rows(&runs[0], Point { x: 0.0, y: scroll });
+            let [placed, flat] = [&list, &without_places(&list)].map(|list| {
+                let mut gpu = GpuRenderer::new(device.clone(), queue.clone(), width, height)
+                    .expect("the test extent is valid");
+                gpu.render(&FrameOutput {
+                    list,
+                    externals: &ExternalTable::default(),
+                    damage: &[PixelRect {
+                        x: 0,
+                        y: 0,
+                        width,
+                        height,
+                    }],
+                    full: true,
+                    clear_color: Color::WHITE,
+                    scale,
+                });
+                gpu.read_pixels().expect("GPU readback succeeded")
+            });
+            assert!(placed.iter().any(|byte| *byte < 200), "the rows show");
+            for metric in compare(&placed, &flat) {
+                assert!(
+                    metric.max <= 1,
+                    "scale {scale}, scrolled by {scroll}: up to {}",
+                    metric.max
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_row_at_a_far_place_draws_where_the_scroll_brings_it() {
+    use smudge_core::app::FrameOutput;
+    use smudge_core::geometry::PixelRect;
+    use smudge_core::paint::ExternalTable;
+
+    let Some((device, queue, _)) = headless_device() else {
+        return;
+    };
+    let (width, height) = (60, 12);
+    let [near, far] = [0.0, 16_777_216.0].map(|place| {
+        let mut gpu = GpuRenderer::new(device.clone(), queue.clone(), width, height)
+            .expect("the test extent is valid");
+        gpu.render(&FrameOutput {
+            list: &smudge_test::places::line_at(place),
+            externals: &ExternalTable::default(),
+            damage: &[PixelRect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            }],
+            full: true,
+            clear_color: Color::WHITE,
+            scale: 1.0,
+        });
+        gpu.read_pixels().expect("GPU readback succeeded")
+    });
+    assert!(near.iter().any(|byte| *byte < 200), "the line shows");
+    assert!(near == far);
+}
+
+#[test]
 fn an_evicted_image_uploads_again_and_renders_identically() {
     let Some((device, queue, adapter)) = headless_device() else {
         return;

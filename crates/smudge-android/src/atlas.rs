@@ -12,8 +12,8 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 
-use smudge_core::geometry::{Color, PixelRect, Point};
-use smudge_core::paint::GlyphRun;
+use smudge_core::geometry::{Color, PixelRect};
+use smudge_core::paint::{GlyphRun, Shift};
 use smudge_cpu::glyphs::{GlyphKey, GlyphMask, Glyphs};
 
 use crate::bitmaps::{Bitmaps, Pixels};
@@ -170,14 +170,14 @@ impl Atlas {
         bitmaps: &mut Bitmaps,
         run: &GlyphRun,
         scale: f32,
-        offset: Point,
+        shift: Shift,
         area: PixelRect,
         quads: &mut Vec<Quad>,
     ) {
         self.placed.clear();
         let placed = &mut self.placed;
         self.glyphs
-            .place(run, scale, offset, |key, x, y| placed.push((key, x, y)));
+            .place(run, scale, shift, |key, x, y| placed.push((key, x, y)));
         let [left, top] = [area.x, area.y].map(i64::from);
         let (right, bottom) = (left + i64::from(area.width), top + i64::from(area.height));
         let cut = |extent: Extent, x: i64, y: i64| {

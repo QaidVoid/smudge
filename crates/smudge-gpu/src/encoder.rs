@@ -163,8 +163,10 @@ impl Encoder {
                         self.scene.pop_layer();
                     }
                 }
-                DisplayItem::PushOffset(delta) => self.visibility.push_offset(*delta),
-                DisplayItem::PopOffset => self.visibility.pop_offset(),
+                DisplayItem::PushOffset(delta) | DisplayItem::PushPlace(delta) => {
+                    self.visibility.push_offset(*delta);
+                }
+                DisplayItem::PopOffset | DisplayItem::PopPlace => self.visibility.pop_offset(),
                 DisplayItem::PushGroup(opacity) => {
                     groups += 1;
                     let opacity = if opacity.is_nan() {

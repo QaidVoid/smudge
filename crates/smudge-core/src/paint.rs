@@ -4,14 +4,15 @@
 //! coordinates with the scroll offsets of the enclosing scroll views left
 //! out, so that scrolling moves existing operations instead of rebuilding
 //! them (see [`crate::widget::Widget::paint`]). Outside a scrolled subtree
-//! the two coincide. Y grows downwards and the origin is the top left of the
+//! and outside the rows of a pinning column the two coincide. Y grows downwards and the origin is the top left of the
 //! window. The frame collects the operations into one [`DisplayList`] in
 //! paint order, and both renderers replay that list.
 //!
 //! A display list may carry [`DisplayItem::PushOffset`] scopes. Items inside a
 //! scope are drawn translated by the offset, so a scrolled subtree can keep
 //! its operations in its own coordinates while the window scrolls. A renderer
-//! that replays a list must honor them.
+//! that replays a list must honor them. A [`DisplayItem::PushPlace`] scope
+//! translates its items too, for a row whose own coordinates start at its top.
 //!
 //! A renderer skips items whose bounds miss the damaged area, so
 //! [`PaintOp::bounds`] must cover every pixel an operation can change.
@@ -510,6 +511,21 @@ pub enum DisplayItem {
     /// Restores the offset that was active before the matching
     /// [`DisplayItem::PushOffset`].
     PopOffset,
+    /// Draws every following item relative to this place, in whole logical
+    /// pixels, until the matching [`DisplayItem::PopPlace`].
+    ///
+    /// Places nest with everything that offsets nest with, and an item's
+    /// window position is its own position plus the sum of the open places and
+    /// offsets. They differ in what a renderer may do. An offset is how far
+    /// content is scrolled, and a renderer may round the sum of the offsets to
+    /// whole physical pixels to keep shapes and text together while they move.
+    /// A place is where the layout put a row that paints in coordinates of its
+    /// own. It is added as it is, because two rows that touch would part or
+    /// overlap if each were rounded for itself.
+    PushPlace(Point),
+    /// Restores the place that was active before the matching
+    /// [`DisplayItem::PushPlace`].
+    PopPlace,
     /// Draws every following item, until the matching
     /// [`DisplayItem::PopGroup`], as one group, which is then blended over
     /// what lies below at this opacity, between 0.0 and 1.0.
@@ -522,13 +538,109 @@ pub enum DisplayItem {
     PopGroup,
 }
 
+/// How far the open places and offsets of a display list move an item.
+///
+/// A renderer adds what every scope pushes and asks this for the window
+/// position of each coordinate, so an edge that two rows share lands on one
+/// spot, whichever of them draws it. The sums are taken in `f64` and only their
+/// result is narrowed, because the place of a far row and the scroll that
+/// brings it into view are both large and cancel each other.
+///
+/// ```
+/// use smudge_core::geometry::{Point, Rect};
+/// use smudge_core::paint::Shift;
+///
+/// let mut shift = Shift::default();
+/// shift.push_offset(Point { x: 0.0, y: -30.0 });
+/// shift.push_place(Point { x: 0.0, y: 40.0 });
+/// let row = Rect::new(0.0, 0.0, 8.0, 5.0);
+/// assert_eq!(shift.rect(row), Rect::new(0.0, 10.0, 8.0, 15.0));
+/// ```
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct Shift {
+    /// The sum of the open places, in logical pixels.
+    pub place: Point,
+    /// The sum of the open offsets, in logical pixels.
+    pub offset: Point,
+}
+
+impl Shift {
+    /// Adds the place of a [`DisplayItem::PushPlace`].
+    pub fn push_place(&mut self, place: Point) {
+        self.place.x += place.x;
+        self.place.y += place.y;
+    }
+
+    /// Adds the offset of a [`DisplayItem::PushOffset`].
+    pub fn push_offset(&mut self, offset: Point) {
+        self.offset.x += offset.x;
+        self.offset.y += offset.y;
+    }
+
+    /// Returns the logical window position of `point`.
+    pub fn point(self, point: Point) -> Point {
+        let moved = |at: f32, place: f32, offset: f32| {
+            (f64::from(at) + f64::from(place) + f64::from(offset)) as f32
+        };
+        Point {
+            x: moved(point.x, self.place.x, self.offset.x),
+            y: moved(point.y, self.place.y, self.offset.y),
+        }
+    }
+
+    /// Returns `rect` in logical window coordinates.
+    pub fn rect(self, rect: Rect) -> Rect {
+        let start = self.point(Point {
+            x: rect.x0,
+            y: rect.y0,
+        });
+        let end = self.point(Point {
+            x: rect.x1,
+            y: rect.y1,
+        });
+        Rect::new(start.x, start.y, end.x, end.y)
+    }
+
+    /// Returns the window position of `point` in physical pixels, for what is
+    /// then rounded to one, such as the origin of a glyph.
+    ///
+    /// The scroll is scaled by itself, so content that scrolls by whole
+    /// physical pixels keeps the pixel it was rounded to.
+    pub fn pixels(self, point: Point, scale: f32) -> Point {
+        let moved = |at: f32, place: f32, offset: f32| {
+            let at = scaled(f64::from(at) + f64::from(place), scale);
+            (at + scaled(f64::from(offset), scale)) as f32
+        };
+        Point {
+            x: moved(point.x, self.place.x, self.offset.x),
+            y: moved(point.y, self.place.y, self.offset.y),
+        }
+    }
+}
+
+/// Returns `length` in physical pixels.
+///
+/// A length and a scale are rarely exact in `f32`, and their product misses
+/// the whole or half pixel it stands for until it is rounded to `f32` as well.
+/// Far from zero the steps of `f32` are too wide for that, and the product
+/// stays as it is.
+fn scaled(length: f64, scale: f32) -> f64 {
+    let pixels = length * f64::from(scale);
+    if pixels.abs() < f64::from(1 << 20) {
+        f64::from(pixels as f32)
+    } else {
+        pixels
+    }
+}
+
 /// A flat list of display items in paint order, ready for a renderer to replay.
 ///
 /// The list is rebuilt from the widget tree whenever a node paints. Clips are
 /// nested, so every [`DisplayItem::PushClip`] needs a later
 /// [`DisplayItem::PopClip`], which [`DisplayList::finish`] checks in debug
 /// builds. Offsets nest the same way with [`DisplayItem::PushOffset`] and
-/// [`DisplayItem::PopOffset`].
+/// [`DisplayItem::PopOffset`], and places with [`DisplayItem::PushPlace`] and
+/// [`DisplayItem::PopPlace`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DisplayList {
     items: Vec<DisplayItem>,
@@ -610,6 +722,17 @@ impl DisplayList {
         self.items.push(DisplayItem::PopOffset);
     }
 
+    /// Appends a place that every following item is drawn relative to, up to
+    /// the matching [`DisplayList::pop_place`].
+    pub fn push_place(&mut self, place: Point) {
+        self.items.push(DisplayItem::PushPlace(place));
+    }
+
+    /// Appends the removal of the most recent open place.
+    pub fn pop_place(&mut self) {
+        self.items.push(DisplayItem::PopPlace);
+    }
+
     /// Starts a group drawn at `opacity`, which blends every following item
     /// as one until the matching [`DisplayList::pop_group`].
     pub fn push_group(&mut self, opacity: f32) {
@@ -651,7 +774,7 @@ impl DisplayList {
     ///
     /// Panics in debug builds when a clip has no matching
     /// [`DisplayItem::PopClip`], when a `PopClip` appears with no clip open,
-    /// or when an offset scope or a group is unbalanced the same way.
+    /// or when an offset, a place or a group is unbalanced the same way.
     pub fn finish(&mut self) {
         #[cfg(debug_assertions)]
         self.debug_assert_balanced();
@@ -663,6 +786,7 @@ impl DisplayList {
     fn debug_assert_balanced(&self) {
         let mut open = 0usize;
         let mut open_offsets = 0usize;
+        let mut open_places = 0usize;
         let mut open_groups = 0usize;
         for item in &self.items {
             match item {
@@ -676,6 +800,11 @@ impl DisplayList {
                     debug_assert!(open_offsets > 0, "PopOffset with no open offset");
                     open_offsets = open_offsets.saturating_sub(1);
                 }
+                DisplayItem::PushPlace(_) => open_places += 1,
+                DisplayItem::PopPlace => {
+                    debug_assert!(open_places > 0, "PopPlace with no open place");
+                    open_places = open_places.saturating_sub(1);
+                }
                 DisplayItem::PushGroup(_) => open_groups += 1,
                 DisplayItem::PopGroup => {
                     debug_assert!(open_groups > 0, "PopGroup with no open group");
@@ -686,6 +815,7 @@ impl DisplayList {
         }
         debug_assert_eq!(open, 0, "PushClip with no matching PopClip");
         debug_assert_eq!(open_offsets, 0, "PushOffset with no matching PopOffset");
+        debug_assert_eq!(open_places, 0, "PushPlace with no matching PopPlace");
         debug_assert_eq!(open_groups, 0, "PushGroup with no matching PopGroup");
     }
 }

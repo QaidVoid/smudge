@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use smudge_core::image::Image;
-use smudge_core::paint::External;
+use smudge_core::paint::{External, Shift};
 use smudge_core::path::{Path, PathPaint};
 
 use super::*;
@@ -331,12 +331,7 @@ fn warmed_bands_draw_resident_old_glyphs_and_fall_back_if_one_is_evicted() {
         .next()
         .expect("a run with one glyph");
     let mut probe = GlyphCache::new();
-    assert!(warm_glyphs(
-        &mut probe,
-        &glyph,
-        1.0,
-        Point { x: 0.0, y: 0.0 }
-    ));
+    assert!(warm_glyphs(&mut probe, &glyph, 1.0, Shift::default()));
     let budget = probe.bytes();
     assert!(budget > 0);
     let mut serial = CpuRenderer::new(WIDTH, HEIGHT);

@@ -11,8 +11,8 @@
 
 use std::hash::{Hash, Hasher};
 
-use smudge_core::geometry::{Color, Point};
-use smudge_core::paint::GlyphRun;
+use smudge_core::geometry::Color;
+use smudge_core::paint::{GlyphRun, Shift};
 
 use crate::draw::GlyphPlacement;
 use crate::glyph_cache::{GlyphCache, MaskKey, Pixels, with_foreground};
@@ -98,17 +98,16 @@ impl Glyphs {
     /// order, and its origin in whole physical pixels from the corner of the
     /// surface.
     ///
-    /// `scale` is the number of physical pixels per logical pixel, and
-    /// `offset` the sum of the offset scopes around the run, in logical
-    /// pixels.
+    /// `scale` is the number of physical pixels per logical pixel, and `shift`
+    /// how far the scopes around the run move it.
     pub fn place(
         &mut self,
         run: &GlyphRun,
         scale: f32,
-        offset: Point,
+        shift: Shift,
         mut on_glyph: impl FnMut(GlyphKey, i64, i64),
     ) {
-        let Some(placement) = GlyphPlacement::new(run, scale, offset) else {
+        let Some(placement) = GlyphPlacement::new(run, scale, shift) else {
             return;
         };
         let known = self.cache.instances();

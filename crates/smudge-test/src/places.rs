@@ -1,0 +1,179 @@
+//! Display lists with places, and the same lists without them.
+//!
+//! A renderer must draw both alike, whatever the scale and the scroll.
+
+use std::sync::Arc;
+
+use smudge_core::geometry::{Color, Corners, Point, Rect};
+use smudge_core::image::Image;
+use smudge_core::paint::{DisplayItem, DisplayList, GlyphRun, PaintOp};
+use smudge_core::path::{Path, PathPaint};
+use smudge_core::style::Edges;
+
+/// Returns `list` with its places added to the rectangles and positions of
+/// its items, so that no item opens a place.
+///
+/// # Panics
+///
+/// Panics on an item it does not know, which must be added here.
+pub fn without_places(list: &DisplayList) -> DisplayList {
+    let mut flat = DisplayList::new();
+    let mut place = Point::default();
+    let mut places = Vec::new();
+    for item in list.items() {
+        match item {
+            DisplayItem::Op(op) => flat.push_op(moved(op, place)),
+            DisplayItem::PushClip(rect) => flat.push_clip(rect.translated(place)),
+            DisplayItem::PushRoundedClip { rect, radii } => {
+                flat.push_rounded_clip(rect.translated(place), *radii);
+            }
+            DisplayItem::PopClip => flat.pop_clip(),
+            DisplayItem::PushOffset(by) => flat.push_offset(*by),
+            DisplayItem::PopOffset => flat.pop_offset(),
+            DisplayItem::PushPlace(by) => {
+                places.push(place);
+                place.x += by.x;
+                place.y += by.y;
+            }
+            DisplayItem::PopPlace => place = places.pop().unwrap_or_default(),
+            DisplayItem::PushGroup(opacity) => flat.push_group(*opacity),
+            DisplayItem::PopGroup => flat.pop_group(),
+            item => panic!("no place is known for {item:?}"),
+        }
+    }
+    flat.finish();
+    flat
+}
+
+/// Returns `op` moved by `by`.
+fn moved(op: &PaintOp, by: Point) -> PaintOp {
+    let mut op = op.clone();
+    match &mut op {
+        PaintOp::FillRect { rect, .. }
+        | PaintOp::Shadow { rect, .. }
+        | PaintOp::StrokeRect { rect, .. }
+        | PaintOp::StrokeSides { rect, .. }
+        | PaintOp::Image { rect, .. }
+        | PaintOp::External { rect, .. } => *rect = rect.translated(by),
+        PaintOp::Glyphs(run) => {
+            let run = Arc::make_mut(run);
+            run.ink_bounds = run.ink_bounds.translated(by);
+            for glyph in &mut run.glyphs {
+                glyph.x += by.x;
+                glyph.y += by.y;
+            }
+        }
+        PaintOp::Path(paint) => {
+            let paint = Arc::make_mut(paint);
+            paint.path = paint.path.translated(by);
+        }
+        op => panic!("no place is known for {op:?}"),
+    }
+    op
+}
+
+/// Returns a column of rows scrolled by `scroll`, each at a place of its own
+/// and with a scrolled column of the same kind inside it.
+///
+/// The rows hold a shadow, a border, `text`, a path and an image, in groups
+/// and in square and rounded clips.
+pub fn placed_rows(text: &GlyphRun, scroll: Point) -> DisplayList {
+    let mut list = DisplayList::new();
+    let back = Point {
+        x: -scroll.x,
+        y: -scroll.y,
+    };
+    list.push_offset(back);
+    for (row, y) in [(0, 3.0), (1, 30.0), (2, 57.0)] {
+        list.push_place(Point { x: 0.0, y });
+        draw_row(&mut list, text, row, 60.0);
+        list.push_clip(Rect::new(60.0, 2.0, 118.0, 25.0));
+        list.push_offset(Point {
+            x: 60.0,
+            y: back.y / 3.0,
+        });
+        for y in [1.0, 15.0] {
+            list.push_place(Point { x: 0.0, y });
+            draw_row(&mut list, text, row + 1, 50.0);
+            list.pop_place();
+        }
+        list.pop_offset();
+        list.pop_clip();
+        list.pop_place();
+    }
+    list.pop_offset();
+    list.finish();
+    list
+}
+
+/// Returns a black line over the fifth row of pixels, at `place` in a column
+/// scrolled by as much, so every `place` must draw the same.
+pub fn line_at(place: f32) -> DisplayList {
+    let mut list = DisplayList::new();
+    list.push_offset(Point { x: 0.0, y: -place });
+    list.push_place(Point { x: 0.0, y: place });
+    list.push_op(PaintOp::FillRect {
+        rect: Rect::new(0.0, 5.0, 50.0, 6.0),
+        radius: Corners::ZERO,
+        color: Color::BLACK,
+    });
+    list.pop_place();
+    list.pop_offset();
+    list.finish();
+    list
+}
+
+/// Draws the content of one row, from its own top.
+fn draw_row(list: &mut DisplayList, text: &GlyphRun, row: u8, width: f32) {
+    let area = Rect::new(2.0, 1.0, width, 26.0);
+    let radius = Corners::all(f32::from(row) * 3.0);
+    list.push_op(PaintOp::Shadow {
+        rect: area,
+        radius: 4.0,
+        blur: 6.0,
+        color: Color::rgba(0, 0, 0, 120),
+    });
+    list.push_op(PaintOp::FillRect {
+        rect: area,
+        radius,
+        color: Color::rgba(40, 90, 200, 130),
+    });
+    list.push_rounded_clip(Rect::new(3.0, 2.0, width - 1.0, 24.0), Corners::all(5.0));
+    list.push_op(PaintOp::Glyphs(Arc::new(text.clone())));
+    list.push_group(0.5);
+    list.push_op(PaintOp::Path(Arc::new(PathPaint::filled(
+        Path::new()
+            .move_to(Point { x: 30.5, y: 3.0 })
+            .line_to(Point { x: 45.0, y: 21.0 })
+            .line_to(Point { x: 24.0, y: 17.5 })
+            .close(),
+        Color::rgb(200, 30, 90),
+    ))));
+    let pixels = [200, 30, 30, 255, 30, 200, 30, 255];
+    let image = Image::from_straight_rgba(2, 1, pixels.to_vec()).expect("two pixels");
+    list.push_op(PaintOp::Image {
+        rect: Rect::new(6.0, 8.0, 20.0, 19.0),
+        radius,
+        image,
+        tint: None,
+    });
+    list.pop_group();
+    list.pop_clip();
+    list.push_op(PaintOp::StrokeRect {
+        rect: area,
+        radius,
+        width: 1.0,
+        color: Color::BLACK,
+    });
+    list.push_op(PaintOp::StrokeSides {
+        rect: area,
+        radius: Corners::ZERO,
+        widths: Edges {
+            top: 0.0,
+            right: 0.0,
+            bottom: 1.0,
+            left: 2.0,
+        },
+        color: Color::rgb(20, 120, 60),
+    });
+}

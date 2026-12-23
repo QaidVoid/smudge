@@ -6,6 +6,8 @@ use smudge_core::geometry::{Color, Corners, Point, Rect};
 use smudge_core::paint::{DisplayList, ExternalTable, PaintOp};
 use smudge_core::path::{Path, PathPaint, Stroke};
 use smudge_core::style::Edges;
+use smudge_test::places::{line_at, placed_rows, without_places};
+use smudge_text::{TextLayout, TextStyle, TextSystem};
 
 use super::Encoder;
 use crate::wire;
@@ -593,4 +595,34 @@ fn a_picture_larger_than_the_memory_arrives_whole() {
     encode(&mut encoder, &many, CLEAR, 1.0);
     encode(&mut encoder, &DisplayList::new(), CLEAR, 1.0);
     assert_eq!(encoder.memory(), grown, "the memory stays where it is");
+}
+
+#[test]
+fn a_place_encodes_like_coordinates_that_hold_it() {
+    TextSystem::bundled_only().install();
+    let runs = TextLayout::new("Row gy", &TextStyle::default(), None)
+        .glyph_runs_at(Point { x: 5.0, y: 4.0 }, Color::BLACK);
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        for scroll in (0..100).map(|step| step as f32 * 0.4) {
+            let list = placed_rows(&runs[0], Point { x: 0.0, y: scroll });
+            let [placed, flat] = [&list, &without_places(&list)].map(|list| {
+                let mut encoder = Encoder::new();
+                encode(&mut encoder, list, CLEAR, scale);
+                streams(&encoder)
+            });
+            assert!(!placed.1.is_empty(), "the rows show");
+            assert_eq!(placed, flat, "scale {scale}, scrolled by {scroll}");
+        }
+    }
+}
+
+#[test]
+fn a_row_at_a_far_place_encodes_where_the_scroll_brings_it() {
+    let [near, far] = [0.0, 16_777_216.0].map(|place| {
+        let mut encoder = Encoder::new();
+        encode(&mut encoder, &line_at(place), CLEAR, 1.0);
+        streams(&encoder)
+    });
+    assert!(!near.1.is_empty(), "the line shows");
+    assert_eq!(far, near);
 }

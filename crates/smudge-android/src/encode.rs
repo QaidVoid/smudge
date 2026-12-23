@@ -10,7 +10,7 @@ use std::sync::Arc;
 use smudge_core::app::FrameOutput;
 use smudge_core::geometry::{Color, Corners, PixelRect, Point, Rect};
 use smudge_core::image::Image;
-use smudge_core::paint::{DisplayItem, ExternalTable, GlyphRun, PaintOp};
+use smudge_core::paint::{DisplayItem, ExternalTable, GlyphRun, PaintOp, Shift};
 use smudge_core::path::{LineCap, LineJoin, PathPaint};
 use smudge_core::style::Edges;
 use smudge_cpu::shadows::{REACH, ShadowKey};
@@ -26,16 +26,17 @@ pub(crate) struct Encoder {
     ints: Stream<i32>,
     floats: Stream<f32>,
     scopes: Vec<Scope>,
-    offsets: Vec<[Point; 2]>,
+    offsets: Vec<(Shift, Point)>,
     /// The surface in physical pixels.
     surface: PixelRect,
     /// The number of physical pixels per logical pixel.
     scale: f32,
-    /// The sum of the open offsets, in logical pixels, rounded to a whole
-    /// number of physical ones, so shapes keep their distance from text, which
-    /// lies on whole pixels.
-    offset: Point,
-    /// The same sum without the rounding, which tells what reaches `end`.
+    /// How far the open scopes move what is drawn. The offsets are rounded to
+    /// whole physical pixels, so shapes keep their distance from text, which
+    /// lies on them.
+    shift: Shift,
+    /// The sum of the open offsets without the rounding, which tells what
+    /// reaches `end`.
     exact: Point,
     /// Where the layout of the list ends, in whole logical pixels, which is up
     /// to half of one before or after the surface does.
@@ -172,7 +173,7 @@ impl Encoder {
             offsets: Vec::new(),
             surface: PixelRect::default(),
             scale: 1.0,
-            offset: Point::default(),
+            shift: Shift::default(),
             exact: Point::default(),
             end: Point::default(),
             skipped: 0,
@@ -283,7 +284,7 @@ impl Encoder {
 
     fn list(&mut self, frame: &FrameOutput<'_>) {
         self.scale = frame.scale;
-        self.offset = Point::default();
+        self.shift = Shift::default();
         self.exact = Point::default();
         self.end = Point {
             x: (self.surface.width as f32 / self.scale).round(),
@@ -303,16 +304,21 @@ impl Encoder {
                 DisplayItem::PushGroup(opacity) => self.group(*opacity),
                 DisplayItem::PopClip | DisplayItem::PopGroup => self.close(),
                 DisplayItem::PushOffset(by) => {
-                    self.offsets.push([self.offset, self.exact]);
+                    self.offsets.push((self.shift, self.exact));
                     let whole = |length: f32| (length * self.scale).round() / self.scale;
                     self.exact.x += by.x;
                     self.exact.y += by.y;
-                    self.offset.x = whole(self.exact.x);
-                    self.offset.y = whole(self.exact.y);
+                    self.shift.offset.x = whole(self.exact.x);
+                    self.shift.offset.y = whole(self.exact.y);
                 }
-                DisplayItem::PopOffset => {
-                    let before = self.offsets.pop();
-                    [self.offset, self.exact] = before.unwrap_or([self.offset, self.exact]);
+                DisplayItem::PushPlace(by) => {
+                    self.offsets.push((self.shift, self.exact));
+                    self.shift.push_place(*by);
+                }
+                DisplayItem::PopOffset | DisplayItem::PopPlace => {
+                    if let Some(before) = self.offsets.pop() {
+                        (self.shift, self.exact) = before;
+                    }
                 }
                 _ => self.skipped += 1,
             }
@@ -397,7 +403,7 @@ impl Encoder {
 
     /// Returns `area` without the pixels that `rect` covers by less than half.
     fn rounded(&self, rect: Rect, area: PixelRect) -> Option<PixelRect> {
-        let rect = rect.translated(self.offset);
+        let rect = self.shift.rect(rect);
         let [x0, y0, x1, y1] =
             [rect.x0, rect.y0, rect.x1, rect.y1].map(|edge| (edge * self.scale).round() as u32);
         let whole = PixelRect {
@@ -415,7 +421,7 @@ impl Encoder {
             return None;
         }
         let [right, bottom] = self.ends(rect);
-        let mut rect = rect.translated(self.offset);
+        let mut rect = self.shift.rect(rect);
         if right {
             rect.x1 = self.surface.width as f32 / self.scale;
         }
@@ -429,7 +435,11 @@ impl Encoder {
     /// Returns whether `rect` reaches the right and the bottom end of the
     /// layout.
     fn ends(&self, rect: Rect) -> [bool; 2] {
-        let rect = rect.translated(self.exact);
+        let exact = Shift {
+            offset: self.exact,
+            ..self.shift
+        };
+        let rect = exact.rect(rect);
         [rect.x1 == self.end.x, rect.y1 == self.end.y]
     }
 
@@ -441,7 +451,7 @@ impl Encoder {
             return None;
         }
         let [right, bottom] = self.ends(rect);
-        let rect = rect.translated(self.offset);
+        let rect = self.shift.rect(rect);
         let mut edges = [rect.x0, rect.y0, rect.x1, rect.y1].map(|edge| edge * self.scale);
         if right {
             edges[2] = self.surface.width as f32;
@@ -579,7 +589,7 @@ impl Encoder {
             &mut self.bitmaps,
             run,
             self.scale,
-            self.offset,
+            self.shift,
             area,
             &mut self.quads,
         );
@@ -720,11 +730,8 @@ impl Encoder {
         }
         let (number, start) = self.paths.number(paint);
         let number = number as i32;
-        let place = [
-            (self.offset.x + start.x) * self.scale,
-            (self.offset.y + start.y) * self.scale,
-            self.scale,
-        ];
+        let start = self.shift.point(start);
+        let place = [start.x * self.scale, start.y * self.scale, self.scale];
         if let Some(color) = fill {
             self.ints.put([wire::FILL_PATH, number, argb(color)]);
             self.floats.put(place);

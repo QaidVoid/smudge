@@ -1,5 +1,5 @@
 use smudge_core::geometry::{Color, Point, Rect};
-use smudge_core::paint::GlyphRun;
+use smudge_core::paint::{GlyphRun, Shift};
 use smudge_text::{TextLayout, TextStyle, TextSystem};
 
 use super::{GlyphKey, Glyphs};
@@ -15,7 +15,7 @@ fn runs(text: &str, family: Option<&'static str>, color: Color) -> Vec<GlyphRun>
 
 fn keys(glyphs: &mut Glyphs, run: &GlyphRun) -> Vec<GlyphKey> {
     let mut keys = Vec::new();
-    glyphs.place(run, 2.0, Point::default(), |key, _, _| keys.push(key));
+    glyphs.place(run, 2.0, Shift::default(), |key, _, _| keys.push(key));
     keys
 }
 
@@ -84,4 +84,35 @@ fn a_run_that_cannot_be_drawn_has_no_glyphs() {
         ..run
     };
     assert_eq!(keys(&mut glyphs, &huge), []);
+}
+
+/// At a scale of 1.25 a scroll of 19.2 is 24 whole pixels, so a baseline at 30
+/// lies on 13.5 of them, however much of the 30 is the place of a row.
+#[test]
+fn a_glyph_lies_on_the_same_pixel_whatever_part_of_it_is_a_place() {
+    TextSystem::bundled_only().install();
+    let mut glyphs = Glyphs::new();
+    let run = runs("ag", None, Color::BLACK).remove(0);
+    let mut at = |place: f32, scroll: f32, scale: f32| {
+        let mut run = run.clone();
+        for glyph in &mut run.glyphs {
+            glyph.y = 30.0 - place;
+        }
+        let shift = Shift {
+            place: Point { x: 0.0, y: place },
+            offset: Point { x: 0.0, y: -scroll },
+        };
+        let mut found = Vec::new();
+        glyphs.place(&run, scale, shift, |key, x, y| found.push((key, x, y)));
+        found
+    };
+    assert!(at(0.0, 19.2, 1.25).iter().all(|(_, _, y)| *y == 14));
+    for scale in [1.0, 1.1, 1.25, 1.3, 1.5, 2.0, 2.625] {
+        for pixels in 0..60 {
+            let scroll = pixels as f32 / scale;
+            let flat = at(0.0, scroll, scale);
+            assert_eq!(flat.len(), 2);
+            assert_eq!(at(20.0, scroll, scale), flat, "{pixels} pixels at {scale}");
+        }
+    }
 }

@@ -2,8 +2,8 @@
 //! damaged rectangles of each one.
 
 use smudge_core::app::FrameOutput;
-use smudge_core::geometry::{Color, PixelRect, Point};
-use smudge_core::paint::DisplayItem;
+use smudge_core::geometry::{Color, PixelRect};
+use smudge_core::paint::{DisplayItem, Shift};
 use smudge_core::renderer::Renderer;
 use tiny_skia::Pixmap;
 
@@ -527,7 +527,7 @@ fn paint_single(
     canvas: &mut Canvas<'_>,
     layers: &mut Layers,
     clips: &mut Vec<(Option<PixelRect>, bool)>,
-    offsets: &mut Vec<Point>,
+    offsets: &mut Vec<Shift>,
     frame: &FrameOutput<'_>,
     rect: PixelRect,
     height: u32,
