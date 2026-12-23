@@ -1,3 +1,4 @@
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -23,7 +24,7 @@ use smudge_core::window::{
 use smudge_platform::{PlatformError, WindowOptions};
 use smudge_text::label;
 
-use super::{ExternalEvent, Host, ring};
+use super::{ExternalEvent, Host, describe_panic, ring};
 use crate::bitmaps::Pixels;
 use crate::motion::Motion;
 use crate::{run, wire};
@@ -1209,4 +1210,18 @@ fn a_pointer_fills_the_same_buffer_again() {
         app.event(ExternalEvent::Input(spare));
     }
     assert!(buffers.iter().all(|buffer| *buffer == buffers[0]));
+}
+
+#[test]
+fn a_release_build_leaves_a_built_panic_message_out() {
+    let built = String::from("no user called secret");
+    for (message, all, shown) in [
+        (&"the list is empty" as &(dyn Any + Send), false, true),
+        (&built, true, true),
+        (&built, false, false),
+    ] {
+        let line = describe_panic("src/lib.rs:7:3", message, all);
+        assert!(line.contains("src/lib.rs:7:3"));
+        assert_eq!(line.contains("empty") || line.contains("secret"), shown);
+    }
 }

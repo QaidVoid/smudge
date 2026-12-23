@@ -32,6 +32,16 @@ final class Native {
 
     static native int longPress(int millis);
 
+    static native int focus(int view, boolean focused);
+
+    static native int key(int view, int connection, int action, int code, int state, int character);
+
+    static native int connect(int view);
+
+    static native int edit(int connection, int what, int a, int b, int caret, String text);
+
+    static native ByteBuffer read(int connection, int what, int a, int b);
+
     static native int woke();
 
     static native int stopped(int view);

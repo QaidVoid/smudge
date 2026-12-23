@@ -512,7 +512,12 @@ pub struct KeyEvent {
 
 /// What the text the focused widget takes is for, which the window passes
 /// on to the input method, so a password field gets no suggestions and no
-/// learning.
+/// learning, and a field for a number gets digits on an on-screen keyboard.
+///
+/// It only helps the input method. A keyboard can send any text for every
+/// purpose, so a field that takes only some text checks it itself.
+///
+/// Android knows every purpose. The other platforms know only passwords.
 ///
 /// Wayland takes the hint. Windows and X11 cannot, so there a password
 /// field turns the input method off and takes plain keys, as native
@@ -527,6 +532,10 @@ pub enum ImePurpose {
     /// A password, which the input method should neither suggest nor
     /// learn.
     Password,
+    /// A number, with or without a sign and a decimal point.
+    Number,
+    /// An email address.
+    Email,
 }
 
 /// A key on the keyboard, by meaning rather than by position.

@@ -44,6 +44,7 @@ public final class SmudgeActivity extends Activity {
         view = new SmudgeView(this);
         setContentView(view);
         view.create();
+        view.requestFocus();
     }
 
     @Override

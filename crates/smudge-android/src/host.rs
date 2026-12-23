@@ -3,6 +3,7 @@
 //! The methods of [`Host`] are the native methods that the [`wire`] module
 //! describes, and return what those return.
 
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
@@ -21,16 +22,22 @@ use smudge_platform::backend::{
     DriverHandle, ExternalEvent, ExternalPresenter, ExternalWindow, Outcome, SurfaceRequest,
 };
 
+use self::keyboard::{Call, Keyboard, Report};
 use self::services::{Services, SystemClipboard};
 use crate::bitmaps::Pixels;
 use crate::encode::Encoder;
 use crate::motion::{Motion, Pointers};
 use crate::{run, wire};
 
+pub(crate) mod keyboard;
 mod services;
 
 /// What the app assumes before a view says anything.
 const NO_INSETS: (Edges<f32>, f32) = (Edges::all(0.0), 0.0);
+
+/// How long the app may take for a call of the keyboard before a debug build
+/// says so.
+const SLOW: Duration = Duration::from_millis(16);
 
 /// The app and the view of this process.
 pub(crate) struct Host {
@@ -42,6 +49,7 @@ pub(crate) struct Host {
     surface: Option<((u32, u32), f32)>,
     /// What the pointers over the view hold.
     pointers: Pointers,
+    keyboard: Keyboard,
     /// Whether the app knows itself as paused.
     paused: bool,
     /// What the app knows of the bars and the keyboard, in logical pixels.
@@ -103,6 +111,7 @@ impl Host {
             view: None,
             surface: None,
             pointers: Pointers::default(),
+            keyboard: Keyboard::default(),
             paused: false,
             insets: NO_INSETS,
             pulled: false,
@@ -136,6 +145,7 @@ impl Host {
             host.follow();
             host.turn();
             host.canvas.encoder.borrow_mut().forget();
+            host.keyboard.leave_view(host.app.as_mut());
             host.view = Some(View {
                 number: view,
                 size: size(width, height),
@@ -249,6 +259,7 @@ impl Host {
                 && let Some(app) = &mut host.app
             {
                 app.event(ExternalEvent::Redraw { refreshed });
+                host.keyboard.drawn(app.app());
             }
             host.turn();
         })
@@ -270,10 +281,61 @@ impl Host {
             let inputs = pointers.read(motion, scale, time, spare);
             host.pointers = pointers;
             if let Some(app) = &mut host.app {
-                app.event(ExternalEvent::Input(inputs));
+                host.keyboard.touch(app, inputs);
             }
             host.turn();
         })
+    }
+
+    pub(crate) fn focus(&mut self, view: i32, focused: bool) -> i32 {
+        self.with_keyboard(view, |keyboard, app| keyboard.focus(app, focused))
+    }
+
+    pub(crate) fn key(
+        &mut self,
+        view: i32,
+        connection: i32,
+        action: i32,
+        code: i32,
+        state: i32,
+        character: i32,
+    ) -> i32 {
+        self.with_keyboard(view, |keyboard, app| {
+            keyboard.key(app, connection, action, code, state, character);
+        })
+    }
+
+    pub(crate) fn connect(&mut self, view: i32) -> i32 {
+        self.call(|host| {
+            if host.shows(view)
+                && let Some(app) = &mut host.app
+            {
+                host.keyboard.connect(app.app());
+            }
+            host.follow_changes();
+        })
+    }
+
+    pub(crate) fn edit(&mut self, call: Call) -> i32 {
+        self.call(|host| {
+            let begun = Instant::now();
+            if let Some(app) = &mut host.app {
+                host.keyboard.edit(app, call);
+            }
+            host.tell_slow(begun);
+            host.follow_changes();
+            host.turn();
+        })
+    }
+
+    /// Returns the answer to a question of the keyboard, whose memory stays
+    /// there until the next call.
+    pub(crate) fn read(&mut self, connection: i32, what: i32, a: i32, b: i32) -> Option<&[u8]> {
+        let app = self.app.as_mut()?.app();
+        let scale = self.view.as_ref().map_or(1.0, |view| view.scale);
+        let answered = self.keyboard.read(app, connection, what, a, b, scale);
+        self.follow_changes();
+        answered.then(|| self.keyboard.memory())
     }
 
     pub(crate) fn long_press(&mut self, millis: i32) -> i32 {
@@ -333,8 +395,9 @@ impl Host {
     fn call(&mut self, run: impl FnOnce(&mut Host)) -> i32 {
         self.canvas.called.set(true);
         run(self);
+        let memory = self.answer();
         self.canvas.called.set(false);
-        self.answer()
+        memory
     }
 
     /// Returns the moment that Java's clock calls `time`, or this one when no
@@ -386,6 +449,50 @@ impl Host {
         })
     }
 
+    fn with_keyboard(
+        &mut self,
+        view: i32,
+        run: impl FnOnce(&mut Keyboard, &mut DriverHandle),
+    ) -> i32 {
+        self.call(|host| {
+            if host.shows(view)
+                && let Some(app) = &mut host.app
+            {
+                let begun = Instant::now();
+                run(&mut host.keyboard, app);
+                host.tell_slow(begun);
+            }
+            host.follow_changes();
+            host.turn();
+        })
+    }
+
+    /// Logs in a debug build that handlers of the app kept the keyboard
+    /// waiting, and that calls came for a field without the focus. It never
+    /// says what was typed.
+    fn tell_slow(&mut self, begun: Instant) {
+        let (held, refused) = (begun.elapsed(), self.keyboard.refused());
+        if !cfg!(debug_assertions) {
+            return;
+        }
+        if held > SLOW {
+            let held = held.as_millis();
+            (self.log)(&format!("the app kept the keyboard waiting for {held} ms"));
+        }
+        if refused > 0 {
+            (self.log)("the keyboard called for a field that lost the focus, which does nothing");
+        }
+    }
+
+    /// Asks for the frame that shows what the keyboard changed.
+    fn follow_changes(&mut self) {
+        if let Some(app) = &mut self.app
+            && app.app().needs_frame()
+        {
+            Window(Rc::clone(&self.canvas)).request_redraw();
+        }
+    }
+
     /// Runs `event` with an app that takes the back action in this view and
     /// has a surface there. A gesture can go on after the last handler or the
     /// surface went, and then it changes nothing.
@@ -414,7 +521,10 @@ impl Host {
         let wake = Arc::clone(&self.canvas.wake);
         let window = Rc::new(Window(Rc::clone(&self.canvas)));
         match DriverHandle::open(setup, window, move || ring(&*wake)) {
-            Ok(app) => self.app = Some(app),
+            Ok(mut app) => {
+                self.keyboard.watch(app.app());
+                self.app = Some(app);
+            }
             Err(error) => (self.log)(&format!("the app could not start: {error}")),
         }
     }
@@ -516,9 +626,12 @@ impl Host {
     /// the number of the streams' memory. A frame that is asked for runs what
     /// is due already, so the header names no time that has passed with it.
     fn answer(&mut self) -> i32 {
+        let scale = self.view.as_ref().map_or(1.0, |view| view.scale);
+        let app = self.app.as_mut().map(DriverHandle::app);
+        let keyboard = app.map_or_else(Report::default, |app| self.keyboard.report(app, scale));
         let encoder = self.canvas.encoder.borrow();
         let redraw = self.canvas.redraw.get();
-        let mut requests = 0;
+        let mut requests = keyboard.requests;
         if redraw {
             requests |= wire::FRAME;
         }
@@ -543,7 +656,7 @@ impl Host {
             let wait = until.saturating_duration_since(now).as_nanos();
             i32::try_from(wait.div_ceil(1_000_000)).unwrap_or(i32::MAX)
         });
-        encoder.ask(requests, wait);
+        encoder.ask(requests, wait, keyboard.numbers);
         let (skipped, memory) = (encoder.skipped(), encoder.memory());
         drop(encoder);
         self.tell(skipped);
@@ -559,6 +672,20 @@ impl Host {
             ));
         }
     }
+}
+
+/// Returns the line about a panic for the log. A message can quote what
+/// somebody typed, so one that was put together at run time stays out unless
+/// `all` is set.
+pub(crate) fn describe_panic(place: &str, message: &(dyn Any + Send), all: bool) -> String {
+    let message = if let Some(literal) = message.downcast_ref::<&'static str>() {
+        literal
+    } else if let Some(built) = message.downcast_ref::<String>().filter(|_| all) {
+        built
+    } else {
+        "a message that a release build leaves out, because it can hold typed text"
+    };
+    format!("panicked at {place}: {message}")
 }
 
 /// A size from Java, where a negative one is empty.

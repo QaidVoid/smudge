@@ -6,6 +6,18 @@
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36" />
     <application android:label="Smudge shapes check" android:debuggable="true">
         <activity android:name="android.app.Activity" android:exported="true" />
+        <service
+            android:name="dev.smudge.consumer.check.Keys"
+            android:exported="true"
+            android:label="Smudge test keyboard"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data
+                android:name="android.view.im"
+                android:resource="@xml/keys" />
+        </service>
     </application>
     <instrumentation
         android:name="dev.smudge.consumer.check.Check"
@@ -24,5 +36,8 @@
         android:targetPackage="dev.smudge.consumer" />
     <instrumentation
         android:name="dev.smudge.consumer.check.Services"
+        android:targetPackage="dev.smudge.consumer" />
+    <instrumentation
+        android:name="dev.smudge.consumer.check.Typing"
         android:targetPackage="dev.smudge.consumer" />
 </manifest>

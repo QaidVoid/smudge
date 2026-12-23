@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use smudge_core::app::FrameOutput;
+use smudge_core::app::{App, FrameOutput};
 use smudge_core::clipboard::{Clipboard, MemoryClipboard};
 use smudge_core::input::InputEvent;
 use smudge_core::style::Edges;
@@ -306,6 +306,20 @@ impl DriverHandle {
         while let Some(wanted) = self.driver.take_wanted() {
             self.driver.refused(wanted.surface, missing, &missing);
         }
+    }
+
+    /// Lends the app to a backend that reads or edits it between two calls of
+    /// the handle, as the adapter of an input method does.
+    ///
+    /// The driver runs the app, so a backend leaves these to the other methods:
+    /// it runs no frame, no timer and no waiting work, takes no change of a
+    /// window, no window command and no request to reset the input method,
+    /// sets neither the viewport nor the state of the window, and hands over
+    /// no event. [`DriverHandle::event`] takes events and asks for the frame
+    /// that shows what they change. After any other change the backend draws a
+    /// frame when [`App::needs_frame`] says so.
+    pub fn app(&mut self) -> &mut App {
+        &mut self.driver.app
     }
 
     /// Returns whether something in the app takes the system's back action: an

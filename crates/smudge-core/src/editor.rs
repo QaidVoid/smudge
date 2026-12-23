@@ -568,8 +568,10 @@ pub struct EditorEvent<'a> {
     pub origin: EditorOrigin,
     /// Whether an input method's edit ended differently than it asked for,
     /// such as a line break that a single line turned into a space. The
-    /// input method then has to be told the editor's state. It is always
-    /// false before the change and for a change of any other kind.
+    /// input method then has to be told the editor's state. An editor that
+    /// changes more than it was asked for says so through
+    /// [`EditorLink::replaced`]. It is always false before the change and for
+    /// a change that no edit asked for.
     pub adjusted: bool,
     /// The part of the text a change replaced, after a change of the kind
     /// [`EditorChangeKind::Text`]. `None` means that any of it can have
@@ -893,24 +895,26 @@ impl<'a> FocusedEditor<'a> {
         {
             return None;
         }
-        let same = |(range, new): &(Range<usize>, String)| range.is_empty() && new.is_empty();
-        if !self.book.is_observed() || edit.replace.iter().all(same) {
-            return Some(Expected { span, text: None });
+        let (Some(first), Some(last)) = (edit.replace.first(), edit.replace.last()) else {
+            return Some(Expected { span, part: None });
+        };
+        if !self.book.is_observed() {
+            return Some(Expected { span, part: None });
         }
-        let mut text = TextHash::default();
-        let mut kept = 0;
-        for (range, new) in &edit.replace {
-            if !self.visit(kept..range.start, |piece| text.add(piece)) {
+        let range = first.0.start..last.0.end;
+        let mut text = String::new();
+        let mut kept = range.start;
+        for (gone, new) in &edit.replace {
+            if !self.visit(kept..gone.start, |piece| text.push_str(piece)) {
                 return None;
             }
-            text.add(new);
-            kept = range.end;
+            text.push_str(new);
+            kept = gone.end;
         }
-        self.visit(kept..len, |piece| text.add(piece))
-            .then(|| Expected {
-                span,
-                text: Some(text.finish()),
-            })
+        Some(Expected {
+            span,
+            part: Some((range, text)),
+        })
     }
 
     /// Returns whether `byte` of the text after `edit` lies between two
@@ -1024,71 +1028,29 @@ fn visit_text(state: &dyn EditorState, range: Range<usize>, mut visit: impl FnMu
 /// What an input method's edit should leave behind.
 struct Expected {
     span: EditorSpan,
-    /// The hash of the text, or `None` when the edit replaces nothing or
-    /// nobody asks.
-    text: Option<u64>,
+    /// The part of the old text that the edit replaces, and what should stand
+    /// in its place. `None` when the edit replaces nothing or nobody asks.
+    part: Option<(Range<usize>, String)>,
 }
 
 impl Expected {
-    /// Keeps the text as it is for an edit that replaces nothing, when the
-    /// editor is about to change it all the same.
-    fn hold(&mut self, state: &dyn EditorState) {
-        if self.text.is_none() {
-            let mut text = TextHash::default();
-            visit_text(state, 0..state.editor_span().len, |piece| text.add(piece));
-            self.text = Some(text.finish());
-        }
-    }
-
-    fn matches(&self, state: &dyn EditorState) -> bool {
+    /// Returns whether the editor did what it was asked for. `replaced` is
+    /// what it says it replaced.
+    fn matches(&self, state: &dyn EditorState, replaced: Option<&EditorReplacement>) -> bool {
+        let within = |gone: &EditorReplacement| {
+            gone.is_nothing()
+                || self.part.as_ref().is_some_and(|(range, _)| {
+                    range.start <= gone.range.start && gone.range.end <= range.end
+                })
+        };
         state.editor_span() == self.span
-            && self.text.is_none_or(|expected| {
-                let mut text = TextHash::default();
-                visit_text(state, 0..self.span.len, |piece| text.add(piece))
-                    && text.finish() == expected
+            && replaced.is_none_or(within)
+            && self.part.as_ref().is_none_or(|(range, text)| {
+                let mut rest = Some(text.as_str());
+                visit_text(state, range.start..range.start + text.len(), |piece| {
+                    rest = rest.and_then(|rest| rest.strip_prefix(piece));
+                }) && rest == Some("")
             })
-    }
-}
-
-/// A hash of a text that comes in pieces, whichever way it is cut. It tells
-/// an edit from an accident, not from an attack.
-#[derive(Default)]
-struct TextHash {
-    hash: u64,
-    word: u64,
-    held: u32,
-}
-
-impl TextHash {
-    fn add(&mut self, piece: &str) {
-        let bytes = piece.as_bytes();
-        let fill = (8 - self.held as usize) % 8;
-        let (head, rest) = bytes.split_at(fill.min(bytes.len()));
-        head.iter().for_each(|&byte| self.push(byte));
-        let (words, tail) = rest.as_chunks::<8>();
-        for word in words {
-            self.mix(u64::from_be_bytes(*word));
-        }
-        tail.iter().for_each(|&byte| self.push(byte));
-    }
-
-    fn push(&mut self, byte: u8) {
-        self.word = self.word << 8 | u64::from(byte);
-        self.held += 1;
-        if self.held == 8 {
-            self.mix(self.word);
-            self.held = 0;
-        }
-    }
-
-    fn mix(&mut self, word: u64) {
-        self.hash = (self.hash.rotate_left(5) ^ word).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    }
-
-    fn finish(mut self) -> u64 {
-        let held = self.word & !u64::MAX.checked_shl(8 * self.held).unwrap_or(0);
-        self.mix(held);
-        self.hash
     }
 }
 
@@ -1301,12 +1263,6 @@ impl Change {
             }
         }
         book.replaced.replace(None);
-        if kind == EditorChangeKind::Text
-            && book.is_observed()
-            && let Some(expected) = book.expected.borrow_mut().as_mut()
-        {
-            expected.hold(state);
-        }
         let revision = book.revision.get();
         let mut change = Change {
             kind,
@@ -1332,17 +1288,17 @@ impl Change {
         if let Some(observer) = self.book.observer.borrow_mut().as_mut()
             && let Some(editor) = self.book.view(state)
         {
+            let replaced = match self.kind {
+                EditorChangeKind::Text => self.book.replaced.borrow().clone(),
+                EditorChangeKind::Selection => None,
+            };
             let adjusted = phase == EditorPhase::Did
                 && self
                     .book
                     .expected
                     .borrow()
                     .as_ref()
-                    .is_some_and(|expected| !expected.matches(state));
-            let replaced = match self.kind {
-                EditorChangeKind::Text => self.book.replaced.borrow().clone(),
-                EditorChangeKind::Selection => None,
-            };
+                    .is_some_and(|expected| !expected.matches(state, replaced.as_ref()));
             observer(&EditorEvent {
                 phase,
                 kind: self.kind,

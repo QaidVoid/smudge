@@ -239,10 +239,17 @@ impl Encoder {
         self.ints.set(wire::HEIGHT, [size.1 as i32]);
     }
 
-    /// Writes what the app asks of Android into the header.
-    pub(crate) fn ask(&self, requests: i32, wait: i32) {
+    /// Writes what the app asks of Android into the header, and the numbers
+    /// about the keyboard.
+    pub(crate) fn ask(
+        &self,
+        requests: i32,
+        wait: i32,
+        keyboard: [i32; wire::HEADER - wire::ANSWER],
+    ) {
         self.ints.set(wire::REQUESTS, [requests]);
         self.ints.set(wire::WAIT, [wait]);
+        self.ints.set(wire::ANSWER, keyboard);
     }
 
     /// Returns the number of the streams' memory, which changes when either

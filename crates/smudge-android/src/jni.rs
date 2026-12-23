@@ -16,7 +16,8 @@ use jni_sys::{
 
 use smudge_core::style::Edges;
 
-use crate::host::Host;
+use crate::host::keyboard::{Call, characters};
+use crate::host::{self, Host};
 use crate::motion::{Motion, newest};
 use crate::wire;
 
@@ -71,7 +72,12 @@ pub unsafe fn load<E: Display>(
     vm: *mut c_void,
     main: impl Fn() -> Result<(), E> + 'static,
 ) -> jint {
-    std::panic::set_hook(Box::new(|panic| log(&panic.to_string())));
+    std::panic::set_hook(Box::new(|panic| {
+        let place = panic.location().map(ToString::to_string);
+        let place = place.unwrap_or_default();
+        let all = cfg!(debug_assertions);
+        log(&host::describe_panic(&place, panic.payload(), all));
+    }));
     let host = Host::new(
         move || {
             if let Err(error) = main() {
@@ -101,6 +107,11 @@ pub unsafe fn load<E: Display>(
         frame as *mut c_void,
         motion as *mut c_void,
         long_press as *mut c_void,
+        focus as *mut c_void,
+        key as *mut c_void,
+        connect as *mut c_void,
+        edit as *mut c_void,
+        read as *mut c_void,
         woke as *mut c_void,
         stopped as *mut c_void,
         destroyed as *mut c_void,
@@ -331,6 +342,75 @@ extern "system" fn long_press(_: *mut JNIEnv, _: jclass, millis: jint) -> jint {
     with(|host| host.long_press(millis))
 }
 
+extern "system" fn focus(_: *mut JNIEnv, _: jclass, view: jint, focused: jboolean) -> jint {
+    with(|host| host.focus(view, focused))
+}
+
+extern "system" fn key(
+    _: *mut JNIEnv,
+    _: jclass,
+    view: jint,
+    connection: jint,
+    action: jint,
+    code: jint,
+    state: jint,
+    character: jint,
+) -> jint {
+    with(|host| host.key(view, connection, action, code, state, character))
+}
+
+extern "system" fn connect(_: *mut JNIEnv, _: jclass, view: jint) -> jint {
+    with(|host| host.connect(view))
+}
+
+extern "system" fn edit(
+    env: *mut JNIEnv,
+    _: jclass,
+    connection: jint,
+    what: jint,
+    a: jint,
+    b: jint,
+    caret: jint,
+    text: jstring,
+) -> jint {
+    let units = if text.is_null() {
+        Vec::new()
+    } else {
+        // SAFETY: Java passes the environment of this thread and a live string.
+        unsafe { units(env, text) }
+    };
+    let call = Call {
+        connection,
+        what,
+        a,
+        b,
+        caret,
+        text: characters(&units),
+    };
+    with(|host| host.edit(call))
+}
+
+extern "system" fn read(
+    env: *mut JNIEnv,
+    _: jclass,
+    connection: jint,
+    what: jint,
+    a: jint,
+    b: jint,
+) -> jobject {
+    let answer = with(|host| {
+        let answer = host.read(connection, what, a, b)?;
+        Some((answer.as_ptr(), answer.len()))
+    });
+    let Some((data, len)) = answer else {
+        return ptr::null_mut();
+    };
+    // SAFETY: Java passes the environment of this thread. The bytes are
+    // initialized and stay until the next call, before which Java has copied
+    // them and dropped the buffer, and it never writes to them.
+    unsafe { buffer(env, data.cast_mut().cast(), len) }
+}
+
 extern "system" fn woke(_: *mut JNIEnv, _: jclass) -> jint {
     with(Host::woke)
 }
@@ -356,7 +436,8 @@ extern "system" fn clipboard(
 ) -> jint {
     // SAFETY: Java passes the environment of this thread and a live text or
     // null.
-    let text = (!pasted.is_null()).then(|| unsafe { string(env, pasted) });
+    let text =
+        (!pasted.is_null()).then(|| String::from_utf16_lossy(&unsafe { units(env, pasted) }));
     with(|host| host.clipboard(view, action, text))
 }
 
@@ -403,19 +484,18 @@ extern "system" fn bitmap(env: *mut JNIEnv, _: jclass, number: jint) -> jobject 
     unsafe { buffer(env, data.cast_mut().cast(), len) }
 }
 
-/// Returns the text of a Java string, where half of a character becomes the
-/// sign for a broken one.
+/// Returns the UTF-16 units of a Java string.
 ///
 /// # Safety
 ///
 /// `env` belongs to this thread, and `text` is a live string.
-unsafe fn string(env: *mut JNIEnv, text: jstring) -> String {
+unsafe fn units(env: *mut JNIEnv, text: jstring) -> Vec<u16> {
     // SAFETY: the caller keeps the promise above.
     let len = unsafe { ((**env).v1_1.GetStringLength)(env, text) };
     let mut units = vec![0; usize::try_from(len).unwrap_or(0)];
     // SAFETY: as above, and the vector has room for the whole string.
     unsafe { ((**env).v1_2.GetStringRegion)(env, text, 0, len, units.as_mut_ptr()) };
-    String::from_utf16_lossy(&units)
+    units
 }
 
 extern "system" fn system_fonts(_: *mut JNIEnv, _: jclass) -> jboolean {

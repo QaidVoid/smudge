@@ -65,6 +65,10 @@ pub struct TextInput {
     font_generation: u64,
     /// Whether the field keeps its text from the input method.
     sensitive: bool,
+    /// What the text is for, while the field shows it.
+    purpose: ImePurpose,
+    /// Whether a touch selects the whole text, whatever its purpose.
+    whole: bool,
 }
 
 impl TextInput {
@@ -84,7 +88,15 @@ impl TextInput {
             runs: RefCell::new(None),
             font_generation: 0,
             sensitive: false,
+            purpose: ImePurpose::Normal,
+            whole: false,
         }
+    }
+
+    /// Lets a touch select the whole text of a field that holds one value.
+    fn follow_purpose(&self) {
+        let one = matches!(self.purpose, ImePurpose::Number | ImePurpose::Email);
+        self.chrome.handles.whole.set(self.whole || one);
     }
 
     /// Returns the role the field reports: a password field's while it
@@ -187,7 +199,7 @@ impl Widget for TextInput {
         if self.chrome.editor.is_masked() {
             ImePurpose::Password
         } else {
-            ImePurpose::Normal
+            self.purpose
         }
     }
 
@@ -537,6 +549,23 @@ pub trait TextInputExt: Sized {
     /// ```
     fn sensitive(self, sensitive: bool) -> Self;
 
+    /// Says what the text is for, so an on-screen keyboard shows the keys that
+    /// suit it, such as digits for a number.
+    ///
+    /// It changes the keyboard only. The field checks nothing and still takes
+    /// any text, also from this keyboard, so check the value where you use it.
+    /// While [`TextInputExt::password`] masks the text, the keyboard is the one
+    /// for passwords. [`ImePurpose`] says which platforms follow it.
+    ///
+    /// ```
+    /// use smudge_core::input::ImePurpose;
+    /// use smudge_core::reactive::RwSignal;
+    /// use smudge_text::{TextInputExt, text_input};
+    ///
+    /// let address = text_input(RwSignal::new(String::new())).purpose(ImePurpose::Email);
+    /// ```
+    fn purpose(self, purpose: ImePurpose) -> Self;
+
     /// Hands the input's presses to `hold` while it is claimed.
     ///
     /// A claimed press neither moves the caret nor starts a selection, and
@@ -625,6 +654,14 @@ impl TextInputExt for Element<TextInput> {
         )
     }
 
+    fn purpose(self, purpose: ImePurpose) -> Self {
+        self.bind(PurposeKey, Value::Static(purpose), |input, purpose| {
+            input.purpose = purpose;
+            input.follow_purpose();
+            Dirty::Clean
+        })
+    }
+
     fn press_hold(self, hold: PressHold) -> Self {
         self.bind(HoldKey, Value::Static(hold), set_hold)
     }
@@ -639,7 +676,8 @@ impl TextInputExt for Element<TextInput> {
 #[doc(hidden)]
 pub fn select_all_by_touch(input: Element<TextInput>) -> Element<TextInput> {
     input.bind(WholeKey, Value::Static(true), |input, whole| {
-        input.chrome.handles.whole.set(whole);
+        input.whole = whole;
+        input.follow_purpose();
         Dirty::Clean
     })
 }
@@ -655,6 +693,9 @@ struct PasswordFieldKey;
 
 /// The key of the input's sensitivity binding.
 struct SensitiveKey;
+
+/// The key of the input's purpose binding.
+struct PurposeKey;
 
 /// The key of the input's press hold binding.
 struct HoldKey;

@@ -37,6 +37,17 @@ mod life {
     }
 }
 
+mod typing {
+    use smudge::core::input::ImePurpose;
+    use smudge::prelude::*;
+
+    fn contact(email: RwSignal<String>, age: RwSignal<String>) -> impl IntoElement {
+        column()
+            .child(text_input(email).purpose(ImePurpose::Email))
+            .child(text_input(age).purpose(ImePurpose::Number))
+    }
+}
+
 mod insets {
     use smudge::prelude::*;
 

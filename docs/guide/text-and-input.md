@@ -347,6 +347,16 @@ let amount = text_input(RwSignal::new(String::new()))
 
 `Start` and `End` follow the writing direction: `End` is the right edge in a left-to-right field and the left edge in a right-to-left one. The placeholder, the text and the caret share the alignment, and `End` leaves room for the caret past the last character. Text wider than the field scrolls instead.
 
+`purpose` tells an on-screen keyboard what the text is for, so it shows digits for `ImePurpose::Number` and the `@` for `ImePurpose::Email`:
+
+```rust
+use smudge::core::input::ImePurpose;
+
+let age = text_input(RwSignal::new(String::new())).purpose(ImePurpose::Number);
+```
+
+It changes the keyboard and checks nothing. The field still takes any text, so check the value where you use it. Only [Android](/guide/android#text-input-and-the-keyboard) shows other keyboards for these two today.
+
 The input also has [`on_key_first`](#area-keys) to handle keys before its editor, but returning `Handled::No` leaves it single-line.
 
 ### Editing
@@ -364,7 +374,7 @@ The caret is its own node, so a blink repaints the caret's thin rectangle and no
 
 ### Input methods
 
-While an input method composes, for example typing pinyin for Chinese or romaji for Japanese, the composition is drawn underlined in the field and does not reach the signal. The candidate window is placed at the caret. Committing writes the chosen text. Escape, a click elsewhere, an empty commit from the input method or an input method that stops drops the composition and leaves the value untouched.
+While an input method composes, for example typing pinyin for Chinese or romaji for Japanese, the composition is drawn underlined in the field and does not reach the signal. The candidate window is placed at the caret. Committing writes the chosen text. Escape, a click elsewhere, an empty commit from the input method or an input method that stops drops the composition and leaves the value untouched. [Android](/guide/android#text-input-and-the-keyboard) is different: the word being composed is part of the text there and reaches the signal.
 
 ### Clipboard
 
@@ -857,7 +867,7 @@ A finger edits `text_input` and `text_area` with handles, on every system with a
 | Gesture | Result |
 |---|---|
 | Tap | The caret goes there and any selection ends. If the field has text, a handle hangs under the caret for four seconds. |
-| Double tap or long press on text | The word under the finger is selected, with a handle at each end. In a password field and in a `number_field` all of it is selected. |
+| Double tap or long press on text | The word under the finger is selected, with a handle at each end. In a password field, in a `number_field` and in a field whose `purpose` is `ImePurpose::Number` or `ImePurpose::Email` all of it is selected. |
 | Long press beside the text | The caret goes there, with its handle. |
 | Drag after a double tap or a long press | The selection grows and shrinks by whole words and always keeps the first one. If the press placed the caret, the drag moves it. |
 | Drag a handle of the selection | That end grows by whole words once the finger is past the middle of one, and shrinks by characters. From inside a word it also grows by characters, up to the end of the word. At least one character stays selected. |

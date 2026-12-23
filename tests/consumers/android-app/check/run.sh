@@ -2,8 +2,8 @@
 # Builds the app and its checks, installs both on one device and prints what
 # they found.
 # Usage: run.sh SERIAL [--pixels | --scroll SECONDS | --cards SECONDS |
-# --idle SECONDS | --motion SECONDS | --around | --hands | --services]
-# [--release].
+# --idle SECONDS | --motion SECONDS | --around | --hands | --services |
+# --typing COUNT | --edits | --quiet] [--release].
 # The tools come from ANDROID_HOME and JAVA_HOME, as for
 # `cargo smudge android build`. With --pixels it compares pages of cells with
 # the CPU renderer. With --scroll or --cards it measures the memory and the
@@ -15,8 +15,13 @@
 # --hands a view inside the app gives a finger up, which has to scroll the list
 # behind it, and a touchpad scrolls the list and drags on it. With --services it
 # checks the clipboard, links and a screen that stays on, which runs only on an
-# emulator, and one without a mail app. Otherwise it checks the life of the app
-# and turns the screen, which suits an emulator.
+# emulator, and one without a mail app. With --typing it sends as many random
+# sequences of calls to the fields of the app and to an EditText, and compares
+# them, which takes a debug build, because a release build renames the classes.
+# With --edits it times edits of a long text. With --quiet a keyboard of its own
+# types words, which the log must not hold, and that keyboard takes the place of
+# the system's meanwhile. Otherwise it checks the life of the app and turns the
+# screen, which suits an emulator.
 set -eu
 serial="$1"
 shift
@@ -52,6 +57,21 @@ case "${1:-}" in
         check=.Services
         shift
         ;;
+    --typing)
+        check=.Typing
+        extras="-e count $2"
+        shift 2
+        ;;
+    --edits)
+        check=.Typing
+        extras='-e edits 1'
+        shift
+        ;;
+    --quiet)
+        check=.Typing
+        extras='-e quiet 1'
+        shift
+        ;;
 esac
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../../../.." && pwd)"
@@ -74,7 +94,8 @@ cp "$root/Cargo.lock" "$here/../Cargo.lock"
 work="$target/android-check"
 rm -rf "$work"
 mkdir -p "$work/classes"
-"$tools/aapt2" link -o "$work/raw.apk" -I "$platform" --manifest "$here/AndroidManifest.xml"
+"$tools/aapt2" compile -o "$work/res.zip" --dir "$here/res"
+"$tools/aapt2" link -o "$work/raw.apk" -I "$platform" --manifest "$here/AndroidManifest.xml" "$work/res.zip"
 "$JAVA_HOME/bin/javac" --release 17 -Xlint:all -Werror -cp "$platform" -d "$work/classes" "$here"/*.java
 find "$work/classes" -name '*.class' -exec "$JAVA_HOME/bin/java" -cp "$tools/lib/d8.jar" com.android.tools.r8.D8 --min-api 29 --lib "$platform" --output "$work" {} +
 "$JAVA_HOME/bin/jar" --update --no-manifest --file "$work/raw.apk" -C "$work" classes.dex
@@ -83,7 +104,21 @@ find "$work/classes" -name '*.class' -exec "$JAVA_HOME/bin/java" -cp "$tools/lib
 
 "$adb" -s "$serial" install -r "$target/android/$profile/consumer-android-app.apk" >/dev/null
 "$adb" -s "$serial" install -r "$work/check.apk" >/dev/null
+if [ "$extras" = '-e quiet 1' ]; then
+    keys=dev.smudge.consumer.check/.Keys
+    trap '"$adb" -s "$serial" shell ime reset >/dev/null' EXIT
+    "$adb" -s "$serial" shell ime enable "$keys"
+    "$adb" -s "$serial" shell ime set "$keys"
+fi
 since="$("$adb" -s "$serial" shell "date +'%m-%d %H:%M:%S.000'" | tr -d '\r')"
 "$adb" -s "$serial" shell am instrument -w $extras "dev.smudge.consumer.check/$check" | tee "$work/result"
 "$adb" -s "$serial" logcat -d -T "$since" -s smudge-check:V smudge:V
 grep -q 'result=PASSED' "$work/result"
+if [ "$extras" = '-e quiet 1' ]; then
+    "$adb" -s "$serial" logcat -d -T "$since" -b all >"$work/log"
+    if grep -i -E 'quixotry|zyzzyva' "$work/log"; then
+        echo 'the log holds what was typed'
+        exit 1
+    fi
+    echo "none of $(wc -l <"$work/log") lines of the log holds what was typed"
+fi

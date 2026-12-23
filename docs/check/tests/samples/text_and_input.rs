@@ -251,6 +251,13 @@ fn aligned_input() {
 }
 
 #[test]
+fn input_with_a_purpose() {
+    use smudge::core::input::ImePurpose;
+
+    let age = text_input(RwSignal::new(String::new())).purpose(ImePurpose::Number);
+}
+
+#[test]
 fn password_form() {
     let password = RwSignal::new(String::new());
     let shown = RwSignal::new(false);

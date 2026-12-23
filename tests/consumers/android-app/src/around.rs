@@ -14,6 +14,8 @@ use smudge::core::widget::{PaintCx, Widget};
 use smudge::core::window::{back_progress, keyboard_inset, safe_area};
 use smudge::prelude::*;
 
+use crate::form::fields;
+
 const WHITE: Color = Color::rgb(255, 255, 255);
 
 /// The bar that is number `at` from the top and `length` logical pixels long.
@@ -71,8 +73,8 @@ pub(crate) fn run_bars(options: WindowOptions) -> Result<(), PlatformError> {
 }
 
 /// Shows a dialog that only the back action closes. It shrinks to half its size
-/// under the gesture that leads there. Behind it lies a form that is longer
-/// than the screen, whose button opens the dialog again.
+/// under the gesture that leads there. Behind it lies the form, whose button
+/// opens the dialog again.
 pub(crate) fn run_dialog(options: WindowOptions) -> Result<(), PlatformError> {
     let open = RwSignal::new(true);
     run(options, move || {
@@ -80,7 +82,7 @@ pub(crate) fn run_dialog(options: WindowOptions) -> Result<(), PlatformError> {
             .width(pct(100.0))
             .height(pct(100.0))
             .safe_area_padding()
-            .child(scroll(form(open.clone())).grow(1.0))
+            .child(scroll(fields(open.clone(), RwSignal::new(String::new()))).grow(1.0))
             .child(modal(open, || {
                 panel()
                     .width(|| px(120.0 * shown()))
@@ -88,31 +90,6 @@ pub(crate) fn run_dialog(options: WindowOptions) -> Result<(), PlatformError> {
                     .background(Color::rgb(40, 90, 220))
             }))
     })
-}
-
-fn form(open: RwSignal<bool>) -> Element<Panel> {
-    let text = "This text is long, so that it takes several lines on a phone. \
-                When the person chooses larger text in the settings, it takes more of them.";
-    let mut form = column()
-        .gap(px(12.0))
-        .padding(px(20.0))
-        .child(label("A heading").font_size(px(28.0)))
-        .child(label(text))
-        .child(button("Open the dialog").on_press(move || open.set(true)));
-    for number in 1..=12 {
-        let name = format!("Field {number}");
-        let focused = RwSignal::new(false);
-        let told = focused.clone();
-        let field = text_input(RwSignal::new(String::new()))
-            .accessible_label(name.clone())
-            .on_focus(move |has| told.set(has))
-            .background(move || {
-                let green = if focused.get() { 110 } else { 66 };
-                Color::rgb(30, green, 60).into()
-            });
-        form = form.child(label(name)).child(field);
-    }
-    form.child(label(text))
 }
 
 fn shown() -> f32 {

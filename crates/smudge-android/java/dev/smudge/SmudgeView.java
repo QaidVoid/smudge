@@ -11,6 +11,7 @@ import android.util.TypedValue;
 import android.view.Choreographer;
 import android.view.Display;
 import android.view.DisplayCutout;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
@@ -18,6 +19,8 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsAnimation;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -56,6 +59,7 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
 
     private final SmudgeActivity activity;
     private final Motion motion = new Motion();
+    private final SmudgeInput input;
 
     /** Keeps what the pictures need. Rust sends all of it again to a view that takes over. */
     private Replay replay = new Replay();
@@ -113,6 +117,10 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
         this.activity = activity;
         setWillNotDraw(false);
         setForceDarkAllowed(false);
+        input = new SmudgeInput(this);
+        setFocusable(true);
+        setFocusableInTouchMode(true);
+        setDefaultFocusHighlightEnabled(false);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             setWindowInsetsAnimationCallback(new Movement());
         }
@@ -158,6 +166,7 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
         fresh = false;
         tellInsets(getRootWindowInsets(), false);
         follow(Native.started(number));
+        follow(Native.focus(number, hasWindowFocus()));
         tellLongPress();
     }
 
@@ -300,9 +309,23 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
     /**
      * Carries out what the app asked for during the native call that returned {@code memory}. No
      * call may start before the one it follows has returned, so this never runs inside one.
+     *
+     * @return whether the call did what it was for, where it says so
      */
-    static void follow(int memory) {
+    static boolean follow(int memory) {
+        return follow(memory, null);
+    }
+
+    /**
+     * Does the same, and copies the header of the call to {@code reply} first. What this carries out
+     * can make calls of its own, and each of them writes the header anew.
+     */
+    static boolean follow(int memory, int[] reply) {
         Replay.open(memory);
+        if (reply != null) {
+            Replay.copyHeader(reply);
+        }
+        boolean answer = Replay.header(SmudgeInput.ANSWER) != 0;
         HANDLER.removeCallbacks(TURN);
         int wait = Replay.header(Replay.WAIT);
         if (wait >= 0) {
@@ -315,6 +338,7 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
         if ((requests & Replay.SERVICES) != 0) {
             Services.run(current);
         }
+        return answer;
     }
 
     /** Asks for a call once the thread has done what waits already. */
@@ -344,6 +368,7 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
         if ((requests & Replay.FINISH) != 0) {
             activity.finish();
         }
+        input.answer(requests);
         keepScreenOn((requests & Replay.SCREEN_ON) != 0);
     }
 
@@ -457,6 +482,41 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
     public boolean onHoverEvent(MotionEvent event) {
         follow(motion.send(number, event));
         return true;
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        follow(Native.focus(number, focused));
+    }
+
+    @Override
+    public boolean onCheckIsTextEditor() {
+        return current == this && input.editsText();
+    }
+
+    @Override
+    public InputConnection onCreateInputConnection(EditorInfo info) {
+        return onCheckIsTextEditor() ? input.connect(number, info) : null;
+    }
+
+    @Override
+    public boolean onKeyDown(int code, KeyEvent event) {
+        return key(0, input.accent, event) || super.onKeyDown(code, event);
+    }
+
+    @Override
+    public boolean onKeyUp(int code, KeyEvent event) {
+        return key(0, input.accent, event) || super.onKeyUp(code, event);
+    }
+
+    /**
+     * Hands a key to the app, and returns whether the app has a name for it. The connection is zero
+     * for a key of a real keyboard. The keys of the clipboard come first, because the app can paste
+     * only what Java has read.
+     */
+    boolean key(int connection, SmudgeInput.Accent accent, KeyEvent event) {
+        return Services.key(this, event) || input.key(number, connection, accent, event);
     }
 
     /** Takes the buttons of a mouse and of a pen. */

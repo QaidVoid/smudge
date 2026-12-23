@@ -90,6 +90,7 @@ public final class Services extends Instrumentation {
         for (String text : new String[] {"plain", "a\n\u00e9 \ud83e\udde1 \u0000 end"}) {
             expect("pasted " + text, ask(text), "a paste of " + text.length() + " units");
         }
+        expect("pasted a\ufffdb", ask("a\ud83eb"), "a paste with half of a character");
         clipboard.setPrimaryClip(ClipData.newPlainText(null, "x"));
         press(KeyEvent.KEYCODE_C, KeyEvent.META_CTRL_ON);
         expect("text to paste: true", "a clipboard with text");

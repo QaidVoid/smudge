@@ -3,14 +3,19 @@
 
 use std::time::Duration;
 
-use smudge_core::element::{IntoElement, Layer, Placement};
+use smudge_core::element::{Element, IntoElement, Layer, Placement};
 use smudge_core::geometry::{Point, Rect};
-use smudge_core::input::{InputEvent, Key, Modifiers, Pointer, PointerButton, PointerId};
+use smudge_core::input::{
+    ImePurpose, InputEvent, Key, Modifiers, Pointer, PointerButton, PointerId,
+};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::style::{WritingDirection, px};
 use smudge_core::widget::panel;
 use smudge_test::Harness;
-use smudge_text::{CaretRange, Editor, TextInputExt, TextStyle, text_area, text_input};
+use smudge_text::{
+    CaretRange, Editor, TextInput, TextInputExt, TextStyle, select_all_by_touch, text_area,
+    text_input,
+};
 
 const LONG: Duration = Duration::from_millis(500);
 const TICK: Duration = Duration::from_millis(16);
@@ -1276,6 +1281,43 @@ fn a_handle_under_the_last_line_of_the_window_can_be_dragged() {
     harness.touch_move(1, moved(finger, 100.0, 0.0));
     harness.settle();
     assert_eq!(selection(&mut harness), (26, 41));
+}
+
+#[test]
+fn a_field_for_a_number_or_an_address_is_selected_whole() {
+    let part = "X one@example.org";
+    type Setup = fn(Element<TextInput>) -> Element<TextInput>;
+    let setups: [(Setup, &str); 6] = [
+        (|field| field.purpose(ImePurpose::Number), "X"),
+        (|field| field.purpose(ImePurpose::Email), "X"),
+        (|field| field.purpose(ImePurpose::Normal), part),
+        (
+            |field| field.purpose(ImePurpose::Email).purpose(ImePurpose::Normal),
+            part,
+        ),
+        (
+            |field| select_all_by_touch(field).purpose(ImePurpose::Normal),
+            "X",
+        ),
+        (
+            |field| select_all_by_touch(field.purpose(ImePurpose::Normal)),
+            "X",
+        ),
+    ];
+    for (place, (setup, left)) in setups.into_iter().enumerate() {
+        let value = RwSignal::new(String::from("ada one@example.org"));
+        let bound = value.clone();
+        let mut harness = Harness::new(WINDOW.0, WINDOW.1, 1.0, move || {
+            setup(text_input(bound.clone()))
+        });
+        harness.settle();
+        let point = Point { x: 5.0, y: 8.0 };
+        harness.touch_down(1, point);
+        harness.advance(LONG);
+        harness.touch_up(1, point);
+        harness.type_text("X");
+        assert_eq!(value.get(), left, "setup {place}");
+    }
 }
 
 #[test]

@@ -1029,14 +1029,7 @@ impl WidgetTree {
     /// chosen node, while the top of a trap and of an overlay keeps walking
     /// its own nodes, so an open menu keeps cycling.
     fn next_focusable(&self, from: Option<FocusPoint>, backwards: bool) -> Option<FocusPoint> {
-        let mut order = Vec::new();
-        let trap = self.active_focus_trap();
-        if let Some(scope) = trap.or(self.root) {
-            self.collect_tab_stops(scope, trap.is_some(), &mut order);
-            for top in self.overlays_within(scope) {
-                self.collect_tab_stops(top, true, &mut order);
-            }
-        }
+        let order = self.tab_order();
         if order.is_empty() {
             return None;
         }
@@ -1046,6 +1039,31 @@ impl WidgetTree {
             None if backwards => order.last().copied(),
             None => order.first().copied(),
         }
+    }
+
+    /// Returns the stops of the Tab key in order, which lie inside the active
+    /// focus trap while there is one.
+    fn tab_order(&self) -> Vec<FocusPoint> {
+        let mut order = Vec::new();
+        let trap = self.active_focus_trap();
+        if let Some(scope) = trap.or(self.root) {
+            self.collect_tab_stops(scope, trap.is_some(), &mut order);
+            for top in self.overlays_within(scope) {
+                self.collect_tab_stops(top, true, &mut order);
+            }
+        }
+        order
+    }
+
+    /// Returns the first widget after the focused one in the order of the Tab
+    /// key whose text can be edited.
+    pub(crate) fn next_editor(&self) -> Option<WidgetId> {
+        let order = self.tab_order();
+        let at = order.iter().position(|&stop| Some(stop) == self.focused)?;
+        order[at + 1..].iter().map(|stop| stop.id).find(|&id| {
+            self.nodes[id]
+                .with_widget(|widget| widget.text_editable() && widget.editor_state().is_some())
+        })
     }
 
     /// Adds the node-level stop, if explicitly focusable, followed by the

@@ -4,7 +4,7 @@
 
 Android support is not finished. An app opens, draws, and keeps its state while the phone turns or another app is in front. This does not work yet:
 
-- The keyboard and the wheel of a mouse do not reach the app. Of a connected keyboard, only the keys that copy, cut and paste do.
+- The wheel of a mouse does not reach the app.
 - The system's dark mode, its reduced motion setting and screen readers have no effect.
 - An app can list a permission, but Smudge has no call yet that asks the person for it.
 - There are no app bundles for Google Play.
@@ -221,6 +221,31 @@ Fingers press, scroll, fling and pinch as [Touch, pens and gestures](/guide/text
 - A mouse hovers and presses with all its buttons, so its right button opens a context menu.
 
 A fling takes its speed from the times at which the screen noticed the finger, so it is the same when the app is busy for a moment.
+
+## Text input and the keyboard
+
+The phone's keyboard works with `text_input` and `text_area` as with any other text field: it corrects and suggests, takes gliding and speech, and moves the caret with its own tools. A tap in a field shows it, and it goes when the focus leaves for something that takes no text. `purpose` asks for the one that suits the text:
+
+```rust
+use smudge::core::input::ImePurpose;
+use smudge::prelude::*;
+
+fn contact(email: RwSignal<String>, age: RwSignal<String>) -> impl IntoElement {
+    column()
+        .child(text_input(email).purpose(ImePurpose::Email))
+        .child(text_input(age).purpose(ImePurpose::Number))
+}
+```
+
+The action key of the keyboard goes to the next field, in the order of the Tab key. In the last field, and in the last one of a dialog, it is Done, which presses `Key::Enter` in your `on_key` handlers and then hides the keyboard, unless the handler moved the focus. In a `text_area` the key breaks the line.
+
+The word that the keyboard still works on is part of the text. It reaches the signal with every letter, and the keyboard may replace it as a whole when it corrects it. When your code writes the signal meanwhile, for example to filter what was typed, the keyboard starts again with the text you wrote.
+
+**Keep handlers short.** The app runs on Android's UI thread, and the keyboard waits there for the answer to every letter. A handler or an effect that takes long makes typing stutter. A debug build logs when one kept the keyboard waiting for more than 16 milliseconds. Do long work on a thread and send the result through a [channel](/guide/recipes/work-off-the-ui-thread).
+
+**What is typed is never logged.** The log of Android holds none of it, only that a call came for a field that had lost the focus or that the app was slow. A panic is logged with its place. Its message can quote text, so a release build logs only one that is written out in the code, as in `panic!("no such page")`.
+
+A password field and a `sensitive` one give the keyboard none of their text and ask it to suggest and learn nothing. A `sensitive` field with the purpose `ImePurpose::Number` still gets the keyboard for digits.
 
 ## Insets and the back action
 

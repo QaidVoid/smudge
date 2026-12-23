@@ -23,6 +23,11 @@
 //! | `frame` | view, time | The display refreshed at this value of `System.nanoTime`. Draws a frame if the app asked for one |
 //! | `motion` | view, action, which, buttons, pointers, samples, who, times, axes | Pointers did something, as described below |
 //! | `longPress` | milliseconds | A finger rests this long before it is a long press |
+//! | `focus` | view, focused | Whether the window of the view has the focus |
+//! | `key` | view, connection, action, code, state, character | A key went down (0), up (1) or repeats (2), by Android's code and bits for the keys held with it, with the character it types or zero. The connection is the one that the keyboard sent it through, or zero for a real key |
+//! | `connect` | view | Makes a connection for the keyboard to the focused field, which changes nothing |
+//! | `edit` | connection, what, a, b, caret, text | The keyboard does one of the things from [`COMMIT`] on |
+//! | `read` | connection, what, a, b | Returns the answer to one of the questions from [`BEFORE`] on as a direct buffer, or null. The connection zero stands for the focused field, which Java asks about for itself |
 //! | `woke` | nothing | The descriptor became readable, or [`WAIT`] has passed |
 //! | `stopped` | view | The activity left the screen |
 //! | `destroyed` | view, finishing | The activity of the view ended. The app ends too when it finished, unless another view shows the app |
@@ -78,6 +83,35 @@
 //! straight alpha. Every number is finite, and every clip, layer and group ends
 //! with a [`RESTORE`] of its own.
 //!
+//! # The keyboard
+//!
+//! Every call writes the numbers from [`ANSWER`] to [`MARK_END`] into the
+//! header, for the field that has the focus. The bits from [`BEGIN`] to
+//! [`HIDE`] say what Java tells Android about it. Java copies all of them
+//! before it does so, because Android can connect again at once.
+//!
+//! A connection counts until Java closes it, however many newer ones there
+//! are, and its calls change nothing once its field has lost the focus. Edits
+//! apply at once, also inside a batch. What Android is told waits for the end
+//! of the batch, except to show or hide the keyboard, and to begin again once a
+//! frame ran meanwhile. Offsets and lengths count UTF-16 units.
+//!
+//! An answer to [`AROUND`] holds 65,536 units at most. Where the text that was
+//! asked for is longer, it is the part around the selection, or around the
+//! caret when the selection alone is longer. The numbers still tell where the
+//! whole selection is.
+//!
+//! The answer to [`BEFORE`], [`AFTER`], [`SELECTED`] and [`AROUND`] holds five
+//! integers and then the units of the text: where the text starts in the
+//! field, where the selection was begun, where the caret is, and where the
+//! mark starts and ends. A field that keeps its text to itself gives none.
+//!
+//! The answer to [`PLACES`] holds integers. The two ends of the selection and
+//! the start of the mark are followed by the flags of the caret and its four
+//! edges, and then by each marked character, its flags and its four edges. An
+//! edge is the bits of a float, in physical pixels of the view. The flags are
+//! those of `CursorAnchorInfo`.
+//!
 //! # The bitmaps and the paths
 //!
 //! Java keeps bitmaps and paths, each under numbers that start at zero, and
@@ -94,7 +128,7 @@
 use std::ffi::CStr;
 
 /// The native methods, by name and signature.
-pub(crate) const METHODS: [(&CStr, &CStr); 26] = [
+pub(crate) const METHODS: [(&CStr, &CStr); 31] = [
     (c"wakes", c"(J)I"),
     (c"create", c"(IIIF)I"),
     (c"started", c"(I)I"),
@@ -108,6 +142,11 @@ pub(crate) const METHODS: [(&CStr, &CStr); 26] = [
     (c"frame", c"(IJ)I"),
     (c"motion", c"(IIIIII[I[J[F)I"),
     (c"longPress", c"(I)I"),
+    (c"focus", c"(IZ)I"),
+    (c"key", c"(IIIIII)I"),
+    (c"connect", c"(I)I"),
+    (c"edit", c"(IIIIILjava/lang/String;)I"),
+    (c"read", c"(IIII)Ljava/nio/ByteBuffer;"),
     (c"woke", c"()I"),
     (c"stopped", c"(I)I"),
     (c"destroyed", c"(IZ)I"),
@@ -131,8 +170,7 @@ pub(crate) const FLOATS: usize = 1;
 pub(crate) const WIDTH: usize = 2;
 /// Where the height is that the picture was drawn for.
 pub(crate) const HEIGHT: usize = 3;
-/// Where the requests are, the constants from [`FRAME`] to [`SCREEN_ON`],
-/// added up.
+/// Where the requests are, the constants from [`FRAME`] to [`HIDE`], added up.
 pub(crate) const REQUESTS: usize = 4;
 /// Where the time is after which to call `woke`, in milliseconds, or -1 to
 /// wait for another thread.
@@ -140,8 +178,26 @@ pub(crate) const WAIT: usize = 5;
 /// Where the place in the integer stream is at which the commands end and the
 /// changes of the bitmaps begin.
 pub(crate) const BITMAPS: usize = 6;
+/// Where one is after `edit` and `key` did what they were called for, and zero
+/// otherwise. After a [`BATCH_END`] it says whether another batch is open.
+pub(crate) const ANSWER: usize = 7;
+/// Where the kind of the focused field is, from [`PLAIN`] to [`PASSWORD`] and
+/// with [`LINES`] and [`SECRET`], or zero without one.
+pub(crate) const KIND: usize = 8;
+/// Where the number of the connection is that `connect` made, or zero.
+pub(crate) const CONNECTION: usize = 9;
+/// Where the action is that the keyboard offers for it, [`NEXT`] or [`DONE`].
+pub(crate) const ACTION_KEY: usize = 10;
+/// Where the end of the selection is that it was begun at.
+pub(crate) const SELECTION_START: usize = 11;
+/// Where the caret is.
+pub(crate) const SELECTION_END: usize = 12;
+/// Where the text starts that the keyboard still works on, or -1.
+pub(crate) const MARK_START: usize = 13;
+/// Where that text ends, or -1.
+pub(crate) const MARK_END: usize = 14;
 /// How many integers come before the commands.
-pub(crate) const HEADER: usize = 7;
+pub(crate) const HEADER: usize = 15;
 
 /// Call `frame` at the next refresh of the display.
 pub(crate) const FRAME: i32 = 1;
@@ -155,6 +211,90 @@ pub(crate) const BACK: i32 = 8;
 pub(crate) const SERVICES: i32 = 16;
 /// Keep the screen on. Without it the screen may go off.
 pub(crate) const SCREEN_ON: i32 = 32;
+/// The keyboard works on another field now, or on a text that the app changed,
+/// so it connects again.
+pub(crate) const BEGIN: i32 = 64;
+/// The selection or the mark changed.
+pub(crate) const SELECTION: i32 = 128;
+/// The text changed that a connection watches.
+pub(crate) const TEXT: i32 = 256;
+/// The places changed that a connection watches, or it asked for them.
+pub(crate) const CARET: i32 = 512;
+/// Show the keyboard.
+pub(crate) const SHOW: i32 = 1024;
+/// Hide the keyboard.
+pub(crate) const HIDE: i32 = 2048;
+
+/// A field for any text.
+pub(crate) const PLAIN: i32 = 1;
+/// A field for a number.
+pub(crate) const NUMBER: i32 = 2;
+/// A field for an email address.
+pub(crate) const EMAIL: i32 = 3;
+/// A field that hides its text.
+pub(crate) const PASSWORD: i32 = 4;
+/// The text can have several lines. This is added to the kind.
+pub(crate) const LINES: i32 = 16;
+/// The field shows its text and keeps it to itself. This is added to the kind.
+pub(crate) const SECRET: i32 = 32;
+
+/// Android's number for the action that goes to the next field.
+pub(crate) const NEXT: i32 = 5;
+/// Android's number for the action that is done with the last one.
+pub(crate) const DONE: i32 = 6;
+
+/// `key` tells that a key was let go of.
+pub(crate) const KEY_UP: i32 = 1;
+/// `key` tells that a key is still held down.
+pub(crate) const KEY_REPEAT: i32 = 2;
+/// This bit of the state of a key says that Alt took part in the character it
+/// types, so the key is no shortcut. Android gives the bit no meaning.
+pub(crate) const ALT_TYPED: i32 = 16777216;
+
+/// Puts the text in the place of the mark, or else of the selection. A one in
+/// `a` puts the caret behind a text that replaces nothing where `caret` is
+/// zero, as some versions of Android do.
+pub(crate) const COMMIT: i32 = 1;
+/// Does what [`COMMIT`] does and marks the text.
+pub(crate) const COMPOSE: i32 = 2;
+/// Marks the text from `a` to `b`, or none when they are the same.
+pub(crate) const REGION: i32 = 3;
+/// Ends the mark and keeps its text.
+pub(crate) const FINISH_MARK: i32 = 4;
+/// Deletes `a` units before the selection and the mark, and `b` behind them.
+pub(crate) const DELETE: i32 = 5;
+/// Does what [`DELETE`] does and counts characters.
+pub(crate) const DELETE_POINTS: i32 = 6;
+/// Selects from `a` to `b`, unless one of them lies outside the text.
+pub(crate) const SELECT: i32 = 7;
+/// Selects everything.
+pub(crate) const SELECT_ALL: i32 = 8;
+/// Puts the text in the place of what lies from `a` to `b`.
+pub(crate) const REPLACE: i32 = 9;
+/// Opens a batch.
+pub(crate) const BATCH: i32 = 10;
+/// Ends a batch.
+pub(crate) const BATCH_END: i32 = 11;
+/// Presses the action key. In `a` is Android's number for the action.
+pub(crate) const ACTION: i32 = 12;
+/// Watches the text while `a` is one.
+pub(crate) const WATCH_TEXT: i32 = 13;
+/// Asks for the places once where `a` has the bit 1, and watches them while
+/// it has the bit 2.
+pub(crate) const WATCH_PLACES: i32 = 14;
+/// Closes the connection, which ends the mark and keeps its text.
+pub(crate) const CLOSE_CONNECTION: i32 = 15;
+
+/// The `a` units of text before the selection.
+pub(crate) const BEFORE: i32 = 1;
+/// The `a` units of text behind the selection.
+pub(crate) const AFTER: i32 = 2;
+/// The selected text.
+pub(crate) const SELECTED: i32 = 3;
+/// The selected text with `a` units before it and `b` behind it.
+pub(crate) const AROUND: i32 = 4;
+/// Where the caret and the marked characters are on the view.
+pub(crate) const PLACES: i32 = 5;
 
 /// Fills the view. Integers: the color.
 pub(crate) const CLEAR: i32 = 1;

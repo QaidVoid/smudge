@@ -195,9 +195,11 @@ impl Widget for NoteWidget {
                     new.clone()
                 };
                 text.replace_range(range.clone(), &new);
+                note.0.link.replaced(range.clone(), new.len());
             }
             if note.0.stains.get() {
                 text.replace_range(0..1, "#");
+                note.0.link.replaced(0..1, 1);
             }
             note.0.selection.set(edit.selection);
             note.0.composing.replace(edit.composing.clone());
@@ -850,6 +852,26 @@ fn an_edit_nobody_observes_reads_no_text() {
 }
 
 #[test]
+fn an_observed_edit_reads_only_what_it_touches() {
+    let note = Note::with_text(&"é".repeat(1000));
+    let field = note.clone();
+    let mut harness = harness(move || field.element());
+    focus(&mut harness);
+    let adjusted = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&adjusted);
+    harness
+        .app()
+        .set_editor_observer(move |event| seen.set(seen.get() || event.adjusted));
+    note.0.read.set(0);
+    edit(&mut harness, |edit| {
+        edit.replace = vec![(1000..1002, "x".into()), (1004..1004, "y".into())];
+        edit.selection = (1004, 1004);
+    });
+    assert!(note.0.read.get() < 20, "{} bytes", note.0.read.get());
+    assert!(!adjusted.get());
+}
+
+#[test]
 fn an_editor_says_whether_it_takes_several_lines() {
     let note = Note::with_text("a");
     let field = note.clone();
@@ -1112,4 +1134,42 @@ fn an_editor_that_misstates_its_text_is_not_read() {
         view.count(0..len, TextUnit::Utf16);
         view.step(1, 100, TextUnit::Utf16);
     }
+}
+
+#[test]
+fn the_next_editor_follows_tab_past_everything_that_is_none() {
+    let mut harness = harness(|| {
+        panel()
+            .child(Note::with_text("a").element())
+            .child(panel().width(px(100.0)).height(px(20.0)).focusable())
+            .child(Note::with_text("b").element().disabled(true))
+            .child(Note::with_text("c").element())
+    });
+    assert!(harness.app().next_editor().is_none(), "nothing has focus");
+    focus(&mut harness);
+    let next = harness.app().next_editor().expect("a third note");
+    harness.app().request_focus(next);
+    harness.frame();
+    let app = harness.app();
+    let key = key_of(app).expect("the note takes the focus");
+    let view = app.focused_editor(key).expect("the key is current");
+    assert_eq!(view.text(0..1).as_deref(), Some("c"));
+    assert!(harness.app().next_editor().is_none(), "it is the last one");
+}
+
+#[test]
+fn the_next_editor_stays_where_tab_stays() {
+    let mut harness = harness(|| {
+        let trap = panel()
+            .trap_focus()
+            .child(Note::with_text("a").element())
+            .child(Note::with_text("b").element());
+        panel().child(trap).child(Note::with_text("c").element())
+    });
+    focus(&mut harness);
+    let next = harness.app().next_editor().expect("the second note");
+    harness.app().request_focus(next);
+    harness.frame();
+    assert!(key_of(harness.app()).is_some());
+    assert!(harness.app().next_editor().is_none());
 }

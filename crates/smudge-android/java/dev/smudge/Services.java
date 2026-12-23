@@ -67,7 +67,8 @@ final class Services {
         }
     }
 
-    private static boolean key(SmudgeView view, KeyEvent event) {
+    /** Takes a key that copies, cuts or pastes, and returns whether it was one. */
+    static boolean key(SmudgeView view, KeyEvent event) {
         boolean control = event.hasModifiers(KeyEvent.META_CTRL_ON);
         int action;
         switch (event.getKeyCode()) {

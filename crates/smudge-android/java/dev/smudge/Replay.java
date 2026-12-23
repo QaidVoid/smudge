@@ -31,7 +31,7 @@ final class Replay {
     static final int REQUESTS = 4;
     static final int WAIT = 5;
     static final int BITMAPS = 6;
-    static final int HEADER = 7;
+    static final int HEADER = 15;
 
     static final int FRAME = 1;
     static final int PICTURE = 2;
@@ -210,6 +210,12 @@ final class Replay {
     /** Returns a number of the header that the last native call wrote. */
     static int header(int place) {
         return intBuffer.get(place);
+    }
+
+    /** Copies the header that the last native call wrote, which the next one writes anew. */
+    static void copyHeader(int[] to) {
+        intBuffer.position(0);
+        intBuffer.get(to, 0, HEADER);
     }
 
     /** Copies the picture with its bitmaps and paths, so it can be drawn at any time. */

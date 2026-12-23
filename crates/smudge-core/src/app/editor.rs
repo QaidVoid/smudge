@@ -3,6 +3,7 @@
 use super::App;
 use super::surfaces::Surface;
 use crate::editor::{EditorEvent, EditorKey, FocusedEditor};
+use crate::tree::WidgetId;
 use crate::window::SurfaceId;
 
 impl App {
@@ -90,6 +91,17 @@ impl App {
     pub fn focused_editor(&self, key: EditorKey) -> Option<FocusedEditor<'_>> {
         let surface = self.editing(key.surface)?;
         surface.tree.focused_editor(key.surface, key)
+    }
+
+    /// Returns the editor that follows the focused one in the order of the Tab
+    /// key, or `None` when it is the last one.
+    ///
+    /// Everything between two editors is passed over, such as a button. While
+    /// a dialog holds the focus, its last editor is the last one. An on-screen
+    /// keyboard shows an action that goes on to the next field when there is
+    /// one, and [`App::request_focus`] goes there.
+    pub fn next_editor(&self) -> Option<WidgetId> {
+        self.surface.tree.next_editor()
     }
 
     /// Returns the open surface of this name, unless a modal dialog keeps the
