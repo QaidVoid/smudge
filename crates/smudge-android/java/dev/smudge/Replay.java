@@ -275,7 +275,7 @@ final class Replay {
                     dashes[number] = null;
                     break;
                 case PLACE:
-                    if (at + 5 > end) {
+                    if (at + 6 > end) {
                         return;
                     }
                     Hosted.place(
@@ -284,8 +284,9 @@ final class Replay {
                             ints[at + 1],
                             ints[at + 2],
                             ints[at + 3],
-                            ints[at + 4] != 0);
-                    at += 5;
+                            ints[at + 4] != 0,
+                            ints[at + 5]);
+                    at += 6;
                     break;
                 default:
                     throw new IllegalStateException("unknown change " + change);

@@ -405,6 +405,13 @@ impl Host {
         })
     }
 
+    pub(crate) fn view_height(&mut self, number: i32, width: i32, pixels: i32) -> i32 {
+        self.call(|host| {
+            host.bridges.view_height(number, width, pixels);
+            host.turn();
+        })
+    }
+
     pub(crate) fn trim(&mut self) -> i32 {
         self.call(|host| {
             if host.surface.is_none() {

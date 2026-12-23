@@ -501,6 +501,10 @@ final class SmudgeView extends ViewGroup implements Choreographer.FrameCallback 
                 });
     }
 
+    static void tellHeight(int number, int width, int height) {
+        HANDLER.post(() -> follow(Native.viewHeight(number, width, height)));
+    }
+
     void drawHosted(Canvas canvas, View view) {
         drawChild(canvas, view, getDrawingTime());
     }

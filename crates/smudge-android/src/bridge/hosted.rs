@@ -1,15 +1,22 @@
 use std::any::Any;
+use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
 
 use smudge_core::element::Element;
-use smudge_core::geometry::Corners;
+use smudge_core::geometry::{Corners, Rect, Size};
 use smudge_core::paint::{External, PaintOp};
-use smudge_core::reactive::Owner;
-use smudge_core::widget::{PaintCx, Panel, Widget};
+use smudge_core::reactive::{Owner, RwSignal, WeakOwner, prelude::*};
+use smudge_core::style::Length;
+use smudge_core::tree::Dirty;
+use smudge_core::widget::{AvailableSpace, MeasureInput, PaintCx, Panel, Widget};
 
-use super::{BRIDGES, Bridge, Bridges, END_VIEW, Run, VIEW};
-use crate::encode::Source;
+use super::{BRIDGES, Bridge, Bridges, END_VIEW, MEASURE, Run, VIEW};
+use crate::encode::{Place, Source};
+
+/// How many widths a view keeps its height for. Few of them show at once, but a
+/// width that is animated brings a new one with every frame.
+const WIDTHS: usize = 8;
 
 /// A view that a Java handler makes, such as a map or a web page. It shows
 /// where [`hosted_view`] places it.
@@ -28,6 +35,9 @@ use crate::encode::Source;
 #[derive(Clone)]
 pub struct HostedView {
     source: Rc<Source>,
+    /// How high the view wants to be at each width that an element asked for,
+    /// both in pixels, the latest answer last.
+    heights: RwSignal<Vec<[i32; 2]>>,
 }
 
 impl fmt::Debug for HostedView {
@@ -40,6 +50,8 @@ impl fmt::Debug for HostedView {
 pub(super) struct Held {
     handler: i32,
     number: i32,
+    owner: WeakOwner,
+    heights: RwSignal<Vec<[i32; 2]>>,
 }
 
 impl Source {
@@ -73,6 +85,7 @@ impl Bridge {
     /// end the view. Release builds return one that never shows.
     pub fn view(&self, name: &str) -> HostedView {
         let bridges = &self.bridges;
+        let heights = RwSignal::new(Vec::new());
         let scope = Owner::app_scope();
         debug_assert!(
             scope.is_some(),
@@ -81,6 +94,7 @@ impl Bridge {
         let Some((owner, _)) = scope.filter(|_| self.is_held()) else {
             return HostedView {
                 source: Rc::new(Source::new(0)),
+                heights,
             };
         };
         let number = bridges.next();
@@ -96,13 +110,36 @@ impl Bridge {
         bridges.views.borrow_mut().push(Held {
             handler: self.handler,
             number,
+            owner: owner.downgrade(),
+            heights: heights.clone(),
         });
         bridges.ask(VIEW, self.handler, number, name, &[]);
-        HostedView { source }
+        HostedView { source, heights }
     }
 }
 
 impl Bridges {
+    /// Notes how high a view wants to be at a width.
+    pub(crate) fn view_height(&self, number: i32, width: i32, pixels: i32) {
+        let views = self.views.borrow();
+        let view = views.iter().find(|view| view.number == number);
+        let found = view.map(|view| (view.owner.clone(), view.heights.clone()));
+        drop(views);
+        let said = [width, pixels.max(0)];
+        if let Some((owner, heights)) = found
+            && heights.read(|heights| heights.last() != Some(&said))
+        {
+            let note = |heights: &mut Vec<[i32; 2]>| {
+                heights.retain(|[other, _]| *other != width);
+                if heights.len() == WIDTHS {
+                    heights.remove(0);
+                }
+                heights.push(said);
+            };
+            owner.with(|| heights.update(note));
+        }
+    }
+
     /// Tells Java to let a view go, unless the app ends, which says it for all.
     fn end_view(&self, number: i32) {
         let mut views = self.views.borrow_mut();
@@ -118,9 +155,74 @@ impl Bridges {
 /// The widget that [`hosted_view`] builds.
 pub struct HostedSlot {
     source: Rc<Source>,
+    heights: Vec<[i32; 2]>,
+    /// The last height that the view said, in pixels. It stays until the view
+    /// has said one for a new width.
+    height: i32,
+    scale: f32,
+    /// The width that the view was last asked about.
+    asked: Cell<i32>,
+}
+
+/// The key of the binding of the heights.
+struct Heights;
+
+impl HostedSlot {
+    /// The whole pixels in a width of the layout. The place of the view can be
+    /// one wider, because its edges go to the nearest pixel.
+    fn pixels(&self, width: f32) -> i32 {
+        (width * self.scale + 0.01) as i32
+    }
+
+    /// The height that the view said for a width of the layout. That is up to a
+    /// logical pixel off the width that is painted and asked about, because the
+    /// layout rounds in between.
+    fn known(&self, width: f32) -> Option<i32> {
+        let pixels = self.pixels(width);
+        let heights = self.heights.iter().rev();
+        heights
+            .filter(|[other, _]| (other - pixels).abs() as f32 <= self.scale)
+            .min_by_key(|[other, _]| *other != self.asked.get())
+            .map(|[_, height]| *height)
+    }
+
+    /// Asks the view how high it is at a width in pixels, once for each new
+    /// one. Zero means that the layout knows the height.
+    fn ask(&self, width: i32) {
+        let number = self.source.number.get();
+        if self.asked.replace(width) != width && width != 0 && number != 0 {
+            BRIDGES.with(|bridges| bridges.ask(MEASURE, width, number, "", &[]));
+        }
+    }
 }
 
 impl Widget for HostedSlot {
+    /// Takes the width on offer and the height that the view wants there. That
+    /// goes up to a whole logical pixel, because the layout rounds and would cut
+    /// a part of the last row off.
+    fn measure(&mut self, input: MeasureInput) -> Option<Size> {
+        let offered = match input.available_width {
+            AvailableSpace::Definite(width) => width,
+            _ => 0.0,
+        };
+        let width = input.known_width.unwrap_or(offered);
+        self.scale = input.scale;
+        self.height = self.known(width).unwrap_or(self.height);
+        let height = (self.height as f32 / input.scale).ceil();
+        Some(Size {
+            width,
+            height: input.known_height.unwrap_or(height),
+        })
+    }
+
+    /// Asks an element that has no height yet, because it is not painted where
+    /// a container that cuts is only as high as its content.
+    fn laid_out(&mut self, _: Rect, content: Rect) {
+        if content.height() == 0.0 {
+            self.ask(self.pixels(content.width()));
+        }
+    }
+
     /// Paints the view over the content box, above the background and the
     /// border.
     fn paint(&self, cx: &PaintCx<'_>, out: &mut Vec<PaintOp>) {
@@ -131,8 +233,17 @@ impl Widget for HostedSlot {
         let right = cx.rect.x1 - cx.content.x1;
         let bottom = cx.rect.y1 - cx.content.y1;
         let inner = |radius: f32, a: f32, b: f32| (radius - a.max(b)).max(0.0);
-        let source: Rc<dyn Any> = self.source.clone();
-        let content = External::new(self.source.number.get() as u64, 0, None, Some(source));
+        let number = self.source.number.get();
+        let width = match cx.style.layout.height {
+            Length::Auto => self.pixels(cx.content.width()),
+            _ => 0,
+        };
+        self.ask(width);
+        let place: Rc<dyn Any> = Rc::new(Place {
+            source: Rc::clone(&self.source),
+            width,
+        });
+        let content = External::new(number as u64, 0, None, Some(place));
         out.push(PaintOp::External {
             rect: cx.content,
             radius: Corners {
@@ -146,8 +257,14 @@ impl Widget for HostedSlot {
     }
 }
 
-/// Shows `view` over the content box of an element, whose size the layout
-/// gives.
+/// Shows `view` over the content box of an element.
+///
+/// The layout gives the width, so set one or let a container stretch the
+/// element. Without a height the view says how high it is at that width, and
+/// says it again whenever it changes, as an ad does once it has loaded. What
+/// follows moves then. A `min_height` keeps room for the view from the start.
+/// The layout needs that height, so the handler makes such a view as soon as the
+/// element is in the layout, also out of sight.
 ///
 /// The view takes its place in the order of the app: what the app draws after
 /// it, such as a menu or a dialog, lies above it, and a scroll area cuts it at
@@ -171,9 +288,22 @@ impl Widget for HostedSlot {
 /// ```
 #[track_caller]
 pub fn hosted_view(view: &HostedView) -> Element<HostedSlot> {
+    let heights = view.heights.clone();
     Element::new(HostedSlot {
         source: Rc::clone(&view.source),
+        heights: Vec::new(),
+        height: 0,
+        scale: 0.0,
+        asked: Cell::new(0),
     })
+    .bind(
+        Heights,
+        move || heights.get(),
+        |slot, heights| {
+            slot.heights = heights;
+            Dirty::Layout
+        },
+    )
 }
 
 #[cfg(test)]

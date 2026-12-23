@@ -92,6 +92,9 @@ const CLOSE: i32 = 4;
 const VIEW: i32 = 5;
 /// Let the view go that has the number of the call.
 const END_VIEW: i32 = 6;
+/// Java says how high the view with the number of the call is at a width in
+/// pixels, which takes the place of the handler's number.
+const MEASURE: i32 = 7;
 
 /// The longest message in bytes, in either direction.
 const LARGEST: usize = 1048576;

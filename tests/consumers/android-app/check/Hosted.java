@@ -35,6 +35,9 @@ public final class Hosted extends Instrumentation {
     private static final int CYAN = 0xff10c0c0;
     private static final int MARK = 0xff00c80a;
     private static final int ABOVE = 0xffc800c8;
+    private static final int YELLOW = 0xffd0d010;
+    private static final int BELOW = 0xffc86400;
+    private static final int SWING = 0xff80e020;
     private static final int DIALOG = 0xff285adc;
 
     /** Logical pixels from the left that show the marks, the views, and the bar above them. */
@@ -42,6 +45,7 @@ public final class Hosted extends Instrumentation {
 
     private static final int IN_VIEW = 200;
     private static final int IN_BAR = 290;
+    private static final int IN_SWING = 330;
 
     /** The edges of the area that scrolls. */
     private static final int TOP = 100;
@@ -69,6 +73,7 @@ public final class Hosted extends Instrumentation {
             open();
             places();
             damage();
+            grows();
             above();
             fails();
             life();
@@ -170,6 +175,64 @@ public final class Hosted extends Instrumentation {
                 after[2] - counts[2] >= 15 && called.contains("onDraw") && still);
     }
 
+    /** A view says late how high it is, and what follows it moves once. */
+    private void grows() throws Exception {
+        grown(30);
+        Method grow = views.getMethod("grow", int.class);
+        for (int height : new int[] {90, 20, 60}) {
+            int[] laid = (int[]) views.getField("LATE").get(null);
+            int before = laid[0];
+            runOnMainSync(() -> call(grow, Math.round(height * density)));
+            SystemClock.sleep(700);
+            grown(Math.max(height, 30));
+            check("it was laid out " + (laid[0] - before) + " times", laid[0] - before <= 2);
+        }
+        swings();
+    }
+
+    /**
+     * An element without any room on an app that rests gets its height. When the view wants another
+     * one each time it gets one, it ends with the larger.
+     */
+    private void swings() throws Exception {
+        tell("swing");
+        int[] swings = (int[]) views.getField("SWINGS").get(null);
+        Screen.await("a view that swings", () -> swings[0] > 0);
+        Screen.await(
+                "it to rest",
+                () -> {
+                    int before = swings[0];
+                    SystemClock.sleep(600);
+                    return before == swings[0];
+                });
+        int high = rows(screen(), IN_SWING, SWING, SWING)[2];
+        check(
+                "it swung " + swings[0] + " times and ended " + high + " rows high",
+                swings[0] >= 4 && Math.abs(high - 80 * density) <= density);
+        tell("still");
+        Screen.await("it to leave", () -> ended("swing"));
+    }
+
+    private void refuse(boolean on) throws Exception {
+        views.getMethod("refuse", boolean.class).invoke(null, on);
+    }
+
+    /** The first row of what follows the view that grows. */
+    private int below() {
+        return rows(screen(), IN_VIEW, BELOW, BELOW)[0];
+    }
+
+    private void grown(int height) {
+        Bitmap shown = screen();
+        int[] late = rows(shown, IN_VIEW, YELLOW, YELLOW);
+        int[] below = rows(shown, IN_VIEW, BELOW, BELOW);
+        check(
+                "the late view " + Arrays.toString(late) + ", below " + Arrays.toString(below),
+                late[2] >= height * density - 1
+                        && late[2] <= (height + 1) * density
+                        && below[0] - late[1] <= 2);
+    }
+
     /** A menu, a dialog and a toast hide what they cover. */
     private void above() throws Exception {
         int all = red();
@@ -212,7 +275,7 @@ public final class Hosted extends Instrumentation {
 
     /** A view that throws leaves the app, which goes on, and the next try is another activity's. */
     private void fails() throws Exception {
-        seen("create", "make plain", "make surface");
+        seen("create", "make plain", "make surface", "make late", "make swing", "end swing");
         tell("bad");
         Screen.await("the views that throw", () -> ended("measure") && ended("layout"));
         Method fail = views.getMethod("fail", boolean.class);
@@ -255,6 +318,8 @@ public final class Hosted extends Instrumentation {
         Screen.await("it to come back", () -> red() == all);
         seen();
 
+        int below = below();
+        refuse(true);
         Activity before = activity;
         ActivityMonitor next = addMonitor(before.getClass().getName(), null, false);
         runOnMainSync(before::recreate);
@@ -264,9 +329,12 @@ public final class Hosted extends Instrumentation {
         SystemClock.sleep(3000);
         look("in the next activity");
         seen(
-                "end plain", "end surface", "destroy", "create", "make plain", "make surface",
-                "make measure", "make layout", "make draw", "end measure", "end layout",
-                "end draw");
+                "end plain", "end surface", "end late", "destroy", "create", "make plain",
+                "make surface", "make late", "make measure", "make layout", "make draw",
+                "end measure", "end layout", "end draw");
+        check(
+                "a view that the handler did not make again left " + below + " at " + below(),
+                Math.abs(below - below() - 30 * density) <= 3);
         tell("drop");
         Screen.await("a dropped view to go", () -> red() == 0);
         seen("end plain");

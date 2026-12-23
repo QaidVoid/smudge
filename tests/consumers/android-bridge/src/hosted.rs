@@ -15,6 +15,7 @@ use smudge::widgets::{menu, menu_item, toast_host_at};
 
 const MARK: Color = Color::rgb(0, 200, 10);
 const ABOVE: Color = Color::rgb(200, 0, 200);
+const BELOW: Color = Color::rgb(200, 100, 0);
 const DIALOG: Color = Color::rgb(40, 90, 220);
 
 fn at(left: f32, top: f32) -> Element<Panel> {
@@ -35,16 +36,20 @@ fn slot(content: impl IntoElement + 'static) -> Element<Panel> {
         .child(content)
 }
 
-/// Shows two views, and does what the events of their handler say.
+/// Shows three views, and does what the events of their handler say.
 pub fn scene() -> impl IntoElement + 'static {
     let views = bridge("dev.smudge.echo.Views");
     let (plain, surface) = (views.view("plain"), views.view("surface"));
     let plain = Rc::new(RefCell::new(Some(plain)));
     let kept = Rc::clone(&plain);
+    let late = hosted_view(&views.view("late"))
+        .width(px(260.0))
+        .min_height(px(30.0));
+    let below = panel().height(px(10.0)).background(BELOW);
     let (there, faded) = (RwSignal::new(true), RwSignal::new(false));
     let (beats, open) = (RwSignal::new(false), RwSignal::new(false));
-    let failing = RwSignal::new(false);
-    let fails = failing.clone();
+    let (failing, swinging) = (RwSignal::new(false), RwSignal::new(false));
+    let (fails, swings) = (failing.clone(), swinging.clone());
     let bad = ["measure", "layout", "draw"].map(|name| views.view(name));
     let toasts = Toasts::new();
     let (shown, fades, beating) = (there.clone(), faded.clone(), beats.clone());
@@ -57,6 +62,8 @@ pub fn scene() -> impl IntoElement + 'static {
         b"beat" => beats.set(true),
         b"rest" => beats.set(false),
         b"bad" => failing.set(true),
+        b"swing" => swinging.set(true),
+        b"still" => swinging.set(false),
         b"dialog" => open.set(true),
         b"closed" => open.set(false),
         b"toast" => (0..4).for_each(|at| told.show(format!("Saved page {at} of this app"))),
@@ -104,6 +111,7 @@ pub fn scene() -> impl IntoElement + 'static {
                 .height(px(400.0))
                 .background(ABOVE),
         )
+        .child(at(20.0, 420.0).child(column().child(late).child(below)))
         .child(at(60.0, 60.0).child(menu("Menu", items)))
         .child(show(move || beating.get(), beat))
         .child(show(
@@ -114,6 +122,10 @@ pub fn scene() -> impl IntoElement + 'static {
                     .map(|view| hosted_view(view).width(px(40.0)).height(px(20.0)));
                 at(20.0, 560.0).child(row().children(slots))
             },
+        ))
+        .child(show(
+            move || swings.get(),
+            move || at(320.0, 420.0).child(hosted_view(&views.view("swing")).width(px(20.0))),
         ))
         .child(modal(dialog, || {
             panel()

@@ -126,6 +126,7 @@ pub unsafe fn load<E: Display>(
         replied as *mut c_void,
         event as *mut c_void,
         publish as *mut c_void,
+        view_height as *mut c_void,
         ints as *mut c_void,
         floats as *mut c_void,
         bitmap as *mut c_void,
@@ -516,6 +517,16 @@ extern "system" fn publish(
         // SAFETY: as above, with a live array or null.
         (!message.is_null()).then(|| unsafe { bytes(env, message) })
     });
+}
+
+extern "system" fn view_height(
+    _: *mut JNIEnv,
+    _: jclass,
+    number: jint,
+    width: jint,
+    pixels: jint,
+) -> jint {
+    with(|host| host.view_height(number, width, pixels))
 }
 
 extern "system" fn ints(env: *mut JNIEnv, _: jclass) -> jobject {

@@ -41,6 +41,7 @@
 //! | `replied` | call, message, failure | What became of a call: the message, the text of the failure, or neither when it was cancelled. A call that has its answer already changes nothing |
 //! | `event` | handler, message | The handler sent an event |
 //! | `publish` | handler, topic, message | The handler published a message, or one that was too long when it is null. This one runs on any thread, and never touches the app |
+//! | `viewHeight` | number, width, pixels | A hosted view of this number wants to be this high at this width |
 //! | `ints`, `floats` | nothing | Return the memory of a stream as a direct buffer |
 //! | `bitmap` | number | Returns the pixels of a bitmap that the last picture brings or changes as a direct buffer |
 //! | `systemFonts` | nothing | Returns whether text can use the fonts of the system. Java asks before the first `create`, so that it can name an emoji font first |
@@ -147,7 +148,7 @@
 use std::ffi::CStr;
 
 /// The native methods, by name and signature.
-pub(crate) const METHODS: [(&CStr, &CStr); 35] = [
+pub(crate) const METHODS: [(&CStr, &CStr); 36] = [
     (c"wakes", c"(J)I"),
     (c"create", c"(IIIF)I"),
     (c"started", c"(I)I"),
@@ -179,6 +180,7 @@ pub(crate) const METHODS: [(&CStr, &CStr); 35] = [
     (c"replied", c"(I[BLjava/lang/String;)I"),
     (c"event", c"(I[B)I"),
     (c"publish", c"(ILjava/lang/String;[B)V"),
+    (c"viewHeight", c"(III)I"),
     (c"ints", c"()Ljava/nio/ByteBuffer;"),
     (c"floats", c"()Ljava/nio/ByteBuffer;"),
     (c"bitmap", c"(I)Ljava/nio/ByteBuffer;"),
@@ -438,7 +440,9 @@ pub(crate) const PATH: i32 = 4;
 pub(crate) const PATH_FREE: i32 = 5;
 /// Says where a hosted view is, once for each that the layout has. A view
 /// that a picture leaves out leaves the window. Integers: its number, its four
-/// edges in whole pixels, and one while the picture draws it or else zero.
+/// edges in whole pixels, one while the picture draws it or else zero, and
+/// the width at which Java asks the view for its height and tells `viewHeight`,
+/// or zero.
 pub(crate) const PLACE: i32 = 6;
 
 /// Ends the segments of a path.

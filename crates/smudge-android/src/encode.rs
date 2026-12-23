@@ -5,6 +5,7 @@
 //! finite or lies outside its clips.
 
 use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use smudge_core::app::FrameOutput;
@@ -53,7 +54,7 @@ pub(crate) struct Encoder {
     /// The pixels that the waiting glyphs can change.
     waiting: PixelRect,
     /// The integers of [`wire::PLACE`] for each hosted view.
-    places: Vec<[i32; 6]>,
+    places: Vec<[i32; 7]>,
     /// Whether a hosted view is left out because of what is around it.
     hides: bool,
 }
@@ -168,6 +169,14 @@ enum Kind {
 }
 
 /// What the content of a [`PaintOp::External`] is that Java draws as a view.
+pub(crate) struct Place {
+    pub(crate) source: Rc<Source>,
+    /// The width in pixels at which the view says how high it is, or zero when
+    /// the layout knows.
+    pub(crate) width: i32,
+}
+
+/// A view that Java draws.
 pub(crate) struct Source {
     /// The number of the view, or zero for one that shows nothing any more.
     pub(crate) number: Cell<i32>,
@@ -565,7 +574,7 @@ impl Encoder {
         }
     }
 
-    /// Places the hosted view `number` over `rect`, and draws it there unless
+    /// Places a hosted view over `rect`, and draws it there unless
     /// something around it cannot be applied to a view.
     ///
     /// Each edge goes to the nearest pixel, so views that touch in the layout do
@@ -574,7 +583,8 @@ impl Encoder {
     /// pixel settles that, or a view that scrolls would change its size.
     ///
     /// Of several places, the first where the view can be drawn is its own.
-    fn host(&mut self, number: i32, rect: Rect, radius: Corners) {
+    fn host(&mut self, place: &Place, rect: Rect, radius: Corners) {
+        let number = place.source.number.get();
         let placed = self.places.iter().position(|place| place[0] == number);
         if number == 0 || placed.is_some_and(|at| self.places[at][5] != 0) {
             return;
@@ -590,10 +600,13 @@ impl Encoder {
         let plain = radius == Corners::ZERO && self.scopes.iter().all(plain);
         self.hides |= area.is_some() && !plain;
         let shown = area.filter(|_| plain);
-        let edges = self.edges(rect).unwrap_or_default();
+        let mut high = rect;
+        high.y1 = high.y1.max(rect.y0 + 1.0 / self.scale);
+        let edges = self.edges(high).unwrap_or_default();
         let [left, top, right, bottom] = edges.map(|edge| (edge + 0.01).round() as i32);
+        let bottom = if high == rect { bottom } else { top };
         let draws = i32::from(shown.is_some());
-        let place = [number, left, top, right, bottom, draws];
+        let place = [number, left, top, right, bottom, draws, place.width];
         match placed {
             None => self.places.push(place),
             Some(at) if shown.is_some() => self.places[at] = place,
@@ -620,9 +633,9 @@ impl Encoder {
         };
         if let PaintOp::External { rect, radius, .. } = *op
             && let Some(source) = external.and_then(|external| external.source.as_ref())
-            && let Some(source) = source.downcast_ref::<Source>()
+            && let Some(place) = source.downcast_ref::<Place>()
         {
-            self.host(source.number.get(), rect, radius);
+            self.host(place, rect, radius);
             return;
         }
         let Some(area) = self.touched(op.bounds()) else {

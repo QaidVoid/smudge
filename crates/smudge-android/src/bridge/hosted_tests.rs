@@ -3,12 +3,12 @@ use std::rc::Rc;
 
 use smudge_core::element::show;
 use smudge_core::reactive::{Owner, RwSignal, prelude::*};
-use smudge_core::style::px;
+use smudge_core::style::{Direction, Length, Overflow, px};
 use smudge_core::widget::panel;
 use smudge_platform::WindowOptions;
 
 use super::{HostedView, hosted_view};
-use crate::bridge::{BRIDGES, END_VIEW, VIEW, bridge};
+use crate::bridge::{BRIDGES, END_VIEW, MEASURE, VIEW, bridge};
 use crate::host::Host;
 use crate::{run, wire};
 
@@ -29,7 +29,14 @@ struct App {
     scope: Option<Owner>,
     view: Option<HostedView>,
     shown: RwSignal<bool>,
+    /// How high the content before the view is.
+    above: RwSignal<Length>,
+    width: RwSignal<Length>,
+    height: RwSignal<Length>,
+    room: RwSignal<Length>,
     opacity: RwSignal<f32>,
+    /// What the card around the view does with what does not fit.
+    card: RwSignal<Overflow>,
 }
 
 impl Phone {
@@ -44,18 +51,46 @@ impl Phone {
                 let scope = owner.child();
                 let view = scope.with(|| bridge("com.example.Maps").view("city"));
                 let (shown, opacity) = (RwSignal::new(true), RwSignal::new(1.0));
+                let (height, room) = (RwSignal::new(px(20.0)), RwSignal::new(Length::Auto));
+                let (width, above) = (RwSignal::new(px(50.0)), RwSignal::new(px(0.0)));
+                let before = above.clone();
+                let card = RwSignal::new(Overflow::Visible);
+                let cuts = card.clone();
                 let (shows, fades, slot) = (shown.clone(), opacity.clone(), view.clone());
+                let (high, least, wide) = (height.clone(), room.clone(), width.clone());
                 kept.replace(Some(App {
                     owner,
                     scope: Some(scope),
                     view: Some(view),
                     shown,
+                    above,
+                    width,
+                    height,
+                    room,
                     opacity,
+                    card,
                 }));
-                panel().opacity(move || fades.get()).child(show(
-                    move || shows.get(),
-                    move || hosted_view(&slot).width(px(50.0)).height(px(20.0)),
-                ))
+                panel()
+                    .direction(Direction::Column)
+                    .opacity(move || fades.get())
+                    .child(panel().height(move || before.get()).shrink(0.0))
+                    .child(
+                        panel()
+                            .direction(Direction::Column)
+                            .shrink(0.0)
+                            .overflow(move || cuts.get())
+                            .child(show(
+                                move || shows.get(),
+                                move || {
+                                    let (high, least) = (high.clone(), least.clone());
+                                    let wide = wide.clone();
+                                    hosted_view(&slot)
+                                        .width(move || wide.get())
+                                        .height(move || high.get())
+                                        .min_height(move || least.get())
+                                },
+                            )),
+                    )
             };
             run::run(WindowOptions::default(), build).expect("the options are sound");
         };
@@ -87,22 +122,34 @@ impl Phone {
     fn places(&self) -> Vec<Vec<i32>> {
         let ints = self.host.integers();
         let records = &ints[ints[wire::BITMAPS] as usize..ints[wire::INTS] as usize];
-        records.chunks(7).map(<[i32]>::to_vec).collect()
+        records.chunks(8).map(<[i32]>::to_vec).collect()
+    }
+
+    /// The widths at which the app wants to know how high its view is.
+    fn asked(&mut self) -> Vec<i32> {
+        let wishes = self.records().into_iter();
+        let asked = wishes.filter(|record| record[0] == MEASURE);
+        asked.map(|record| record[1]).collect()
     }
 
     /// The kind and the number of the view in each wish of the app.
     fn wishes(&mut self) -> Vec<(i32, i32)> {
-        let mut wishes = Vec::new();
+        let wishes = self.records().into_iter();
+        let views = wishes.filter(|record| [VIEW, END_VIEW].contains(&record[0]));
+        views.map(|record| (record[0], record[2])).collect()
+    }
+
+    /// The first three numbers of each wish of the app.
+    fn records(&mut self) -> Vec<[i32; 3]> {
+        let mut records = Vec::new();
         while self.host.bridge().1 > 0 {
             let record = BRIDGES.with(|bridges| bridges.taken.borrow().clone());
-            let number = |at: usize| {
+            records.push([0, 4, 8].map(|at| {
                 let part = record[at..at + 4].try_into().expect("four bytes");
                 i32::from_ne_bytes(part)
-            };
-            wishes.push((number(0), number(8)));
+            }));
         }
-        wishes.retain(|(kind, _)| [VIEW, END_VIEW].contains(kind));
-        wishes
+        records
     }
 }
 
@@ -112,7 +159,7 @@ fn an_element_that_goes_and_comes_back_keeps_its_view() {
     let [(VIEW, number)] = phone.wishes()[..] else {
         panic!("Java hears of one view");
     };
-    let place = vec![wire::PLACE, number, 0, 0, 100, 40, 1];
+    let place = vec![wire::PLACE, number, 0, 0, 100, 40, 1, 0];
     assert_eq!(phone.places(), std::slice::from_ref(&place));
     phone.change(|app| app.shown.set(false));
     assert!(phone.places().is_empty());
@@ -169,4 +216,124 @@ fn a_view_that_fades_in_is_back_at_the_end_and_the_log_says_why_it_was_away() {
     assert_eq!(seen, [0, 0, 1]);
     let log = LOG.take();
     assert_eq!(log.len(), usize::from(cfg!(debug_assertions)), "{log:?}");
+}
+
+#[test]
+fn a_view_without_a_height_gets_the_one_it_asks_for_and_keeps_its_room() {
+    let mut phone = Phone::new();
+    let number = phone.wishes()[0].1;
+    let says = |phone: &mut Phone, pixels| {
+        phone.host.view_height(number, 100, pixels);
+        let asks = phone.host.requests() & wire::FRAME != 0;
+        phone.frame();
+        let height = phone.places()[0][5];
+        (asks, height)
+    };
+    assert_eq!(says(&mut phone, 60).1, 40, "a height of the app counts");
+    phone.change(|app| app.height.set(Length::Auto));
+    assert_eq!(phone.places()[0][2..], [0, 0, 100, 60, 1, 100]);
+    assert_eq!(says(&mut phone, 90), (true, 90));
+    assert_eq!(says(&mut phone, 90), (false, 90));
+    assert_eq!(says(&mut phone, 91), (true, 92), "no row is cut off");
+    phone.change(|app| app.room.set(px(50.0)));
+    assert_eq!(says(&mut phone, 20), (true, 100));
+    assert_eq!(says(&mut phone, 130), (true, 130));
+    assert_eq!(says(&mut phone, -1).1, 100);
+    phone.change(|app| drop(app.scope.take()));
+    phone.host.view_height(number, 100, 70);
+}
+
+#[test]
+fn an_element_without_a_height_asks_once_at_each_width_even_where_nothing_changes_on_screen() {
+    let mut phone = Phone::new();
+    let number = phone.wishes()[0].1;
+    phone.change(|app| app.shown.set(false));
+    phone.change(|app| app.height.set(Length::Auto));
+    assert!(phone.asked().is_empty());
+    phone.change(|app| app.shown.set(true));
+    assert_eq!(phone.asked(), [100]);
+    phone.change(|app| app.room.set(px(5.0)));
+    assert!(phone.asked().is_empty());
+
+    phone.host.view_height(number, 100, 60);
+    phone.frame();
+    phone.change(|app| app.width.set(px(80.0)));
+    assert_eq!(phone.asked(), [160]);
+    assert_eq!(phone.places()[0][4..6], [160, 60], "it waits as it was");
+    phone.host.view_height(number, 100, 70);
+    phone.frame();
+    assert_eq!(phone.places()[0][5], 60, "that was for another width");
+    phone.host.view_height(number, 160, 30);
+    phone.frame();
+    assert_eq!(phone.places()[0][5], 30);
+    phone.change(|app| app.width.set(px(50.0)));
+    assert_eq!(phone.asked(), [100]);
+    assert_eq!(phone.places()[0][5], 70);
+}
+
+#[test]
+fn an_element_right_after_the_part_in_sight_asks_for_its_height() {
+    let mut phone = Phone::new();
+    let number = phone.wishes()[0].1;
+    phone.change(|app| app.shown.set(false));
+    phone.change(|app| {
+        app.height.set(Length::Auto);
+        app.above.set(px(50.0));
+    });
+    phone.change(|app| app.shown.set(true));
+    assert_eq!(phone.asked(), [100]);
+    phone.host.view_height(number, 100, 60);
+    phone.change(|app| app.above.set(px(40.0)));
+    assert_eq!(phone.places()[0][2..], [0, 80, 100, 140, 1, 100]);
+}
+
+#[test]
+fn an_element_alone_in_a_card_that_cuts_asks_for_its_height() {
+    let mut phone = Phone::new();
+    let number = phone.wishes()[0].1;
+    phone.change(|app| app.width.set(px(60.0)));
+    assert!(phone.asked().is_empty(), "the layout knows it");
+    phone.change(|app| app.shown.set(false));
+    phone.change(|app| {
+        app.width.set(px(50.0));
+        app.height.set(Length::Auto);
+        app.card.set(Overflow::Clip);
+    });
+    phone.change(|app| app.shown.set(true));
+    assert_eq!(phone.asked(), [100]);
+    phone.host.view_height(number, 100, 60);
+    phone.frame();
+    assert_eq!(phone.places()[0][2..], [0, 0, 100, 60, 1, 100]);
+    phone.host.view_height(number, 100, 0);
+    phone.frame();
+    phone.change(|app| app.width.set(px(80.0)));
+    assert_eq!(phone.asked(), [160]);
+}
+
+#[test]
+fn a_height_that_comes_back_to_a_fixed_width_is_not_that_of_another() {
+    let mut phone = Phone::new();
+    let number = phone.wishes()[0].1;
+    phone.change(|app| app.height.set(Length::Auto));
+    phone.host.view_height(number, 100, 60);
+    phone.change(|app| app.height.set(px(20.0)));
+    phone.change(|app| app.width.set(px(80.0)));
+    assert_eq!(phone.asked(), [100]);
+    phone.change(|app| app.height.set(Length::Auto));
+    assert_eq!(phone.asked(), [160]);
+}
+
+#[test]
+fn a_width_between_two_pixels_finds_its_height_again() {
+    let mut phone = Phone::new();
+    let number = phone.wishes()[0].1;
+    phone.change(|app| app.height.set(Length::Auto));
+    assert_eq!(phone.asked(), [100]);
+    for (width, whole) in [(33.3, 66), (33.5, 68), (33.3, 66)] {
+        phone.change(|app| app.width.set(px(width)));
+        assert_eq!(phone.asked(), [whole]);
+        phone.host.view_height(number, whole, 2 * whole);
+        phone.frame();
+        assert_eq!(phone.places()[0][4..6], [whole, 2 * whole]);
+    }
 }

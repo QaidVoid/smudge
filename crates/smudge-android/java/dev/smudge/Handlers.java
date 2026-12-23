@@ -30,6 +30,7 @@ final class Handlers {
     static final int CLOSE = 4;
     static final int VIEW = 5;
     static final int END_VIEW = 6;
+    static final int MEASURE = 7;
 
     static final int LARGEST = 1048576;
 
@@ -163,6 +164,10 @@ final class Handlers {
             Hosted.end(call);
             return;
         }
+        if (kind == MEASURE) {
+            Hosted.ask(call, number);
+            return;
+        }
         if (kind == CLOSE) {
             Hosted.clear();
             for (int place = 0; activity != null && place < HELD.size(); place++) {
@@ -226,9 +231,14 @@ final class Handlers {
 
     /** Says what a view of a handler threw, without its text, which could hold anything. */
     static void failed(int number, String name, Exception error) {
+        complain(number, name, "leaves the app, " + threw(error));
+    }
+
+    /** Says what is wrong with a view of a handler. */
+    static void complain(int number, String name, String mistake) {
         Held held = HELD.get(number);
         if (held != null) {
-            say(held.name + ", whose view " + name + " leaves the app, " + threw(error));
+            say(held.name + ", whose view " + name + " " + mistake);
         }
     }
 

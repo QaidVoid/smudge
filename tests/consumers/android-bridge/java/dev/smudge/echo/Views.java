@@ -22,6 +22,14 @@ public final class Views implements SmudgeHandler {
     /** How often the plain view was measured, laid out and drawn. */
     public static final int[] COUNTS = new int[3];
 
+    /** How often the view that grows was laid out. */
+    public static final int[] LATE = new int[1];
+
+    /** How often the view that never rests got another height. */
+    public static final int[] SWINGS = new int[1];
+
+    private static final int YELLOW = 0xffd0d010;
+    private static final int SWING = 0xff80e020;
     private static final int RED = 0xffd01010;
     private static final int CYAN = 0xff10c0c0;
 
@@ -36,6 +44,14 @@ public final class Views implements SmudgeHandler {
     private static boolean fails;
 
     private static View drawn;
+
+    private static View late;
+
+    /** How many pixels high the view that grows wants to be. */
+    private static int wanted;
+
+    /** Whether the handler makes no view that grows. */
+    private static boolean refuses;
 
     /** Tells the app to do something. */
     public static void tell(String command) {
@@ -57,6 +73,17 @@ public final class Views implements SmudgeHandler {
     public static void fail(boolean on) {
         fails = on;
         drawn.invalidate();
+    }
+
+    /** Has the view that grows ask for another height, as an ad does once it has loaded. */
+    public static void grow(int pixels) {
+        wanted = pixels;
+        late.requestLayout();
+    }
+
+    /** Has the handler make no view that grows any more. */
+    public static void refuse(boolean on) {
+        refuses = on;
     }
 
     @Override
@@ -82,6 +109,11 @@ public final class Views implements SmudgeHandler {
             case "plain":
                 plain = new Plain(activity);
                 return plain;
+            case "late":
+                late = refuses ? null : new Late(activity);
+                return late;
+            case "swing":
+                return new Swing(activity);
             case "surface":
                 return surface(activity);
             case "measure":
@@ -100,6 +132,7 @@ public final class Views implements SmudgeHandler {
         SEEN.add("end " + name + (view.getParent() == null ? "" : " in the window"));
         plain = plain == view ? null : plain;
         drawn = drawn == view ? null : drawn;
+        late = late == view ? null : late;
     }
 
     private static View surface(Context context) {
@@ -156,6 +189,48 @@ public final class Views implements SmudgeHandler {
             if (fails) {
                 at("draw");
             }
+        }
+    }
+
+    private static final class Late extends View {
+        Late(Context context) {
+            super(context);
+            setBackgroundColor(YELLOW);
+        }
+
+        @Override
+        protected void onMeasure(int width, int height) {
+            boolean free = MeasureSpec.getMode(height) == MeasureSpec.UNSPECIFIED;
+            setMeasuredDimension(
+                    MeasureSpec.getSize(width), free ? wanted : MeasureSpec.getSize(height));
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            LATE[0]++;
+        }
+    }
+
+    /** Wants to be low while it is high, and high while it is low. */
+    private static final class Swing extends View {
+        Swing(Context context) {
+            super(context);
+            setBackgroundColor(SWING);
+        }
+
+        @Override
+        protected void onMeasure(int width, int height) {
+            float density = getResources().getDisplayMetrics().density;
+            int wants = Math.round((getHeight() < 60 * density ? 80 : 40) * density);
+            boolean free = MeasureSpec.getMode(height) == MeasureSpec.UNSPECIFIED;
+            setMeasuredDimension(
+                    MeasureSpec.getSize(width), free ? wants : MeasureSpec.getSize(height));
+        }
+
+        @Override
+        protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+            SWINGS[0]++;
+            post(this::requestLayout);
         }
     }
 
