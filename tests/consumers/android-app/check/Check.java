@@ -28,8 +28,12 @@ import android.view.Window.OnFrameMetricsAvailableListener;
 import android.view.WindowManager;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Scanner;
@@ -79,6 +83,14 @@ public final class Check extends Instrumentation {
         {220, 60, Color.rgb(122, 39, 38)},
     };
 
+    /** Where a picture says how many floats it has and where its commands end. */
+    private static final int FLOATS = 1;
+
+    private static final int BITMAPS = 6;
+
+    /** The change that lets a kept part go. */
+    private static final int DROP = 8;
+
     private Activity activity;
 
     /** The activity that Android created last. */
@@ -86,7 +98,6 @@ public final class Check extends Instrumentation {
 
     /** The same for each task, by its number. */
     private final Map<Integer, Activity> made = new ConcurrentHashMap<>();
-
 
     private String failure;
     private int count;
@@ -310,12 +321,133 @@ public final class Check extends Instrumentation {
         return lines[lines.length - 1].equals("more");
     }
 
+    /**
+     * Hands records of kept parts to the app's code that do not fit the picture they came with. It
+     * has to refuse each of them before it copies anything. A release build renames the classes, so
+     * this takes a debug build.
+     */
+    private void records() throws Exception {
+        Field field;
+        try {
+            field = view().getClass().getDeclaredField("replay");
+        } catch (NoSuchFieldException renamed) {
+            Log.i(TAG, "the records of parts need a debug build");
+            return;
+        }
+        Class<?> kind = field.getType();
+        Constructor<?> maker = kind.getDeclaredConstructor();
+        maker.setAccessible(true);
+        Object replay = maker.newInstance();
+        Method keep = kind.getDeclaredMethod("keep", int.class, int.class, int.class);
+        keep.setAccessible(true);
+        int[] ints = new int[60];
+        set(replay, "ints", ints);
+        set(replay, "floats", new float[10]);
+        ints[FLOATS] = 10;
+        ints[BITMAPS] = 40;
+        int at = 50;
+        int[][] wrong = {
+            {-1, 2, 0, 2},
+            {30, 11, 0, 2},
+            {30, -1, 0, 2},
+            {30, Integer.MAX_VALUE, 0, 2},
+            {30, 2, 9, 2},
+            {30, 2, -2, 2},
+        };
+        for (int[] record : wrong) {
+            System.arraycopy(record, 0, ints, at, record.length);
+            boolean kept = (boolean) keep.invoke(replay, 0, at, at + 6);
+            expect(!kept, "the record " + Arrays.toString(record) + " was refused");
+        }
+        System.arraycopy(new int[] {30, 10, 8, 2}, 0, ints, at, 4);
+        expect(!(boolean) keep.invoke(replay, -1, at, at + 6), "a part below zero was refused");
+        expect(!(boolean) keep.invoke(replay, 0, at, at + 5), "half a record was refused");
+        expect((boolean) keep.invoke(replay, 0, at, at + 6), "a part that fits was kept");
+
+        Method changes =
+                kind.getDeclaredMethod("changes", int.class, int.class, boolean.class);
+        changes.setAccessible(true);
+        ints[at] = DROP;
+        ints[at + 1] = 0;
+        boolean whole = (boolean) changes.invoke(replay, at, at + 2, false);
+        expect(!whole, "a picture after a lost one was refused");
+        expect(((Object[]) get(replay, "pieces"))[0] != null, "and changed nothing");
+        whole = (boolean) changes.invoke(replay, at, at + 2, true);
+        expect(whole, "a picture that follows was taken");
+        expect(((Object[]) get(replay, "pieces"))[0] == null, "a dropped part is gone");
+        lost();
+    }
+
+    /**
+     * Lets the view believe that a picture got lost, so that it refuses the next one and starts
+     * with nothing kept. The second time the activity stops before the view has done so.
+     */
+    private void lost() throws Exception {
+        View view = view();
+        refuse(false);
+        Screen.await("a new start", () -> !(boolean) get(view, "lost"));
+        compare("after a refused picture");
+
+        refuse(true);
+        SystemClock.sleep(1000);
+        expect((boolean) get(view, "lost"), "a stopped view waits for its start");
+        runOnMainSync(
+                () -> {
+                    callActivityOnRestart(activity);
+                    callActivityOnStart(activity);
+                    callActivityOnResume(activity);
+                });
+        compare("stopped after a refused picture");
+        expect(!(boolean) get(view, "refused"), "the pictures are whole again");
+    }
+
+    /** Gives the view another size, for which a picture comes that seems to follow a lost one. */
+    private void refuse(boolean stops) {
+        View view = view();
+        runOnMainSync(
+                () -> {
+                    Object replay = get(view, "replay");
+                    set(replay, "last", (int) get(replay, "last") - 1);
+                    view.layout(0, 0, view.getWidth() - 37, view.getHeight() - 53);
+                    view.getViewTreeObserver().dispatchOnPreDraw();
+                    expect((boolean) get(view, "lost"), "the view refused the picture");
+                    if (stops) {
+                        callActivityOnPause(activity);
+                        callActivityOnStop(activity);
+                    }
+                    view.requestLayout();
+                });
+    }
+
+    private static Object get(Object object, String name) {
+        try {
+            return field(object, name).get(object);
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException(name, error);
+        }
+    }
+
+    private static void set(Object object, String name, Object value) {
+        try {
+            field(object, name).set(object, value);
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException(name, error);
+        }
+    }
+
+    private static Field field(Object object, String name) throws NoSuchFieldException {
+        Field field = object.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field;
+    }
+
     private void steps() throws Exception {
         Intent open = launch();
         activity = startActivitySync(open);
         compare("started");
         SystemClock.sleep(3000);
         compare("three seconds later");
+        records();
 
         leave();
         SystemClock.sleep(3000);

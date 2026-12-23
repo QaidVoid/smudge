@@ -76,6 +76,11 @@ const fn path(pixels: usize, most: u8) -> Limit {
 }
 
 /// Lines that cross in colors with too little contrast for an edge.
+///
+/// The emulator of Android 16 draws free paths without soft edges, and where
+/// the contrast is low, that counts as a difference inside. At a density of 420
+/// it reaches 44 there, so the line over a fill fails. The one on a clip fails
+/// at that density for the same edges, with two pixels up to 57 apart.
 const FAINT_PATH: Limit = Limit::Path {
     inside: 24,
     jagged: (500, 110),
@@ -96,6 +101,14 @@ const SEAM: Limit = Limit::Shape {
 
 /// Gradients, which Android computes for each pixel and the CPU renderer reads
 /// from a ramp.
+///
+/// The line fails on the emulator of Android 16, which draws free paths without
+/// soft edges. At a density of 420 the edges of its faint end differ by 20 and
+/// count as inside. At the emulator's own density a few pixels at the start of
+/// the line are bright red, although the gradient is clear there. A plain view
+/// that strokes the same path with a `LinearGradient` shows them on that
+/// emulator as well, and a bitmap does not. Android 10 draws the line within
+/// the limit.
 const SHADE: Limit = Limit::Path {
     inside: 4,
     jagged: (360, 185),
