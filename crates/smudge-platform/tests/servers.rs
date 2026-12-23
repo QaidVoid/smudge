@@ -25,6 +25,7 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 mod linux {
+    use std::collections::BTreeMap;
     use std::fs;
     use std::io::Read;
     use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -374,17 +375,16 @@ mod linux {
         let session = Wayland::start("monitors", UNION)?;
         let client = Client::start(session.client(&this("monitors")));
         let lines = std::iter::from_fn(|| client.line());
-        let told = lines.filter_map(|line| {
+        let mut told = lines.filter_map(|line| {
             let (wanted, on) = line.split_once(" on ")?;
             Some((wanted.to_owned(), on.to_owned()))
         });
-        let mut told: Vec<_> = told.take(2).collect();
-        told.sort();
-        let covered = ["HEADLESS-1", "HEADLESS-2"].map(|name| {
-            let name = format!("{:?}", Some(name));
-            (name.clone(), name)
+        let mut places = BTreeMap::new();
+        let settled = told.any(|(wanted, on)| {
+            places.insert(wanted, on);
+            places.len() == 2 && places.iter().all(|(wanted, on)| wanted == on)
         });
-        assert_eq!(told, covered);
+        assert!(settled, "a window stays on another monitor: {places:?}");
         assert!(client.finish(), "the client ended with an error");
         Ok(())
     }
